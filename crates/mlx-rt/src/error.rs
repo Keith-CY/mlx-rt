@@ -7,6 +7,7 @@ use std::sync::Once;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Error {
     message: String,
+    cancelled: bool,
 }
 
 impl Error {
@@ -14,11 +15,23 @@ impl Error {
     /// this library's `Result`, and not all that fails in a job is an MLX call: a weight that is
     /// missing from a file, a prompt longer than the context.
     pub fn new(message: impl Into<String>) -> Self {
-        Error { message: message.into() }
+        Error { message: message.into(), cancelled: false }
+    }
+
+    /// The error of a task that was cancelled.
+    pub(crate) fn cancelled(message: impl Into<String>) -> Self {
+        Error { message: message.into(), cancelled: true }
     }
 
     pub fn message(&self) -> &str {
         &self.message
+    }
+
+    /// True for what [`Task::wait`](crate::Task::wait) returns when the task was cancelled before
+    /// it ended, and for nothing else: an engine can tell a request that was called off from one
+    /// that failed.
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled
     }
 }
 

@@ -12,6 +12,7 @@ fn run(command: &str, extra: &[&str]) -> Vec<Value> {
         .args([command, "--tiny", TINY, "--prompt-tokens", "96", "--decode-steps", "6", "--arrivals", "2"])
         .args(["--chunks", "16,48", "--ttft-chunks", "0,32", "--pair-chunk", "32", "--m7-chunk", "16"])
         .args(["--m5-chunks", "32", "--m2-chunks", "32", "--m2-tokens", "64", "--m2-ops", "2", "--m2-mb", "1"])
+        .args(["--sched-sizes", "t20:16:48,32"])
         .args(extra)
         .output()
         .unwrap();
@@ -31,7 +32,7 @@ fn every_measurement_runs_on_the_small_model() {
     assert_eq!(records[0]["note"], "a test");
     assert_eq!(records[1]["long_prompt_tokens"], 96);
     let done: Vec<&str> = records.iter().filter(|r| r["m"] == "done").map(|r| r["what"].as_str().unwrap()).collect();
-    assert_eq!(done, ["m1", "m5", "m6", "m7", "ttft", "m2", "m3", "m4"]);
+    assert_eq!(done, ["m1", "m5", "m6", "m7", "ttft", "sched", "m2", "m3", "m4"]);
 
     // M1: both ways of decoding at a short and at a long cache, and a prefill per chunk size,
     // which all pick the same token
@@ -89,6 +90,19 @@ fn every_measurement_runs_on_the_small_model() {
     let summaries = of(&records, "TTFT", "summary");
     assert_eq!(summaries.len(), 2);
     assert!(summaries.iter().all(|record| record["background_identical"] == true), "{summaries:?}");
+
+    // the same through the scheduler: every arrival is recorded, and a background prefill that read
+    // the chunks of its undisturbed run gives its result; with fixed chunks that is every run
+    assert_eq!(of(&records, "SCHED", "probe-alone").len(), 1);
+    assert_eq!(of(&records, "SCHED", "arrival").len(), 2 * 2);
+    let alone = of(&records, "SCHED", "background-alone");
+    assert_eq!(alone.len(), 2);
+    assert_eq!(alone[0]["chunk_tokens_all"][0], 16);
+    assert_eq!(alone[1]["chunk_tokens_all"], serde_json::json!([32, 32, 32]));
+    let summaries = of(&records, "SCHED", "summary");
+    assert_eq!(summaries.len(), 2);
+    assert!(summaries.iter().all(|r| r["identical_with_same_chunks"] == r["same_chunks"]), "{summaries:?}");
+    assert_eq!(summaries[1]["same_chunks"], 2);
 }
 
 #[test]
