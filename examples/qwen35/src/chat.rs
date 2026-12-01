@@ -44,7 +44,7 @@ impl Vocabulary {
     /// The text of `ids`, markers included.
     pub fn decode(&self, ids: &[i32]) -> Result<String, Failure> {
         let ids: Vec<u32> = ids.iter().map(|&id| id as u32).collect();
-        Ok(self.tokenizer.decode(&ids, false)?)
+        self.tokenizer.decode(&ids, false)
     }
 
     /// The ids generation stops at: the end of the turn and the end of the text.

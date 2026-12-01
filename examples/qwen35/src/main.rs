@@ -135,8 +135,8 @@ fn check(engine: &Engine, vocabulary: &Vocabulary, path: &Path) -> Result<bool, 
         for (id, logit) in top_ids.iter().zip(top_logits) {
             let expected = logit.as_f64().ok_or("top_logits holds something else than numbers")? as f32;
             let difference = (out.first_logits[*id as usize] - expected).abs();
-            // written so that a NaN counts as the worst
-            if !(difference <= worst) {
+            // a NaN counts as the worst, and stays
+            if difference.is_nan() || difference > worst {
                 worst = difference;
             }
         }

@@ -79,14 +79,13 @@ impl Reference {
             for (index, h) in trace.iter().enumerate() {
                 let off = self.off(&format!("ref.{call}.h.{index}"), h);
                 println!("layers | {label} | {call} | {} | {off:e}", self.stage(index));
-                // written so that a NaN fails
-                if !(off <= tolerance) {
+                if off.is_nan() || off > tolerance {
                     failures.push(format!("{} is off by {off}", self.stage(index)));
                 }
             }
             let off = self.off(&format!("ref.{call}.logits"), &logits);
             println!("layers | {label} | {call} | logits | {off:e}");
-            if !(off <= tolerance) {
+            if off.is_nan() || off > tolerance {
                 failures.push(format!("the logits are off by {off}"));
             }
             assert!(failures.is_empty(), "{label}, {call}: {failures:?} (allowed: {tolerance})");
