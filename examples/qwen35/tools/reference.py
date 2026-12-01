@@ -12,6 +12,10 @@ continuation (fewer when the model ends its turn before that).
 The prompt goes through the model in one pass and the continuation one token at a time, the way
 the Rust binary does it. mlx-lm's own generate loop splits off the last prompt token; the model is
 the same, the order of the calls is not, which is why it is not used here.
+
+With `--trace <file>.safetensors` it writes, for the first prompt only, the residual stream after
+the embedding, after every layer and after the last norm, for `qwen35 --trace <file>` to compare
+layer by layer. That file is some megabytes and is not kept in the repository.
 """
 import json
 import os
@@ -33,6 +37,28 @@ TOP = 20
 STOP = ("<|im_end|>", "<|endoftext|>")
 
 
+def trace(model, ids, path):
+    """Records the stream of one prompt as it goes through the layers, from an empty cache."""
+    text = model.language_model
+    inner = text.model
+    cache = model.make_cache()
+    out = {"tokens": mx.array(ids, dtype=mx.int32)}
+    h = inner.embed_tokens(mx.array(ids)[None])
+    out["h.0"] = h
+    for index, (layer, state) in enumerate(zip(inner.layers, cache)):
+        # what the model passes: no mask for the gated delta layers, "causal" for the attention
+        mask = None if layer.is_linear or len(ids) == 1 else "causal"
+        h = layer(h, mask=mask, cache=state)
+        out[f"h.{index + 1}"] = h
+    h = inner.norm(h)
+    out[f"h.{len(inner.layers) + 1}"] = h
+    # the loop above has to be what the model's own call computes
+    whole = model(mx.array(ids)[None], cache=model.make_cache())
+    assert mx.array_equal(text.lm_head(h), whole).item()
+    mx.save_safetensors(path, out)
+    print("wrote", len(out) - 1, "stages of", len(ids), "tokens")
+
+
 def main():
     model_dir = os.environ.get("MLX_RT_QWEN35_DIR")
     if not model_dir:
@@ -49,6 +75,9 @@ def main():
             enable_thinking=False,
         )
         ids = tokenizer.encode(text, add_special_tokens=False)
+        if len(sys.argv) == 3 and sys.argv[1] == "--trace":
+            trace(model, ids, sys.argv[2])
+            return
 
         cache = model.make_cache()
         logits = model(mx.array(ids)[None], cache=cache)[0, -1]

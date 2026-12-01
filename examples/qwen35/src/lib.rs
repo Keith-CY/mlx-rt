@@ -3,6 +3,8 @@
 //! - [`model`]: the forward pass with its cache, and loading the quantized weights.
 //! - [`chat`]: the tokenizer and the chat format.
 //! - [`engine`]: the model on a worker thread, driven from any other.
+//! - [`trace`]: the stream after every layer against a recording of the Python reference.
 pub mod chat;
 pub mod engine;
 pub mod model;
+pub mod trace;

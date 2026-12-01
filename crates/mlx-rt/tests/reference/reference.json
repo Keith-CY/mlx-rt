@@ -202,6 +202,12 @@
         "bits": 8,
         "transpose": true
       }
+    },
+    {
+      "name": "gated_delta_float32",
+      "op": "gated_delta",
+      "dtype": "float32",
+      "params": {}
     }
   ]
 }

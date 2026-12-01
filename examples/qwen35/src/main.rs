@@ -3,6 +3,7 @@
 //! ```text
 //! MLX_RT_QWEN35_DIR=<model directory> qwen35 --prompt "Why is the sky blue?" --max-tokens 48
 //! MLX_RT_QWEN35_DIR=<model directory> qwen35 --check reference/qwen35-9b-4bit.json
+//! MLX_RT_QWEN35_DIR=<model directory> qwen35 --trace <file written by tools/reference.py --trace>
 //! ```
 //!
 //! The model directory is a local copy of `mlx-community/Qwen3.5-9B-4bit`. Decoding is greedy:
@@ -31,10 +32,11 @@ struct Arguments {
     prompt: String,
     max_tokens: usize,
     check: Option<PathBuf>,
+    trace: Option<PathBuf>,
 }
 
 fn arguments() -> Result<Arguments, Failure> {
-    let mut parsed = Arguments { prompt: String::from("Why is the sky blue?"), max_tokens: 48, check: None };
+    let mut parsed = Arguments { prompt: String::from("Why is the sky blue?"), max_tokens: 48, check: None, trace: None };
     let mut args = std::env::args().skip(1);
     while let Some(flag) = args.next() {
         let mut value = || args.next().ok_or(format!("{flag} needs a value"));
@@ -42,6 +44,7 @@ fn arguments() -> Result<Arguments, Failure> {
             "--prompt" => parsed.prompt = value()?,
             "--max-tokens" => parsed.max_tokens = value()?.parse()?,
             "--check" => parsed.check = Some(PathBuf::from(value()?)),
+            "--trace" => parsed.trace = Some(PathBuf::from(value()?)),
             other => return Err(format!("unknown argument {other}; see the top of src/main.rs").into()),
         }
     }
@@ -165,6 +168,26 @@ fn check(engine: &Engine, vocabulary: &Vocabulary, path: &Path) -> Result<bool, 
     Ok(passed)
 }
 
+/// Prints, for one prompt recorded from Python, how far the residual stream is from the recording
+/// after every layer, and how far every layer alone is on the recorded input to it.
+fn trace(engine: &Engine, path: &Path) -> Result<(), Failure> {
+    let path = path.to_path_buf();
+    let stages = engine.with_model(move |model| {
+        let (reference, _) = mlx_rt::load_safetensors(&path)?;
+        qwen35::trace::compare(model, &reference)
+    })?;
+    println!("| stage | largest value | difference, run from the tokens | difference, layer alone | elements differing, layer alone |");
+    println!("|---|---|---|---|---|");
+    for stage in stages {
+        let (alone, share) = match stage.alone {
+            Some((worst, share)) => (format!("{worst:.4}"), format!("{:.2}%", share * 100.0)),
+            None => (String::new(), String::new()),
+        };
+        println!("| {} | {:.2} | {:.4} | {alone} | {share} |", stage.name, stage.largest, stage.chained);
+    }
+    Ok(())
+}
+
 fn main() -> ExitCode {
     let outcome = (|| -> Result<bool, Failure> {
         let arguments = arguments()?;
@@ -176,9 +199,10 @@ fn main() -> ExitCode {
         let start = Instant::now();
         let engine = Engine::load(&dir)?;
         eprintln!("loaded the model in {:.1} s", start.elapsed().as_secs_f64());
-        match &arguments.check {
-            Some(reference) => check(&engine, &vocabulary, reference),
-            None => run(&engine, &vocabulary, &arguments).map(|_| true),
+        match (&arguments.check, &arguments.trace) {
+            (Some(reference), _) => check(&engine, &vocabulary, reference),
+            (None, Some(recording)) => trace(&engine, recording).map(|_| true),
+            (None, None) => run(&engine, &vocabulary, &arguments).map(|_| true),
         }
     })();
     match outcome {

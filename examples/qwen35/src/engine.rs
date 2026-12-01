@@ -5,7 +5,7 @@
 //! plain data: token ids in, a token id and numbers out.
 use std::path::{Path, PathBuf};
 
-use mlx_rt::{eval_all, Dtype, Owned, Result, Worker};
+use mlx_rt::{eval_all, memory, Dtype, Owned, Result, Worker};
 
 use crate::model::{Cache, Config, Model};
 
@@ -14,6 +14,8 @@ pub struct Engine {
     worker: Worker,
     model: Owned<Model>,
     config: Config,
+    /// The process's wired limit before this engine raised it
+    wired_before: usize,
 }
 
 /// The model's memory of one conversation.
@@ -33,10 +35,13 @@ impl Engine {
     /// Starts the worker thread and loads the model of `dir` on it.
     pub fn load(dir: &Path) -> Result<Engine> {
         let worker = Worker::spawn("qwen35")?;
+        // Keep what MLX holds resident while the engine lives, as mlx-lm does while it generates:
+        // otherwise the system may page the weights out between one token and the next.
+        let wired_before = worker.run(|| memory::set_wired_limit(memory::recommended_working_set()?))?;
         let dir: PathBuf = dir.to_path_buf();
         let model = worker.own(move || Model::from_dir(&dir))?;
         let config = worker.run_with(&model, |model| Ok(model.config.clone()))?;
-        Ok(Engine { worker, model, config })
+        Ok(Engine { worker, model, config, wired_before })
     }
 
     pub fn config(&self) -> &Config {
@@ -67,8 +72,26 @@ impl Engine {
         })
     }
 
+    /// Runs `job` on the worker with the model, for what the methods here do not cover.
+    pub fn with_model<T, F>(&self, job: F) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut Model) -> Result<T> + Send + 'static,
+    {
+        self.worker.run_with(&self.model, job)
+    }
+
     /// How many tokens the session has read.
     pub fn tokens_read(&self, session: &Session) -> Result<usize> {
         self.worker.run_with(&session.cache, |cache| Ok(cache.tokens()))
+    }
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        // on the worker, after every job queued so far: the limit is not to change under a
+        // computation that is still running
+        let before = self.wired_before;
+        let _ = self.worker.run(move || memory::set_wired_limit(before));
     }
 }

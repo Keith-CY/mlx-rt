@@ -72,3 +72,27 @@ pub fn set_cache_limit(bytes: usize) -> Result<usize> {
 pub fn set_wired_limit(bytes: usize) -> Result<usize> {
     swap(sys::mlx_set_wired_limit, bytes)
 }
+
+/// How many bytes the system recommends a process keep on the GPU at most. It is the largest
+/// value [`set_wired_limit`] takes, and what an engine sets that limit to while it generates, so
+/// the weights are not paged out between one token and the next.
+pub fn recommended_working_set() -> Result<usize> {
+    /// Frees mlx-c's table of device properties on every way out.
+    struct Info(sys::mlx_device_info);
+    impl Drop for Info {
+        fn drop(&mut self) {
+            unsafe { sys::mlx_device_info_free(self.0) };
+        }
+    }
+    install_handler();
+    let mut info = Info(unsafe { sys::mlx_device_info_new() });
+    let gpu = unsafe { sys::mlx_device_new_type(sys::mlx_device_type::MLX_GPU, 0) };
+    let status = unsafe { sys::mlx_device_info_get(&mut info.0, gpu) };
+    unsafe { sys::mlx_device_free(gpu) };
+    check(status)?;
+    let mut bytes = 0usize;
+    check(unsafe {
+        sys::mlx_device_info_get_size(&mut bytes, info.0, c"max_recommended_working_set_size".as_ptr())
+    })?;
+    Ok(bytes)
+}
