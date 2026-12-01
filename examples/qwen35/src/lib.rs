@@ -1,6 +1,6 @@
 //! Qwen3.5 text generation on top of `mlx-rt`: an example of the engine code the library is for.
 //!
-//! - [`model`]: the forward pass with its cache, and loading the quantized weights.
+//! - [`model`]: the forward pass with its cache, and loading the weights, quantized or plain.
 //! - [`chat`]: the tokenizer and the chat format.
 //! - [`engine`]: the model on a worker thread, driven from any other.
 //! - [`trace`]: the stream after every layer against a recording of the Python reference.

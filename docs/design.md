@@ -95,5 +95,22 @@ Issues other projects hit, and what is done about each here:
      state (`inputs=` and `outputs=` of the Python API), which exists for Python objects that a
      function mutates and which a Rust closure passes as arguments and results; and compiling
      functions with keyword arguments or gradients.
+   Milestone 4.6, loading helpers, for what the example wrote by hand for every layer: array
+   names put together with `format!`, and every array listed a second time to evaluate it.
+   - `Params` is a checkpoint (one or more safetensors files, or a model directory) as a tree
+     addressed by dotted path. A loader gets its subtree and takes `weight`; a missing array is
+     an error with the full path; `finish` is an error listing what nobody took, apart from
+     prefixes declared as ignored. Weights that are misnamed or unknown to the code fail the load.
+   - `Linear` and `Embedding` are plain or quantized according to whether the checkpoint has
+     `scales` for them, which is how mlx-lm decides. How a layer is packed comes from the
+     `quantization` entry of `config.json`, with its per-layer entries, and is checked against
+     the arrays' shapes and element types. Left unread, as an error for the layer concerned:
+     `global_scale`, layers that quantize their input, and the older `quantization_config`
+     formats mlx-lm converts on load.
+   - `Parameters` is a trait with one required method that visits `(name, &Array)`. It is
+     written by hand, one line per field; a derive macro would need a proc-macro crate and was
+     left for when the hand-written form is felt.
+   - Not a module system: no registry of layers, no training state, no gradients. The helpers
+     load and hold weights for inference and stay on their thread like the arrays.
 5. First runtime capability: yielding and priorities between models and requests on the GPU.
 6. Second: zero-copy hand-over between MLX arrays and Core ML.
