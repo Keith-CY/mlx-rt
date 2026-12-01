@@ -33,4 +33,7 @@ The first build compiles MLX from source and takes several minutes.
 
 ## License
 
-MIT. MLX and mlx-c are MIT licensed by Apple Inc.; see `vendor/`.
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT), at your option.
+Contributions are accepted under the same terms.
+
+MLX and mlx-c are MIT licensed by Apple Inc.; see `vendor/`.
