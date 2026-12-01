@@ -1,0 +1,4 @@
+# The widths the code was written to: lines up to 120 columns, and a call or a struct literal kept on
+# one line whenever it fits.
+max_width = 120
+use_small_heuristics = "Max"
