@@ -338,3 +338,14 @@ fn waiting_inside_a_job_for_the_same_worker_is_an_error_not_a_hang() {
     let other = Worker::spawn("other").unwrap();
     assert_eq!(worker.run(move || other.run(|| forward(0.0))).unwrap(), forward(0.0).unwrap());
 }
+
+#[test]
+fn a_job_reports_a_failure_of_its_own() {
+    let worker = Worker::spawn("own-errors").unwrap();
+    // not an MLX call that failed: the job itself says what is wrong
+    let failed = worker.run(|| -> mlx_rt::Result<()> { Err(mlx_rt::Error::new("no weight named lm_head")) });
+    assert_eq!(failed.unwrap_err().message(), "no weight named lm_head");
+    let none = worker.own(|| -> mlx_rt::Result<Model> { Err(mlx_rt::Error::new(String::from("not a model"))) });
+    assert_eq!(none.unwrap_err().to_string(), "not a model");
+    assert_eq!(worker.run(|| forward(1.0)).unwrap().len(), 9);
+}

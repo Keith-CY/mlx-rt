@@ -2,7 +2,7 @@
 use mlx_rt_sys as sys;
 
 use crate::array::Array;
-use crate::error::{c_string, Result};
+use crate::error::{c_string, Error, Result};
 use crate::shape::ArrayList;
 
 type Unary = unsafe extern "C" fn(*mut sys::mlx_array, sys::mlx_array, sys::mlx_stream) -> i32;
@@ -49,6 +49,33 @@ impl Array {
     /// Element-wise quotient. Integers divide to a float32 result.
     pub fn div(&self, other: &Array) -> Result<Array> {
         self.binary(other, sys::mlx_divide)
+    }
+
+    /// `log(exp(a) + exp(b))` per element, computed without overflow. With `b` zero this is the
+    /// softplus function, `log(1 + exp(a))`.
+    pub fn logaddexp(&self, other: &Array) -> Result<Array> {
+        self.binary(other, sys::mlx_logaddexp)
+    }
+
+    /// Every element times `factor`, in this array's element type. [`Array::mul`] with a float32
+    /// scalar turns a float16 or bfloat16 array into float32; here the factor is converted to the
+    /// array's type first, so a model that runs in half precision stays there.
+    pub fn mul_scalar(&self, factor: f32) -> Result<Array> {
+        self.mul(&self.scalar_like(factor)?)
+    }
+
+    /// Every element plus `amount`, in this array's element type; see [`Array::mul_scalar`].
+    pub fn add_scalar(&self, amount: f32) -> Result<Array> {
+        self.add(&self.scalar_like(amount)?)
+    }
+
+    /// `value` as a zero-dimensional array of this array's element type.
+    fn scalar_like(&self, value: f32) -> Result<Array> {
+        let scalar = Array::scalar(value)?;
+        match self.dtype() {
+            Some(dtype) => scalar.astype(dtype),
+            None => Err(Error::new("scalar arithmetic on an array of an element type that is not listed")),
+        }
     }
 
     /// Matrix product.
@@ -230,4 +257,24 @@ pub fn einsum(subscripts: &str, operands: &[&Array]) -> Result<Array> {
     let subscripts = c_string(subscripts)?;
     let list = ArrayList::of(operands);
     Array::build(|res, s| unsafe { sys::mlx_einsum(res, subscripts.as_ptr(), list.raw, s) })
+}
+
+/// One-dimensional convolution of `input`, shaped `[batch, length, channels]`, with `weight`,
+/// shaped `[out_channels, kernel, channels / groups]`. The channels are the last axis, not the
+/// second as in PyTorch.
+///
+/// `padding` zeros are added at both ends of the length axis. With `groups` the channels are cut
+/// into that many runs, each convolved with its own share of the output channels; `groups` equal
+/// to the number of channels is a depthwise convolution.
+pub fn conv1d(
+    input: &Array,
+    weight: &Array,
+    stride: i32,
+    padding: i32,
+    dilation: i32,
+    groups: i32,
+) -> Result<Array> {
+    Array::build(|res, s| unsafe {
+        sys::mlx_conv1d(res, input.raw, weight.raw, stride, padding, dilation, groups, s)
+    })
 }

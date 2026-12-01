@@ -162,6 +162,13 @@ impl Array {
         Array::build(|res, s| unsafe { sys::mlx_triu(res, self.raw, k, s) })
     }
 
+    /// The same values in a buffer of their own, laid out in row-major order. A slice shares the
+    /// buffer of the array it was cut from and keeps all of it alive; a cache that holds on to the
+    /// last few positions of a long array copies them out with this.
+    pub fn contiguous(&self) -> Result<Array> {
+        Array::build(|res, s| unsafe { sys::mlx_contiguous(res, self.raw, false, s) })
+    }
+
     /// This array repeated to fill a larger shape, by the usual broadcasting rules. No values are
     /// copied.
     pub fn broadcast_to(&self, shape: &[i32]) -> Result<Array> {

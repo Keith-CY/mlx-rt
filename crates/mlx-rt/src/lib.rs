@@ -40,7 +40,7 @@ pub use array::Array;
 pub use dtype::{Dtype, Element};
 pub use eval::{async_eval, eval_all};
 pub use io::{load_safetensors, save_safetensors, version};
-pub use ops::{einsum, where_};
+pub use ops::{conv1d, einsum, where_};
 pub use quant::{dequantize, quantize, quantized_matmul, Quantization};
 pub use shape::{concatenate, stack};
 pub use worker::{Owned, Ticket, Worker};

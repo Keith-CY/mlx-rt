@@ -239,3 +239,15 @@ fn tril_and_triu_keep_one_side_of_a_diagonal() {
     // one dimension is not a matrix
     assert!(Array::from_i32(&[1, 2], &[2]).unwrap().tril(0).is_err());
 }
+
+#[test]
+fn contiguous_copies_a_view_into_its_own_buffer() {
+    let a = two_by_three();
+    // the last column of the transpose: a view with a stride and an offset into the buffer of `a`
+    let view = a.transpose().unwrap().slice_axis(0, 1, 3, 1).unwrap();
+    let copy = view.contiguous().unwrap();
+    assert_eq!(copy.shape(), vec![2, 2]);
+    assert_eq!(copy.dtype(), Some(Dtype::Int32));
+    assert_eq!(copy.to_vec_i32().unwrap(), vec![2, 5, 3, 6]);
+    assert_eq!(copy.to_vec_i32().unwrap(), view.to_vec_i32().unwrap());
+}
