@@ -1,3 +1,5 @@
+use std::f32::consts::{E, LN_2, SQRT_2};
+
 use mlx_rt::{einsum, where_, Array, Dtype};
 
 fn floats(values: &[f32]) -> Array {
@@ -49,13 +51,13 @@ fn neg_negates() {
 
 #[test]
 fn exp_and_log() {
-    assert_close(&floats(&[0.0, 1.0, -1.0]).exp().unwrap(), &[1.0, 2.7182818, 0.36787944]);
-    assert_close(&floats(&[1.0, 2.0, 0.5]).log().unwrap(), &[0.0, 0.6931472, -0.6931472]);
+    assert_close(&floats(&[0.0, 1.0, -1.0]).exp().unwrap(), &[1.0, E, 0.36787944]);
+    assert_close(&floats(&[1.0, 2.0, 0.5]).log().unwrap(), &[0.0, LN_2, -LN_2]);
 }
 
 #[test]
 fn sqrt_and_rsqrt() {
-    assert_close(&floats(&[4.0, 9.0, 2.0]).sqrt().unwrap(), &[2.0, 3.0, 1.4142135]);
+    assert_close(&floats(&[4.0, 9.0, 2.0]).sqrt().unwrap(), &[2.0, 3.0, SQRT_2]);
     assert_close(&floats(&[4.0, 16.0, 0.25]).rsqrt().unwrap(), &[0.5, 0.25, 2.0]);
 }
 
@@ -240,7 +242,7 @@ fn topk_keeps_the_largest() {
 #[test]
 fn logsumexp_is_the_log_of_the_summed_exponentials() {
     // rows [0, ln 3] and [ln 2, ln 2]: sums 4 and 4
-    let a = Array::from_f32(&[0.0, 1.0986123, 0.6931472, 0.6931472], &[2, 2]).unwrap();
+    let a = Array::from_f32(&[0.0, 1.0986123, LN_2, LN_2], &[2, 2]).unwrap();
     assert_close(&a.logsumexp(Some(-1), false).unwrap(), &[1.3862944, 1.3862944]);
     let kept = a.logsumexp(Some(0), true).unwrap();
     assert_eq!(kept.shape(), vec![1, 2]);
