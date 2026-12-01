@@ -18,6 +18,11 @@ fn main() {
         );
     }
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed={}", root.join("patches").display());
+
+    // mlx-c is built from a patched copy, so the submodule's working tree stays clean
+    let out = PathBuf::from(env::var("OUT_DIR").unwrap());
+    let mlx_c = patched_copy(&mlx_c, &root.join("patches/mlx-c"), &out.join("mlx-c"));
     println!("cargo:rerun-if-changed={}", mlx_c.join("mlx/c").display());
     println!("cargo:rerun-if-env-changed=MLX_RS_METAL_JIT");
 
@@ -59,6 +64,31 @@ fn main() {
         .generate()
         .expect("bindgen over mlx/c/mlx.h");
     bindings
-        .write_to_file(PathBuf::from(env::var("OUT_DIR").unwrap()).join("bindings.rs"))
+        .write_to_file(out.join("bindings.rs"))
         .unwrap();
+}
+
+/// Copies `source` to `target` and applies every `*.patch` in `patches`, in name order.
+/// These are the places where mlx-c has not caught up with the pinned MLX.
+fn patched_copy(source: &std::path::Path, patches: &std::path::Path, target: &std::path::Path) -> PathBuf {
+    use std::process::Command;
+    let _ = std::fs::remove_dir_all(target);
+    let copied = Command::new("cp").arg("-R").arg(source).arg(target).status().expect("cp");
+    assert!(copied.success(), "copying {} failed", source.display());
+    let _ = std::fs::remove_file(target.join(".git"));
+    let mut files: Vec<PathBuf> = std::fs::read_dir(patches)
+        .map(|dir| dir.filter_map(|e| e.ok()).map(|e| e.path()).collect())
+        .unwrap_or_default();
+    files.retain(|p| p.extension().is_some_and(|e| e == "patch"));
+    files.sort();
+    for patch in files {
+        let applied = Command::new("patch")
+            .args(["-p1", "--forward", "--silent", "-i"])
+            .arg(&patch)
+            .current_dir(target)
+            .status()
+            .expect("patch");
+        assert!(applied.success(), "{} does not apply to the pinned mlx-c", patch.display());
+    }
+    target.to_path_buf()
 }
