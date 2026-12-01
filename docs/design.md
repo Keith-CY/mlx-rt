@@ -73,5 +73,18 @@ Issues other projects hit, and what is done about each here:
    missing: `compile`, to fuse a chain of small operations into one kernel; writing into a slice of
    an array, for a KV cache that is allocated once; `synchronize`; making one `Owned` value from
    another.
+   Milestone 4.5 closes the two that cost speed, one at a time:
+   - `Compiled` is `mx.compile`: a Rust closure from arrays to arrays that MLX traces once per kind
+     of input and replays as fused kernels. MLX keeps the recordings per thread, so a `Compiled` is
+     not `Send`, like an array, and lives with the model on its `Worker`; for the same reason the
+     closure does not have to be `Send`. An error the closure returns comes back from the call as
+     it is, and a panic inside it is caught at the C boundary and comes back as an error. The
+     example compiles the element-wise chains mlx-lm compiles: the activations and the fade gate
+     of the gated delta layers. Left out: the process-wide switches (`enable_compile`,
+     `disable_compile`, the compile mode), because the safe API has no process-wide mutable
+     defaults and the `MLX_DISABLE_COMPILE` environment variable does for debugging; declared
+     state (`inputs=` and `outputs=` of the Python API), which exists for Python objects that a
+     function mutates and which a Rust closure passes as arguments and results; and compiling
+     functions with keyword arguments or gradients.
 5. First runtime capability: yielding and priorities between models and requests on the GPU.
 6. Second: zero-copy hand-over between MLX arrays and Core ML.

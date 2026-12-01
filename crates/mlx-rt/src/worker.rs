@@ -271,7 +271,7 @@ fn borrow<S: 'static>(slots: &mut Slots, slot: u64) -> Result<&mut S> {
     slots.get_mut(&slot).and_then(|value| value.downcast_mut::<S>()).ok_or_else(missing)
 }
 
-fn panic_text(panic: &(dyn Any + Send)) -> &str {
+pub(crate) fn panic_text(panic: &(dyn Any + Send)) -> &str {
     if let Some(text) = panic.downcast_ref::<&str>() {
         text
     } else if let Some(text) = panic.downcast_ref::<String>() {

@@ -19,8 +19,8 @@ use std::path::Path;
 
 use mlx_rt::fast::{gated_delta_update, rms_norm, rope, scaled_dot_product_attention, Mask};
 use mlx_rt::{
-    concatenate, conv1d, dequantize, eval_all, load_safetensors, quantized_matmul, Array, Dtype, Error, Quantization,
-    Result,
+    concatenate, conv1d, dequantize, eval_all, load_safetensors, quantized_matmul, Array, Compiled, Dtype, Error,
+    Quantization, Result,
 };
 use serde_json::Value;
 
@@ -150,6 +150,48 @@ pub fn token_ids(tokens: &[i32]) -> Result<Array> {
 /// `x * sigmoid(x)`.
 fn silu(x: &Array) -> Result<Array> {
     x.mul(&x.sigmoid()?)
+}
+
+/// The element-wise chains of a layer, each compiled so that it runs as one kernel instead of one
+/// per operation. They are the ones mlx-lm compiles (`swiglu` and `precise_swiglu` in
+/// `activations.py`, `compute_g` in `gated_delta.py`, and `silu` in MLX's `nn`), all without a
+/// fixed shape: one recording serves a prompt of any length and every decode step.
+///
+/// One set per model, shared by its layers. Like the arrays it belongs to the thread that made it.
+#[derive(Clone)]
+struct Fused {
+    /// `silu(x)`
+    silu: Compiled,
+    /// `silu(gate) * x`: the gated MLP's activation
+    swiglu: Compiled,
+    /// `silu(gate) * x` computed in float32 and brought back to the element type of `gate`
+    precise_swiglu: Compiled,
+    /// `exp(fade * softplus(a + dt_bias))` for the inputs `a, dt_bias, zero, fade`: how much of a
+    /// gated delta layer's memory stays
+    stay: Compiled,
+}
+
+impl Fused {
+    fn new() -> Result<Fused> {
+        Ok(Fused {
+            silu: Compiled::shapeless(|inputs| Ok(vec![silu(&inputs[0])?]))?,
+            swiglu: Compiled::shapeless(|inputs| Ok(vec![silu(&inputs[0])?.mul(&inputs[1])?]))?,
+            precise_swiglu: Compiled::shapeless(|inputs| {
+                let (gate, x) = (&inputs[0], &inputs[1]);
+                let dtype = gate.dtype().ok_or_else(|| Error::new("the gate has no usable element type"))?;
+                Ok(vec![silu(&gate.astype(Dtype::Float32)?)?.mul(&x.astype(Dtype::Float32)?)?.astype(dtype)?])
+            })?,
+            stay: Compiled::shapeless(|inputs| {
+                let (a, dt_bias, zero, fade) = (&inputs[0], &inputs[1], &inputs[2], &inputs[3]);
+                Ok(vec![fade.mul(&a.add(dt_bias)?.logaddexp(zero)?)?.exp()?])
+            })?,
+        })
+    }
+}
+
+/// Calls a compiled function that has one output.
+fn fused(function: &Compiled, inputs: &[&Array]) -> Result<Array> {
+    function.call(inputs)?.pop().ok_or_else(|| Error::new("a compiled function returned nothing"))
 }
 
 /// A matrix stored quantized, with a scale and a bias for every group of elements.
@@ -367,10 +409,11 @@ pub struct GatedDelta {
     eps: f32,
     /// The eps of the reference's unit-length normalization, in the terms of rms_norm
     norm_eps: f32,
+    fused: Fused,
 }
 
 impl GatedDelta {
-    fn load(weights: &mut Weights, name: &str, config: &Config) -> Result<GatedDelta> {
+    fn load(weights: &mut Weights, name: &str, config: &Config, fused: &Fused) -> Result<GatedDelta> {
         let scheme = config.quantization;
         if config.delta_value_heads % config.delta_key_heads != 0 {
             return Err(Error::new("the value heads of a gated delta layer must be a multiple of its key heads"));
@@ -401,6 +444,7 @@ impl GatedDelta {
             value_dim: config.delta_value_dim,
             kernel: config.conv_kernel,
             eps: config.norm_eps,
+            fused: fused.clone(),
         })
     }
 
@@ -425,7 +469,7 @@ impl GatedDelta {
         };
         // a copy, so the cache does not keep the whole prompt's projection alive
         cache.conv = Some(conv_input.slice_axis(1, -keep, keep + length, 1)?.contiguous()?);
-        let mixed = silu(&conv1d(&conv_input, &self.conv, 1, 0, 1, channels)?)?;
+        let mixed = fused(&self.fused.silu, &[&conv1d(&conv_input, &self.conv, 1, 0, 1, channels)?])?;
 
         let parts = mixed.split_at(&[keys_width, 2 * keys_width], -1)?;
         let [q, k, v]: [Array; 3] =
@@ -438,8 +482,7 @@ impl GatedDelta {
         let k = rms_norm(&k, None, self.norm_eps)?.mul(&self.k_scale)?;
 
         // how much of the memory stays, in (0, 1): exp(-exp(A_log) * softplus(a + dt_bias))
-        let softplus = a.add(&self.dt_bias)?.logaddexp(&self.zero)?;
-        let stay = self.fade.mul(&softplus)?.exp()?;
+        let stay = fused(&self.fused.stay, &[&a, &self.dt_bias, &self.zero, &self.fade])?;
         // the step size of the correction
         let step = b.sigmoid()?;
 
@@ -449,7 +492,7 @@ impl GatedDelta {
 
         // normalized per head, and gated by the fourth projection in float32
         let normed = rms_norm(&read, Some(&self.norm), self.eps)?;
-        let gated = silu(&z.astype(Dtype::Float32)?)?.mul(&normed.astype(Dtype::Float32)?)?.astype(dtype)?;
+        let gated = fused(&self.fused.precise_swiglu, &[&z, &normed])?;
         self.out_proj.linear(&gated.reshape(&[batch, length, -1])?)
     }
 
@@ -467,19 +510,21 @@ struct Mlp {
     gate_proj: Packed,
     up_proj: Packed,
     down_proj: Packed,
+    fused: Fused,
 }
 
 impl Mlp {
-    fn load(weights: &mut Weights, name: &str, scheme: Quantization) -> Result<Mlp> {
+    fn load(weights: &mut Weights, name: &str, scheme: Quantization, fused: &Fused) -> Result<Mlp> {
         Ok(Mlp {
             gate_proj: Packed::load(weights, &format!("{name}.gate_proj"), scheme)?,
             up_proj: Packed::load(weights, &format!("{name}.up_proj"), scheme)?,
             down_proj: Packed::load(weights, &format!("{name}.down_proj"), scheme)?,
+            fused: fused.clone(),
         })
     }
 
     fn forward(&self, x: &Array) -> Result<Array> {
-        self.down_proj.linear(&silu(&self.gate_proj.linear(x)?)?.mul(&self.up_proj.linear(x)?)?)
+        self.down_proj.linear(&fused(&self.fused.swiglu, &[&self.gate_proj.linear(x)?, &self.up_proj.linear(x)?])?)
     }
 }
 
@@ -499,17 +544,17 @@ pub struct Layer {
 }
 
 impl Layer {
-    fn load(weights: &mut Weights, index: i32, config: &Config) -> Result<Layer> {
+    fn load(weights: &mut Weights, index: i32, config: &Config, fused: &Fused) -> Result<Layer> {
         let name = format!("language_model.model.layers.{index}");
         let mixer = match config.is_delta(index) {
-            true => Mixer::Delta(GatedDelta::load(weights, &format!("{name}.linear_attn"), config)?),
+            true => Mixer::Delta(GatedDelta::load(weights, &format!("{name}.linear_attn"), config, fused)?),
             false => Mixer::Attention(Attention::load(weights, &format!("{name}.self_attn"), config)?),
         };
         Ok(Layer {
             mixer,
             input_norm: weights.take(&format!("{name}.input_layernorm.weight"))?,
             post_norm: weights.take(&format!("{name}.post_attention_layernorm.weight"))?,
-            mlp: Mlp::load(weights, &format!("{name}.mlp"), config.quantization)?,
+            mlp: Mlp::load(weights, &format!("{name}.mlp"), config.quantization, fused)?,
             eps: config.norm_eps,
         })
     }
@@ -551,10 +596,11 @@ impl Model {
     /// [`Model::read_weights`].
     pub fn new(config: &Config, weights: &mut Weights) -> Result<Model> {
         let scheme = config.quantization;
+        let fused = Fused::new()?;
         Ok(Model {
             config: config.clone(),
             embedding: Packed::load(weights, "language_model.model.embed_tokens", scheme)?,
-            layers: (0..config.layers).map(|index| Layer::load(weights, index, config)).collect::<Result<_>>()?,
+            layers: (0..config.layers).map(|index| Layer::load(weights, index, config, &fused)).collect::<Result<_>>()?,
             norm: weights.take("language_model.model.norm.weight")?,
             head: Packed::load(weights, "language_model.lm_head", scheme)?,
         })
