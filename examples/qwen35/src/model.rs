@@ -572,6 +572,10 @@ impl Parameters for Layer {
     }
 }
 
+/// What [`Model::hidden_with_boundaries`] calls after each layer: the layer's index, then the
+/// arrays the pass has built up to there (the layer's cache state and the stream).
+pub type Boundary<'a> = &'a mut dyn FnMut(usize, &[&Array]) -> Result<()>;
+
 pub struct Model {
     pub config: Config,
     embedding: Embedding,
@@ -640,7 +644,23 @@ impl Model {
     ///
     /// The ids are an array rather than numbers so that a step can start from the token the step
     /// before picked while that one is still being computed.
-    pub fn hidden(&self, ids: &Array, cache: &mut Cache, mut trace: Option<&mut Vec<Array>>) -> Result<Array> {
+    pub fn hidden(&self, ids: &Array, cache: &mut Cache, trace: Option<&mut Vec<Array>>) -> Result<Array> {
+        self.hidden_with_boundaries(ids, cache, trace, None)
+    }
+
+    /// [`Model::hidden`] with a call at every layer boundary: after layer `index` has been built,
+    /// `boundary(index, arrays)` gets the stream as that layer leaves it and what the layer wrote
+    /// to its part of the cache. Evaluating them there computes the pass so far and leaves the GPU
+    /// idle before the next layer is built, which is where a forward pass could let other work
+    /// in. Nothing in the example uses it: a pass is evaluated once, at its end. It is here for
+    /// `sched_bench`, which measures what evaluating at every boundary costs.
+    pub fn hidden_with_boundaries(
+        &self,
+        ids: &Array,
+        cache: &mut Cache,
+        mut trace: Option<&mut Vec<Array>>,
+        mut boundary: Option<Boundary<'_>>,
+    ) -> Result<Array> {
         if cache.layers.len() != self.layers.len() {
             return Err(Error::new("the cache was made for a model with another number of layers"));
         }
@@ -651,9 +671,14 @@ impl Model {
         };
         let mut h = self.embed(ids)?;
         record(&h);
-        for (layer, state) in self.layers.iter().zip(&mut cache.layers) {
+        for (index, (layer, state)) in self.layers.iter().zip(&mut cache.layers).enumerate() {
             h = layer.forward(&h, state)?;
             record(&h);
+            if let Some(boundary) = boundary.as_mut() {
+                let mut built = state.arrays();
+                built.push(&h);
+                boundary(index, &built)?;
+            }
         }
         cache.tokens += ids.shape()[1] as usize;
         let h = rms_norm(&h, Some(&self.norm), self.config.norm_eps)?;
@@ -672,6 +697,13 @@ impl Model {
     /// predict tokens that are already known.
     pub fn next_logits(&self, ids: &Array, cache: &mut Cache) -> Result<Array> {
         let hidden = self.hidden(ids, cache, None)?;
+        self.logits(&hidden.at(1, -1)?)
+    }
+
+    /// [`Model::next_logits`] with a call at every layer boundary; see
+    /// [`Model::hidden_with_boundaries`].
+    pub fn next_logits_with_boundaries(&self, ids: &Array, cache: &mut Cache, boundary: Boundary<'_>) -> Result<Array> {
+        let hidden = self.hidden_with_boundaries(ids, cache, None, Some(boundary))?;
         self.logits(&hidden.at(1, -1)?)
     }
 }
