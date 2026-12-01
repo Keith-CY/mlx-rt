@@ -24,9 +24,9 @@ import mlx_lm
 OUT = pathlib.Path(__file__).resolve().parent.parent / "reference/qwen35-9b-4bit.json"
 
 PROMPTS = [
-    ("chinese", "用一句话介绍一下长城。"),
+    ("chinese", "用三句话介绍一下长城。"),
     ("english", "Why is the sky blue? Answer in one sentence."),
-    ("list", "List three fruits that are red, one per line."),
+    ("list", "List five animals that live in the ocean, each with one short fact."),
 ]
 MAX_TOKENS = 32
 TOP = 20
