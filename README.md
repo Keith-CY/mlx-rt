@@ -50,6 +50,10 @@ cargo run --release -p qwen35 -- --check examples/qwen35/reference/qwen35-9b-4bi
 It is an example, not an engine: one user message per run, the chat template written out by hand for
 that case with thinking switched off (no Jinja), greedy decoding only, text only.
 
+The same package has `sched_bench`, which measures on that model what the scheduling runtime's design
+depends on: how long decode steps and prefill chunks are, what shorter ones cost, and what two threads on
+the GPU do to each other. See [docs/sched-bench.md](docs/sched-bench.md).
+
 ## License
 
 Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT), at your option.
