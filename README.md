@@ -14,8 +14,9 @@ MLX for people who build inference engines, in Rust.
 
 Status: early. What is there: the build of the pinned core, raw bindings (`mlx-rt-sys`), and the safe API
 (`mlx-rt`) up to what a language model's forward pass needs: arrays, error handling, the operations, weight
-loading, compiled functions (`mx.compile`), and a worker thread that owns a model's arrays and takes jobs
-from other threads. An example outside the library, `examples/qwen35`, runs a real model with it and is
+loading, compiled functions (`mx.compile`), a worker thread that owns a model's arrays and takes jobs
+from other threads, and helpers for loading a model from a checkpoint: its arrays as a tree, and linear
+and embedding layers that read plain or quantized weights as the checkpoint has them. An example outside the library, `examples/qwen35`, runs a real model with it and is
 checked against mlx-lm. The scheduling runtime is not started. See [docs/design.md](docs/design.md) for where it is going.
 
 Not affiliated with Apple or the MLX project. The crates are `mlx-rt` and `mlx-rt-sys`. The crate named `mlx-rs` on crates.io is a different,

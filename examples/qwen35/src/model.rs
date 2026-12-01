@@ -10,18 +10,19 @@
 //! The model is a stack of layers on a residual stream. Three layers out of four mix positions
 //! with a "gated delta" rule: a recurrence over a fixed-size state, linear in the length of the
 //! text. Every fourth layer is ordinary causal attention with rotary positions. Each layer then
-//! has a gated MLP. All matrices are stored quantized; the vision tower in the checkpoint is not
-//! loaded.
+//! has a gated MLP. The matrices are read as the checkpoint has them, quantized or plain; the vision
+//! tower in the checkpoint is not loaded.
+//!
+//! Loading uses the library's helpers: every loader gets its own subtree of the checkpoint as a
+//! [`Params`] and takes its arrays from it by their short names, [`Linear`] and [`Embedding`] read
+//! a layer in whichever form it is stored, and each struct lists its arrays once, in its
+//! [`Parameters`] implementation.
 //!
 //! One sequence at a time: the batch axis is there and has length one.
-use std::collections::HashMap;
 use std::path::Path;
 
 use mlx_rt::fast::{gated_delta_update, rms_norm, rope, scaled_dot_product_attention, Mask};
-use mlx_rt::{
-    concatenate, conv1d, dequantize, eval_all, load_safetensors, quantized_matmul, Array, Compiled, Dtype, Error,
-    Quantization, Result,
-};
+use mlx_rt::{concatenate, conv1d, Array, Compiled, Dtype, Embedding, Error, Linear, Parameters, Params, Result};
 use serde_json::Value;
 
 /// The numbers of `config.json` the text model depends on.
@@ -44,12 +45,12 @@ pub struct Config {
     pub delta_key_dim: i32,
     pub delta_value_dim: i32,
     pub conv_kernel: i32,
-    pub quantization: Quantization,
 }
 
 impl Config {
     /// Reads the text of a `config.json`. The text model's numbers are under `text_config` when
-    /// the checkpoint has a vision tower as well, at the top level when it has not.
+    /// the checkpoint has a vision tower as well, at the top level when it has not. How the
+    /// weights are quantized is not read here: [`Params::from_dir`] reads that part.
     pub fn from_json(text: &str) -> Result<Config> {
         let root: Value = serde_json::from_str(text).map_err(|e| Error::new(format!("config.json: {e}")))?;
         let model = root.get("text_config").unwrap_or(&root);
@@ -67,15 +68,6 @@ impl Config {
             None | Some("default") => {}
             Some(other) => return Err(Error::new(format!("config.json: rotary encoding of type {other}"))),
         }
-        let quantization = &root["quantization"];
-        if quantization["mode"].as_str().unwrap_or("affine") != "affine" {
-            return Err(Error::new("config.json: only affine quantization is read here"));
-        }
-        let packed = |key: &str| -> Result<i32> {
-            quantization[key].as_i64().map(|v| v as i32).ok_or_else(|| {
-                Error::new(format!("config.json: no quantization.{key}; plain weights are not read here"))
-            })
-        };
         let heads = int("num_attention_heads")?;
         let hidden_size = int("hidden_size")?;
         let head_dim = match model["head_dim"].as_i64() {
@@ -99,45 +91,12 @@ impl Config {
             delta_key_dim: int("linear_key_head_dim")?,
             delta_value_dim: int("linear_value_head_dim")?,
             conv_kernel: int("linear_conv_kernel_dim")?,
-            quantization: Quantization::Affine { group_size: packed("group_size")?, bits: packed("bits")? },
         })
     }
 
     /// Whether layer `index` is a gated delta layer rather than attention.
     pub fn is_delta(&self, index: i32) -> bool {
         (index + 1) % self.full_attention_interval != 0
-    }
-}
-
-/// The arrays of a checkpoint by name. Building the model takes them out one by one.
-pub struct Weights {
-    arrays: HashMap<String, Array>,
-}
-
-impl Weights {
-    pub fn new(arrays: HashMap<String, Array>) -> Weights {
-        Weights { arrays }
-    }
-
-    /// Every `.safetensors` file of a model directory. Nothing is read from disk beyond the
-    /// headers until an array is used, so the vision tower costs nothing.
-    pub fn from_dir(dir: &Path) -> Result<Weights> {
-        let listing = std::fs::read_dir(dir).map_err(|e| Error::new(format!("{}: {e}", dir.display())))?;
-        let mut arrays = HashMap::new();
-        for entry in listing {
-            let path = entry.map_err(|e| Error::new(format!("{}: {e}", dir.display())))?.path();
-            if path.extension().is_some_and(|e| e == "safetensors") {
-                arrays.extend(load_safetensors(&path)?.0);
-            }
-        }
-        if arrays.is_empty() {
-            return Err(Error::new(format!("{} has no .safetensors file", dir.display())));
-        }
-        Ok(Weights { arrays })
-    }
-
-    fn take(&mut self, name: &str) -> Result<Array> {
-        self.arrays.remove(name).ok_or_else(|| Error::new(format!("the checkpoint has no array named {name}")))
     }
 }
 
@@ -191,44 +150,6 @@ impl Fused {
 /// Calls a compiled function that has one output.
 fn fused(function: &Compiled, inputs: &[&Array]) -> Result<Array> {
     function.call(inputs)?.pop().ok_or_else(|| Error::new("a compiled function returned nothing"))
-}
-
-/// A matrix stored quantized, with a scale and a bias for every group of elements.
-struct Packed {
-    weight: Array,
-    scales: Array,
-    biases: Array,
-    scheme: Quantization,
-}
-
-impl Packed {
-    fn load(weights: &mut Weights, name: &str, scheme: Quantization) -> Result<Packed> {
-        Ok(Packed {
-            weight: weights.take(&format!("{name}.weight"))?,
-            scales: weights.take(&format!("{name}.scales"))?,
-            biases: weights.take(&format!("{name}.biases"))?,
-            scheme,
-        })
-    }
-
-    /// `x @ W^T`: a linear layer without a bias vector, which none of this model's layers has.
-    fn linear(&self, x: &Array) -> Result<Array> {
-        quantized_matmul(x, &self.weight, &self.scales, Some(&self.biases), true, self.scheme)
-    }
-
-    /// The rows of the matrix picked by `ids`, unpacked: an embedding table.
-    fn rows(&self, ids: &Array) -> Result<Array> {
-        dequantize(
-            &self.weight.take(ids, 0)?,
-            &self.scales.take(ids, 0)?,
-            Some(&self.biases.take(ids, 0)?),
-            self.scheme,
-        )
-    }
-
-    fn arrays(&self) -> [&Array; 3] {
-        [&self.weight, &self.scales, &self.biases]
-    }
 }
 
 /// What a gated delta layer carries from one call to the next.
@@ -324,29 +245,38 @@ impl Cache {
     pub fn layer_mut(&mut self, index: usize) -> Option<&mut LayerCache> {
         self.layers.get_mut(index)
     }
+}
 
-    /// The arrays it holds, to evaluate after a step: left lazy, each would keep the graph of
-    /// every step before it alive.
-    pub fn arrays(&self) -> Vec<&Array> {
-        let mut out = Vec::new();
-        for layer in &self.layers {
-            let pair = match layer {
-                LayerCache::Delta(state) => [&state.conv, &state.memory],
-                LayerCache::Attention(kv) => [&kv.keys, &kv.values],
-            };
-            out.extend(pair.into_iter().flatten());
+/// The arrays a cache holds, which a step evaluates when it is done (`cache.arrays()`): left lazy,
+/// each would keep the graph of every step before it alive.
+impl Parameters for Cache {
+    fn parameters<'a>(&'a self, visit: &mut dyn FnMut(&str, &'a Array)) {
+        self.layers.parameters(visit);
+    }
+}
+
+impl Parameters for LayerCache {
+    fn parameters<'a>(&'a self, visit: &mut dyn FnMut(&str, &'a Array)) {
+        match self {
+            LayerCache::Delta(state) => {
+                state.conv.parameters_under("conv", visit);
+                state.memory.parameters_under("memory", visit);
+            }
+            LayerCache::Attention(kv) => {
+                kv.keys.parameters_under("keys", visit);
+                kv.values.parameters_under("values", visit);
+            }
         }
-        out
     }
 }
 
 /// Causal attention with grouped keys and values, a per-feature gate on its output, and rotary
 /// positions on the first features of every head.
 pub struct Attention {
-    q_proj: Packed,
-    k_proj: Packed,
-    v_proj: Packed,
-    o_proj: Packed,
+    q_proj: Linear,
+    k_proj: Linear,
+    v_proj: Linear,
+    o_proj: Linear,
     q_norm: Array,
     k_norm: Array,
     heads: i32,
@@ -358,15 +288,14 @@ pub struct Attention {
 }
 
 impl Attention {
-    fn load(weights: &mut Weights, name: &str, config: &Config) -> Result<Attention> {
-        let scheme = config.quantization;
+    fn load(params: &Params, config: &Config) -> Result<Attention> {
         Ok(Attention {
-            q_proj: Packed::load(weights, &format!("{name}.q_proj"), scheme)?,
-            k_proj: Packed::load(weights, &format!("{name}.k_proj"), scheme)?,
-            v_proj: Packed::load(weights, &format!("{name}.v_proj"), scheme)?,
-            o_proj: Packed::load(weights, &format!("{name}.o_proj"), scheme)?,
-            q_norm: weights.take(&format!("{name}.q_norm.weight"))?,
-            k_norm: weights.take(&format!("{name}.k_norm.weight"))?,
+            q_proj: Linear::load(&params.sub("q_proj"))?,
+            k_proj: Linear::load(&params.sub("k_proj"))?,
+            v_proj: Linear::load(&params.sub("v_proj"))?,
+            o_proj: Linear::load(&params.sub("o_proj"))?,
+            q_norm: params.take("q_norm.weight")?,
+            k_norm: params.take("k_norm.weight")?,
             heads: config.heads,
             kv_heads: config.kv_heads,
             scale: (config.head_dim as f64).powf(-0.5) as f32,
@@ -380,7 +309,7 @@ impl Attention {
     pub fn forward(&self, x: &Array, cache: &mut KeyValues) -> Result<Array> {
         let (batch, length) = (x.shape()[0], x.shape()[1]);
         // the query projection is twice as wide: the second half of every head is the gate
-        let halves = self.q_proj.linear(x)?.reshape(&[batch, length, self.heads, -1])?.split(2, -1)?;
+        let halves = self.q_proj.forward(x)?.reshape(&[batch, length, self.heads, -1])?.split(2, -1)?;
         let [queries, gate]: [Array; 2] =
             halves.try_into().map_err(|_| Error::new("the query projection did not split in two"))?;
         let gate = gate.reshape(&[batch, length, -1])?;
@@ -388,9 +317,9 @@ impl Attention {
         // [batch, heads, length, head_dim]
         let by_head = |x: &Array, heads: i32| x.reshape(&[batch, length, heads, -1]);
         let queries = rms_norm(&queries, Some(&self.q_norm), self.eps)?.transpose_axes(&[0, 2, 1, 3])?;
-        let keys = rms_norm(&by_head(&self.k_proj.linear(x)?, self.kv_heads)?, Some(&self.k_norm), self.eps)?
+        let keys = rms_norm(&by_head(&self.k_proj.forward(x)?, self.kv_heads)?, Some(&self.k_norm), self.eps)?
             .transpose_axes(&[0, 2, 1, 3])?;
-        let values = by_head(&self.v_proj.linear(x)?, self.kv_heads)?.transpose_axes(&[0, 2, 1, 3])?;
+        let values = by_head(&self.v_proj.forward(x)?, self.kv_heads)?.transpose_axes(&[0, 2, 1, 3])?;
 
         let queries = rope(&queries, self.rope_dims, false, self.rope_base, 1.0, cache.positions)?;
         let keys = rope(&keys, self.rope_dims, false, self.rope_base, 1.0, cache.positions)?;
@@ -401,15 +330,18 @@ impl Attention {
         let mixed = scaled_dot_product_attention(&queries, &keys, &values, self.scale, mask)?;
 
         let mixed = mixed.transpose_axes(&[0, 2, 1, 3])?.reshape(&[batch, length, -1])?;
-        self.o_proj.linear(&mixed.mul(&gate.sigmoid()?)?)
+        self.o_proj.forward(&mixed.mul(&gate.sigmoid()?)?)
     }
+}
 
-    fn arrays(&self) -> Vec<&Array> {
-        let mut out = vec![&self.q_norm, &self.k_norm];
-        for packed in [&self.q_proj, &self.k_proj, &self.v_proj, &self.o_proj] {
-            out.extend(packed.arrays());
-        }
-        out
+impl Parameters for Attention {
+    fn parameters<'a>(&'a self, visit: &mut dyn FnMut(&str, &'a Array)) {
+        self.q_proj.parameters_under("q_proj", visit);
+        self.k_proj.parameters_under("k_proj", visit);
+        self.v_proj.parameters_under("v_proj", visit);
+        self.o_proj.parameters_under("o_proj", visit);
+        self.q_norm.parameters_under("q_norm.weight", visit);
+        self.k_norm.parameters_under("k_norm.weight", visit);
     }
 }
 
@@ -421,11 +353,11 @@ impl Attention {
 /// keys and values come from one projection followed by a short causal convolution over
 /// positions.
 pub struct GatedDelta {
-    in_proj_qkv: Packed,
-    in_proj_z: Packed,
-    in_proj_a: Packed,
-    in_proj_b: Packed,
-    out_proj: Packed,
+    in_proj_qkv: Linear,
+    in_proj_z: Linear,
+    in_proj_a: Linear,
+    in_proj_b: Linear,
+    out_proj: Linear,
     /// `[channels, kernel, 1]`: one filter per channel
     conv: Array,
     /// `-exp(A_log)`, float32: how fast each value head forgets
@@ -449,31 +381,32 @@ pub struct GatedDelta {
 }
 
 impl GatedDelta {
-    fn load(weights: &mut Weights, name: &str, config: &Config, fused: &Fused) -> Result<GatedDelta> {
-        let scheme = config.quantization;
+    fn load(params: &Params, config: &Config, fused: &Fused) -> Result<GatedDelta> {
         if config.delta_value_heads % config.delta_key_heads != 0 {
             return Err(Error::new("the value heads of a gated delta layer must be a multiple of its key heads"));
         }
-        let dt_bias = weights.take(&format!("{name}.dt_bias"))?;
-        let dtype = dt_bias.dtype().ok_or_else(|| Error::new(format!("{name}.dt_bias has no usable element type")))?;
+        let dt_bias = params.take("dt_bias")?;
+        let dtype = dt_bias
+            .dtype()
+            .ok_or_else(|| Error::new(format!("{}.dt_bias has no usable element type", params.path())))?;
         // Queries and keys get unit length. rms_norm divides by the root of the mean square, so
         // the root of the dimension is put back, and the scale of the read-out goes into the query.
         let inv_scale = (config.delta_key_dim as f64).powf(-0.5);
         let constant = |value: f64| Array::scalar(value as f32)?.astype(dtype);
         Ok(GatedDelta {
-            in_proj_qkv: Packed::load(weights, &format!("{name}.in_proj_qkv"), scheme)?,
-            in_proj_z: Packed::load(weights, &format!("{name}.in_proj_z"), scheme)?,
-            in_proj_a: Packed::load(weights, &format!("{name}.in_proj_a"), scheme)?,
-            in_proj_b: Packed::load(weights, &format!("{name}.in_proj_b"), scheme)?,
-            out_proj: Packed::load(weights, &format!("{name}.out_proj"), scheme)?,
-            conv: weights.take(&format!("{name}.conv1d.weight"))?,
-            fade: weights.take(&format!("{name}.A_log"))?.astype(Dtype::Float32)?.exp()?.neg()?,
+            in_proj_qkv: Linear::load(&params.sub("in_proj_qkv"))?,
+            in_proj_z: Linear::load(&params.sub("in_proj_z"))?,
+            in_proj_a: Linear::load(&params.sub("in_proj_a"))?,
+            in_proj_b: Linear::load(&params.sub("in_proj_b"))?,
+            out_proj: Linear::load(&params.sub("out_proj"))?,
+            conv: params.take("conv1d.weight")?,
+            fade: params.take("A_log")?.astype(Dtype::Float32)?.exp()?.neg()?,
             dt_bias,
             zero: constant(0.0)?,
             q_scale: constant(inv_scale * inv_scale)?,
             k_scale: constant(inv_scale)?,
             norm_eps: (1e-6 * inv_scale * inv_scale) as f32,
-            norm: weights.take(&format!("{name}.norm.weight"))?,
+            norm: params.take("norm.weight")?,
             key_heads: config.delta_key_heads,
             value_heads: config.delta_value_heads,
             key_dim: config.delta_key_dim,
@@ -491,10 +424,10 @@ impl GatedDelta {
         let keys_width = self.key_heads * self.key_dim;
         let channels = 2 * keys_width + self.value_heads * self.value_dim;
 
-        let qkv = self.in_proj_qkv.linear(x)?;
-        let z = self.in_proj_z.linear(x)?.reshape(&[batch, length, self.value_heads, self.value_dim])?;
-        let a = self.in_proj_a.linear(x)?;
-        let b = self.in_proj_b.linear(x)?;
+        let qkv = self.in_proj_qkv.forward(x)?;
+        let z = self.in_proj_z.forward(x)?.reshape(&[batch, length, self.value_heads, self.value_dim])?;
+        let a = self.in_proj_a.forward(x)?;
+        let b = self.in_proj_b.forward(x)?;
 
         // The convolution looks back over `kernel - 1` earlier positions: those of the previous
         // call, or zeros at the start of the text.
@@ -529,38 +462,58 @@ impl GatedDelta {
         // normalized per head, and gated by the fourth projection in float32
         let normed = rms_norm(&read, Some(&self.norm), self.eps)?;
         let gated = fused(&self.fused.precise_swiglu, &[&z, &normed])?;
-        self.out_proj.linear(&gated.reshape(&[batch, length, -1])?)
+        self.out_proj.forward(&gated.reshape(&[batch, length, -1])?)
     }
+}
 
-    fn arrays(&self) -> Vec<&Array> {
-        let mut out = vec![&self.conv, &self.fade, &self.dt_bias, &self.norm, &self.zero, &self.q_scale, &self.k_scale];
-        for packed in [&self.in_proj_qkv, &self.in_proj_z, &self.in_proj_a, &self.in_proj_b, &self.out_proj] {
-            out.extend(packed.arrays());
-        }
-        out
+/// The checkpoint's arrays under their names there, then what was computed from them at load
+/// time: `fade` in place of `A_log`, and the constants.
+impl Parameters for GatedDelta {
+    fn parameters<'a>(&'a self, visit: &mut dyn FnMut(&str, &'a Array)) {
+        self.in_proj_qkv.parameters_under("in_proj_qkv", visit);
+        self.in_proj_z.parameters_under("in_proj_z", visit);
+        self.in_proj_a.parameters_under("in_proj_a", visit);
+        self.in_proj_b.parameters_under("in_proj_b", visit);
+        self.out_proj.parameters_under("out_proj", visit);
+        self.conv.parameters_under("conv1d.weight", visit);
+        self.dt_bias.parameters_under("dt_bias", visit);
+        self.norm.parameters_under("norm.weight", visit);
+        self.fade.parameters_under("fade", visit);
+        self.zero.parameters_under("zero", visit);
+        self.q_scale.parameters_under("q_scale", visit);
+        self.k_scale.parameters_under("k_scale", visit);
     }
 }
 
 /// The gated MLP: `down(silu(gate(x)) * up(x))`.
 struct Mlp {
-    gate_proj: Packed,
-    up_proj: Packed,
-    down_proj: Packed,
+    gate_proj: Linear,
+    up_proj: Linear,
+    down_proj: Linear,
     fused: Fused,
 }
 
 impl Mlp {
-    fn load(weights: &mut Weights, name: &str, scheme: Quantization, fused: &Fused) -> Result<Mlp> {
+    fn load(params: &Params, fused: &Fused) -> Result<Mlp> {
         Ok(Mlp {
-            gate_proj: Packed::load(weights, &format!("{name}.gate_proj"), scheme)?,
-            up_proj: Packed::load(weights, &format!("{name}.up_proj"), scheme)?,
-            down_proj: Packed::load(weights, &format!("{name}.down_proj"), scheme)?,
+            gate_proj: Linear::load(&params.sub("gate_proj"))?,
+            up_proj: Linear::load(&params.sub("up_proj"))?,
+            down_proj: Linear::load(&params.sub("down_proj"))?,
             fused: fused.clone(),
         })
     }
 
     fn forward(&self, x: &Array) -> Result<Array> {
-        self.down_proj.linear(&fused(&self.fused.swiglu, &[&self.gate_proj.linear(x)?, &self.up_proj.linear(x)?])?)
+        let gated = fused(&self.fused.swiglu, &[&self.gate_proj.forward(x)?, &self.up_proj.forward(x)?])?;
+        self.down_proj.forward(&gated)
+    }
+}
+
+impl Parameters for Mlp {
+    fn parameters<'a>(&'a self, visit: &mut dyn FnMut(&str, &'a Array)) {
+        self.gate_proj.parameters_under("gate_proj", visit);
+        self.up_proj.parameters_under("up_proj", visit);
+        self.down_proj.parameters_under("down_proj", visit);
     }
 }
 
@@ -580,17 +533,17 @@ pub struct Layer {
 }
 
 impl Layer {
-    fn load(weights: &mut Weights, index: i32, config: &Config, fused: &Fused) -> Result<Layer> {
-        let name = format!("language_model.model.layers.{index}");
+    /// `params` is the layer's subtree of the checkpoint, `index` its place in the stack.
+    fn load(params: &Params, index: i32, config: &Config, fused: &Fused) -> Result<Layer> {
         let mixer = match config.is_delta(index) {
-            true => Mixer::Delta(GatedDelta::load(weights, &format!("{name}.linear_attn"), config, fused)?),
-            false => Mixer::Attention(Attention::load(weights, &format!("{name}.self_attn"), config)?),
+            true => Mixer::Delta(GatedDelta::load(&params.sub("linear_attn"), config, fused)?),
+            false => Mixer::Attention(Attention::load(&params.sub("self_attn"), config)?),
         };
         Ok(Layer {
             mixer,
-            input_norm: weights.take(&format!("{name}.input_layernorm.weight"))?,
-            post_norm: weights.take(&format!("{name}.post_attention_layernorm.weight"))?,
-            mlp: Mlp::load(weights, &format!("{name}.mlp"), config.quantization, fused)?,
+            input_norm: params.take("input_layernorm.weight")?,
+            post_norm: params.take("post_attention_layernorm.weight")?,
+            mlp: Mlp::load(&params.sub("mlp"), fused)?,
             eps: config.norm_eps,
         })
     }
@@ -605,64 +558,70 @@ impl Layer {
         let h = x.add(&mixed)?;
         h.add(&self.mlp.forward(&rms_norm(&h, Some(&self.post_norm), self.eps)?)?)
     }
+}
 
-    fn arrays(&self) -> Vec<&Array> {
-        let mut out = vec![&self.input_norm, &self.post_norm];
-        out.extend(match &self.mixer {
-            Mixer::Delta(delta) => delta.arrays(),
-            Mixer::Attention(attention) => attention.arrays(),
-        });
-        for packed in [&self.mlp.gate_proj, &self.mlp.up_proj, &self.mlp.down_proj] {
-            out.extend(packed.arrays());
+impl Parameters for Layer {
+    fn parameters<'a>(&'a self, visit: &mut dyn FnMut(&str, &'a Array)) {
+        match &self.mixer {
+            Mixer::Delta(delta) => delta.parameters_under("linear_attn", visit),
+            Mixer::Attention(attention) => attention.parameters_under("self_attn", visit),
         }
-        out
+        self.input_norm.parameters_under("input_layernorm.weight", visit);
+        self.post_norm.parameters_under("post_attention_layernorm.weight", visit);
+        self.mlp.parameters_under("mlp", visit);
     }
 }
 
 pub struct Model {
     pub config: Config,
-    embedding: Packed,
+    embedding: Embedding,
     pub layers: Vec<Layer>,
     norm: Array,
-    head: Packed,
+    head: Linear,
+}
+
+impl Parameters for Model {
+    fn parameters<'a>(&'a self, visit: &mut dyn FnMut(&str, &'a Array)) {
+        self.embedding.parameters_under("language_model.model.embed_tokens", visit);
+        self.layers.parameters_under("language_model.model.layers", visit);
+        self.norm.parameters_under("language_model.model.norm.weight", visit);
+        self.head.parameters_under("language_model.lm_head", visit);
+    }
 }
 
 impl Model {
-    /// Builds the model from a checkpoint's arrays. They are read from disk when first used; see
-    /// [`Model::read_weights`].
-    pub fn new(config: &Config, weights: &mut Weights) -> Result<Model> {
-        let scheme = config.quantization;
+    /// Builds the model from a checkpoint, taking the text model's arrays out of `params`. What
+    /// is left there afterwards the model does not know: [`Params::finish`] reports it. The
+    /// arrays are read from disk when first used, or all at once by `model.eval()`.
+    pub fn new(config: &Config, params: &Params) -> Result<Model> {
         let fused = Fused::new()?;
+        let text = params.sub("language_model");
+        let body = text.sub("model");
+        let layers = body.sub("layers");
         Ok(Model {
             config: config.clone(),
-            embedding: Packed::load(weights, "language_model.model.embed_tokens", scheme)?,
+            embedding: Embedding::load(&body.sub("embed_tokens"))?,
             layers: (0..config.layers)
-                .map(|index| Layer::load(weights, index, config, &fused))
+                .map(|index| Layer::load(&layers.sub(index), index, config, &fused))
                 .collect::<Result<_>>()?,
-            norm: weights.take("language_model.model.norm.weight")?,
-            head: Packed::load(weights, "language_model.lm_head", scheme)?,
+            norm: body.take("norm.weight")?,
+            head: Linear::load(&text.sub("lm_head"))?,
         })
     }
 
     /// The model of a directory with `config.json` and the `.safetensors` files, with its weights
-    /// read into memory.
+    /// read into memory. An array of the checkpoint that the text model has no use for is an
+    /// error, except for the vision tower, which is left unread.
     pub fn from_dir(dir: &Path) -> Result<Model> {
         let path = dir.join("config.json");
         let text = std::fs::read_to_string(&path).map_err(|e| Error::new(format!("{}: {e}", path.display())))?;
-        let model = Model::new(&Config::from_json(&text)?, &mut Weights::from_dir(dir)?)?;
-        model.read_weights()?;
+        let params = Params::from_dir(dir)?;
+        params.ignore("vision_tower");
+        let model = Model::new(&Config::from_json(&text)?, &params)?;
+        params.finish()?;
+        // from disk now rather than in the middle of the first forward pass
+        model.eval()?;
         Ok(model)
-    }
-
-    /// Reads every weight from disk now rather than in the middle of the first forward pass.
-    pub fn read_weights(&self) -> Result<()> {
-        let mut arrays = vec![&self.norm];
-        arrays.extend(self.embedding.arrays());
-        arrays.extend(self.head.arrays());
-        for layer in &self.layers {
-            arrays.extend(layer.arrays());
-        }
-        eval_all(&arrays)
     }
 
     /// The rows of the embedding table for `ids`, shaped `[1, length]`: `[1, length, hidden]`.
@@ -705,7 +664,7 @@ impl Model {
     /// The scores of every token of the vocabulary to come next, for hidden states of any shape
     /// `[..., hidden]`.
     pub fn logits(&self, hidden: &Array) -> Result<Array> {
-        self.head.linear(hidden)
+        self.head.forward(hidden)
     }
 
     /// Reads the tokens `ids` into the cache and returns the scores of what follows the last of
@@ -719,6 +678,8 @@ impl Model {
 
 #[cfg(test)]
 mod tests {
+    use mlx_rt::eval_all;
+
     use super::*;
 
     /// Keys of `length` positions whose value says which position they are; the values are their

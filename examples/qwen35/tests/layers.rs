@@ -8,8 +8,8 @@
 //! `--nocapture` to see every number.
 use std::collections::HashMap;
 
-use mlx_rt::{load_safetensors, Array, Dtype};
-use qwen35::model::{token_ids, Cache, Config, Mixer, Model, Weights};
+use mlx_rt::{dequantize, load_safetensors, Array, Dtype, Parameters, Params, Quantization, QuantizationConfig};
+use qwen35::model::{token_ids, Cache, Config, Mixer, Model};
 
 const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/reference");
 
@@ -19,13 +19,41 @@ struct Reference {
     arrays: HashMap<String, Array>,
 }
 
+/// The weights of a reference file, the model's configuration as JSON, and the recorded runs.
+fn read(name: &str) -> (HashMap<String, Array>, String, HashMap<String, Array>) {
+    let (mut arrays, mut metadata) = load_safetensors(format!("{DIR}/{name}.safetensors")).unwrap();
+    let recorded: Vec<String> = arrays.keys().filter(|key| key.starts_with("ref.")).cloned().collect();
+    let recorded = recorded.into_iter().map(|key| (key.clone(), arrays.remove(&key).unwrap())).collect();
+    (arrays, metadata.remove("config").unwrap(), recorded)
+}
+
 impl Reference {
     fn load(name: &str) -> Reference {
-        let (mut arrays, metadata) = load_safetensors(format!("{DIR}/{name}.safetensors")).unwrap();
-        let config = Config::from_json(&metadata["config"]).unwrap();
-        let recorded: Vec<String> = arrays.keys().filter(|key| key.starts_with("ref.")).cloned().collect();
-        let recorded = recorded.into_iter().map(|key| (key.clone(), arrays.remove(&key).unwrap())).collect();
-        let model = Model::new(&config, &mut Weights::new(arrays)).unwrap();
+        let (weights, config, recorded) = read(name);
+        let params = Params::new(weights).with_quantization(QuantizationConfig::from_config_json(&config).unwrap());
+        let model = Model::new(&Config::from_json(&config).unwrap(), &params).unwrap();
+        // the model took every array of the checkpoint
+        params.finish().unwrap();
+        Reference { model, arrays: recorded }
+    }
+
+    /// The same model from a checkpoint of plain weights: every packed matrix of the file
+    /// unpacked, its scales and biases gone, and no quantization declared.
+    fn load_unpacked(name: &str) -> Reference {
+        let (mut weights, config, recorded) = read(name);
+        let scheme = Quantization::Affine { group_size: 64, bits: 4 };
+        let packed: Vec<String> =
+            weights.keys().filter_map(|key| key.strip_suffix(".scales")).map(String::from).collect();
+        assert_eq!(packed.len(), 2 + 3 * (5 + 3) + 4 + 3, "the embedding, the head and every projection");
+        for layer in packed {
+            let scales = weights.remove(&format!("{layer}.scales")).unwrap();
+            let biases = weights.remove(&format!("{layer}.biases")).unwrap();
+            let weight = weights.get_mut(&format!("{layer}.weight")).unwrap();
+            *weight = dequantize(weight, &scales, Some(&biases), scheme).unwrap();
+        }
+        let params = Params::new(weights);
+        let model = Model::new(&Config::from_json(&config).unwrap(), &params).unwrap();
+        params.finish().unwrap();
         Reference { model, arrays: recorded }
     }
 
@@ -141,6 +169,71 @@ fn bfloat16_calls_match_python_stage_by_stage() {
 #[test]
 fn bfloat16_layers_match_python_one_by_one() {
     Reference::load("tiny_bf16").compare_each_layer_alone("bfloat16", BF16_TOLERANCE);
+}
+
+/// Multiplying by the packed matrix and by the same matrix unpacked differ in the order of their
+/// additions.
+const UNPACKED_TOLERANCE: f32 = 1e-4;
+
+#[test]
+fn a_checkpoint_of_plain_weights_is_read_by_the_same_model() {
+    let reference = Reference::load_unpacked("tiny_f32");
+    let names = reference.model.names();
+    assert!(!names.iter().any(|name| name.ends_with(".scales") || name.ends_with(".biases")));
+    reference.compare_the_calls("float32, unpacked", UNPACKED_TOLERANCE);
+}
+
+#[test]
+fn the_model_lists_its_arrays_under_the_names_of_the_checkpoint() {
+    let (weights, _, _) = read("tiny_f32");
+    let mut in_file: Vec<String> = weights.into_keys().collect();
+    in_file.sort();
+    let model = Reference::load("tiny_f32").model;
+    // what the three gated delta layers compute when they are loaded is not in the file, and
+    // `fade` is there in place of the file's `A_log`
+    let made = |name: &String| ["fade", "zero", "q_scale", "k_scale"].iter().any(|own| name.ends_with(own));
+    let mut listed: Vec<String> = model.names().into_iter().filter(|name| !made(name)).collect();
+    assert_eq!(model.names().len(), listed.len() + 3 * 4);
+    listed.sort();
+    in_file.retain(|name| !name.ends_with(".A_log"));
+    assert_eq!(listed, in_file);
+    model.eval().unwrap();
+    // 4-bit matrices and float32 for the rest: well under a float32 copy of the model
+    assert!(model.bytes() > 0 && model.bytes() < 4 * 1024 * 1024, "{} bytes", model.bytes());
+
+    // a cache lists what it holds as it fills
+    let mut cache = Cache::new(&model.config);
+    assert!(cache.names().is_empty());
+    model.hidden(&token_ids(&[1, 2, 3]).unwrap(), &mut cache, None).unwrap();
+    assert_eq!(cache.names(), ["0.conv", "0.memory", "1.conv", "1.memory", "2.conv", "2.memory", "3.keys", "3.values"]);
+}
+
+#[test]
+fn a_misnamed_or_unknown_array_fails_the_load_by_name() {
+    let (mut weights, config, _) = read("tiny_f32");
+    let quantization = QuantizationConfig::from_config_json(&config).unwrap();
+    let config = Config::from_json(&config).unwrap();
+    // an array the model does not know
+    weights.insert(
+        "language_model.model.layers.0.mlp.extra.weight".to_string(),
+        Array::zeros(&[2], Dtype::Float32).unwrap(),
+    );
+    // and one it needs, under another name
+    let norm = weights.remove("language_model.model.layers.3.self_attn.q_norm.weight").unwrap();
+    let renamed = weights.clone();
+    weights.insert("language_model.model.layers.3.self_attn.q_norm.weight".to_string(), norm);
+
+    let params = Params::new(weights).with_quantization(quantization.clone());
+    Model::new(&config, &params).unwrap();
+    assert_eq!(
+        params.finish().unwrap_err().message(),
+        "1 array was not used: language_model.model.layers.0.mlp.extra.weight"
+    );
+    let params = Params::new(renamed).with_quantization(quantization);
+    assert_eq!(
+        Model::new(&config, &params).err().unwrap().message(),
+        "the checkpoint has no array named language_model.model.layers.3.self_attn.q_norm.weight"
+    );
 }
 
 #[test]

@@ -10,7 +10,7 @@
 //! way mlx-lm's generation loop does it.
 use std::path::{Path, PathBuf};
 
-use mlx_rt::{async_eval, eval_all, memory, Array, Dtype, Error, Owned, Result, Worker};
+use mlx_rt::{async_eval, eval_all, memory, Array, Dtype, Error, Owned, Parameters, Result, Worker};
 
 use crate::model::{token_ids, Cache, Config, Model};
 

@@ -25,15 +25,34 @@ pub enum Quantization {
 }
 
 impl Quantization {
+    /// How many elements along the last axis share a scale.
+    pub fn group_size(self) -> i32 {
+        match self {
+            Quantization::Affine { group_size, .. } => group_size,
+            Quantization::Mxfp4 | Quantization::Mxfp8 => 32,
+            Quantization::Nvfp4 => 16,
+        }
+    }
+
+    /// How many bits an element is stored in.
+    pub fn bits(self) -> i32 {
+        match self {
+            Quantization::Affine { bits, .. } => bits,
+            Quantization::Mxfp4 | Quantization::Nvfp4 => 4,
+            Quantization::Mxfp8 => 8,
+        }
+    }
+
     /// The group size, bits and mode name as mlx-c takes them.
     fn raw(self) -> (sys::mlx_optional_int, sys::mlx_optional_int, &'static CStr) {
         let given = |value| sys::mlx_optional_int { value, has_value: true };
-        match self {
-            Quantization::Affine { group_size, bits } => (given(group_size), given(bits), c"affine"),
-            Quantization::Mxfp4 => (given(32), given(4), c"mxfp4"),
-            Quantization::Mxfp8 => (given(32), given(8), c"mxfp8"),
-            Quantization::Nvfp4 => (given(16), given(4), c"nvfp4"),
-        }
+        let mode = match self {
+            Quantization::Affine { .. } => c"affine",
+            Quantization::Mxfp4 => c"mxfp4",
+            Quantization::Mxfp8 => c"mxfp8",
+            Quantization::Nvfp4 => c"nvfp4",
+        };
+        (given(self.group_size()), given(self.bits()), mode)
     }
 }
 
