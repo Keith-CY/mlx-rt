@@ -692,8 +692,10 @@ mod tests {
     fn the_attention_cache_grows_by_blocks_and_keeps_every_position() {
         let mut cache = KeyValues::default();
         let mut total = 0;
-        // a prompt, single steps, a chunk that ends exactly on a block, one that spans two
-        for (length, room) in [(3, 256), (1, 256), (1, 256), (251, 256), (1, 512), (300, 1024), (1, 1024)] {
+        // A prompt, single steps, a chunk that ends exactly on a block, a step into a new block,
+        // and a chunk larger than a block: that one gets whole blocks after the 257 filled
+        // positions, as in mlx-lm.
+        for (length, room) in [(3, 256), (1, 256), (1, 256), (251, 256), (1, 512), (300, 769), (1, 769)] {
             let (keys, values) = positions(total, length);
             let (all_keys, all_values) = cache.append(&keys, &values).unwrap();
             total += length;
