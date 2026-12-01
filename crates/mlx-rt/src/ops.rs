@@ -266,15 +266,6 @@ pub fn einsum(subscripts: &str, operands: &[&Array]) -> Result<Array> {
 /// `padding` zeros are added at both ends of the length axis. With `groups` the channels are cut
 /// into that many runs, each convolved with its own share of the output channels; `groups` equal
 /// to the number of channels is a depthwise convolution.
-pub fn conv1d(
-    input: &Array,
-    weight: &Array,
-    stride: i32,
-    padding: i32,
-    dilation: i32,
-    groups: i32,
-) -> Result<Array> {
-    Array::build(|res, s| unsafe {
-        sys::mlx_conv1d(res, input.raw, weight.raw, stride, padding, dilation, groups, s)
-    })
+pub fn conv1d(input: &Array, weight: &Array, stride: i32, padding: i32, dilation: i32, groups: i32) -> Result<Array> {
+    Array::build(|res, s| unsafe { sys::mlx_conv1d(res, input.raw, weight.raw, stride, padding, dilation, groups, s) })
 }

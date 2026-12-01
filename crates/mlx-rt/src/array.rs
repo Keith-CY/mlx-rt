@@ -90,9 +90,7 @@ impl Array {
     /// An array with every element equal to `value`, of the element type of `T`.
     pub fn full<T: Element>(shape: &[i32], value: T) -> Result<Self> {
         let value = Array::scalar(value)?;
-        Array::build(|res, s| unsafe {
-            sys::mlx_full(res, shape.as_ptr(), shape.len(), value.raw, T::DTYPE.raw(), s)
-        })
+        Array::build(|res, s| unsafe { sys::mlx_full(res, shape.as_ptr(), shape.len(), value.raw, T::DTYPE.raw(), s) })
     }
 
     /// `start`, `start + step`, ... up to but not including `stop`, as a one-dimensional array.
@@ -138,11 +136,7 @@ impl Array {
     /// one of `T`; use [`Array::astype`] first if it is not.
     pub fn to_vec<T: Element>(&self) -> Result<Vec<T>> {
         if self.dtype() != Some(T::DTYPE) {
-            return Err(Error::new(format!(
-                "reading {:?} values from an array of {:?}",
-                T::DTYPE,
-                self.dtype()
-            )));
+            return Err(Error::new(format!("reading {:?} values from an array of {:?}", T::DTYPE, self.dtype())));
         }
         self.eval()?;
         // A transpose, a strided slice or a broadcast is a view: it shares the buffer of the array

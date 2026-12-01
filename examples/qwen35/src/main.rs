@@ -36,7 +36,8 @@ struct Arguments {
 }
 
 fn arguments() -> Result<Arguments, Failure> {
-    let mut parsed = Arguments { prompt: String::from("Why is the sky blue?"), max_tokens: 48, check: None, trace: None };
+    let mut parsed =
+        Arguments { prompt: String::from("Why is the sky blue?"), max_tokens: 48, check: None, trace: None };
     let mut args = std::env::args().skip(1);
     while let Some(flag) = args.next() {
         let mut value = || args.next().ok_or(format!("{flag} needs a value"));
@@ -94,7 +95,12 @@ fn run(engine: &Engine, vocabulary: &Vocabulary, arguments: &Arguments) -> Resul
     // the first token came out of the prefill pass
     let steps = out.tokens.len() - 1;
     if steps > 0 {
-        println!("decode: {} tokens in {:.2} s, {:.1} tokens/s", steps, out.decode_seconds, steps as f64 / out.decode_seconds);
+        println!(
+            "decode: {} tokens in {:.2} s, {:.1} tokens/s",
+            steps,
+            out.decode_seconds,
+            steps as f64 / out.decode_seconds
+        );
     }
     println!("peak memory: {:.2} GB", mlx_rt::memory::peak()? as f64 / 1e9);
     Ok(())
@@ -102,7 +108,9 @@ fn run(engine: &Engine, vocabulary: &Vocabulary, arguments: &Arguments) -> Resul
 
 fn ids(value: &Value, what: &str) -> Result<Vec<i32>, Failure> {
     let list = value.as_array().ok_or(format!("the reference has no list {what}"))?;
-    list.iter().map(|v| v.as_i64().map(|id| id as i32).ok_or(format!("{what} holds something else than ids").into())).collect()
+    list.iter()
+        .map(|v| v.as_i64().map(|id| id as i32).ok_or(format!("{what} holds something else than ids").into()))
+        .collect()
 }
 
 /// Runs every prompt of the reference file and compares with what Python computed. Returns
@@ -114,8 +122,10 @@ fn check(engine: &Engine, vocabulary: &Vocabulary, path: &Path) -> Result<bool, 
     let max_tokens = reference["max_tokens"].as_u64().ok_or("the reference has no max_tokens")? as usize;
     let stop = vocabulary.stop_ids()?;
     let mut passed = true;
-    println!("| prompt | prompt ids | first token | worst top-{} logit difference | continuation | first divergence |",
-        reference["top"].as_u64().unwrap_or(0));
+    println!(
+        "| prompt | prompt ids | first token | worst top-{} logit difference | continuation | first divergence |",
+        reference["top"].as_u64().unwrap_or(0)
+    );
     println!("|---|---|---|---|---|---|");
     for case in reference["prompts"].as_array().ok_or("the reference has no prompts")? {
         let name = case["name"].as_str().unwrap_or("?");
@@ -191,9 +201,8 @@ fn trace(engine: &Engine, path: &Path) -> Result<(), Failure> {
 fn main() -> ExitCode {
     let outcome = (|| -> Result<bool, Failure> {
         let arguments = arguments()?;
-        let dir = std::env::var_os(MODEL_DIR).ok_or(format!(
-            "set {MODEL_DIR} to a model directory, a local copy of mlx-community/Qwen3.5-9B-4bit"
-        ))?;
+        let dir = std::env::var_os(MODEL_DIR)
+            .ok_or(format!("set {MODEL_DIR} to a model directory, a local copy of mlx-community/Qwen3.5-9B-4bit"))?;
         let dir = PathBuf::from(dir);
         let vocabulary = Vocabulary::from_dir(&dir)?;
         let start = Instant::now();
