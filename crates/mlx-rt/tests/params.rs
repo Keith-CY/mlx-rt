@@ -89,7 +89,10 @@ fn arrays_are_taken_by_path_and_what_is_left_is_reported() {
         first.take("scales").unwrap_err().message(),
         "the checkpoint has no array named model.layers.0.proj.scales"
     );
-    assert_eq!(layers.sub(7).take("proj.weight").unwrap_err().message(), "the checkpoint has no array named model.layers.7.proj.weight");
+    assert_eq!(
+        layers.sub(7).take("proj.weight").unwrap_err().message(),
+        "the checkpoint has no array named model.layers.7.proj.weight"
+    );
     assert!(first.take_optional("scales").is_none());
     assert!(first.take_optional("bias").is_some());
     assert!(first.take_optional("bias").is_none());
@@ -149,10 +152,7 @@ fn a_model_directory_is_read_with_all_its_files_and_its_config() {
 
     // without a config.json nothing says how the layer is packed
     let params = Params::from_dir(&scratch.0).unwrap();
-    assert_eq!(
-        params.names(),
-        ["model.norm.weight", "model.proj.biases", "model.proj.scales", "model.proj.weight"]
-    );
+    assert_eq!(params.names(), ["model.norm.weight", "model.proj.biases", "model.proj.scales", "model.proj.weight"]);
     assert_eq!(params.sub("model.proj").quantization().unwrap(), None);
     let undeclared = Linear::load(&params.sub("model.proj")).err().unwrap();
     assert_eq!(
@@ -160,8 +160,11 @@ fn a_model_directory_is_read_with_all_its_files_and_its_config() {
         "model.proj has scales, so it is quantized, but no quantization was declared for it"
     );
 
-    std::fs::write(scratch.0.join("config.json"), r#"{"hidden_size": 128, "quantization": {"group_size": 64, "bits": 8}}"#)
-        .unwrap();
+    std::fs::write(
+        scratch.0.join("config.json"),
+        r#"{"hidden_size": 128, "quantization": {"group_size": 64, "bits": 8}}"#,
+    )
+    .unwrap();
     let params = Params::from_dir(&scratch.0).unwrap();
     let proj = Linear::load(&params.sub("model.proj")).unwrap();
     assert_eq!(proj.quantization(), Some(EIGHT_BITS));
@@ -172,7 +175,8 @@ fn a_model_directory_is_read_with_all_its_files_and_its_config() {
     params.finish().unwrap();
 
     // the same files by name
-    let files = [scratch.0.join("model-00002-of-00002.safetensors"), scratch.0.join("model-00001-of-00002.safetensors")];
+    let files =
+        [scratch.0.join("model-00002-of-00002.safetensors"), scratch.0.join("model-00001-of-00002.safetensors")];
     assert_eq!(Params::load(&files).unwrap().names().len(), 4);
     // a name in two files
     save_safetensors(scratch.0.join("again.safetensors"), &second, &none).unwrap();
@@ -260,10 +264,19 @@ fn what_the_config_asks_for_and_is_not_read_is_an_error_for_the_layer_that_needs
     assert_eq!(config.for_path("other").unwrap(), Some(FOUR_BITS));
     let why = |path: &str| config.for_path(path).unwrap_err().message().to_string();
     assert_eq!(why("a"), "the quantization of a: global_scale is set, and a tensor-wide scale is not read");
-    assert_eq!(why("b"), "the quantization of b: quantize_input is set, and layers that quantize their input are not read");
+    assert_eq!(
+        why("b"),
+        "the quantization of b: quantize_input is set, and layers that quantize their input are not read"
+    );
     assert_eq!(why("c"), "the quantization of c: mode \"ternary\" is not one of affine, mxfp4, mxfp8, nvfp4");
-    assert_eq!(why("d"), "the quantization of d: mode mxfp4 with group size 32 and 8 bits; it has group size 32 and 4 bits");
-    assert_eq!(why("e"), "the quantization of e: mode mxfp8 with group size 64 and 8 bits; it has group size 32 and 8 bits");
+    assert_eq!(
+        why("d"),
+        "the quantization of d: mode mxfp4 with group size 32 and 8 bits; it has group size 32 and 4 bits"
+    );
+    assert_eq!(
+        why("e"),
+        "the quantization of e: mode mxfp8 with group size 64 and 8 bits; it has group size 32 and 8 bits"
+    );
 
     // a default that is not read fails every layer without an entry of its own
     let config =
@@ -365,7 +378,10 @@ fn a_layer_packed_otherwise_than_declared_is_refused() {
     load(FOUR_BITS, FOUR_BITS).unwrap();
     // 8 bits read as 4: the weight says rows of 256, the scales rows of 128
     let wrong = load(EIGHT_BITS, FOUR_BITS).unwrap_err();
-    assert!(wrong.starts_with("model.proj is not packed as Affine { group_size: 64, bits: 4 }: a weight of shape [6, 32]"), "{wrong}");
+    assert!(
+        wrong.starts_with("model.proj is not packed as Affine { group_size: 64, bits: 4 }: a weight of shape [6, 32]"),
+        "{wrong}"
+    );
     assert!(wrong.contains("config.json"), "{wrong}");
     assert!(load(FOUR_BITS, EIGHT_BITS).is_err());
     assert!(load(FOUR_BITS, Quantization::Affine { group_size: 32, bits: 4 }).is_err());
@@ -404,10 +420,7 @@ fn a_layer_packed_otherwise_than_declared_is_refused() {
     Linear::load(&params.sub("b")).unwrap();
 
     // a layer that is not there at all
-    assert_eq!(
-        Linear::load(&params.sub("c")).err().unwrap().message(),
-        "the checkpoint has no array named c.weight"
-    );
+    assert_eq!(Linear::load(&params.sub("c")).err().unwrap().message(), "the checkpoint has no array named c.weight");
 }
 
 #[test]
@@ -415,9 +428,11 @@ fn the_float_formats_load_and_multiply_like_their_unpacked_matrix() {
     let w = normal(&[6, 128], 1);
     let x = normal(&[3, 128], 2);
     let ids = Array::from_i32(&[5, 0, 5], &[3]).unwrap();
-    for (name, scheme, tolerance) in
-        [("mxfp4", Quantization::Mxfp4, 5e-2), ("mxfp8", Quantization::Mxfp8, 5e-2), ("nvfp4", Quantization::Nvfp4, 5e-2)]
-    {
+    for (name, scheme, tolerance) in [
+        ("mxfp4", Quantization::Mxfp4, 5e-2),
+        ("mxfp8", Quantization::Mxfp8, 5e-2),
+        ("nvfp4", Quantization::Nvfp4, 5e-2),
+    ] {
         let mut arrays = HashMap::new();
         let unpacked = insert_packed(&mut arrays, "proj", &w, scheme);
         let table_unpacked = insert_packed(&mut arrays, "table", &w, scheme);

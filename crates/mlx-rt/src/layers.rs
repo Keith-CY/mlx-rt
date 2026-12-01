@@ -29,13 +29,7 @@ struct Matrix {
 impl Matrix {
     /// A packed matrix, after checking that the three arrays can be what `scheme` says they are.
     /// `what` names the layer in errors.
-    fn packed(
-        weight: Array,
-        scales: Array,
-        biases: Option<Array>,
-        scheme: Quantization,
-        what: &str,
-    ) -> Result<Matrix> {
+    fn packed(weight: Array, scales: Array, biases: Option<Array>, scheme: Quantization, what: &str) -> Result<Matrix> {
         let wrong = |why: String| Error::new(format!("{what} is not packed as {scheme:?}: {why}"));
         if weight.dtype() != Some(Dtype::Uint32) {
             return Err(wrong(format!("its weight has elements of {:?}, not packed uint32", weight.dtype())));

@@ -312,7 +312,8 @@ impl QuantizationConfig {
                     "config.json: quantization.{key} is {value}, not the entry of a layer"
                 )));
             };
-            let scheme = read_entry(layer).map_err(|e| Error::new(format!("{} (in the entry of {key})", e.message())))?;
+            let scheme =
+                read_entry(layer).map_err(|e| Error::new(format!("{} (in the entry of {key})", e.message())))?;
             layers.insert(key.clone(), scheme);
         }
         if root.get("quantize_activations").and_then(|v| v.as_bool()).unwrap_or(false) {

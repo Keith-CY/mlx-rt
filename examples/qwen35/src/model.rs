@@ -245,7 +245,6 @@ impl Cache {
     pub fn layer_mut(&mut self, index: usize) -> Option<&mut LayerCache> {
         self.layers.get_mut(index)
     }
-
 }
 
 /// The arrays a cache holds, which a step evaluates when it is done (`cache.arrays()`): left lazy,

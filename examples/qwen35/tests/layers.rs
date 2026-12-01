@@ -42,7 +42,8 @@ impl Reference {
     fn load_unpacked(name: &str) -> Reference {
         let (mut weights, config, recorded) = read(name);
         let scheme = Quantization::Affine { group_size: 64, bits: 4 };
-        let packed: Vec<String> = weights.keys().filter_map(|key| key.strip_suffix(".scales")).map(String::from).collect();
+        let packed: Vec<String> =
+            weights.keys().filter_map(|key| key.strip_suffix(".scales")).map(String::from).collect();
         assert_eq!(packed.len(), 2 + 3 * (5 + 3) + 4 + 3, "the embedding, the head and every projection");
         for layer in packed {
             let scales = weights.remove(&format!("{layer}.scales")).unwrap();
@@ -204,10 +205,7 @@ fn the_model_lists_its_arrays_under_the_names_of_the_checkpoint() {
     let mut cache = Cache::new(&model.config);
     assert!(cache.names().is_empty());
     model.hidden(&token_ids(&[1, 2, 3]).unwrap(), &mut cache, None).unwrap();
-    assert_eq!(
-        cache.names(),
-        ["0.conv", "0.memory", "1.conv", "1.memory", "2.conv", "2.memory", "3.keys", "3.values"]
-    );
+    assert_eq!(cache.names(), ["0.conv", "0.memory", "1.conv", "1.memory", "2.conv", "2.memory", "3.keys", "3.values"]);
 }
 
 #[test]
@@ -216,7 +214,10 @@ fn a_misnamed_or_unknown_array_fails_the_load_by_name() {
     let quantization = QuantizationConfig::from_config_json(&config).unwrap();
     let config = Config::from_json(&config).unwrap();
     // an array the model does not know
-    weights.insert("language_model.model.layers.0.mlp.extra.weight".to_string(), Array::zeros(&[2], Dtype::Float32).unwrap());
+    weights.insert(
+        "language_model.model.layers.0.mlp.extra.weight".to_string(),
+        Array::zeros(&[2], Dtype::Float32).unwrap(),
+    );
     // and one it needs, under another name
     let norm = weights.remove("language_model.model.layers.3.self_attn.q_norm.weight").unwrap();
     let renamed = weights.clone();
