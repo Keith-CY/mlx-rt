@@ -1,0 +1,65 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  check:
+    name: fmt, clippy, build, test
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          rustup default stable
+          rustc --version
+          cmake --version
+          xcodebuild -version
+          sw_vers
+          system_profiler SPDisplaysDataType
+
+      - name: Format
+        run: cargo fmt --all --check
+
+      # The compiler cache holds the objects of MLX and mlx-c and of the Rust dependencies. A
+      # fresh checkout gives every source file a new time stamp, so keeping the build directory
+      # would rebuild MLX all the same; a cache by content does not.
+      - uses: mozilla-actions/sccache-action@v0.0.9
+
+      - name: Use the compiler cache
+        run: |
+          echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
+          echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
+          echo "CMAKE_C_COMPILER_LAUNCHER=sccache" >> "$GITHUB_ENV"
+          echo "CMAKE_CXX_COMPILER_LAUNCHER=sccache" >> "$GITHUB_ENV"
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Build
+        run: cargo test --workspace --no-run
+
+      - name: Test
+        run: cargo test --workspace --no-fail-fast
+
+      - name: Cache statistics
+        if: always()
+        run: sccache --show-stats
