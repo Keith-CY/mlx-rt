@@ -1,0 +1,14 @@
+[package]
+name = "mlx-sys"
+description = "Raw bindings to the MLX core (through mlx-c), built from the pinned sources in vendor/"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+links = "mlxc"
+build = "build.rs"
+
+[build-dependencies]
+bindgen = "0.72"
+cmake = "0.1"

@@ -1,0 +1,6 @@
+[submodule "vendor/mlx"]
+	path = vendor/mlx
+	url = https://github.com/ml-explore/mlx
+[submodule "vendor/mlx-c"]
+	path = vendor/mlx-c
+	url = https://github.com/ml-explore/mlx-c

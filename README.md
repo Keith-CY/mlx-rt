@@ -1,0 +1,36 @@
+# mlx-rs
+
+MLX for people who build inference engines, in Rust.
+
+[MLX](https://github.com/ml-explore/mlx) does the computing. This project puts three things on top of it:
+
+- **A pinned core.** MLX and [mlx-c](https://github.com/ml-explore/mlx-c) are vendored at fixed commits
+  (`vendor/`) and built together, so a given version of this library is one known version of MLX.
+- **A Rust API with deterministic lifetimes.** An array's memory is released when its handle is dropped;
+  failures come back as `Result`, never as a process exit.
+- **A scheduling runtime for Metal and the Neural Engine** (planned). How GPU work from several models and
+  requests is queued and yields, and how data moves between MLX and Core ML, belongs in the library rather
+  than in every engine built on it.
+
+Status: early. The first cut has the build of the pinned core, raw bindings (`mlx-sys`), and the foundations
+of the safe API (`mlx`): arrays, error handling, a handful of operations. See [docs/design.md](docs/design.md)
+for where it is going.
+
+Not affiliated with Apple or the MLX project. There is an existing crate with the same name on crates.io
+(oxiglade/mlx-rs); this is a separate project.
+
+## Build
+
+Apple silicon, macOS 14 or later, Xcode with the Metal toolchain, CMake, Rust 1.85 or later.
+
+```sh
+git clone --recurse-submodules https://github.com/Keith-CY/mlx-rs
+cd mlx-rs
+cargo test
+```
+
+The first build compiles MLX from source and takes several minutes.
+
+## License
+
+MIT. MLX and mlx-c are MIT licensed by Apple Inc.; see `vendor/`.

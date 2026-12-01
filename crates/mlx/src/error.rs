@@ -1,0 +1,62 @@
+use std::cell::RefCell;
+use std::ffi::{c_char, c_void, CStr};
+use std::sync::Once;
+
+/// What MLX said when an operation failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Error {
+    message: String,
+}
+
+impl Error {
+    pub(crate) fn new(message: impl Into<String>) -> Self {
+        Error { message: message.into() }
+    }
+
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for Error {}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+thread_local! {
+    /// The last message MLX reported on this thread, until the failed call picks it up.
+    static LAST: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+static INSTALL: Once = Once::new();
+
+unsafe extern "C" fn record(message: *const c_char, _data: *mut c_void) {
+    let text = if message.is_null() {
+        String::from("MLX reported an error without a message")
+    } else {
+        CStr::from_ptr(message).to_string_lossy().into_owned()
+    };
+    LAST.with(|slot| *slot.borrow_mut() = Some(text));
+}
+
+/// Replaces mlx-c's default handler (print and `exit`) with one that records the message.
+/// mlx-c calls the handler on the thread that made the failing call.
+pub(crate) fn install_handler() {
+    INSTALL.call_once(|| unsafe {
+        mlx_sys::mlx_set_error_handler(Some(record), std::ptr::null_mut(), None);
+    });
+}
+
+/// Turns an mlx-c status code into a `Result`, taking the recorded message with it.
+pub(crate) fn check(status: i32) -> Result<()> {
+    if status == 0 {
+        return Ok(());
+    }
+    let message = LAST.with(|slot| slot.borrow_mut().take());
+    Err(Error::new(message.unwrap_or_else(|| format!("MLX call failed with status {status}"))))
+}

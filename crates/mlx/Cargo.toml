@@ -1,0 +1,11 @@
+[package]
+name = "mlx"
+description = "MLX for people who build inference engines: arrays with deterministic lifetimes, errors as values, and a scheduling runtime for Metal and the Neural Engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+mlx-sys = { path = "../mlx-sys" }
