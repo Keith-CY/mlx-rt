@@ -20,7 +20,8 @@ pub fn load_safetensors(path: impl AsRef<Path>) -> Result<(HashMap<String, Array
     let file = c_path(path.as_ref())?;
     let mut arrays = ArrayMap::new();
     let mut metadata = TextMap::new();
-    let stream = Stream::default_gpu();
+    // reading a file is a CPU operation in MLX; the arrays it gives are used on the GPU like any other
+    let stream = Stream::default_cpu();
     check(unsafe { sys::mlx_load_safetensors(&mut arrays.raw, &mut metadata.raw, file.as_ptr(), stream.raw) })?;
     Ok((arrays.entries()?, metadata.entries()?))
 }
