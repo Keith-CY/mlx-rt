@@ -18,9 +18,15 @@
 //! And what a language model's forward pass needs beyond those: [`fast`] has MLX's fused
 //! attention, normalizations and rotary position encoding; [`quantized_matmul`] multiplies by
 //! packed weights; [`load_safetensors`] reads weights; [`random`] draws samples.
+//!
+//! And what an engine is built around: a [`Worker`] is the thread that owns a model's arrays and
+//! runs the jobs other threads hand it, with [`Owned`] handles to what stays there between jobs;
+//! [`eval_all`] and [`async_eval`] run a step's computation; [`memory`] has the allocator's
+//! counters and limits.
 mod array;
 mod dtype;
 mod error;
+mod eval;
 pub mod fast;
 mod io;
 pub mod memory;
@@ -28,11 +34,14 @@ mod ops;
 mod quant;
 pub mod random;
 mod shape;
+mod worker;
 
 pub use array::Array;
 pub use dtype::{Dtype, Element};
+pub use eval::{async_eval, eval_all};
 pub use io::{load_safetensors, save_safetensors, version};
 pub use ops::{einsum, where_};
 pub use quant::{dequantize, quantize, quantized_matmul, Quantization};
 pub use shape::{concatenate, stack};
+pub use worker::{Owned, Ticket, Worker};
 pub use error::{Error, Result};
