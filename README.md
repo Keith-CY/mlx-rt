@@ -14,8 +14,9 @@ MLX for people who build inference engines, in Rust.
 
 Status: early. What is there: the build of the pinned core, raw bindings (`mlx-rt-sys`), and the safe API
 (`mlx-rt`) up to what a language model's forward pass needs: arrays, error handling, the operations, weight
-loading, and a worker thread that owns a model's arrays and takes jobs from other threads. The scheduling
-runtime is not started. See [docs/design.md](docs/design.md) for where it is going.
+loading, and a worker thread that owns a model's arrays and takes jobs from other threads. An example
+outside the library, `examples/qwen35`, runs a real model with it and is checked against mlx-lm. The
+scheduling runtime is not started. See [docs/design.md](docs/design.md) for where it is going.
 
 Not affiliated with Apple or the MLX project. The crates are `mlx-rt` and `mlx-rt-sys`. The crate named `mlx-rs` on crates.io is a different,
 existing project (oxiglade/mlx-rs).
@@ -31,6 +32,22 @@ cargo test
 ```
 
 The first build compiles MLX from source and takes several minutes.
+
+## Example: Qwen3.5
+
+`examples/qwen35` is what an engine on this library looks like: the Qwen3.5 text model with its cache,
+4-bit weights from safetensors, the Hugging Face tokenizer, and greedy generation with the model on a
+`Worker` thread. It needs a local copy of `mlx-community/Qwen3.5-9B-4bit`.
+
+```sh
+export MLX_RT_QWEN35_DIR=<the model directory>
+cargo run --release -p qwen35 -- --prompt "Why is the sky blue?" --max-tokens 48
+# compare with what mlx-lm computed for three prompts
+cargo run --release -p qwen35 -- --check examples/qwen35/reference/qwen35-9b-4bit.json
+```
+
+It is an example, not an engine: one user message per run, the chat template written out by hand for
+that case with thinking switched off (no Jinja), greedy decoding only, text only.
 
 ## License
 

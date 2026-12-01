@@ -58,5 +58,20 @@ Issues other projects hit, and what is done about each here:
    and `async_eval` over several arrays, and the allocator's memory, cache and wired limits.
    No scope for intermediates was built: other bindings need one to free a step's temporaries together,
    and here `Drop` frees each as it goes out of scope.
-4. First runtime capability: yielding and priorities between models and requests on the GPU.
-5. Second: zero-copy hand-over between MLX arrays and Core ML.
+4. Done: a real model end to end. `examples/qwen35` runs Qwen3.5-9B (4-bit) text generation on the
+   library, model and cache as `Owned` values on a `Worker`, and checks it against mlx-lm 0.32.2. For
+   three prompts the prompt's token ids and the first token are equal, the 20 highest scores after the
+   prompt are within 0.125 (the model runs in bfloat16, where scores of this size are 0.0625 to 0.125
+   apart), and 32 of 32 greedy tokens agree. The differences in the scores come from the gated delta
+   layers alone: mlx-lm computes their recurrence with a Metal kernel of its own, the example with
+   MLX's `fast::gated_delta_update`, and the two round differently in float32. The attention layers
+   agree bit for bit.
+   The model is outside the library on purpose: architectures are the engine author's business, the
+   library has to make them easy to write. What writing one showed missing went in: `conv1d`,
+   `logaddexp`, `fast::gated_delta_update`, `contiguous`, arithmetic with a scalar in the array's own
+   element type, `memory::recommended_working_set`, and errors a job makes itself. Seen and still
+   missing: `compile`, to fuse a chain of small operations into one kernel; writing into a slice of
+   an array, for a KV cache that is allocated once; `synchronize`; making one `Owned` value from
+   another.
+5. First runtime capability: yielding and priorities between models and requests on the GPU.
+6. Second: zero-copy hand-over between MLX arrays and Core ML.

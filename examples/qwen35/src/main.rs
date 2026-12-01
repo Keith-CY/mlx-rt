@@ -23,10 +23,10 @@ const MODEL_DIR: &str = "MLX_RT_QWEN35_DIR";
 /// How far a score may be from the one Python computed for the same token.
 ///
 /// The model runs in bfloat16, where the scores of the likely tokens, between 8 and 32 in size,
-/// are 1/16 or 1/8 apart. The gated delta layers are computed here by other kernels than in the
-/// reference, equal up to float32 rounding, and a rounding that falls the other way in one of 32
-/// layers moves a score by a few of those steps.
-const LOGIT_TOLERANCE: f32 = 0.5;
+/// are 1/16 or 1/8 apart. The recurrence of the gated delta layers is computed here by MLX's own
+/// kernel and in mlx-lm by one it brings along; the two agree up to float32 rounding, and where a
+/// rounding falls the other way a score ends up one of those steps off. Two steps are allowed.
+const LOGIT_TOLERANCE: f32 = 0.25;
 
 struct Arguments {
     prompt: String,
@@ -96,6 +96,7 @@ fn run(engine: &Engine, vocabulary: &Vocabulary, arguments: &Arguments) -> Resul
     if steps > 0 {
         println!("decode: {} tokens in {:.2} s, {:.1} tokens/s", steps, out.decode_seconds, steps as f64 / out.decode_seconds);
     }
+    println!("peak memory: {:.2} GB", mlx_rt::memory::peak()? as f64 / 1e9);
     Ok(())
 }
 
