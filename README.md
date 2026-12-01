@@ -12,12 +12,12 @@ MLX for people who build inference engines, in Rust.
   requests is queued and yields, and how data moves between MLX and Core ML, belongs in the library rather
   than in every engine built on it.
 
-Status: early. The first cut has the build of the pinned core, raw bindings (`mlx-sys`), and the foundations
-of the safe API (`mlx`): arrays, error handling, a handful of operations. See [docs/design.md](docs/design.md)
+Status: early. The first cut has the build of the pinned core, raw bindings (`mlx-rt-sys`), and the foundations
+of the safe API (`mlx-rt`): arrays, error handling, a handful of operations. See [docs/design.md](docs/design.md)
 for where it is going.
 
-Not affiliated with Apple or the MLX project. There is an existing crate with the same name on crates.io
-(oxiglade/mlx-rs); this is a separate project.
+Not affiliated with Apple or the MLX project. The crates are `mlx-rt` and `mlx-rt-sys`. The crate named `mlx-rs` on crates.io is a different,
+existing project (oxiglade/mlx-rs).
 
 ## Build
 

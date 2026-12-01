@@ -15,19 +15,19 @@ pub enum Dtype {
 /// shares the data. Computation is lazy: nothing runs until [`Array::eval`] or a read such as
 /// [`Array::to_vec_f32`].
 pub struct Array {
-    raw: mlx_sys::mlx_array,
+    raw: mlx_rt_sys::mlx_array,
     /// MLX arrays belong to the thread that built them
     _not_send: PhantomData<*const ()>,
 }
 
 impl Array {
-    fn wrap(raw: mlx_sys::mlx_array) -> Self {
+    fn wrap(raw: mlx_rt_sys::mlx_array) -> Self {
         Array { raw, _not_send: PhantomData }
     }
 
     fn empty() -> Self {
         install_handler();
-        Array::wrap(unsafe { mlx_sys::mlx_array_new() })
+        Array::wrap(unsafe { mlx_rt_sys::mlx_array_new() })
     }
 
     /// A float32 array of the given shape holding a copy of `data`.
@@ -38,23 +38,23 @@ impl Array {
             return Err(Error::new(format!("{} values do not fill shape {:?}", data.len(), shape)));
         }
         let raw = unsafe {
-            mlx_sys::mlx_array_new_data(
+            mlx_rt_sys::mlx_array_new_data(
                 data.as_ptr().cast(),
                 shape.as_ptr(),
                 shape.len() as i32,
-                mlx_sys::mlx_dtype::MLX_FLOAT32,
+                mlx_rt_sys::mlx_dtype::MLX_FLOAT32,
             )
         };
         Ok(Array::wrap(raw))
     }
 
     pub fn shape(&self) -> Vec<i32> {
-        let n = unsafe { mlx_sys::mlx_array_ndim(self.raw) };
-        (0..n).map(|axis| unsafe { mlx_sys::mlx_array_dim(self.raw, axis as i32) }).collect()
+        let n = unsafe { mlx_rt_sys::mlx_array_ndim(self.raw) };
+        (0..n).map(|axis| unsafe { mlx_rt_sys::mlx_array_dim(self.raw, axis as i32) }).collect()
     }
 
     pub fn len(&self) -> usize {
-        unsafe { mlx_sys::mlx_array_size(self.raw) }
+        unsafe { mlx_rt_sys::mlx_array_size(self.raw) }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -62,27 +62,27 @@ impl Array {
     }
 
     pub fn dtype(&self) -> Option<Dtype> {
-        match unsafe { mlx_sys::mlx_array_dtype(self.raw) } {
-            mlx_sys::mlx_dtype::MLX_FLOAT32 => Some(Dtype::Float32),
-            mlx_sys::mlx_dtype::MLX_INT32 => Some(Dtype::Int32),
+        match unsafe { mlx_rt_sys::mlx_array_dtype(self.raw) } {
+            mlx_rt_sys::mlx_dtype::MLX_FLOAT32 => Some(Dtype::Float32),
+            mlx_rt_sys::mlx_dtype::MLX_INT32 => Some(Dtype::Int32),
             _ => None,
         }
     }
 
     /// Element-wise sum, with broadcasting.
     pub fn add(&self, other: &Array) -> Result<Array> {
-        self.binary(other, mlx_sys::mlx_add)
+        self.binary(other, mlx_rt_sys::mlx_add)
     }
 
     /// Matrix product.
     pub fn matmul(&self, other: &Array) -> Result<Array> {
-        self.binary(other, mlx_sys::mlx_matmul)
+        self.binary(other, mlx_rt_sys::mlx_matmul)
     }
 
     fn binary(
         &self,
         other: &Array,
-        op: unsafe extern "C" fn(*mut mlx_sys::mlx_array, mlx_sys::mlx_array, mlx_sys::mlx_array, mlx_sys::mlx_stream) -> i32,
+        op: unsafe extern "C" fn(*mut mlx_rt_sys::mlx_array, mlx_rt_sys::mlx_array, mlx_rt_sys::mlx_array, mlx_rt_sys::mlx_stream) -> i32,
     ) -> Result<Array> {
         let mut out = Array::empty();
         let stream = Stream::default_gpu();
@@ -92,7 +92,7 @@ impl Array {
 
     /// Runs the computation this array stands for.
     pub fn eval(&self) -> Result<()> {
-        check(unsafe { mlx_sys::mlx_array_eval(self.raw) })
+        check(unsafe { mlx_rt_sys::mlx_array_eval(self.raw) })
     }
 
     /// Evaluates and copies the values out. The array must be float32.
@@ -101,7 +101,7 @@ impl Array {
             return Err(Error::new("to_vec_f32 on an array that is not float32"));
         }
         self.eval()?;
-        let data = unsafe { mlx_sys::mlx_array_data_float32(self.raw) };
+        let data = unsafe { mlx_rt_sys::mlx_array_data_float32(self.raw) };
         if data.is_null() {
             return Err(Error::new("MLX returned no data for an evaluated array"));
         }
@@ -114,14 +114,14 @@ impl Clone for Array {
     fn clone(&self) -> Self {
         let mut out = Array::empty();
         // setting a fresh handle from a live one cannot fail
-        unsafe { mlx_sys::mlx_array_set(&mut out.raw, self.raw) };
+        unsafe { mlx_rt_sys::mlx_array_set(&mut out.raw, self.raw) };
         out
     }
 }
 
 impl Drop for Array {
     fn drop(&mut self) {
-        unsafe { mlx_sys::mlx_array_free(self.raw) };
+        unsafe { mlx_rt_sys::mlx_array_free(self.raw) };
     }
 }
 
@@ -133,17 +133,17 @@ impl std::fmt::Debug for Array {
 
 /// The default GPU stream of the calling thread, freed on drop.
 struct Stream {
-    raw: mlx_sys::mlx_stream,
+    raw: mlx_rt_sys::mlx_stream,
 }
 
 impl Stream {
     fn default_gpu() -> Self {
-        Stream { raw: unsafe { mlx_sys::mlx_default_gpu_stream_new() } }
+        Stream { raw: unsafe { mlx_rt_sys::mlx_default_gpu_stream_new() } }
     }
 }
 
 impl Drop for Stream {
     fn drop(&mut self) {
-        unsafe { mlx_sys::mlx_stream_free(self.raw) };
+        unsafe { mlx_rt_sys::mlx_stream_free(self.raw) };
     }
 }

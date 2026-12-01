@@ -12,7 +12,7 @@ people writing local inference engines on Apple silicon.
 | Core | C++ (MLX itself, at a pinned commit, with patches in `patches/` when upstream has not shipped a fix) | Arrays, the lazy graph, Metal kernels, memory |
 | Runtime | C++ with some Objective-C++, next to MLX and using its internal classes | Scheduling of GPU work; Neural Engine jobs through Core ML; moving data between the two |
 | C interface | C | All of mlx-c, plus the runtime's functions. This is the stable surface every binding uses |
-| Binding | Rust (`mlx-sys` raw, `mlx` safe) | What engine authors write against |
+| Binding | Rust (`mlx-rt-sys` raw, `mlx-rt` safe) | What engine authors write against |
 
 The runtime uses MLX's internal classes on purpose: the C API exposes streams, a memory limit and little
 else, and command submission, queueing between models, and buffer sharing with Core ML are not reachable

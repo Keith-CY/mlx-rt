@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/mlx-sys", "crates/mlx"]
+members = ["crates/mlx-rt-sys", "crates/mlx-rt"]
 
 [workspace.package]
 version = "0.0.1"

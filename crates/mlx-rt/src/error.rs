@@ -48,7 +48,7 @@ unsafe extern "C" fn record(message: *const c_char, _data: *mut c_void) {
 /// mlx-c calls the handler on the thread that made the failing call.
 pub(crate) fn install_handler() {
     INSTALL.call_once(|| unsafe {
-        mlx_sys::mlx_set_error_handler(Some(record), std::ptr::null_mut(), None);
+        mlx_rt_sys::mlx_set_error_handler(Some(record), std::ptr::null_mut(), None);
     });
 }
 

@@ -1,5 +1,5 @@
 [package]
-name = "mlx-sys"
+name = "mlx-rt-sys"
 description = "Raw bindings to the MLX core (through mlx-c), built from the pinned sources in vendor/"
 version.workspace = true
 edition.workspace = true

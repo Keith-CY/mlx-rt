@@ -1,4 +1,4 @@
-use mlx::{Array, Dtype};
+use mlx_rt::{Array, Dtype};
 
 #[test]
 fn adds_on_the_gpu_and_reads_back() {
