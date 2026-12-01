@@ -70,14 +70,13 @@ impl Case<'_> {
         self.params[param].as_bool().unwrap_or_else(|| panic!("{}: no flag {param}", self.name))
     }
 
-    /// Requires `got` to have the shape and element type of the array Python stored under `role`
-    /// and to differ from it by no more than `tolerance` anywhere.
-    fn compare(&self, role: &str, got: &Array, tolerance: f32) {
+    /// The largest difference between `got` and the array Python stored under `role`, which must
+    /// have the same shape and element type.
+    fn worst(&self, role: &str, got: &Array) -> f32 {
         let expected = self.array(role);
         assert_eq!(got.shape(), expected.shape(), "{}.{role}", self.name);
         assert_eq!(got.dtype(), expected.dtype(), "{}.{role}", self.name);
-        let worst = got
-            .astype(Dtype::Float32)
+        got.astype(Dtype::Float32)
             .unwrap()
             .sub(&expected.astype(Dtype::Float32).unwrap())
             .unwrap()
@@ -86,7 +85,13 @@ impl Case<'_> {
             .max(None, false)
             .unwrap()
             .item_f32()
-            .unwrap();
+            .unwrap()
+    }
+
+    /// Requires `got` to differ from the array Python stored under `role` by no more than
+    /// `tolerance` anywhere.
+    fn compare(&self, role: &str, got: &Array, tolerance: f32) {
+        let worst = self.worst(role, got);
         println!("parity | {}.{role} | {} | {tolerance:e} | {worst:e}", self.name, self.dtype);
         // written so that a NaN fails
         assert!(worst <= tolerance, "{}.{role} is off by {worst}, more than {tolerance}", self.name);
@@ -179,6 +184,24 @@ fn rope_matches_python() {
     offsets.sort();
     offsets.dedup();
     assert!(offsets.len() >= 3, "offsets {offsets:?}");
+}
+
+#[test]
+fn the_comparison_notices_a_wrong_parameter() {
+    let reference = Reference::load();
+    for case in reference.cases("rope") {
+        let (dims, traditional) = (case.int("dims"), case.flag("traditional"));
+        let (base, scale, offset) = (case.float("base"), case.float("scale"), case.int("offset"));
+        // one position further along
+        let moved = fast::rope(case.array("x"), dims, traditional, base, scale, offset + 1).unwrap();
+        let worst = case.worst("output", &moved);
+        assert!(worst > 0.05, "{}: a wrong offset is off by only {worst}", case.name);
+    }
+    for case in reference.cases("rms_norm") {
+        let out = fast::rms_norm(case.array("x"), Some(case.array("weight")), 0.5).unwrap();
+        let worst = case.worst("output", &out);
+        assert!(worst > 0.05, "{}: a wrong eps is off by only {worst}", case.name);
+    }
 }
 
 #[test]
