@@ -699,13 +699,6 @@ impl Model {
         let hidden = self.hidden(ids, cache, None)?;
         self.logits(&hidden.at(1, -1)?)
     }
-
-    /// [`Model::next_logits`] with a call at every layer boundary; see
-    /// [`Model::hidden_with_boundaries`].
-    pub fn next_logits_with_boundaries(&self, ids: &Array, cache: &mut Cache, boundary: Boundary<'_>) -> Result<Array> {
-        let hidden = self.hidden_with_boundaries(ids, cache, None, Some(boundary))?;
-        self.logits(&hidden.at(1, -1)?)
-    }
 }
 
 #[cfg(test)]
