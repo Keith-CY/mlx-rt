@@ -17,10 +17,10 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use mlx_rt::fast::{rms_norm, rope, scaled_dot_product_attention, Mask};
+use mlx_rt::fast::{gated_delta_update, rms_norm, rope, scaled_dot_product_attention, Mask};
 use mlx_rt::{
-    concatenate, conv1d, dequantize, eval_all, load_safetensors, quantized_matmul, stack, Array, Dtype, Error,
-    Quantization, Result,
+    concatenate, conv1d, dequantize, eval_all, load_safetensors, quantized_matmul, Array, Dtype, Error, Quantization,
+    Result,
 };
 use serde_json::Value;
 
@@ -424,15 +424,12 @@ impl GatedDelta {
         // the step size of the correction
         let step = b.sigmoid()?;
 
-        let memory = match &cache.memory {
-            Some(memory) => memory.clone(),
-            None => Array::zeros(&[batch, self.value_heads, self.value_dim, self.key_dim], Dtype::Float32)?,
-        };
-        let (read, memory) = gated_delta(&q, &k, &v, &stay, &step, memory)?;
+        // the recurrence over the positions of this call, from the memory the last call left
+        let (read, memory) = gated_delta_update(&q, &k, &v, &stay, &step, cache.memory.as_ref(), None)?;
         cache.memory = Some(memory);
 
         // normalized per head, and gated by the fourth projection in float32
-        let normed = rms_norm(&read.astype(dtype)?, Some(&self.norm), self.eps)?;
+        let normed = rms_norm(&read, Some(&self.norm), self.eps)?;
         let gated = silu(&z.astype(Dtype::Float32)?)?.mul(&normed.astype(Dtype::Float32)?)?.astype(dtype)?;
         self.out_proj.linear(&gated.reshape(&[batch, length, -1])?)
     }
@@ -444,58 +441,6 @@ impl GatedDelta {
         }
         out
     }
-}
-
-/// The recurrence of the gated delta rule over the positions of one call, in float32.
-///
-/// `q` and `k` are `[batch, length, key_heads, key_dim]`, `v` is
-/// `[batch, length, value_heads, value_dim]`, `stay` and `step` are `[batch, length, value_heads]`
-/// and `memory` is `[batch, value_heads, value_dim, key_dim]`. Returns what was read at every
-/// position, `[batch, length, value_heads, value_dim]`, and the memory after the last.
-///
-/// The Python reference runs this as one hand-written Metal kernel; here it is a loop of matrix
-/// products, one round per position. The arithmetic is the same and the order of the additions
-/// inside each product is not, so the results agree to float32 rounding rather than bit for bit.
-pub fn gated_delta(
-    q: &Array,
-    k: &Array,
-    v: &Array,
-    stay: &Array,
-    step: &Array,
-    mut memory: Array,
-) -> Result<(Array, Array)> {
-    let (batch, length) = (q.shape()[0], q.shape()[1]);
-    let (key_heads, value_heads) = (q.shape()[2], v.shape()[2]);
-    // a group of value heads shares one key head
-    let shared = value_heads / key_heads;
-
-    // per position, a column vector for every head: [batch, value_heads, dim, 1]
-    let columns = |x: &Array, repeat: i32| -> Result<Vec<Array>> {
-        let x = x.astype(Dtype::Float32)?;
-        let x = if repeat > 1 { x.repeat(repeat, 2)? } else { x };
-        x.expand_dims(-1)?.split(length, 1)?.iter().map(|at| at.squeeze_axes(&[1])).collect()
-    };
-    // per position, one number for every head: [batch, value_heads, 1, 1]
-    let scalars = |x: &Array| -> Result<Vec<Array>> {
-        let x = x.astype(Dtype::Float32)?.reshape(&[batch, length, value_heads, 1, 1])?;
-        x.split(length, 1)?.iter().map(|at| at.squeeze_axes(&[1])).collect()
-    };
-    let (queries, keys, values) = (columns(q, shared)?, columns(k, shared)?, columns(v, 1)?);
-    let (stays, steps) = (scalars(stay)?, scalars(step)?);
-
-    let mut reads = Vec::with_capacity(length as usize);
-    for at in 0..length as usize {
-        let key = &keys[at];
-        memory = memory.mul(&stays[at])?;
-        // what the memory holds for this key, and how far that is from the value
-        let error = values[at].sub(&memory.matmul(key)?)?.mul(&steps[at])?;
-        // value_dim x 1 times 1 x key_dim: the correction to every element of the memory
-        memory = memory.add(&error.matmul(&key.swap_axes(-1, -2)?)?)?;
-        reads.push(memory.matmul(&queries[at])?);
-    }
-    let reads: Vec<&Array> = reads.iter().collect();
-    let read = stack(&reads, 1)?.squeeze_axes(&[-1])?;
-    Ok((read, memory))
 }
 
 /// The gated MLP: `down(silu(gate(x)) * up(x))`.
