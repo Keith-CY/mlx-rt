@@ -199,13 +199,56 @@ pub struct DeltaState {
     memory: Option<Array>,
 }
 
-/// What an attention layer carries: the keys and values of every position so far,
-/// `[1, kv_heads, positions, head_dim]`.
+/// What an attention layer carries: the keys and values of every position so far.
+///
+/// The two arrays are `[1, kv_heads, room, head_dim]` with room for more positions than are
+/// filled. A step writes its position into the room that is there; only when the room runs out
+/// is a larger array made and the old one copied over. This is `KVCache` of mlx-lm's `cache.py`,
+/// room added [`KeyValues::ROOM`] positions at a time as there.
 #[derive(Default)]
 pub struct KeyValues {
     keys: Option<Array>,
     values: Option<Array>,
+    /// How many positions of the room are filled
     positions: i32,
+}
+
+impl KeyValues {
+    /// Positions of room added whenever it runs out.
+    const ROOM: i32 = 256;
+
+    /// Appends the keys and values of new positions, `[1, kv_heads, length, head_dim]`, and
+    /// returns those of every position so far, the new ones included.
+    fn append(&mut self, keys: &Array, values: &Array) -> Result<(Array, Array)> {
+        let filled = self.positions;
+        let total = filled + keys.shape()[2];
+        let room = self.keys.as_ref().map_or(0, |held| held.shape()[2]);
+        let held = |held: &Option<Array>, new: &Array| -> Result<Array> {
+            if total <= room {
+                return held.clone().ok_or_else(|| Error::new("an attention cache holds keys without values"));
+            }
+            // enough whole blocks for what arrives, after what is filled
+            let more = (total - filled + Self::ROOM - 1) / Self::ROOM * Self::ROOM;
+            let mut shape = new.shape();
+            shape[2] = more;
+            let dtype = new.dtype().ok_or_else(|| Error::new("the keys have no usable element type"))?;
+            let empty = Array::zeros(&shape, dtype)?;
+            match held {
+                Some(held) => concatenate(&[&held.range(2, ..filled)?, &empty], 2),
+                None => Ok(empty),
+            }
+        };
+        let keys = held(&self.keys, keys)?.with_range(2, filled..total, keys)?;
+        let values = held(&self.values, values)?.with_range(2, filled..total, values)?;
+        let filled_part = (keys.range(2, ..total)?, values.range(2, ..total)?);
+        // Replacing the arrays ends the last handles to them as they were. That leaves the writes
+        // above as their only users, and MLX then writes the new positions into the buffers that
+        // are there instead of copying them.
+        self.keys = Some(keys);
+        self.values = Some(values);
+        self.positions = total;
+        Ok(filled_part)
+    }
 }
 
 /// One layer's part of a [`Cache`].
@@ -310,17 +353,11 @@ impl Attention {
 
         let queries = rope(&queries, self.rope_dims, false, self.rope_base, 1.0, cache.positions)?;
         let keys = rope(&keys, self.rope_dims, false, self.rope_base, 1.0, cache.positions)?;
-        let (keys, values) = match (&cache.keys, &cache.values) {
-            (Some(k), Some(v)) => (concatenate(&[k, &keys], 2)?, concatenate(&[v, &values], 2)?),
-            _ => (keys, values),
-        };
+        let (keys, values) = cache.append(&keys, &values)?;
 
         // one new position sees everything before it; several need the causal mask among themselves
         let mask = if length > 1 { Mask::Causal } else { Mask::None };
         let mixed = scaled_dot_product_attention(&queries, &keys, &values, self.scale, mask)?;
-        cache.keys = Some(keys);
-        cache.values = Some(values);
-        cache.positions += length;
 
         let mixed = mixed.transpose_axes(&[0, 2, 1, 3])?.reshape(&[batch, length, -1])?;
         self.o_proj.linear(&mixed.mul(&gate.sigmoid()?)?)
@@ -629,8 +666,6 @@ impl Model {
     /// predict tokens that are already known.
     pub fn next_logits(&self, ids: &Array, cache: &mut Cache) -> Result<Array> {
         let hidden = self.hidden(ids, cache, None)?;
-        let length = hidden.shape()[1];
-        let last = hidden.slice_axis(1, length - 1, length, 1)?.squeeze_axes(&[1])?;
-        self.logits(&last)
+        self.logits(&hidden.at(1, -1)?)
     }
 }
