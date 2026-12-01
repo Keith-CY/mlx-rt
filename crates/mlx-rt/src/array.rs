@@ -37,6 +37,14 @@ impl Array {
         Ok(out)
     }
 
+    /// The handle of an argument mlx-c lets be absent: the array's own, or the null handle.
+    pub(crate) fn raw_or_null(array: Option<&Array>) -> sys::mlx_array {
+        match array {
+            Some(array) => array.raw,
+            None => sys::mlx_array { ctx: std::ptr::null_mut() },
+        }
+    }
+
     /// An array of the given shape holding a copy of `data`, with the element type of `T`.
     pub fn from_slice<T: Element>(data: &[T], shape: &[i32]) -> Result<Self> {
         install_handler();

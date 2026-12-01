@@ -1,4 +1,4 @@
-use mlx_rt::{where_, Array, Dtype};
+use mlx_rt::{einsum, where_, Array, Dtype};
 
 fn floats(values: &[f32]) -> Array {
     Array::from_f32(values, &[values.len() as i32]).unwrap()
@@ -165,4 +165,104 @@ fn softmax_sums_to_one_along_the_axis() {
     // along the columns: [0, 0] and [ln 3, 0]
     assert_close(&a.softmax(0).unwrap(), &[0.5, 0.75, 0.5, 0.25]);
     assert!(a.softmax(2).is_err());
+}
+
+#[test]
+fn power_and_square() {
+    let a = floats(&[2.0, 3.0, 4.0]);
+    assert_close(&a.power(&floats(&[3.0, 2.0, 0.5])).unwrap(), &[8.0, 9.0, 2.0]);
+    assert_close(&a.power(&Array::scalar(2.0f32).unwrap()).unwrap(), &[4.0, 9.0, 16.0]);
+    assert_eq!(a.square().unwrap().to_vec_f32().unwrap(), vec![4.0, 9.0, 16.0]);
+    let i = Array::from_i32(&[-3, 5], &[2]).unwrap();
+    assert_eq!(i.square().unwrap().to_vec_i32().unwrap(), vec![9, 25]);
+    assert!(a.power(&floats(&[1.0, 2.0])).is_err());
+}
+
+#[test]
+fn abs_drops_the_sign() {
+    assert_eq!(floats(&[-1.5, 0.0, 2.0]).abs().unwrap().to_vec_f32().unwrap(), vec![1.5, 0.0, 2.0]);
+    assert_eq!(Array::from_i32(&[-7, 7], &[2]).unwrap().abs().unwrap().to_vec_i32().unwrap(), vec![7, 7]);
+}
+
+#[test]
+fn clip_limits_to_a_range() {
+    let a = floats(&[-2.0, 0.5, 3.0]);
+    let low = Array::scalar(0.0f32).unwrap();
+    let high = Array::scalar(1.0f32).unwrap();
+    assert_eq!(a.clip(Some(&low), Some(&high)).unwrap().to_vec_f32().unwrap(), vec![0.0, 0.5, 1.0]);
+    assert_eq!(a.clip(Some(&low), None).unwrap().to_vec_f32().unwrap(), vec![0.0, 0.5, 3.0]);
+    assert_eq!(a.clip(None, Some(&high)).unwrap().to_vec_f32().unwrap(), vec![-2.0, 0.5, 1.0]);
+    // a limit per element
+    let highs = floats(&[-3.0, 0.0, 10.0]);
+    assert_eq!(a.clip(None, Some(&highs)).unwrap().to_vec_f32().unwrap(), vec![-3.0, 0.0, 3.0]);
+    assert!(a.clip(None, None).is_err());
+}
+
+#[test]
+fn cumsum_adds_up_along_an_axis() {
+    let a = two_by_three();
+    assert_eq!(a.cumsum(1, false, true).unwrap().to_vec_f32().unwrap(), vec![1.0, 3.0, 6.0, 4.0, 9.0, 15.0]);
+    assert_eq!(a.cumsum(0, false, true).unwrap().to_vec_f32().unwrap(), vec![1.0, 2.0, 3.0, 5.0, 7.0, 9.0]);
+    // from the end
+    assert_eq!(a.cumsum(-1, true, true).unwrap().to_vec_f32().unwrap(), vec![6.0, 5.0, 3.0, 15.0, 11.0, 6.0]);
+    // without the element itself
+    assert_eq!(a.cumsum(1, false, false).unwrap().to_vec_f32().unwrap(), vec![0.0, 1.0, 3.0, 0.0, 4.0, 9.0]);
+    assert!(a.cumsum(2, false, true).is_err());
+}
+
+#[test]
+fn sort_and_argsort_order_along_an_axis() {
+    // [[3, 1, 2], [9, 7, 8]]
+    let a = Array::from_f32(&[3.0, 1.0, 2.0, 9.0, 7.0, 8.0], &[2, 3]).unwrap();
+    assert_eq!(a.sort(-1).unwrap().to_vec_f32().unwrap(), vec![1.0, 2.0, 3.0, 7.0, 8.0, 9.0]);
+    let order = a.argsort(-1).unwrap();
+    assert_eq!(order.dtype(), Some(Dtype::Uint32));
+    assert_eq!(order.to_vec::<u32>().unwrap(), vec![1, 2, 0, 1, 2, 0]);
+    // the positions put the elements in order
+    assert_eq!(a.take_along_axis(&order, -1).unwrap().to_vec_f32().unwrap(), vec![1.0, 2.0, 3.0, 7.0, 8.0, 9.0]);
+    assert_eq!(a.argsort(0).unwrap().to_vec::<u32>().unwrap(), vec![0, 0, 0, 1, 1, 1]);
+    assert!(a.sort(2).is_err());
+    assert!(a.argsort(2).is_err());
+}
+
+#[test]
+fn topk_keeps_the_largest() {
+    // [[3, 1, 2, 5], [9, 7, 8, 6]]
+    let a = Array::from_f32(&[3.0, 1.0, 2.0, 5.0, 9.0, 7.0, 8.0, 6.0], &[2, 4]).unwrap();
+    let top = a.topk(2, -1).unwrap();
+    assert_eq!(top.shape(), vec![2, 2]);
+    // the order within the two is not promised
+    assert_eq!(top.sort(-1).unwrap().to_vec_f32().unwrap(), vec![3.0, 5.0, 8.0, 9.0]);
+    assert_eq!(a.topk(1, 0).unwrap().to_vec_f32().unwrap(), vec![9.0, 7.0, 8.0, 6.0]);
+    assert!(a.topk(5, -1).is_err());
+}
+
+#[test]
+fn logsumexp_is_the_log_of_the_summed_exponentials() {
+    // rows [0, ln 3] and [ln 2, ln 2]: sums 4 and 4
+    let a = Array::from_f32(&[0.0, 1.0986123, 0.6931472, 0.6931472], &[2, 2]).unwrap();
+    assert_close(&a.logsumexp(Some(-1), false).unwrap(), &[1.3862944, 1.3862944]);
+    let kept = a.logsumexp(Some(0), true).unwrap();
+    assert_eq!(kept.shape(), vec![1, 2]);
+    // columns [0, ln 2] and [ln 3, ln 2]: sums 3 and 5
+    assert_close(&kept, &[1.0986123, 1.609438]);
+    // all four: ln 8
+    assert_close(&a.logsumexp(None, false).unwrap().reshape(&[1]).unwrap(), &[2.0794415]);
+    // exp(1000) overflows; the result does not
+    assert_close(&floats(&[1000.0, 1000.0]).logsumexp(None, false).unwrap().reshape(&[1]).unwrap(), &[1000.6931]);
+    assert!(a.logsumexp(Some(2), false).is_err());
+}
+
+#[test]
+fn einsum_follows_the_subscripts() {
+    let a = two_by_three();
+    let b = Array::from_f32(&[1.0, 0.0, 0.0, 1.0, 1.0, 1.0], &[3, 2]).unwrap();
+    let product = einsum("ij,jk->ik", &[&a, &b]).unwrap();
+    assert_eq!(product.shape(), vec![2, 2]);
+    assert_eq!(product.to_vec_f32().unwrap(), a.matmul(&b).unwrap().to_vec_f32().unwrap());
+    assert_eq!(einsum("ij->ji", &[&a]).unwrap().to_vec_f32().unwrap(), vec![1.0, 4.0, 2.0, 5.0, 3.0, 6.0]);
+    assert_eq!(einsum("ij->", &[&a]).unwrap().item_f32().unwrap(), 21.0);
+    // subscripts for two operands, one given
+    assert!(einsum("ij,jk->ik", &[&a]).is_err());
+    assert!(einsum("ij\0", &[&a]).is_err());
 }

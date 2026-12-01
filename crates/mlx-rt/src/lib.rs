@@ -14,15 +14,19 @@
 //! element-wise arithmetic, comparisons and reductions. Operations are methods that return
 //! [`Result`]. There are no `+` or `*` operators on arrays: an operator has to return an array, and
 //! a shape or type mismatch would then have to panic or be hidden.
+//!
+//! And what a language model's forward pass needs beyond those: [`fast`] has MLX's fused
+//! attention, normalizations and rotary position encoding.
 mod array;
 mod dtype;
 mod error;
+pub mod fast;
 pub mod memory;
 mod ops;
 mod shape;
 
 pub use array::Array;
 pub use dtype::{Dtype, Element};
-pub use ops::where_;
+pub use ops::{einsum, where_};
 pub use shape::{concatenate, stack};
 pub use error::{Error, Result};
