@@ -119,11 +119,16 @@ impl Chunker {
 
 /// A prompt read into a cache as a task, one chunk per step.
 ///
+/// A prompt of many thousand tokens read in one evaluation keeps the GPU for seconds, and nothing
+/// else starts before it ends. Read in chunks, a request of a higher priority waits for one chunk
+/// instead.
+///
 /// Each step but the last takes the next chunk of the prompt, has `chunk` build the graph that
 /// reads it, evaluates the arrays `chunk` returns (the cache's) and, unless told otherwise, gives
 /// MLX's cache of free buffers back ([`memory::clear_cache`]). The last step hands what is left of
 /// the prompt to `finish`, which reads it and makes the task's result, such as the first token.
-/// Between two steps the worker runs the steps of tasks with a higher priority.
+/// Between two steps the worker runs the steps of tasks with a higher priority. This is the loop
+/// with which mlx-lm reads a prompt (`generate_step` in `mlx_lm/generate.py`).
 ///
 /// The defaults: [`ChunkSize::default`] (a target of 300 ms), [`Priority::Normal`], and the cache
 /// cleared after every chunk. Clearing takes 2.5 to 4.6 ms on the model and machine of

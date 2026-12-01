@@ -1,62 +1,5 @@
-//! The thread that owns arrays, and the order in which it works.
-//!
-//! An array must be used on the thread that built it, so an engine keeps one thread per model (or
-//! one for all of them) and every other thread hands it work. A [`Worker`] is that thread.
-//!
-//! Arrays cannot leave the worker: what crosses threads has to be `Send` and
-//! [`Array`](crate::Array) is not. What must outlive one piece of work, a model's weights or a KV
-//! cache, stays on the worker as an [`Owned`] value and is named from other threads by its handle.
-//!
-//! # Tasks and steps
-//!
-//! Work is a [`Task`]: a closure that the worker calls once per step until it returns
-//! [`Step::Done`]. A step is whatever the closure evaluates in one go, such as a decode step or
-//! one chunk of a prompt. A step borrows the values it needs through its [`Cx`] and gives them back
-//! when it returns, so nothing stays borrowed between two steps and two tasks can take turns on the
-//! same model.
-//!
-//! After every step the worker picks the next one:
-//!
-//! - from the task of the highest [`Priority`] that has a step to run;
-//! - within one priority, the tasks take turns: they wait in a line, the worker runs one step of
-//!   the task at the front, and a task with more to do goes to the back. A new task joins at the
-//!   back.
-//!
-//! [`Worker::run`] and [`Worker::submit`] (and their `_with` variants) are tasks of one step at
-//! [`Priority::Normal`]. With nothing else on the worker they run one at a time in the order they
-//! were submitted, as they always have.
-//!
-//! # What priority means
-//!
-//! Promised:
-//!
-//! - Once [`Worker::spawn_task`] has returned, no step of a task with a lower priority starts
-//!   before this task has ended, has been cancelled or has had its priority lowered. The same holds
-//!   from the moment [`Task::set_priority`] raises a task.
-//! - A cancelled task runs no further step ([`Task::cancel`]).
-//!
-//! Not promised:
-//!
-//! - Any bound in time. A task that becomes runnable waits for the step that is running to end,
-//!   however long its author made it, and the GPU then still has whatever that step left running
-//!   (work started with [`async_eval`](crate::async_eval)). For a prompt,
-//!   [`ChunkSize::Target`](crate::ChunkSize::Target) makes the length of a step a number the
-//!   author chooses; for other steps it is the author's to keep short.
-//! - Interrupting work already given to the GPU. There is no way to: a step runs to its end.
-//! - Anything about other processes, the window server or Core ML using the GPU. The order is this
-//!   worker's own.
-//! - Progress of lower priorities under a constant load of higher ones. A `Background` task waits
-//!   for as long as `Interactive` or `Normal` tasks keep having steps to run.
-//! - Memory isolation. MLX's memory counters and limits are one for the whole process; see
-//!   [`memory`](crate::memory).
-//!
-//! # Several models
-//!
-//! Put several models on one worker. Steps of their tasks then take turns under the rules above.
-//! Two workers each have their own thread and their own Metal command queue, and nothing decides
-//! between them: measured on an M3 Ultra, a decode step on one worker took about 70 times as long
-//! while the other worker read a long prompt. A gate that lets several workers share the GPU by
-//! priority is planned.
+//! The thread that owns arrays, and the order in which it works. What the order promises is in the
+//! documentation of [`Worker`].
 use std::any::Any;
 use std::collections::{HashMap, VecDeque};
 use std::marker::PhantomData;
@@ -80,7 +23,7 @@ type Slots = HashMap<u64, Box<dyn Any>>;
 static NEXT_SLOT: AtomicU64 = AtomicU64::new(0);
 
 /// How urgent a task is. The worker runs a step of the most urgent task that has one to run; see
-/// [the module](self) for what that promises and what it does not.
+/// [`Worker`] for what that promises and what it does not.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Priority {
     /// Someone is waiting for the result: the first token of a reply, the next token of a stream.
@@ -296,8 +239,67 @@ impl Shared {
 
 /// One thread, the values it keeps, and the tasks it runs.
 ///
+/// An array must be used on the thread that built it, so an engine keeps one thread per model (or
+/// one for all of them) and every other thread hands it work. A `Worker` is that thread. Arrays
+/// cannot leave it: what crosses threads has to be `Send` and [`Array`](crate::Array) is not. What
+/// must outlive one piece of work, a model's weights or a KV cache, stays on the worker as an
+/// [`Owned`] value and is named from other threads by its handle.
+///
 /// A `Worker` can be shared between threads by reference or in an `Arc`; every method takes
-/// `&self`. Steps run one at a time, in the order described in [the module](self).
+/// `&self`.
+///
+/// # Tasks and steps
+///
+/// Work is a [`Task`]: a closure that the worker calls once per step until it returns
+/// [`Step::Done`] ([`Worker::spawn_task`]). A step is whatever the closure evaluates in one go, such
+/// as a decode step or one chunk of a prompt. A step borrows the values it needs through its [`Cx`]
+/// and gives them back when it returns, so nothing stays borrowed between two steps and two tasks
+/// can take turns on the same model.
+///
+/// Steps run one at a time. After every step the worker picks the next one:
+///
+/// - from the task of the highest [`Priority`] that has a step to run;
+/// - within one priority, the tasks take turns: they wait in a line, the worker runs one step of
+///   the task at the front, and a task with more to do goes to the back. A new task joins at the
+///   back.
+///
+/// [`Worker::run`] and [`Worker::submit`] (and their `_with` variants) are tasks of one step at
+/// [`Priority::Normal`]. With nothing else on the worker they run one at a time in the order they
+/// were submitted, as they always have.
+///
+/// # What priority means
+///
+/// Promised:
+///
+/// - Once [`Worker::spawn_task`] has returned, no step of a task with a lower priority starts
+///   before this task has ended, has been cancelled or has had its priority lowered. The same holds
+///   from the moment [`Task::set_priority`] raises a task.
+/// - A cancelled task runs no further step ([`Task::cancel`]).
+///
+/// Not promised:
+///
+/// - Any bound in time. A task that becomes runnable waits for the step that is running to end,
+///   however long its author made it, and the GPU then still has whatever that step left running
+///   (work started with [`async_eval`](crate::async_eval)). For a prompt,
+///   [`ChunkSize::Target`](crate::ChunkSize::Target) makes the length of a step a number the
+///   author chooses; for other steps it is the author's to keep short.
+/// - Interrupting work already given to the GPU. There is no way to: a step runs to its end.
+/// - Anything about other processes, the window server or Core ML using the GPU. The order is this
+///   worker's own.
+/// - Progress of lower priorities under a constant load of higher ones. A `Background` task waits
+///   for as long as `Interactive` or `Normal` tasks keep having steps to run.
+/// - Memory isolation. MLX's memory counters and limits are one for the whole process; see
+///   [`memory`](crate::memory).
+///
+/// # Several models
+///
+/// Put several models on one worker. Steps of their tasks then take turns under the rules above.
+/// Two workers each have their own thread and their own Metal command queue, and nothing decides
+/// between them: measured on an M3 Ultra, a decode step on one worker took about 70 times as long
+/// while the other worker read a long prompt. A gate that lets several workers share the GPU by
+/// priority is planned.
+///
+/// # Failures, the end, and what crosses threads
 ///
 /// A step that panics does not take the thread down: its task ends with an error that has the
 /// panic's message, and the other tasks carry on.

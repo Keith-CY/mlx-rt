@@ -6,8 +6,10 @@ that is enough depends on numbers that have to be measured on a real model: how 
 what making them shorter costs, and what the GPU does when two threads use it at once.
 
 `sched_bench` takes those measurements. It is a second program in the Qwen3.5 example
-(`examples/qwen35/src/bin/sched_bench/`), runs on a local copy of `mlx-community/Qwen3.5-9B-4bit`, and
-uses the library as it is today. It schedules nothing. This note says how to run it and what each
+(`examples/qwen35/src/bin/sched_bench/`) and runs on a local copy of `mlx-community/Qwen3.5-9B-4bit`.
+`m1` to `m7` and `ttft` were taken before the library had a scheduler and use the worker the way it was
+then: jobs, run in the order they were submitted, which the scheduler keeps for jobs. `sched` runs the
+interactive request of `ttft` through the scheduler. This note says how to run it and what each
 measurement answers. It holds no results: numbers belong to a machine and a day, and go where the
 decision they support is written down.
 
@@ -21,15 +23,15 @@ target/release/sched_bench all --out results.jsonl --note "what else the machine
 python examples/qwen35/tools/sched_report.py results.jsonl > results.md
 ```
 
-`all` runs the measurements below one after the other; `m1` … `m7` and `ttft` run one of them. Every
+`all` runs the measurements below one after the other; `m1` … `m7`, `ttft` and `sched` run one of them. Every
 record is a line of JSON, written as soon as it is measured and appended to the file of `--out`, so a run
 that is stopped keeps what it has. The first record of a run holds the settings, the system's load
 averages and the text of `--note`; every measurement ends with a record of how long it took and the load
 averages then. `sched_report.py` prints the records of a file as tables, medians with the 95th percentile.
 
 Run it on a machine that is doing nothing else, and say so in the note, or say what it was doing: all of
-these are timings on a shared GPU. A full run takes about 50 minutes on an M3 Ultra, most of it the
-arrivals of `ttft`.
+these are timings on a shared GPU. A full run takes about 70 minutes on an M3 Ultra, most of it the
+arrivals of `ttft` (about 35 minutes) and of `sched` (about 20).
 
 Settings, with their defaults:
 
@@ -40,6 +42,7 @@ Settings, with their defaults:
 | `--decode-steps` | 200 | Decode steps per timing |
 | `--arrivals` | 30 | Short requests per configuration of `ttft` |
 | `--ttft-chunks` | 0,2048,512,256 | Chunk sizes of the background prefill in `ttft`; 0 is the whole prompt as one job |
+| `--sched-sizes` | t300,512 | How the scheduler cuts the background prefill in `sched`: `t300` is a target of 300 ms per chunk with chunks of 128 to 2048 tokens (the library's default), `t300:256:1024` the same between 256 and 1024 tokens, a number a fixed size |
 | `--pair-chunk` | 2048 | Chunk size of the prefill in M3 and M4 |
 | `--m7-chunk` | 256 | Chunk size of the prefill in M7 |
 | `--m5-chunks` | 2048,256 | Chunk sizes of M5 |
@@ -186,9 +189,30 @@ happens when the load changes during a run, is counted apart.
 Answers: what an interactive request waits today, and what hand-chunking already gives, before any
 scheduler exists.
 
+### sched: the same through the scheduler
+
+`ttft` with the library's scheduler doing the work that the order of submission did there. The long
+prompt is read by a `Prefill` task at the background priority, cut as each entry of `--sched-sizes` says;
+the short request is a task of one step at the interactive priority that arrives at a random point of it,
+from another thread. Each chunking is run once before it is measured, so that the shapes it picks have
+been seen, then once alone, then once per arrival. The prefill clears MLX's buffer cache after every
+chunk, as `Prefill` does by default.
+
+Reported, per chunking: the request alone (the floor) and, per arrival, the time from its submission to
+its first token and the part of it spent waiting for its step to start; the background's time alone and
+with the request, its chunk sizes and the time of each of its steps, and its peak memory; and whether its
+token and scores are those of its undisturbed run. A time target picks its chunk sizes by the clock, so a
+run is compared bit for bit with the undisturbed one only when it read the same chunks; the record says
+how many did.
+
+Answers: what the scheduler gives an interactive request against `ttft`'s numbers for the same machine,
+and what a chunk size chosen by time costs the background against fixed sizes. The pass mark from the
+design: a request's first token at the 95th percentile within the floor, one background step and one
+decode step.
+
 ## What is not measured
 
 - The time of individual command buffers, and how the GPU interleaves two queues below the level of an
   evaluation. Both need a GPU trace (Instruments' Metal System Trace).
-- Priorities, cancellation, and any scheduler: none exists yet.
+- The scheduler with the load of a second model on the same worker, or with a long decode as the load.
 - Other models, other chips, batches larger than one.

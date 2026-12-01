@@ -17,7 +17,8 @@ people writing local inference engines on Apple silicon.
 The runtime uses MLX's internal classes on purpose: the C API exposes streams, a memory limit and little
 else, and command submission, queueing between models, and buffer sharing with Core ML are not reachable
 through it. The price is that every MLX release may need changes here, which is why the core is pinned and
-shipped together with the library.
+shipped together with the library. The first part of the scheduling, the order of steps between them, needs
+none of MLX's internals and is written in Rust, in `mlx-rt` (milestone 5).
 
 ## Decisions taken
 
@@ -113,7 +114,66 @@ Issues other projects hit, and what is done about each here:
    - Not a module system: no registry of layers, no training state, no gradients. The helpers
      load and hold weights for inference and stay on their thread like the arrays.
 5. First runtime capability: yielding and priorities between models and requests on the GPU.
-   Not designed yet. The measurements the design waits for are a program of the example,
-   `sched_bench`; [sched-bench.md](sched-bench.md) says what each of them answers. With it came
-   `memory::held`, the bytes behind the arrays a model or a cache holds.
+   The measurements it was designed from are a program of the example, `sched_bench`;
+   [sched-bench.md](sched-bench.md) says what each of them answers. With it came `memory::held`,
+   the bytes behind the arrays a model or a cache holds.
+   The first version is done, in pure Rust above mlx-c: no change to MLX, no new C functions.
+   - What there is to work with. Once `eval` is called, its thread cannot hand the GPU to anyone
+     before it returns, and Metal has no public priority for a queue or a command buffer. So the
+     unit a library above MLX can yield at is one evaluation, a decode step or a chunk of a
+     prompt, and a priority can only decide which step starts next.
+   - A `Worker` runs tasks. A task is a closure that the worker calls once per step and that
+     returns `Step::More` or `Step::Done(result)`. After every step the worker runs a step of the
+     most urgent task that has one (`Priority::Interactive`, `Normal`, `Background`); tasks of one
+     priority take turns in the order they came. A step borrows values through its `Cx` (`with`,
+     `with2`, `own`) and gives them back when it returns, so two tasks can alternate on one model.
+     `Task` has `wait`, `cancel` and `set_priority`; a `TaskControl` does the same from other
+     threads; a cancelled task's `wait` gives an error for which `Error::is_cancelled` is true.
+     `run`, `submit` and their `_with` variants are tasks of one step at `Normal`, so alone on a
+     worker they run in the order they were submitted, as before. `Owned` handles can be cloned
+     now: a task keeps the values it uses alive, and a value is dropped on the worker when its
+     last handle goes.
+   - Promised, in the documentation of `Worker`: once a task has been submitted, no step of a
+     lower priority starts before it has ended, has been cancelled or has been lowered;
+     a cancelled task runs no further step. The worker picks the next step under the same lock
+     under which tasks are queued, raised, lowered and cancelled, and a task waiting for its next
+     step is always in the line of its priority, so the rule holds at every pick. Not promised:
+     any bound in milliseconds (a task waits for the rest of the running step, plus what that step
+     left running on the GPU); interrupting work already given to the GPU; anything about other
+     processes, the window server or Core ML; progress of lower priorities under a constant load
+     of higher ones; memory isolation.
+   - `Prefill` reads a prompt as a task, one chunk per step. The loop is mlx-lm's: after each
+     chunk the cache's arrays are evaluated and MLX's buffer cache is cleared, and the last piece
+     is left for the step that makes the result. `ChunkSize::Fixed(n)` cuts the prompt as
+     `tokens.chunks(n)`; `ChunkSize::Target { step, min, max }` sizes every chunk from the time of
+     the one before, so that a step takes about `step`, in multiples of `min`. The default is a
+     target of 300 ms with chunks of 128 to 2048 tokens. `Chunker`, the sizing on its own, is there
+     for a task that reads a prompt its own way.
+   - Memory. `WorkerOptions` can have the worker give MLX's buffer cache back after it has been
+     idle for a while, and measure each task's memory around its steps (`Task::memory`: the
+     process's peak during the task's steps, and the most a step rose above what was held when it
+     started). The figure belongs to the task only because one worker runs one step at a time.
+     Both are off unless asked for, so a worker behaves as before. MLX's limits stay one for the
+     process; a per-model limit is not something MLX or a wrapper can enforce.
+   - The numbers the defaults come from. Indicative only: one run of `sched_bench` on
+     Qwen3.5-9B (4-bit) on an M3 Ultra with 256 GB while the machine was under other load. A
+     decode step took 12–20 ms; a prefill chunk of 2048 tokens about 2 s, of 512 about 0.5 s, of
+     256 about 0.28 s. Against 2048-token chunks, chunks of 1024 kept 98 % of the throughput, 512
+     85–92 %, 256 about 87 %, 128 71 %. With the prompt cut by hand into 512-token jobs on the
+     worker as it was (first come, first served), a short request's first token came after at
+     most 0.52 s (95th percentile), against 23 s with the prompt as one job. So 300 ms: chunks of
+     about 256 tokens on that machine, a wait of about a third of a second for a request of a
+     higher priority, for about a tenth of the prompt's throughput. During one long prompt MLX's
+     buffer cache grew to 7.7–24.6 GiB without clearing and stayed at 0.8–3.0 GiB with
+     `clear_cache` after every chunk, at 2.5–4.6 ms per call, about 1 % of a 300 ms step; so
+     `Prefill` clears after every chunk unless told not to. `sched_bench sched` measures the
+     scheduler itself the same way, for a run on a quiet machine to compare with these.
+   - Several models share one worker for now. Two workers each have their own Metal command queue
+     and nothing decides between them: measured in the same run, a decode step took about 800 ms
+     next to the other worker's prefill against 12 ms alone, about 70 times as long. A gate that
+     lets several workers share the GPU by priority is planned; the task interface stays the same.
+   - Not in this version: yield points between the layers of a forward pass, so that a step can
+     be cut short when something more urgent waits (next); the gate between workers; anything that
+     needs MLX's internals, such as a hook inside its evaluation loop; ageing, so that waiting
+     tasks of a low priority move up; admission of tasks by a memory budget.
 6. Second: zero-copy hand-over between MLX arrays and Core ML.
