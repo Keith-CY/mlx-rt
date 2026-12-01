@@ -95,7 +95,8 @@ commits; the child processes run one worker and nothing else.
 Reported per setting, for a decode step and for a prefill chunk: command buffers per evaluation, per
 layer of the model, and the evaluation's time divided by the count. That last number is an average. The
 buffers of one evaluation are not equally long, and their individual times are not measured: that takes
-a GPU trace.
+a GPU trace. MLX also commits the open buffer when more than ten are in flight, which depends on how far
+the GPU is behind, so the count varies a little between identical steps.
 
 Answers: whether a command buffer is a much shorter unit than a layer. A hook inside MLX's evaluation
 loop could yield between command buffers, a forward pass that offers yield points can yield between
@@ -113,7 +114,9 @@ alone and with the decode running.
 
 Answers: how the GPU divides time between two busy queues of one process. If a decode on its own queue
 keeps a usable step time next to a prefill, several workers need no gate between them; if it stalls, they
-do.
+do. What is measured is the two threads as MLX runs them, not the driver alone: MLX's limit on command
+buffers in flight is one count for the whole process, so a thread can also wait inside its evaluation
+for the other thread's buffers to finish. Telling the two apart takes a GPU trace.
 
 ### M4: the same with thread classes
 
