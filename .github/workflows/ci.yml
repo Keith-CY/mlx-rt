@@ -4,8 +4,9 @@
 #
 # What this does not cover:
 # - `rope_matches_python` in crates/mlx-rt/tests/parity.rs, which is skipped. On the runner's GPU
-#   one of its three cases (offset 100) differs from the Python reference by 1.4e-5, where the
-#   test allows 1e-5 and Apple GPUs give 5e-7. The other parity tests pass there unchanged.
+#   one of its cases (offset 100) differs from the Python reference by 1.4e-5, where the test
+#   allows 1e-5 and an M3 Ultra gives the reference's values exactly. The other parity tests
+#   pass there unchanged.
 # - The Qwen3.5 example against a real checkpoint (`qwen35 --check`, parity with mlx-lm): it
 #   needs the 9B model. Its tests on the small model in the repository do run.
 # - Speed, release builds, the minimum supported Rust version (the runner's stable is used), and
