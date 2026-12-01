@@ -104,7 +104,10 @@ impl Array {
         let length = self.axis_len(axis)?;
         let position = if index < 0 { index + length } else { index };
         if position < 0 || position >= length {
-            return Err(Error::new(format!("index {index} is out of range for axis {axis} of shape {:?}", self.shape())));
+            return Err(Error::new(format!(
+                "index {index} is out of range for axis {axis} of shape {:?}",
+                self.shape()
+            )));
         }
         self.slice_axis(axis, position, position + 1, 1)?.squeeze_axes(&[axis])
     }

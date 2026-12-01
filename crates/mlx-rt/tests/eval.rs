@@ -1,4 +1,4 @@
-use mlx_rt::{async_eval, eval_all, memory, Array};
+use mlx_rt::{async_eval, eval_all, memory, synchronize, Array};
 
 const MIB: usize = 1 << 20;
 
@@ -53,4 +53,17 @@ fn async_eval_starts_the_work_and_a_read_waits_for_it() {
     assert_eq!(sums, vec![54.0, 290.0, 1558.0, 8370.0]);
     assert_eq!(power.to_vec_f32().unwrap(), vec![1069.0, 1558.0, 2337.0, 3406.0]);
     async_eval(&[]).unwrap();
+}
+
+#[test]
+fn synchronize_waits_for_work_that_was_started() {
+    // nothing started yet on this thread
+    synchronize().unwrap();
+    let a = Array::from_f32(&[1.0, 2.0, 3.0, 4.0], &[2, 2]).unwrap();
+    let product = a.matmul(&a).unwrap();
+    async_eval(&[&product]).unwrap();
+    synchronize().unwrap();
+    assert_eq!(product.to_vec_f32().unwrap(), vec![7.0, 10.0, 15.0, 22.0]);
+    // and again with nothing new
+    synchronize().unwrap();
 }

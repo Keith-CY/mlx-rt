@@ -11,11 +11,7 @@ fn main() {
     let mlx = root.join("vendor/mlx");
     let mlx_c = root.join("vendor/mlx-c");
     for dir in [&mlx, &mlx_c] {
-        assert!(
-            dir.join("CMakeLists.txt").exists(),
-            "{} is empty: run `git submodule update --init`",
-            dir.display()
-        );
+        assert!(dir.join("CMakeLists.txt").exists(), "{} is empty: run `git submodule update --init`", dir.display());
     }
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed={}", root.join("patches").display());
@@ -64,9 +60,7 @@ fn main() {
         .parse_callbacks(Box::new(bindgen::CargoCallbacks::new()))
         .generate()
         .expect("bindgen over mlx/c/mlx.h");
-    bindings
-        .write_to_file(out.join("bindings.rs"))
-        .unwrap();
+    bindings.write_to_file(out.join("bindings.rs")).unwrap();
 }
 
 /// Copies `source` to `target` and applies every `*.patch` in `patches`, in name order.

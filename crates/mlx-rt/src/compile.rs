@@ -125,7 +125,8 @@ impl Compiled {
         let payload = Box::into_raw(Box::new(function));
         // from here on MLX owns the payload: it calls `release` when the last copy of the closure
         // goes, also when the calls below fail
-        let plain = Closure(unsafe { sys::mlx_closure_new_func_payload(Some(trampoline), payload.cast(), Some(release)) });
+        let plain =
+            Closure(unsafe { sys::mlx_closure_new_func_payload(Some(trampoline), payload.cast(), Some(release)) });
         if plain.0.ctx.is_null() {
             check(1)?;
             return Err(Error::new("MLX returned no closure"));

@@ -72,10 +72,9 @@ impl Config {
             return Err(Error::new("config.json: only affine quantization is read here"));
         }
         let packed = |key: &str| -> Result<i32> {
-            quantization[key]
-                .as_i64()
-                .map(|v| v as i32)
-                .ok_or_else(|| Error::new(format!("config.json: no quantization.{key}; plain weights are not read here")))
+            quantization[key].as_i64().map(|v| v as i32).ok_or_else(|| {
+                Error::new(format!("config.json: no quantization.{key}; plain weights are not read here"))
+            })
         };
         let heads = int("num_attention_heads")?;
         let hidden_size = int("hidden_size")?;
@@ -637,7 +636,9 @@ impl Model {
         Ok(Model {
             config: config.clone(),
             embedding: Packed::load(weights, "language_model.model.embed_tokens", scheme)?,
-            layers: (0..config.layers).map(|index| Layer::load(weights, index, config, &fused)).collect::<Result<_>>()?,
+            layers: (0..config.layers)
+                .map(|index| Layer::load(weights, index, config, &fused))
+                .collect::<Result<_>>()?,
             norm: weights.take("language_model.model.norm.weight")?,
             head: Packed::load(weights, "language_model.lm_head", scheme)?,
         })

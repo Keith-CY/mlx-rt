@@ -79,6 +79,9 @@ Issues other projects hit, and what is done about each here:
    missing: `compile`, to fuse a chain of small operations into one kernel; writing into a slice of
    an array, for a KV cache that is allocated once; `synchronize`; making one `Owned` value from
    another.
+   `synchronize` went in later, with the reason it is needed: memory that GPU work used is
+   released a moment after the work's result is there, from a thread of Metal's, so a reading of
+   the allocator's counters is only settled after it.
    Milestone 4.5 closes the two that cost speed, one at a time:
    - `Compiled` is `mx.compile`: a Rust closure from arrays to arrays that MLX traces once per kind
      of input and replays as fused kernels. MLX keeps the recordings per thread, so a `Compiled` is

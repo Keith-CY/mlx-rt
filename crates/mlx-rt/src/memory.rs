@@ -1,7 +1,10 @@
 //! What MLX's allocator holds, for the whole process.
 //!
-//! Memory an array used goes back to a cache when the array is dropped, to be handed out again;
-//! it is not counted as active from then on.
+//! Memory an array used goes back to a cache when the last reference to it ends, to be handed out
+//! again; it is not counted as active from then on. The last reference is not always the array's
+//! handle: work on the GPU that read or wrote the memory holds it until a moment after the work
+//! is done, and lets go from another thread. To read the counters once that has happened, call
+//! [`synchronize`](crate::synchronize) first, on the thread that ran the work.
 use mlx_rt_sys as sys;
 
 use crate::error::{check, install_handler, Result};
@@ -13,7 +16,8 @@ fn read(get: unsafe extern "C" fn(*mut usize) -> i32) -> Result<usize> {
     Ok(bytes)
 }
 
-/// Bytes held by live arrays.
+/// Bytes held by live arrays, and by GPU work that has only just finished: see
+/// [`synchronize`](crate::synchronize).
 pub fn active() -> Result<usize> {
     read(sys::mlx_get_active_memory)
 }
@@ -91,8 +95,6 @@ pub fn recommended_working_set() -> Result<usize> {
     unsafe { sys::mlx_device_free(gpu) };
     check(status)?;
     let mut bytes = 0usize;
-    check(unsafe {
-        sys::mlx_device_info_get_size(&mut bytes, info.0, c"max_recommended_working_set_size".as_ptr())
-    })?;
+    check(unsafe { sys::mlx_device_info_get_size(&mut bytes, info.0, c"max_recommended_working_set_size".as_ptr()) })?;
     Ok(bytes)
 }

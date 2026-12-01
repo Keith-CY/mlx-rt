@@ -1,5 +1,5 @@
 //! Alone in this file, so no other test allocates in the process while it measures.
-use mlx_rt::{memory, Array, Dtype};
+use mlx_rt::{memory, synchronize, Array, Dtype};
 
 const MIB: usize = 1 << 20;
 /// 262144 float32 values: 1 MiB per row
@@ -17,6 +17,8 @@ fn writing_into_an_array_nobody_else_holds_does_not_copy_it() {
     let mut buffer = Array::zeros(&[ROWS, ROW], Dtype::Float32).unwrap();
     buffer = buffer.with_range(0, 0..1, &row(1.0)).unwrap();
     buffer.eval().unwrap();
+    // the counters are read once the GPU work so far has let go of its buffers, the rows included
+    synchronize().unwrap();
     let before = memory::active().unwrap();
     assert!(before >= ROWS as usize * MIB, "{before} bytes active with a 64 MiB array");
     memory::reset_peak().unwrap();
@@ -28,6 +30,7 @@ fn writing_into_an_array_nobody_else_holds_does_not_copy_it() {
         buffer.eval().unwrap();
     }
     let peak = memory::peak().unwrap();
+    synchronize().unwrap();
     let after = memory::active().unwrap();
     println!("active before {before} B, after {after} B, peak {peak} B");
     assert!(peak <= before + 8 * MIB, "peak {peak} bytes with {before} active before: the buffer was copied");

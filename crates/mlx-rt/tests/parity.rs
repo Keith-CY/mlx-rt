@@ -223,8 +223,8 @@ fn quantized_matmul_matches_python() {
 
         // the product with the weights Python packed; its values are sums of 128 products and
         // reach the tens, where a float32 has a tenth of the precision it has at 1
-        let out = quantized_matmul(case.array("x"), packed, scales, Some(biases), case.flag("transpose"), scheme)
-            .unwrap();
+        let out =
+            quantized_matmul(case.array("x"), packed, scales, Some(biases), case.flag("transpose"), scheme).unwrap();
         case.compare("output", &out, 1e-4);
 
         // packing here gives the integers Python got, and unpacking them the same matrix
