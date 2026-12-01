@@ -9,3 +9,7 @@ repository.workspace = true
 
 [dependencies]
 mlx-rt-sys = { path = "../mlx-rt-sys", version = "0.0.1" }
+
+[dev-dependencies]
+# reads the listing of reference cases in tests/parity.rs
+serde_json = "1"
