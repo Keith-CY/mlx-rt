@@ -2,7 +2,8 @@
 use mlx_rt_sys as sys;
 
 use crate::array::Array;
-use crate::error::Result;
+use crate::error::{c_string, Result};
+use crate::shape::ArrayList;
 
 type Unary = unsafe extern "C" fn(*mut sys::mlx_array, sys::mlx_array, sys::mlx_stream) -> i32;
 type Binary = unsafe extern "C" fn(*mut sys::mlx_array, sys::mlx_array, sys::mlx_array, sys::mlx_stream) -> i32;
@@ -55,6 +56,11 @@ impl Array {
         self.binary(other, sys::mlx_matmul)
     }
 
+    /// Each element raised to the power given by the matching element of `exponent`.
+    pub fn power(&self, exponent: &Array) -> Result<Array> {
+        self.binary(exponent, sys::mlx_power)
+    }
+
     /// The larger of each pair of elements.
     pub fn maximum(&self, other: &Array) -> Result<Array> {
         self.binary(other, sys::mlx_maximum)
@@ -95,6 +101,24 @@ impl Array {
     /// Every element negated. Not defined for bool arrays.
     pub fn neg(&self) -> Result<Array> {
         self.unary(sys::mlx_negative)
+    }
+
+    /// Every element multiplied by itself.
+    pub fn square(&self) -> Result<Array> {
+        self.unary(sys::mlx_square)
+    }
+
+    /// Absolute value.
+    pub fn abs(&self) -> Result<Array> {
+        self.unary(sys::mlx_abs)
+    }
+
+    /// Every element brought into the range from `min` to `max`. One of the two ends may be left
+    /// open with `None`; leaving both open is an error.
+    pub fn clip(&self, min: Option<&Array>, max: Option<&Array>) -> Result<Array> {
+        Array::build(|res, s| unsafe {
+            sys::mlx_clip(res, self.raw, Array::raw_or_null(min), Array::raw_or_null(max), s)
+        })
     }
 
     /// e to the power of each element.
@@ -161,6 +185,34 @@ impl Array {
         self.reduce(axis, keep_dims, sys::mlx_argmax, sys::mlx_argmax_axis)
     }
 
+    /// The logarithm of the sum of the exponentials, computed without overflow.
+    pub fn logsumexp(&self, axis: Option<i32>, keep_dims: bool) -> Result<Array> {
+        self.reduce(axis, keep_dims, sys::mlx_logsumexp, sys::mlx_logsumexp_axis)
+    }
+
+    /// Running sum along `axis`: each position holds the sum of the elements up to and including
+    /// it. With `reverse` the sum runs from the end; with `inclusive` false the element at the
+    /// position itself is left out.
+    pub fn cumsum(&self, axis: i32, reverse: bool, inclusive: bool) -> Result<Array> {
+        let same_type = sys::mlx_optional_dtype { value: sys::mlx_dtype::MLX_FLOAT32, has_value: false };
+        Array::build(|res, s| unsafe { sys::mlx_cumsum_axis(res, self.raw, axis, reverse, inclusive, same_type, s) })
+    }
+
+    /// The elements along `axis` in ascending order.
+    pub fn sort(&self, axis: i32) -> Result<Array> {
+        Array::build(|res, s| unsafe { sys::mlx_sort_axis(res, self.raw, axis, s) })
+    }
+
+    /// The positions, as uint32, that would put the elements along `axis` in ascending order.
+    pub fn argsort(&self, axis: i32) -> Result<Array> {
+        Array::build(|res, s| unsafe { sys::mlx_argsort_axis(res, self.raw, axis, s) })
+    }
+
+    /// The `k` largest elements along `axis`, in no particular order.
+    pub fn topk(&self, k: i32, axis: i32) -> Result<Array> {
+        Array::build(|res, s| unsafe { sys::mlx_topk_axis(res, self.raw, k, axis, s) })
+    }
+
     /// Exponentials along `axis` scaled to sum to one.
     pub fn softmax(&self, axis: i32) -> Result<Array> {
         Array::build(|res, s| unsafe { sys::mlx_softmax_axis(res, self.raw, axis, false, s) })
@@ -170,4 +222,12 @@ impl Array {
 /// `x` where `condition` is true and `y` elsewhere; the three broadcast against each other.
 pub fn where_(condition: &Array, x: &Array, y: &Array) -> Result<Array> {
     Array::build(|res, s| unsafe { sys::mlx_where(res, condition.raw, x.raw, y.raw, s) })
+}
+
+/// Sums of products of the operands' elements, written in Einstein notation: `"ij,jk->ik"` is a
+/// matrix product, `"ii->"` a trace.
+pub fn einsum(subscripts: &str, operands: &[&Array]) -> Result<Array> {
+    let subscripts = c_string(subscripts)?;
+    let list = ArrayList::of(operands);
+    Array::build(|res, s| unsafe { sys::mlx_einsum(res, subscripts.as_ptr(), list.raw, s) })
 }

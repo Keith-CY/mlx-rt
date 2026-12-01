@@ -37,6 +37,14 @@ impl Array {
         Ok(out)
     }
 
+    /// The handle of an argument mlx-c lets be absent: the array's own, or the null handle.
+    pub(crate) fn raw_or_null(array: Option<&Array>) -> sys::mlx_array {
+        match array {
+            Some(array) => array.raw,
+            None => sys::mlx_array { ctx: std::ptr::null_mut() },
+        }
+    }
+
     /// An array of the given shape holding a copy of `data`, with the element type of `T`.
     pub fn from_slice<T: Element>(data: &[T], shape: &[i32]) -> Result<Self> {
         install_handler();
@@ -216,7 +224,7 @@ impl std::fmt::Debug for Array {
     }
 }
 
-/// The default GPU stream of the calling thread, freed on drop.
+/// One of the calling thread's default streams, freed on drop.
 pub(crate) struct Stream {
     pub(crate) raw: sys::mlx_stream,
 }
@@ -224,6 +232,11 @@ pub(crate) struct Stream {
 impl Stream {
     pub(crate) fn default_gpu() -> Self {
         Stream { raw: unsafe { sys::mlx_default_gpu_stream_new() } }
+    }
+
+    /// The default CPU stream of the calling thread, for the operations MLX has only there.
+    pub(crate) fn default_cpu() -> Self {
+        Stream { raw: unsafe { sys::mlx_default_cpu_stream_new() } }
     }
 }
 

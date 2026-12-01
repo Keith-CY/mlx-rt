@@ -108,6 +108,60 @@ impl Array {
         Array::build(|res, s| unsafe { sys::mlx_take_along_axis(res, self.raw, indices.raw, axis, s) })
     }
 
+    /// Every element repeated `repeats` times in a row along `axis`: `[1, 2]` twice is
+    /// `[1, 1, 2, 2]`.
+    pub fn repeat(&self, repeats: i32, axis: i32) -> Result<Array> {
+        Array::build(|res, s| unsafe { sys::mlx_repeat_axis(res, self.raw, repeats, axis, s) })
+    }
+
+    /// The whole array laid out `reps[i]` times along axis `i`: `[1, 2]` twice is `[1, 2, 1, 2]`.
+    /// When `reps` is shorter than the rank it applies to the last axes; when longer, axes of
+    /// length one are added in front.
+    pub fn tile(&self, reps: &[i32]) -> Result<Array> {
+        Array::build(|res, s| unsafe { sys::mlx_tile(res, self.raw, reps.as_ptr(), reps.len(), s) })
+    }
+
+    /// The array with `widths[i].0` elements added before and `widths[i].1` after along axis `i`,
+    /// all holding `value`. `widths` needs one pair per axis.
+    pub fn pad(&self, widths: &[(i32, i32)], value: &Array) -> Result<Array> {
+        if widths.len() != self.ndim() {
+            return Err(Error::new(format!(
+                "{} pairs of pad widths for an array of {} dimensions",
+                widths.len(),
+                self.ndim()
+            )));
+        }
+        let axes: Vec<i32> = (0..widths.len() as i32).collect();
+        let before: Vec<i32> = widths.iter().map(|w| w.0).collect();
+        let after: Vec<i32> = widths.iter().map(|w| w.1).collect();
+        Array::build(|res, s| unsafe {
+            sys::mlx_pad(
+                res,
+                self.raw,
+                axes.as_ptr(),
+                axes.len(),
+                before.as_ptr(),
+                before.len(),
+                after.as_ptr(),
+                after.len(),
+                value.raw,
+                c"constant".as_ptr(),
+                s,
+            )
+        })
+    }
+
+    /// The matrix with the elements above diagonal `k` set to zero; `k` is 0 for the main
+    /// diagonal, positive above it. On an array of more dimensions, each matrix of the last two.
+    pub fn tril(&self, k: i32) -> Result<Array> {
+        Array::build(|res, s| unsafe { sys::mlx_tril(res, self.raw, k, s) })
+    }
+
+    /// The matrix with the elements below diagonal `k` set to zero.
+    pub fn triu(&self, k: i32) -> Result<Array> {
+        Array::build(|res, s| unsafe { sys::mlx_triu(res, self.raw, k, s) })
+    }
+
     /// This array repeated to fill a larger shape, by the usual broadcasting rules. No values are
     /// copied.
     pub fn broadcast_to(&self, shape: &[i32]) -> Result<Array> {
@@ -129,22 +183,22 @@ pub fn stack(arrays: &[&Array], axis: i32) -> Result<Array> {
 
 /// mlx-c's list of arrays, for the calls that take or return several. It holds its own references
 /// and is freed on drop.
-struct ArrayList {
-    raw: sys::mlx_vector_array,
+pub(crate) struct ArrayList {
+    pub(crate) raw: sys::mlx_vector_array,
 }
 
 impl ArrayList {
-    fn empty() -> Self {
+    pub(crate) fn empty() -> Self {
         crate::error::install_handler();
         ArrayList { raw: unsafe { sys::mlx_vector_array_new() } }
     }
 
-    fn of(arrays: &[&Array]) -> Self {
+    pub(crate) fn of(arrays: &[&Array]) -> Self {
         let handles: Vec<sys::mlx_array> = arrays.iter().map(|a| a.raw).collect();
         ArrayList { raw: unsafe { sys::mlx_vector_array_new_data(handles.as_ptr(), handles.len()) } }
     }
 
-    fn arrays(&self) -> Result<Vec<Array>> {
+    pub(crate) fn arrays(&self) -> Result<Vec<Array>> {
         let count = unsafe { sys::mlx_vector_array_size(self.raw) };
         let mut out = Vec::with_capacity(count);
         for index in 0..count {

@@ -46,7 +46,8 @@ fn main() {
     println!("cargo:rustc-link-lib=static=mlxc");
     println!("cargo:rustc-link-lib=static=mlx");
     println!("cargo:rustc-link-lib=c++");
-    for framework in ["Metal", "Foundation", "QuartzCore", "Accelerate"] {
+    // IOKit: the quantized kernels ask it how many cores the GPU has
+    for framework in ["Metal", "Foundation", "QuartzCore", "Accelerate", "IOKit"] {
         println!("cargo:rustc-link-lib=framework={framework}");
     }
     // where the shader library ended up, for crates above to pass to mlx_metal_set_metallib_path

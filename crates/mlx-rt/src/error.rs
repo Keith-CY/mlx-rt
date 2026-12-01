@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::ffi::{c_char, c_void, CStr};
+use std::ffi::{c_char, c_void, CStr, CString};
 use std::sync::Once;
 
 /// What MLX said when an operation failed.
@@ -59,4 +59,9 @@ pub(crate) fn check(status: i32) -> Result<()> {
     }
     let message = LAST.with(|slot| slot.borrow_mut().take());
     Err(Error::new(message.unwrap_or_else(|| format!("MLX call failed with status {status}"))))
+}
+
+/// Text as mlx-c takes it. A zero byte inside cannot be passed on and is an error.
+pub(crate) fn c_string(text: &str) -> Result<CString> {
+    CString::new(text).map_err(|_| Error::new(format!("{text:?} has a zero byte in it")))
 }

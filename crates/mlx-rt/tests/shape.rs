@@ -185,3 +185,57 @@ fn broadcast_to_repeats_without_copying() {
     assert_eq!(column.broadcast_to(&[2, 3]).unwrap().to_vec_i32().unwrap(), vec![1, 1, 1, 2, 2, 2]);
     assert!(row.broadcast_to(&[2, 2]).is_err());
 }
+
+#[test]
+fn repeat_repeats_each_element() {
+    let a = two_by_three();
+    let wide = a.repeat(2, 1).unwrap();
+    assert_eq!(wide.shape(), vec![2, 6]);
+    assert_eq!(wide.to_vec_i32().unwrap(), vec![1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6]);
+    let tall = a.repeat(2, 0).unwrap();
+    assert_eq!(tall.shape(), vec![4, 3]);
+    assert_eq!(tall.to_vec_i32().unwrap(), vec![1, 2, 3, 1, 2, 3, 4, 5, 6, 4, 5, 6]);
+    assert!(a.repeat(2, 2).is_err());
+}
+
+#[test]
+fn tile_lays_the_whole_array_out_again() {
+    let a = two_by_three();
+    let wide = a.tile(&[1, 2]).unwrap();
+    assert_eq!(wide.shape(), vec![2, 6]);
+    assert_eq!(wide.to_vec_i32().unwrap(), vec![1, 2, 3, 1, 2, 3, 4, 5, 6, 4, 5, 6]);
+    // one count applies to the last axis
+    assert_eq!(a.tile(&[2]).unwrap().to_vec_i32().unwrap(), wide.to_vec_i32().unwrap());
+    // more counts than axes add axes in front
+    assert_eq!(a.tile(&[2, 1, 1]).unwrap().shape(), vec![2, 2, 3]);
+}
+
+#[test]
+fn pad_adds_a_value_around() {
+    let a = two_by_three();
+    let zero = Array::scalar(0i32).unwrap();
+    let padded = a.pad(&[(0, 1), (2, 0)], &zero).unwrap();
+    assert_eq!(padded.shape(), vec![3, 5]);
+    assert_eq!(padded.to_vec_i32().unwrap(), vec![0, 0, 1, 2, 3, 0, 0, 4, 5, 6, 0, 0, 0, 0, 0]);
+    let nines = a.pad(&[(0, 0), (1, 1)], &Array::scalar(9i32).unwrap()).unwrap();
+    assert_eq!(nines.to_vec_i32().unwrap(), vec![9, 1, 2, 3, 9, 9, 4, 5, 6, 9]);
+    // one pair for two axes
+    assert!(a.pad(&[(1, 1)], &zero).is_err());
+    assert!(a.pad(&[(0, 0), (-1, 0)], &zero).is_err());
+}
+
+#[test]
+fn tril_and_triu_keep_one_side_of_a_diagonal() {
+    let a = Array::from_i32(&[1, 2, 3, 4, 5, 6, 7, 8, 9], &[3, 3]).unwrap();
+    assert_eq!(a.tril(0).unwrap().to_vec_i32().unwrap(), vec![1, 0, 0, 4, 5, 0, 7, 8, 9]);
+    assert_eq!(a.tril(-1).unwrap().to_vec_i32().unwrap(), vec![0, 0, 0, 4, 0, 0, 7, 8, 0]);
+    assert_eq!(a.tril(1).unwrap().to_vec_i32().unwrap(), vec![1, 2, 0, 4, 5, 6, 7, 8, 9]);
+    assert_eq!(a.triu(0).unwrap().to_vec_i32().unwrap(), vec![1, 2, 3, 0, 5, 6, 0, 0, 9]);
+    assert_eq!(a.triu(1).unwrap().to_vec_i32().unwrap(), vec![0, 2, 3, 0, 0, 6, 0, 0, 0]);
+    // each matrix of a stack
+    let stacked = stack(&[&a, &a], 0).unwrap().triu(1).unwrap();
+    assert_eq!(stacked.shape(), vec![2, 3, 3]);
+    assert_eq!(stacked.to_vec_i32().unwrap()[9..], [0, 2, 3, 0, 0, 6, 0, 0, 0]);
+    // one dimension is not a matrix
+    assert!(Array::from_i32(&[1, 2], &[2]).unwrap().tril(0).is_err());
+}

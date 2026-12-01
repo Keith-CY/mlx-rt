@@ -1,0 +1,207 @@
+{
+  "mlx_version": "0.32.5",
+  "cases": [
+    {
+      "name": "attention_causal_float32",
+      "op": "attention",
+      "dtype": "float32",
+      "params": {
+        "scale": 0.35355339059327373,
+        "mask": "causal"
+      }
+    },
+    {
+      "name": "attention_bool_mask_float32",
+      "op": "attention",
+      "dtype": "float32",
+      "params": {
+        "scale": 0.35355339059327373,
+        "mask": "array"
+      }
+    },
+    {
+      "name": "attention_added_mask_float32",
+      "op": "attention",
+      "dtype": "float32",
+      "params": {
+        "scale": 0.35355339059327373,
+        "mask": "array"
+      }
+    },
+    {
+      "name": "attention_causal_float16",
+      "op": "attention",
+      "dtype": "float16",
+      "params": {
+        "scale": 0.35355339059327373,
+        "mask": "causal"
+      }
+    },
+    {
+      "name": "attention_bool_mask_float16",
+      "op": "attention",
+      "dtype": "float16",
+      "params": {
+        "scale": 0.35355339059327373,
+        "mask": "array"
+      }
+    },
+    {
+      "name": "attention_added_mask_float16",
+      "op": "attention",
+      "dtype": "float16",
+      "params": {
+        "scale": 0.35355339059327373,
+        "mask": "array"
+      }
+    },
+    {
+      "name": "rms_norm_float32",
+      "op": "rms_norm",
+      "dtype": "float32",
+      "params": {
+        "eps": 1e-05
+      }
+    },
+    {
+      "name": "layer_norm_float32",
+      "op": "layer_norm",
+      "dtype": "float32",
+      "params": {
+        "eps": 1e-05
+      }
+    },
+    {
+      "name": "rms_norm_float16",
+      "op": "rms_norm",
+      "dtype": "float16",
+      "params": {
+        "eps": 1e-05
+      }
+    },
+    {
+      "name": "layer_norm_float16",
+      "op": "layer_norm",
+      "dtype": "float16",
+      "params": {
+        "eps": 1e-05
+      }
+    },
+    {
+      "name": "rope_offset_0",
+      "op": "rope",
+      "dtype": "float32",
+      "params": {
+        "dims": 8,
+        "traditional": false,
+        "base": 10000.0,
+        "scale": 1.0,
+        "offset": 0
+      }
+    },
+    {
+      "name": "rope_offset_3",
+      "op": "rope",
+      "dtype": "float32",
+      "params": {
+        "dims": 8,
+        "traditional": false,
+        "base": 10000.0,
+        "scale": 1.0,
+        "offset": 3
+      }
+    },
+    {
+      "name": "rope_offset_100",
+      "op": "rope",
+      "dtype": "float32",
+      "params": {
+        "dims": 8,
+        "traditional": false,
+        "base": 10000.0,
+        "scale": 1.0,
+        "offset": 100
+      }
+    },
+    {
+      "name": "rope_traditional_offset_7",
+      "op": "rope",
+      "dtype": "float32",
+      "params": {
+        "dims": 8,
+        "traditional": true,
+        "base": 10000.0,
+        "scale": 1.0,
+        "offset": 7
+      }
+    },
+    {
+      "name": "rope_base_500_scale_half_offset_2",
+      "op": "rope",
+      "dtype": "float32",
+      "params": {
+        "dims": 8,
+        "traditional": false,
+        "base": 500.0,
+        "scale": 0.5,
+        "offset": 2
+      }
+    },
+    {
+      "name": "rope_offset_3_float16",
+      "op": "rope",
+      "dtype": "float16",
+      "params": {
+        "dims": 8,
+        "traditional": false,
+        "base": 10000.0,
+        "scale": 1.0,
+        "offset": 3
+      }
+    },
+    {
+      "name": "softmax_float32",
+      "op": "softmax",
+      "dtype": "float32",
+      "params": {
+        "axis": -1
+      }
+    },
+    {
+      "name": "softmax_float16",
+      "op": "softmax",
+      "dtype": "float16",
+      "params": {
+        "axis": -1
+      }
+    },
+    {
+      "name": "softmax_axis_1",
+      "op": "softmax",
+      "dtype": "float32",
+      "params": {
+        "axis": 1
+      }
+    },
+    {
+      "name": "quantized_matmul_4_bit",
+      "op": "quantized_matmul",
+      "dtype": "float32",
+      "params": {
+        "group_size": 64,
+        "bits": 4,
+        "transpose": true
+      }
+    },
+    {
+      "name": "quantized_matmul_8_bit",
+      "op": "quantized_matmul",
+      "dtype": "float32",
+      "params": {
+        "group_size": 64,
+        "bits": 8,
+        "transpose": true
+      }
+    }
+  ]
+}
