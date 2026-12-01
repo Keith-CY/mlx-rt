@@ -35,7 +35,8 @@ fn many_arrays_come_and_go_and_memory_does_not_grow() {
 
     // 2000 rounds that each leaked one array would add 500 MiB
     assert!(after <= before + MIB, "active memory grew from {before} to {after} bytes");
-    assert!(peak <= before + 8 * MIB, "peak {peak} bytes with {before} active before the loop");
+    // a round holds a few 256 KiB arrays at once
+    assert!(peak <= before + 2 * MIB, "peak {peak} bytes with {before} active before the loop");
 
     memory::clear_cache().unwrap();
     assert_eq!(memory::cache().unwrap(), 0);
