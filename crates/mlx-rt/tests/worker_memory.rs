@@ -1,5 +1,5 @@
 //! Alone in this file, so no other test allocates in the process while it measures.
-use mlx_rt::{eval_all, memory, Array, Owned, Worker};
+use mlx_rt::{eval_all, memory, synchronize, Array, Owned, Worker};
 
 const MIB: usize = 1 << 20;
 /// 262144 float32 values: 1 MiB per array
@@ -27,9 +27,17 @@ fn load_and_use(worker: &Worker) -> Owned<Loaded> {
     loaded
 }
 
-/// Active memory once everything queued so far, drops included, has happened.
+/// Active memory once everything queued so far, drops included, has happened and the GPU work of
+/// those jobs has let go of what it used. Without `synchronize` the buffers of the last job (the
+/// 1 MiB array it summed, the sum and a temporary) are now and then still counted: MLX releases
+/// them from a thread of Metal's a moment after the job's result is there.
 fn active_after_the_queue(worker: &Worker) -> usize {
-    worker.run(memory::active).unwrap()
+    worker
+        .run(|| {
+            synchronize()?;
+            memory::active()
+        })
+        .unwrap()
 }
 
 #[test]
@@ -60,7 +68,8 @@ fn loading_and_unloading_on_the_worker_does_not_grow_memory() {
     // one load at a time: 4 MiB and the scalar of the sum
     assert!(peak <= before + 6 * MIB, "peak {peak} bytes with {before} active before the loop");
 
-    // a worker that stops takes what it holds with it, whether or not the handle is still around
+    // a worker that stops takes what it holds with it, whether or not the handle is still around;
+    // MLX synchronizes a thread's GPU work when the thread ends, so nothing of it is counted after
     for round in 0..20 {
         let short_lived = Worker::spawn("comes and goes").unwrap();
         let loaded = load_and_use(&short_lived);

@@ -1,5 +1,5 @@
 //! Alone in this file, so no other test allocates in the process while it measures.
-use mlx_rt::{concatenate, memory, Array};
+use mlx_rt::{concatenate, memory, synchronize, Array};
 
 const MIB: usize = 1 << 20;
 
@@ -22,12 +22,15 @@ fn many_arrays_come_and_go_and_memory_does_not_grow() {
     for _ in 0..200 {
         one_round(&base);
     }
+    // the counters are read once the GPU work so far has let go of its buffers
+    synchronize().unwrap();
     let before = memory::active().unwrap();
     memory::reset_peak().unwrap();
 
     for _ in 0..2000 {
         one_round(&base);
     }
+    synchronize().unwrap();
     let after = memory::active().unwrap();
     let peak = memory::peak().unwrap();
     let cache = memory::cache().unwrap();
