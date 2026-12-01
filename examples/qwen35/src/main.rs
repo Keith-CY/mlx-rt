@@ -65,15 +65,14 @@ fn generate(engine: &Engine, prompt: &[i32], stop: &[i32], max_tokens: usize) ->
     let session = engine.session()?;
     let start = Instant::now();
     // the whole prompt in one pass
-    let first = engine.read(&session, prompt.to_vec(), true)?;
+    let first = engine.prefill(&session, prompt.to_vec(), true)?;
     let prefill_seconds = start.elapsed().as_secs_f64();
 
     let mut tokens = vec![first.token];
     let start = Instant::now();
     // then one token at a time, each the input of the next step
     while tokens.len() < max_tokens && !stop.contains(&tokens[tokens.len() - 1]) {
-        let step = engine.read(&session, vec![tokens[tokens.len() - 1]], false)?;
-        tokens.push(step.token);
+        tokens.push(engine.next(&session)?);
     }
     let decode_seconds = start.elapsed().as_secs_f64();
     Ok(Generated { first_logits: first.logits.unwrap_or_default(), tokens, prefill_seconds, decode_seconds })

@@ -9,7 +9,7 @@ use std::collections::HashMap;
 
 use mlx_rt::{Array, Dtype, Error, Result};
 
-use crate::model::{Cache, Mixer, Model};
+use crate::model::{token_ids, Cache, Mixer, Model};
 
 /// One stage of the stream against the reference.
 pub struct Stage {
@@ -41,7 +41,7 @@ pub fn compare(model: &Model, reference: &HashMap<String, Array>) -> Result<Vec<
     let layers = model.layers.len();
 
     let mut trace = Vec::new();
-    model.hidden(&tokens, &mut Cache::new(&model.config), Some(&mut trace))?;
+    model.hidden(&token_ids(&tokens)?, &mut Cache::new(&model.config), Some(&mut trace))?;
 
     let mut alone = Cache::new(&model.config);
     let mut stages = Vec::new();

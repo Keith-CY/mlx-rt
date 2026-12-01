@@ -142,6 +142,11 @@ impl Weights {
     }
 }
 
+/// Token ids as the model takes them: an int32 array of shape `[1, length]`.
+pub fn token_ids(tokens: &[i32]) -> Result<Array> {
+    Array::from_i32(tokens, &[1, tokens.len() as i32])
+}
+
 /// `x * sigmoid(x)`.
 fn silu(x: &Array) -> Result<Array> {
     x.mul(&x.sigmoid()?)
@@ -345,8 +350,14 @@ pub struct GatedDelta {
     out_proj: Packed,
     /// `[channels, kernel, 1]`: one filter per channel
     conv: Array,
-    a_log: Array,
+    /// `-exp(A_log)`, float32: how fast each value head forgets
+    fade: Array,
     dt_bias: Array,
+    /// Zero and the two scales of the normalization, as arrays of the model's element type: made
+    /// once, where making them in every step would be three small GPU operations per layer
+    zero: Array,
+    q_scale: Array,
+    k_scale: Array,
     norm: Array,
     key_heads: i32,
     value_heads: i32,
@@ -354,6 +365,8 @@ pub struct GatedDelta {
     value_dim: i32,
     kernel: i32,
     eps: f32,
+    /// The eps of the reference's unit-length normalization, in the terms of rms_norm
+    norm_eps: f32,
 }
 
 impl GatedDelta {
@@ -362,6 +375,12 @@ impl GatedDelta {
         if config.delta_value_heads % config.delta_key_heads != 0 {
             return Err(Error::new("the value heads of a gated delta layer must be a multiple of its key heads"));
         }
+        let dt_bias = weights.take(&format!("{name}.dt_bias"))?;
+        let dtype = dt_bias.dtype().ok_or_else(|| Error::new(format!("{name}.dt_bias has no usable element type")))?;
+        // Queries and keys get unit length. rms_norm divides by the root of the mean square, so
+        // the root of the dimension is put back, and the scale of the read-out goes into the query.
+        let inv_scale = (config.delta_key_dim as f64).powf(-0.5);
+        let constant = |value: f64| Array::scalar(value as f32)?.astype(dtype);
         Ok(GatedDelta {
             in_proj_qkv: Packed::load(weights, &format!("{name}.in_proj_qkv"), scheme)?,
             in_proj_z: Packed::load(weights, &format!("{name}.in_proj_z"), scheme)?,
@@ -369,8 +388,12 @@ impl GatedDelta {
             in_proj_b: Packed::load(weights, &format!("{name}.in_proj_b"), scheme)?,
             out_proj: Packed::load(weights, &format!("{name}.out_proj"), scheme)?,
             conv: weights.take(&format!("{name}.conv1d.weight"))?,
-            a_log: weights.take(&format!("{name}.A_log"))?,
-            dt_bias: weights.take(&format!("{name}.dt_bias"))?,
+            fade: weights.take(&format!("{name}.A_log"))?.astype(Dtype::Float32)?.exp()?.neg()?,
+            dt_bias,
+            zero: constant(0.0)?,
+            q_scale: constant(inv_scale * inv_scale)?,
+            k_scale: constant(inv_scale)?,
+            norm_eps: (1e-6 * inv_scale * inv_scale) as f32,
             norm: weights.take(&format!("{name}.norm.weight"))?,
             key_heads: config.delta_key_heads,
             value_heads: config.delta_value_heads,
@@ -411,16 +434,12 @@ impl GatedDelta {
         let k = k.reshape(&[batch, length, self.key_heads, self.key_dim])?;
         let v = v.reshape(&[batch, length, self.value_heads, self.value_dim])?;
 
-        // Queries and keys get unit length. rms_norm divides by the root of the mean square, so
-        // the root of the dimension is put back, and the scale of the read-out goes into the query.
-        let inv_scale = (self.key_dim as f64).powf(-0.5);
-        let norm_eps = (1e-6 * inv_scale * inv_scale) as f32;
-        let q = rms_norm(&q, None, norm_eps)?.mul_scalar((inv_scale * inv_scale) as f32)?;
-        let k = rms_norm(&k, None, norm_eps)?.mul_scalar(inv_scale as f32)?;
+        let q = rms_norm(&q, None, self.norm_eps)?.mul(&self.q_scale)?;
+        let k = rms_norm(&k, None, self.norm_eps)?.mul(&self.k_scale)?;
 
         // how much of the memory stays, in (0, 1): exp(-exp(A_log) * softplus(a + dt_bias))
-        let softplus = a.add(&self.dt_bias)?.logaddexp(&Array::zeros(&[], dtype)?)?;
-        let stay = self.a_log.astype(Dtype::Float32)?.exp()?.neg()?.mul(&softplus)?.exp()?;
+        let softplus = a.add(&self.dt_bias)?.logaddexp(&self.zero)?;
+        let stay = self.fade.mul(&softplus)?.exp()?;
         // the step size of the correction
         let step = b.sigmoid()?;
 
@@ -435,7 +454,7 @@ impl GatedDelta {
     }
 
     fn arrays(&self) -> Vec<&Array> {
-        let mut out = vec![&self.conv, &self.a_log, &self.dt_bias, &self.norm];
+        let mut out = vec![&self.conv, &self.fade, &self.dt_bias, &self.norm, &self.zero, &self.q_scale, &self.k_scale];
         for packed in [&self.in_proj_qkv, &self.in_proj_z, &self.in_proj_a, &self.in_proj_b, &self.out_proj] {
             out.extend(packed.arrays());
         }
@@ -562,18 +581,23 @@ impl Model {
         eval_all(&arrays)
     }
 
-    /// The rows of the embedding table for `tokens`: `[1, length, hidden]`.
-    pub fn embed(&self, tokens: &[i32]) -> Result<Array> {
-        if tokens.is_empty() {
-            return Err(Error::new("no tokens to run the model on"));
+    /// The rows of the embedding table for `ids`, shaped `[1, length]`: `[1, length, hidden]`.
+    pub fn embed(&self, ids: &Array) -> Result<Array> {
+        let shape = ids.shape();
+        if shape.len() != 2 || shape[0] != 1 || shape[1] == 0 {
+            return Err(Error::new(format!("token ids of shape {shape:?}; the model takes [1, length]")));
         }
-        self.embedding.rows(&Array::from_i32(tokens, &[1, tokens.len() as i32])?)
+        self.embedding.rows(ids)
     }
 
-    /// Runs `tokens`, which follow what `cache` has already seen, through the layers. Returns the
-    /// normalized hidden state of every one of them, `[1, length, hidden]`. With `trace`, the
-    /// stream is also recorded as it goes: after the embedding, after every layer, and normalized.
-    pub fn hidden(&self, tokens: &[i32], cache: &mut Cache, mut trace: Option<&mut Vec<Array>>) -> Result<Array> {
+    /// Runs the tokens `ids`, shaped `[1, length]`, which follow what `cache` has already seen,
+    /// through the layers. Returns the normalized hidden state of every one of them,
+    /// `[1, length, hidden]`. With `trace`, the stream is also recorded as it goes: after the
+    /// embedding, after every layer, and normalized.
+    ///
+    /// The ids are an array rather than numbers so that a step can start from the token the step
+    /// before picked while that one is still being computed.
+    pub fn hidden(&self, ids: &Array, cache: &mut Cache, mut trace: Option<&mut Vec<Array>>) -> Result<Array> {
         if cache.layers.len() != self.layers.len() {
             return Err(Error::new("the cache was made for a model with another number of layers"));
         }
@@ -582,13 +606,13 @@ impl Model {
                 trace.push(h.clone());
             }
         };
-        let mut h = self.embed(tokens)?;
+        let mut h = self.embed(ids)?;
         record(&h);
         for (layer, state) in self.layers.iter().zip(&mut cache.layers) {
             h = layer.forward(&h, state)?;
             record(&h);
         }
-        cache.tokens += tokens.len();
+        cache.tokens += ids.shape()[1] as usize;
         let h = rms_norm(&h, Some(&self.norm), self.config.norm_eps)?;
         record(&h);
         Ok(h)
@@ -600,11 +624,11 @@ impl Model {
         self.head.linear(hidden)
     }
 
-    /// Reads `tokens` into the cache and returns the scores of what follows the last of them:
-    /// `[1, vocabulary]`. The head runs on the last position only; a prompt's other positions
+    /// Reads the tokens `ids` into the cache and returns the scores of what follows the last of
+    /// them: `[1, vocabulary]`. The head runs on the last position only; a prompt's other positions
     /// predict tokens that are already known.
-    pub fn next_logits(&self, tokens: &[i32], cache: &mut Cache) -> Result<Array> {
-        let hidden = self.hidden(tokens, cache, None)?;
+    pub fn next_logits(&self, ids: &Array, cache: &mut Cache) -> Result<Array> {
+        let hidden = self.hidden(ids, cache, None)?;
         let length = hidden.shape()[1];
         let last = hidden.slice_axis(1, length - 1, length, 1)?.squeeze_axes(&[1])?;
         self.logits(&last)

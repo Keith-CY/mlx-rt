@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 
 use mlx_rt::{load_safetensors, Array, Dtype};
-use qwen35::model::{Cache, Config, Mixer, Model, Weights};
+use qwen35::model::{token_ids, Cache, Config, Mixer, Model, Weights};
 
 const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/reference");
 
@@ -33,8 +33,9 @@ impl Reference {
         self.arrays.get(key).unwrap_or_else(|| panic!("the reference has no {key}"))
     }
 
-    fn tokens(&self, call: &str) -> Vec<i32> {
-        self.array(&format!("ref.{call}.tokens")).to_vec_i32().unwrap()
+    /// The token ids of a call, as the model takes them.
+    fn tokens(&self, call: &str) -> Array {
+        token_ids(&self.array(&format!("ref.{call}.tokens")).to_vec_i32().unwrap()).unwrap()
     }
 
     /// The largest difference between `got` and the recorded array, as a fraction of the largest
@@ -149,11 +150,14 @@ fn a_cache_of_another_model_is_refused() {
     let mut other = reference.model.config.clone();
     other.layers = 3;
     let mut cache = Cache::new(&other);
-    assert!(reference.model.hidden(&[1, 2], &mut cache, None).is_err());
+    let two = token_ids(&[1, 2]).unwrap();
+    assert!(reference.model.hidden(&two, &mut cache, None).is_err());
     // attention where the model has a gated delta layer
     other.layers = 4;
     other.full_attention_interval = 1;
     let mut cache = Cache::new(&other);
-    assert!(reference.model.hidden(&[1, 2], &mut cache, None).is_err());
-    assert!(reference.model.embed(&[]).is_err());
+    assert!(reference.model.hidden(&two, &mut cache, None).is_err());
+    // no tokens, and ids without the batch axis
+    assert!(reference.model.embed(&Array::zeros(&[1, 0], Dtype::Int32).unwrap()).is_err());
+    assert!(reference.model.embed(&Array::from_i32(&[1, 2], &[2]).unwrap()).is_err());
 }
