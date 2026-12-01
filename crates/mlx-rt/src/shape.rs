@@ -1,4 +1,6 @@
 //! Operations that rearrange, select or join elements without computing new values.
+use std::ops::{Bound, RangeBounds};
+
 use mlx_rt_sys as sys;
 
 use crate::array::Array;
@@ -81,6 +83,100 @@ impl Array {
 
     /// [`Array::slice`] along one axis, with every other axis kept whole.
     pub fn slice_axis(&self, axis: i32, start: i32, stop: i32, step: i32) -> Result<Array> {
+        let (starts, stops, steps) = self.along(axis, start, stop, step)?;
+        self.slice(&starts, &stops, &steps)
+    }
+
+    /// The elements `range` along `axis`, every other axis kept whole: `a.range(1, 2..5)` is
+    /// Python's `a[:, 2:5]`, `a.range(-1, ..3)` is `a[..., :3]`. Negative positions count from the
+    /// end and positions past the end are clamped, as in [`Array::slice`].
+    pub fn range(&self, axis: i32, range: impl RangeBounds<i32>) -> Result<Array> {
+        let (start, stop) = ends(&range);
+        match stop {
+            Some(stop) => self.slice_axis(axis, start, stop, 1),
+            None => self.slice_axis(axis, start, self.axis_len(axis)?, 1),
+        }
+    }
+
+    /// The one element at `index` along `axis`, with that axis removed: `a.at(0, 2)` is Python's
+    /// `a[2]`, `a.at(1, -1)` is `a[:, -1]`. Unlike a range, an index past either end is an error.
+    pub fn at(&self, axis: i32, index: i32) -> Result<Array> {
+        let length = self.axis_len(axis)?;
+        let position = if index < 0 { index + length } else { index };
+        if position < 0 || position >= length {
+            return Err(Error::new(format!("index {index} is out of range for axis {axis} of shape {:?}", self.shape())));
+        }
+        self.slice_axis(axis, position, position + 1, 1)?.squeeze_axes(&[axis])
+    }
+
+    /// This array with the elements `start[i], start[i] + step[i], ...` before `stop[i]` replaced
+    /// by `update`: Python's `a[start:stop:step] = update`, as a new array. The three slices need
+    /// one entry per axis and are read as in [`Array::slice`]. `update` is converted to this
+    /// array's element type and broadcast to the shape of the slice.
+    ///
+    /// Arrays are values here as everywhere: this array is not changed, and a clone of it made
+    /// before still sees the old elements. What makes the write cheap is that MLX reuses the
+    /// buffer instead of copying it when nothing else refers to this array by the time the result
+    /// is computed. So a cache that grows in place replaces its array by the result and lets the
+    /// old handle go before it evaluates:
+    ///
+    /// ```
+    /// use mlx_rt::{Array, Dtype};
+    ///
+    /// let mut buffer = Array::zeros(&[2, 4], Dtype::Int32).unwrap();
+    /// let column = Array::from_i32(&[7, 8], &[2, 1]).unwrap();
+    /// // assigning drops the old handle: the write below happens in the buffer that is there
+    /// buffer = buffer.slice_update(&column, &[0, 1], &[2, 2], &[1, 1]).unwrap();
+    /// assert_eq!(buffer.to_vec_i32().unwrap(), vec![0, 7, 0, 0, 0, 8, 0, 0]);
+    /// ```
+    pub fn slice_update(&self, update: &Array, start: &[i32], stop: &[i32], step: &[i32]) -> Result<Array> {
+        Array::build(|res, s| unsafe {
+            sys::mlx_slice_update(
+                res,
+                self.raw,
+                update.raw,
+                start.as_ptr(),
+                start.len(),
+                stop.as_ptr(),
+                stop.len(),
+                step.as_ptr(),
+                step.len(),
+                s,
+            )
+        })
+    }
+
+    /// [`Array::slice_update`] along one axis, with every other axis written whole: the
+    /// counterpart of [`Array::slice_axis`].
+    pub fn slice_update_axis(&self, update: &Array, axis: i32, start: i32, stop: i32, step: i32) -> Result<Array> {
+        let (starts, stops, steps) = self.along(axis, start, stop, step)?;
+        self.slice_update(update, &starts, &stops, &steps)
+    }
+
+    /// This array with the elements `range` along `axis` replaced by `update`: the counterpart of
+    /// [`Array::range`], Python's `a[:, 2:5] = update` for `a.with_range(1, 2..5, &update)`, as a
+    /// new array. See [`Array::slice_update`] for when the buffer is reused.
+    pub fn with_range(&self, axis: i32, range: impl RangeBounds<i32>, update: &Array) -> Result<Array> {
+        let (start, stop) = ends(&range);
+        match stop {
+            Some(stop) => self.slice_update_axis(update, axis, start, stop, 1),
+            None => self.slice_update_axis(update, axis, start, self.axis_len(axis)?, 1),
+        }
+    }
+
+    /// The length of one axis, which may be counted from the end.
+    fn axis_len(&self, axis: i32) -> Result<i32> {
+        let rank = self.ndim() as i32;
+        let at = if axis < 0 { axis + rank } else { axis };
+        if at < 0 || at >= rank {
+            return Err(Error::new(format!("axis {axis} is out of range for shape {:?}", self.shape())));
+        }
+        Ok(unsafe { sys::mlx_array_dim(self.raw, at) })
+    }
+
+    /// Start, stop and step for every axis that select `start..stop` by `step` along `axis` and
+    /// the whole of every other.
+    fn along(&self, axis: i32, start: i32, stop: i32, step: i32) -> Result<(Vec<i32>, Vec<i32>, Vec<i32>)> {
         let shape = self.shape();
         let rank = shape.len() as i32;
         let at = if axis < 0 { axis + rank } else { axis };
@@ -93,7 +189,7 @@ impl Array {
         starts[at as usize] = start;
         stops[at as usize] = stop;
         steps[at as usize] = step;
-        self.slice(&starts, &stops, &steps)
+        Ok((starts, stops, steps))
     }
 
     /// The entries of this array along `axis` picked by an integer array: the result has the shape
@@ -174,6 +270,23 @@ impl Array {
     pub fn broadcast_to(&self, shape: &[i32]) -> Result<Array> {
         Array::build(|res, s| unsafe { sys::mlx_broadcast_to(res, self.raw, shape.as_ptr(), shape.len(), s) })
     }
+}
+
+/// A Rust range as the first position and the one after the last; `None` when it runs to the end
+/// of the axis.
+fn ends(range: &impl RangeBounds<i32>) -> (i32, Option<i32>) {
+    let start = match range.start_bound() {
+        Bound::Included(&start) => start,
+        Bound::Excluded(&start) => start + 1,
+        Bound::Unbounded => 0,
+    };
+    let stop = match range.end_bound() {
+        Bound::Excluded(&stop) => Some(stop),
+        // `..=-1` includes the last element, and the position after it has no negative name
+        Bound::Included(&-1) | Bound::Unbounded => None,
+        Bound::Included(&stop) => Some(stop + 1),
+    };
+    (start, stop)
 }
 
 /// The arrays joined along an existing axis; their other dimensions must agree.
