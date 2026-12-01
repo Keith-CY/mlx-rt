@@ -68,9 +68,11 @@ fn the_function_runs_once_per_shape_and_again_for_a_new_one() {
     .unwrap();
     let plain = |x: &Array| x.exp().unwrap().add(x).unwrap().to_vec_f32().unwrap();
 
+    // no operation has run on this thread before this call
     let short = Array::from_f32(&[0.0, 1.0, 2.0], &[3]).unwrap();
-    close(&compiled.call(&[&short]).unwrap()[0].to_vec_f32().unwrap(), &plain(&short));
+    let first = compiled.call(&[&short]).unwrap();
     assert_eq!(traces.get(), 1);
+    close(&first[0].to_vec_f32().unwrap(), &plain(&short));
     let other = Array::from_f32(&[-1.0, 0.5, 3.0], &[3]).unwrap();
     close(&compiled.call(&[&other]).unwrap()[0].to_vec_f32().unwrap(), &plain(&other));
     if !disabled() {

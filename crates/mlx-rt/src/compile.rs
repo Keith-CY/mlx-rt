@@ -16,7 +16,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use mlx_rt_sys as sys;
 
-use crate::array::Array;
+use crate::array::{Array, Stream};
 use crate::error::{check, install_handler, Error, Result};
 use crate::shape::ArrayList;
 use crate::worker::panic_text;
@@ -118,6 +118,10 @@ impl Compiled {
 
     fn build(function: Function, shapeless: bool) -> Result<Compiled> {
         install_handler();
+        // MLX files a recording under the thread's default stream, which exists from the first
+        // operation on. A function first called before any operation would be filed under "none
+        // yet" and traced a second time on its next call; asking for the stream creates it.
+        drop(Stream::default_gpu());
         let payload = Box::into_raw(Box::new(function));
         // from here on MLX owns the payload: it calls `release` when the last copy of the closure
         // goes, also when the calls below fail
