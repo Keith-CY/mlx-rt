@@ -5,7 +5,8 @@ const MIB: usize = 1 << 20;
 
 /// Makes a 1 MiB array real and drops it again.
 fn use_one_mebibyte() {
-    let array = Array::full(&[1 << 18], 1.0f32).unwrap();
+    // copied in from a slice: `Array::full` would be one value broadcast, with nothing to cache
+    let array = Array::from_f32(&vec![1.0; 1 << 18], &[1 << 18]).unwrap();
     array.eval().unwrap();
 }
 

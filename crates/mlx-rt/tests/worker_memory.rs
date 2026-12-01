@@ -11,7 +11,10 @@ struct Loaded {
 }
 
 fn load() -> mlx_rt::Result<Loaded> {
-    let weights = (1..=4).map(|n| Array::full(&[VALUES], n as f32)).collect::<mlx_rt::Result<Vec<_>>>()?;
+    // copied in from slices, as weights are; `Array::full` would be one value broadcast
+    let weights = (1..=4)
+        .map(|n| Array::from_f32(&vec![n as f32; VALUES as usize], &[VALUES]))
+        .collect::<mlx_rt::Result<Vec<_>>>()?;
     let all: Vec<&Array> = weights.iter().collect();
     eval_all(&all)?;
     Ok(Loaded { weights })
