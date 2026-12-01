@@ -8,6 +8,8 @@
 use mlx_rt_sys as sys;
 
 use crate::error::{check, install_handler, Result};
+use crate::params::Parameters;
+use crate::shape::ArrayList;
 
 fn read(get: unsafe extern "C" fn(*mut usize) -> i32) -> Result<usize> {
     install_handler();
@@ -30,6 +32,33 @@ pub fn peak() -> Result<usize> {
 /// Bytes kept for reuse that no array holds.
 pub fn cache() -> Result<usize> {
     read(sys::mlx_get_cache_memory)
+}
+
+/// Bytes of the buffers behind the arrays `value` holds: what a model's weights or a KV cache
+/// occupy. A buffer that several of the arrays share is counted once, and a buffer is counted
+/// whole, also when an array is a view of a part of it. The arrays must have been evaluated; one
+/// that has not is an error.
+///
+/// Unlike the counters of this module this is not a figure for the process. It is exact for the
+/// value given. Two values that share buffers each count them, so their sizes add up to more than
+/// the two measured together, in one list.
+///
+/// ```
+/// use mlx_rt::{memory, Array};
+///
+/// let weights = Array::from_f32(&vec![1.0; 1024], &[1024]).unwrap();
+/// weights.eval().unwrap();
+/// let once = memory::held(&weights).unwrap();
+/// assert!(once >= 4096);
+/// // the same buffer twice is counted once
+/// assert_eq!(memory::held(&[weights.clone(), weights]).unwrap(), once);
+/// ```
+pub fn held<P: Parameters + ?Sized>(value: &P) -> Result<usize> {
+    install_handler();
+    let list = ArrayList::of(&value.arrays());
+    let mut bytes = 0usize;
+    check(unsafe { sys::mlx_get_array_buffer_size(&mut bytes, list.raw) })?;
+    Ok(bytes)
 }
 
 /// Starts [`peak`] again from zero.
