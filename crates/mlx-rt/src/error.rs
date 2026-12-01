@@ -2,14 +2,18 @@ use std::cell::RefCell;
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::sync::Once;
 
-/// What MLX said when an operation failed.
+/// What went wrong: what MLX said when an operation failed, or what a caller of this library says
+/// about a failure of its own with [`Error::new`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Error {
     message: String,
 }
 
 impl Error {
-    pub(crate) fn new(message: impl Into<String>) -> Self {
+    /// An error with a message of the caller's own. A job on a [`Worker`](crate::Worker) returns
+    /// this library's `Result`, and not all that fails in a job is an MLX call: a weight that is
+    /// missing from a file, a prompt longer than the context.
+    pub fn new(message: impl Into<String>) -> Self {
         Error { message: message.into() }
     }
 

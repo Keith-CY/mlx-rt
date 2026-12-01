@@ -42,4 +42,11 @@ fn the_limits_are_set_and_reported() {
     let err = memory::set_wired_limit(usize::MAX).unwrap_err();
     assert!(err.message().contains("wired limit"), "{err}");
     assert_eq!(memory::set_wired_limit(0).unwrap(), 0);
+
+    // the most it may be is what the system recommends for the GPU
+    let recommended = memory::recommended_working_set().unwrap();
+    assert!(recommended > 1024 * MIB, "a recommended working set of {recommended} bytes");
+    assert_eq!(memory::set_wired_limit(recommended).unwrap(), 0);
+    assert!(memory::set_wired_limit(recommended + 1).is_err());
+    assert_eq!(memory::set_wired_limit(0).unwrap(), recommended);
 }

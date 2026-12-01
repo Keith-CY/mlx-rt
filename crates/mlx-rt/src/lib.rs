@@ -16,7 +16,7 @@
 //! a shape or type mismatch would then have to panic or be hidden.
 //!
 //! And what a language model's forward pass needs beyond those: [`fast`] has MLX's fused
-//! attention, normalizations and rotary position encoding; [`quantized_matmul`] multiplies by
+//! attention, normalizations, rotary position encoding and gated delta rule; [`quantized_matmul`] multiplies by
 //! packed weights; [`load_safetensors`] reads weights; [`random`] draws samples.
 //!
 //! And what an engine is built around: a [`Worker`] is the thread that owns a model's arrays and
@@ -40,7 +40,7 @@ pub use array::Array;
 pub use dtype::{Dtype, Element};
 pub use eval::{async_eval, eval_all};
 pub use io::{load_safetensors, save_safetensors, version};
-pub use ops::{einsum, where_};
+pub use ops::{conv1d, einsum, where_};
 pub use quant::{dequantize, quantize, quantized_matmul, Quantization};
 pub use shape::{concatenate, stack};
 pub use worker::{Owned, Ticket, Worker};

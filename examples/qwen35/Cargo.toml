@@ -1,0 +1,16 @@
+[package]
+name = "qwen35"
+description = "Qwen3.5 text generation written against mlx-rt, checked against the Python reference"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+mlx-rt = { path = "../../crates/mlx-rt" }
+# config.json and the reference files
+serde_json = "1"
+# tokenizer.json; onig for the look-ahead in the pre-tokenizer's pattern
+tokenizers = { version = "0.22", default-features = false, features = ["onig"] }

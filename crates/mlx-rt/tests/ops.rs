@@ -1,6 +1,6 @@
 use std::f32::consts::{E, LN_2, SQRT_2};
 
-use mlx_rt::{einsum, where_, Array, Dtype};
+use mlx_rt::{conv1d, einsum, where_, Array, Dtype};
 
 fn floats(values: &[f32]) -> Array {
     Array::from_f32(values, &[values.len() as i32]).unwrap()
@@ -268,4 +268,72 @@ fn einsum_follows_the_subscripts() {
     // subscripts for two operands, one given
     assert!(einsum("ij,jk->ik", &[&a]).is_err());
     assert!(einsum("ij\0", &[&a]).is_err());
+}
+
+#[test]
+fn logaddexp_is_the_log_of_the_two_exponentials_added() {
+    let a = floats(&[0.0, 1.0, -2.0]);
+    let b = floats(&[0.0, 1.0, 3.0]);
+    // log(2), log(2e) = 1 + log(2), log(e^-2 + e^3)
+    assert_close(&a.logaddexp(&b).unwrap(), &[LN_2, 1.0 + LN_2, 3.006_715_3]);
+    // against zero it is the softplus function, and a large argument does not overflow
+    let softplus = floats(&[0.0, 1000.0, -1000.0]).logaddexp(&Array::scalar(0.0f32).unwrap()).unwrap();
+    assert_close(&softplus, &[LN_2, 1000.0, 0.0]);
+}
+
+#[test]
+fn scalar_arithmetic_keeps_the_element_type() {
+    let half = floats(&[1.0, -2.0, 4.0]).astype(Dtype::Bfloat16).unwrap();
+    // a float32 scalar array promotes the result
+    let promoted = half.mul(&Array::scalar(0.5f32).unwrap()).unwrap();
+    assert_eq!(promoted.dtype(), Some(Dtype::Float32));
+
+    let scaled = half.mul_scalar(0.5).unwrap();
+    assert_eq!(scaled.dtype(), Some(Dtype::Bfloat16));
+    assert_eq!(scaled.astype(Dtype::Float32).unwrap().to_vec_f32().unwrap(), vec![0.5, -1.0, 2.0]);
+    let shifted = half.add_scalar(1.5).unwrap();
+    assert_eq!(shifted.dtype(), Some(Dtype::Bfloat16));
+    assert_eq!(shifted.astype(Dtype::Float32).unwrap().to_vec_f32().unwrap(), vec![2.5, -0.5, 5.5]);
+
+    // integers stay integers: the scalar is converted, so 2.9 counts as 2
+    let whole = Array::from_i32(&[1, 2, 3], &[3]).unwrap();
+    let doubled = whole.mul_scalar(2.9).unwrap();
+    assert_eq!(doubled.dtype(), Some(Dtype::Int32));
+    assert_eq!(doubled.to_vec_i32().unwrap(), vec![2, 4, 6]);
+}
+
+#[test]
+fn conv1d_slides_a_kernel_along_the_length() {
+    // one sequence of five positions with one channel
+    let input = Array::from_f32(&[1.0, 2.0, 3.0, 4.0, 5.0], &[1, 5, 1]).unwrap();
+    // one output channel, a kernel of two: x[t] - x[t + 1]
+    let weight = Array::from_f32(&[1.0, -1.0], &[1, 2, 1]).unwrap();
+    let out = conv1d(&input, &weight, 1, 0, 1, 1).unwrap();
+    assert_eq!(out.shape(), vec![1, 4, 1]);
+    assert_eq!(out.to_vec_f32().unwrap(), vec![-1.0, -1.0, -1.0, -1.0]);
+
+    // a zero at both ends
+    let padded = conv1d(&input, &weight, 1, 1, 1, 1).unwrap();
+    assert_eq!(padded.to_vec_f32().unwrap(), vec![-1.0, -1.0, -1.0, -1.0, -1.0, 5.0]);
+    // every second position
+    let strided = conv1d(&input, &weight, 2, 0, 1, 1).unwrap();
+    assert_eq!(strided.shape(), vec![1, 2, 1]);
+    // the two taps two positions apart
+    let dilated = conv1d(&input, &weight, 1, 0, 2, 1).unwrap();
+    assert_eq!(dilated.to_vec_f32().unwrap(), vec![-2.0, -2.0, -2.0]);
+}
+
+#[test]
+fn conv1d_with_groups_keeps_the_channels_apart() {
+    // three positions, two channels: channel 0 is 1, 2, 3 and channel 1 is 10, 20, 30
+    let input = Array::from_f32(&[1.0, 10.0, 2.0, 20.0, 3.0, 30.0], &[1, 3, 2]).unwrap();
+    // depthwise: channel 0 sums neighbours, channel 1 takes their difference
+    let weight = Array::from_f32(&[1.0, 1.0, -1.0, 1.0], &[2, 2, 1]).unwrap();
+    let out = conv1d(&input, &weight, 1, 0, 1, 2).unwrap();
+    assert_eq!(out.shape(), vec![1, 2, 2]);
+    assert_eq!(out.to_vec_f32().unwrap(), vec![3.0, 10.0, 5.0, 10.0]);
+    // without groups the kernel would need two input channels
+    assert!(conv1d(&input, &weight, 1, 0, 1, 1).is_err());
+    // three groups do not divide two channels
+    assert!(conv1d(&input, &weight, 1, 0, 1, 3).is_err());
 }

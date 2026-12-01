@@ -114,7 +114,7 @@ fn the_reference_was_made_with_the_pinned_core() {
     let reference = Reference::load();
     assert_eq!(reference.listing["mlx_version"].as_str().unwrap(), version().unwrap());
     // every case is of an operation one of the tests below goes through
-    let known = ["attention", "rms_norm", "layer_norm", "rope", "softmax", "quantized_matmul"];
+    let known = ["attention", "rms_norm", "layer_norm", "rope", "softmax", "quantized_matmul", "gated_delta"];
     for case in reference.listing["cases"].as_array().unwrap() {
         let op = case["op"].as_str().unwrap();
         assert!(known.contains(&op), "no test for {op}");
@@ -238,4 +238,23 @@ fn quantized_matmul_matches_python() {
     }
     bits.sort();
     assert_eq!(bits, vec![4, 8]);
+}
+
+#[test]
+fn gated_delta_matches_python() {
+    let reference = Reference::load();
+    for case in reference.cases("gated_delta") {
+        let (out, memory) = fast::gated_delta_update(
+            case.array("q"),
+            case.array("k"),
+            case.array("v"),
+            case.array("gates"),
+            case.array("beta"),
+            Some(case.array("state")),
+            None,
+        )
+        .unwrap();
+        case.compare("output", &out, case.tolerance());
+        case.compare("memory", &memory, case.tolerance());
+    }
 }

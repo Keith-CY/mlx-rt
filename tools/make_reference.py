@@ -120,6 +120,19 @@ def quantized():
              w=w, x=x, packed=packed, scales=scales, biases=biases, unpacked=unpacked, output=out)
 
 
+def gated_delta():
+    # five positions, two key heads of 64 features, four value heads of 16: sizes the Metal kernel
+    # takes. Queries and keys have a length near one, as a model's normalized ones do.
+    q, k = normal((1, 5, 2, 64)) / 8, normal((1, 5, 2, 64)) / 8
+    v = normal((1, 5, 4, 16))
+    gates = (uniform((1, 5, 4)) + 3) / 4
+    beta = (uniform((1, 5, 4)) + 1) / 2
+    state = normal((1, 4, 16, 64)) / 2
+    out, memory = mx.fast.gated_delta_update(q, k, v, gates, beta, state)
+    case("gated_delta_float32", "gated_delta", "float32", {},
+         q=q, k=k, v=v, gates=gates, beta=beta, state=state, output=out, memory=memory)
+
+
 def main():
     version = mx.__version__
     if version != PINNED:
@@ -129,6 +142,7 @@ def main():
     rope()
     softmax()
     quantized()
+    gated_delta()
     mx.eval(list(arrays.values()))
     OUT.mkdir(parents=True, exist_ok=True)
     mx.save_safetensors(str(OUT / "reference.safetensors"), arrays, {"mlx_version": version})
