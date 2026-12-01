@@ -173,9 +173,14 @@ impl Array {
     }
 
     /// Evaluates an array of exactly one element and returns it. Unlike [`Array::to_vec`] the value
-    /// is converted from whatever element type the array has.
+    /// is converted, as by [`Array::astype`], when the array has another element type.
     pub fn item<T: Element>(&self) -> Result<T> {
-        T::item(self)
+        // mlx-c reads the element's bytes as the type asked for, whatever the array holds
+        if self.dtype() == Some(T::DTYPE) {
+            T::item(self)
+        } else {
+            T::item(&self.astype(T::DTYPE)?)
+        }
     }
 
     /// [`Array::item`] as `f32`.

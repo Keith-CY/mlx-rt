@@ -93,7 +93,7 @@ pub trait Element: Copy + sealed::Sealed + 'static {
     #[doc(hidden)]
     fn data(array: &Array) -> *const Self;
 
-    /// The value of a one-element array, converted to this type.
+    /// The value of a one-element array of this type.
     #[doc(hidden)]
     fn item(array: &Array) -> Result<Self>;
 }
