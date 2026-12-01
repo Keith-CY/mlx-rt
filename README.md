@@ -1,4 +1,4 @@
-# mlx-rs
+# mlx-rt
 
 MLX for people who build inference engines, in Rust.
 
@@ -24,8 +24,8 @@ existing project (oxiglade/mlx-rs).
 Apple silicon, macOS 14 or later, Xcode with the Metal toolchain, CMake, Rust 1.85 or later.
 
 ```sh
-git clone --recurse-submodules https://github.com/Keith-CY/mlx-rs
-cd mlx-rs
+git clone --recurse-submodules https://github.com/Keith-CY/mlx-rt
+cd mlx-rt
 cargo test
 ```
 
