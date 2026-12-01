@@ -1,7 +1,14 @@
 //! The prefill helper of the library on the small model of the repository (four layers, random
 //! weights, quantized like the real checkpoint). A prompt read in chunks by a `Prefill` task gives
-//! bit for bit what the same chunks read by hand give, and what the whole prompt read at once
-//! gives; and another request whose steps come between its chunks changes nothing in either.
+//! bit for bit what the same chunks read by hand give, and, in pieces of 32 tokens or more, what
+//! the whole prompt read at once gives; and another request whose steps come between its chunks
+//! changes nothing in either.
+//!
+//! Pieces of fewer tokens differ from the prompt read at once in the last bits: MLX's quantized
+//! matrix product takes another kernel for a product of few rows, which rounds differently. On the
+//! GPU of the CI runner, products of 1, 8 and 16 rows differed from the same rows of a 96-row
+//! product and those of 32 and 48 rows did not; plain products, attention and the gated delta
+//! recurrence gave the same bits for every split tried.
 use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -99,13 +106,31 @@ fn a_prompt_read_in_chunks_by_the_scheduler_gives_what_it_gives_read_by_hand_and
     let model = worker.own(load).unwrap();
     let tokens: Vec<i32> = (0..96).map(|i| (i * 37 + 11) % 256).collect();
     let whole = by_hand(&worker, &model, tokens.clone(), vec![tokens.len()]).unwrap();
-    let target = ChunkSize::Target { step: Duration::from_millis(5), min: 16, max: 48 };
-    for size in [ChunkSize::Fixed(16), ChunkSize::Fixed(40), target] {
+    // every piece 32 tokens or more, the last included: a time target in multiples of 32 cuts the
+    // 96 tokens into multiples of 32, whatever sizes the clock gives it
+    let target = ChunkSize::Target { step: Duration::from_millis(5), min: 32, max: 64 };
+    for size in [ChunkSize::Fixed(32), ChunkSize::Fixed(48), target] {
         let (bits, sizes) = scheduled(&worker, &model, tokens.clone(), size);
         assert_eq!(sizes.iter().sum::<usize>(), tokens.len(), "{size:?}: {sizes:?}");
         let same_chunks = by_hand(&worker, &model, tokens.clone(), sizes.clone()).unwrap();
         assert_eq!(differences(&bits, &same_chunks), (0, 0.0), "{size:?} in {sizes:?} against the same by hand");
         assert_eq!(differences(&bits, &whole), (0, 0.0), "{size:?} in {sizes:?} against the prompt at once");
+    }
+}
+
+#[test]
+fn pieces_of_few_tokens_differ_from_the_prompt_at_once_in_the_last_bits_only() {
+    let worker = Worker::spawn("tiny, small pieces").unwrap();
+    let model = worker.own(load).unwrap();
+    let tokens: Vec<i32> = (0..96).map(|i| (i * 37 + 11) % 256).collect();
+    let whole = by_hand(&worker, &model, tokens.clone(), vec![tokens.len()]).unwrap();
+    // pieces of 16, and pieces of 40 whose last has 16 tokens
+    for size in [ChunkSize::Fixed(16), ChunkSize::Fixed(40)] {
+        let (bits, sizes) = scheduled(&worker, &model, tokens.clone(), size);
+        let same_chunks = by_hand(&worker, &model, tokens.clone(), sizes.clone()).unwrap();
+        assert_eq!(differences(&bits, &same_chunks), (0, 0.0), "{size:?} in {sizes:?} against the same by hand");
+        let (_, largest) = differences(&bits, &whole);
+        assert!(largest < 1e-4, "{size:?} in {sizes:?}: scores differ by up to {largest} from the prompt at once");
     }
 }
 

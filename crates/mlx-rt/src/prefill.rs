@@ -135,10 +135,11 @@ impl Chunker {
 /// [`ChunkSize::default`], about 1 % of a 300 ms chunk; without it MLX's cache grew to 7.7 to 25 GiB
 /// during one prompt of 16k tokens (depending on the chunk size), with it it stayed under 3 GiB.
 ///
-/// A chunk read with one chunking and the same prompt read with another run kernels on other
-/// shapes, so their results may differ in the last bits; a prompt read twice with the same chunks
-/// gives the same result bit for bit. A time target picks the chunks by the clock, so two runs of
-/// it may not read the same chunks.
+/// A prompt read twice with the same chunks gives the same result bit for bit. Read with other
+/// chunks, or at once, it can differ in the last bits where MLX runs another kernel for another
+/// shape: its quantized matrix product does for a product of few rows (in the tests, a piece of 16
+/// tokens or fewer). A time target picks the chunks by the clock, so two runs of it may not read
+/// the same chunks.
 ///
 /// ```
 /// use mlx_rt::{Array, ChunkSize, Dtype, Prefill, Priority, Worker};

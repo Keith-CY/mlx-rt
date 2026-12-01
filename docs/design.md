@@ -148,7 +148,12 @@ Issues other projects hit, and what is done about each here:
      `tokens.chunks(n)`; `ChunkSize::Target { step, min, max }` sizes every chunk from the time of
      the one before, so that a step takes about `step`, in multiples of `min`. The default is a
      target of 300 ms with chunks of 128 to 2048 tokens. `Chunker`, the sizing on its own, is there
-     for a task that reads a prompt its own way.
+     for a task that reads a prompt its own way. On the small model of the tests, a prompt read by
+     `Prefill` gives bit for bit what the same chunks read by hand give, and, in pieces of 32 tokens
+     or more, what the prompt read at once gives. Pieces of 16 tokens or fewer differ from the
+     prompt read at once in the last bits (by up to about 1e-6 in the scores): MLX's quantized
+     matrix product takes another kernel for a product of few rows. Plain products, attention and
+     the gated delta recurrence gave the same bits for every split tried.
    - Memory. `WorkerOptions` can have the worker give MLX's buffer cache back after it has been
      idle for a while, and measure each task's memory around its steps (`Task::memory`: the
      process's peak during the task's steps, and the most a step rose above what was held when it
