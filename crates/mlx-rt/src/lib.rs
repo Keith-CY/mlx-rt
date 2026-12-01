@@ -21,9 +21,10 @@
 //!
 //! And what an engine is built around: a [`Worker`] is the thread that owns a model's arrays and
 //! runs the jobs other threads hand it, with [`Owned`] handles to what stays there between jobs;
-//! [`eval_all`] and [`async_eval`] run a step's computation; [`memory`] has the allocator's
-//! counters and limits.
+//! [`eval_all`] and [`async_eval`] run a step's computation; [`Compiled`] traces a function once and
+//! runs it as fused kernels afterwards; [`memory`] has the allocator's counters and limits.
 mod array;
+mod compile;
 mod dtype;
 mod error;
 mod eval;
@@ -37,6 +38,7 @@ mod shape;
 mod worker;
 
 pub use array::Array;
+pub use compile::Compiled;
 pub use dtype::{Dtype, Element};
 pub use eval::{async_eval, eval_all};
 pub use io::{load_safetensors, save_safetensors, version};
