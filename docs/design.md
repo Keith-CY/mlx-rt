@@ -27,6 +27,12 @@ shipped together with the library.
   superset of mlx-c.
 - **Arrays are not `Send`.** MLX does not support using an array on a thread other than the one that built
   it. Work crosses threads as jobs handed to the thread that owns the arrays (a `Worker`), not as arrays.
+- **Arrays are values; a write gives a new array.** `slice_update` and `with_range` return the array
+  with a slice replaced and leave the one they were called on as it was, so a clone never changes
+  under its holder. The speed of writing in place is still there: MLX reuses a buffer instead of
+  copying it when nothing else refers to the array by the time the result is computed, which is the
+  case when a cache replaces its array by the result (`buffer = buffer.with_range(..)`). That is how
+  the example's KV cache fills room it allocated once.
 - **Errors are values.** mlx-c reports a failure through a callback whose default prints and exits. The
   callback installed here records the message per thread and each call returns `Result`.
 - **The Neural Engine is reached through Core ML**, the public route, from the runtime layer, so every

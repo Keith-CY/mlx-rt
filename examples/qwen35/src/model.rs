@@ -669,3 +669,45 @@ impl Model {
         self.logits(&hidden.at(1, -1)?)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Keys of `length` positions whose value says which position they are; the values are their
+    /// negatives. Two heads of three features.
+    fn positions(first: i32, length: i32) -> (Array, Array) {
+        let mut data = Vec::new();
+        for head in 0..2 {
+            for position in first..first + length {
+                data.extend((0..3).map(|feature| (head * 10000 + position * 10 + feature) as f32));
+            }
+        }
+        let keys = Array::from_f32(&data, &[1, 2, length, 3]).unwrap();
+        let values = keys.neg().unwrap();
+        (keys, values)
+    }
+
+    #[test]
+    fn the_attention_cache_grows_by_blocks_and_keeps_every_position() {
+        let mut cache = KeyValues::default();
+        let mut total = 0;
+        // a prompt, single steps, a chunk that ends exactly on a block, one that spans two
+        for (length, room) in [(3, 256), (1, 256), (1, 256), (251, 256), (1, 512), (300, 1024), (1, 1024)] {
+            let (keys, values) = positions(total, length);
+            let (all_keys, all_values) = cache.append(&keys, &values).unwrap();
+            total += length;
+            assert_eq!(cache.positions, total);
+            assert_eq!(all_keys.shape(), vec![1, 2, total, 3]);
+            assert_eq!(cache.keys.as_ref().unwrap().shape(), vec![1, 2, room, 3]);
+            assert_eq!(cache.values.as_ref().unwrap().shape(), vec![1, 2, room, 3]);
+            let (expected_keys, expected_values) = positions(0, total);
+            assert_eq!(all_keys.to_vec_f32().unwrap(), expected_keys.to_vec_f32().unwrap());
+            assert_eq!(all_values.to_vec_f32().unwrap(), expected_values.to_vec_f32().unwrap());
+            // evaluated as a step does it, on some rounds only
+            if total % 2 == 0 {
+                eval_all(&[cache.keys.as_ref().unwrap(), cache.values.as_ref().unwrap()]).unwrap();
+            }
+        }
+    }
+}

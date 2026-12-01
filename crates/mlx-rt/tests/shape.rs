@@ -251,3 +251,126 @@ fn contiguous_copies_a_view_into_its_own_buffer() {
     assert_eq!(copy.to_vec_i32().unwrap(), vec![2, 5, 3, 6]);
     assert_eq!(copy.to_vec_i32().unwrap(), view.to_vec_i32().unwrap());
 }
+
+#[test]
+fn range_selects_along_one_axis() {
+    // [[0, 1, 2, 3], [4, 5, 6, 7], [8, 9, 10, 11]]
+    let a = Array::arange(0.0, 12.0, 1.0, Dtype::Int32).unwrap().reshape(&[3, 4]).unwrap();
+    let middle = a.range(1, 1..3).unwrap();
+    assert_eq!(middle.shape(), vec![3, 2]);
+    assert_eq!(middle.to_vec_i32().unwrap(), vec![1, 2, 5, 6, 9, 10]);
+    assert_eq!(a.range(0, ..2).unwrap().to_vec_i32().unwrap(), vec![0, 1, 2, 3, 4, 5, 6, 7]);
+    assert_eq!(a.range(0, 2..).unwrap().to_vec_i32().unwrap(), vec![8, 9, 10, 11]);
+    assert_eq!(a.range(-1, -2..).unwrap().to_vec_i32().unwrap(), vec![2, 3, 6, 7, 10, 11]);
+    assert_eq!(a.range(1, ..-1).unwrap().shape(), vec![3, 3]);
+    assert_eq!(a.range(1, 1..=2).unwrap().to_vec_i32().unwrap(), vec![1, 2, 5, 6, 9, 10]);
+    assert_eq!(a.range(1, ..=-1).unwrap().shape(), vec![3, 4]);
+    assert_eq!(a.range(1, ..).unwrap().to_vec_i32().unwrap(), a.to_vec_i32().unwrap());
+    // past the end: clamped, as in Python
+    assert_eq!(a.range(1, 2..9).unwrap().shape(), vec![3, 2]);
+    assert_eq!(a.range(1, 3..1).unwrap().shape(), vec![3, 0]);
+    assert!(a.range(2, 0..1).is_err());
+}
+
+#[test]
+fn at_picks_one_index_and_removes_the_axis() {
+    let a = Array::arange(0.0, 12.0, 1.0, Dtype::Int32).unwrap().reshape(&[3, 4]).unwrap();
+    let row = a.at(0, 1).unwrap();
+    assert_eq!(row.shape(), vec![4]);
+    assert_eq!(row.to_vec_i32().unwrap(), vec![4, 5, 6, 7]);
+    let last_column = a.at(1, -1).unwrap();
+    assert_eq!(last_column.shape(), vec![3]);
+    assert_eq!(last_column.to_vec_i32().unwrap(), vec![3, 7, 11]);
+    assert_eq!(a.at(-1, 0).unwrap().to_vec_i32().unwrap(), vec![0, 4, 8]);
+    assert_eq!(a.at(0, 2).unwrap().at(0, 3).unwrap().item_i32().unwrap(), 11);
+    // an index is not clamped
+    assert!(a.at(0, 3).is_err());
+    assert!(a.at(0, -4).is_err());
+    assert!(a.at(2, 0).is_err());
+}
+
+#[test]
+fn slice_update_writes_a_slice_into_a_new_array() {
+    let a = Array::zeros(&[3, 4], Dtype::Int32).unwrap();
+    let block = Array::from_i32(&[1, 2, 3, 4], &[2, 2]).unwrap();
+    let b = a.slice_update(&block, &[1, 1], &[3, 3], &[1, 1]).unwrap();
+    assert_eq!(b.shape(), vec![3, 4]);
+    assert_eq!(b.to_vec_i32().unwrap(), vec![0, 0, 0, 0, 0, 1, 2, 0, 0, 3, 4, 0]);
+    // the array written into is as it was
+    assert_eq!(a.to_vec_i32().unwrap(), vec![0; 12]);
+
+    // with a step, and an update that broadcasts
+    let c = a.slice_update(&Array::scalar(9i32).unwrap(), &[0, 0], &[3, 4], &[2, 3]).unwrap();
+    assert_eq!(c.to_vec_i32().unwrap(), vec![9, 0, 0, 9, 0, 0, 0, 0, 9, 0, 0, 9]);
+    // negative positions count from the end
+    let d = a.slice_update(&Array::from_i32(&[5, 6, 7, 8], &[1, 4]).unwrap(), &[-1, 0], &[3, 4], &[1, 1]).unwrap();
+    assert_eq!(d.to_vec_i32().unwrap(), vec![0, 0, 0, 0, 0, 0, 0, 0, 5, 6, 7, 8]);
+    // the update takes the element type of the array
+    let e = a.slice_update(&Array::from_f32(&[2.75], &[1]).unwrap(), &[0, 0], &[1, 1], &[1, 1]).unwrap();
+    assert_eq!(e.dtype(), Some(Dtype::Int32));
+    assert_eq!(e.to_vec_i32().unwrap()[0], 2);
+    // the whole array replaced
+    let whole = Array::arange(0.0, 12.0, 1.0, Dtype::Int32).unwrap().reshape(&[3, 4]).unwrap();
+    let f = a.slice_update(&whole, &[0, 0], &[3, 4], &[1, 1]).unwrap();
+    assert_eq!(f.to_vec_i32().unwrap(), whole.to_vec_i32().unwrap());
+
+    // an update that does not fit the slice, and slices of the wrong rank
+    assert!(a.slice_update(&block, &[0, 0], &[3, 3], &[1, 1]).is_err());
+    assert!(a.slice_update(&block, &[0], &[2], &[1]).is_err());
+}
+
+#[test]
+fn slice_update_axis_and_with_range_write_along_one_axis() {
+    let a = Array::zeros(&[2, 5], Dtype::Int32).unwrap();
+    let columns = Array::from_i32(&[1, 2, 3, 4], &[2, 2]).unwrap();
+    let b = a.slice_update_axis(&columns, 1, 1, 3, 1).unwrap();
+    assert_eq!(b.to_vec_i32().unwrap(), vec![0, 1, 2, 0, 0, 0, 3, 4, 0, 0]);
+    assert_eq!(a.with_range(1, 1..3, &columns).unwrap().to_vec_i32().unwrap(), b.to_vec_i32().unwrap());
+    let stepped = a.slice_update_axis(&columns, -1, 0, 4, 2).unwrap();
+    assert_eq!(stepped.to_vec_i32().unwrap(), vec![1, 0, 2, 0, 0, 3, 0, 4, 0, 0]);
+
+    assert_eq!(a.with_range(1, 3.., &columns).unwrap().to_vec_i32().unwrap(), vec![0, 0, 0, 1, 2, 0, 0, 0, 3, 4]);
+    assert_eq!(a.with_range(-1, ..2, &columns).unwrap().to_vec_i32().unwrap(), vec![1, 2, 0, 0, 0, 3, 4, 0, 0, 0]);
+    let row = Array::from_i32(&[7, 7, 7, 7, 7], &[5]).unwrap();
+    assert_eq!(a.with_range(0, 1..=1, &row).unwrap().to_vec_i32().unwrap(), vec![0, 0, 0, 0, 0, 7, 7, 7, 7, 7]);
+    // what range reads is what with_range wrote
+    assert_eq!(b.range(1, 1..3).unwrap().to_vec_i32().unwrap(), vec![1, 2, 3, 4]);
+
+    assert!(a.with_range(1, 0..3, &columns).is_err());
+    assert!(a.with_range(2, 0..1, &columns).is_err());
+    assert!(a.slice_update_axis(&columns, 2, 0, 1, 1).is_err());
+}
+
+#[test]
+fn filling_a_buffer_step_by_step_keeps_what_was_written() {
+    // the way a cache grows: room for eight positions, one written per step
+    let mut buffer = Array::zeros(&[1, 8, 2], Dtype::Float32).unwrap();
+    let mut expected = vec![0.0f32; 16];
+    for step in 0..8 {
+        let values = [step as f32 + 0.5, -(step as f32)];
+        let position = Array::from_f32(&values, &[1, 1, 2]).unwrap();
+        buffer = buffer.with_range(1, step..step + 1, &position).unwrap();
+        expected[step as usize * 2..step as usize * 2 + 2].copy_from_slice(&values);
+        // evaluated on some steps and left lazy on others
+        if step % 3 == 0 {
+            buffer.eval().unwrap();
+        }
+        assert_eq!(buffer.range(1, ..step + 1).unwrap().to_vec_f32().unwrap(), expected[..(step as usize + 1) * 2]);
+    }
+    assert_eq!(buffer.to_vec_f32().unwrap(), expected);
+}
+
+#[test]
+fn a_clone_made_before_a_write_keeps_the_old_values() {
+    let mut buffer = Array::from_i32(&[1, 2, 3, 4], &[4]).unwrap();
+    buffer.eval().unwrap();
+    let before = buffer.clone();
+    buffer = buffer.with_range(0, 1..3, &Array::from_i32(&[20, 30], &[2]).unwrap()).unwrap();
+    assert_eq!(buffer.to_vec_i32().unwrap(), vec![1, 20, 30, 4]);
+    assert_eq!(before.to_vec_i32().unwrap(), vec![1, 2, 3, 4]);
+    // and in the other order of reading
+    let again = buffer.clone();
+    buffer = buffer.with_range(0, ..1, &Array::scalar(-1i32).unwrap()).unwrap();
+    assert_eq!(again.to_vec_i32().unwrap(), vec![1, 20, 30, 4]);
+    assert_eq!(buffer.to_vec_i32().unwrap(), vec![-1, 20, 30, 4]);
+}
