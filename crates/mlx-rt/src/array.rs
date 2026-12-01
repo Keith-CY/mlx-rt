@@ -1,111 +1,191 @@
 use std::marker::PhantomData;
 
-use crate::error::{check, install_handler, Error, Result};
+use mlx_rt_sys as sys;
 
-/// Element types. Only the ones the first cut needs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Dtype {
-    Float32,
-    Int32,
-}
+use crate::dtype::{Dtype, Element};
+use crate::error::{check, install_handler, Error, Result};
 
 /// An n-dimensional array on the default device.
 ///
 /// Dropping it releases MLX's reference, and with the last reference the memory behind it. Cloning
 /// shares the data. Computation is lazy: nothing runs until [`Array::eval`] or a read such as
-/// [`Array::to_vec_f32`].
+/// [`Array::to_vec`] or [`Array::item`].
+///
+/// The operations are in three groups: construction and reading (here), shapes (`reshape`, `slice`,
+/// `concatenate`, ...) and arithmetic (`add`, `sum`, `softmax`, ...).
 pub struct Array {
-    raw: mlx_rt_sys::mlx_array,
+    pub(crate) raw: sys::mlx_array,
     /// MLX arrays belong to the thread that built them
     _not_send: PhantomData<*const ()>,
 }
 
 impl Array {
-    fn wrap(raw: mlx_rt_sys::mlx_array) -> Self {
+    fn wrap(raw: sys::mlx_array) -> Self {
         Array { raw, _not_send: PhantomData }
     }
 
-    fn empty() -> Self {
+    pub(crate) fn empty() -> Self {
         install_handler();
-        Array::wrap(unsafe { mlx_rt_sys::mlx_array_new() })
+        Array::wrap(unsafe { sys::mlx_array_new() })
     }
 
-    /// A float32 array of the given shape holding a copy of `data`.
-    pub fn from_f32(data: &[f32], shape: &[i32]) -> Result<Self> {
+    /// Runs one mlx-c operation that writes its result through a pointer, on the default stream.
+    pub(crate) fn build(op: impl FnOnce(*mut sys::mlx_array, sys::mlx_stream) -> i32) -> Result<Array> {
+        let mut out = Array::empty();
+        let stream = Stream::default_gpu();
+        check(op(&mut out.raw, stream.raw))?;
+        Ok(out)
+    }
+
+    /// An array of the given shape holding a copy of `data`, with the element type of `T`.
+    pub fn from_slice<T: Element>(data: &[T], shape: &[i32]) -> Result<Self> {
         install_handler();
         let count: i64 = shape.iter().map(|&d| d as i64).product();
         if shape.iter().any(|&d| d < 0) || count != data.len() as i64 {
             return Err(Error::new(format!("{} values do not fill shape {:?}", data.len(), shape)));
         }
         let raw = unsafe {
-            mlx_rt_sys::mlx_array_new_data(
-                data.as_ptr().cast(),
-                shape.as_ptr(),
-                shape.len() as i32,
-                mlx_rt_sys::mlx_dtype::MLX_FLOAT32,
-            )
+            sys::mlx_array_new_data(data.as_ptr().cast(), shape.as_ptr(), shape.len() as i32, T::DTYPE.raw())
         };
+        if raw.ctx.is_null() {
+            // mlx-c reported why through the handler and handed back nothing
+            check(1)?;
+        }
         Ok(Array::wrap(raw))
     }
 
-    pub fn shape(&self) -> Vec<i32> {
-        let n = unsafe { mlx_rt_sys::mlx_array_ndim(self.raw) };
-        (0..n).map(|axis| unsafe { mlx_rt_sys::mlx_array_dim(self.raw, axis as i32) }).collect()
+    /// A float32 array of the given shape holding a copy of `data`.
+    pub fn from_f32(data: &[f32], shape: &[i32]) -> Result<Self> {
+        Array::from_slice(data, shape)
     }
 
+    /// An int32 array of the given shape holding a copy of `data`.
+    pub fn from_i32(data: &[i32], shape: &[i32]) -> Result<Self> {
+        Array::from_slice(data, shape)
+    }
+
+    /// A zero-dimensional array holding one value.
+    pub fn scalar<T: Element>(value: T) -> Result<Self> {
+        Array::from_slice(&[value], &[])
+    }
+
+    /// An array of zeros.
+    pub fn zeros(shape: &[i32], dtype: Dtype) -> Result<Self> {
+        Array::build(|res, s| unsafe { sys::mlx_zeros(res, shape.as_ptr(), shape.len(), dtype.raw(), s) })
+    }
+
+    /// An array of ones.
+    pub fn ones(shape: &[i32], dtype: Dtype) -> Result<Self> {
+        Array::build(|res, s| unsafe { sys::mlx_ones(res, shape.as_ptr(), shape.len(), dtype.raw(), s) })
+    }
+
+    /// An array with every element equal to `value`, of the element type of `T`.
+    pub fn full<T: Element>(shape: &[i32], value: T) -> Result<Self> {
+        let value = Array::scalar(value)?;
+        Array::build(|res, s| unsafe {
+            sys::mlx_full(res, shape.as_ptr(), shape.len(), value.raw, T::DTYPE.raw(), s)
+        })
+    }
+
+    /// `start`, `start + step`, ... up to but not including `stop`, as a one-dimensional array.
+    pub fn arange(start: f64, stop: f64, step: f64, dtype: Dtype) -> Result<Self> {
+        Array::build(|res, s| unsafe { sys::mlx_arange(res, start, stop, step, dtype.raw(), s) })
+    }
+
+    pub fn shape(&self) -> Vec<i32> {
+        let n = unsafe { sys::mlx_array_ndim(self.raw) };
+        (0..n).map(|axis| unsafe { sys::mlx_array_dim(self.raw, axis as i32) }).collect()
+    }
+
+    /// Number of dimensions.
+    pub fn ndim(&self) -> usize {
+        unsafe { sys::mlx_array_ndim(self.raw) }
+    }
+
+    /// Number of elements.
     pub fn len(&self) -> usize {
-        unsafe { mlx_rt_sys::mlx_array_size(self.raw) }
+        unsafe { sys::mlx_array_size(self.raw) }
     }
 
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
+    /// The element type; `None` for a type [`Dtype`] does not list.
     pub fn dtype(&self) -> Option<Dtype> {
-        match unsafe { mlx_rt_sys::mlx_array_dtype(self.raw) } {
-            mlx_rt_sys::mlx_dtype::MLX_FLOAT32 => Some(Dtype::Float32),
-            mlx_rt_sys::mlx_dtype::MLX_INT32 => Some(Dtype::Int32),
-            _ => None,
-        }
+        Dtype::from_raw(unsafe { sys::mlx_array_dtype(self.raw) })
     }
 
-    /// Element-wise sum, with broadcasting.
-    pub fn add(&self, other: &Array) -> Result<Array> {
-        self.binary(other, mlx_rt_sys::mlx_add)
-    }
-
-    /// Matrix product.
-    pub fn matmul(&self, other: &Array) -> Result<Array> {
-        self.binary(other, mlx_rt_sys::mlx_matmul)
-    }
-
-    fn binary(
-        &self,
-        other: &Array,
-        op: unsafe extern "C" fn(*mut mlx_rt_sys::mlx_array, mlx_rt_sys::mlx_array, mlx_rt_sys::mlx_array, mlx_rt_sys::mlx_stream) -> i32,
-    ) -> Result<Array> {
-        let mut out = Array::empty();
-        let stream = Stream::default_gpu();
-        check(unsafe { op(&mut out.raw, self.raw, other.raw, stream.raw) })?;
-        Ok(out)
+    /// The same values converted to another element type.
+    pub fn astype(&self, dtype: Dtype) -> Result<Array> {
+        Array::build(|res, s| unsafe { sys::mlx_astype(res, self.raw, dtype.raw(), s) })
     }
 
     /// Runs the computation this array stands for.
     pub fn eval(&self) -> Result<()> {
-        check(unsafe { mlx_rt_sys::mlx_array_eval(self.raw) })
+        check(unsafe { sys::mlx_array_eval(self.raw) })
     }
 
-    /// Evaluates and copies the values out. The array must be float32.
-    pub fn to_vec_f32(&self) -> Result<Vec<f32>> {
-        if self.dtype() != Some(Dtype::Float32) {
-            return Err(Error::new("to_vec_f32 on an array that is not float32"));
+    /// Evaluates and copies the values out in row-major order. The array's element type must be the
+    /// one of `T`; use [`Array::astype`] first if it is not.
+    pub fn to_vec<T: Element>(&self) -> Result<Vec<T>> {
+        if self.dtype() != Some(T::DTYPE) {
+            return Err(Error::new(format!(
+                "reading {:?} values from an array of {:?}",
+                T::DTYPE,
+                self.dtype()
+            )));
         }
         self.eval()?;
-        let data = unsafe { mlx_rt_sys::mlx_array_data_float32(self.raw) };
+        // A transpose, a strided slice or a broadcast is a view: it shares the buffer of the array
+        // it was made from and its elements are not laid out one after another. Copy those first.
+        let mut packed = false;
+        check(unsafe { sys::_mlx_array_is_row_contiguous(&mut packed, self.raw) })?;
+        if !packed {
+            let copy = Array::build(|res, s| unsafe { sys::mlx_contiguous(res, self.raw, false, s) })?;
+            copy.eval()?;
+            return copy.read();
+        }
+        self.read()
+    }
+
+    /// Copies out the values of an evaluated array whose elements are laid out in order.
+    fn read<T: Element>(&self) -> Result<Vec<T>> {
+        if self.is_empty() {
+            return Ok(Vec::new());
+        }
+        let data = T::data(self);
         if data.is_null() {
+            check(1)?;
             return Err(Error::new("MLX returned no data for an evaluated array"));
         }
         Ok(unsafe { std::slice::from_raw_parts(data, self.len()) }.to_vec())
+    }
+
+    /// [`Array::to_vec`] for float32.
+    pub fn to_vec_f32(&self) -> Result<Vec<f32>> {
+        self.to_vec()
+    }
+
+    /// [`Array::to_vec`] for int32.
+    pub fn to_vec_i32(&self) -> Result<Vec<i32>> {
+        self.to_vec()
+    }
+
+    /// Evaluates an array of exactly one element and returns it. Unlike [`Array::to_vec`] the value
+    /// is converted from whatever element type the array has.
+    pub fn item<T: Element>(&self) -> Result<T> {
+        T::item(self)
+    }
+
+    /// [`Array::item`] as `f32`.
+    pub fn item_f32(&self) -> Result<f32> {
+        self.item()
+    }
+
+    /// [`Array::item`] as `i32`.
+    pub fn item_i32(&self) -> Result<i32> {
+        self.item()
     }
 }
 
@@ -114,14 +194,14 @@ impl Clone for Array {
     fn clone(&self) -> Self {
         let mut out = Array::empty();
         // setting a fresh handle from a live one cannot fail
-        unsafe { mlx_rt_sys::mlx_array_set(&mut out.raw, self.raw) };
+        unsafe { sys::mlx_array_set(&mut out.raw, self.raw) };
         out
     }
 }
 
 impl Drop for Array {
     fn drop(&mut self) {
-        unsafe { mlx_rt_sys::mlx_array_free(self.raw) };
+        unsafe { sys::mlx_array_free(self.raw) };
     }
 }
 
@@ -132,18 +212,18 @@ impl std::fmt::Debug for Array {
 }
 
 /// The default GPU stream of the calling thread, freed on drop.
-struct Stream {
-    raw: mlx_rt_sys::mlx_stream,
+pub(crate) struct Stream {
+    pub(crate) raw: sys::mlx_stream,
 }
 
 impl Stream {
-    fn default_gpu() -> Self {
-        Stream { raw: unsafe { mlx_rt_sys::mlx_default_gpu_stream_new() } }
+    pub(crate) fn default_gpu() -> Self {
+        Stream { raw: unsafe { sys::mlx_default_gpu_stream_new() } }
     }
 }
 
 impl Drop for Stream {
     fn drop(&mut self) {
-        unsafe { mlx_rt_sys::mlx_stream_free(self.raw) };
+        unsafe { sys::mlx_stream_free(self.raw) };
     }
 }

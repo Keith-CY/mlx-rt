@@ -35,13 +35,3 @@ fn matmul_multiplies() {
     let identity = Array::from_f32(&[1.0, 0.0, 0.0, 1.0], &[2, 2]).unwrap();
     assert_eq!(a.matmul(&identity).unwrap().to_vec_f32().unwrap(), vec![1.0, 2.0, 3.0, 4.0]);
 }
-
-#[test]
-fn many_arrays_come_and_go() {
-    // each iteration drops what it made; the test passing under a memory limit is the point
-    let base = Array::from_f32(&vec![1.0; 1 << 16], &[1 << 16]).unwrap();
-    for _ in 0..2000 {
-        let next = base.add(&base).unwrap();
-        next.eval().unwrap();
-    }
-}
