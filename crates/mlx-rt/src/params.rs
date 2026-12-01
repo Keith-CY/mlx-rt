@@ -409,7 +409,8 @@ fn read_entry(entry: &serde_json::Map<String, serde_json::Value>) -> Result<Entr
 /// }
 ///
 /// let weight = Array::from_f32(&[1.0, 0.0, 0.0, 1.0], &[2, 2]).unwrap();
-/// let block = Block { norm: Array::from_f32(&[1.0, 1.0], &[2]).unwrap(), proj: Linear::new(weight, None), gate: None };
+/// let norm = Array::from_f32(&[1.0, 1.0], &[2]).unwrap();
+/// let block = Block { norm, proj: Linear::new(weight, None), gate: None };
 /// assert_eq!(block.names(), ["norm.weight", "proj.weight"]);
 /// assert_eq!(block.bytes(), 2 * 4 + 4 * 4);
 /// block.eval().unwrap();
