@@ -249,7 +249,8 @@ fn logsumexp_is_the_log_of_the_summed_exponentials() {
     // all four: ln 8
     assert_close(&a.logsumexp(None, false).unwrap().reshape(&[1]).unwrap(), &[2.0794415]);
     // exp(1000) overflows; the result does not
-    assert_close(&floats(&[1000.0, 1000.0]).logsumexp(None, false).unwrap().reshape(&[1]).unwrap(), &[1000.6931]);
+    let large = floats(&[1000.0, 1000.0]).logsumexp(None, false).unwrap().item_f32().unwrap();
+    assert!((large - 1000.6931).abs() <= 1e-3, "{large}");
     assert!(a.logsumexp(Some(2), false).is_err());
 }
 

@@ -16,17 +16,23 @@
 //! a shape or type mismatch would then have to panic or be hidden.
 //!
 //! And what a language model's forward pass needs beyond those: [`fast`] has MLX's fused
-//! attention, normalizations and rotary position encoding.
+//! attention, normalizations and rotary position encoding; [`quantized_matmul`] multiplies by
+//! packed weights; [`load_safetensors`] reads weights; [`random`] draws samples.
 mod array;
 mod dtype;
 mod error;
 pub mod fast;
+mod io;
 pub mod memory;
 mod ops;
+mod quant;
+pub mod random;
 mod shape;
 
 pub use array::Array;
 pub use dtype::{Dtype, Element};
+pub use io::{load_safetensors, save_safetensors, version};
 pub use ops::{einsum, where_};
+pub use quant::{dequantize, quantize, quantized_matmul, Quantization};
 pub use shape::{concatenate, stack};
 pub use error::{Error, Result};
