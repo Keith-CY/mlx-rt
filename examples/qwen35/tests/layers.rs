@@ -108,12 +108,12 @@ impl Reference {
 }
 
 /// Float32 parameters: the only differences are the order of additions inside a kernel.
-const F32_TOLERANCE: f32 = 1e-4;
+const F32_TOLERANCE: f32 = 1e-5;
 
-/// Bfloat16 parameters, as in the real checkpoint: neighbouring values are 1/128 apart relative
-/// to their size, and a float32 rounding that falls the other way moves a value by one such step,
-/// which the layers after it then carry along.
-const BF16_TOLERANCE: f32 = 5e-2;
+/// Bfloat16 parameters, as in the real checkpoint: neighbouring values are up to 1/128 apart
+/// relative to their size, and a float32 rounding that falls the other way moves a value by one
+/// such step. Two steps are allowed; on this small model no value moves at all.
+const BF16_TOLERANCE: f32 = 2e-2;
 
 #[test]
 fn the_configuration_names_the_layer_kinds() {
