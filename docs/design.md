@@ -26,7 +26,7 @@ shipped together with the library.
 - **Bindings generated from our own C interface**, not built on an existing crate: the interface here is a
   superset of mlx-c.
 - **Arrays are not `Send`.** MLX does not support using an array on a thread other than the one that built
-  it. Work crosses threads as jobs handed to the thread that owns the arrays, not as arrays.
+  it. Work crosses threads as jobs handed to the thread that owns the arrays (a `Worker`), not as arrays.
 - **Errors are values.** mlx-c reports a failure through a callback whose default prints and exits. The
   callback installed here records the message per thread and each call returns `Result`.
 - **The Neural Engine is reached through Core ML**, the public route, from the runtime layer, so every
@@ -47,10 +47,16 @@ Issues other projects hit, and what is done about each here:
 
 ## First milestones
 
-1. Pinned core builds; raw bindings; arrays, errors, a few operations; tests on the GPU. (this commit)
-2. The operation set an LLM forward pass needs: indexing, reshaping, reductions, the `fast` functions
-   (attention, RMS norm, RoPE), quantized matmul, safetensors loading. Parity tests against the Python MLX
-   at the same version.
-3. A scope for intermediates, and the thread that owns arrays with jobs submitted to it.
+1. Done: the pinned core builds; raw bindings; arrays, errors, a few operations; tests on the GPU.
+2. Done: the operation set an LLM forward pass needs: indexing, reshaping, reductions, the `fast`
+   functions (attention, RMS norm, RoPE), quantized matmul, safetensors loading. Parity tests against the
+   Python MLX at the same version.
+3. Done: the thread that owns arrays. A `Worker` is one thread with a queue; other threads submit closures
+   and get back what they return, which has to be `Send`, so an array cannot leave. What stays between
+   jobs (a model, a KV cache) is an `Owned` value in a table on that thread, named elsewhere by a handle
+   that is `Send` without any `unsafe`. A panic in a job is an error for its submitter. Also `eval_all`
+   and `async_eval` over several arrays, and the allocator's memory, cache and wired limits.
+   No scope for intermediates was built: other bindings need one to free a step's temporaries together,
+   and here `Drop` frees each as it goes out of scope.
 4. First runtime capability: yielding and priorities between models and requests on the GPU.
 5. Second: zero-copy hand-over between MLX arrays and Core ML.
