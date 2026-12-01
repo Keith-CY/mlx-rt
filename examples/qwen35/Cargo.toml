@@ -7,6 +7,8 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish = false
+# `cargo run -p qwen35` is the example; the measurements are `--bin sched_bench`
+default-run = "qwen35"
 
 [dependencies]
 mlx-rt = { path = "../../crates/mlx-rt" }

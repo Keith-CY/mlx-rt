@@ -113,4 +113,7 @@ Issues other projects hit, and what is done about each here:
    - Not a module system: no registry of layers, no training state, no gradients. The helpers
      load and hold weights for inference and stay on their thread like the arrays.
 5. First runtime capability: yielding and priorities between models and requests on the GPU.
+   Not designed yet. The measurements the design waits for are a program of the example,
+   `sched_bench`; [sched-bench.md](sched-bench.md) says what each of them answers. With it came
+   `memory::held`, the bytes behind the arrays a model or a cache holds.
 6. Second: zero-copy hand-over between MLX arrays and Core ML.
