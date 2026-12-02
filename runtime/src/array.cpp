@@ -103,7 +103,17 @@ mlx_array wrap(
   mx::Shape sizes(shape.begin(), shape.end());
   // what mx::array(void*, Shape, Dtype, deleter) does, except that a copy is reported, and the
   // length given to Metal is the caller's (a whole number of pages) rather than the array's size
-  auto buffer = mx::allocator::make_buffer(data, length);
+  // Apple documents a page-aligned address for a buffer without a copy; Metal does not always
+  // refuse another one (it took an address 64 bytes past a page boundary in a virtual machine), so
+  // that is checked here, and so is that the buffer reads at `data`
+  mx::allocator::Buffer buffer{nullptr};
+  if (page_aligned(data)) {
+    buffer = mx::allocator::make_buffer(data, length);
+    if (buffer.ptr() != nullptr && buffer.raw_ptr() != data) {
+      mx::allocator::release(buffer);
+      buffer = mx::allocator::Buffer{nullptr};
+    }
+  }
   if (buffer.ptr() != nullptr) {
     *copied = false;
     auto deleter = [release](mx::allocator::Buffer buffer) {

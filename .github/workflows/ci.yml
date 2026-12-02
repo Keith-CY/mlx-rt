@@ -99,7 +99,12 @@ jobs:
       - name: Build
         run: cargo test --workspace --no-run
 
+      # One at a time and with their output, so that a crash in the bridge names its test
+      - name: Core ML tests
+        run: cargo test -p mlx-rt --test coreml --test external -- --test-threads=1 --nocapture
+
       - name: Test
+        if: ${{ !cancelled() }}
         run: cargo test --workspace --no-fail-fast -- --skip rope_matches_python
 
       # The library without the Core ML bridge (`default-features = false`) builds, without warnings

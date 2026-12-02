@@ -206,15 +206,15 @@ fn a_waiting_task_that_is_raised_goes_to_the_line_of_its_new_priority_when_woken
     let worker = Worker::spawn("raised while waiting").unwrap();
     let log = Log::default();
     let (to_engine, engine) = channel::<Waker>();
-    let held = hold(&worker);
     let background = waits_once(&worker, Priority::Background, "b", &log, to_engine);
+    // the background task has run its first step and waits
+    let waker = engine.recv().unwrap();
     let control = background.control();
     // during the normal task's first step the waiting task is raised, then woken
     let normal = steps(&worker, Priority::Normal, "n", 2, &log, 1, move || {
         control.set_priority(Priority::Interactive);
-        engine.recv().unwrap().wake();
+        waker.wake();
     });
-    let_go(held);
     assert_eq!(background.wait().unwrap(), 2);
     assert_eq!(normal.wait().unwrap(), 2);
     assert_eq!(seen(&log), ["b1", "n1", "b2", "n2"]);
