@@ -36,7 +36,7 @@ std::string shape_text(const std::vector<int>& shape) {
 }
 
 Layout layout(const mlx_array handle) {
-  const mx::array& array = mlx_array_get_(handle);
+  mx::array& array = mlx_array_get_(handle);
   Layout layout;
   layout.dtype = mlx_dtype_to_c(array.dtype());
   layout.shape.assign(array.shape().begin(), array.shape().end());

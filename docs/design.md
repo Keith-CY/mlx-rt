@@ -354,7 +354,8 @@ Issues other projects hit, and what is done about each here:
      source and links Core ML, CoreVideo and IOSurface (the last two for the Float16 surfaces of
      the next step). `default-features = false` leaves all of that out; CI checks that build with
      clippy. Requires macOS 14 (asynchronous prediction), which the build targets already.
-   - Tested in CI, on a hosted runner (a virtual machine on an M1) that reports no Neural Engine:
+   - Tested in CI, on a hosted runner (a virtual machine on an M1, macOS 15), where Core ML reports
+     a CPU and a GPU ("Apple Paravirtual device") and no Neural Engine:
      with a small model made in a CI step by `tools/make_coreml_model.py` (coremltools 8.3.0,
      MIL builder; Float16 and Float32 inputs and outputs) rather than kept in the repository as a
      binary. Inputs are read at the array's address and outputs are the memory Core ML was given,

@@ -44,7 +44,8 @@ impl Array {
         release: impl FnOnce() + Send + 'static,
     ) -> Result<(Array, bool)> {
         install_handler();
-        let payload: *mut Release = Box::into_raw(Box::new(Box::new(release)));
+        let release: Release = Box::new(release);
+        let payload = Box::into_raw(Box::new(release));
         let mut out = Array::empty();
         let mut copied = false;
         check(sys::mlx_rt_array_new_external(

@@ -3,8 +3,9 @@
 # runner is a virtual machine whose GPU is a virtual Metal device; MLX runs on it.
 #
 # The Core ML tests (crates/mlx-rt/tests/coreml.rs) run here with a model made in a step before
-# them. The runner reports no Neural Engine (the first step prints what Core ML sees), so a model
-# loaded for the CPU and the Neural Engine runs on the CPU.
+# them. Core ML on the runner reports a CPU and a GPU ("Apple Paravirtual device") and no Neural
+# Engine (the first step prints that), so a model loaded for the CPU and the Neural Engine runs on
+# the CPU.
 #
 # What this does not cover:
 # - `rope_matches_python` in crates/mlx-rt/tests/parity.rs, which is skipped. On the runner's GPU
