@@ -579,7 +579,8 @@ Issues other projects hit, and what is done about each here:
      checked in) and runs the CPU-only tests: values against the formulas, the report,
      outputs and states written into MLX arrays, errors for wrong shapes and types, a waiting
      task with a background task beside it, cancelling while an inference runs, and Core AI
-     reported unavailable when the shim is told to act as on an older system. The `macos-15` job
+     reported unavailable when the shim is told to act as on an older system (on the calling
+     thread only, so that the other tests may run beside it). The `macos-15` job
      goes on building without the feature, and with `coreai` it must fail clearly, not link
      wrongly. The reference values can also come from `coreai-core`'s own runtime. By hand, on
      the Mac with macOS 27 and a Neural Engine: the tests named `ane_` and a `coreai_bench` with
@@ -601,29 +602,138 @@ Issues other projects hit, and what is done about each here:
      only through `predict_ordered`. The program needs `MACOSX_DEPLOYMENT_TARGET` 14.0 and a run
      path to `/usr/lib/swift` (both in the workspace's `.cargo/config.toml`), since Rust's default
      target of 11.0 makes the Swift runtime libraries load from `@rpath`.
-   - Answers so far, from the CI job (an M1 virtual machine with macOS 27.0.1, CPU only); "seen"
-     is what the job printed or asserted, "inferred" is not checked yet:
-     1. Partly. Outputs and states came back in the `MTLBuffer`s passed (seen: no copy in the
-        report, values right, and the state updated in place across runs). Whether Core AI copies
-        an input internally is not visible from outside; it needs the instrument's trace by hand.
-     2. Open. The ordered path ran on the VM, but with the CPU alone; whether Core AI's GPU work
-        all goes to the given queue, and how Neural Engine work is ordered against it, needs the
-        Mac with a GPU that Core AI uses. The shim waits for MLX's stream before encoding.
-     3. Partly. A program that is not an app bundle caches under
-        `~/Library/Caches/coreai-cache/<OS build>/<program name>` (seen, together with
-        `~/Library/Application Support/coreai-cache` and `~/Library/Caches/coreai-<program name>`
-        being created). Timings, and whether an `.aimodelc` is worth shipping, are for
-        `coreai_bench` by hand.
-     4. Partly. On the CPU, cancelling the Swift task that awaits `run` right after starting it
-        still gave the full outputs (seen); the model is small enough that the inference may have
-        ended before the cancel arrived, so the answer for a long inference is inferred. The
-        shim treats either ending alike and lets go of the pins after it, as with Core ML.
+   - Answers, from the CI job (an M1 virtual machine with macOS 27.0.1, CPU only) and from an
+     Apple M6 32 GB with macOS 27.0.1 and Xcode 27.2 (by hand: the `ane_` tests, `coreai_bench`,
+     and `tools/coreai_probe.swift` with the models of `tools/make_coreai_probe_models.py`). "Seen"
+     is what a run printed or asserted, "inferred" is not checked. Another program used the Neural
+     Engine and about half a CPU core during the runs on the M6 (`ANECompilerService` was idle
+     during them), so its timings are preliminary. On the M6, Core AI reports the CPU, the GPU and
+     the Neural Engine, and `deviceArchitectureName` "h18g".
+     1. Copies. It depends on the call and the unit (seen, by timing with 256 MB values and in
+        Instruments' Time Profiler):
+        - `run` on the CPU (`.cpuOnly`) reads and writes the views in place: an input as a view
+          over a shared `MTLBuffer`, over page-aligned memory or over memory 2 bytes off a page
+          costs what an `NDArray` of Core AI's own does (3.9 to 4.1 ms for a 256 MB row sum; a
+          `memcpy` of 256 MB takes 8.3 ms), and an output view costs nothing either.
+        - `run` with the GPU or the Neural Engine allowed copies the views, a shared `MTLBuffer`
+          included: a 256 MB input costs 14 to 23 ms more than an `NDArray` (22 ms against 5.4 ms
+          with `.default`), a 256 MB output view 26 to 37 ms more than an output returned (42
+          against 4.9 ms with the GPU preferred). The profile shows the time in `_platform_memmove` called
+          from CoreAIRuntime (in an IOSurface completion callback), about 650 of 980 samples.
+        - `encode` with `AsyncValue(unsafeBuffer:)` and `AsyncMutableValue(unsafeBuffer:)` over
+          shared `MTLBuffer`s copies neither: with the GPU preferred, 9.8 ms with the output
+          written into the buffer and 9.5 ms with it returned, and one `memmove` sample in the
+          whole profile.
+        So the shim's two routes are the copy-free ones: `run` for `CpuOnly`, `encode` for `All`.
+        A `run` with the GPU or the Neural Engine would copy, which is one more reason to keep
+        those units to the ordered path. Outputs and states came back in the buffers given on
+        every unit (seen: the `ane_` ordered test and the bench report no copy). With every unit
+        the preferred strides of a Float32 [1, 4] value are [16, 1] and `minimumByteCount` is 64
+        (rows padded to 64 bytes), but Core AI wrote no byte past an output's 16 bytes and ran with
+        an output buffer of exactly 16 bytes (seen, on all four unit choices).
+     2. The queue. The probe replaced Metal's command buffer `commit` and event methods with
+        logging ones, labelled the stream's queue, and put GPU work on that queue before and after
+        an inference of the encoder:
+        - GPU preferred: `encode` returns in 0.3 ms and every command buffer of the inference is
+          on the given queue (5 commits there, none elsewhere; seen). Work committed before it
+          on the queue is waited for (a fill that ended 100 ms later was in the input) and work
+          after it sees the output (seen). Without a stream, `run` uses a Metal 4 queue of its
+          own (seen).
+        - `.default` (the library's `All`): Core AI chose the GPU for the encoder (2.2 to 2.4 ms;
+          Metal work, no Neural Engine activity in the Core AI instrument's hardware track), but
+          its compute went to a queue of its own (3 commits there; 2 on the given queue, each
+          signalling a shared event; seen). `encode` blocks the calling thread until the work
+          already on the given queue has ended and the inference has run (it returned 0.6 to
+          2.4 ms after a 100 ms fill on the queue ended; seen), so the order holds both ways, but the worker's
+          thread waits inside `encode` and the GPU work is not on the worker's queue.
+        - Neural Engine preferred: `run` does no Metal work at all (seen). `encode` runs the
+          inference at once, blocking the caller for about 1 ms, and does not wait for work
+          already on the given queue: the inference read the input before a fill on the queue
+          wrote it (seen, three times out of three). Work put on the queue after `encode` returns
+          sees the output, since the inference has ended by then. So Neural Engine work is not
+          ordered after GPU work on the stream, and the shim's wait for the worker's MLX stream
+          before encoding is required, not a precaution.
+        For the library: `All` through `encode` is ordered but is not "all of Core AI's GPU work on
+        the worker's queue"; the GPU preferred is. That is the case for offering "GPU preferred"
+        instead of, or besides, `All` on the ordered path.
+     3. The cache. A program that is not an app bundle caches under
+        `~/Library/Caches/coreai-cache/<OS build>/<program name>/<model hash>/<options hash>`
+        (seen). The key is the model's content, not its path: a copy of the `.aimodel` at a new
+        path loads from the cache (1.7 ms median, CPU) and the same model has the same hash in two
+        programs. A test binary's name has Cargo's hash in it, so every rebuild of it specializes
+        again. Timings (first load, then later loads):
+
+        | Model | CPU only | `.default` | GPU preferred | Neural Engine preferred |
+        |---|---|---|---|---|
+        | Encoder, 50 MB | 88 ms, 0.7 ms | 110 ms, 9.8 ms | | 607 ms, 4.0 ms |
+        | Encoder, 384 MB | 482 ms, 2.5 ms | 294 ms, 55 ms | 258 ms, 52 ms | 74.8 s, 8.5 ms |
+        | 384 MB, `.aimodelc` | | 223 ms, 54 ms | 153 ms, 55 ms | 67 ms, 10 ms |
+
+        `xcrun coreai-build compile --architecture h18g --preferred-compute neural-engine` took
+        109 s and wrote 768 MB; without `--preferred-compute`, 0.6 s and 384 MB. An `.aimodelc`
+        is found in the cache before its first load (`AIModelCache.model(for:options:)` returns
+        it). So an `.aimodelc` is worth shipping for a large model meant for the Neural Engine
+        (75 s to 67 ms on the first launch), and not for the CPU or the GPU, where the first
+        specialization takes a fraction of a second. It is one file per architecture and doubles
+        the download.
+     4. Cancelling. Cancelling the Swift task that awaits `run` does not stop the inference: with
+        the 384 MB encoder (54 ms on the CPU, 20 to 23 ms with `.default` and the GPU, 12 to 19 ms
+        on the Neural Engine), cancels at 1.5 to 20 ms all returned the full outputs when the
+        inference would have ended anyway, with no `CancellationError`, and the next inference
+        took its usual time (seen on the CPU, the GPU and the Neural Engine). The shim's handling
+        (the inference runs to its end, then the pins are let go) is the right one.
      5. Seen on the CPU: one function ran from two workers at once with states of their own, for
-        20 rounds, with the right values on both. Inferred for the other units.
-     6. Seen for the test model: every preferred stride is row-major, so nothing is copied. For
-        models specialized for the Neural Engine, open.
+        20 rounds, with the right values on both. Not rechecked on the M6 for the other units.
+     6. Preferred strides. For the encoder (Float16 [1, 512, 1, 128]) and the row sums, row-major
+        on every unit (seen). For the test model with the GPU or the Neural Engine allowed, a
+        Float32 [1, 4] value prefers [16, 1]: different only in a dimension of size 1, which the
+        library already treats as row-major (`prefers_row_major`), so nothing is copied (seen: the
+        `ane_` report). Inferred: values whose rows are not a multiple of 64 bytes, in a dimension
+        larger than 1, would prefer padded rows on those units.
      7. Seen: `cpu` alone, and `deviceArchitectureName` "unknown". Core ML on the `macos-15` runner
         reports the CPU and a paravirtual GPU.
+     8. Which unit runs what. Core AI has no compute plan in its interface (seen in the macOS 27.2
+        SDK: no plan type; `SpecializationOptions` has only `allowedComputeUnitKinds` and
+        `preferredComputeUnitKind`), and `coreai-build inspect --compute --ops` lists the
+        operations and the element types, not units. The Core AI instrument names the delegate
+        (MPSGraph for the encoder on every choice, as one "streaming function", so no split per
+        operation) and its hardware tracks show the unit: Neural Engine intervals with the Neural
+        Engine preferred, MPSGraph command buffers on the GPU with `.default` and with the GPU
+        preferred (seen). `.default` did not choose the Neural Engine for the encoder even though
+        it is faster there (0.97 against 2.2 ms).
+   - Core AI against Core ML on the M6, the encoder (Float16 [1, 512, 1, 128], 12 blocks); the
+     Core AI "Neural Engine preferred" route was a local experiment, not in the library (`run`,
+     with a unit choice added to the shim for the measurement):
+
+     | | Core AI | Core ML |
+     |---|---|---|
+     | Load from a new path, CPU only | 88 ms the first time, 1.7 ms for a copy of a model seen before | 55 ms each time |
+     | Load from a new path, Neural Engine | 607 ms the first time, 5.4 ms for a copy | 418 to 444 ms each time |
+     | Load from the same path again, CPU only | 0.7 ms | 0.19 ms |
+     | Load from the same path again, Neural Engine | 4.0 ms | 11 ms |
+     | Prediction, steady, CPU only | 2.33 ms | 2.41 ms |
+     | Prediction, steady, Neural Engine | 0.97 to 0.99 ms | 1.34 to 1.45 ms alone, 0.87 ms beside the decode |
+     | Prediction, steady, `.default` (GPU, ordered path) | 2.19 to 2.37 ms | |
+
+     Beside the decode step (1 GB of Float16 weights, 10.2 to 10.7 ms alone), the encoder at the
+     decode's priority:
+
+     | Encoder | Decode step, same worker | Decode step, worker of its own | Encoder on its own worker |
+     |---|---|---|---|
+     | Core AI, CPU only | 10.6 ms | 12.1 ms | 2.36 ms |
+     | Core AI, `.default` (GPU, ordered path) | 10.7 ms | 14.6 ms | 5.9 ms |
+     | Core AI, Neural Engine preferred | 10.7 ms | 14.7 ms | 0.97 ms (445 in 30 steps) |
+     | Core ML, CPU only | 11.1 ms | 12.0 ms | 2.39 ms |
+     | Core ML, CPU and Neural Engine | 11.1 to 11.3 ms | 15.4 ms | 0.87 ms (521 in 30 steps) |
+
+     Core ML beside the decode agrees with milestone 6's numbers on this machine (0.87 ms a
+     prediction, the decode from 10.1 to 15.5 to 15.8 ms); alone it predicted in 1.34 to 1.45 ms
+     today against 0.80 ms then, which the other program on the Neural Engine may explain. On the
+     Neural Engine the two are close: Core AI 0.97 ms alone and beside, Core ML 0.87 ms beside;
+     the decode takes 44% longer beside Core AI and 51% beside Core ML, which made 15% more
+     predictions in the same time, so the cost per prediction is about the same and comes from
+     memory bandwidth, as in milestone 6. With the GPU (`.default`), the encoder and the decode
+     share the GPU: the encoder's time more than doubles and the decode takes 40% longer.
    - Not in this milestone: images (`CVPixelBuffer` values), `LanguageModelSession` and the
      Foundation Models framework, Core AI's custom Metal kernels, compression (`coreai-opt`), and
      downloading or choosing `.aimodelc` files per architecture.
