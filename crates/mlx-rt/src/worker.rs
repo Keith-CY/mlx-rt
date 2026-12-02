@@ -73,7 +73,7 @@ pub enum Priority {
 
 impl Priority {
     /// The number of its line, the most urgent first.
-    fn line(self) -> usize {
+    pub(crate) fn line(self) -> usize {
         self as usize
     }
 

@@ -80,7 +80,7 @@ fn name(parent: Option<BlockName>, tokens: &[u32], keys: &NameKeys<'_>) -> Block
 }
 
 /// SipHash-2-4 with a 128-bit output: two rounds per word of the message, four at the end.
-fn siphash128(key: [u64; 2], message: &[u8]) -> [u8; 16] {
+pub(super) fn siphash128(key: [u64; 2], message: &[u8]) -> [u8; 16] {
     let mut v = [
         key[0] ^ 0x736f_6d65_7073_6575,
         key[1] ^ 0x646f_7261_6e64_6f6d ^ 0xee,
