@@ -191,12 +191,16 @@ jobs:
       # Core AI must be linked weakly, so that the same binary starts before macOS 27
       - name: Core AI is linked weakly
         run: |
-          binary=$(ls -t target/debug/deps/coreai-* | grep -v '\.d$' | head -1)
+          binary=$(cargo test -p mlx-rt --features coreai --test coreai --no-run --message-format=json \
+            | jq -r 'select(.executable != null) | .executable' | head -1)
           echo "$binary"
-          otool -l "$binary" | grep -A2 -E "LC_LOAD_(WEAK_)?DYLIB" | grep -B1 -i "coreai" || true
-          if otool -l "$binary" | grep -A2 "LC_LOAD_DYLIB" | grep -i "coreai"; then
+          test -f "$binary"
+          loads=$(otool -l "$binary" | awk '/cmd LC_LOAD/ { cmd = $2 } /^ *name / { print cmd, $2 }')
+          echo "$loads" | grep -i "coreai" || true
+          if echo "$loads" | grep "^LC_LOAD_DYLIB " | grep -i "coreai"; then
             echo "Core AI is linked strongly"; exit 1
           fi
+          echo "$loads" | grep "^LC_LOAD_WEAK_DYLIB " | grep -qi "coreai" || { echo "Core AI is not linked at all"; exit 1; }
 
       - name: Core AI tests
         run: |

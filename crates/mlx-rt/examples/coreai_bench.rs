@@ -44,21 +44,21 @@ use mlx_rt::{coreai, coreml, random, Array, Dtype, Priority, Result, Step, Task,
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Route {
-    CoreAiCpu,
-    CoreAiAll,
-    CoreMlCpu,
-    CoreMlCpuAndNe,
+    AiCpu,
+    AiAll,
+    MlCpu,
+    MlCpuAndNe,
 }
 
-const PATHS: [Route; 4] = [Route::CoreAiCpu, Route::CoreAiAll, Route::CoreMlCpu, Route::CoreMlCpuAndNe];
+const PATHS: [Route; 4] = [Route::AiCpu, Route::AiAll, Route::MlCpu, Route::MlCpuAndNe];
 
 impl Route {
     fn name(self) -> &'static str {
         match self {
-            Route::CoreAiCpu => "coreai_cpu",
-            Route::CoreAiAll => "coreai_all",
-            Route::CoreMlCpu => "coreml_cpu",
-            Route::CoreMlCpuAndNe => "coreml_cpu_and_ne",
+            Route::AiCpu => "coreai_cpu",
+            Route::AiAll => "coreai_all",
+            Route::MlCpu => "coreml_cpu",
+            Route::MlCpuAndNe => "coreml_cpu_and_ne",
         }
     }
 }
@@ -147,13 +147,12 @@ enum Loaded {
 
 fn load_path(files: &Files, path: Route, at: Option<&Path>) -> Result<Loaded> {
     Ok(match path {
-        Route::CoreAiCpu | Route::CoreAiAll => {
-            let units =
-                if path == Route::CoreAiCpu { coreai::ComputeUnits::CpuOnly } else { coreai::ComputeUnits::All };
+        Route::AiCpu | Route::AiAll => {
+            let units = if path == Route::AiCpu { coreai::ComputeUnits::CpuOnly } else { coreai::ComputeUnits::All };
             Loaded::CoreAi(coreai::Model::load(at.unwrap_or(&files.aimodel), units)?.function("main")?)
         }
-        Route::CoreMlCpu | Route::CoreMlCpuAndNe => {
-            let units = if path == Route::CoreMlCpu {
+        Route::MlCpu | Route::MlCpuAndNe => {
+            let units = if path == Route::MlCpu {
                 coreml::ComputeUnits::CpuOnly
             } else {
                 coreml::ComputeUnits::CpuAndNeuralEngine
@@ -168,7 +167,7 @@ fn load(files: &Files, reps: usize) -> Result<()> {
     for path in PATHS {
         let fields = format!("\"path\":\"{}\"", path.name());
         let source = match path {
-            Route::CoreAiCpu | Route::CoreAiAll => &files.aimodel,
+            Route::AiCpu | Route::AiAll => &files.aimodel,
             _ => &files.mlmodelc,
         };
         let extension = source.extension().and_then(|e| e.to_str()).unwrap_or("model");
