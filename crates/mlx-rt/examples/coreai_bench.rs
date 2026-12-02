@@ -29,8 +29,11 @@
 //! - `predict`: the first inference after a load and the steady state, for each path, with the
 //!   report of what was copied.
 //! - `beside`: a decode-like step on the GPU (a chain of matrix-vector products over about 1 GB of
-//!   Float16 weights) alone, then with the encoder running in a loop on the same worker through
-//!   `Step::Wait`, for each path; and the encoder's own time alone and beside the decode.
+//!   Float16 weights) alone, then with the encoder running in a loop through `Step::Wait`, at the
+//!   decode's priority, on the decode's worker and on a worker of its own (`"worker"`), for each
+//!   path; and the encoder's own time alone and beside the decode. On the decode's worker an
+//!   inference is read at the step after the decode step it ran beside, so the encoder's time
+//!   there is the decode's.
 //!
 //! Besides the numbers, a trace in Instruments (the Core AI instrument and Metal System Trace)
 //! during `predict` shows the copies inside Core AI and which queue its GPU work goes to: the open
@@ -296,7 +299,9 @@ fn encoder_task(
     let mut x = None;
     let mut samples = Vec::new();
     let mut report = String::new();
-    Ok(worker.spawn_task(Priority::Normal, move |cx| {
+    // the decode's priority: a task of a lower one starts no step while the decode has steps to
+    // run, so it would start one inference and read it only after the decode had ended
+    Ok(worker.spawn_task(Priority::Interactive, move |cx| {
         if let Some((running, start)) = pending.take() {
             let (y, text) = running.finish(cx, &output)?;
             y.eval()?;
@@ -332,6 +337,7 @@ fn decode_step(weights: &[Array], x: &Array) -> Result<Array> {
 
 fn beside(files: &Files, reps: usize) -> Result<()> {
     let worker = Worker::spawn("coreai_bench")?;
+    let other = Worker::spawn("coreai_bench encoder")?;
     // 32 layers of 4096 x 4096 Float16: 1 GB read per step
     let weights = worker.own(|| {
         let weights = (0..32)
@@ -340,7 +346,7 @@ fn beside(files: &Files, reps: usize) -> Result<()> {
         mlx_rt::eval_all(&weights.iter().collect::<Vec<_>>())?;
         Ok(weights)
     })?;
-    let decode = |label: &str| -> Result<()> {
+    let decode = |fields: &str| -> Result<()> {
         let weights = weights.clone();
         let mut samples = Vec::new();
         let mut n = 0;
@@ -354,10 +360,10 @@ fn beside(files: &Files, reps: usize) -> Result<()> {
             n += 1;
             Ok(if n < reps { Step::More } else { Step::Done(std::mem::take(&mut samples)) })
         });
-        record("decode_step", &format!("\"beside\":\"{label}\""), task.wait()?);
+        record("decode_step", fields, task.wait()?);
         Ok(())
     };
-    decode("nothing")?;
+    decode("\"beside\":\"nothing\"")?;
     for path in PATHS {
         let loaded = match load_path(files, path, None) {
             Ok(loaded) => loaded,
@@ -366,12 +372,15 @@ fn beside(files: &Files, reps: usize) -> Result<()> {
         let (alone, _) =
             encoder_task(&worker, loaded.clone(), Arc::new(AtomicBool::new(false)), reps, false)?.wait()?;
         record("encoder", &format!("\"path\":\"{}\",\"beside\":\"nothing\"", path.name()), alone);
-        let stop = Arc::new(AtomicBool::new(false));
-        let running = encoder_task(&worker, loaded, stop.clone(), usize::MAX, false)?;
-        decode(path.name())?;
-        stop.store(true, Ordering::SeqCst);
-        let (with, _) = running.wait()?;
-        record("encoder", &format!("\"path\":\"{}\",\"beside\":\"decode\"", path.name()), with);
+        for (on, place) in [(&worker, "same"), (&other, "other")] {
+            let stop = Arc::new(AtomicBool::new(false));
+            let running = encoder_task(on, loaded.clone(), stop.clone(), usize::MAX, false)?;
+            decode(&format!("\"beside\":\"{}\",\"worker\":\"{place}\"", path.name()))?;
+            stop.store(true, Ordering::SeqCst);
+            let (with, _) = running.wait()?;
+            let fields = format!("\"path\":\"{}\",\"beside\":\"decode\",\"worker\":\"{place}\"", path.name());
+            record("encoder", &fields, with);
+        }
     }
     Ok(())
 }

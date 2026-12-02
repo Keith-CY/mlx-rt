@@ -49,7 +49,14 @@ func guarded(_ body: () throws -> Void) -> Int32 {
   }
 }
 
-nonisolated(unsafe) var actUnavailable = false
+/// For tests: whether the calling thread acts as on a system without Core AI. Per thread, so that a
+/// test that sets it does not change what tests on other threads see.
+let actUnavailableKey = "mlx_rt_coreai_act_unavailable"
+
+var actUnavailable: Bool {
+  get { Thread.current.threadDictionary[actUnavailableKey] as? Bool ?? false }
+  set { Thread.current.threadDictionary[actUnavailableKey] = newValue }
+}
 
 func unavailable() -> Failure {
   Failure("Core AI is not available: it needs macOS 27 or later")
