@@ -13,23 +13,29 @@ use crate::params::{Parameters, Params};
 use crate::quant::{dequantize, quantized_matmul, Quantization};
 
 /// What a quantized matrix has besides its packed elements.
-struct Packing {
-    scales: Array,
+pub(crate) struct Packing {
+    pub(crate) scales: Array,
     /// The affine scheme has them, the float formats do not
-    biases: Option<Array>,
-    scheme: Quantization,
+    pub(crate) biases: Option<Array>,
+    pub(crate) scheme: Quantization,
 }
 
-/// A matrix of one row per output feature, plain or packed.
-struct Matrix {
-    weight: Array,
-    packing: Option<Packing>,
+/// A matrix of one row per output feature, plain or packed; or a stack of them, one per expert.
+pub(crate) struct Matrix {
+    pub(crate) weight: Array,
+    pub(crate) packing: Option<Packing>,
 }
 
 impl Matrix {
     /// A packed matrix, after checking that the three arrays can be what `scheme` says they are.
     /// `what` names the layer in errors.
-    fn packed(weight: Array, scales: Array, biases: Option<Array>, scheme: Quantization, what: &str) -> Result<Matrix> {
+    pub(crate) fn packed(
+        weight: Array,
+        scales: Array,
+        biases: Option<Array>,
+        scheme: Quantization,
+        what: &str,
+    ) -> Result<Matrix> {
         let wrong = |why: String| Error::new(format!("{what} is not packed as {scheme:?}: {why}"));
         if weight.dtype() != Some(Dtype::Uint32) {
             return Err(wrong(format!("its weight has elements of {:?}, not packed uint32", weight.dtype())));
@@ -59,7 +65,7 @@ impl Matrix {
 
     /// The matrix of the subtree `params`: `weight`, and when there is a `scales` array the
     /// packing the config declares for this path.
-    fn load(params: &Params) -> Result<Matrix> {
+    pub(crate) fn load(params: &Params) -> Result<Matrix> {
         let weight = params.take("weight")?;
         let Some(scales) = params.take_optional("scales") else {
             return Ok(Matrix { weight, packing: None });
@@ -91,7 +97,7 @@ impl Matrix {
         dequantize(&self.weight.take(ids, 0)?, &p.scales.take(ids, 0)?, biases.as_ref(), p.scheme)
     }
 
-    fn scheme(&self) -> Option<Quantization> {
+    pub(crate) fn scheme(&self) -> Option<Quantization> {
         self.packing.as_ref().map(|p| p.scheme)
     }
 }

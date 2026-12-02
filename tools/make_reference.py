@@ -3,7 +3,7 @@
 
 Run it with the Python MLX of the version pinned in vendor/mlx:
 
-    python -m venv ref && ref/bin/pip install mlx==0.32.5 numpy
+    python -m venv ref && ref/bin/pip install mlx==0.32.5 mlx-lm==0.32.2 numpy
     ref/bin/python tools/make_reference.py
 
 It writes two files per group of cases to crates/mlx-rt/tests/reference/:
@@ -11,8 +11,9 @@ It writes two files per group of cases to crates/mlx-rt/tests/reference/:
 - <group>.safetensors: the inputs and the output of every case, named `<case>.<role>`.
 - <group>.json: the cases, each with its operation, element type and parameters.
 
-The groups: `reference` (the transformer pieces: tests/parity.rs) and `kernels` (custom Metal
-kernels: tests/kernel.rs). Every random input comes from a fixed key, counted from 1 in each
+The groups: `reference` (the transformer pieces: tests/parity.rs), `kernels` (custom Metal
+kernels: tests/kernel.rs) and `moe` (mixture-of-experts operations and a toy layer of mlx-lm's
+`SwitchGLU`: tests/moe.rs). Every random input comes from a fixed key, counted from 1 in each
 group, so a second run writes the same values and a new group leaves the others as they were.
 """
 import json
@@ -225,9 +226,140 @@ def metal_kernels():
     case("kernel_compiled", "metal_kernel", "float32", {"kernel": "compiled"}, x=x, output=doubled_plus_one(x))
 
 
+def moe():
+    """The operations of a mixture-of-experts layer, and mlx-lm's SwitchGLU with random weights.
+
+    The products are computed on the CPU. On the GPU, MLX's kernels depend on the GPU's generation
+    and on how MLX was built: on an Apple M6 the kernels of the prebuilt wheel for a sorted
+    gather_mm and for segmented_mm differ from the CPU by 1e-2 on sums of 32 products of values
+    near one, where MLX built from source (as this library builds it) agrees with the CPU to 1e-5.
+    """
+    import mlx.nn as nn
+    from mlx_lm.models.switch_layers import SwitchGLU
+
+    def randint(low, high, shape):
+        return mx.random.randint(low, high, shape, key=mx.random.key(next(seeds))).astype(mx.uint32)
+
+    # six tokens, two experts each, out of five matrices of 32 by 24
+    a, b = normal((6, 1, 1, 32)), normal((5, 32, 24))
+    rhs = randint(0, 5, (6, 2))
+    cpu = mx.cpu
+    case("gather_mm", "gather_mm", "float32", {"sorted": False}, a=a, b=b, rhs=rhs,
+         output=mx.gather_mm(a, b, rhs_indices=rhs, stream=cpu))
+    lhs = randint(0, 6, (6, 2))
+    case("gather_mm_both_indices", "gather_mm", "float32", {"sorted": False}, a=a, b=b, lhs=lhs, rhs=rhs,
+         output=mx.gather_mm(a, b, lhs_indices=lhs, rhs_indices=rhs, stream=cpu))
+    flat = mx.sort(rhs.flatten())
+    rows = normal((12, 1, 32))
+    case("gather_mm_sorted", "gather_mm", "float32", {"sorted": True}, a=rows, b=b, rhs=flat,
+         output=mx.gather_mm(rows, b, rhs_indices=flat, sorted_indices=True, stream=cpu))
+
+    for bits in (4, 8):
+        w = normal((5, 24, 64))
+        packed, scales, biases = mx.quantize(w, group_size=64, bits=bits)
+        x = normal((6, 1, 1, 64))
+        out = mx.gather_qmm(x, packed, scales, biases, rhs_indices=rhs, transpose=True, group_size=64, bits=bits,
+                            stream=cpu)
+        case(f"gather_qmm_{bits}_bit", "gather_qmm", "float32", {"bits": bits, "sorted": False},
+             x=x, packed=packed, scales=scales, biases=biases, rhs=rhs, output=out)
+        x = normal((12, 1, 64))
+        out = mx.gather_qmm(x, packed, scales, biases, rhs_indices=flat, transpose=True, group_size=64, bits=bits,
+                            sorted_indices=True, stream=cpu)
+        case(f"gather_qmm_{bits}_bit_sorted", "gather_qmm", "float32", {"bits": bits, "sorted": True},
+             x=x, packed=packed, scales=scales, biases=biases, rhs=flat, output=out)
+
+    a, b = normal((8, 40)), normal((40, 6))
+    segments = mx.array([[0, 10], [10, 40], [5, 25], [0, 0]], dtype=mx.uint32)
+    case("segmented_mm", "segmented_mm", "float32", {}, a=a, b=b, segments=segments,
+         output=mx.segmented_mm(a, b, segments, stream=cpu))
+
+    # top-k: the value at the k-th place is what any correct partition has there
+    scores = normal((5, 16))
+    for kth in (3, -4):
+        part = mx.partition(scores, kth, axis=-1)
+        case(f"partition_{kth}", "partition", "float32", {"kth": kth}, x=scores, output=part)
+
+    x = normal((4, 6))
+    idx = randint(0, 6, (4, 2))
+    values = normal((4, 2))
+    case("put_along_axis", "put_along_axis", "float32", {"axis": 1}, x=x, indices=idx, values=values,
+         output=mx.put_along_axis(x, idx, values, axis=1))
+
+    # scatter along two axes, with repeated positions for the combining forms
+    base = normal((5, 4, 3))
+    rows_i = mx.array([0, 2, 2, 4, 0], dtype=mx.int32)
+    cols_i = mx.array([1, 3, 3, 0, 1], dtype=mx.int32)
+    updates = normal((5, 1, 1, 3))
+    x = base
+    case("scatter_add", "scatter", "float32", {"how": "add"}, x=x, rows=rows_i, cols=cols_i, updates=updates,
+         output=x.at[rows_i, cols_i].add(updates[:, 0, 0]))
+    case("scatter_max", "scatter", "float32", {"how": "max"}, x=x, rows=rows_i, cols=cols_i, updates=updates,
+         output=x.at[rows_i, cols_i].maximum(updates[:, 0, 0]))
+    case("scatter_min", "scatter", "float32", {"how": "min"}, x=x, rows=rows_i, cols=cols_i, updates=updates,
+         output=x.at[rows_i, cols_i].minimum(updates[:, 0, 0]))
+    case("scatter_prod", "scatter", "float32", {"how": "prod"}, x=x, rows=rows_i, cols=cols_i, updates=updates,
+         output=x.at[rows_i, cols_i].multiply(updates[:, 0, 0]))
+    distinct_r = mx.array([0, 2, 4], dtype=mx.int32)
+    distinct_c = mx.array([1, 3, 0], dtype=mx.int32)
+    plain_updates = normal((3, 1, 1, 3))
+    replaced = mx.array(x)
+    replaced[distinct_r, distinct_c] = plain_updates[:, 0, 0]
+    case("scatter_set", "scatter", "float32", {"how": "set"}, x=x, rows=distinct_r, cols=distinct_c,
+         updates=plain_updates, output=replaced)
+    # gather: the elements at (rows, cols), as x[rows, cols] reads them
+    case("gather", "gather", "float32", {}, x=x, rows=rows_i, cols=cols_i, output=x[rows_i, cols_i])
+
+    # bits: shifts, masks and a view, as unpacking 4-bit values out of uint32 words takes
+    words = mx.random.randint(0, 2**31 - 1, (4, 3), key=mx.random.key(next(seeds))).astype(mx.uint32)
+    shifts = mx.array([0, 4, 8], dtype=mx.uint32)
+    nibbles = mx.bitwise_and(mx.right_shift(words, shifts), mx.array(15, dtype=mx.uint32))
+    case("bits", "bits", "uint32", {}, words=words, shifts=shifts,
+         nibbles=nibbles, left=mx.left_shift(words, shifts), xor=mx.bitwise_xor(words, nibbles),
+         invert=mx.bitwise_invert(words), bytes=words.view(mx.uint8))
+    x = normal((3, 8))
+    case("fp8", "fp8", "float32", {}, x=x, encoded=mx.to_fp8(x), decoded=mx.from_fp8(mx.to_fp8(x), mx.float32))
+
+    # the router of mlx-lm's MoE models: softmax, the top k by argpartition, normalised
+    logits = normal((7, 8))
+    gates = mx.softmax(logits, axis=-1, precise=True)
+    k = 2
+    inds = mx.argpartition(gates, kth=-k, axis=-1)[..., -k:]
+    scores = mx.take_along_axis(gates, inds, axis=-1)
+    scores = scores / mx.sum(scores, axis=-1, keepdims=True)
+    case("top_k_route", "top_k_route", "float32", {"k": k}, probabilities=gates, experts=inds, weights=scores)
+
+    # mlx-lm's SwitchGLU: eight experts of 64 to 64 to 64, two per token; four tokens take the
+    # unsorted path, forty the sorted one (64 pairs or more). The weights are stored with the first
+    # case of each layer.
+    for quantized in (None, 4, 8):
+        mx.random.seed(next(seeds))
+        layer = SwitchGLU(64, 64, 8)
+        if quantized:
+            nn.quantize(layer, group_size=64, bits=quantized)
+        mx.eval(layer.parameters())
+        label = f"q{quantized}" if quantized else "plain"
+        weights = {}
+        for proj in ("gate_proj", "up_proj", "down_proj"):
+            module = getattr(layer, proj)
+            weights[f"{proj}.weight"] = module.weight
+            if quantized:
+                weights[f"{proj}.scales"] = module.scales
+                weights[f"{proj}.biases"] = module.biases
+        first = f"switch_glu_{label}_4"
+        for tokens in (4, 40):
+            x = normal((tokens, 64))
+            inds = randint(0, 8, (tokens, 2))
+            stored = weights if tokens == 4 else {}
+            with mx.stream(cpu):
+                out = layer(x, inds)
+            case(f"switch_glu_{label}_{tokens}", "switch_glu", "float32",
+                 {"bits": quantized or 0, "tokens": tokens, "weights": first},
+                 x=x, experts=inds, output=out, **stored)
+
 GROUPS = {
     "reference": [attention, norms, rope, softmax, quantized, gated_delta],
     "kernels": [metal_kernels],
+    "moe": [moe],
 }
 
 

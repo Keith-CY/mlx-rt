@@ -1,0 +1,324 @@
+//! Mixture-of-experts operations and helpers (`mlx_rt::moe`, `gather_mm`, `gather_qmm`, scatter
+//! and its kin) against the Python MLX of the pinned version and mlx-lm's `SwitchGLU`: the `moe`
+//! group of tools/make_reference.py.
+use mlx_rt::moe::{sort_by_expert, top_k_route, SwitchLinear};
+use mlx_rt::{gather_mm, gather_qmm, segmented_mm, version, Array, Dtype, Quantization};
+
+mod support;
+
+use support::{Case, Reference};
+
+/// Sums of a few dozen products of values of the order of one, against the CPU's (the reference
+/// computes the products there): their size reaches the tens, where a float32 has a tenth of its
+/// precision at 1, and the GPU sums in another order, which MLX picks by the GPU's generation and
+/// the number of rows.
+const PRODUCTS: f32 = 1e-4;
+
+fn reference() -> Reference {
+    Reference::load("moe")
+}
+
+fn u32s(array: &Array) -> Vec<u32> {
+    array.to_vec::<u32>().unwrap()
+}
+
+#[test]
+fn the_moe_reference_was_made_with_the_pinned_core() {
+    assert_eq!(reference().listing["mlx_version"].as_str().unwrap(), version().unwrap());
+}
+
+#[test]
+fn gather_mm_matches_python() {
+    let reference = reference();
+    let mut sorted = Vec::new();
+    for case in reference.cases("gather_mm") {
+        let lhs = reference.arrays.get(&format!("{}.lhs", case.name));
+        let is_sorted = case.flag("sorted");
+        let out = gather_mm(case.array("a"), case.array("b"), lhs, Some(case.array("rhs")), is_sorted).unwrap();
+        case.compare("output", &out, PRODUCTS);
+        sorted.push(is_sorted);
+    }
+    assert!(sorted.contains(&true) && sorted.contains(&false));
+}
+
+#[test]
+fn gather_qmm_matches_python() {
+    let reference = reference();
+    let mut seen = Vec::new();
+    for case in reference.cases("gather_qmm") {
+        let scheme = Quantization::Affine { group_size: 64, bits: case.int("bits") };
+        let out = gather_qmm(
+            case.array("x"),
+            case.array("packed"),
+            case.array("scales"),
+            Some(case.array("biases")),
+            None,
+            Some(case.array("rhs")),
+            true,
+            scheme,
+            case.flag("sorted"),
+        )
+        .unwrap();
+        case.compare("output", &out, PRODUCTS);
+        seen.push((case.int("bits"), case.flag("sorted")));
+    }
+    seen.sort();
+    assert_eq!(seen, [(4, false), (4, true), (8, false), (8, true)]);
+}
+
+#[test]
+fn segmented_mm_matches_python() {
+    for case in reference().cases("segmented_mm") {
+        let out = segmented_mm(case.array("a"), case.array("b"), case.array("segments")).unwrap();
+        case.compare("output", &out, PRODUCTS);
+    }
+}
+
+#[test]
+fn a_partition_has_the_kth_element_in_place() {
+    for case in reference().cases("partition") {
+        let (x, kth) = (case.array("x"), case.int("kth"));
+        let n = x.shape()[1];
+        let place = if kth < 0 { n + kth } else { kth };
+        let ours = x.partition(kth, -1).unwrap().to_vec_f32().unwrap();
+        let python = case.array("output").to_vec_f32().unwrap();
+        let positions = x.argpartition(kth, -1).unwrap();
+        let picked = x.take_along_axis(&positions, -1).unwrap().to_vec_f32().unwrap();
+        for row in 0..x.shape()[0] as usize {
+            let at = |v: &[f32], i: i32| v[row * n as usize + i as usize];
+            assert_eq!(at(&ours, place), at(&python, place), "{} row {row}", case.name);
+            // the argpartition picks the same arrangement
+            assert_eq!(at(&picked, place), at(&ours, place));
+            for i in 0..n {
+                let ordered =
+                    if i < place { at(&ours, i) <= at(&ours, place) } else { at(&ours, i) >= at(&ours, place) };
+                assert!(ordered, "{} row {row}: position {i} on the wrong side", case.name);
+            }
+        }
+    }
+}
+
+#[test]
+fn put_along_axis_matches_python() {
+    for case in reference().cases("put_along_axis") {
+        let out =
+            case.array("x").put_along_axis(case.array("indices"), case.array("values"), case.int("axis")).unwrap();
+        case.compare("output", &out, 0.0);
+    }
+}
+
+#[test]
+fn scatter_and_gather_match_python() {
+    let reference = reference();
+    let mut hows = Vec::new();
+    for case in reference.cases("scatter") {
+        let (x, updates) = (case.array("x"), case.array("updates"));
+        let indices = [case.array("rows"), case.array("cols")];
+        let how = case.params["how"].as_str().unwrap();
+        let out = match how {
+            "set" => x.scatter(&indices, updates, &[0, 1]),
+            "add" => x.scatter_add(&indices, updates, &[0, 1]),
+            "max" => x.scatter_max(&indices, updates, &[0, 1]),
+            "min" => x.scatter_min(&indices, updates, &[0, 1]),
+            "prod" => x.scatter_prod(&indices, updates, &[0, 1]),
+            other => panic!("scatter {other}"),
+        }
+        .unwrap();
+        case.compare("output", &out, 1e-6);
+        hows.push(how.to_string());
+    }
+    assert_eq!(hows.len(), 5);
+    for case in reference.cases("gather") {
+        let x = case.array("x");
+        let out = x.gather(&[case.array("rows"), case.array("cols")], &[0, 1], &[1, 1, 3]).unwrap();
+        // [indices, 1, 1, 3] as gather gives it; x[rows, cols] drops the axes of length one
+        assert_eq!(out.shape(), [5, 1, 1, 3]);
+        case.compare("output", &out.squeeze_axes(&[1, 2]).unwrap(), 0.0);
+    }
+    let x = Array::zeros(&[3], Dtype::Float32).unwrap();
+    let error = x.scatter(&[], &x, &[0]).unwrap_err();
+    assert!(error.message().contains("0 index arrays for 1 axes"), "{error}");
+}
+
+#[test]
+fn bit_operations_match_python() {
+    for case in reference().cases("bits") {
+        let (words, shifts) = (case.array("words"), case.array("shifts"));
+        let fifteen = Array::scalar(15u32).unwrap();
+        let nibbles = words.right_shift(shifts).unwrap().bitwise_and(&fifteen).unwrap();
+        assert_eq!(u32s(&nibbles), u32s(case.array("nibbles")));
+        assert_eq!(u32s(&words.left_shift(shifts).unwrap()), u32s(case.array("left")));
+        assert_eq!(u32s(&words.bitwise_xor(&nibbles).unwrap()), u32s(case.array("xor")));
+        assert_eq!(u32s(&words.bitwise_invert().unwrap()), u32s(case.array("invert")));
+        let bytes = words.view(Dtype::Uint8).unwrap();
+        assert_eq!(bytes.shape(), [4, 12]);
+        assert_eq!(bytes.to_vec::<u8>().unwrap(), case.array("bytes").to_vec::<u8>().unwrap());
+        // the low four bits of a word, put back into it, change nothing
+        let low = words.bitwise_and(&fifteen).unwrap();
+        assert_eq!(u32s(&low.bitwise_or(words).unwrap()), u32s(words));
+    }
+}
+
+#[test]
+fn fp8_matches_python() {
+    for case in reference().cases("fp8") {
+        let encoded = case.array("x").to_fp8().unwrap();
+        assert_eq!(encoded.dtype(), Some(Dtype::Uint8));
+        assert_eq!(encoded.to_vec::<u8>().unwrap(), case.array("encoded").to_vec::<u8>().unwrap());
+        case.compare("decoded", &encoded.from_fp8(Dtype::Float32).unwrap(), 0.0);
+    }
+}
+
+/// The (expert, weight) pairs of each row, by expert.
+fn pairs(experts: &Array, weights: &Array) -> Vec<Vec<(u32, f32)>> {
+    let k = *experts.shape().last().unwrap() as usize;
+    let (e, w) = (u32s(&experts.astype(Dtype::Uint32).unwrap()), weights.to_vec_f32().unwrap());
+    e.chunks(k)
+        .zip(w.chunks(k))
+        .map(|(e, w)| {
+            let mut row: Vec<(u32, f32)> = e.iter().copied().zip(w.iter().copied()).collect();
+            row.sort_by_key(|&(expert, _)| expert);
+            row
+        })
+        .collect()
+}
+
+#[test]
+fn top_k_route_matches_mlx_lm_s_router() {
+    for case in reference().cases("top_k_route") {
+        let route = top_k_route(case.array("probabilities"), case.int("k"), true).unwrap();
+        assert_eq!(route.experts.dtype(), Some(Dtype::Uint32));
+        let (ours, python) =
+            (pairs(&route.experts, &route.weights), pairs(case.array("experts"), case.array("weights")));
+        for (row, (a, b)) in ours.iter().zip(&python).enumerate() {
+            assert_eq!(
+                a.iter().map(|p| p.0).collect::<Vec<_>>(),
+                b.iter().map(|p| p.0).collect::<Vec<_>>(),
+                "row {row}"
+            );
+            for (x, y) in a.iter().zip(b) {
+                assert!((x.1 - y.1).abs() <= 1e-6, "row {row}: weights {a:?} and {b:?}");
+            }
+        }
+        // unnormalised: the probabilities themselves
+        let raw = top_k_route(case.array("probabilities"), case.int("k"), false).unwrap();
+        let sums = raw.weights.sum(Some(-1), false).unwrap().to_vec_f32().unwrap();
+        assert!(sums.iter().all(|&s| s < 1.0));
+    }
+    let scores = Array::zeros(&[2, 4], Dtype::Float32).unwrap();
+    assert!(top_k_route(&scores, 5, true).is_err());
+    assert!(top_k_route(&scores, 0, true).is_err());
+}
+
+/// One projection of a stored layer.
+fn projection(case: &Case<'_>, proj: &str) -> SwitchLinear {
+    let first = case.params["weights"].as_str().unwrap();
+    let get = |what: &str| case.reference.arrays.get(&format!("{first}.{proj}.{what}")).cloned();
+    let weight = get("weight").unwrap();
+    match case.int("bits") {
+        0 => SwitchLinear::new(weight, None),
+        bits => {
+            let scheme = Quantization::Affine { group_size: 64, bits };
+            SwitchLinear::quantized(weight, get("scales").unwrap(), get("biases"), None, scheme).unwrap()
+        }
+    }
+}
+
+/// mlx-lm's `SwitchGLU` written with the helpers: `down(silu(gate(x)) * up(x))` per routed
+/// expert, sorted by expert when there are 64 pairs or more.
+fn switch_glu(gate: &SwitchLinear, up: &SwitchLinear, down: &SwitchLinear, x: &Array, experts: &Array) -> Array {
+    let x = x.expand_dims(-2).unwrap().expand_dims(-3).unwrap();
+    let glu = |x: &Array, idx: &Array, sorted: bool| {
+        let g = gate.forward(x, idx, sorted).unwrap();
+        let h = g.mul(&g.sigmoid().unwrap()).unwrap().mul(&up.forward(x, idx, sorted).unwrap()).unwrap();
+        down.forward(&h, idx, sorted).unwrap()
+    };
+    let y = if experts.len() >= 64 {
+        let sorted = sort_by_expert(experts).unwrap();
+        let ascending = u32s(&sorted.experts);
+        assert!(ascending.windows(2).all(|w| w[0] <= w[1]));
+        sorted.unsort(&glu(&sorted.rows(&x).unwrap(), &sorted.experts, true)).unwrap()
+    } else {
+        glu(&x, experts, false)
+    };
+    y.squeeze_axes(&[-2]).unwrap()
+}
+
+#[test]
+fn a_toy_moe_layer_matches_mlx_lm_s_switch_glu() {
+    let reference = reference();
+    let mut seen = Vec::new();
+    for case in reference.cases("switch_glu") {
+        let (gate, up, down) =
+            (projection(&case, "gate_proj"), projection(&case, "up_proj"), projection(&case, "down_proj"));
+        assert_eq!(gate.experts(), 8);
+        let out = switch_glu(&gate, &up, &down, case.array("x"), case.array("experts"));
+        case.compare("output", &out, PRODUCTS);
+        seen.push((case.int("bits"), case.int("tokens")));
+    }
+    seen.sort();
+    assert_eq!(seen, [(0, 4), (0, 40), (4, 4), (4, 40), (8, 4), (8, 40)]);
+}
+
+#[test]
+fn sorted_and_unsorted_give_the_same_layer() {
+    let reference = reference();
+    for case in reference.cases("switch_glu").iter().filter(|case| case.int("tokens") == 40) {
+        let (gate, up, down) =
+            (projection(case, "gate_proj"), projection(case, "up_proj"), projection(case, "down_proj"));
+        let (x, experts) = (case.array("x"), case.array("experts"));
+        let sorted = switch_glu(&gate, &up, &down, x, experts);
+        // the unsorted path on the same tokens, ten at a time (fewer than 64 pairs)
+        let parts: Vec<Array> = (0..4)
+            .map(|i| {
+                let x = x.slice_axis(0, i * 10, (i + 1) * 10, 1).unwrap();
+                let e = experts.slice_axis(0, i * 10, (i + 1) * 10, 1).unwrap();
+                switch_glu(&gate, &up, &down, &x, &e)
+            })
+            .collect();
+        let unsorted = mlx_rt::concatenate(&parts.iter().collect::<Vec<_>>(), 0).unwrap();
+        let worst = sorted.sub(&unsorted).unwrap().abs().unwrap().max(None, false).unwrap().item_f32().unwrap();
+        println!("moe | {} | sorted against unsorted | {worst:e}", case.name);
+        assert!(worst <= PRODUCTS, "{}: {worst}", case.name);
+    }
+}
+
+#[test]
+fn a_switch_linear_loads_from_a_checkpoint_and_checks_its_packing() {
+    use std::collections::HashMap;
+
+    use mlx_rt::{Parameters, Params, QuantizationConfig};
+    let reference = reference();
+    let get = |key: &str| reference.arrays.get(key).unwrap().clone();
+    let scheme = Quantization::Affine { group_size: 64, bits: 4 };
+    let arrays = HashMap::from([
+        ("experts.weight".to_string(), get("switch_glu_q4_4.gate_proj.weight")),
+        ("experts.scales".to_string(), get("switch_glu_q4_4.gate_proj.scales")),
+        ("experts.biases".to_string(), get("switch_glu_q4_4.gate_proj.biases")),
+        ("plain.weight".to_string(), get("switch_glu_plain_4.gate_proj.weight")),
+        ("plain.bias".to_string(), Array::zeros(&[8, 64], Dtype::Float32).unwrap()),
+    ]);
+    let params = Params::new(arrays).with_quantization(QuantizationConfig::uniform(scheme));
+    let experts = SwitchLinear::load(&params.sub("experts")).unwrap();
+    assert_eq!(experts.quantization(), Some(scheme));
+    let plain = SwitchLinear::load(&params.sub("plain")).unwrap();
+    assert_eq!(plain.quantization(), None);
+    let mut names = Vec::new();
+    plain.parameters(&mut |name, _| names.push(name.to_string()));
+    assert_eq!(names, ["weight", "bias"]);
+    params.finish().unwrap();
+
+    // packed with 8 bits and declared as 4: the rows do not have the same length
+    let arrays = HashMap::from([
+        ("experts.weight".to_string(), get("switch_glu_q8_4.gate_proj.weight")),
+        ("experts.scales".to_string(), get("switch_glu_q8_4.gate_proj.scales")),
+        ("experts.biases".to_string(), get("switch_glu_q8_4.gate_proj.biases")),
+    ]);
+    let params = Params::new(arrays).with_quantization(QuantizationConfig::uniform(scheme));
+    assert!(SwitchLinear::load(&params.sub("experts")).is_err());
+
+    // a dense matrix is not a stack of experts
+    let params =
+        Params::new(HashMap::from([("dense.weight".to_string(), Array::zeros(&[4, 4], Dtype::Float32).unwrap())]));
+    assert!(SwitchLinear::load(&params.sub("dense")).unwrap_err().message().contains("[experts, outputs, inputs]"));
+}

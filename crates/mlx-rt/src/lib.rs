@@ -49,6 +49,10 @@
 //! takes from, with an account at the end of what was left; [`Linear`] and [`Embedding`] read a
 //! layer plain or quantized, whichever the checkpoint has, packed as its [`QuantizationConfig`]
 //! says; [`Parameters`] lists the arrays a model holds, with their names.
+//!
+//! And for models of more families: [`moe`] has what a mixture-of-experts layer needs
+//! ([`gather_mm`] and [`gather_qmm`] underneath), and [`fast::MetalKernel`] runs a kernel of one's
+//! own.
 mod array;
 mod compile;
 #[cfg(feature = "coreai")]
@@ -65,6 +69,7 @@ mod io;
 mod kernel;
 mod layers;
 pub mod memory;
+pub mod moe;
 #[cfg(feature = "coreai")]
 pub mod neural;
 mod ops;
@@ -85,10 +90,10 @@ pub use external::page_size;
 pub use gate::Gate;
 pub use io::{load_safetensors, save_safetensors, version};
 pub use layers::{Embedding, Linear};
-pub use ops::{conv1d, einsum, where_};
+pub use ops::{conv1d, einsum, gather_mm, segmented_mm, where_};
 pub use params::{Parameters, Params, QuantizationConfig};
 pub use prefill::{ChunkSize, Chunker, Prefill};
-pub use quant::{dequantize, quantize, quantized_matmul, Quantization};
+pub use quant::{dequantize, gather_qmm, quantize, quantized_matmul, Quantization};
 pub use shape::{concatenate, stack};
 pub use wait::{Wait, Waker};
 pub use worker::{
