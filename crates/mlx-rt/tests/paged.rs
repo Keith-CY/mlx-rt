@@ -374,3 +374,24 @@ fn blocks_are_read_and_written_whole_and_pools_grow() {
     assert!(cache.read_block(5).is_err());
     assert_eq!(worst(&cache.read_block(4).unwrap()[0], &Array::zeros(&[2, 8, 32], Dtype::Float32).unwrap()), 0.0);
 }
+
+#[test]
+fn shrinking_pools_moves_the_blocks_in_use_down() {
+    let layer = LayerCache::Attention { kv_heads: 2, head_dim: 32, dtype: Dtype::Float32, window: None };
+    let mut cache = PagedCache::new(vec![layer], 8, 8, 1).unwrap();
+    let taken: Vec<u32> = (0..8).map(|_| cache.allocate().unwrap()).collect();
+    let arrays: Vec<Array> = (0..2).map(|i| random(&[2, 8, 32], 40 + i)).collect();
+    cache.write_block(6, &arrays).unwrap();
+    for &block in &taken {
+        if block != 6 {
+            cache.release(block);
+        }
+    }
+    let moves = cache.shrink(4).unwrap();
+    assert_eq!(moves, vec![(6, 0)]);
+    assert_eq!((cache.capacity(), cache.used()), (4, 1));
+    assert_eq!(cache.bytes(), 4 * cache.bytes_per_block());
+    for (a, b) in cache.read_block(0).unwrap().iter().zip(&arrays) {
+        assert_eq!(worst(a, b), 0.0);
+    }
+}

@@ -8,7 +8,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
 use mlx_rt::serve::{Batch, BatchModel, CacheView, LayerCache};
-use mlx_rt::{Array, Cx, Dtype, Error, Parameters, Result};
+use mlx_rt::{memory, Array, Cx, Dtype, Error, Parameters, Result};
 
 use crate::model::Model;
 
@@ -16,6 +16,7 @@ pub struct Served {
     pub model: Model,
     dtype: Dtype,
     fingerprint: [u8; 16],
+    weight_bytes: usize,
 }
 
 impl Served {
@@ -51,7 +52,8 @@ impl Served {
         fingerprint[..8].copy_from_slice(&first.finish().to_le_bytes());
         fingerprint[8..].copy_from_slice(&second.finish().to_le_bytes());
         let dtype = dtype.ok_or_else(|| Error::new("the embedding table has no floating-point element type"))?;
-        Ok(Served { model, dtype, fingerprint })
+        let weight_bytes = memory::held(&model)?;
+        Ok(Served { model, dtype, fingerprint, weight_bytes })
     }
 }
 
@@ -62,6 +64,10 @@ impl BatchModel for Served {
 
     fn fingerprint(&self) -> [u8; 16] {
         self.fingerprint
+    }
+
+    fn weight_bytes(&self) -> usize {
+        self.weight_bytes
     }
 
     fn forward(&self, cx: &mut Cx<'_>, batch: &Batch, cache: &mut CacheView<'_>) -> Result<Array> {
