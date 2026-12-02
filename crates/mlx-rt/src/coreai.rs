@@ -456,7 +456,8 @@ impl Drop for Pin {
 }
 
 /// Lets go of a pin: called by the bridge once Core AI has let go of the memory, on whatever
-/// thread. The array is then dropped on its worker, and a state is free again.
+/// thread. The array is then dropped on its worker, or here if the worker has ended meanwhile, and a
+/// state is free again.
 unsafe extern "C" fn release_pin(pin: *mut c_void) {
     let pin = Box::from_raw(pin.cast::<Pin>());
     let _ = catch_unwind(AssertUnwindSafe(move || drop(pin)));
