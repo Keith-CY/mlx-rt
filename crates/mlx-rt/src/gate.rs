@@ -21,9 +21,11 @@ static NEXT: AtomicU64 = AtomicU64::new(1);
 ///   with a task of a higher priority than its own most urgent one, or of the same priority: then
 ///   the other worker gets it. So workers with tasks of the same priority take turns, a step each,
 ///   in the order they asked for the token.
-/// - At a yield point ([`Cx::yield_point`](crate::Cx::yield_point)), the worker hands the token to
-///   a worker that waits with a task of a higher priority than the yielding one, and goes on once it
-///   has the token back, when no such worker waits any more.
+/// - At a yield point ([`Cx::yield_point`](crate::Cx::yield_point)), the tasks of a higher priority
+///   than the yielding one run first, the most urgent first, on whichever worker they are; at the
+///   same priority the yielding worker's own go first, and then they take turns with the others. For
+///   a task of another worker, the yielding worker hands the token over, and it goes on once it has
+///   the token back and no such task waits any more.
 /// - Before it hands the token over, a worker waits until the GPU has done the work it gave it
 ///   ([`synchronize`](crate::synchronize)), so the next holder finds the GPU free of it. That costs
 ///   the overlap of a decode loop that runs one step ahead, at a hand-over only: a worker that keeps
