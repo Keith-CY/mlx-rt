@@ -316,9 +316,8 @@ fn an_error_or_a_panic_in_a_step_let_in_ends_that_task_only() {
         let _model = cx.borrow(&m)?;
         panic!("the step let in gave up")
     });
-    let failing = worker.spawn_task(Priority::Normal, |_| -> mlx_rt::Result<Step<()>> {
-        Err(Error::new("the step let in failed"))
-    });
+    let failure = Error::new("the step let in failed");
+    let failing = worker.spawn_task(Priority::Normal, move |_| -> mlx_rt::Result<Step<()>> { Err(failure.clone()) });
     let m = model.clone();
     let fine = worker.spawn_task(Priority::Interactive, move |cx| Ok(Step::Done(*cx.borrow(&m)? * 2)));
     hold.go();

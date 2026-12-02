@@ -65,4 +65,6 @@ pub use params::{Parameters, Params, QuantizationConfig};
 pub use prefill::{ChunkSize, Chunker, Prefill};
 pub use quant::{dequantize, quantize, quantized_matmul, Quantization};
 pub use shape::{concatenate, stack};
-pub use worker::{Cx, Owned, Priority, Ref, RefMut, Step, Task, TaskControl, TaskMemory, Ticket, Worker, WorkerOptions};
+pub use worker::{
+    Cx, Owned, Priority, Ref, RefMut, Step, Task, TaskControl, TaskMemory, Ticket, Worker, WorkerOptions,
+};

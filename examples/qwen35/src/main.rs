@@ -12,8 +12,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
-use qwen35::chat::{chat_prompt, Vocabulary};
 use mlx_rt::Priority;
+use qwen35::chat::{chat_prompt, Vocabulary};
 use qwen35::engine::Engine;
 use serde_json::Value;
 

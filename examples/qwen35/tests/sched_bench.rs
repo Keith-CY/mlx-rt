@@ -12,7 +12,7 @@ fn run(command: &str, extra: &[&str]) -> Vec<Value> {
         .args([command, "--tiny", TINY, "--prompt-tokens", "96", "--decode-steps", "6", "--arrivals", "2"])
         .args(["--chunks", "16,48", "--ttft-chunks", "0,32", "--pair-chunk", "32", "--m7-chunk", "16"])
         .args(["--m5-chunks", "32", "--m2-chunks", "32", "--m2-tokens", "64", "--m2-ops", "2", "--m2-mb", "1"])
-        .args(["--sched-sizes", "t20:16:48,32"])
+        .args(["--sched-sizes", "t20:16:48,32", "--yield-sizes", "32,t20:16:48", "--yield-calls", "100"])
         .args(extra)
         .output()
         .unwrap();
@@ -32,7 +32,7 @@ fn every_measurement_runs_on_the_small_model() {
     assert_eq!(records[0]["note"], "a test");
     assert_eq!(records[1]["long_prompt_tokens"], 96);
     let done: Vec<&str> = records.iter().filter(|r| r["m"] == "done").map(|r| r["what"].as_str().unwrap()).collect();
-    assert_eq!(done, ["m1", "m5", "m6", "m7", "ttft", "sched", "m2", "m3", "m4"]);
+    assert_eq!(done, ["m1", "m5", "m6", "m7", "ttft", "sched", "yield", "m2", "m3", "m4"]);
 
     // M1: both ways of decoding at a short and at a long cache, and a prefill per chunk size,
     // which all pick the same token
@@ -103,6 +103,24 @@ fn every_measurement_runs_on_the_small_model() {
     assert_eq!(summaries.len(), 2);
     assert!(summaries.iter().all(|r| r["identical_with_same_chunks"] == r["same_chunks"]), "{summaries:?}");
     assert_eq!(summaries[1]["same_chunks"], 2);
+
+    // yield points: with nobody waiting, a prefill with them gives the result of one without when it
+    // read the same chunks, which with fixed chunks it does; three pieces of 32 tokens, a yield
+    // point after each of the first three of the four layers
+    let quiet = of(&records, "YIELD", "nobody-waiting");
+    assert_eq!(quiet.len(), 2);
+    assert_eq!(quiet[0]["same_chunks"], true);
+    assert_eq!(quiet[0]["identical"], true);
+    assert_eq!(quiet[0]["yield_ms"]["n"], 9);
+    assert!(quiet.iter().all(|r| r["identical"] == r["same_chunks"]), "{quiet:?}");
+    let calls: Vec<&str> = of(&records, "YIELD", "call").into_iter().map(|r| r["priority"].as_str().unwrap()).collect();
+    assert_eq!(calls, ["Interactive", "Normal", "Background"]);
+    // and the request arriving during a prefill with them, as in `sched`
+    assert_eq!(of(&records, "YIELD", "arrival").len(), 2 * 2);
+    let summaries = of(&records, "YIELD", "summary");
+    assert_eq!(summaries.len(), 2);
+    assert!(summaries.iter().all(|r| r["identical_with_same_chunks"] == r["same_chunks"]), "{summaries:?}");
+    assert_eq!(summaries[0]["same_chunks"], 2);
 }
 
 #[test]
