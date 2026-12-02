@@ -321,8 +321,8 @@ impl Array {
     }
 
     /// [`Array::pad`] with the added elements chosen by `mode`; `value` is used only by
-    /// [`Pad::Constant`]. A reflected or symmetric pad needs fewer added elements than the axis
-    /// has (or as many, for symmetric).
+    /// [`Pad::Constant`]. A reflected or symmetric pad wider than the axis goes on mirroring, as
+    /// NumPy's does.
     pub fn pad_mode(&self, widths: &[(i32, i32)], value: &Array, mode: Pad) -> Result<Array> {
         if widths.len() != self.ndim() {
             return Err(Error::new(format!(
