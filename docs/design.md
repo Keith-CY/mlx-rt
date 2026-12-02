@@ -46,8 +46,8 @@ Issues other projects hit, and what is done about each here:
 | Seen elsewhere | Here |
 |---|---|
 | Releases lagging MLX by months | The core is a submodule at a tag; moving it is one commit plus whatever the runtime needs |
-| Building needs the Metal toolchain on every user's machine | Planned: prebuilt core as a release artifact, source build as the fallback |
-| Shader library path baked in at build time and wrong after install | Planned: the shader library embedded in the binary and handed to Metal from memory |
+| Building needs the Metal toolchain on every user's machine | Planned (milestone 10): prebuilt core as a release artifact, source build as the fallback |
+| Shader library path baked in at build time and wrong after install | Planned (milestone 10): the shader library embedded in the binary and handed to Metal from memory |
 | A C++ exception aborting the process | Error callback, `Result` everywhere |
 | Leaks on error paths with hand-written frees | `Drop` |
 | Data races from process-wide defaults | No process-wide mutable defaults in the safe API |
@@ -791,3 +791,571 @@ Issues other projects hit, and what is done about each here:
    - Not in this milestone: images (`CVPixelBuffer` values), `LanguageModelSession` and the
      Foundation Models framework, Core AI's custom Metal kernels, compression (`coreai-opt`), and
      downloading or choosing `.aimodelc` files per architecture.
+
+## Next milestones
+
+Milestones 1 to 7 made the library able to run one model of one family well, next to others, on
+the GPU and the Neural Engine. The next four are what an author of a local inference engine on
+Apple silicon still has to write by hand, or cannot write at all, before an engine on this library
+can serve the models people run today to several clients at once and ship as one file:
+
+| # | What | Why first | Size |
+|---|---|---|---|
+| 8 | Kernels and operations for more model families | Every later milestone runs models that need them: mixture-of-experts layers, vision and audio encoders, and a paged attention kernel for 9 | L |
+| 9 | Serving runtime: continuous batching, a KV cache store, memory accounting | What turns a model on a `Worker` into a server for several clients | L |
+| 10 | Shipping form: prebuilt core, embedded shader library, one executable, a size budget, MLX upgrades | What a downstream engine needs to be installed and kept current | M |
+| 11 | Reference engine and public benchmarks | Proves 8 to 10 together, on public models, against public baselines, with numbers fixed beforehand | L |
+
+The rules of the first milestones stay: architectures belong to the engine author and stay out of
+the library (examples show them); arrays are not `Send`; no process-wide mutable defaults in the
+safe API; every promise is written down with what is not promised; CI runs on GitHub's hosted
+`macos-15` (an M1 virtual machine with a CPU and a paravirtual GPU, a few GB of memory, no Neural
+Engine) and `xcode-27` runners, and what needs a real Mac is a test or a program run by hand,
+named as such. Sizes: S is days, M a week or two, L several weeks.
+
+### 8. Kernels and operations for more model families
+
+Today the library has what a dense decoder-only text model needs (milestone 2 and what milestone 4
+found missing): about 75 of mlx-c's 267 operation functions and 5 of its fast functions. Mixture-of-
+experts models, vision-language models and audio models need more, and some of what they need is
+not an operation at all but a kernel that the model's authors wrote themselves, as mlx-lm did for
+the gated delta recurrence. This milestone has four parts.
+
+**8a. Custom Metal kernels from Rust.**
+
+- Goals. What `mx.fast.metal_kernel` is in Python and `MLXFast.metalKernel` in Swift: a kernel
+  body in Metal Shading Language, named inputs and outputs, a grid and a threadgroup size,
+  template arguments (integers, booleans, element types), the shapes and element types of the
+  outputs, an optional value the outputs are filled with first, and whether inputs are made
+  row-contiguous before the call. As safe API, usable inside a `Compiled` closure like any other
+  operation, with its errors (a kernel that does not compile, a wrong number of inputs) as
+  `Result` values rather than aborts.
+- What is there to work with. mlx-c 0.8.0 has `mlx_fast_metal_kernel_new` (name, input and output
+  names, source, header, `ensure_row_contiguous`, `atomic_outputs`), a config object
+  (`_config_add_output_arg`, `_add_template_arg_{int,bool,dtype}`, `_set_grid`,
+  `_set_thread_group`, `_set_init_value`, `_set_verbose`) and `mlx_fast_metal_kernel_apply`. MLX
+  compiles the generated source into a Metal library once per process and keeps it under a name
+  made of the kernel's name, a hash of its source and the compile options
+  (`vendor/mlx/mlx/backend/metal/custom_kernel.cpp`); the generated source includes the template
+  arguments and, for inputs that are not row-contiguous, their shapes, so every distinct
+  instantiation is compiled once and reused after.
+- Design sketch. The kernel object holds strings and a C++ function object, no array, so it can
+  be built once and shared: `MetalKernel` is `Send` and `Sync` if the C++ side is safe to call
+  from two threads (to be checked, below), and a model keeps it in a field or a `OnceLock`. The
+  outputs it returns are arrays of the calling thread, like every other operation. Caching of the
+  compiled kernel is MLX's, per process, keyed by source; what the library adds is that building
+  the descriptor and the C strings happens once per kernel rather than once per call, and a
+  counter of first-use compilations (`MetalKernel::compilations`), so an engine can tell a kernel
+  that recompiles every step because its template arguments vary with the sequence length.
+- Public API:
+
+  ```rust
+  pub struct KernelSource<'a> {
+      pub name: &'a str,
+      pub inputs: &'a [&'a str],
+      pub outputs: &'a [&'a str],
+      pub source: &'a str,
+      pub header: &'a str,            // helper functions, `#include`s of MLX's own headers
+      pub row_contiguous: bool,       // copy inputs that are not, before the call (default true)
+      pub atomic_outputs: bool,
+  }
+  pub enum TemplateArg { Int(i32), Bool(bool), Dtype(Dtype) }
+  pub struct Launch<'a> {
+      pub grid: [i32; 3],
+      pub threadgroup: [i32; 3],
+      pub outputs: &'a [(&'a [i32], Dtype)],
+      pub template: &'a [(&'a str, TemplateArg)],
+      pub init_value: Option<f32>,
+  }
+  impl MetalKernel {
+      pub fn new(source: &KernelSource<'_>) -> Result<MetalKernel>;
+      pub fn call(&self, inputs: &[&Array], launch: &Launch<'_>) -> Result<Vec<Array>>;
+  }
+  ```
+
+  The grid is in threads, as in MLX (not in threadgroups as in Metal's `dispatchThreadgroups`),
+  and the documentation says so with an example, because it is the most common mistake with this
+  API in the other bindings' issue trackers.
+- The first users, inside the repository: the gated delta recurrence of `examples/qwen35` written
+  as mlx-lm's kernel (so the example can match mlx-lm bit for bit where milestone 4 could only
+  match it within rounding), and the paged attention kernel of milestone 9.
+- Left out: CUDA kernels (`mlx_fast_cuda_kernel_*`; this library is for Apple silicon); custom
+  gradients (`mx.custom_function`); kernels compiled ahead of time into a Metal binary archive.
+- Open questions. Is `mlx_fast_metal_kernel_apply` safe from two threads with one kernel object
+  (the C++ closure captures only strings and shape information; to be read and tested)? What does
+  the first-use compilation cost per kernel, and does Metal's own shader cache make it cheaper on
+  the second launch of the process, or does a server pay it at every start (measured in 10)?
+- Tests. CI: kernels from MLX's own Python tests of `metal_kernel` (copy, element-wise with
+  template arguments, strided inputs with `row_contiguous` off, `init_value` with atomic
+  outputs, a kernel inside `Compiled`), against the Python MLX of the pinned version through
+  `tools/make_reference.py`; errors for a source that does not compile and for a missing output
+  shape; the compilation counter. The CI runner's paravirtual GPU runs Metal compute, so all of
+  this runs there. Real Mac: speed of the example's gated delta kernel against
+  `fast::gated_delta_update`. Size: S.
+
+**8b. Mixture-of-experts operations.**
+
+- Goals. Everything a sparse MoE layer needs, plain and quantized, without a loop over experts
+  on the host: routing (top-k of the router's scores, their weights normalised or not), the
+  experts' products for the chosen experts only, and the weighted sum back.
+- The operations. `gather_mm` and `gather_qmm` (a matrix product where each row of the input picks
+  its weight matrix from a stack by index; the quantized one with group size, bits and mode
+  checked as `quantized_matmul` is today, `sorted_indices` as a flag), `argpartition` and
+  `partition` (top-k without a full sort, which mlx-lm's routers use), `put_along_axis`,
+  `scatter`, `scatter_add` (and `_max`, `_min`, `_prod`), `segmented_mm`, `take` with an
+  array of several axes (`gather`). All are in mlx-c already; this is binding them with the
+  library's checks.
+- Helpers, small and free of any architecture, in a `moe` module:
+
+  ```rust
+  pub struct Routing { pub experts: Array, pub weights: Array }   // [tokens, k] each
+  pub fn top_k_route(scores: &Array, k: i32, normalize: bool) -> Result<Routing>;
+  pub struct Sorted { pub order: Array, pub inverse: Array, pub experts: Array }
+  pub fn sort_by_expert(experts: &Array) -> Result<Sorted>;      // for long prefills
+  pub struct SwitchLinear { .. }                                 // [experts, out, in], plain or quantized
+  impl SwitchLinear {
+      pub fn load(p: &mut Params, quant: Option<Quantization>) -> Result<SwitchLinear>;
+      pub fn forward(&self, x: &Array, experts: &Array, sorted: bool) -> Result<Array>;
+  }
+  ```
+
+  `SwitchLinear` is to experts what `Linear` is to a dense layer: plain or quantized according to
+  the checkpoint, the packing checked against `config.json`. `sort_by_expert` is mlx-lm's trick of
+  sorting tokens by expert when there are many of them (a prefill chunk), so that `gather_qmm`
+  reads each expert's weights once; for a decode step it is not used.
+- Left out: the router itself (softmax or sigmoid, bias terms, shared experts, group-limited
+  routing are each architecture's business and are a few lines over these operations);
+  expert-parallel execution across devices; loading only the experts in use (offloading), which is
+  an engine's policy on top of `Params`.
+- Open questions. Does `gather_qmm` with `sorted_indices` beat the unsorted form already from a
+  few hundred tokens, as in mlx-lm, on every GPU class? Are there quantized expert layouts in
+  public checkpoints that `Params` cannot read (per-expert scales stored separately, fused
+  gate and up projections)?
+- Tests. CI: parity of every operation against Python MLX, plain and quantized at 4 and 8 bits;
+  a toy MoE layer with random weights against mlx-lm's `SwitchGLU` (written by
+  `tools/make_reference.py`), sorted and unsorted, with equal outputs. Real Mac: speed of a MoE
+  layer of a public checkpoint's shapes. Size: S to M.
+
+**8c. What vision and audio encoders need.**
+
+- Goals. The operations of the encoders of today's public vision-language and speech models
+  (ViT and SigLIP style image towers, Qwen-VL's patch embedding over frames, Whisper-style audio
+  front ends, convolutional codecs and vocoders), with the same parity tests.
+- The operations, by need:
+
+  | Need | Operations |
+  |---|---|
+  | Patch embeddings, convolutional towers | `conv2d`, `conv3d`, `conv_general` (dilation, input dilation, groups, flipped kernels) |
+  | Decoders, vocoders, upsampling convolutions | `conv_transpose1d`, `conv_transpose2d`, `conv_transpose3d` |
+  | Pooling of patches into fewer tokens | average and max pooling in 1, 2 and 3 dimensions, written over `as_strided` and reductions as MLX's Python and Swift layers do |
+  | Resizing positional embeddings, upsampling | interpolation: nearest, linear and cubic, with and without aligned corners (`Upsample` in mlx-swift, `nn.Upsample` in Python) |
+  | Padding | `pad` with modes (constant, edge) and `pad_symmetric`; reflect padding for audio frames |
+  | Normalisation | `layer_norm` without weight or bias (have; tests for it), group norm and instance norm as functions; batch norm for inference (fixed statistics) |
+  | Activations | GELU exact, tanh approximation and the fast approximation; quick GELU; SiLU, ReLU, squared ReLU, softplus, GLU; as plain functions over existing operations, compiled where mlx-lm compiles them |
+  | Softmax in full precision | the `precise` flag of `softmax` (on bfloat16 inputs) |
+  | Positions | `sin`, `cos` (sinusoidal embeddings, multimodal RoPE built by the model), `rope` with an array of offsets and custom frequencies (`mlx_fast_rope_dynamic`; also needed by milestone 9) |
+  | Audio front end | `rfft`, `irfft`, `fft`, window functions (`hanning`, `hamming`), log-mel built from them in the example |
+  | Attention variants | sinks in `scaled_dot_product_attention` (mlx-c takes them; the binding passes null today) |
+  | Image arithmetic | `floor`, `ceil`, `round`, `clip` (have), `floor_divide`, `remainder`, comparisons (have), logical operations |
+
+- Left out: decoding images and audio files (an engine takes a crate for that, `image` or
+  `symphonia`; the library takes arrays); preprocessing pipelines (resizing to a model's grid,
+  normalising with a model's mean and deviation), which the example writes from operations;
+  modules for these layers (functions only, consistent with milestone 4.6).
+- Open questions. Are MLX's convolutions in channels-last layout fast enough for the patch
+  embedding of high-resolution images, or does a model want a `conv2d` expressed as a reshape and
+  a matrix product (as some MLX ports do)? Cubic interpolation exists in mlx-swift's `Upsample`
+  and Python's `nn.Upsample` as compositions of operations; written here the same way, or as a
+  custom kernel of 8a?
+- Tests. CI: parity of every operation against Python MLX at the pinned version, for each mode and
+  element type; a small ViT block and a small Whisper-style front end with random weights against
+  references written by the Python tools. Real Mac: the vision tower of milestone 11's model
+  against mlx-vlm. Size: M.
+
+**8d. The gap list.**
+
+What MLX's Swift binding (mlx-swift 0.33.0: the `MLX`, `MLXNN`, `MLXFast`, `MLXLinalg`,
+`MLXRandom` and `MLXFFT` modules) and mlx-c 0.8.0 offer, against what `mlx-rt` exposes today.
+Counts are of mlx-c functions bound by the safe crate (variants of one operation, such as
+`sum`, `sum_axis` and `sum_axes`, count separately), from `vendor/mlx-c/mlx/c/*.h` and
+`crates/mlx-rt/src`:
+
+| mlx-c header | Bound | Of |
+|---|---|---|
+| `ops.h` | 75 | 267 |
+| `fast.h` (without CUDA) | 5 | 22 |
+| `random.h` | 7 | 19 |
+| `linalg.h` | 0 | 21 |
+| `fft.h` | 0 | 16 |
+| `memory.h` | 10 | 10 |
+| `io.h` | 2 | 10 |
+| `transforms.h`, `compile.h` | 3 | 19 |
+| `export.h` | 0 | 12 |
+| `distributed.h` | 0 | 8 |
+| `metal.h` | 0 | 5 |
+
+By area, against the Swift surface. "8a" to "8c" and "9", "10" are where a missing item is
+planned; "later" is missing and wanted, with no milestone yet.
+
+| Area | Have | Missing | Deliberately not, and why |
+|---|---|---|---|
+| Making arrays | `from_slice`, `scalar`, `zeros`, `ones`, `full`, `arange`, `from_external`, `to_vec`, `item` | `eye`/`identity`, `linspace`, `tri`, `*_like` (later); `view` as another element type, `to_fp8`/`from_fp8` (8b, for 8-bit float checkpoints); an array's `MTLBuffer` as Swift's `asMTLBuffer` (the runtime layer has it internally since milestone 6; public with 9's disk tier) | Swift's literal and nested-collection initialisers: a Rust slice and a shape say the same |
+| Element-wise | `add`, `sub`, `mul`, `div`, `power`, `maximum`, `minimum`, `neg`, `square`, `abs`, `clip`, `exp`, `log`, `sqrt`, `rsqrt`, `tanh`, `sigmoid`, `erf`, `logaddexp`, comparisons, scalar forms | `sin`, `cos`, `floor`, `ceil`, `round`, `floor_divide`, `remainder`, `logical_*`, `not_equal`, `isnan`/`isinf`, `nan_to_num` (8c); bitwise operations and shifts (8b: unpacking custom quantized formats); `expm1`, `log1p`, `log2`, `log10`, `erfinv`, `sign`, `reciprocal`, `isclose`, `allclose`, `array_equal`, the other trigonometric functions (later) | `real`, `imag`, `conjugate` except as 8c's FFT needs them; `degrees`/`radians` |
+| Reductions and scans | `sum`, `mean`, `max`, `min`, `argmax`, `logsumexp`, `cumsum` | `all`, `any`, `argmin`, `prod`, `var`, `std` (8c); `cumprod`, `cummax`, `cummin`, `logcumsumexp`, `median`, `count_nonzero` (later) | |
+| Shapes and indexing | `reshape`, `transpose`, `swap_axes`, `expand_dims`, `squeeze`, `split`, `concatenate`, `stack`, `broadcast_to`, `slice`, `slice_update`, `take`, `take_along_axis`, `repeat`, `tile`, `pad` (constant), `tril`, `triu`, `contiguous`, `where_` | `put_along_axis`, `scatter*`, `gather` (8b); `slice_dynamic`, `slice_update_dynamic` (offsets as arrays, so a compiled step does not retrace per position; 9); `pad` modes, `as_strided`, `flatten`, `unflatten`, `moveaxis`, `flip` (8c); `roll`, `unstack`, `broadcast_arrays`, `meshgrid`, `diag`, `diagonal`, `trace`, `searchsorted`, `masked_scatter`, `unique` (later) | Swift's subscript sugar (`a[0..., .newAxis]`): Rust has no variadic subscripts, and the explicit forms say the same |
+| Sorting and selection | `sort`, `argsort`, `topk` | `argpartition`, `partition` (8b) | |
+| Products | `matmul`, `einsum`, `quantized_matmul`, `quantize`, `dequantize` | `gather_mm`, `gather_qmm`, `segmented_mm` (8b); `addmm`, `outer`, `inner`, `tensordot`, `vecdot`, `block_masked_mm`, `hadamard_transform`, `qqmm`/`gather_qqmm` (quantized activations), `kron` (later) | |
+| Convolutions | `conv1d` | `conv2d`, `conv3d`, `conv_general`, `conv_transpose1d/2d/3d` (8c) | |
+| `MLXFast` | attention (no mask, causal, array mask), `rms_norm`, `layer_norm`, `rope` (integer offset), `gated_delta_update` | `metal_kernel` (8a); attention sinks, `rope` with array offsets and custom frequencies (8c); a paged attention kernel, which no binding has (9, written with 8a) | `cuda_kernel` (not Apple silicon); `cross_entropy` (training) |
+| Random | `seed`, `key`, `split`, `normal`, `uniform`, `categorical` | `gumbel`, `bernoulli`, `randint` (9's samplers); `permutation`, `truncated_normal` (later) | `laplace`, `multivariate_normal` (no inference use); Swift's process-wide default key (no process-wide mutable defaults: a key is passed) |
+| Linear algebra | | `norm` (8c: L2 normalisation of embeddings) | the rest of `MLXLinalg` (`svd`, `qr`, `eig`, `eigh`, `inv`, `solve`, `cholesky`, `lu`, `pinv`, `det`, ...): CPU-only in MLX for most, and no use in an inference forward pass; bound on request |
+| FFT | | `rfft`, `irfft`, `fft`, `ifft`, window functions (8c) | `fft2`/`fftn` and frequency helpers until a model needs them |
+| `MLXNN` | `Linear`, `Embedding` (plain or quantized), `Params`, `Parameters` | `SwitchLinear` (8b); activations, normalisations, pooling, upsampling as functions (8c); RoPE scaling variants as functions building frequencies for `rope` (8c) | `Module` and its reflection, `Sequential`, `Dropout`, `BatchNorm` training statistics, `RNN`/`LSTM`/`GRU`, `MultiHeadAttention`, `Transformer`, losses, `MLXOptimizers`, `valueAndGrad`: training, or architecture, which is the engine author's (milestone 4) |
+| Transforms | `eval`, `eval_all`, `async_eval`, `Compiled` (and shapeless) | | `grad`, `vjp`, `jvp`, `vmap`, custom functions (training); `exportFunction`/`importFunction` until there is a case for loading graphs exported from Python |
+| Devices and streams | a GPU stream per thread, `synchronize` | a CPU stream for a step's small host-side work (later) | a process-wide default device or stream (Swift's `Device.withDefaultDevice` is scoped; Rust gets the same from `Worker`) |
+| Memory | all of `memory.h`, `held`, `recommended_working_set` | a memory budget across models and caches (9; Swift's `WiredMemoryManager` covers the wired limit only) | |
+| Input and output | safetensors load and save | metadata on save and load (9's disk tier) | GGUF (MLX built without it; checkpoints in safetensors), `.npy` |
+| Metal | | `start_capture`/`stop_capture` for GPU traces (later, debugging aid); the shader library from memory (10) | |
+| Distributed | | | All of it for now: one machine. Revisited after 11 |
+
+Most important missing items, in the order of these milestones: `metal_kernel`; `gather_qmm`,
+`gather_mm`, `argpartition` and scatter; `conv2d`/`conv3d`/`conv_transpose`; `rope` with array
+offsets; `slice_update_dynamic`; attention sinks; `sin`/`cos`; FFT. No item that Swift has and
+this library deliberately leaves out is needed to run a model forward; all are training,
+modules, or process-wide state. Size of 8d: S (the table, kept current by 10's upgrade job).
+
+### 9. Serving runtime: continuous batching and KV/memory
+
+- Goals. One model on one `Worker` serving many sequences at once: sequences join and leave at
+  every step; prompts are read in chunks mixed with the decoding of other sequences; KV cache
+  memory is allocated in fixed blocks rather than one buffer per sequence, shared between
+  sequences with a common prefix, kept after a request ends for the next one that starts the same
+  way, and given back under memory pressure; all of it inside the priority, yield and `Gate` model
+  of milestone 5, so that batching is one more task on a worker and not a second scheduler.
+  Architectures stay outside: the library defines what a model implements to be batched.
+
+- How others do it (public documentation and code):
+
+  | | Batching | KV memory | Prefix reuse | Under memory pressure |
+  |---|---|---|---|---|
+  | vLLM | One scheduler step per forward pass; a token budget per step; decoding sequences first, prompt chunks fill the rest (chunked prefill); all tokens of a step flattened into one batch | Paged: fixed blocks of tokens, a block table per sequence, attention kernels that read through the tables | Automatic prefix caching: a full block is named by a hash of its tokens and of its parent's hash (plus extra keys), shared by reference count; freed blocks stay cached in LRU order until reused | Preemption of the latest sequences, recomputed later (or swapped to host memory) |
+  | mlx-lm (`BatchGenerator`, server) | A prompt batch and a generation batch; prompts prefilled in batches of a few, in steps of up to 2048 tokens, then merged into the generation batch; sequences of different lengths aligned by left padding and a mask | One contiguous cache per layer for the whole batch (`BatchKVCache`), extended, filtered and merged by copying when sequences join and leave | `LRUPromptCache`: a trie over token sequences holding whole caches, the nearest prefix copied for a new request, trimmed to a byte limit | Trimming the prompt cache by bytes |
+  | llama.cpp server | A fixed number of slots; continuous batching on by default; prompt tokens and decode tokens of all slots in one batch, split into micro-batches | One unified KV buffer whose cells are tagged with the sequences they belong to, so a cell can be shared | Per slot: the longest common prefix with the slot's previous prompt is kept (`cache_prompt`); optionally shifted chunk reuse (`--cache-reuse`); slots saved to and restored from files | Context shifting, fixed slot count |
+  | oMLX (an MLX server) | mlx-lm's `BatchGenerator` | Blocks with prefix sharing and copy-on-write, after vLLM | A hot tier in memory and a cold tier on SSD in safetensors files, restored on a matching prefix even after a restart; recurrent layers' state stored beside the blocks | Offload of blocks to the SSD tier; a memory guard |
+
+  What carries over to Apple silicon: memory is unified, so there is no "swap to host" tier; the
+  second tier is the disk. The GPU is one, shared with the window server and other processes, and
+  bandwidth-bound in decode, so a larger decode batch is close to free up to a point and a long
+  prefill chunk is not (milestone 5's numbers). MLX's attention reads contiguous keys and values,
+  so paging needs either a gather before attention or a kernel of its own. And the hybrid models
+  common today (gated delta, Mamba-style and sliding-window layers beside full attention) have
+  per-sequence state that is not per token, which a block cache must handle explicitly.
+
+- The design chosen.
+  - **The batch is a task.** A `Batcher` is a task on the model's worker, one per model, that runs
+    one step per scheduling turn: admit, build the step's batch, run the model's forward once,
+    sample, hand tokens out. Requests come from any thread through a `BatchHandle` (`Send`,
+    `Clone`), which takes token ids and returns a stream of token ids; arrays never leave the
+    worker, as in milestone 3. The task's priority is that of its most urgent running or waiting
+    request, updated by the batcher itself at every step through `set_priority`; between models
+    and across a `Gate` everything stays as milestone 5 promised.
+  - **Decode first, prompts fill the budget.** Each step takes one token of every decoding
+    sequence, then prompt chunks, most urgent request first, until the step's token budget is
+    reached. The budget is a `ChunkSize::Target` as `Prefill` has, sized from the time of the
+    previous steps, so a step takes about the target (300 ms by default for prompt work, which is
+    what milestone 5 measured as a third of a second of wait for a tenth of the throughput) and a
+    decode-only step takes what it takes. A step with prompt tokens has yield points between
+    layers, unless its priority is `Interactive`; a decode-only step has none (milestone 5
+    measured an evaluation per layer at 83 % of a decode step's time).
+  - **One forward over all tokens.** The step's tokens are flattened, decode tokens and prompt
+    chunks together, with per-sequence spans and positions, as in vLLM: the matrix products, which
+    are most of a decode step's memory traffic, read the weights once for all sequences. Attention
+    is the only part that needs to know about sequences, and that is the library's (next item).
+    If the measurement shows that a mixed forward is slower than two (one decode batch, one
+    prompt chunk), the batcher runs two forwards in the step instead; the model interface is the
+    same.
+  - **Attention over the cache is the library's, the rest is the model's.** The model computes
+    queries, keys and values (projections, norms, its RoPE with the positions the batch gives) and
+    calls `cache.attend(layer, q, k, v, &opts)`, which writes the new keys and values into the
+    sequence's blocks and returns the attention output for every token, causal within each
+    sequence. The library owns the memory layout, so it owns the kernel: a paged attention kernel
+    written with 8a for decode tokens (reading keys and values through the block table, no
+    gather), and for prompt chunks a gather of the sequence's blocks into a contiguous view then
+    MLX's `scaled_dot_product_attention`, which is compute-bound there and where a gather costs
+    little against the chunk. Options per layer: sliding window, attention sinks, logit soft cap,
+    a scale, and spans of bidirectional attention (image tokens in some vision-language models).
+  - **Blocks.** Per attention layer, one pool array of keys and one of values, shaped
+    `[blocks, kv_heads, block_size, head_dim]`, in the model's element type. A block holds
+    `block_size` tokens (32 by default, measured against 16 and 64). Each sequence has a block
+    table on the host (`Vec<u32>`), turned into a small `int32` array per step. New keys and values
+    are written with `scatter` (or `slice_update_dynamic`) into the pool and the pool replaced by
+    the result, which MLX does in place when the pool has no other reference, as the example's
+    cache does with `slice_update` today; a test checks that with the memory counters. The pool
+    grows by reallocation at a step boundary (one copy of what is live, doubling up to the
+    budget) and shrinks by moving live blocks down and slicing, when the worker is idle;
+    preallocating all memory at start, as servers on discrete GPUs do, would take memory from the
+    rest of the machine, which on a Mac is the user's.
+  - **Per-sequence state.** Layers whose state is per sequence (gated delta and other recurrent
+    layers, convolution states) declare its shape; the library keeps one slot per running sequence
+    in a state pool `[slots, ...]` and passes the model the rows of the step's sequences, taken
+    with `take` and written back with `put_along_axis`. Sliding-window layers drop blocks older than
+    the window from the sequence's table (the block is freed if no other sequence holds it).
+  - **Prefix cache.** A full block is named by a 128-bit hash of its parent's name, its tokens and
+    extra keys: a fingerprint of the model's weights and cache layout, a salt the caller may give
+    per request (so that clients who must not share caches do not), and the hashes of images or
+    audio whose placeholder tokens the block contains. Shared blocks are counted; only full blocks
+    are shared, and a sequence's last, partial block is its own, so a block is never written while
+    shared and no copy-on-write is needed. A block whose count drops to zero keeps its name and
+    goes to an LRU list; allocation takes unnamed free blocks first, then the least recently used
+    named ones. For models with per-sequence state a prefix can only be resumed where the state at
+    that point was kept: the batcher stores a snapshot of the state at the end of every prompt
+    (rounded down to a block) and, optionally, every `n` blocks during prefill, attached to the
+    block's name; a lookup takes the longest chain of blocks that ends at a snapshot.
+  - **Memory accounting.** A `MemoryBudget` (`Send`, `Sync`) is shared by everything that holds
+    memory on purpose: weights (counted once, from `held`), KV pools, state pools, the prefix
+    cache. It has a limit and a low-water mark. A holder registers as a `Reclaim` with what it can
+    give back and at what cost, in three levels: cached blocks no one uses (cheapest), blocks of
+    the disk tier's candidates (written, then dropped), and running sequences of the lowest
+    priority, latest first (preempted: their blocks dropped, the request put back in the waiting
+    line, its prefix recomputed or found again in the prefix cache). Reclaiming is cooperative,
+    because arrays are not `Send`: the budget asks the owning worker, through a control job that
+    runs before the next step, and the batcher that needs memory waits as a `Step::Wait` for the
+    bytes or, after a bounded wait, leaves the request waiting rather than failing the process.
+    The system's memory pressure (`DISPATCH_SOURCE_TYPE_MEMORYPRESSURE`, a public API that needs
+    no privilege) lowers the budget's limit: on a warning, cached blocks go down to the low-water
+    mark; on critical, `Background` sequences are preempted too. MLX's own limits stay what they
+    are, one for the process (milestone 3).
+  - **Disk tier, optional.** Given a directory, named blocks that leave memory are written there
+    rather than dropped, and found there by name. On the worker a block is evaluated and its bytes
+    copied out (a `Vec<u8>` is `Send`); a thread of the store writes the file, one safetensors file
+    per block holding all layers, with the model fingerprint and a checksum in the metadata. Read
+    back: the store's thread reads into page-aligned memory, and the worker wraps it with
+    `Array::from_external` (no copy, milestone 6) and scatters it into the pool; the request waits
+    as a `Step::Wait` meanwhile, and other sequences step. A file that fails its checksum or
+    fingerprint is a miss. The directory has a size limit, LRU by last use, and an index rebuilt
+    from the files at start. Prompts become files on disk, so the tier is off unless a directory
+    is given, and a caller who needs the files sealed gives a `BlockCodec` that transforms the
+    bytes on their way out and in; the library chooses no key.
+
+- What a model implements:
+
+  ```rust
+  pub enum LayerCache {
+      Attention { kv_heads: i32, head_dim: i32, dtype: Dtype, window: Option<i32> },
+      State { shapes: Vec<Vec<i32>>, dtype: Dtype },   // per-sequence, fixed size
+      None,
+  }
+  pub trait BatchModel: 'static {
+      fn layers(&self) -> Vec<LayerCache>;
+      fn fingerprint(&self) -> [u8; 16];               // names the weights and the layout
+      /// Logits for `batch.sample_rows()`, one row per sequence that samples this step.
+      fn forward(&self, cx: &mut Cx, batch: &Batch, cache: &mut CacheView<'_>) -> Result<Array>;
+  }
+  pub struct Batch { .. }       // tokens [T], positions [T], spans per sequence, sample rows,
+                                // optional input embeddings for multimodal tokens
+  impl CacheView<'_> {
+      pub fn attend(&mut self, layer: usize, q: &Array, k: &Array, v: &Array, o: &Attend) -> Result<Array>;
+      pub fn state(&self, layer: usize) -> Result<Vec<Array>>;      // rows of the step's sequences
+      pub fn set_state(&mut self, layer: usize, state: Vec<Array>) -> Result<()>;
+  }
+  pub struct BatcherOptions {
+      pub block_size: i32, pub max_sequences: usize, pub step: ChunkSize,
+      pub budget: MemoryBudget, pub disk: Option<DiskTier>, pub snapshot_every: Option<i32>,
+  }
+  impl Batcher {
+      pub fn spawn<M: BatchModel>(worker: &Worker, model: Owned<M>, o: BatcherOptions) -> Result<BatchHandle>;
+  }
+  impl BatchHandle {
+      pub fn submit(&self, r: Request) -> Result<Generation>;  // Send; tokens as they come; drop to cancel
+  }
+  pub struct Request {
+      pub tokens: Vec<u32>, pub max_tokens: u32, pub stop: Vec<Vec<u32>>,
+      pub sampling: Sampling, pub priority: Priority, pub cache_salt: Option<[u8; 16]>,
+      pub media: Vec<Media>,    // embeddings an encoder made, with their content hash and token span
+  }
+  ```
+
+  Sampling runs batched on the worker over the step's logits, one row per sequence with its own
+  settings: greedy, temperature, top-k, top-p, min-p, repetition and presence penalties, a seed per
+  request; a `LogitsHook` lets an engine mask logits (grammar-constrained output) without the
+  library knowing grammars. The token ids reach the host once per step, which is the step's
+  synchronisation point; the next step's graph is built while the GPU finishes, as mlx-lm's
+  generation loop does, except at steps where sequences join or leave. Encoders (vision, audio)
+  are run by the engine, as tasks of their own on the same worker or on the Neural Engine
+  (milestones 6 and 7), and their outputs enter a request as `Media`.
+
+- Promised, in the documentation of `Batcher`: a sequence's tokens are those it would get alone
+  with the same sampling and seed, up to the rounding of products whose kernel depends on the
+  number of rows (milestone 5 described when); joins, leaves, preemption and prefix hits do not
+  change that; a request's step order follows its priority as milestone 5's tasks do; memory held
+  by the batcher does not pass its budget except by one step's worth of new blocks. Not promised:
+  a bound in time; fairness between requests of one priority beyond taking turns at admission;
+  that a preempted request keeps its place.
+- Left out: speculative decoding (draft models, multi-token prediction heads; a later milestone
+  over the same interface); several adapters (LoRA) in one batch; quantized KV blocks (8 and 4
+  bits, with a dequantizing attention kernel; an open question below); splitting one model across
+  workers or machines; any HTTP, chat template or tokenizer, which are the engine's (11).
+- Open questions. Is one mixed forward faster than a decode forward plus a prompt forward on
+  Apple GPUs, and from which number of decode sequences? Which block size makes the paged decode
+  kernel as fast as MLX's attention on a contiguous cache (the target: within 5 % for one
+  sequence)? Does `scatter` into a pool held once really stay in place inside a `Compiled` step?
+  How often should hybrid models snapshot state, given that a snapshot of a 9B hybrid model's
+  recurrent layers is on the order of tens of MB per sequence (to be measured)? Quantized KV: does a dequantizing kernel keep decode at
+  the same speed while halving the cache?
+- Tests. CI, on the small model of the repository made to implement `BatchModel` and on a
+  fake model for the scheduling: batched greedy output equal to the output of each sequence alone
+  for mixed prompt lengths; sequences joining and leaving at every step; a prefix hit giving the
+  same tokens and logits within the rounding above as a cold run; eviction and preemption with a
+  budget of a few blocks; the disk tier written, dropped, and read back to the same bits, and a
+  corrupted file treated as a miss; the priority promises with the fake model, as
+  `tests/wait.rs` does today; the pool updated in place (memory counters, as
+  `slice_update_memory.rs`); the paged decode kernel against MLX's attention on a gathered cache.
+  Real Mac: throughput and latency at 1 to 16 sequences, block sizes, the mixed forward against
+  two, memory pressure with other programs running (11). Size: L.
+
+### 10. Shipping form
+
+- Goals. An engine built on this library is installed without a Metal toolchain, as one
+  executable with no files beside it, of a known size, and moves to a new MLX within days of its
+  release.
+- **Prebuilt core.** A release workflow on the `macos-15` runner builds, for each combination of
+  the `coreml` feature (on, off), the static libraries (`libmlx.a`, `libmlxc.a` with the runtime
+  layer), the shader library and the generated bindings, and attaches them to the GitHub release
+  as archives named by the library's version, MLX's commit, the features and the deployment
+  target. `mlx-rt-sys` carries the SHA-256 of each archive in its source. Its build script uses,
+  in this order: a directory given by `MLX_RT_PREBUILT_DIR`; with the `prebuilt` feature, the
+  archive downloaded once into Cargo's home and checked against the hash; otherwise, or when
+  either fails, the source build of today, with a `cargo:warning` saying why. No network access
+  happens without the feature, so offline and sandboxed builds keep working. The `coreai` feature's
+  Swift library is small and built from source by `swiftc`, which ships with the Command Line
+  Tools; it needs no Metal toolchain.
+- **The shader library from memory.** MLX looks for `mlx.metallib` beside the executable, in a
+  `Resources` directory, in a Swift package bundle, then at a path set at run time
+  (`load_default_library` in `vendor/mlx/mlx/backend/metal/device.cpp`); the path printed by
+  the build script today is right only on the machine that built it. A patch in `patches/`
+  (offered upstream) adds a way to give MLX the library's bytes, which it hands to Metal with
+  `newLibraryWithData:error:`, before any path is tried. `mlx-rt` embeds the bytes with
+  `include_bytes!` behind a default feature, `embed-metallib`, and registers them the first time
+  the library is used (where the error handler is installed today). With `MLX_METAL_JIT` on, the
+  templated kernels are compiled from sources already inside `libmlx.a` at first use, so the
+  embedded library is the small part; the alternative (JIT off) is larger and needs no compilation
+  at run time, and 11 measures which a server should ship.
+- **One executable.** The libraries are static already. What remains dynamic is the system's:
+  Metal, Foundation, Accelerate, Core ML, Core AI (weak), `libc++`, `libSystem` and the Swift
+  runtime in `/usr/lib/swift`. A CI check runs `otool -L` on the reference engine of 11 and fails
+  on any library outside `/System` and `/usr/lib`, then copies the executable alone to an empty
+  directory and runs a test generation there.
+- **Size budget.** `examples/size`, a program that loads the small model and runs one forward, is
+  built in release with `lto = "fat"`, one codegen unit, `strip` and `panic = "abort"`. CI
+  records the executable's size, the size of its `__TEXT` segment, the embedded shader library,
+  and the share of MLX, the runtime and Rust code (from the linker's map file), writes them into
+  the job summary, and fails when the total grows more than 5 % over `size-budget.toml`, which a
+  pull request may raise only by changing that file, with the reason in its description. The
+  first measurement sets the budget; 11 compares it with the other bindings' equivalents.
+- **MLX upgrades.** A scheduled workflow (weekly, and on demand) looks for new tags of MLX and
+  mlx-c; for each, it opens a draft pull request that moves the submodules, applies `patches/`
+  (and says which patches upstream has taken and which no longer apply), regenerates the parity
+  references with the Python MLX of the new version (`tools/make_reference.py`, the example's
+  reference tools), runs the whole CI, and lists the functions mlx-c added or removed (from its
+  headers) so that 8d's table is updated in the same pull request. When mlx-c lags MLX, as today
+  (mlx-c 0.8.0 built against MLX 0.32.5), and a new operation has no C function yet, the runtime
+  layer adds it: the C interface here is a superset of mlx-c's. Targets: a patch release of MLX in
+  this library within 3 days, a minor release within 14 days, unless a test fails, in which case
+  the pull request says what failed.
+- Left out: universal binaries (Intel Macs have no MLX GPU backend); iOS and visionOS targets
+  (later); a dynamic library for other languages (the C interface exists; packaging it is not
+  this milestone); publishing the prebuilt archives anywhere but GitHub releases.
+- Open questions. Does Metal's `newLibraryWithData:` accept MLX's library on every macOS from 14
+  on? Does a JIT kernel compile once per machine (Metal's shader cache) or once per process, and
+  how much does that add to a server's first request? How large are the static libraries, and is
+  the 10 MB limit of crates.io a reason to keep them off the crate (yes, almost certainly; hence
+  release archives)?
+- Tests. CI: the release workflow on pull requests that touch it (built, not published); a job
+  that builds with `MLX_RT_PREBUILT_DIR` pointing at those archives and runs the tests; the source
+  fallback when the archive's hash does not match; the tests run from a copy of the test binary in
+  an empty directory, with no shader library beside it; the `otool` check; the size job. Real Mac:
+  first-use compilation costs with and without JIT. Size: M.
+
+### 11. Reference engine and public benchmarks
+
+- Goals. Show, with public models and public baselines, that an engine on this library is at
+  least as fast as the engines engine authors would otherwise start from, and better where the
+  runtime should make it better (latency under concurrency, memory, size, start-up), with the
+  thresholds fixed before the first run.
+- **The engine.** `examples/serve`, outside the library like `examples/qwen35`: an
+  OpenAI-compatible local server (`/v1/chat/completions` and `/v1/completions` with streaming
+  over server-sent events, `/v1/models`; usage figures in every response) over milestone 9's
+  batcher, with tokenizers and chat templates from public crates. Models, each implemented from
+  its public reference and checked against it as milestone 4 did: Qwen3.5 text (the existing
+  example's model, made a `BatchModel`), and a Gemma 4 mixture-of-experts checkpoint with its
+  vision encoder, from mlx-lm and mlx-vlm, using 8b and 8c. Weights are the public 4-bit MLX
+  conversions; nothing is converted by this repository.
+- **The harness.** `tools/bench`, a client that drives any OpenAI-compatible server and a
+  launcher that starts each server with its documented settings for concurrency, measures, and
+  writes one JSON file per run and a table. Servers compared, all on the same model files, the
+  same machine and the same prompts:
+  - `examples/serve`;
+  - mlx-lm's server (`mlx_lm.server`, with its batch generation; mlx-vlm's server for the vision
+    workload), at the version the parity references use;
+  - a server over mlx-swift: the Swift language-model library of the MLX project (`MLXLMCommon`, from
+    mlx-swift-lm, which mlx-swift-examples builds on) behind a minimal OpenAI-compatible front end kept in `tools/bench/swift-server`, using batched
+    generation if that library offers it at the time, and saying so in the report if not.
+- **Workloads.** Greedy sampling; output lengths fixed by `max_tokens` with prompts that do not
+  stop early, and token counts taken from the usage figures; one warm-up run; medians and 95th
+  percentiles over at least 5 runs; the machine reported by chip and memory; versions of all
+  three recorded.
+  1. Single stream: a 512-token prompt, 256 tokens out. Decode tokens per second; prefill tokens
+     per second on a 4096-token prompt.
+  2. Time to first token under concurrency: three clients each sending 8192-token prompts back to
+     back; a fourth sending a 64-token prompt every 2 s. The fourth's time to first token, median
+     and 95th percentile.
+  3. Throughput: 4 and 8 clients, each with distinct 1024-token prompts and 256 tokens out.
+     Total output tokens per second and the 95th percentile of time per output token.
+  4. Prefix reuse: a 2048-token system prompt and a conversation of four turns; time to first
+     token of turn 4 against the same prompt sent cold.
+  5. Vision (Gemma 4): one image and a 64-token question; time to first token and decode speed.
+  - Peak memory: the server process's largest physical footprint
+    (`proc_pid_rusage`, `ri_phys_footprint`, for the process the launcher started) during
+    workload 3 at 8 clients.
+  - Size: what an engine author ships: the executable for `examples/serve`; the built product
+    plus its resources for the Swift server; the Python environment with its dependencies for
+    mlx-lm.
+  - Start-up: from launch to the first successful `/v1/models`, and to the first token of a
+    one-token request, with the weights in the file cache.
+- **What winning means.** First, correctness gates, without which no speed counts: greedy output
+  equal to mlx-lm's for 32 tokens on the reference prompts (Qwen3.5) and to mlx-vlm's on the image
+  prompts (Gemma 4), under milestone 4's rule for bfloat16 rounding. Then, against the better of
+  the two other servers on each line:
+
+  | Measure | Winning |
+  |---|---|
+  | Single-stream decode and prefill | at least 0.98 times (no loss beyond noise; all three run MLX's kernels) |
+  | Time to first token under concurrency (2), 95th percentile | at most 0.5 times, and under 1 s |
+  | Throughput at 4 clients | at least 1.0 times |
+  | Throughput at 8 clients | at least 1.15 times, with time per output token at most 1.0 times |
+  | Prefix reuse (4) | turn 4 at most 0.2 times its cold time, and no slower than the others |
+  | Vision (5) | time to first token at most 1.0 times |
+  | Peak memory (3 at 8 clients) | at most 1.0 times, and the KV cache within 10 % of the bytes of the tokens it holds |
+  | Size | at most 0.5 times the Swift server's, at most 0.1 times mlx-lm's environment |
+  | Start-up to first token | at most 0.5 times mlx-lm's, at most 1.0 times the Swift server's |
+
+  Winning is all gates and all lines, on two machines: one with a base or Pro chip and one with a
+  Max or Ultra chip. A line missed is published with its number, not left out. The results go to
+  `docs/bench.md` with the commands that made them.
+- Left out: comparisons with engines not built on MLX (llama.cpp and others: different kernels and
+  quantization formats, so a comparison measures the formats as much as the runtime); any model
+  that needs weights not public; tool calling and structured output beyond what the OpenAI
+  interface needs to pass through; a user interface.
+- Open questions. Does a fixed-length workload favour any server through how it handles stop
+  sequences? Is the mlx-swift server, written for the benchmark, representative, or is there a
+  maintained one by then that should be used instead? How much do the runs vary on a machine
+  with other work on it, and is 5 runs enough for the 0.98 line?
+- Tests. CI on `macos-15`: `examples/serve` builds, starts with the small model of the repository
+  (random weights, so outputs are checked for shape and determinism, not sense), answers every
+  endpoint including streaming, and survives clients that disconnect mid-stream; the harness runs
+  against it at 4 clients for a few seconds and writes a well-formed report. Real Mac: everything
+  measured above, by hand, with the public weights. Size: L.
+
+The order is the order of dependence: 9's paged kernel is written with 8a and its batched RoPE is
+8c's; 11 needs 8b and 8c for its second model, 9 for every concurrent workload and 10 for its
+size and start-up lines.
