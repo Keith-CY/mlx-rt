@@ -977,6 +977,38 @@ the gated delta recurrence. This milestone has four parts.
   a toy MoE layer with random weights against mlx-lm's `SwitchGLU` (written by
   `tools/make_reference.py`), sorted and unsorted, with equal outputs. Real Mac: speed of a MoE
   layer of a public checkpoint's shapes. Size: S to M.
+- Done. The operations: `gather_mm`, `gather_qmm`, `segmented_mm`, `Array::argpartition`,
+  `partition`, `put_along_axis`, `gather`, `scatter`, `scatter_add`, `_max`, `_min`, `_prod`,
+  `flatten`, `unflatten`, `floor_divide`, `remainder`, the bitwise operations and shifts, `view`,
+  `to_fp8` and `from_fp8`. The `moe` module has `top_k_route`, `sort_by_expert` (with
+  `Sorted::rows` and `Sorted::unsort`) and `SwitchLinear`. `SwitchLinear::load` takes a `&Params`
+  and reads the packing from the checkpoint's quantization config, as `Linear::load` does, rather
+  than taking a `Quantization` argument as sketched above. Tests: `crates/mlx-rt/tests/moe.rs`.
+  What was learned:
+  - The references for the products are computed on the CPU. On an Apple M6, the prebuilt
+    Python wheel of MLX 0.32.5 computes a sorted `gather_mm` and `segmented_mm` on the GPU 1e-2
+    away from the CPU, on sums of 32 products of values near one. MLX built from source, as this
+    library builds it, agrees with the CPU to 1e-5. A reference made on the GPU would have
+    recorded the wheel's kernels rather than the operation.
+  - A toy layer of mlx-lm's `SwitchGLU` (8 experts, 2 per token, plain and 4- and 8-bit, 4 tokens
+    unsorted and 40 sorted) matches mlx-lm to 2e-7.
+  - Sorted against unsorted, at the shapes of Qwen3-30B-A3B's 4-bit conversion (128 experts of
+    2048 to 768 to 2048, 8 per token, routing included, bfloat16; median per evaluated call;
+    `crates/mlx-rt/examples/moe_bench.rs`; Apple M6, 32 GB):
+
+    | Tokens | Unsorted | Sorted |
+    |---|---|---|
+    | 1 | 0.31 ms | 0.33 ms |
+    | 8 | 1.23 ms | 1.12 ms |
+    | 32 | 4.37 ms | 2.85 ms |
+    | 128 | 17.0 ms | 5.25 ms |
+    | 512 | 68.0 ms | 12.5 ms |
+    | 2048 | 273 ms | 42.9 ms |
+
+    Sorting wins from 8 tokens, which is 64 (token, expert) pairs: mlx-lm's threshold. Only one
+    GPU class has been measured so far. Whether public checkpoints have expert layouts that
+    `Params` cannot read (one tensor per expert, fused gate and up projections) is still open:
+    checkpoints converted by mlx-lm keep the experts stacked, which `SwitchLinear::load` reads.
 
 **8c. What vision and audio encoders need.**
 

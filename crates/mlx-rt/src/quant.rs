@@ -125,3 +125,43 @@ pub fn quantized_matmul(
         )
     })
 }
+
+/// [`gather_mm`](crate::gather_mm) with packed matrices: `x[lhs_indices] @ W[rhs_indices]` (with
+/// `transpose`, `W^T`), where `w`, `scales` and `biases` hold a stack of matrices packed as
+/// `scheme` says, as [`quantize`] packs an array of shape `[experts, out, in]`.
+///
+/// `x` is `[..., M, K]`; the batch axes of `x` and of `w` (all but the last two) are what the
+/// indices pick from, and `None` stands for the batch positions in order. With `sorted_indices`,
+/// `rhs_indices` is in ascending order and MLX reads each matrix once for all its rows.
+#[allow(clippy::too_many_arguments)]
+pub fn gather_qmm(
+    x: &Array,
+    w: &Array,
+    scales: &Array,
+    biases: Option<&Array>,
+    lhs_indices: Option<&Array>,
+    rhs_indices: Option<&Array>,
+    transpose: bool,
+    scheme: Quantization,
+    sorted_indices: bool,
+) -> Result<Array> {
+    let (group_size, bits, mode) = scheme.raw();
+    Array::build(|res, s| unsafe {
+        sys::mlx_gather_qmm(
+            res,
+            x.raw,
+            w.raw,
+            scales.raw,
+            Array::raw_or_null(biases),
+            Array::raw_or_null(lhs_indices),
+            Array::raw_or_null(rhs_indices),
+            transpose,
+            group_size,
+            bits,
+            mode.as_ptr(),
+            Array::raw_or_null(None), // no global scale: per-tensor nvfp4 scales are left out
+            sorted_indices,
+            s,
+        )
+    })
+}

@@ -1,0 +1,221 @@
+{
+  "mlx_version": "0.32.5",
+  "cases": [
+    {
+      "name": "gather_mm",
+      "op": "gather_mm",
+      "dtype": "float32",
+      "params": {
+        "sorted": false
+      }
+    },
+    {
+      "name": "gather_mm_both_indices",
+      "op": "gather_mm",
+      "dtype": "float32",
+      "params": {
+        "sorted": false
+      }
+    },
+    {
+      "name": "gather_mm_sorted",
+      "op": "gather_mm",
+      "dtype": "float32",
+      "params": {
+        "sorted": true
+      }
+    },
+    {
+      "name": "gather_qmm_4_bit",
+      "op": "gather_qmm",
+      "dtype": "float32",
+      "params": {
+        "bits": 4,
+        "sorted": false
+      }
+    },
+    {
+      "name": "gather_qmm_4_bit_sorted",
+      "op": "gather_qmm",
+      "dtype": "float32",
+      "params": {
+        "bits": 4,
+        "sorted": true
+      }
+    },
+    {
+      "name": "gather_qmm_8_bit",
+      "op": "gather_qmm",
+      "dtype": "float32",
+      "params": {
+        "bits": 8,
+        "sorted": false
+      }
+    },
+    {
+      "name": "gather_qmm_8_bit_sorted",
+      "op": "gather_qmm",
+      "dtype": "float32",
+      "params": {
+        "bits": 8,
+        "sorted": true
+      }
+    },
+    {
+      "name": "segmented_mm",
+      "op": "segmented_mm",
+      "dtype": "float32",
+      "params": {}
+    },
+    {
+      "name": "partition_3",
+      "op": "partition",
+      "dtype": "float32",
+      "params": {
+        "kth": 3
+      }
+    },
+    {
+      "name": "partition_-4",
+      "op": "partition",
+      "dtype": "float32",
+      "params": {
+        "kth": -4
+      }
+    },
+    {
+      "name": "put_along_axis",
+      "op": "put_along_axis",
+      "dtype": "float32",
+      "params": {
+        "axis": 1
+      }
+    },
+    {
+      "name": "scatter_add",
+      "op": "scatter",
+      "dtype": "float32",
+      "params": {
+        "how": "add"
+      }
+    },
+    {
+      "name": "scatter_max",
+      "op": "scatter",
+      "dtype": "float32",
+      "params": {
+        "how": "max"
+      }
+    },
+    {
+      "name": "scatter_min",
+      "op": "scatter",
+      "dtype": "float32",
+      "params": {
+        "how": "min"
+      }
+    },
+    {
+      "name": "scatter_prod",
+      "op": "scatter",
+      "dtype": "float32",
+      "params": {
+        "how": "prod"
+      }
+    },
+    {
+      "name": "scatter_set",
+      "op": "scatter",
+      "dtype": "float32",
+      "params": {
+        "how": "set"
+      }
+    },
+    {
+      "name": "gather",
+      "op": "gather",
+      "dtype": "float32",
+      "params": {}
+    },
+    {
+      "name": "bits",
+      "op": "bits",
+      "dtype": "uint32",
+      "params": {}
+    },
+    {
+      "name": "fp8",
+      "op": "fp8",
+      "dtype": "float32",
+      "params": {}
+    },
+    {
+      "name": "top_k_route",
+      "op": "top_k_route",
+      "dtype": "float32",
+      "params": {
+        "k": 2
+      }
+    },
+    {
+      "name": "switch_glu_plain_4",
+      "op": "switch_glu",
+      "dtype": "float32",
+      "params": {
+        "bits": 0,
+        "tokens": 4,
+        "weights": "switch_glu_plain_4"
+      }
+    },
+    {
+      "name": "switch_glu_plain_40",
+      "op": "switch_glu",
+      "dtype": "float32",
+      "params": {
+        "bits": 0,
+        "tokens": 40,
+        "weights": "switch_glu_plain_4"
+      }
+    },
+    {
+      "name": "switch_glu_q4_4",
+      "op": "switch_glu",
+      "dtype": "float32",
+      "params": {
+        "bits": 4,
+        "tokens": 4,
+        "weights": "switch_glu_q4_4"
+      }
+    },
+    {
+      "name": "switch_glu_q4_40",
+      "op": "switch_glu",
+      "dtype": "float32",
+      "params": {
+        "bits": 4,
+        "tokens": 40,
+        "weights": "switch_glu_q4_4"
+      }
+    },
+    {
+      "name": "switch_glu_q8_4",
+      "op": "switch_glu",
+      "dtype": "float32",
+      "params": {
+        "bits": 8,
+        "tokens": 4,
+        "weights": "switch_glu_q8_4"
+      }
+    },
+    {
+      "name": "switch_glu_q8_40",
+      "op": "switch_glu",
+      "dtype": "float32",
+      "params": {
+        "bits": 8,
+        "tokens": 40,
+        "weights": "switch_glu_q8_4"
+      }
+    }
+  ]
+}

@@ -6,6 +6,16 @@ use mlx_rt_sys as sys;
 use crate::array::Array;
 use crate::error::{check, Error, Result};
 
+type Scatter = unsafe extern "C" fn(
+    *mut sys::mlx_array,
+    sys::mlx_array,
+    sys::mlx_vector_array,
+    sys::mlx_array,
+    *const i32,
+    usize,
+    sys::mlx_stream,
+) -> i32;
+
 impl Array {
     /// The same elements in row-major order under another shape. One dimension may be -1 and is
     /// then worked out from the others.
@@ -205,6 +215,90 @@ impl Array {
     /// index comes from `indices`, along the other axes it is the position itself.
     pub fn take_along_axis(&self, indices: &Array, axis: i32) -> Result<Array> {
         Array::build(|res, s| unsafe { sys::mlx_take_along_axis(res, self.raw, indices.raw, axis, s) })
+    }
+
+    /// The array with the elements at `indices` along `axis` replaced by `values`: the inverse of
+    /// [`Array::take_along_axis`]. `indices` has the rank of this array, and `values` broadcasts
+    /// against `indices`. Where an index appears twice, one of the values is kept.
+    pub fn put_along_axis(&self, indices: &Array, values: &Array, axis: i32) -> Result<Array> {
+        Array::build(|res, s| unsafe { sys::mlx_put_along_axis(res, self.raw, indices.raw, values.raw, axis, s) })
+    }
+
+    /// Slices of this array picked by several index arrays at once, one per axis of `axes`.
+    ///
+    /// The index arrays broadcast against each other to a shape `I`. For every position of `I` the
+    /// slice starts at the indices there along `axes` and at 0 along the other axes, and has the
+    /// sizes `slice_sizes` (one per axis of this array; 1 along the indexed axes picks single
+    /// elements). The result has shape `I` followed by `slice_sizes`. With one index array this is
+    /// [`Array::take`] with the indexed axis kept, of length one.
+    pub fn gather(&self, indices: &[&Array], axes: &[i32], slice_sizes: &[i32]) -> Result<Array> {
+        if indices.len() != axes.len() {
+            return Err(Error::new(format!("gather: {} index arrays for {} axes", indices.len(), axes.len())));
+        }
+        let list = ArrayList::of(indices);
+        Array::build(|res, s| unsafe {
+            sys::mlx_gather(
+                res,
+                self.raw,
+                list.raw,
+                axes.as_ptr(),
+                axes.len(),
+                slice_sizes.as_ptr(),
+                slice_sizes.len(),
+                s,
+            )
+        })
+    }
+
+    /// The array with `updates` written at the positions that `indices` name along `axes`: what
+    /// [`Array::gather`] reads, written back.
+    ///
+    /// The index arrays broadcast against each other to a shape `I`; `updates` has shape `I`
+    /// followed by the shape of one slice, which has the rank of this array (length one along the
+    /// indexed axes is usual). Where two positions name the same element, one of the updates is
+    /// kept; [`Array::scatter_add`] and the other forms combine them instead.
+    pub fn scatter(&self, indices: &[&Array], updates: &Array, axes: &[i32]) -> Result<Array> {
+        self.scatter_with(indices, updates, axes, sys::mlx_scatter)
+    }
+
+    /// [`Array::scatter`] that adds the updates to what is there, all of them where positions
+    /// repeat.
+    pub fn scatter_add(&self, indices: &[&Array], updates: &Array, axes: &[i32]) -> Result<Array> {
+        self.scatter_with(indices, updates, axes, sys::mlx_scatter_add)
+    }
+
+    /// [`Array::scatter`] that keeps the largest of what is there and the updates.
+    pub fn scatter_max(&self, indices: &[&Array], updates: &Array, axes: &[i32]) -> Result<Array> {
+        self.scatter_with(indices, updates, axes, sys::mlx_scatter_max)
+    }
+
+    /// [`Array::scatter`] that keeps the smallest of what is there and the updates.
+    pub fn scatter_min(&self, indices: &[&Array], updates: &Array, axes: &[i32]) -> Result<Array> {
+        self.scatter_with(indices, updates, axes, sys::mlx_scatter_min)
+    }
+
+    /// [`Array::scatter`] that multiplies what is there by the updates.
+    pub fn scatter_prod(&self, indices: &[&Array], updates: &Array, axes: &[i32]) -> Result<Array> {
+        self.scatter_with(indices, updates, axes, sys::mlx_scatter_prod)
+    }
+
+    fn scatter_with(&self, indices: &[&Array], updates: &Array, axes: &[i32], op: Scatter) -> Result<Array> {
+        if indices.len() != axes.len() {
+            return Err(Error::new(format!("scatter: {} index arrays for {} axes", indices.len(), axes.len())));
+        }
+        let list = ArrayList::of(indices);
+        Array::build(|res, s| unsafe { op(res, self.raw, list.raw, updates.raw, axes.as_ptr(), axes.len(), s) })
+    }
+
+    /// The axes from `start` to `end` (both included; negative counts from the end) merged into
+    /// one.
+    pub fn flatten(&self, start: i32, end: i32) -> Result<Array> {
+        Array::build(|res, s| unsafe { sys::mlx_flatten(res, self.raw, start, end, s) })
+    }
+
+    /// Axis `axis` split into axes of `shape`, whose product is its length (one entry may be -1).
+    pub fn unflatten(&self, axis: i32, shape: &[i32]) -> Result<Array> {
+        Array::build(|res, s| unsafe { sys::mlx_unflatten(res, self.raw, axis, shape.as_ptr(), shape.len(), s) })
     }
 
     /// Every element repeated `repeats` times in a row along `axis`: `[1, 2]` twice is

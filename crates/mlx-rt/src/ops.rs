@@ -2,6 +2,7 @@
 use mlx_rt_sys as sys;
 
 use crate::array::Array;
+use crate::dtype::Dtype;
 use crate::error::{c_string, Error, Result};
 use crate::shape::ArrayList;
 
@@ -49,6 +50,16 @@ impl Array {
     /// Element-wise quotient. Integers divide to a float32 result.
     pub fn div(&self, other: &Array) -> Result<Array> {
         self.binary(other, sys::mlx_divide)
+    }
+
+    /// Element-wise quotient rounded down: integers stay integers.
+    pub fn floor_divide(&self, other: &Array) -> Result<Array> {
+        self.binary(other, sys::mlx_floor_divide)
+    }
+
+    /// Element-wise remainder of the division rounded down, with the sign of the divisor.
+    pub fn remainder(&self, other: &Array) -> Result<Array> {
+        self.binary(other, sys::mlx_remainder)
     }
 
     /// `log(exp(a) + exp(b))` per element, computed without overflow. With `b` zero this is the
@@ -240,6 +251,72 @@ impl Array {
         Array::build(|res, s| unsafe { sys::mlx_topk_axis(res, self.raw, k, axis, s) })
     }
 
+    /// The positions, as uint32, that would put the element of rank `kth` along `axis` in its
+    /// sorted place, with the smaller ones (in no order) before it and the larger ones after it.
+    /// A negative `kth` counts from the end: the last `k` positions of `argpartition(-k, axis)`
+    /// are those of the `k` largest elements, which is how a router picks its experts without a
+    /// full sort.
+    pub fn argpartition(&self, kth: i32, axis: i32) -> Result<Array> {
+        Array::build(|res, s| unsafe { sys::mlx_argpartition_axis(res, self.raw, kth, axis, s) })
+    }
+
+    /// The elements along `axis` arranged as [`Array::argpartition`] says.
+    pub fn partition(&self, kth: i32, axis: i32) -> Result<Array> {
+        Array::build(|res, s| unsafe { sys::mlx_partition_axis(res, self.raw, kth, axis, s) })
+    }
+
+    // Bit operations, for integer and bool arrays: what unpacking a packing format of one's own
+    // takes.
+
+    /// Bitwise and.
+    pub fn bitwise_and(&self, other: &Array) -> Result<Array> {
+        self.binary(other, sys::mlx_bitwise_and)
+    }
+
+    /// Bitwise or.
+    pub fn bitwise_or(&self, other: &Array) -> Result<Array> {
+        self.binary(other, sys::mlx_bitwise_or)
+    }
+
+    /// Bitwise exclusive or.
+    pub fn bitwise_xor(&self, other: &Array) -> Result<Array> {
+        self.binary(other, sys::mlx_bitwise_xor)
+    }
+
+    /// Every bit flipped.
+    pub fn bitwise_invert(&self) -> Result<Array> {
+        self.unary(sys::mlx_bitwise_invert)
+    }
+
+    /// Each element's bits moved left by the matching element of `shift`.
+    pub fn left_shift(&self, shift: &Array) -> Result<Array> {
+        self.binary(shift, sys::mlx_left_shift)
+    }
+
+    /// Each element's bits moved right by the matching element of `shift`: arithmetic for signed
+    /// types, logical for unsigned ones.
+    pub fn right_shift(&self, shift: &Array) -> Result<Array> {
+        self.binary(shift, sys::mlx_right_shift)
+    }
+
+    /// The same bytes read as another element type, without converting the values. The last axis
+    /// grows or shrinks by the ratio of the element sizes: a uint32 array of shape `[2]` viewed as
+    /// uint8 has shape `[8]`.
+    pub fn view(&self, dtype: Dtype) -> Result<Array> {
+        Array::build(|res, s| unsafe { sys::mlx_view(res, self.raw, dtype.raw(), s) })
+    }
+
+    /// The values encoded as 8-bit floats (E4M3, the format of 8-bit float checkpoints), one per
+    /// byte of a uint8 array.
+    pub fn to_fp8(&self) -> Result<Array> {
+        self.unary(sys::mlx_to_fp8)
+    }
+
+    /// The values of a uint8 array of 8-bit floats (E4M3), decoded into `dtype`, a floating type.
+    pub fn from_fp8(&self, dtype: Dtype) -> Result<Array> {
+        Array::build(|res, s| unsafe { sys::mlx_from_fp8(res, self.raw, dtype.raw(), s) })
+    }
+
     /// Exponentials along `axis` scaled to sum to one.
     pub fn softmax(&self, axis: i32) -> Result<Array> {
         Array::build(|res, s| unsafe { sys::mlx_softmax_axis(res, self.raw, axis, false, s) })
@@ -268,4 +345,46 @@ pub fn einsum(subscripts: &str, operands: &[&Array]) -> Result<Array> {
 /// to the number of channels is a depthwise convolution.
 pub fn conv1d(input: &Array, weight: &Array, stride: i32, padding: i32, dilation: i32, groups: i32) -> Result<Array> {
     Array::build(|res, s| unsafe { sys::mlx_conv1d(res, input.raw, weight.raw, stride, padding, dilation, groups, s) })
+}
+
+/// Matrix products in which each matrix of a batch is picked by index: `a[lhs_indices] @
+/// b[rhs_indices]`, without copying the picked matrices out first.
+///
+/// `a` is `[..., M, K]` and `b` `[..., K, N]`; their batch axes (all but the last two), flattened,
+/// are what the indices pick from. An index array that is `None` stands for the batch positions
+/// in order. The two index arrays broadcast against each other, and the result has their shape
+/// followed by `[M, N]`.
+///
+/// This is the product of a mixture-of-experts layer: `b` holds the experts' matrices, stacked,
+/// and `rhs_indices` names the expert of each token. `sorted_indices` says that `rhs_indices` is in
+/// ascending order, which lets MLX read each expert's matrix once for all its tokens (see
+/// [`moe::sort_by_expert`](crate::moe::sort_by_expert)); it must not be set for indices that are
+/// not sorted.
+pub fn gather_mm(
+    a: &Array,
+    b: &Array,
+    lhs_indices: Option<&Array>,
+    rhs_indices: Option<&Array>,
+    sorted_indices: bool,
+) -> Result<Array> {
+    Array::build(|res, s| unsafe {
+        sys::mlx_gather_mm(
+            res,
+            a.raw,
+            b.raw,
+            Array::raw_or_null(lhs_indices),
+            Array::raw_or_null(rhs_indices),
+            sorted_indices,
+            s,
+        )
+    })
+}
+
+/// Matrix products over segments of the inner axis: for each row `[start, end)` of `segments`,
+/// `a[..., :, start:end] @ b[..., start:end, :]`.
+///
+/// `a` is `[M, K]` and `b` `[K, N]`; `segments` is an integer array of shape `[..., 2]`, and the
+/// result has shape `segments.shape[:-1]` followed by `[M, N]`.
+pub fn segmented_mm(a: &Array, b: &Array, segments: &Array) -> Result<Array> {
+    Array::build(|res, s| unsafe { sys::mlx_segmented_mm(res, a.raw, b.raw, segments.raw, s) })
 }
