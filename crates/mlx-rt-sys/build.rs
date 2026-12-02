@@ -142,7 +142,7 @@ fn swift_library(source: &std::path::Path, out: &std::path::Path, name: &str) {
     let status = Command::new("xcrun")
         .args(["--sdk", "macosx", "swiftc"])
         .args(["-parse-as-library", "-emit-library", "-static", "-O", "-whole-module-optimization"])
-        .args(["-swift-version", "6", "-module-name", "MlxRtCoreAI"])
+        .args(["-swift-version", "5", "-module-name", "MlxRtCoreAI"])
         .arg("-target")
         .arg(format!("{arch}-apple-macos14.0"))
         .arg("-module-cache-path")

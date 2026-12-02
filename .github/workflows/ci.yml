@@ -125,18 +125,9 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Probe
-        run: |
-          SDK=$(xcrun --sdk macosx --show-sdk-path); echo "$SDK"
-          mkdir -p probe
-          find -L "$SDK/" -name "*CoreAI*" 2>/dev/null | head -40
-          find -L "$SDK/" -name "arm64e-apple-macos.swiftinterface" -path "*CoreAI*" 2>/dev/null | while read -r f; do n=$(basename "$(dirname "$f")" .swiftmodule); cp "$f" "probe/$n.swiftinterface"; done
-          find -L "$SDK/" -path "*CoreAI*" -name "*.h" 2>/dev/null | head -60 | while read -r f; do cp "$f" probe/; done
-          grep -l "CoreAIDelegates" -r "$SDK/System/Library/Frameworks/CoreAI.framework/" 2>/dev/null | head
-          cat "$SDK/System/Library/Frameworks/CoreAI.framework/CoreAI.tbd" | head -40
-          ls -la probe
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: probe
-          path: probe
+      - name: Compute units Core AI reports
+        run: swift tools/coreai_devices.swift
+
+      # the Swift side alone, before the long build
+      - name: Type-check the Swift bridge
+        run: xcrun swiftc -typecheck -parse-as-library -swift-version 5 -target arm64-apple-macos14.0 runtime/src/coreai.swift

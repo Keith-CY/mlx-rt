@@ -233,3 +233,9 @@ extern "C" int mlx_rt_gpu_queue(void** queue) {
     *queue = buffer->commandQueue();
   });
 }
+
+// For the Swift side of the runtime layer (coreai.swift), which cannot call mlx-c's variadic error
+// function: reports `message` through mlx-c's error handler.
+extern "C" void mlx_rt_report_error(const char* message) {
+  MLX_RT_REPORT(message ? message : "an error without a message");
+}
