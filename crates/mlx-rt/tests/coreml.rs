@@ -399,12 +399,15 @@ fn ane_the_neural_engine_is_there() {
 #[test]
 #[ignore = "needs a Neural Engine: run with --ignored ane_ on Apple silicon outside a virtual machine"]
 fn ane_predictions_on_the_neural_engine_agree_with_the_reference() {
-    let model = model!(ComputeUnits::CpuAndNeuralEngine);
+    // a model per prediction: from its second prediction on, Core ML keeps the inputs of the
+    // latest one until the next or until the model goes, and dropping the worker waits for them
     for options in [Options::new(), Options::new().backing("y", Backing::CoreMl)] {
-        let seen = predict_now(model.clone(), options.clone(), inputs);
+        let model = model!(ComputeUnits::CpuAndNeuralEngine);
+        let seen = predict_now(model, options.clone(), inputs);
         println!("{options:?}: {:#?}", seen.report);
         check_values(&seen, &G);
     }
+    let model = model!(ComputeUnits::CpuAndNeuralEngine);
     let mut pending: Option<Prediction> = None;
     let worker = Worker::spawn("ane").unwrap();
     let task = worker.spawn_task(Priority::Interactive, move |cx| {
