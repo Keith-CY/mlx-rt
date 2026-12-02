@@ -36,12 +36,27 @@
 //!
 //! # Compute units
 //!
-//! [`ComputeUnits::CpuOnly`], or [`ComputeUnits::All`], with which Core AI may use the GPU and the
-//! Neural Engine. GPU work that Core AI submits on its own would be outside the order the worker's
-//! scheduler and a [`Gate`](crate::Gate) keep, so with `All` an inference runs only through
-//! [`Function::predict_ordered`]: it is encoded on the worker's own Metal command queue
-//! (`ComputeStream(commandQueue:)`), in the step, after MLX's work so far has completed.
-//! [`Function::predict`] and [`Function::predict_now`] take `CpuOnly` models.
+//! Three choices ([`ComputeUnits`]), each with the one way of running that copies nothing:
+//!
+//! - [`ComputeUnits::CpuOnly`]: [`Function::predict`] or [`Function::predict_now`]
+//!   (`InferenceFunction.run`), which reads and writes the arrays' buffers in place.
+//! - [`ComputeUnits::PreferGpu`]: [`Function::predict_ordered`] only. The inference is encoded on
+//!   the worker's own Metal command queue (`ComputeStream(commandQueue:)`), in the step, which
+//!   holds the [`Gate`](crate::Gate) if the worker has one: every command buffer of Core AI's goes
+//!   to that queue, in order after MLX's work and before the work after it, and encoding returns
+//!   without waiting for the GPU.
+//! - [`ComputeUnits::PreferNeuralEngine`]: [`Function::predict_ordered`] only, the same way. Core
+//!   AI does not wait for the GPU work already on the queue when it runs on the Neural Engine, so
+//!   MLX's work on the worker's stream is completed before the inference is handed over (which
+//!   [`Function::predict_ordered`] always does), and encoding blocks the worker while the inference
+//!   runs.
+//!
+//! With a preferred unit, Core AI falls back to the other units for operations the preferred one
+//! cannot run. `run` with a preferred unit would copy every value, and its GPU work would go to a
+//! queue of Core AI's own, outside the order the worker's scheduler and a gate keep, so
+//! [`Function::predict`] and [`Function::predict_now`] refuse such models. Core AI's default choice
+//! (every unit, chosen by Core AI) is not offered: it puts its GPU work on a queue of its own even
+//! when given the worker's, blocks the worker until it has run, and may choose the slower unit.
 //!
 //! # Threads
 //!
@@ -120,19 +135,30 @@ pub fn units() -> Result<UnitKinds> {
 /// Which processors Core AI may use for a model (`SpecializationOptions`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ComputeUnits {
-    /// The CPU only (`.cpuOnly`).
+    /// The CPU only (`.cpuOnly`). Run with [`Function::predict`] or [`Function::predict_now`].
     CpuOnly,
-    /// Every unit, Core AI choosing for the lowest latency (`.default`). Run only through
-    /// [`Function::predict_ordered`], which keeps its GPU work in the worker's order.
-    All,
+    /// The GPU preferred, the other units for what it cannot run
+    /// (`preferredComputeUnitKind: .gpu`). Run only through [`Function::predict_ordered`], which
+    /// puts its GPU work on the worker's queue.
+    PreferGpu,
+    /// The Neural Engine preferred, the other units for what it cannot run
+    /// (`preferredComputeUnitKind: .neuralEngine`). Run only through
+    /// [`Function::predict_ordered`], which completes MLX's work before handing the inference over.
+    PreferNeuralEngine,
 }
 
 impl ComputeUnits {
     fn raw(self) -> sys::mlx_rt_coreai_units {
         match self {
             ComputeUnits::CpuOnly => sys::mlx_rt_coreai_units::MLX_RT_COREAI_CPU_ONLY,
-            ComputeUnits::All => sys::mlx_rt_coreai_units::MLX_RT_COREAI_ALL,
+            ComputeUnits::PreferGpu => sys::mlx_rt_coreai_units::MLX_RT_COREAI_PREFER_GPU,
+            ComputeUnits::PreferNeuralEngine => sys::mlx_rt_coreai_units::MLX_RT_COREAI_PREFER_NEURAL_ENGINE,
         }
+    }
+
+    /// Whether a model loaded with these units runs only through [`Function::predict_ordered`].
+    pub fn is_ordered_only(self) -> bool {
+        self != ComputeUnits::CpuOnly
     }
 }
 
@@ -543,19 +569,24 @@ impl Function {
     }
 
     /// Encodes an inference on the worker's own Metal command queue and returns a [`Prediction`]
-    /// to wait for, as [`Function::predict`]. For a [`ComputeUnits::All`] model: Core AI's GPU work
-    /// goes to the queue MLX's work on this worker goes to (`ComputeStream(commandQueue:)`), in this
-    /// step, which holds the [`Gate`](crate::Gate) if the worker has one. MLX's work encoded so far
-    /// is committed and waited for first, since MLX's buffers have untracked hazards.
+    /// to wait for, as [`Function::predict`]. For a [`ComputeUnits::PreferGpu`] or
+    /// [`ComputeUnits::PreferNeuralEngine`] model (a `CpuOnly` one runs this way too): Core AI's
+    /// work is encoded on the queue MLX's work on this worker goes to
+    /// (`ComputeStream(commandQueue:)`), in this step, which holds the [`Gate`](crate::Gate) if the
+    /// worker has one, with every value given over its Metal buffer, which no unit copies. MLX's
+    /// work encoded so far is committed and waited for first: MLX's buffers have untracked hazards,
+    /// and on the Neural Engine Core AI does not wait for the work already on the queue. With the
+    /// GPU preferred this returns as soon as the work is encoded; with the Neural Engine preferred
+    /// it returns once the inference has run (about a millisecond for a small encoder).
     pub fn predict_ordered(&self, cx: &mut Cx<'_>, inputs: &[(&str, &Array)], states: &[&State]) -> Result<Prediction> {
         self.start(cx, inputs, states, How::Ordered)
     }
 
     fn require(&self, how: How) -> Result<()> {
         match (how, self.model.units) {
-            (How::Run, ComputeUnits::All) => Err(Error::new(
-                "a model loaded with ComputeUnits::All runs only through Function::predict_ordered, which keeps its GPU work in the worker's order",
-            )),
+            (How::Run, units) if units.is_ordered_only() => Err(Error::new(format!(
+                "a model loaded with ComputeUnits::{units:?} runs only through Function::predict_ordered, which encodes it on the worker's queue without copies"
+            ))),
             _ => Ok(()),
         }
     }

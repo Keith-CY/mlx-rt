@@ -7,9 +7,9 @@
 //! `neural` tests also take the Core ML model from MLX_RT_COREML_TEST_MODEL.
 //!
 //! The tests run on the CPU (`ComputeUnits::CpuOnly`), which every Mac with macOS 27 has; the
-//! ordered path with every unit runs where Core AI can, and says what it got where it cannot. What
-//! the Neural Engine does is in the tests whose names start with `ane_`, ignored unless asked for,
-//! on a Mac with macOS 27 and a Neural Engine:
+//! ordered path with the GPU or the Neural Engine preferred runs where Core AI can, and says what it
+//! got where it cannot. What the GPU and the Neural Engine do is in the tests whose names start with
+//! `ane_`, ignored unless asked for, on a Mac with macOS 27, a GPU and a Neural Engine:
 //!
 //! ```sh
 //! python3 -m venv ca && ca/bin/pip install coreai-core==1.0.0 numpy==2.5.5
@@ -482,8 +482,52 @@ fn one_function_runs_from_two_workers_with_states_of_their_own() {
     }
 }
 
-/// The ordered path: every unit, the inference encoded on the worker's queue. Where Core AI
-/// reports no GPU (in CI's virtual machine), what it does is printed rather than required.
+const PREFERRED: [ComputeUnits; 2] = [ComputeUnits::PreferGpu, ComputeUnits::PreferNeuralEngine];
+
+/// Three inferences of `accumulate` in a row through the ordered path, each after MLX work on the
+/// GPU that makes its input `x` (`heavy`: a long one), with the state carried between them: the
+/// last outputs and the state.
+fn ordered_rounds(accumulate: Function, heavy: bool) -> Result<(Seen, Vec<f32>)> {
+    let worker = Worker::spawn("coreai ordered").unwrap();
+    let mut state: Option<State> = None;
+    let mut pending: Option<Prediction> = None;
+    let mut rounds = 0;
+    let task = worker.spawn_task(Priority::Interactive, move |cx| {
+        if let Some(prediction) = pending.take() {
+            let seen = read(&mut prediction.finish(cx)?)?;
+            rounds += 1;
+            if rounds == 3 {
+                return Ok(Step::Done((seen, state.as_ref().unwrap().array(cx)?.to_vec_f32()?)));
+            }
+        }
+        if state.is_none() {
+            state = Some(accumulate.state(cx, "acc")?);
+        }
+        // MLX work on the GPU before, which the inference must come after
+        let (x, g) = inputs()?;
+        let zero = if heavy {
+            // about 0.5 TFLOP of matrix products, whose sum times zero is zero
+            let a = Array::ones(&[4096, 4096], Dtype::Float32)?;
+            let mut h = a.clone();
+            for _ in 0..4 {
+                h = h.matmul(&a)?.mul_scalar(1.0 / 4096.0)?;
+            }
+            h.sum(None, false)?.mul_scalar(0.0)?
+        } else {
+            Array::scalar(0.0f32)?
+        };
+        let x = x.add(&zero.astype(Dtype::Float16)?)?;
+        let prediction = accumulate.predict_ordered(cx, &[("x", &x), ("g", &g)], &[state.as_ref().unwrap()])?;
+        let wait = prediction.wait();
+        pending = Some(prediction);
+        Ok(Step::Wait(wait))
+    });
+    task.wait()
+}
+
+/// The ordered path with the GPU or the Neural Engine preferred, the inference encoded on the
+/// worker's queue. Where Core AI does not report the unit preferred (in CI's virtual machine), a
+/// failure is printed rather than required not to happen.
 #[test]
 fn the_ordered_path_runs_or_says_why() {
     let Some(path) = model_path() else {
@@ -495,42 +539,32 @@ fn the_ordered_path_runs_or_says_why() {
         return;
     }
     let units = coreai::units().unwrap();
-    let outcome =
-        Model::load(&path, ComputeUnits::All).and_then(|model| model.function("accumulate")).and_then(|accumulate| {
-            let worker = Worker::spawn("coreai ordered").unwrap();
-            let mut pending: Option<(Prediction, State)> = None;
-            let task = worker.spawn_task(Priority::Normal, move |cx| {
-                if let Some((prediction, acc)) = pending.take() {
-                    let seen = read(&mut prediction.finish(cx)?)?;
-                    return Ok(Step::Done((seen, acc.array(cx)?.to_vec_f32()?)));
-                }
-                // MLX work before, which the inference must come after
-                let (x, g) = inputs()?;
-                let x = x.add(&Array::scalar(0.0f32)?.astype(Dtype::Float16)?)?;
-                let acc = accumulate.state(cx, "acc")?;
-                let prediction = accumulate.predict_ordered(cx, &[("x", &x), ("g", &g)], &[&acc])?;
-                let wait = prediction.wait();
-                pending = Some((prediction, acc));
-                Ok(Step::Wait(wait))
-            });
-            task.wait()
-        });
-    match outcome {
-        Ok((seen, acc)) => {
-            println!("ordered path ({units:?}): {:#?}", seen.report);
-            check_values(&seen, &G);
-            let (_, s) = reference(&x_values(), &G);
-            assert_close("acc", &acc, &s, 0.25, 1e-2);
-        }
-        Err(error) => {
-            println!("ordered path ({units:?}): {error}");
-            assert!(!units.gpu, "Core AI reports a GPU, and the ordered path failed: {error}");
+    for preferred in PREFERRED {
+        let outcome = Model::load(&path, preferred)
+            .and_then(|model| model.function("accumulate"))
+            .and_then(|accumulate| ordered_rounds(accumulate, false));
+        match outcome {
+            Ok((seen, acc)) => {
+                println!("ordered path, {preferred:?} ({units:?}): {:#?}", seen.report);
+                check_values(&seen, &G);
+                assert_eq!(seen.report.copies(), 0, "{:#?}", seen.report);
+                let (_, s) = reference(&x_values(), &G);
+                assert_close("acc", &acc, &s.iter().map(|v| 3.0 * v).collect::<Vec<_>>(), 0.75, 2e-2);
+            }
+            Err(error) => {
+                println!("ordered path, {preferred:?} ({units:?}): {error}");
+                let reported = match preferred {
+                    ComputeUnits::PreferGpu => units.gpu,
+                    _ => units.neural_engine,
+                };
+                assert!(!reported, "Core AI reports the unit, and the ordered path with {preferred:?} failed: {error}");
+            }
         }
     }
 }
 
 #[test]
-fn a_cpu_only_model_is_not_run_through_the_ordered_path_and_back() {
+fn a_model_preferring_a_unit_runs_only_through_the_ordered_path() {
     let Some(path) = model_path() else {
         eprintln!("skipped: MLX_RT_COREAI_TEST_MODEL is not set");
         return;
@@ -539,16 +573,24 @@ fn a_cpu_only_model_is_not_run_through_the_ordered_path_and_back() {
         eprintln!("skipped: Core AI is not available on this system");
         return;
     }
-    let all = Model::load(&path, ComputeUnits::All).and_then(|m| m.function("main"));
-    let Ok(all) = all else {
-        println!("loading with every unit: {}", all.unwrap_err());
-        return;
-    };
-    let error = on_worker(move |cx| {
-        let (x, g) = inputs()?;
-        Ok(all.predict_now(cx, &[("x", &x), ("g", &g)], &[]).unwrap_err().message().to_string())
-    });
-    assert!(error.contains("predict_ordered"), "{error}");
+    assert!(!ComputeUnits::CpuOnly.is_ordered_only());
+    for preferred in PREFERRED {
+        assert!(preferred.is_ordered_only());
+        let loaded = Model::load(&path, preferred).and_then(|m| m.function("main"));
+        let Ok(main) = loaded else {
+            println!("loading with {preferred:?}: {}", loaded.unwrap_err());
+            continue;
+        };
+        let errors = on_worker(move |cx| {
+            let (x, g) = inputs()?;
+            let now = main.predict_now(cx, &[("x", &x), ("g", &g)], &[]).err().unwrap().message().to_string();
+            let started = main.predict(cx, &[("x", &x), ("g", &g)], &[]).err().unwrap().message().to_string();
+            Ok([now, started])
+        });
+        for error in errors {
+            assert!(error.contains("predict_ordered"), "{error}");
+        }
+    }
 }
 
 fn neural_files() -> Option<neural::Files> {
@@ -593,6 +635,15 @@ fn a_neural_model_uses_core_ai_where_it_is_and_core_ml_elsewhere() {
     let (got, _) = neural_inference(older);
     assert_close("s", &got, &s, 0.25, 1e-2);
 
+    // Core ML has no GPU mode that keeps to the worker's order: the CPU, and said so
+    coreai::act_unavailable(true);
+    let gpu = neural::Model::load(&files, neural::Units::Gpu);
+    coreai::act_unavailable(false);
+    let gpu = gpu.unwrap();
+    assert_eq!((gpu.backend(), gpu.units()), (neural::Backend::CoreMl, neural::Units::Cpu));
+    let (got, _) = neural_inference(gpu);
+    assert_close("s", &got, &s, 0.25, 1e-2);
+
     let only_core_ai = neural::Files { core_ml: None, ..files };
     coreai::act_unavailable(true);
     let none = neural::Model::load(&only_core_ai, neural::Units::Cpu);
@@ -610,34 +661,58 @@ fn ane_core_ai_reports_the_neural_engine_and_the_gpu() {
 
 #[test]
 #[ignore = "needs a Neural Engine and macOS 27: run with --ignored ane_ on Apple silicon outside a virtual machine"]
-fn ane_the_ordered_path_with_every_unit_agrees_with_the_reference() {
-    let accumulate = function!(ComputeUnits::All, "accumulate");
-    let worker = Worker::spawn("ane").unwrap();
-    let mut state: Option<State> = None;
-    let mut pending: Option<Prediction> = None;
-    let mut rounds = 0;
-    let task = worker.spawn_task(Priority::Interactive, move |cx| {
-        if let Some(prediction) = pending.take() {
-            let seen = read(&mut prediction.finish(cx)?)?;
-            rounds += 1;
-            if rounds == 3 {
-                return Ok(Step::Done((seen, state.as_ref().unwrap().array(cx)?.to_vec_f32()?)));
-            }
-        }
-        if state.is_none() {
-            state = Some(accumulate.state(cx, "acc")?);
-        }
-        let (x, g) = inputs()?;
-        let prediction = accumulate.predict_ordered(cx, &[("x", &x), ("g", &g)], &[state.as_ref().unwrap()])?;
-        let wait = prediction.wait();
-        pending = Some(prediction);
-        Ok(Step::Wait(wait))
-    });
-    let (seen, acc) = task.wait().unwrap();
+fn ane_the_gpu_preferred_agrees_with_the_reference_after_long_gpu_work() {
+    let accumulate = function!(ComputeUnits::PreferGpu, "accumulate");
+    let (seen, acc) = ordered_rounds(accumulate, true).unwrap();
     println!("{:#?}", seen.report);
     check_values(&seen, &G);
+    assert_eq!(seen.report.copies(), 0);
     let (_, s) = reference(&x_values(), &G);
     assert_close("acc", &acc, &s.iter().map(|v| 3.0 * v).collect::<Vec<_>>(), 0.75, 2e-2);
+}
+
+/// Core AI does not wait for the work on the queue before the Neural Engine reads its inputs, so
+/// the inference reads `x` written by a long GPU computation only because the library completes
+/// MLX's work first.
+#[test]
+#[ignore = "needs a Neural Engine and macOS 27: run with --ignored ane_ on Apple silicon outside a virtual machine"]
+fn ane_the_neural_engine_preferred_reads_inputs_after_long_gpu_work() {
+    let accumulate = function!(ComputeUnits::PreferNeuralEngine, "accumulate");
+    let (seen, acc) = ordered_rounds(accumulate, true).unwrap();
+    println!("{:#?}", seen.report);
+    check_values(&seen, &G);
+    assert_eq!(seen.report.copies(), 0);
+    let (_, s) = reference(&x_values(), &G);
+    assert_close("acc", &acc, &s.iter().map(|v| 3.0 * v).collect::<Vec<_>>(), 0.75, 2e-2);
+}
+
+/// With the GPU preferred, the call that encodes returns without waiting for the GPU; with the
+/// Neural Engine preferred, it returns once the inference has run. Printed, not asserted: the
+/// times depend on the machine and on what else runs on it.
+#[test]
+#[ignore = "needs a Neural Engine and macOS 27: run with --ignored ane_ on Apple silicon outside a virtual machine"]
+fn ane_how_long_encoding_blocks_the_worker() {
+    for preferred in PREFERRED {
+        let main = function!(preferred, "main");
+        let times = on_worker(move |cx| {
+            let (x, g) = inputs()?;
+            let mut times = Vec::new();
+            for _ in 0..20 {
+                let start = std::time::Instant::now();
+                let prediction = main.predict_ordered(cx, &[("x", &x), ("g", &g)], &[])?;
+                times.push(start.elapsed().as_secs_f64() * 1e3);
+                let wait = prediction.wait();
+                while !wait.is_woken() {
+                    thread::sleep(Duration::from_micros(100));
+                }
+                prediction.finish(cx)?;
+            }
+            Ok(times)
+        });
+        let mut sorted = times[1..].to_vec();
+        sorted.sort_by(f64::total_cmp);
+        println!("{preferred:?}: predict_ordered returned in {:.3} ms (median of 19)", sorted[sorted.len() / 2]);
+    }
 }
 
 #[test]
@@ -647,9 +722,13 @@ fn ane_a_neural_model_on_the_neural_engine_agrees() {
         panic!("MLX_RT_COREAI_TEST_MODEL and MLX_RT_COREML_TEST_MODEL must be set");
     };
     let (_, s) = reference(&x_values(), &G);
-    let model = neural::Model::load(&files, neural::Units::NeuralEngine).unwrap();
-    println!("{model:?}");
-    let (got, copies) = neural_inference(model);
-    println!("copies: {copies}");
-    assert_close("s", &got, &s, 0.25, 1e-2);
+    for units in [neural::Units::Gpu, neural::Units::NeuralEngine] {
+        let model = neural::Model::load(&files, units).unwrap();
+        println!("{model:?}");
+        assert_eq!((model.backend(), model.units()), (neural::Backend::CoreAi, units));
+        let (got, copies) = neural_inference(model);
+        println!("copies: {copies}");
+        assert_eq!(copies, 0);
+        assert_close("s", &got, &s, 0.25, 1e-2);
+    }
 }

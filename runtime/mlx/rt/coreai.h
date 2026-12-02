@@ -15,9 +15,15 @@
  * Outputs: written by Core AI into arrays the caller made beforehand (mlx_rt_array_new_unwritten),
  * given as output views. States: arrays read and written in place by every inference given them.
  *
- * Compute units: CPU only, or all units. With all units an inference may run on the GPU, whose
- * work no scheduler of this library orders unless it is encoded on the worker's own command
- * queue (mlx_rt_coreai_prediction_encode).
+ * Compute units: CPU only, the GPU preferred, or the Neural Engine preferred. CPU only runs with
+ * mlx_rt_coreai_prediction_start (`run`), which reads and writes the buffers in place. A preferred
+ * unit runs only with mlx_rt_coreai_prediction_encode, on the worker's own command queue: `run`
+ * would copy every value, and its GPU work would go to a queue of Core AI's own, outside any order
+ * of this library. With the GPU preferred, Core AI's command buffers all go to the queue given and
+ * wait for the work before them there; with the Neural Engine preferred, Core AI does not wait for
+ * the work already on the queue, so the caller must wait for it (mlx_rt_gpu_queue does) before
+ * encoding. Core AI's `.default` (every unit, chosen by Core AI) is not offered: it encodes its GPU
+ * work on a queue of its own and blocks the caller until it has run.
  *
  * Availability: macOS 27 or later at run time. The library is built against the macOS 27 SDK but
  * for macOS 14: before macOS 27 every function here fails, except mlx_rt_coreai_available, which
@@ -47,8 +53,11 @@ extern "C" {
 typedef enum mlx_rt_coreai_units_ {
   /** SpecializationOptions.cpuOnly */
   MLX_RT_COREAI_CPU_ONLY = 0,
-  /** SpecializationOptions.default: every unit, chosen for the lowest latency */
-  MLX_RT_COREAI_ALL = 1,
+  /* 1 was SpecializationOptions.default, no longer offered; loading with it fails */
+  /** SpecializationOptions(preferredComputeUnitKind: .gpu), encoded only */
+  MLX_RT_COREAI_PREFER_GPU = 2,
+  /** SpecializationOptions(preferredComputeUnitKind: .neuralEngine), encoded only */
+  MLX_RT_COREAI_PREFER_NEURAL_ENGINE = 3,
 } mlx_rt_coreai_units;
 
 /** The compute units Core AI reports on this machine. */
@@ -165,7 +174,8 @@ int mlx_rt_coreai_prediction_set(
 /**
  * Starts the inference in a Swift task (`InferenceFunction.run`) and returns. `done(payload)` is
  * called exactly once: when the inference has ended, successfully or not, on a thread of Swift's
- * (possibly before this function returns); or, if this function fails, before it returns.
+ * (possibly before this function returns); or, if this function fails, before it returns. For a
+ * model loaded with MLX_RT_COREAI_CPU_ONLY; it fails for one with a preferred unit.
  */
 int mlx_rt_coreai_prediction_start(
     mlx_rt_coreai_prediction prediction,
@@ -176,7 +186,11 @@ int mlx_rt_coreai_prediction_start(
  * Encodes the inference on `queue` (an `id<MTLCommandQueue>`, not retained: the worker's, from
  * mlx_rt_gpu_queue) through a `ComputeStream` over it (`InferenceFunction.encode`), and returns;
  * `done(payload)` is called as by mlx_rt_coreai_prediction_start, once the work encoded has
- * completed.
+ * completed. Inputs, outputs and states are given as `AsyncValue`s over their buffers, which no
+ * unit copies. The work committed to `queue` before this call must have completed: with the
+ * Neural Engine preferred, Core AI does not wait for it (mlx_rt_gpu_queue waits for the worker's
+ * stream). With the Neural Engine preferred, this call blocks while the inference runs (about a
+ * millisecond for a small encoder).
  */
 int mlx_rt_coreai_prediction_encode(
     mlx_rt_coreai_prediction prediction,

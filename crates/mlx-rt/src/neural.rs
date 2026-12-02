@@ -29,10 +29,14 @@ pub enum Backend {
 pub enum Units {
     /// The CPU only, through either framework.
     Cpu,
+    /// The GPU, through Core AI only ([`coreai::ComputeUnits::PreferGpu`], encoded on the worker's
+    /// own queue). Core ML has no GPU mode whose work keeps to the worker's order, so through Core
+    /// ML the model runs on the CPU instead, and [`Model::units`] says [`Units::Cpu`].
+    Gpu,
     /// The Neural Engine where there is one. Through Core ML, the CPU and the Neural Engine
-    /// (`.cpuAndNeuralEngine`); through Core AI, every unit, with the GPU's work encoded on the
-    /// worker's own queue ([`coreai::Function::predict_ordered`]), since Core AI has no set of the
-    /// CPU and the Neural Engine alone.
+    /// (`.cpuAndNeuralEngine`); through Core AI, the Neural Engine preferred
+    /// ([`coreai::ComputeUnits::PreferNeuralEngine`], encoded on the worker's own queue after MLX's
+    /// work on it has completed).
     NeuralEngine,
 }
 
@@ -78,9 +82,10 @@ impl Model {
                 Error::new("Core AI is not available on this system and no Core ML file was given")
             }));
         };
-        let coreml_units = match units {
-            Units::Cpu => coreml::ComputeUnits::CpuOnly,
-            Units::NeuralEngine => coreml::ComputeUnits::CpuAndNeuralEngine,
+        // Core ML's GPU modes would put work outside the worker's order: the CPU instead
+        let (units, coreml_units) = match units {
+            Units::Cpu | Units::Gpu => (Units::Cpu, coreml::ComputeUnits::CpuOnly),
+            Units::NeuralEngine => (Units::NeuralEngine, coreml::ComputeUnits::CpuAndNeuralEngine),
         };
         match coreml::Model::load(path, coreml_units) {
             Ok(model) => Ok(Model { loaded: Loaded::CoreMl(model), units }),
@@ -94,7 +99,8 @@ impl Model {
     fn load_core_ai(path: &Path, function: &str, units: Units) -> Result<coreai::Function> {
         let units = match units {
             Units::Cpu => coreai::ComputeUnits::CpuOnly,
-            Units::NeuralEngine => coreai::ComputeUnits::All,
+            Units::Gpu => coreai::ComputeUnits::PreferGpu,
+            Units::NeuralEngine => coreai::ComputeUnits::PreferNeuralEngine,
         };
         let function = coreai::Model::load(path, units)?.function(function)?;
         if !function.states().is_empty() {
@@ -113,6 +119,8 @@ impl Model {
         }
     }
 
+    /// The units in effect: those asked for, except [`Units::Cpu`] for [`Units::Gpu`] through Core
+    /// ML.
     pub fn units(&self) -> Units {
         self.units
     }
@@ -140,7 +148,7 @@ impl Model {
         Ok(Prediction(match &self.loaded {
             Loaded::CoreAi(function) => match self.units {
                 Units::Cpu => Running::CoreAi(function.predict(cx, inputs, &[])?),
-                Units::NeuralEngine => Running::CoreAi(function.predict_ordered(cx, inputs, &[])?),
+                Units::Gpu | Units::NeuralEngine => Running::CoreAi(function.predict_ordered(cx, inputs, &[])?),
             },
             Loaded::CoreMl(model) => Running::CoreMl(model.predict(cx, inputs)?),
         }))

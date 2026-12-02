@@ -156,8 +156,11 @@ final class Model {
   let model: AIModel
   let names: [String]
   let cNames: [CText]
-  init(_ model: AIModel) {
+  /// Loaded with a preferred unit: run only through mlx_rt_coreai_prediction_encode
+  let encodedOnly: Bool
+  init(_ model: AIModel, encodedOnly: Bool) {
     self.model = model
+    self.encodedOnly = encodedOnly
     names = model.functionNames.sorted { Array($0.utf8).lexicographicallyPrecedes(Array($1.utf8)) }
     cNames = names.map(CText.init)
   }
@@ -168,9 +171,11 @@ final class Function: @unchecked Sendable {
   let function: InferenceFunction
   // inputs, outputs, states, each by name in byte order
   let values: [[Value]]
+  let encodedOnly: Bool
 
-  init(_ function: InferenceFunction) throws {
+  init(_ function: InferenceFunction, encodedOnly: Bool) throws {
     self.function = function
+    self.encodedOnly = encodedOnly
     let descriptor = function.descriptor
     let byBytes = { (names: [String]) in names.sorted { Array($0.utf8).lexicographicallyPrecedes(Array($1.utf8)) } }
     values = [
@@ -453,7 +458,8 @@ public func mlx_rt_coreai_model_load(
     let options: SpecializationOptions
     switch units {
     case 0: options = .cpuOnly
-    case 1: options = .default
+    case 2: options = SpecializationOptions(preferredComputeUnitKind: .gpu)
+    case 3: options = SpecializationOptions(preferredComputeUnitKind: .neuralEngine)
     default: throw Failure("unknown compute units \(units)")
     }
     let url = URL(fileURLWithPath: file)
@@ -463,7 +469,7 @@ public func mlx_rt_coreai_model_load(
     } catch {
       throw Failure("loading \(file): \(text(error))")
     }
-    res.pointee = Unmanaged.passRetained(Model(loaded)).toOpaque()
+    res.pointee = Unmanaged.passRetained(Model(loaded, encodedOnly: units != 0)).toOpaque()
   }
 }
 
@@ -519,7 +525,7 @@ public func mlx_rt_coreai_function_load(
     guard let function = try model.model.loadFunction(named: wanted) else {
       throw Failure("the model has no function \(wanted) (it has \(model.names.joined(separator: ", ")))")
     }
-    res.pointee = Unmanaged.passRetained(try Function(function)).toOpaque()
+    res.pointee = Unmanaged.passRetained(try Function(function, encodedOnly: model.encodedOnly)).toOpaque()
   }
 }
 
@@ -640,6 +646,11 @@ public func mlx_rt_coreai_prediction_start(
   let status = guarded {
     guard isAvailable(), #available(macOS 27, *) else { throw unavailable() }
     let prediction = try predictionOf(prediction)
+    if prediction.function.encodedOnly {
+      // `run` with the GPU or the Neural Engine copies every value, and its GPU work goes to a
+      // queue of Core AI's own
+      throw Failure("a model loaded with a preferred unit runs only through mlx_rt_coreai_prediction_encode")
+    }
     let slots = try prediction.begin()
     let payloadBits = UInt(bitPattern: payload)
     prediction.task = Task.detached {
