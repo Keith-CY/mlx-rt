@@ -12,14 +12,16 @@
 //! - `arrival`: a request arriving while 1, 4, 8 or 15 others are decoding, and while another reads
 //!   a prompt of 8192 tokens: its time to the first token, at `Interactive` and at `Normal`.
 //! - `prefix`: a prompt of 2048 tokens and a different end of 64, read cold and then with the 2048
-//!   found in the cache.
+//!   found in the cache (with a snapshot of the state every 16 blocks, which a prefix of a hybrid
+//!   model needs to end at), and the same prompt again.
 //! - `blocks`: `throughput` at 8 requests with blocks of 16, 32 and 64 positions.
 //! - `mixed`: `throughput` with decoding and prompts in one forward pass per step, and in two.
 //! - `alone`: one sequence through the example's own engine (one cache buffer per sequence, the
 //!   next step built while the GPU finishes the last), for comparison with one request on the
 //!   batcher.
 //!
-//! The prompts are token ids spread over the vocabulary, not text: the speed does not depend on
+//! Every prompt is different from the others, so that none is found in the prefix cache except in
+//! `prefix`. The prompts are token ids spread over the vocabulary, not text: the speed does not depend on
 //! what they say. Greedy decoding with no stop token, so every request generates its full count.
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -54,6 +56,12 @@ fn args() -> Args {
 fn prompt(length: usize, seed: usize) -> Vec<u32> {
     // spread over the first 100k ids, away from the special tokens at the end of the vocabulary
     (0..length).map(|i| ((i * 7919 + seed * 104_729) % 100_000) as u32 + 1000).collect()
+}
+
+/// A seed no prompt had before.
+fn fresh() -> usize {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(10_000);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 fn ms(d: Duration) -> f64 {
@@ -152,18 +160,18 @@ fn arrival(args: &Args) -> Result<()> {
         for priority in [Priority::Interactive, Priority::Normal] {
             // the others: decoding for long enough, or one reading a long prompt
             let background: Vec<_> = (0..others)
-                .map(|i| {
+                .map(|_| {
                     let length = if long { 8192 } else { 256 };
-                    let mut request = Request::new(prompt(length, 500 + i), 100_000);
+                    let mut request = Request::new(prompt(length, fresh()), 100_000);
                     request.priority = Priority::Normal;
                     handle.submit(request)
                 })
                 .collect::<Result<_>>()?;
             let mut times = Vec::new();
-            for round in 0..5 {
+            for _ in 0..5 {
                 // let the others be under way
                 std::thread::sleep(Duration::from_millis(if long { 300 } else { 1500 }));
-                let mut request = Request::new(prompt(args.prompt, 700 + round), 1);
+                let mut request = Request::new(prompt(args.prompt, fresh()), 1);
                 request.priority = priority;
                 let start = Instant::now();
                 let mut generation = handle.submit(request)?;
@@ -185,12 +193,15 @@ fn arrival(args: &Args) -> Result<()> {
 
 fn prefix(args: &Args) -> Result<()> {
     let worker = Worker::spawn("serve")?;
-    let handle = start(&worker, &args.dir, BatcherOptions::default())?;
+    let options = BatcherOptions { snapshot_every: Some(16), ..BatcherOptions::default() };
+    let handle = start(&worker, &args.dir, options)?;
     together(&handle, 2, args.prompt, 8, 999)?;
     let shared = prompt(2048, 1);
     println!("| run | prompt tokens found in the cache | first token |");
     println!("|---|---|---|");
-    for (round, label) in [(0, "cold"), (1, "same 2048 first tokens"), (2, "same 2048 first tokens")] {
+    for (round, label) in
+        [(0, "cold"), (1, "same 2048 first tokens"), (2, "same 2048 first tokens"), (2, "same prompt")]
+    {
         let mut tokens = shared.clone();
         tokens.extend(prompt(64, 50 + round));
         let start = Instant::now();
