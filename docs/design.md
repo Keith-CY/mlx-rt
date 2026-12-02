@@ -149,11 +149,16 @@ Issues other projects hit, and what is done about each here:
      the one before, so that a step takes about `step`, in multiples of `min`. The default is a
      target of 300 ms with chunks of 128 to 2048 tokens. `Chunker`, the sizing on its own, is there
      for a task that reads a prompt its own way. On the small model of the tests, a prompt read by
-     `Prefill` gives bit for bit what the same chunks read by hand give, and, in pieces of 32 tokens
-     or more, what the prompt read at once gives. Pieces of 16 tokens or fewer differ from the
-     prompt read at once in the last bits (by up to about 1e-6 in the scores): MLX's quantized
-     matrix product takes another kernel for a product of few rows. Plain products, attention and
-     the gated delta recurrence gave the same bits for every split tried.
+     `Prefill` gives bit for bit what the same chunks read by hand give, and what the prompt read
+     at once gives up to the rounding of sums taken in another order (by up to about 1e-6 in the
+     scores). MLX's quantized matrix product takes a matrix-vector kernel (`qmv`) for a product of
+     fewer rows than a limit that depends on the GPU, and that kernel sums each row in another
+     order than the matrix-matrix ones. For the layers of the small model the limit is 14 on the
+     M1 and M2 class of the CI runners and 33 on an M6, so pieces of 32 tokens give the bits of
+     the prompt at once on the first and not on the second; the first product of the first layer
+     already differs, with reduced float32 precision (`MLX_ENABLE_TF32`) on or off. Pieces of 48
+     tokens or more, above every limit in MLX's table, give the same bits. Plain products,
+     attention and the gated delta recurrence gave the same bits for every split tried.
    - Memory. `WorkerOptions` can have the worker give MLX's buffer cache back after it has been
      idle for a while, and measure each task's memory around its steps (`Task::memory`: the
      process's peak during the task's steps, and the most a step rose above what was held when it
@@ -383,10 +388,9 @@ Issues other projects hit, and what is done about each here:
      state, and a decode-shaped GPU step alone and beside an encoder on the Neural Engine.
    - Run once on an Apple M6 with 32 GB (macOS 27.0.1; Core ML reports 32 Neural Engine cores),
      while the machine was shared with other work, so the numbers are a first look rather than a
-     baseline. The `ane_` tests pass, and the full test suite but for one test of the example
-     (`qwen35`'s chunked prefill, which expects the same bits from three 32-token pieces as from
-     the 96 tokens at once and differs in the last bits on this GPU). Medians; ranges are over
-     runs.
+     baseline. The `ane_` tests pass, and so does the full test suite since the chunked prefill
+     test of `qwen35` allows for the rounding of its 32-token pieces on this GPU (above). Medians;
+     ranges are over runs.
      - Where it runs. `tools/coreml_compute_plan.swift` (Core ML's `MLComputePlan`) puts all 48
        operations of the encoder (24 convolutions, 12 GELUs, 12 additions) on the Neural Engine
        when loaded for the CPU and Neural Engine, and on the CPU when loaded for the CPU only. The
@@ -440,7 +444,9 @@ Issues other projects hit, and what is done about each here:
        waits for them. The `ane_` prediction test kept a clone of its model across two predictions on
        short-lived workers and never ended; it now loads a model per prediction. A long-lived
        worker that predicts in a loop holds one prediction's inputs too many, which is harmless.
-   - Next, in this order: IOSurface-backed Float16 buffers (`MLMultiArray(pixelBuffer:shape:)`,
+   - Next, in this order: a worker whose drop does not wait for the inputs Core ML keeps for a
+     model that outlives it (#17: the pins go to the model rather than the worker, or are
+     released with a copy, and a bounded wait reports what is left); IOSurface-backed Float16 buffers (`MLMultiArray(pixelBuffer:shape:)`,
      `kCVPixelFormatType_OneComponent16Half`) as inputs and output backings, wrapped by MLX at the
      surface's base address, kept only if the measurement shows that they beat page-aligned host
      memory on the Neural Engine; a lane in front of Core ML that orders Neural Engine requests by
