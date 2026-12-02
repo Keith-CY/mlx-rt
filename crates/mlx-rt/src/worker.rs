@@ -388,10 +388,10 @@ impl Shared {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Whether a task of a line below `ceiling` is waiting. Read without the lock: a task queued at
-    /// this moment may be seen only at the next look.
-    fn waiting_below(&self, ceiling: usize) -> bool {
-        (self.waiting.load(Ordering::SeqCst) & ((1u8 << ceiling) - 1)) != 0
+    /// The most urgent line that has a task waiting, [`LINES`] if none has. Read without the lock: a
+    /// task queued at this moment may be seen only at the next look.
+    fn most_urgent(&self) -> usize {
+        first_line(self.waiting.load(Ordering::SeqCst))
     }
 }
 
@@ -963,6 +963,11 @@ fn step(
     }));
 }
 
+/// The most urgent line of a mask of lines, [`LINES`] for none.
+pub(crate) fn first_line(mask: u8) -> usize {
+    (mask.trailing_zeros() as usize).min(LINES)
+}
+
 fn missing() -> Error {
     Error::new("the value behind this handle is not on this worker")
 }
@@ -1136,7 +1141,9 @@ impl<'a> Cx<'a> {
     /// 4. If a task of a higher priority than this one is waiting on the worker, runs its steps on
     ///    this thread, and those of every other task of a higher priority than this one, until none
     ///    of them is left; then returns (with the error of step 1 if the task was cancelled
-    ///    meanwhile). Tasks of the same or a lower priority wait for the end of the step.
+    ///    meanwhile). Tasks of the same or a lower priority wait for the end of the step. On a worker
+    ///    behind a [`Gate`], the tasks of the other workers behind it count as well: for one of
+    ///    them, the worker hands the gate's token over and waits here until it comes back.
     ///
     /// A task queued at the moment the yield point looks may be seen only at the next one.
     ///
@@ -1167,18 +1174,10 @@ impl<'a> Cx<'a> {
             return Ok(());
         }
         eval_all(arrays)?;
-        loop {
-            let ceiling = self.ceiling();
-            if self.shared.waiting_below(ceiling) {
-                self.let_in();
-            } else if self.shared.gate.as_ref().is_some_and(|gate| gate.wanted_below(ceiling)) {
-                self.hand_over();
-            } else {
-                return Ok(());
-            }
-            if self.cancelled() {
-                return Err(stopped());
-            }
+        self.let_in();
+        match self.cancelled() {
+            true => Err(stopped()),
+            false => Ok(()),
         }
     }
 
@@ -1193,24 +1192,45 @@ impl<'a> Cx<'a> {
         self.bound.min(self.flags.priority().line())
     }
 
-    /// Runs the steps of the tasks of a line below [`Cx::ceiling`] until none is left waiting.
+    /// Runs the steps of the tasks of a line below [`Cx::ceiling`] until none is left waiting: the
+    /// worker's own, here, and those of other workers behind its gate, by handing the token over.
+    /// The more urgent go first; between a task of this worker and one of another worker of the
+    /// same line, this worker's goes first, and then they take turns, a step each.
     fn let_in(&mut self) {
+        let ceiling = self.ceiling();
+        let gate = self.shared.gate.clone();
+        let elsewhere = || gate.as_ref().map_or(LINES, |gate| gate.most_urgent());
+        // nobody is waiting: the usual case, two atomic loads
+        if self.shared.most_urgent() >= ceiling && elsewhere() >= ceiling {
+            return;
+        }
         let measuring = self.shared.options.task_memory;
         if measuring {
             self.carried = self.carried.max(memory::peak().unwrap_or(0));
         }
         let start = Instant::now();
+        // whether a step was let in here since the worker last had the token back
+        let mut stepped = false;
         loop {
             let ceiling = self.ceiling();
-            let (releases, picked) = {
-                let mut state = self.shared.lock();
-                (std::mem::take(&mut state.releases), pick(&mut state, ceiling))
-            };
+            let releases = std::mem::take(&mut self.shared.lock().releases);
             release(self.shared, self.table, releases, false);
+            let (here, there) = (self.shared.most_urgent(), elsewhere());
+            let first_there = there < ceiling && (there < here || (stepped && there == here));
+            if let (true, Some(gate)) = (first_there, &gate) {
+                self.hand_over(gate);
+                stepped = false;
+                continue;
+            }
+            if here >= ceiling {
+                break;
+            }
+            let picked = pick(&mut self.shared.lock(), ceiling);
             match picked {
                 Some((id, run, flags)) => step(self.shared, self.table, id, run, &flags, self.depth + 1, ceiling),
-                None => break,
+                None => continue,
             }
+            stepped = true;
         }
         self.yielded += start.elapsed();
         if measuring {
@@ -1219,18 +1239,9 @@ impl<'a> Cx<'a> {
         }
     }
 
-    /// Gives the token of the worker's gate to the worker that waits for it with a task of a line
-    /// below [`Cx::ceiling`], and waits until it comes back.
-    fn hand_over(&mut self) {
-        let gate = match &self.shared.gate {
-            Some(gate) => gate.clone(),
-            None => return,
-        };
-        let measuring = self.shared.options.task_memory;
-        if measuring {
-            self.carried = self.carried.max(memory::peak().unwrap_or(0));
-        }
-        let start = Instant::now();
+    /// Gives the token of the worker's gate to the worker that waits for it for a more urgent
+    /// line, and waits until it comes back.
+    fn hand_over(&mut self, gate: &Link) {
         // the next holder is to find the GPU free of this worker's work
         let _ = synchronize();
         let mut holding = {
@@ -1246,10 +1257,6 @@ impl<'a> Cx<'a> {
                 let state = self.shared.lock();
                 holding = gate.ask(state.lines.most_urgent());
             }
-        }
-        self.yielded += start.elapsed();
-        if measuring {
-            let _ = memory::reset_peak();
         }
     }
 }

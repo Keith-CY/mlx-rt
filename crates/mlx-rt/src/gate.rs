@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
-use crate::worker::LINES;
+use crate::worker::{first_line, LINES};
 
 /// Numbers for gates and for the workers behind them.
 static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -271,10 +271,10 @@ impl Link {
         self.lock().next().is_some_and(|(_, line)| line < local || (stepped && line == local))
     }
 
-    /// Whether a worker waits for the token for a line below `ceiling`. Read without the lock: a
-    /// worker that asks at this moment may be seen only at the next look.
-    pub(crate) fn wanted_below(&self, ceiling: usize) -> bool {
-        (self.inner.wanted.load(Ordering::SeqCst) & ((1u8 << ceiling) - 1)) != 0
+    /// The most urgent line a worker waits for the token for, [`LINES`] if none waits. Read without
+    /// the lock: a worker that asks at this moment may be seen only at the next look.
+    pub(crate) fn most_urgent(&self) -> usize {
+        first_line(self.inner.wanted.load(Ordering::SeqCst))
     }
 
     /// The holder gives the token up, wanting it back for `local` and `paused` (or not at all if

@@ -115,6 +115,33 @@ fn a_yield_point_hands_the_gate_to_a_more_urgent_task_of_another_worker() {
 }
 
 #[test]
+fn at_a_yield_point_the_most_urgent_task_goes_first_whichever_worker_has_it() {
+    let gate = Gate::new();
+    let (a, b) = (gated("urgent a", &gate), gated("urgent b", &gate));
+    let log = Log::default();
+    let (there, reached) = channel::<()>();
+    let (go, wait_for_go) = channel::<()>();
+    let noted = log.clone();
+    let yielding = a.spawn_task(Priority::Background, move |cx| {
+        note(&noted, "a:start");
+        there.send(()).unwrap();
+        wait_for_go.recv().unwrap();
+        cx.yield_point(&[])?;
+        note(&noted, "a:end");
+        Ok(Step::Done(()))
+    });
+    reached.recv().unwrap();
+    // a normal task on the worker that yields, an interactive one on the other: the interactive first
+    let normal = steps(&a, Priority::Normal, "n", 1, &log);
+    let interactive = steps(&b, Priority::Interactive, "i", 1, &log);
+    go.send(()).unwrap();
+    yielding.wait().unwrap();
+    normal.wait().unwrap();
+    interactive.wait().unwrap();
+    assert_eq!(seen(&log), ["a:start", "i1", "n1", "a:end"]);
+}
+
+#[test]
 fn ungated_workers_and_other_gates_do_not_wait_for_a_gate() {
     let gate = Gate::new();
     let a = gated("held", &gate);
