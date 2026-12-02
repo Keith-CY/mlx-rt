@@ -219,8 +219,9 @@ Issues other projects hit, and what is done about each here:
    - Promised, in the documentation of `Worker`: at a yield point, a task of a higher priority
      that was waiting when it was reached starts before the yielding step goes on, it and every
      other task of a higher priority until none is left; a step let in that needs a lent value
-     runs after the step, as above, and still before any further step of a lower priority. The
-     yield points of a cancelled task's running step return an error. Not promised: a bound in
+     runs after the step, as above, and before any further step that is not more urgent than it:
+     meanwhile the step's yield points let in only more urgent ones. The yield points of a
+     cancelled task's running step return an error. Not promised: a bound in
      time (the wait is now the rest of a layer, however long the author's layers are); a task
      queued at the moment a yield point looks may be seen only at the next one.
    - `Prefill::spawn_yielding` hands the chunk and the last piece the step's `Cx`, borrows the

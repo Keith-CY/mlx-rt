@@ -329,6 +329,12 @@ impl State {
         self.releases.is_empty() && self.lines.is_empty() && self.deferred.is_empty() && !self.stop
     }
 
+    /// The most urgent line of the tasks set aside, [`LINES`] if there are none.
+    fn deferred_line(&self) -> usize {
+        let lines = self.deferred.iter().filter_map(|(_, id)| self.tasks.get(id));
+        lines.map(|entry| entry.flags.priority().line()).min().unwrap_or(LINES)
+    }
+
     /// Puts the tasks set aside for a value held by a step at `depth` or deeper back at the front
     /// of their lines, in the order they came: that step has returned.
     fn undefer(&mut self, depth: usize) {
@@ -423,11 +429,12 @@ impl Shared {
 ///   before this task has ended, has been cancelled or has had its priority lowered. The same holds
 ///   from the moment [`Task::set_priority`] raises a task.
 /// - At a yield point, a task of a higher priority than the yielding task that is waiting when the
-///   yield point is reached starts its next step before the yielding step goes on. Its steps, and
-///   those of every other task of a higher priority than the yielding one, run until none of them
-///   is left waiting. Tasks of the same or a lower priority are not let in, so steps nest at most
-///   two deep. A step let in that asks for a value the yielding step holds runs again after that
-///   step, as above, and still before any further step of a lower priority.
+///   yield point is reached starts its next step before the yielding step goes on, and so do the
+///   steps of every other task of a higher priority, until none is left waiting. Tasks of the same
+///   or a lower priority are not let in, so steps nest at most two deep. The exception is a step
+///   that asks for a value the yielding step holds: it runs again after that step, as above, and
+///   before any further step that is not more urgent than it; meanwhile the yield points let in
+///   only tasks more urgent than it.
 /// - A cancelled task runs no further step ([`Task::cancel`]). A step of it that is running when it
 ///   is cancelled gets an error from its next yield point instead of going on.
 ///
@@ -1086,8 +1093,9 @@ impl<'a> Cx<'a> {
     /// The steps let in may read the values this step has borrowed to read, and nothing else of
     /// what it has borrowed. One that asks for anything else gets an error for which
     /// [`Error::is_lent`] is true; if it returns that error (with `?`), the worker calls it again,
-    /// from its start, once this step has returned, and before this task's next step. A step that
-    /// can be let in somewhere should therefore borrow before it changes anything of its own.
+    /// from its start, once this step has returned, and before this task's next step; until then the
+    /// yield points of this step let in nothing that is not more urgent than it. A step that can be
+    /// let in somewhere should therefore borrow before it changes anything of its own.
     /// [`Worker::run_with`], the other jobs and [`Prefill`](crate::Prefill) do.
     ///
     /// The steps let in run inside this one, on the same thread: whatever this step would do after
@@ -1129,16 +1137,19 @@ impl<'a> Cx<'a> {
         }
         let start = Instant::now();
         loop {
-            let ceiling = self.ceiling();
             let (releases, picked) = {
                 let mut state = self.shared.lock();
-                (std::mem::take(&mut state.releases), pick(&mut state, ceiling))
+                // a task set aside until this step returns waits for whatever is let in here: nothing
+                // less urgent than it may be
+                let ceiling = self.ceiling().min(state.deferred_line());
+                (std::mem::take(&mut state.releases), pick(&mut state, ceiling).map(|picked| (picked, ceiling)))
             };
             release(self.shared, self.table, releases, false);
-            match picked {
-                Some((id, run, flags)) => step(self.shared, self.table, id, run, &flags, self.depth + 1, ceiling),
+            let ((id, run, flags), ceiling) = match picked {
+                Some(picked) => picked,
                 None => break,
-            }
+            };
+            step(self.shared, self.table, id, run, &flags, self.depth + 1, ceiling);
         }
         self.yielded += start.elapsed();
         if measuring {

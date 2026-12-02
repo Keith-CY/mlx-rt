@@ -195,26 +195,6 @@ fn a_step_let_in_reads_what_the_yielding_step_reads_and_waits_for_the_rest() {
         note(&noted, format!("reader:{}", model.iter().sum::<f32>()));
         Ok(Step::Done(()))
     });
-    // changes the model: called at the yield point, and again after the step
-    let (noted, m) = (log.clone(), model.clone());
-    let writer_calls = Arc::new(AtomicUsize::new(0));
-    let calls = writer_calls.clone();
-    let writer = worker.spawn_task(Priority::Interactive, move |cx| {
-        calls.fetch_add(1, Ordering::SeqCst);
-        let mut model = cx.borrow_mut(&m)?;
-        model.push(4.0);
-        note(&noted, "writer");
-        Ok(Step::Done(()))
-    });
-    // uses the cache, which the step that yielded changes: the same
-    let (noted, c) = (log.clone(), cache.clone());
-    let user = worker.spawn_task(Priority::Normal, move |cx| {
-        cx.with(&c, |cache| {
-            note(&noted, format!("cache:{cache:?}"));
-            Ok(())
-        })?;
-        Ok(Step::Done(()))
-    });
     // looks at the error itself and does something else
     let (noted, c) = (log.clone(), cache.clone());
     let swallows = worker.spawn_task(Priority::Interactive, move |cx| {
@@ -225,21 +205,74 @@ fn a_step_let_in_reads_what_the_yielding_step_reads_and_waits_for_the_rest() {
         note(&noted, text);
         Ok(Step::Done(()))
     });
-    let writer_control = writer.control();
+    // uses the cache, which the step that yielded changes: called at the yield point, and again
+    // after the step
+    let (noted, c) = (log.clone(), cache.clone());
+    let user_calls = Arc::new(AtomicUsize::new(0));
+    let calls = user_calls.clone();
+    let user = worker.spawn_task(Priority::Interactive, move |cx| {
+        calls.fetch_add(1, Ordering::SeqCst);
+        cx.with(&c, |cache| {
+            note(&noted, format!("cache:{cache:?}"));
+            Ok(())
+        })?;
+        Ok(Step::Done(()))
+    });
+    // changes the model; of the same priority as the task set aside, and behind it, so it is not
+    // let in before it: after the step
+    let (noted, m) = (log.clone(), model.clone());
+    let writer = worker.spawn_task(Priority::Interactive, move |cx| {
+        let mut model = cx.borrow_mut(&m)?;
+        model.push(4.0);
+        note(&noted, "writer");
+        Ok(Step::Done(()))
+    });
+    let user_control = user.control();
     hold.go();
 
     let (lent, message) = yielding.wait().unwrap();
     assert!(!lent && message.contains("by this step already"), "{message}");
-    for task in [reader, writer, user, swallows] {
+    for task in [reader, swallows, user, writer] {
         task.wait().unwrap();
     }
     assert_eq!(
         seen(&log),
-        ["outer:start", "reader:6", "swallows:true", "outer:end", "writer", "cache:[6.0]"],
+        ["outer:start", "reader:6", "swallows:true", "outer:end", "cache:[6.0]", "writer"],
         "the reader and the one that looked at the error at the yield point, the other two after the step"
     );
-    assert_eq!((writer_calls.load(Ordering::SeqCst), writer_control.steps()), (2, 1));
+    assert_eq!((user_calls.load(Ordering::SeqCst), user_control.steps()), (2, 1));
     assert_eq!(worker.run_with(&model, |model| Ok(model.clone())).unwrap(), [1.0, 2.0, 3.0, 4.0]);
+}
+
+#[test]
+fn nothing_less_urgent_than_a_task_set_aside_is_let_in_before_it() {
+    let worker = Worker::spawn("set aside first").unwrap();
+    let cache = worker.own(|| Ok(0u32)).unwrap();
+    let log = Log::default();
+    let (pause, hold) = pause();
+    let (noted, c) = (log.clone(), cache.clone());
+    let yielding = worker.spawn_task(Priority::Background, move |cx| {
+        let mut cache = cx.borrow_mut(&c)?;
+        pause.wait();
+        cx.yield_point(&[])?;
+        *cache += 1;
+        note(&noted, "outer:end");
+        Ok(Step::Done(()))
+    });
+    hold.reached();
+    let (noted, c) = (log.clone(), cache.clone());
+    let waiting = worker.spawn_task(Priority::Interactive, move |cx| {
+        let cache = cx.borrow(&c)?;
+        note(&noted, format!("interactive:{}", *cache));
+        Ok(Step::Done(()))
+    });
+    // more urgent than the step that yields, less than the task set aside: it waits for that one
+    let normal = steps(&worker, Priority::Normal, "n", 1, &log);
+    hold.go();
+    yielding.wait().unwrap();
+    waiting.wait().unwrap();
+    normal.wait().unwrap();
+    assert_eq!(seen(&log), ["outer:end", "interactive:1", "n1"]);
 }
 
 #[test]
@@ -351,20 +384,23 @@ fn jobs_let_in_that_need_a_lent_value_run_once_after_the_step() {
         Ok(Step::Done(()))
     });
     hold.reached();
+    // needs nothing the step holds: runs at the yield point
+    let noted = log.clone();
+    let free = worker.submit_with(&other, move |other| {
+        note(&noted, "free");
+        Ok(*other)
+    });
+    // needs the value: set aside until the step has returned
     let noted = log.clone();
     let job = worker.submit_with(&value, move |value| {
         note(&noted, "job");
         Ok(*value + 1)
     });
+    // behind the job in its line: not let in before it
     let noted = log.clone();
     let pair = worker.submit_with2(&other, &value, move |other, value| {
         note(&noted, "pair");
         Ok(*other + *value)
-    });
-    let noted = log.clone();
-    let free = worker.submit_with(&other, move |other| {
-        note(&noted, "free");
-        Ok(*other)
     });
     hold.go();
     yielding.wait().unwrap();
