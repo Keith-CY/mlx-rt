@@ -557,7 +557,8 @@ Issues other projects hit, and what is done about each here:
      worker's MLX stream (reachable from MLX's current command buffer), inside a step that holds
      the `Gate`, after MLX's pending work has been committed, and the step waiting on the result as
      a `Step::Wait`. A preferred Neural Engine is offered only once the measurements say where its
-     fallback work runs.
+     fallback work runs. (The plan before the measurements; what was built from them is in
+     "Compute units, from the answers" below: `All` is gone.)
    - Open questions, each to be answered on the machine with a Neural Engine before the API is
      fixed:
      1. Does Core AI keep to the views it is given: are inputs read and outputs and states written
@@ -604,8 +605,8 @@ Issues other projects hit, and what is done about each here:
      offers. In Rust: `coreai::{is_available, units, Model, Function, State, Prediction, Outputs,
      Report}`, `Function::predict_now`, `predict` (a `Step::Wait`) and `predict_ordered` (the
      ordered path, which first waits for the worker's MLX stream, then encodes on a
-     `ComputeStream` over its command queue), and `neural::Model`. A model loaded with `All` runs
-     only through `predict_ordered`. The program needs `MACOSX_DEPLOYMENT_TARGET` 14.0 and a run
+     `ComputeStream` over its command queue), and `neural::Model`. A model loaded with a preferred
+     unit runs only through `predict_ordered`. The program needs `MACOSX_DEPLOYMENT_TARGET` 14.0 and a run
      path to `/usr/lib/swift` (both in the workspace's `.cargo/config.toml`), since Rust's default
      target of 11.0 makes the Swift runtime libraries load from `@rpath`.
    - Answers, from the CI job (an M1 virtual machine with macOS 27.0.1, CPU only) and from an
@@ -630,7 +631,8 @@ Issues other projects hit, and what is done about each here:
           shared `MTLBuffer`s copies neither: with the GPU preferred, 9.8 ms with the output
           written into the buffer and 9.5 ms with it returned, and one `memmove` sample in the
           whole profile.
-        So the shim's two routes are the copy-free ones: `run` for `CpuOnly`, `encode` for `All`.
+        So the shim's two routes are the copy-free ones: `run` for the CPU alone, `encode` for any
+        other unit.
         A `run` with the GPU or the Neural Engine would copy, which is one more reason to keep
         those units to the ordered path. Outputs and states came back in the buffers given on
         every unit (seen: the `ane_` ordered test and the bench report no copy). With every unit
@@ -661,7 +663,7 @@ Issues other projects hit, and what is done about each here:
           before encoding is required, not a precaution.
         For the library: `All` through `encode` is ordered but is not "all of Core AI's GPU work on
         the worker's queue"; the GPU preferred is. That is the case for offering "GPU preferred"
-        instead of, or besides, `All` on the ordered path.
+        instead of `All` on the ordered path, which is what was done (below).
      3. The cache. A program that is not an app bundle caches under
         `~/Library/Caches/coreai-cache/<OS build>/<program name>/<model hash>/<options hash>`
         (seen). The key is the model's content, not its path: a copy of the `.aimodel` at a new
@@ -707,6 +709,33 @@ Issues other projects hit, and what is done about each here:
         Engine preferred, MPSGraph command buffers on the GPU with `.default` and with the GPU
         preferred (seen). `.default` did not choose the Neural Engine for the encoder even though
         it is faster there (0.97 against 2.2 ms).
+   - Compute units, from the answers. `coreai::ComputeUnits` is three choices, each with the one
+     route that copies nothing:
+
+     | Choice | Core AI option | Route | Why |
+     |---|---|---|---|
+     | `CpuOnly` | `.cpuOnly` | `run` (`predict`, `predict_now`) | Reads and writes the views in place; no Metal work |
+     | `PreferGpu` | `preferredComputeUnitKind: .gpu` | `encode` only (`predict_ordered`) | Every command buffer on the worker's queue, after the work before it and before the work after it; `encode` returns in 0.3 ms |
+     | `PreferNeuralEngine` | `preferredComputeUnitKind: .neuralEngine` | `encode` only (`predict_ordered`) | `AsyncValue`s over the arrays' buffers, no copy; Core AI does not wait for the queue, so the library completes MLX's work first; `encode` blocks for the inference |
+
+     `predict_ordered` always completes the worker's MLX stream before encoding
+     (`mlx_rt_gpu_queue` synchronizes it, and every input is evaluated when it is prepared): with
+     the GPU preferred that only commits MLX's open command buffer ahead of Core AI's, with the
+     Neural Engine preferred it is what keeps the inference from reading inputs not yet written.
+     `predict` and `predict_now` refuse a model with a preferred unit, in Rust and in the shim
+     (`mlx_rt_coreai_prediction_start` fails for it): `run` would copy every value, and with the
+     GPU its work would go to a queue of Core AI's own.
+
+     `All` (`.default`) was removed: given the worker's queue, its compute still went to a queue
+     of Core AI's own, `encode` blocked the worker until the inference had run, and it chose the
+     GPU (2.2 ms) over the Neural Engine (0.97 ms) for the encoder. In the C header its value (1)
+     is retired, so a caller built against the old header gets an error, not another unit.
+
+     `neural::Units` follows: `Cpu` (Core AI `CpuOnly`, Core ML `CpuOnly`), `NeuralEngine` (Core AI
+     `PreferNeuralEngine`, Core ML `CpuAndNeuralEngine`) and `Gpu` (Core AI `PreferGpu`). Core ML has
+     no GPU mode whose work keeps to the worker's order (milestone 6), so `Gpu` through Core ML
+     runs on the CPU, and `neural::Model::units` says `Cpu`: a fallback that is reported rather than
+     an error, since a `neural::Model` is there to run wherever it is loaded.
    - Core AI against Core ML on the M6, the encoder (Float16 [1, 512, 1, 128], 12 blocks); the
      Core AI "Neural Engine preferred" route was a local experiment, not in the library (`run`,
      with a unit choice added to the shim for the measurement):

@@ -65,6 +65,23 @@ use the GPU are not offered: their work would bypass the worker's order. See the
 and milestone 6 in [docs/design.md](docs/design.md) for what is and is not copied, and for the tests that
 need a Neural Engine and the measurements.
 
+## Core AI (macOS 27)
+
+The `coreai` feature, off by default because it needs the macOS 27 SDK (Xcode 27), adds `mlx_rt::coreai`
+for Core AI models (`.aimodel`, `.aimodelc`) on MLX arrays, and `mlx_rt::neural`, which uses Core AI where
+the system has it and Core ML elsewhere. A program built with it still runs on macOS 14. Inputs, outputs and
+states are handed over as views of the arrays' own Metal buffers, without a copy. There are three choices of
+compute units, each with one way of running:
+
+- `CpuOnly`: `Function::predict` (a `Step::Wait`) or `predict_now`.
+- `PreferGpu`: `Function::predict_ordered` only. Core AI's GPU work is encoded on the worker's own command
+  queue, in order with MLX's work and inside a `Gate`.
+- `PreferNeuralEngine`: `Function::predict_ordered` only. MLX's work on the worker is completed first, since
+  Core AI does not wait for the queue before the Neural Engine reads its inputs.
+
+Core AI's default choice of units is not offered: its GPU work goes to a queue of its own. See milestone 7
+in [docs/design.md](docs/design.md) for the measurements behind this.
+
 ## Example: Qwen3.5
 
 `examples/qwen35` is what an engine on this library looks like: the Qwen3.5 text model with its cache,
