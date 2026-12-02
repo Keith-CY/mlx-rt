@@ -142,9 +142,11 @@ jobs:
       - name: Compute units Core AI reports
         run: swift tools/coreai_devices.swift
 
-      # the Swift side alone, before the long build
-      - name: Type-check the Swift bridge
-        run: xcrun swiftc -typecheck -parse-as-library -swift-version 5 -target arm64-apple-macos14.0 runtime/src/coreai.swift
+      # the Swift side alone, as build.rs compiles it, before the long build
+      - name: Compile the Swift bridge
+        run: |
+          xcrun swiftc -parse-as-library -emit-library -static -O -whole-module-optimization -swift-version 5 \
+            -module-name MlxRtCoreAI -target arm64-apple-macos14.0 -o "$RUNNER_TEMP/libmlxrt_coreai.a" runtime/src/coreai.swift
 
       - name: Toolchain
         run: |

@@ -411,7 +411,7 @@ impl Drop for RawPrediction {
 /// The hold on an array given to Core AI: the array, kept on its worker, and for a state the flag
 /// that says an inference has it.
 struct Pin {
-    array: Owned<Array>,
+    _array: Owned<Array>,
     busy: Option<Arc<AtomicBool>>,
 }
 
@@ -691,7 +691,7 @@ fn give(
     shape: &[i32],
     busy: Option<Arc<AtomicBool>>,
 ) -> Result<()> {
-    let pin = Box::into_raw(Box::new(Pin { array: cx.pin(array.clone()), busy }));
+    let pin = Box::into_raw(Box::new(Pin { _array: cx.pin(array.clone()), busy }));
     let mut buffer = ptr::null_mut();
     let mut offset = 0usize;
     if let Err(error) = check(unsafe { sys::mlx_rt_array_metal_buffer(&mut buffer, &mut offset, array.raw) }) {
