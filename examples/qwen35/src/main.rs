@@ -13,6 +13,7 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use qwen35::chat::{chat_prompt, Vocabulary};
+use mlx_rt::Priority;
 use qwen35::engine::Engine;
 use serde_json::Value;
 
@@ -62,11 +63,17 @@ struct Generated {
     decode_seconds: f64,
 }
 
-fn generate(engine: &Engine, prompt: &[i32], stop: &[i32], max_tokens: usize) -> Result<Generated, Failure> {
+/// The prompt is read as a task of `priority`; see [`Engine::prefill`].
+fn generate(
+    engine: &Engine,
+    prompt: &[i32],
+    stop: &[i32],
+    max_tokens: usize,
+    priority: Priority,
+) -> Result<Generated, Failure> {
     let session = engine.session()?;
     let start = Instant::now();
-    // the whole prompt in one pass
-    let first = engine.prefill(&session, prompt.to_vec(), true)?;
+    let first = engine.prefill(&session, prompt.to_vec(), true, priority)?;
     let prefill_seconds = start.elapsed().as_secs_f64();
 
     let mut tokens = vec![first.token];
@@ -82,7 +89,8 @@ fn generate(engine: &Engine, prompt: &[i32], stop: &[i32], max_tokens: usize) ->
 fn run(engine: &Engine, vocabulary: &Vocabulary, arguments: &Arguments) -> Result<(), Failure> {
     let prompt = vocabulary.encode(&chat_prompt(&arguments.prompt))?;
     let stop = vocabulary.stop_ids()?;
-    let out = generate(engine, &prompt, &stop, arguments.max_tokens)?;
+    // someone is waiting for it: nothing is more urgent, and the yield points evaluate nothing
+    let out = generate(engine, &prompt, &stop, arguments.max_tokens, Priority::Interactive)?;
     let text: Vec<i32> = out.tokens.iter().copied().filter(|token| !stop.contains(token)).collect();
     println!("{}", vocabulary.decode(&text)?);
     println!();
@@ -117,16 +125,20 @@ fn ids(value: &Value, what: &str) -> Result<Vec<i32>, Failure> {
 /// whether all of them passed: the prompt's token ids and the first token must be equal and the
 /// scores of the reference's top tokens within [`LOGIT_TOLERANCE`]. How much of the continuation
 /// agrees is reported and does not decide.
+///
+/// Each prompt is read at [`Priority::Normal`], where every yield point of the prefill evaluates
+/// what the pass has built so far, and once more at [`Priority::Interactive`], where they evaluate
+/// nothing; the scores of the two must be the same bits.
 fn check(engine: &Engine, vocabulary: &Vocabulary, path: &Path) -> Result<bool, Failure> {
     let reference: Value = serde_json::from_str(&std::fs::read_to_string(path)?)?;
     let max_tokens = reference["max_tokens"].as_u64().ok_or("the reference has no max_tokens")? as usize;
     let stop = vocabulary.stop_ids()?;
     let mut passed = true;
     println!(
-        "| prompt | prompt ids | first token | worst top-{} logit difference | continuation | first divergence |",
+        "| prompt | prompt ids | first token | worst top-{} logit difference | continuation | first divergence | yield points |",
         reference["top"].as_u64().unwrap_or(0)
     );
-    println!("|---|---|---|---|---|---|");
+    println!("|---|---|---|---|---|---|---|");
     for case in reference["prompts"].as_array().ok_or("the reference has no prompts")? {
         let name = case["name"].as_str().unwrap_or("?");
         let user = case["user"].as_str().ok_or("a prompt of the reference has no user text")?;
@@ -136,8 +148,12 @@ fn check(engine: &Engine, vocabulary: &Vocabulary, path: &Path) -> Result<bool, 
         let same_prompt = prompt == expected_prompt && Some(text.as_str()) == case["text"].as_str();
 
         // run on the reference's ids, so one difference in the tokenizer is not counted twice
-        let out = generate(engine, &expected_prompt, &stop, max_tokens)?;
+        let out = generate(engine, &expected_prompt, &stop, max_tokens, Priority::Normal)?;
         let same_first = Some(out.tokens[0] as i64) == case["argmax"].as_i64();
+        // the prompt read again with one evaluation per chunk
+        let once = engine.prefill(&engine.session()?, expected_prompt.clone(), true, Priority::Interactive)?;
+        let bits = |scores: &[f32]| scores.iter().map(|score| score.to_bits()).collect::<Vec<u32>>();
+        let same_bits = once.logits.as_deref().is_some_and(|scores| bits(scores) == bits(&out.first_logits[..]));
 
         let top_ids = ids(&case["top_ids"], "top_ids")?;
         let top_logits = case["top_logits"].as_array().ok_or("the reference has no top_logits")?;
@@ -159,11 +175,12 @@ fn check(engine: &Engine, vocabulary: &Vocabulary, path: &Path) -> Result<bool, 
             false => format!("at token {agreeing}"),
         };
         println!(
-            "| {name} | {} ({} tokens) | {} | {worst:.4} | {matching} of {} | {divergence} |",
+            "| {name} | {} ({} tokens) | {} | {worst:.4} | {matching} of {} | {divergence} | {} |",
             if same_prompt { "equal" } else { "DIFFERENT" },
             expected_prompt.len(),
             if same_first { "equal" } else { "DIFFERENT" },
             expected.len(),
+            if same_bits { "same bits" } else { "DIFFERENT" },
         );
         if divergence != "none" {
             println!();
@@ -171,7 +188,7 @@ fn check(engine: &Engine, vocabulary: &Vocabulary, path: &Path) -> Result<bool, 
             println!("  {name}, here:   {:?}", vocabulary.decode(&out.tokens)?);
             println!();
         }
-        passed &= same_prompt && same_first && worst <= LOGIT_TOLERANCE;
+        passed &= same_prompt && same_first && worst <= LOGIT_TOLERANCE && same_bits;
     }
     println!();
     println!("the scores may differ by up to {LOGIT_TOLERANCE}");

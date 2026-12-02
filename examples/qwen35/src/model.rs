@@ -22,7 +22,7 @@
 use std::path::Path;
 
 use mlx_rt::fast::{gated_delta_update, rms_norm, rope, scaled_dot_product_attention, Mask};
-use mlx_rt::{concatenate, conv1d, Array, Compiled, Dtype, Embedding, Error, Linear, Parameters, Params, Result};
+use mlx_rt::{concatenate, conv1d, Array, Compiled, Cx, Dtype, Embedding, Error, Linear, Parameters, Params, Result};
 use serde_json::Value;
 
 /// The numbers of `config.json` the text model depends on.
@@ -648,12 +648,30 @@ impl Model {
         self.hidden_with_boundaries(ids, cache, trace, None)
     }
 
+    /// [`Model::hidden`] in a step on a worker that lets more urgent tasks in between two layers:
+    /// after every layer but the last, [`Cx::yield_point`] with what the pass has built up to
+    /// there. After the last layer comes the evaluation at the end of the step anyway; and in a
+    /// chunk of a prompt that is not its last, the stream after the last layer is not needed, so
+    /// evaluating it there would only cost.
+    ///
+    /// If the task is cancelled meanwhile, the error of the yield point comes back, with some
+    /// layers of the cache having read the tokens and the others not: the cache is to be thrown
+    /// away then.
+    pub fn hidden_yielding(&self, ids: &Array, cache: &mut Cache, cx: &mut Cx<'_>) -> Result<Array> {
+        let last = self.layers.len().saturating_sub(1);
+        let mut boundary = |index: usize, built: &[&Array]| match index < last {
+            true => cx.yield_point(built),
+            false => Ok(()),
+        };
+        self.hidden_with_boundaries(ids, cache, None, Some(&mut boundary))
+    }
+
     /// [`Model::hidden`] with a call at every layer boundary: after layer `index` has been built,
     /// `boundary(index, arrays)` gets the stream as that layer leaves it and what the layer wrote
     /// to its part of the cache. Evaluating them there computes the pass so far and leaves the GPU
-    /// idle before the next layer is built, which is where a forward pass could let other work
-    /// in. Nothing in the example uses it: a pass is evaluated once, at its end. It is here for
-    /// `sched_bench`, which measures what evaluating at every boundary costs.
+    /// idle before the next layer is built, which is where a forward pass can let other work in:
+    /// [`Model::hidden_yielding`] does, and `sched_bench` measures what evaluating at every
+    /// boundary costs.
     pub fn hidden_with_boundaries(
         &self,
         ids: &Array,

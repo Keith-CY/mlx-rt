@@ -4,13 +4,23 @@
 //! a [`Worker`] and the rest of the program holds handles. What crosses between the threads is
 //! plain data: token ids in, a token id and numbers out.
 //!
+//! A prompt is read as a [`Prefill`] task: in chunks, with yield points between the layers of
+//! every chunk, so that a request of a higher priority on the same worker waits for one layer
+//! rather than for the whole prompt. Decoding takes no yield points: a decode step is short, and
+//! an evaluation at every layer makes it much longer.
+//!
 //! Decoding runs one step ahead. When a token is asked for, the step that takes it as its input
 //! is built and started first, on the token as an array whose value is still being computed, and
 //! only then is the token read. The GPU works on one step while the CPU prepares the next, the
 //! way mlx-lm's generation loop does it.
+//!
+//! Every task borrows the model to read it and its own session's cache to change it, so the tasks
+//! of other sessions can run at the yield points of a prompt being read.
 use std::path::{Path, PathBuf};
 
-use mlx_rt::{async_eval, eval_all, memory, Array, Dtype, Error, Owned, Parameters, Result, Worker};
+use mlx_rt::{
+    async_eval, eval_all, memory, Array, Dtype, Error, Owned, Parameters, Prefill, Priority, Result, Step, Worker,
+};
 
 use crate::model::{token_ids, Cache, Config, Model};
 
@@ -86,24 +96,42 @@ impl Engine {
         Ok(Session { state })
     }
 
-    /// Reads the prompt into the session in one pass and picks the token that follows it: the
-    /// first token of the answer. The step that reads that token is started before this returns.
-    pub fn prefill(&self, session: &Session, prompt: Vec<i32>, with_logits: bool) -> Result<First> {
-        self.worker.run_with2(&self.model, &session.state, move |model, state| {
-            let logits = model.next_logits(&token_ids(&prompt)?, &mut state.cache)?;
-            let choice = logits.argmax(Some(-1), true)?;
-            // the prompt's computation runs here, for the choice and for what the cache keeps
-            let mut outputs = state.cache.arrays();
-            outputs.extend([&choice, &logits]);
-            eval_all(&outputs)?;
-            let logits = match with_logits {
-                true => Some(logits.astype(Dtype::Float32)?.to_vec_f32()?),
-                false => None,
-            };
-            let token = choice.item::<u32>()? as i32;
-            state.ahead = Some(begin(model, &mut state.cache, &choice)?);
-            Ok(First { token, logits })
-        })
+    /// Reads the prompt into the session and picks the token that follows it: the first token of
+    /// the answer. The step that reads that token is started before this returns.
+    ///
+    /// The prompt is read as a task of `priority`, in chunks of the library's default size (a
+    /// prompt of up to 128 tokens in one), with a yield point between every two layers. At
+    /// [`Priority::Interactive`] nothing can be more urgent and the yield points do nothing: the
+    /// prompt is evaluated once per chunk. At a lower priority every yield point evaluates what
+    /// the chunk has built so far, so that a more urgent task can run there. The result is the
+    /// same bit for bit.
+    pub fn prefill(&self, session: &Session, prompt: Vec<i32>, with_logits: bool, priority: Priority) -> Result<First> {
+        let task = Prefill::new(prompt).priority(priority).spawn_yielding(
+            &self.worker,
+            &self.model,
+            &session.state,
+            |model, state, ids, cx| {
+                model.hidden_yielding(&token_ids(ids)?, &mut state.cache, cx)?;
+                Ok(state.cache.arrays().into_iter().cloned().collect())
+            },
+            move |model, state, ids, cx| {
+                let hidden = model.hidden_yielding(&token_ids(ids)?, &mut state.cache, cx)?;
+                let logits = model.logits(&hidden.at(1, -1)?)?;
+                let choice = logits.argmax(Some(-1), true)?;
+                // the prompt's last computation runs here, for the choice and for what the cache keeps
+                let mut outputs = state.cache.arrays();
+                outputs.extend([&choice, &logits]);
+                eval_all(&outputs)?;
+                let logits = match with_logits {
+                    true => Some(logits.astype(Dtype::Float32)?.to_vec_f32()?),
+                    false => None,
+                };
+                let token = choice.item::<u32>()? as i32;
+                state.ahead = Some(begin(model, &mut state.cache, &choice)?);
+                Ok(First { token, logits })
+            },
+        );
+        task.wait()
     }
 
     /// The next token of the answer: the one that follows the token returned last.
@@ -111,14 +139,20 @@ impl Engine {
     /// The step after it is started first, so one step more than was asked for is always under
     /// way; when generation stops, that one was computed for nothing.
     pub fn next(&self, session: &Session) -> Result<i32> {
-        self.worker.run_with2(&self.model, &session.state, |model, state| {
+        let (model, state) = (self.model.clone(), session.state.clone());
+        let task = self.worker.spawn_task(Priority::Normal, move |cx| {
+            // borrowed before anything changes: a step let in at a yield point that finds a value
+            // lent is called again later, from here
+            let model = cx.borrow(&model)?;
+            let mut state = cx.borrow_mut(&state)?;
             let pending = state.ahead.take().ok_or_else(|| Error::new("no prompt was read into this session"))?;
-            let following = begin(model, &mut state.cache, &pending)?;
+            let following = begin(&model, &mut state.cache, &pending)?;
             // waits for the step that was under way; the one just started carries on
             let token = pending.item::<u32>()? as i32;
             state.ahead = Some(following);
-            Ok(token)
-        })
+            Ok(Step::Done(token))
+        });
+        task.wait()
     }
 
     /// Runs `job` on the worker with the model, for what the methods here do not cover.

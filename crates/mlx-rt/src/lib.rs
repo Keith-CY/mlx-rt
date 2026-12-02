@@ -27,9 +27,10 @@
 //!
 //! And the scheduling of that work: a [`Task`] runs on a worker one step at a time, and between
 //! two steps the worker picks the next by [`Priority`], so that a request someone waits for gets
-//! in between the steps of one that can wait. [`Prefill`] reads a long prompt as such a task, in
-//! chunks of a size or of a duration ([`ChunkSize`]). The [`Worker`] documentation says what the
-//! order promises and what it does not.
+//! in between the steps of one that can wait. A long step can let it in earlier, at a yield point
+//! ([`Cx::yield_point`]) between two layers of a forward pass. [`Prefill`] reads a long prompt as
+//! such a task, in chunks of a size or of a duration ([`ChunkSize`]), with yield points or without.
+//! The [`Worker`] documentation says what the order promises and what it does not.
 //!
 //! And for loading a model: [`Params`] is a checkpoint's arrays as a tree that a model's loader
 //! takes from, with an account at the end of what was left; [`Linear`] and [`Embedding`] read a
@@ -64,4 +65,4 @@ pub use params::{Parameters, Params, QuantizationConfig};
 pub use prefill::{ChunkSize, Chunker, Prefill};
 pub use quant::{dequantize, quantize, quantized_matmul, Quantization};
 pub use shape::{concatenate, stack};
-pub use worker::{Cx, Owned, Priority, Step, Task, TaskControl, TaskMemory, Ticket, Worker, WorkerOptions};
+pub use worker::{Cx, Owned, Priority, Ref, RefMut, Step, Task, TaskControl, TaskMemory, Ticket, Worker, WorkerOptions};

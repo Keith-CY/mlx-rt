@@ -2,7 +2,8 @@
 //! weights, quantized like the real checkpoint). A prompt read in chunks by a `Prefill` task gives
 //! bit for bit what the same chunks read by hand give, and, in pieces of 32 tokens or more, what
 //! the whole prompt read at once gives; and another request whose steps come between its chunks
-//! changes nothing in either.
+//! changes nothing in either. Yield points between the layers, which evaluate what the pass has
+//! built at every layer, change no bit either, and neither does a request let in at one.
 //!
 //! Pieces of fewer tokens differ from the prompt read at once in the last bits: MLX's quantized
 //! matrix product takes another kernel for a product of few rows, which rounds differently. On the
@@ -186,4 +187,118 @@ fn a_request_whose_steps_come_between_the_chunks_changes_nothing() {
     }
     let log = log.lock().unwrap().clone();
     assert_eq!(log, ["chunk", "request", "chunk", "request", "chunk", "request", "chunk", "chunk", "last"]);
+}
+
+/// The prompt read by a `Prefill` task with a yield point between every two layers, at `priority`.
+/// Returns the scores' bits and the size of every piece, the last included.
+fn yielding(
+    worker: &Worker,
+    model: &Owned<Model>,
+    tokens: Vec<i32>,
+    size: ChunkSize,
+    priority: Priority,
+) -> (Vec<u32>, Vec<usize>) {
+    let cache = new_cache(worker, model);
+    let sizes = Arc::new(Mutex::new(Vec::new()));
+    let (noted, noted_last) = (sizes.clone(), sizes.clone());
+    let task = Prefill::new(tokens).chunks(size).priority(priority).spawn_yielding(
+        worker,
+        model,
+        &cache,
+        move |model, cache, ids, cx| {
+            noted.lock().unwrap().push(ids.len());
+            model.hidden_yielding(&token_ids(ids)?, cache, cx)?;
+            Ok(cache.arrays().into_iter().cloned().collect())
+        },
+        move |model, cache, ids, cx| {
+            noted_last.lock().unwrap().push(ids.len());
+            let hidden = model.hidden_yielding(&token_ids(ids)?, cache, cx)?;
+            let logits = model.logits(&hidden.at(1, -1)?)?;
+            let mut outputs = cache.arrays();
+            outputs.push(&logits);
+            eval_all(&outputs)?;
+            Ok(logits.astype(Dtype::Float32)?.to_vec_f32()?.iter().map(|score| score.to_bits()).collect())
+        },
+    );
+    let bits = task.wait().unwrap();
+    let sizes = sizes.lock().unwrap().clone();
+    (bits, sizes)
+}
+
+#[test]
+fn a_prompt_read_with_yield_points_gives_the_bits_it_gives_without() {
+    let worker = Worker::spawn("tiny, yield points").unwrap();
+    let model = worker.own(load).unwrap();
+    let tokens: Vec<i32> = (0..96).map(|i| (i * 37 + 11) % 256).collect();
+    for size in [ChunkSize::Fixed(32), ChunkSize::Fixed(16), ChunkSize::Fixed(96)] {
+        let (without, sizes) = scheduled(&worker, &model, tokens.clone(), size);
+        // at the background priority every yield point evaluates; at the interactive one none does
+        for priority in [Priority::Background, Priority::Interactive] {
+            let (with, same_sizes) = yielding(&worker, &model, tokens.clone(), size, priority);
+            assert_eq!(same_sizes, sizes);
+            assert_eq!(differences(&with, &without), (0, 0.0), "{size:?} at {priority:?}");
+        }
+    }
+}
+
+#[test]
+fn a_request_let_in_at_a_yield_point_changes_nothing() {
+    let worker = Worker::spawn("tiny, a request at a yield point").unwrap();
+    let model = worker.own(load).unwrap();
+    let layers = worker.run_with(&model, |model| Ok(model.layers.len())).unwrap();
+    let tokens: Vec<i32> = (0..96).map(|i| (i * 53 + 7) % 256).collect();
+    let short: Vec<i32> = (5..10).collect();
+    let (undisturbed, _) = scheduled(&worker, &model, tokens.clone(), ChunkSize::Fixed(32));
+    let alone = {
+        let short = short.clone();
+        worker.run_with(&model, move |model| last(model, &mut Cache::new(&model.config), &short)).unwrap()
+    };
+
+    // the first chunk waits for the test before its forward pass, so the request is waiting when
+    // the chunk reaches its first yield point
+    let (there, reached) = channel::<()>();
+    let (go, wait_for_go) = channel::<()>();
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let noted = log.clone();
+    let cache = new_cache(&worker, &model);
+    let mut chunks = 0;
+    let background = Prefill::new(tokens).chunks(ChunkSize::Fixed(32)).priority(Priority::Background).spawn_yielding(
+        &worker,
+        &model,
+        &cache,
+        move |model, cache, ids, cx| {
+            chunks += 1;
+            if chunks == 1 {
+                there.send(()).unwrap();
+                wait_for_go.recv().unwrap();
+            }
+            let mut boundary = |index: usize, built: &[&Array]| {
+                noted.lock().unwrap().push(format!("chunk{chunks}, layer{index}"));
+                match index + 1 < layers {
+                    true => cx.yield_point(built),
+                    false => Ok(()),
+                }
+            };
+            model.hidden_with_boundaries(&token_ids(ids)?, cache, None, Some(&mut boundary))?;
+            Ok(cache.arrays().into_iter().cloned().collect())
+        },
+        move |model, cache, ids, _| last(model, cache, ids),
+    );
+    reached.recv().unwrap();
+    let (noted, request_model) = (log.clone(), model.clone());
+    let request = worker.spawn_task(Priority::Interactive, move |cx| {
+        // the prefill reads the model: so can the request, with a cache of its own
+        let model = cx.borrow(&request_model)?;
+        let answer = last(&model, &mut Cache::new(&model.config), &short)?;
+        noted.lock().unwrap().push(String::from("request"));
+        Ok(Step::Done(answer))
+    });
+    go.send(()).unwrap();
+
+    assert_eq!(differences(&request.wait().unwrap(), &alone), (0, 0.0));
+    assert_eq!(differences(&background.wait().unwrap(), &undisturbed), (0, 0.0));
+    let log = log.lock().unwrap().clone();
+    assert_eq!(log[..3], ["chunk1, layer0", "request", "chunk1, layer1"]);
+    // two chunks went through the layers; the last piece is read by `last`
+    assert_eq!(log.len(), 1 + 2 * layers);
 }
