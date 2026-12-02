@@ -173,10 +173,10 @@ Issues other projects hit, and what is done about each here:
      `clear_cache` after every chunk, at 2.5–4.6 ms per call, about 1 % of a 300 ms step; so
      `Prefill` clears after every chunk unless told not to. `sched_bench sched` measures the
      scheduler itself the same way, for a run on a quiet machine to compare with these.
-   - Several models share one worker for now. Two workers each have their own Metal command queue
-     and nothing decides between them: measured in the same run, a decode step took about 800 ms
-     next to the other worker's prefill against 12 ms alone, about 70 times as long. A gate that
-     lets several workers share the GPU by priority is planned; the task interface stays the same.
+   - Several models share one worker in this version. Two workers each have their own Metal command
+     queue and nothing decides between them: measured in the same run, a decode step took about
+     800 ms next to the other worker's prefill against 12 ms alone, about 70 times as long. Hence the
+     gate of the third part below; the task interface stays the same.
 
    The second part, yield points inside a step, is done the same way, in Rust above mlx-c.
    - What it is. A step that takes long, such as a chunk of a prompt read through all the layers
@@ -236,8 +236,55 @@ Issues other projects hit, and what is done about each here:
      against about 2 s for the chunk. `sched_bench yield` measures the cost when nobody waits, a
      yield point by itself, and the first token of a request arriving during a prefill with yield
      points, for a run on a quiet machine.
-   - Not in this version: the gate between workers (next); keeping one layer in flight, which
-     would hide the cost of evaluating at every layer at the price of a second layer of wait;
-     anything that needs MLX's internals, such as a hook inside its evaluation loop; ageing, so
-     that waiting tasks of a low priority move up; admission of tasks by a memory budget.
+   - Not in this version: the gate between workers (the third part); keeping one layer in flight,
+     which would hide the cost of evaluating at every layer at the price of a second layer of
+     wait; anything that needs MLX's internals, such as a hook inside its evaluation loop; ageing,
+     so that waiting tasks of a low priority move up; admission of tasks by a memory budget.
+
+   The third part, a gate between workers, is done the same way, in Rust above mlx-c.
+   - What it is. Workers made with the same `Gate` (`WorkerOptions::gate`) pass a token between
+     them, and only the worker that holds it runs a step. Each keeps its own thread, stream and
+     Metal command queue, so the CPU work of several models (building graphs, sampling,
+     detokenizing) overlaps and a model can go with its thread; the order of steps a worker keeps
+     for its own tasks holds across all of them. Ungated workers do not change.
+   - How. A mutex, a condition variable, and for every worker that waits a wish: the most urgent
+     line of its tasks, or, while one of its steps is paused at a yield point, that step's line if
+     it is more urgent; and a turn number. A worker's lines report their most urgent line to the
+     gate, under the worker's lock, whenever they change, so a task waits at the gate from the
+     moment it is queued. The holder looks under the gate's lock at the end of every step: it keeps
+     the token unless another worker waits for a more urgent line, or for the same line once the
+     holder has run a step; workers of one priority thus take turns, a step each, in the order they
+     asked. At a yield point the holder reads an atomic mask of the lines that workers wait for,
+     with no lock and no evaluation; if one is more urgent than the yielding step, it hands the
+     token over and waits, and when the token comes back a paused step goes before others of its
+     line. Before it hands the token over, a worker waits for the GPU to finish its work
+     (`synchronize`), so the next holder finds the GPU free of it; a worker that keeps the token
+     does not wait, and a decode loop one step ahead keeps its overlap.
+   - Waiting is a wait on the condition variable. While a worker waits, its tasks can be queued,
+     raised, lowered and cancelled, and a value whose last handle is dropped wakes it to drop the
+     value and wait again.
+   - No deadlock on drop or panic: a panic in a step is caught as before and the worker goes on
+     deciding at the end of the step; a worker thread that ends, however it ends, leaves the gate
+     and passes the token on if it held it. A step that waits for a task of another worker behind
+     the same gate would wait forever, because it holds the token: `Task::wait` (and so
+     `Worker::run`) refuses that with an error.
+   - Promised, in the documentation of `Gate`: once a task has been submitted to a worker behind
+     the gate, no step of a lower priority starts on any worker behind it before the task has
+     ended, has been cancelled or has been lowered; at a yield point, a more urgent task waiting on
+     any worker behind the gate runs before the yielding step goes on. Not solved: MLX's limit of
+     ten command buffers in flight and its memory counters and limits are one for the process
+     (behind a gate only the holder commits work, but other threads using MLX still count and still
+     make the holder wait); other processes, the window server and Core ML; work outside steps,
+     such as a value's destructor that evaluates something; waits other than `Task::wait` on a
+     task of another worker behind the gate; any bound in time.
+   - Tested with two and three workers for the order across workers, turns within a priority,
+     yield points that hand the token over and get it back, raising a task while its worker waits,
+     values dropped while a worker waits, a panic in a step, dropping a worker while it holds the
+     token and while it waits for it, the refused wait, ungated workers next to a held gate; and a
+     stress test of four workers with random priorities, steps, yield points and cancellations, in
+     which no two workers ever run steps at the same time. `sched_bench`'s M3 now also runs its
+     two jobs behind a gate.
+   - Not in this version: a gate per resource, so that work on the Neural Engine (milestone 6) does
+     not wait for the GPU's token; anything that needs MLX's internals; ageing; admission by a
+     memory budget.
 6. Second: zero-copy hand-over between MLX arrays and Core ML.

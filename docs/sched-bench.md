@@ -32,7 +32,7 @@ averages and the text of `--note`; every measurement ends with a record of how l
 averages then. `sched_report.py` prints the records of a file as tables, medians with the 95th percentile.
 
 Run it on a machine that is doing nothing else, and say so in the note, or say what it was doing: all of
-these are timings on a shared GPU. A full run takes about 90 minutes on an M3 Ultra, most of it the
+these are timings on a shared GPU. A full run takes about 95 minutes on an M3 Ultra, most of it the
 arrivals of `ttft` (about 35 minutes), of `sched` (about 20) and of `yield` (about 20).
 
 Settings, with their defaults:
@@ -109,7 +109,7 @@ Answers: whether a command buffer is a much shorter unit than a layer. A hook in
 loop could yield between command buffers, a forward pass that offers yield points can yield between
 layers; if the two are about as fine, the hook buys nothing. And what smaller buffers cost.
 
-### M3: two threads, two queues, no gate
+### M3: two threads, two queues, no gate, then a gate
 
 MLX gives every thread its own stream and every stream its own Metal command queue, so two workers can
 commit at the same time and the driver decides what runs. The model is loaded twice, once per worker
@@ -124,6 +124,19 @@ keeps a usable step time next to a prefill, several workers need no gate between
 do. What is measured is the two threads as MLX runs them, not the driver alone: MLX's limit on command
 buffers in flight is one count for the whole process, so a thread can also wait inside its evaluation
 for the other thread's buffers to finish. Telling the two apart takes a GPU trace.
+
+Then the same two jobs behind a `Gate`, on a second pair of workers with the model loaded again. One worker
+runs the decode loop as a task of the interactive priority, one decode step per step. The other reads the
+long prompt as a background `Prefill` task in chunks of `--pair-chunk`, first without yield points and then
+with one between every two layers. Each runs alone, then the decode loop starts a third of the way into the
+prefill. Reported: the decode loop's first step (its prompt, including the wait for the gate) and its later
+steps, alone and during the prefill; the prefill's time alone and with the decode loop, the time of its
+steps and of its yield points; and whether the prefill's result is the same bits as its run alone. Behind
+the gate the decode loop keeps the GPU while it has steps to run, so the prefill waits for it: the
+prefill's time grows by the decode loop's.
+
+Answers, for the gated part: whether a decode step behind a gate takes about what it takes alone, and how
+long the first one waits for the prefill's current chunk or layer.
 
 ### M4: the same with thread classes
 
