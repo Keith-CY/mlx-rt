@@ -16,7 +16,8 @@
 //! a shape or type mismatch would then have to panic or be hidden.
 //!
 //! And what a language model's forward pass needs beyond those: [`fast`] has MLX's fused
-//! attention, normalizations, rotary position encoding and gated delta rule; [`quantized_matmul`] multiplies by
+//! attention, normalizations, rotary position encoding and gated delta rule, and custom Metal kernels
+//! ([`fast::MetalKernel`]); [`quantized_matmul`] multiplies by
 //! packed weights; [`load_safetensors`] reads weights; [`random`] draws samples.
 //!
 //! And what an engine is built around: a [`Worker`] is the thread that owns a model's arrays and
@@ -61,6 +62,7 @@ mod external;
 pub mod fast;
 mod gate;
 mod io;
+mod kernel;
 mod layers;
 pub mod memory;
 #[cfg(feature = "coreai")]

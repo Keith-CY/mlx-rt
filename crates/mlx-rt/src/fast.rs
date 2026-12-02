@@ -1,6 +1,9 @@
 //! MLX's fused implementations of the pieces of a transformer layer. Each computes what a handful
-//! of plain operations would, in one kernel.
+//! of plain operations would, in one kernel. And kernels of one's own: [`MetalKernel`] runs a
+//! kernel body written in Metal Shading Language on arrays, as one more operation.
 use mlx_rt_sys as sys;
+
+pub use crate::kernel::{KernelSource, Launch, MetalKernel, TemplateArg};
 
 use crate::array::{Array, Stream};
 use crate::error::{check, Error, Result};
