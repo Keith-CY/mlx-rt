@@ -1,15 +1,24 @@
 //! The prefill helper of the library on the small model of the repository (four layers, random
 //! weights, quantized like the real checkpoint). A prompt read in chunks by a `Prefill` task gives
-//! bit for bit what the same chunks read by hand give, and, in pieces of 32 tokens or more, what
-//! the whole prompt read at once gives; and another request whose steps come between its chunks
-//! changes nothing in either. Yield points between the layers, which evaluate what the pass has
-//! built at every layer, change no bit either, and neither does a request let in at one.
+//! bit for bit what the same chunks read by hand give, and what the whole prompt read at once gives
+//! up to the rounding of float32 sums taken in another order; and another request whose steps come
+//! between its chunks changes nothing in either. Yield points between the layers, which evaluate
+//! what the pass has built at every layer, change no bit either, and neither does a request let in
+//! at one.
 //!
-//! Pieces of fewer tokens differ from the prompt read at once in the last bits: MLX's quantized
-//! matrix product takes another kernel for a product of few rows, which rounds differently. On the
-//! GPU of the CI runner, products of 1, 8 and 16 rows differed from the same rows of a 96-row
-//! product and those of 32 and 48 rows did not; plain products, attention and the gated delta
-//! recurrence gave the same bits for every split tried.
+//! Why the prompt in pieces and the prompt at once may differ in the last bits: MLX picks the
+//! kernel of a quantized matrix product from its number of rows. Below a limit (`vector_limit` in
+//! `dispatch_qmm_t`, from `get_qmv_batch_limit` in `vendor/mlx/mlx/backend/metal/quantized.cpp`)
+//! each row is a matrix-vector product (`qmv`), which sums the products along a row in another
+//! order than the matrix-matrix kernels (`qmm`, and on GPUs with neural accelerators `qmm_nax`).
+//! The limit depends on the GPU: for these layers (inputs and outputs of 2048 or fewer) it is 14
+//! on the M1 and M2 class of the CI runners and 33 on the M5 class and newer. So a piece of 32
+//! tokens is read by `qmm` on the CI runner, as the 96 tokens at once are, and gives the same bits;
+//! on an M6 it is read by `qmv` and differs by up to about 1e-6 from the first product of the first
+//! layer on (with `MLX_ENABLE_TF32=0` too: it is the order of the sums, not reduced precision).
+//! Pieces of 48 tokens are above the limit of every GPU in the pinned MLX's table and give the same
+//! bits as the prompt at once. Plain products, attention and the gated delta recurrence gave the
+//! same bits for every split tried.
 use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -93,6 +102,23 @@ fn scheduled(worker: &Worker, model: &Owned<Model>, tokens: Vec<i32>, size: Chun
     (bits, sizes)
 }
 
+/// Checks that the scores of a prompt read in pieces are those of the prompt read at once up to
+/// rounding: the largest difference at most 1e-5 of the largest score. A piece below MLX's limit
+/// for a matrix-vector product sums each row in another order (see above); each product then
+/// differs by a few units in the last place, and four layers carry that to at most about 7e-7 in
+/// scores of up to about 1.6, some twenty times below the bound. A real mistake is far above it:
+/// on this model, two neighbouring tokens of the 96 swapped move the scores by about 3e-3, and the
+/// first 32 tokens left out by about 3e-2.
+fn assert_rounding_only(bits: &[u32], whole: &[u32], what: &str) {
+    let (_, largest) = differences(bits, whole);
+    let scale = whole.iter().map(|&score| f32::from_bits(score).abs()).fold(0.0f32, f32::max);
+    assert!(scale > 0.0, "{what}: every score is zero");
+    assert!(
+        largest <= 1e-5 * scale,
+        "{what}: scores differ by up to {largest} from the prompt at once, whose largest is {scale}"
+    );
+}
+
 /// How many scores differ, and the largest difference.
 fn differences(a: &[u32], b: &[u32]) -> (usize, f32) {
     let pairs = a.iter().zip(b).filter(|(x, y)| x != y);
@@ -107,15 +133,19 @@ fn a_prompt_read_in_chunks_by_the_scheduler_gives_what_it_gives_read_by_hand_and
     let model = worker.own(load).unwrap();
     let tokens: Vec<i32> = (0..96).map(|i| (i * 37 + 11) % 256).collect();
     let whole = by_hand(&worker, &model, tokens.clone(), vec![tokens.len()]).unwrap();
-    // every piece 32 tokens or more, the last included: a time target in multiples of 32 cuts the
-    // 96 tokens into multiples of 32, whatever sizes the clock gives it
+    // a time target in multiples of 32 cuts the 96 tokens into multiples of 32, whatever sizes the
+    // clock gives it. Pieces of 48 are above MLX's limit for a matrix-vector product on every GPU
+    // in its table: here the same kernels as the prompt at once, and the same bits.
     let target = ChunkSize::Target { step: Duration::from_millis(5), min: 32, max: 64 };
-    for size in [ChunkSize::Fixed(32), ChunkSize::Fixed(48), target] {
+    for (size, same_bits) in [(ChunkSize::Fixed(32), false), (ChunkSize::Fixed(48), true), (target, false)] {
         let (bits, sizes) = scheduled(&worker, &model, tokens.clone(), size);
         assert_eq!(sizes.iter().sum::<usize>(), tokens.len(), "{size:?}: {sizes:?}");
         let same_chunks = by_hand(&worker, &model, tokens.clone(), sizes.clone()).unwrap();
         assert_eq!(differences(&bits, &same_chunks), (0, 0.0), "{size:?} in {sizes:?} against the same by hand");
-        assert_eq!(differences(&bits, &whole), (0, 0.0), "{size:?} in {sizes:?} against the prompt at once");
+        match same_bits {
+            true => assert_eq!(differences(&bits, &whole), (0, 0.0), "{size:?} in {sizes:?} against the prompt at once"),
+            false => assert_rounding_only(&bits, &whole, &format!("{size:?} in {sizes:?}")),
+        }
     }
 }
 
@@ -130,8 +160,7 @@ fn pieces_of_few_tokens_differ_from_the_prompt_at_once_in_the_last_bits_only() {
         let (bits, sizes) = scheduled(&worker, &model, tokens.clone(), size);
         let same_chunks = by_hand(&worker, &model, tokens.clone(), sizes.clone()).unwrap();
         assert_eq!(differences(&bits, &same_chunks), (0, 0.0), "{size:?} in {sizes:?} against the same by hand");
-        let (_, largest) = differences(&bits, &whole);
-        assert!(largest < 1e-4, "{size:?} in {sizes:?}: scores differ by up to {largest} from the prompt at once");
+        assert_rounding_only(&bits, &whole, &format!("{size:?} in {sizes:?}"));
     }
 }
 
