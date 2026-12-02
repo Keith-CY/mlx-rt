@@ -1,0 +1,253 @@
+//! Reading a long prompt in chunks, one chunk per step, so that other tasks get in between.
+//!
+//! A prompt of 16k tokens read in one evaluation keeps the GPU for many seconds, and nothing can
+//! run before it ends: the worker's order decides only which step starts next. Read in chunks, a
+//! request of a higher priority waits for one chunk instead. [`Prefill`] is that loop as a task,
+//! and [`ChunkSize`] says how long a chunk is: a number of tokens, or the number of tokens that
+//! takes about a given time.
+//!
+//! The loop is mlx-lm's (`generate_step` in `mlx_lm/generate.py`, MIT license): build a chunk's
+//! graph, evaluate the cache's arrays and nothing else, give MLX's cache of free buffers back, and
+//! leave the last piece of the prompt for the step that makes the result.
+use std::time::{Duration, Instant};
+
+use crate::array::Array;
+use crate::error::{Error, Result};
+use crate::eval::eval_all;
+use crate::memory;
+use crate::worker::{Cx, Owned, Priority, Step, Task, Worker};
+
+/// How many tokens a chunk of a [`Prefill`] reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChunkSize {
+    /// Always this many, except the last chunk, which is what is left: the pieces of
+    /// `tokens.chunks(n)`.
+    Fixed(usize),
+    /// As many as take about `step` to read, as measured on the chunks before. The first chunk
+    /// has `min` tokens; each later one is sized from the time the one before took, to the
+    /// nearest multiple of `min`, at most `max`, and at most twice and at least half the one
+    /// before.
+    ///
+    /// Multiples of `min` keep the number of shapes a prefill runs on small: a new shape can be
+    /// slower the first time it runs. The limits on change keep one chunk timed during a passing
+    /// load from swinging the size far.
+    Target {
+        /// The time one chunk should take, from building its graph to the end of its evaluation
+        step: Duration,
+        /// The first chunk's size and the unit of every size
+        min: usize,
+        /// The largest chunk
+        max: usize,
+    },
+}
+
+/// A target of 300 ms, with chunks of 128 to 2048 tokens.
+///
+/// Measured with `sched_bench` on Qwen3.5-9B (4-bit) on an M3 Ultra, while the machine was under
+/// other load (indicative numbers, not final ones): a chunk of 256 tokens took about 0.28 s, one of
+/// 512 about 0.5 s and one of 2048 about 2 s; against 2048-token chunks, chunks of 1024 kept 98 %
+/// of the throughput, 512 85 to 92 %, 256 about 87 % and 128 71 %. A short request that arrived
+/// during a long prompt read in 512-token chunks had its first token after at most 0.52 s (95th
+/// percentile), against 23 s for the prompt read in one piece. 300 ms gives chunks of about 256
+/// tokens there: a wait of about a third of a second for a request of a higher priority, for
+/// about a tenth of the prompt's throughput. 128 is where the throughput falls off; 2048 is
+/// mlx-lm's default chunk.
+impl Default for ChunkSize {
+    fn default() -> ChunkSize {
+        ChunkSize::Target { step: Duration::from_millis(300), min: 128, max: 2048 }
+    }
+}
+
+/// Picks the size of each chunk of a prompt, as [`ChunkSize`] says. [`Prefill`] uses it; a task
+/// that reads a prompt its own way can use it as well.
+///
+/// ```
+/// use std::time::Duration;
+///
+/// use mlx_rt::{ChunkSize, Chunker};
+///
+/// let size = ChunkSize::Target { step: Duration::from_millis(300), min: 128, max: 2048 };
+/// let mut chunker = Chunker::new(size).unwrap();
+/// assert_eq!(chunker.size(), 128);
+/// // 128 tokens took 150 ms: 256 would take about 300
+/// chunker.took(128, Duration::from_millis(150));
+/// assert_eq!(chunker.size(), 256);
+/// // 256 took 500 ms: 154 would take 300, and the nearest multiple of 128 is 128
+/// chunker.took(256, Duration::from_millis(500));
+/// assert_eq!(chunker.size(), 128);
+/// ```
+#[derive(Clone, Debug)]
+pub struct Chunker {
+    size: ChunkSize,
+    next: usize,
+}
+
+impl Chunker {
+    /// An error for a size of 0, a `min` of 0 or above `max`, and a target of no time.
+    pub fn new(size: ChunkSize) -> Result<Chunker> {
+        let next = match size {
+            ChunkSize::Fixed(tokens) if tokens > 0 => tokens,
+            ChunkSize::Target { step, min, max } if min > 0 && min <= max && !step.is_zero() => min,
+            _ => return Err(Error::new(format!("{size:?}: chunks of no tokens, a min above max, or no time"))),
+        };
+        Ok(Chunker { size, next })
+    }
+
+    /// The number of tokens of the next chunk.
+    pub fn size(&self) -> usize {
+        self.next
+    }
+
+    /// Tells the chunker that a chunk of `tokens` took `time`. With a time target, the size of
+    /// the next chunk follows from it; with a fixed size nothing changes.
+    pub fn took(&mut self, tokens: usize, time: Duration) {
+        let (step, min, max) = match self.size {
+            ChunkSize::Target { step, min, max } => (step, min, max),
+            ChunkSize::Fixed(_) => return,
+        };
+        if tokens == 0 {
+            return;
+        }
+        let tokens = tokens as f64;
+        // what would have taken the target at the rate of this chunk
+        let wanted = tokens * step.as_secs_f64() / time.as_secs_f64().max(1e-6);
+        let wanted = wanted.clamp(tokens / 2.0, tokens * 2.0);
+        let units = (wanted / min as f64).round().max(1.0) as usize;
+        self.next = (units * min).min(max);
+    }
+}
+
+/// A prompt read into a cache as a task, one chunk per step.
+///
+/// A prompt of many thousand tokens read in one evaluation keeps the GPU for seconds, and nothing
+/// else starts before it ends. Read in chunks, a request of a higher priority waits for one chunk
+/// instead.
+///
+/// Each step but the last takes the next chunk of the prompt, has `chunk` build the graph that
+/// reads it, evaluates the arrays `chunk` returns (the cache's) and, unless told otherwise, gives
+/// MLX's cache of free buffers back ([`memory::clear_cache`]). The last step hands what is left of
+/// the prompt to `finish`, which reads it and makes the task's result, such as the first token.
+/// Between two steps the worker runs the steps of tasks with a higher priority. This is the loop
+/// with which mlx-lm reads a prompt (`generate_step` in `mlx_lm/generate.py`).
+///
+/// The defaults: [`ChunkSize::default`] (a target of 300 ms), [`Priority::Normal`], and the cache
+/// cleared after every chunk. Clearing takes 2.5 to 4.6 ms on the model and machine of
+/// [`ChunkSize::default`], about 1 % of a 300 ms chunk; without it MLX's cache grew to 7.7 to 25 GiB
+/// during one prompt of 16k tokens (depending on the chunk size), with it it stayed under 3 GiB.
+///
+/// A prompt read twice with the same chunks gives the same result bit for bit. Read with other
+/// chunks, or at once, it can differ in the last bits where MLX runs another kernel for another
+/// shape: its quantized matrix product does for a product of few rows (in the tests, a piece of 16
+/// tokens or fewer). A time target picks the chunks by the clock, so two runs of it may not read
+/// the same chunks.
+///
+/// ```
+/// use mlx_rt::{Array, ChunkSize, Dtype, Prefill, Priority, Worker};
+///
+/// // what reading `ids` adds to the sum: a stand-in for a forward pass
+/// fn read(weight: &Array, ids: &[i32]) -> mlx_rt::Result<Array> {
+///     let ids = Array::from_i32(ids, &[ids.len() as i32])?.astype(Dtype::Float32)?;
+///     ids.mul(weight)?.sum(None, false)
+/// }
+///
+/// let worker = Worker::spawn("prefill").unwrap();
+/// // stand-ins for a model and its cache: a weight, and the weighted sum of what was read
+/// let model = worker.own(|| Array::scalar(2.0f32)).unwrap();
+/// let cache = worker.own(|| Array::scalar(0.0f32)).unwrap();
+/// let tokens: Vec<i32> = (1..=1000).collect();
+/// let task = Prefill::new(tokens).chunks(ChunkSize::Fixed(256)).priority(Priority::Background).spawn(
+///     &worker,
+///     &model,
+///     &cache,
+///     // three chunks of 256: build the step, return what to evaluate
+///     |weight, sum, ids| {
+///         *sum = sum.add(&read(weight, ids)?)?;
+///         Ok(vec![sum.clone()])
+///     },
+///     // the 232 tokens left: the result
+///     |weight, sum, ids| sum.add(&read(weight, ids)?)?.item_f32(),
+/// );
+/// assert_eq!(task.wait().unwrap(), 1001000.0);
+/// ```
+pub struct Prefill<I> {
+    tokens: Vec<I>,
+    size: ChunkSize,
+    priority: Priority,
+    clear_cache: bool,
+}
+
+impl<I: Send + 'static> Prefill<I> {
+    /// A prefill of `tokens` with the defaults.
+    pub fn new(tokens: Vec<I>) -> Prefill<I> {
+        Prefill { tokens, size: ChunkSize::default(), priority: Priority::Normal, clear_cache: true }
+    }
+
+    /// How long the chunks are.
+    pub fn chunks(self, size: ChunkSize) -> Prefill<I> {
+        Prefill { size, ..self }
+    }
+
+    /// The task's priority. It can be changed while the task runs with [`Task::set_priority`].
+    pub fn priority(self, priority: Priority) -> Prefill<I> {
+        Prefill { priority, ..self }
+    }
+
+    /// Whether MLX's cache of free buffers is given back after every chunk.
+    pub fn clear_cache(self, after_every_chunk: bool) -> Prefill<I> {
+        Prefill { clear_cache: after_every_chunk, ..self }
+    }
+
+    /// Queues the task on `worker`, with `model` and `cache` borrowed for each step: `chunk` for
+    /// every chunk but the last, `finish` for the last. The task holds handles to both values
+    /// until it ends.
+    ///
+    /// No tokens is an error, and so is an invalid [`ChunkSize`]; the task ends with it at its
+    /// first step.
+    pub fn spawn<M, C, T, F, G>(
+        self,
+        worker: &Worker,
+        model: &Owned<M>,
+        cache: &Owned<C>,
+        mut chunk: F,
+        finish: G,
+    ) -> Task<T>
+    where
+        M: 'static,
+        C: 'static,
+        T: Send + 'static,
+        F: FnMut(&mut M, &mut C, &[I]) -> Result<Vec<Array>> + Send + 'static,
+        G: FnOnce(&mut M, &mut C, &[I]) -> Result<T> + Send + 'static,
+    {
+        let Prefill { tokens, size, priority, clear_cache } = self;
+        let mut chunker = match Chunker::new(size) {
+            Ok(chunker) => chunker,
+            Err(error) => return worker.spawn_task(priority, move |_: &mut Cx<'_>| Err(error.clone())),
+        };
+        let (model, cache) = (model.clone(), cache.clone());
+        let mut finish = Some(finish);
+        let mut read = 0;
+        worker.spawn_task(priority, move |cx: &mut Cx<'_>| {
+            let rest = &tokens[read..];
+            if rest.is_empty() {
+                return Err(Error::new("a prefill of no tokens"));
+            }
+            let size = chunker.size();
+            if rest.len() > size {
+                let start = Instant::now();
+                let piece = &rest[..size];
+                cx.with2(&model, &cache, |model, cache| {
+                    let arrays = chunk(model, cache, piece)?;
+                    eval_all(&arrays.iter().collect::<Vec<_>>())
+                })?;
+                if clear_cache {
+                    memory::clear_cache()?;
+                }
+                chunker.took(size, start.elapsed());
+                read += size;
+                return Ok(Step::More);
+            }
+            let finish = finish.take().ok_or_else(|| Error::new("the last chunk of a prefill was read twice"))?;
+            cx.with2(&model, &cache, |model, cache| finish(model, cache, rest)).map(Step::Done)
+        })
+    }
+}

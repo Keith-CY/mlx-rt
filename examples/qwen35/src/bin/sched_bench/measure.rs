@@ -2,12 +2,12 @@
 //! each one answers and how to read the records.
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use mlx_rt::{memory, synchronize, Error, Parameters, Result, Ticket};
-use qwen35::model::{Cache, Model};
+use mlx_rt::{memory, synchronize, ChunkSize, Error, Parameters, Prefill, Priority, Result, Step, Task, Ticket};
+use qwen35::model::{token_ids, Cache, Model};
 use serde_json::{json, Value};
 
 use crate::qos::{self, Qos};
@@ -645,6 +645,151 @@ pub fn ttft(bench: &Bench) -> std::result::Result<(), Failure> {
             "m": "TTFT", "what": "summary", "chunk": size, "ttft_ms": stats(&waits), "queued_ms": stats(&queued),
             "background_seconds": stats(&slowed), "background_seconds_alone": round(alone.seconds),
             "background_identical": identical, "arrived_after_background": late,
+        }));
+    }
+    Ok(())
+}
+
+/// One long prefill through the scheduler.
+struct Scheduled {
+    seconds: f64,
+    token: i32,
+    scores: Vec<f32>,
+    /// The size of every piece the prefill read, the last included
+    sizes: Vec<usize>,
+    /// When the step of each piece started, in milliseconds after the prefill was submitted
+    starts: Vec<f64>,
+    peak_mib: f64,
+}
+
+impl Scheduled {
+    /// From the start of each piece's step to the start of the next, and from the last to the end,
+    /// in milliseconds: the time of each step when no other task's step came between them.
+    fn steps(&self) -> Vec<f64> {
+        let ends = self.starts.iter().skip(1).copied().chain([self.seconds * 1e3]);
+        self.starts.iter().zip(ends).map(|(start, end)| end - start).collect()
+    }
+}
+
+/// Reads the long prompt on the first worker as a `Prefill` task at the background priority, cut
+/// as `size` says, into a new cache.
+fn scheduled(first: &Loaded, prompts: &Prompts, size: ChunkSize) -> std::result::Result<Scheduled, Failure> {
+    let config = first.config.clone();
+    first.worker.run(memory::reset_peak)?;
+    let cache = first.worker.own(move || Ok(Cache::new(&config)))?;
+    let marks = Arc::new(Mutex::new(Vec::new()));
+    let (noted, noted_last) = (marks.clone(), marks.clone());
+    let begin = Instant::now();
+    let task = Prefill::new(prompts.long.to_vec()).chunks(size).priority(Priority::Background).spawn(
+        &first.worker,
+        &first.model,
+        &cache,
+        move |model: &mut Model, cache: &mut Cache, ids: &[i32]| {
+            noted.lock().unwrap().push((ms(begin), ids.len()));
+            model.hidden(&token_ids(ids)?, cache, None)?;
+            Ok(cache.arrays().into_iter().cloned().collect())
+        },
+        move |model: &mut Model, cache: &mut Cache, ids: &[i32]| {
+            noted_last.lock().unwrap().push((ms(begin), ids.len()));
+            let picked = read(model, cache, ids, true, None)?.ok_or_else(|| Error::new("no token was picked"))?;
+            Ok((picked.token()?, picked.scores()?))
+        },
+    );
+    let (token, scores) = task.wait()?;
+    let seconds = begin.elapsed().as_secs_f64();
+    let peak = first.worker.run(|| {
+        synchronize()?;
+        memory::peak()
+    })?;
+    let marks = marks.lock().unwrap().clone();
+    let (starts, sizes) = marks.into_iter().unzip();
+    Ok(Scheduled { seconds, token, scores, sizes, starts, peak_mib: peak as f64 / MIB })
+}
+
+/// The short request as a task at the interactive priority: a new cache, the short prompt, the
+/// first token. The task gives how long it waited for its step, in milliseconds, and the token.
+fn interactive_probe(first: &Loaded, prompt: Arc<Vec<i32>>) -> Task<(f64, i32)> {
+    let submitted = Instant::now();
+    let model = first.model.clone();
+    first.worker.spawn_task(Priority::Interactive, move |cx| {
+        let queued = ms(submitted);
+        let token = cx.with(&model, |model| {
+            let mut cache = Cache::new(&model.config);
+            read(model, &mut cache, &prompt, true, None)?.ok_or_else(|| Error::new("no token was picked"))?.token()
+        })?;
+        Ok(Step::Done((queued, token)))
+    })
+}
+
+/// `ttft` through the library's scheduler: the long prefill is a `Prefill` task at the background
+/// priority, cut as each of `--sched-sizes` says, and the short request a task at the interactive
+/// priority that arrives at a random point of it.
+pub fn sched(bench: &Bench) -> std::result::Result<(), Failure> {
+    let (first, prompts, options) = (&bench.first, &bench.prompts, &bench.options);
+    let mut floor = Vec::new();
+    for _ in 0..options.arrivals.max(3) {
+        let start = Instant::now();
+        interactive_probe(first, prompts.short.clone()).wait()?;
+        floor.push(ms(start));
+    }
+    emit(json!({ "m": "SCHED", "what": "probe-alone", "ttft_ms": stats(&floor), "ttft_ms_all": rounded(&floor) }));
+
+    for (index, (label, size)) in options.sched_sizes.iter().enumerate() {
+        // the first run reads the shapes this chunking picks for the first time, the second is timed
+        scheduled(first, prompts, *size)?;
+        let alone = scheduled(first, prompts, *size)?;
+        let sizes: Vec<f64> = alone.sizes.iter().map(|&size| size as f64).collect();
+        emit(json!({
+            "m": "SCHED", "what": "background-alone", "size": label,
+            "seconds": round(alone.seconds), "tokens_per_s": per_second(prompts.long.len(), alone.seconds),
+            "chunk_tokens": stats(&sizes), "chunk_tokens_all": alone.sizes,
+            "step_ms": stats(&alone.steps()), "step_ms_all": rounded(&alone.steps()),
+            "peak_mib": round(alone.peak_mib), "first_token": alone.token, "logits": fingerprint(&alone.scores),
+        }));
+        let mut random = Random::new(options.seed.wrapping_add(1000 + index as u64));
+        let (mut waits, mut queued, mut slowed) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut compared, mut identical, mut tokens_same, mut late) = (0usize, 0usize, 0usize, 0usize);
+        for _ in 0..options.arrivals {
+            // somewhere in the first nine tenths of the time the prefill took alone
+            let offset = Duration::from_secs_f64(random.unit() * 0.9 * alone.seconds);
+            let (run, arrival) = thread::scope(|scope| {
+                let arrival = scope.spawn(|| {
+                    thread::sleep(offset);
+                    let start = Instant::now();
+                    interactive_probe(first, prompts.short.clone()).wait().map(|(queued, _)| (ms(start), queued))
+                });
+                (scheduled(first, prompts, *size), arrival.join())
+            });
+            let run = run?;
+            let (wait, in_queue) = arrival.map_err(|_| "the arriving thread panicked")??;
+            // a time target picks its chunks by the clock: results compare only when the chunks are the same
+            let same_chunks = run.sizes == alone.sizes;
+            let same = run.token == alone.token
+                && run.scores.iter().map(|s| s.to_bits()).eq(alone.scores.iter().map(|s| s.to_bits()));
+            compared += usize::from(same_chunks);
+            identical += usize::from(same_chunks && same);
+            tokens_same += usize::from(run.token == alone.token);
+            let after = offset.as_secs_f64() > run.seconds;
+            emit(json!({
+                "m": "SCHED", "what": "arrival", "size": label, "offset_ms": round(offset.as_secs_f64() * 1e3),
+                "ttft_ms": round(wait), "queued_ms": round(in_queue), "background_seconds": round(run.seconds),
+                "same_chunks": same_chunks, "background_identical": same, "after_background": after,
+                "peak_mib": round(run.peak_mib),
+            }));
+            match after {
+                true => late += 1,
+                false => {
+                    waits.push(wait);
+                    queued.push(in_queue);
+                    slowed.push(run.seconds);
+                }
+            }
+        }
+        emit(json!({
+            "m": "SCHED", "what": "summary", "size": label, "ttft_ms": stats(&waits), "queued_ms": stats(&queued),
+            "background_seconds": stats(&slowed), "background_seconds_alone": round(alone.seconds),
+            "same_chunks": compared, "identical_with_same_chunks": identical, "same_token": tokens_same,
+            "arrived_after_background": late,
         }));
     }
     Ok(())

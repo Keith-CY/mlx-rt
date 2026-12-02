@@ -1,0 +1,189 @@
+//! The prefill helper of the library on the small model of the repository (four layers, random
+//! weights, quantized like the real checkpoint). A prompt read in chunks by a `Prefill` task gives
+//! bit for bit what the same chunks read by hand give, and, in pieces of 32 tokens or more, what
+//! the whole prompt read at once gives; and another request whose steps come between its chunks
+//! changes nothing in either.
+//!
+//! Pieces of fewer tokens differ from the prompt read at once in the last bits: MLX's quantized
+//! matrix product takes another kernel for a product of few rows, which rounds differently. On the
+//! GPU of the CI runner, products of 1, 8 and 16 rows differed from the same rows of a 96-row
+//! product and those of 32 and 48 rows did not; plain products, attention and the gated delta
+//! recurrence gave the same bits for every split tried.
+use std::sync::mpsc::channel;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use mlx_rt::{
+    eval_all, load_safetensors, Array, ChunkSize, Dtype, Error, Owned, Parameters, Params, Prefill, Priority,
+    QuantizationConfig, Result, Step, Worker,
+};
+use qwen35::model::{token_ids, Cache, Config, Model};
+
+const TINY: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/reference/tiny_f32.safetensors");
+
+fn load() -> Result<Model> {
+    let (mut arrays, mut metadata) = load_safetensors(TINY)?;
+    arrays.retain(|name, _| !name.starts_with("ref."));
+    let config = metadata.remove("config").ok_or_else(|| Error::new("the file has no configuration"))?;
+    let params = Params::new(arrays).with_quantization(QuantizationConfig::from_config_json(&config)?);
+    let model = Model::new(&Config::from_json(&config)?, &params)?;
+    params.finish()?;
+    model.eval()?;
+    Ok(model)
+}
+
+/// A piece of a prompt that is not the last: the graph that reads it, and what the cache keeps,
+/// to evaluate. The example's prefill loop and mlx-lm's do the same.
+fn chunk(model: &Model, cache: &mut Cache, ids: &[i32]) -> Result<Vec<Array>> {
+    model.hidden(&token_ids(ids)?, cache, None)?;
+    Ok(cache.arrays().into_iter().cloned().collect())
+}
+
+/// The last piece: the scores of the token that comes next, as bits.
+fn last(model: &Model, cache: &mut Cache, ids: &[i32]) -> Result<Vec<u32>> {
+    let logits = model.next_logits(&token_ids(ids)?, cache)?;
+    let mut outputs = cache.arrays();
+    outputs.push(&logits);
+    eval_all(&outputs)?;
+    Ok(logits.astype(Dtype::Float32)?.to_vec_f32()?.iter().map(|score| score.to_bits()).collect())
+}
+
+/// The prompt read on the worker in the pieces of `sizes`, without the scheduler.
+fn by_hand(worker: &Worker, model: &Owned<Model>, tokens: Vec<i32>, sizes: Vec<usize>) -> Result<Vec<u32>> {
+    worker.run_with(model, move |model| {
+        let mut cache = Cache::new(&model.config);
+        let mut at = 0;
+        for &size in &sizes[..sizes.len() - 1] {
+            let arrays = chunk(model, &mut cache, &tokens[at..at + size])?;
+            eval_all(&arrays.iter().collect::<Vec<_>>())?;
+            at += size;
+        }
+        last(model, &mut cache, &tokens[at..])
+    })
+}
+
+/// A new cache on the worker.
+fn new_cache(worker: &Worker, model: &Owned<Model>) -> Owned<Cache> {
+    let config = worker.run_with(model, |model| Ok(model.config.clone())).unwrap();
+    worker.own(move || Ok(Cache::new(&config))).unwrap()
+}
+
+/// The prompt read by a `Prefill` task. Returns the scores' bits and the size of every piece, the
+/// last included.
+fn scheduled(worker: &Worker, model: &Owned<Model>, tokens: Vec<i32>, size: ChunkSize) -> (Vec<u32>, Vec<usize>) {
+    let cache = new_cache(worker, model);
+    let sizes = Arc::new(Mutex::new(Vec::new()));
+    let (noted, noted_last) = (sizes.clone(), sizes.clone());
+    let task = Prefill::new(tokens).chunks(size).priority(Priority::Background).spawn(
+        worker,
+        model,
+        &cache,
+        move |model, cache, ids| {
+            noted.lock().unwrap().push(ids.len());
+            chunk(model, cache, ids)
+        },
+        move |model, cache, ids| {
+            noted_last.lock().unwrap().push(ids.len());
+            last(model, cache, ids)
+        },
+    );
+    let bits = task.wait().unwrap();
+    let sizes = sizes.lock().unwrap().clone();
+    (bits, sizes)
+}
+
+/// How many scores differ, and the largest difference.
+fn differences(a: &[u32], b: &[u32]) -> (usize, f32) {
+    let pairs = a.iter().zip(b).filter(|(x, y)| x != y);
+    pairs.fold((0usize, 0.0f32), |(count, largest), (&x, &y)| {
+        (count + 1, largest.max((f32::from_bits(x) - f32::from_bits(y)).abs()))
+    })
+}
+
+#[test]
+fn a_prompt_read_in_chunks_by_the_scheduler_gives_what_it_gives_read_by_hand_and_at_once() {
+    let worker = Worker::spawn("tiny").unwrap();
+    let model = worker.own(load).unwrap();
+    let tokens: Vec<i32> = (0..96).map(|i| (i * 37 + 11) % 256).collect();
+    let whole = by_hand(&worker, &model, tokens.clone(), vec![tokens.len()]).unwrap();
+    // every piece 32 tokens or more, the last included: a time target in multiples of 32 cuts the
+    // 96 tokens into multiples of 32, whatever sizes the clock gives it
+    let target = ChunkSize::Target { step: Duration::from_millis(5), min: 32, max: 64 };
+    for size in [ChunkSize::Fixed(32), ChunkSize::Fixed(48), target] {
+        let (bits, sizes) = scheduled(&worker, &model, tokens.clone(), size);
+        assert_eq!(sizes.iter().sum::<usize>(), tokens.len(), "{size:?}: {sizes:?}");
+        let same_chunks = by_hand(&worker, &model, tokens.clone(), sizes.clone()).unwrap();
+        assert_eq!(differences(&bits, &same_chunks), (0, 0.0), "{size:?} in {sizes:?} against the same by hand");
+        assert_eq!(differences(&bits, &whole), (0, 0.0), "{size:?} in {sizes:?} against the prompt at once");
+    }
+}
+
+#[test]
+fn pieces_of_few_tokens_differ_from_the_prompt_at_once_in_the_last_bits_only() {
+    let worker = Worker::spawn("tiny, small pieces").unwrap();
+    let model = worker.own(load).unwrap();
+    let tokens: Vec<i32> = (0..96).map(|i| (i * 37 + 11) % 256).collect();
+    let whole = by_hand(&worker, &model, tokens.clone(), vec![tokens.len()]).unwrap();
+    // pieces of 16, and pieces of 40 whose last has 16 tokens
+    for size in [ChunkSize::Fixed(16), ChunkSize::Fixed(40)] {
+        let (bits, sizes) = scheduled(&worker, &model, tokens.clone(), size);
+        let same_chunks = by_hand(&worker, &model, tokens.clone(), sizes.clone()).unwrap();
+        assert_eq!(differences(&bits, &same_chunks), (0, 0.0), "{size:?} in {sizes:?} against the same by hand");
+        let (_, largest) = differences(&bits, &whole);
+        assert!(largest < 1e-4, "{size:?} in {sizes:?}: scores differ by up to {largest} from the prompt at once");
+    }
+}
+
+#[test]
+fn a_request_whose_steps_come_between_the_chunks_changes_nothing() {
+    let worker = Worker::spawn("tiny, two requests").unwrap();
+    let model = worker.own(load).unwrap();
+    let tokens: Vec<i32> = (0..96).map(|i| (i * 53 + 7) % 256).collect();
+    let short: Vec<i32> = (5..10).collect();
+    let (undisturbed, sizes) = scheduled(&worker, &model, tokens.clone(), ChunkSize::Fixed(16));
+    assert_eq!(sizes, [16, 16, 16, 16, 16, 16]);
+    let alone = {
+        let short = short.clone();
+        worker.run_with(&model, move |model| last(model, &mut Cache::new(&model.config), &short)).unwrap()
+    };
+
+    // the worker waits in a step of its own while both are queued, so their steps alternate
+    let cache = new_cache(&worker, &model);
+    let (release, released) = channel::<()>();
+    let hold = worker.spawn_task(Priority::Background, move |_| {
+        let _ = released.recv();
+        Ok(Step::Done(()))
+    });
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let (noted, noted_last) = (log.clone(), log.clone());
+    let prefill = Prefill::new(tokens).chunks(ChunkSize::Fixed(16)).priority(Priority::Background).spawn(
+        &worker,
+        &model,
+        &cache,
+        move |model, cache, ids| {
+            noted.lock().unwrap().push("chunk");
+            chunk(model, cache, ids)
+        },
+        move |model, cache, ids| {
+            noted_last.lock().unwrap().push("last");
+            last(model, cache, ids)
+        },
+    );
+    let (noted, request_model) = (log.clone(), model.clone());
+    let mut answers = Vec::new();
+    let request = worker.spawn_task(Priority::Background, move |cx| {
+        let answer = cx.with(&request_model, |model| last(model, &mut Cache::new(&model.config), &short))?;
+        noted.lock().unwrap().push("request");
+        answers.push(answer);
+        Ok(if answers.len() == 3 { Step::Done(std::mem::take(&mut answers)) } else { Step::More })
+    });
+    release.send(()).unwrap();
+    hold.wait().unwrap();
+
+    assert_eq!(differences(&prefill.wait().unwrap(), &undisturbed), (0, 0.0));
+    for answer in request.wait().unwrap() {
+        assert_eq!(differences(&answer, &alone), (0, 0.0));
+    }
+    let log = log.lock().unwrap().clone();
+    assert_eq!(log, ["chunk", "request", "chunk", "request", "chunk", "request", "chunk", "chunk", "last"]);
+}

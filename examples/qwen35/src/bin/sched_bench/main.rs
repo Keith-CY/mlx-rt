@@ -8,10 +8,11 @@
 //! sched_bench all --tiny examples/qwen35/tests/reference/tiny_f32.safetensors --prompt-tokens 96 ...
 //! ```
 //!
-//! The first argument is what to run: `m1` to `m7`, `ttft`, or `all`. Every record is one line of
-//! JSON, appended to the file of `--out` or printed. Nothing here schedules anything: the
-//! measurements use the library as it is, and what they need beyond it (thread classes, a count
-//! of command buffers) is local to this program.
+//! The first argument is what to run: `m1` to `m7`, `ttft`, `sched`, or `all`. Every record is one
+//! line of JSON, appended to the file of `--out` or printed. `m1` to `m7` and `ttft` measure what
+//! the library's scheduler was designed from, with the worker as it was before (one job after the
+//! other); `sched` measures the scheduler. What they need beyond the library (thread classes, a
+//! count of command buffers) is local to this program.
 mod buffers;
 mod measure;
 mod qos;
@@ -20,8 +21,9 @@ mod rig;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use mlx_rt::ChunkSize;
 use serde_json::json;
 
 use measure::Bench;
@@ -31,7 +33,7 @@ const MODEL_DIR: &str = "MLX_RT_QWEN35_DIR";
 
 /// The measurements `all` runs, in this order: the ones on one worker first, then the sweep in
 /// child processes, then the ones that load the model a second time.
-const ALL: [&str; 8] = ["m1", "m5", "m6", "m7", "ttft", "m2", "m3", "m4"];
+const ALL: [&str; 9] = ["m1", "m5", "m6", "m7", "ttft", "sched", "m2", "m3", "m4"];
 
 /// What the command line set, with the defaults of a full run.
 pub struct Options {
@@ -45,6 +47,8 @@ pub struct Options {
     pub arrivals: usize,
     /// Chunk sizes of the background prefill in `ttft`; 0 is the whole prompt as one job
     pub ttft_chunks: Vec<usize>,
+    /// How the scheduler cuts the background prefill in `sched`, as given and as read
+    pub sched_sizes: Vec<(String, ChunkSize)>,
     /// Chunk size of the prefill in M3 and M4
     pub pair_chunk: usize,
     /// Chunk size of the prefill in M7
@@ -68,9 +72,35 @@ fn list(text: &str) -> Result<Vec<usize>, Failure> {
     text.split(',').map(|part| part.trim().parse::<usize>().map_err(|e| format!("{part:?}: {e}").into())).collect()
 }
 
+/// A chunk size of `sched`: `t300` is a time target of 300 ms with chunks of 128 to 2048 tokens,
+/// `t300:16:64` the same with chunks of 16 to 64 tokens, and a plain number a fixed size.
+fn chunk_size(text: &str) -> Result<ChunkSize, Failure> {
+    let target = match text.strip_prefix('t') {
+        Some(target) => target,
+        None => return Ok(ChunkSize::Fixed(text.parse()?)),
+    };
+    let parts: Vec<&str> = target.split(':').collect();
+    let number = |index: usize, default: usize| -> Result<usize, Failure> {
+        match parts.get(index) {
+            Some(part) => Ok(part.parse::<usize>()?),
+            None => Ok(default),
+        }
+    };
+    let step = Duration::from_millis(number(0, 300)? as u64);
+    Ok(ChunkSize::Target { step, min: number(1, 128)?, max: number(2, 2048)? })
+}
+
+fn chunk_sizes(text: &str) -> Result<Vec<(String, ChunkSize)>, Failure> {
+    let mut sizes = Vec::new();
+    for part in text.split(',') {
+        sizes.push((part.trim().to_string(), chunk_size(part.trim())?));
+    }
+    Ok(sizes)
+}
+
 fn arguments() -> Result<(String, Source, Option<PathBuf>, Options), Failure> {
     let mut args = std::env::args().skip(1);
-    let command = args.next().ok_or("say what to run: m1 .. m7, ttft or all; see the top of sched_bench/main.rs")?;
+    let command = args.next().ok_or("say what to run: m1 .. m7, ttft, sched or all; see sched_bench/main.rs")?;
     let given: Vec<String> = args.collect();
     let mut values = HashMap::new();
     let mut rest = given.iter();
@@ -85,6 +115,7 @@ fn arguments() -> Result<(String, Source, Option<PathBuf>, Options), Failure> {
         decode_steps: take("decode-steps", "200").parse()?,
         arrivals: take("arrivals", "30").parse()?,
         ttft_chunks: list(&take("ttft-chunks", "0,2048,512,256"))?,
+        sched_sizes: chunk_sizes(&take("sched-sizes", "t300,512"))?,
         pair_chunk: take("pair-chunk", "2048").parse()?,
         m7_chunk: take("m7-chunk", "256").parse()?,
         m5_chunks: list(&take("m5-chunks", "2048,256"))?,
@@ -118,7 +149,7 @@ fn run() -> Result<(), Failure> {
     open_output(out.as_deref())?;
     let names: Vec<&str> = match command.as_str() {
         "all" => ALL.to_vec(),
-        "m1" | "m2" | "m2-one" | "m3" | "m4" | "m5" | "m6" | "m7" | "ttft" => vec![command.as_str()],
+        "m1" | "m2" | "m2-one" | "m3" | "m4" | "m5" | "m6" | "m7" | "ttft" | "sched" => vec![command.as_str()],
         other => return Err(format!("unknown measurement {other}").into()),
     };
     // one of the sweep's child processes says nothing about the conditions: its parent has
@@ -132,6 +163,7 @@ fn run() -> Result<(), Failure> {
                 "decode_steps": options.decode_steps,
                 "arrivals": options.arrivals,
                 "ttft_chunks": options.ttft_chunks,
+                "sched_sizes": options.sched_sizes.iter().map(|(label, _)| label.as_str()).collect::<Vec<_>>(),
                 "pair_chunk": options.pair_chunk,
                 "m7_chunk": options.m7_chunk,
                 "m5_chunks": options.m5_chunks,
@@ -179,6 +211,7 @@ fn run() -> Result<(), Failure> {
             "m5" => measure::m5(&bench)?,
             "m6" => measure::m6(&bench)?,
             "m7" => measure::m7(&bench)?,
+            "sched" => measure::sched(&bench)?,
             _ => measure::ttft(&bench)?,
         }
         if name != "m2-one" {

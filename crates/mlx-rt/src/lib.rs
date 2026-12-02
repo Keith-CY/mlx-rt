@@ -20,10 +20,16 @@
 //! packed weights; [`load_safetensors`] reads weights; [`random`] draws samples.
 //!
 //! And what an engine is built around: a [`Worker`] is the thread that owns a model's arrays and
-//! runs the jobs other threads hand it, with [`Owned`] handles to what stays there between jobs;
+//! runs the work other threads hand it, with [`Owned`] handles to what stays there between steps;
 //! [`eval_all`] and [`async_eval`] run a step's computation and [`synchronize`] waits for the GPU;
 //! [`Compiled`] traces a function once and runs it as fused kernels afterwards; [`memory`] has the
 //! allocator's counters and limits.
+//!
+//! And the scheduling of that work: a [`Task`] runs on a worker one step at a time, and between
+//! two steps the worker picks the next by [`Priority`], so that a request someone waits for gets
+//! in between the steps of one that can wait. [`Prefill`] reads a long prompt as such a task, in
+//! chunks of a size or of a duration ([`ChunkSize`]). The [`Worker`] documentation says what the
+//! order promises and what it does not.
 //!
 //! And for loading a model: [`Params`] is a checkpoint's arrays as a tree that a model's loader
 //! takes from, with an account at the end of what was left; [`Linear`] and [`Embedding`] read a
@@ -40,6 +46,7 @@ mod layers;
 pub mod memory;
 mod ops;
 mod params;
+mod prefill;
 mod quant;
 pub mod random;
 mod shape;
@@ -54,6 +61,7 @@ pub use io::{load_safetensors, save_safetensors, version};
 pub use layers::{Embedding, Linear};
 pub use ops::{conv1d, einsum, where_};
 pub use params::{Parameters, Params, QuantizationConfig};
+pub use prefill::{ChunkSize, Chunker, Prefill};
 pub use quant::{dequantize, quantize, quantized_matmul, Quantization};
 pub use shape::{concatenate, stack};
-pub use worker::{Owned, Ticket, Worker};
+pub use worker::{Cx, Owned, Priority, Step, Task, TaskControl, TaskMemory, Ticket, Worker, WorkerOptions};

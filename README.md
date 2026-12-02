@@ -8,16 +8,20 @@ MLX for people who build inference engines, in Rust.
   (`vendor/`) and built together, so a given version of this library is one known version of MLX.
 - **A Rust API with deterministic lifetimes.** An array's memory is released when its handle is dropped;
   failures come back as `Result`, never as a process exit.
-- **A scheduling runtime for Metal and the Neural Engine** (planned). How GPU work from several models and
+- **A scheduling runtime for Metal and the Neural Engine** (started). How GPU work from several models and
   requests is queued and yields, and how data moves between MLX and Core ML, belongs in the library rather
-  than in every engine built on it.
+  than in every engine built on it. There now: a worker runs its work as tasks of steps by priority
+  (interactive, normal, background), with cancellation, and reads a long prompt as such a task in chunks of
+  a size or of a duration, so that a request someone waits for gets in between them.
 
 Status: early. What is there: the build of the pinned core, raw bindings (`mlx-rt-sys`), and the safe API
 (`mlx-rt`) up to what a language model's forward pass needs: arrays, error handling, the operations, weight
 loading, compiled functions (`mx.compile`), a worker thread that owns a model's arrays and takes jobs
 from other threads, and helpers for loading a model from a checkpoint: its arrays as a tree, and linear
 and embedding layers that read plain or quantized weights as the checkpoint has them. An example outside the library, `examples/qwen35`, runs a real model with it and is
-checked against mlx-lm. The scheduling runtime is not started. See [docs/design.md](docs/design.md) for where it is going.
+checked against mlx-lm. The scheduling runtime has its first part: priorities between the steps of tasks on
+a worker, cancellation, and chunked prefill (`Task`, `Priority`, `Prefill`; what the order promises and what
+it does not is in the documentation of `Worker`). See [docs/design.md](docs/design.md) for where it is going.
 
 Not affiliated with Apple or the MLX project. The crates are `mlx-rt` and `mlx-rt-sys`. The crate named `mlx-rs` on crates.io is a different,
 existing project (oxiglade/mlx-rs).
@@ -52,7 +56,8 @@ that case with thinking switched off (no Jinja), greedy decoding only, text only
 
 The same package has `sched_bench`, which measures on that model what the scheduling runtime's design
 depends on: how long decode steps and prefill chunks are, what shorter ones cost, and what two threads on
-the GPU do to each other. See [docs/sched-bench.md](docs/sched-bench.md).
+the GPU do to each other; and how long a request waits behind a long prompt through the scheduler. See
+[docs/sched-bench.md](docs/sched-bench.md).
 
 ## License
 

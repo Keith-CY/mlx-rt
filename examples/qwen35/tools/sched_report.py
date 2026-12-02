@@ -37,6 +37,15 @@ def threshold(value):
     return "default" if value is None else str(value)
 
 
+def sched_name(label):
+    """`t300` and `t300:256:1024` as targets, a number as a fixed size; see `--sched-sizes`."""
+    if not label.startswith("t"):
+        return f"chunks of {label}"
+    parts = label[1:].split(":")
+    tokens = f"{parts[1]}-{parts[2]}" if len(parts) == 3 else "128-2048"
+    return f"target {parts[0]} ms ({tokens} tokens)"
+
+
 def main(path):
     records = [json.loads(line) for line in open(path) if line.strip()]
 
@@ -284,6 +293,64 @@ def main(path):
                 r["arrived_after_background"],
             ]
             for r in of("TTFT", "summary")
+        ],
+    )
+
+    for r in of("SCHED", "probe-alone"):
+        print(f"\nInteractive request alone, as a task: first token after {spread(r['ttft_ms'])} ms, median (p95).")
+    alone = {r["size"]: r for r in of("SCHED", "background-alone")}
+    table(
+        "Background prefill through the scheduler, alone",
+        [
+            "chunking",
+            "tokens/s",
+            "seconds",
+            "tokens per chunk, median (range)",
+            "ms per step, median (p95)",
+            "slowest step, ms",
+            "peak memory, MiB",
+        ],
+        [
+            [
+                sched_name(r["size"]),
+                f"{r['tokens_per_s']:.0f}",
+                r["seconds"],
+                f"{r['chunk_tokens']['median']:.0f} ({r['chunk_tokens']['min']:.0f}-{r['chunk_tokens']['max']:.0f})",
+                spread(r["step_ms"]),
+                r["step_ms"]["max"],
+                f"{r['peak_mib']:.0f}",
+            ]
+            for r in alone.values()
+        ],
+    )
+    table(
+        "Time to first token of an interactive task arriving during a background prefill task",
+        [
+            "background prefill",
+            "arrivals",
+            "first token after, ms: median",
+            "p95",
+            "max",
+            "waited for its step, ms: median (p95)",
+            "background alone, s",
+            "background with the request, s, median",
+            "result as alone, of those with its chunks",
+            "arrived too late",
+        ],
+        [
+            [
+                sched_name(r["size"]),
+                r["ttft_ms"]["n"],
+                r["ttft_ms"].get("median", "-"),
+                r["ttft_ms"].get("p95", "-"),
+                r["ttft_ms"].get("max", "-"),
+                spread(r["queued_ms"]),
+                r["background_seconds_alone"],
+                r["background_seconds"].get("median", "-"),
+                f"{r['identical_with_same_chunks']} of {r['same_chunks']}",
+                r["arrived_after_background"],
+            ]
+            for r in of("SCHED", "summary")
         ],
     )
 
