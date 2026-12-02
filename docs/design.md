@@ -387,4 +387,147 @@ Issues other projects hit, and what is done about each here:
      memory on the Neural Engine; a lane in front of Core ML that orders Neural Engine requests by
      priority with a limit in flight; Core ML's GPU units once there is a way to order their work.
      Not planned for now: flexible and enumerated shapes, `MLState` (its buffers are Core ML's),
-     batch predictions (backings are ignored there), and Core AI (macOS 27, Swift only).
+     and batch predictions (backings are ignored there). Core AI is milestone 7.
+7. Planned: Core AI models on MLX arrays, beside Core ML. Core AI is the framework Apple
+   introduced at WWDC26 for neural networks on the CPU, GPU and Neural Engine (session 324, "Meet
+   Core AI", developer.apple.com/videos/play/wwdc2026/324; documentation at
+   developer.apple.com/documentation/coreai). What follows separates what Apple's documentation
+   says from what is inferred from it; the inferences are the open questions at the end.
+   - What the documentation says.
+     - Availability: macOS 27.0 (iOS, iPadOS, Mac Catalyst, tvOS, visionOS and watchOS 27.0 too).
+       The reference exists in Swift only; Core ML's pages have an Objective-C variant, Core AI's
+       do not.
+     - Core ML is not deprecated on macOS 27: no Core ML symbol carries a deprecation, and its
+       overview now ends "If your app integrates AI models using the latest architectures and
+       inference techniques, see Core AI", while Core AI's overview sends "model types other than
+       neural networks, such as decision trees" to Core ML. So milestone 6 stays, and is the only
+       route before macOS 27.
+     - Models: `AIModel(contentsOf:options:)` loads a `.aimodel` (a portable directory) or an
+       `.aimodelc` (compiled ahead of time by `xcrun coreai-build compile`, one per device
+       architecture, named after `AIModel.deviceArchitectureName`). Loading specializes the
+       model for the device and caches the result in `AIModelCache.default`, "the shared cache
+       scoped to your app bundle"; `AIModelCache.model(for:options:)` returns a cached one or
+       `nil` without specializing, `AIModel.specialize` specializes without loading, bookmarks
+       survive deleting the source. A model holds one or more named `InferenceFunction`s, which
+       own the weights and intermediate buffers, are `Sendable` and may run from several tasks at
+       once. Inputs and outputs may have dynamic dimensions (`?`); `expectFrequentReshapes`
+       skips the per-shape optimization for a sequence that grows by one token.
+     - Making models: `coreai-torch` (PyPI, Python 3.11 or later, PyTorch 2.8 or later) converts a
+       `torch.export` program; `coreai-core` (PyPI 1.0.0, wheels for macOS 26 arm64 and Linux
+       x86_64, Python 3.11 to 3.15, no PyTorch) builds a graph directly and saves an `.aimodel`
+       (apple.github.io/coreai-torch, "Constructing a CoreAI Graph"), and has a runtime of its own
+       in the package that runs on the CPU only ("the in-package Core AI runtime doesn't support
+       delegates"; the system's is used on macOS with `USE_OS_COREAI=1`). `coreai-opt` compresses
+       PyTorch models before conversion. No document describes loading or converting an
+       `.mlpackage` or `.mlmodelc`.
+     - Values: `NDArray` owns its memory (row-major by default, any strides, an
+       `InterleaveLayout`); element types include Float16, BFloat16, Float32, the 8- and 4-bit
+       floats and integers from 1 to 128 bits. Over memory it does not own there are views:
+       `NDArray.RawView` and `MutableRawView` over a `RawSpan`, an `MTLBuffer` ("must have `shared`
+       storage mode"; byte offset, shape, strides) or a locked `IOSurface`. They are
+       non-escapable and "unsafe": the caller keeps everyone else off the memory while a view
+       lives. Over plain virtual memory "you may incur a copy of the view into the required memory
+       primitive if it cannot be toll-free converted". No alignment is stated.
+     - Running: `InferenceFunction.run(inputs:states:outputViews:) async throws`. Inputs are
+       `NDArray`s or views (`InferenceFunction.Inputs`); outputs either come back as new arrays,
+       row-major and contiguous, or are written into views the caller passes (`outputViews`);
+       states are views "read, and updated in-place during inference", which is how a KV cache is
+       carried (session 324). `NDArrayDescriptor.preferredStrides` are "the strides that avoid
+       data layout transformations during inference"; other strides are accepted at the price of
+       a copy.
+     - Compute units: `SpecializationOptions.default` (all units, chosen for the lowest
+       latency), `.cpuOnly`, or `init(preferredComputeUnitKind:)`, which falls back to the other
+       allowed units for operations the preferred one cannot run. `allowedComputeUnitKinds` is
+       read-only. There is no "CPU and Neural Engine" set as in Core ML.
+     - Metal: `ComputeStream(commandQueue:)` "will encode its work to the provided command
+       queue", and `InferenceFunction.encode(inputs:states:outputViews:to:)` puts an inference on a
+       stream and returns `AsyncValue`s, futures that later encodes take as inputs and that are
+       awaited to read the result; `AsyncValue(unsafeBuffer:...)` and `AsyncMutableValue` wrap
+       a shared `MTLBuffer` the same way. `ComputeStream.currentWorkCompleted()` waits for what
+       was encoded.
+     - Nothing is said about cancelling an inference, or about whether Core AI copied an input.
+   - What it would change here, if the open questions below come out right:
+
+     | | Milestone 6, Core ML | Core AI |
+     |---|---|---|
+     | Inputs | `MLMultiArray` over a pinned array's memory | A view over the pinned array's own `MTLBuffer`: MLX allocates shared buffers (`vendor/mlx/mlx/backend/metal/allocator.cpp`), so no address or page condition |
+     | Outputs | A backing Core ML may ignore; detected by identity | `outputViews` over a buffer from MLX's allocator, made an array afterwards; whether Core AI may still write elsewhere is not documented |
+     | KV cache | `MLState`, whose buffers are Core ML's (left out) | States as views over MLX buffers, so a cache can be MLX arrays that both sides use |
+     | GPU | Left out: its work is outside the worker's order and the `Gate` | Possibly allowed: work encoded on the worker's own command queue, inside a step |
+     | Neural Engine without the GPU | `CpuAndNeuralEngine` | Not expressible; only CPU alone, a preference, or all |
+     | Copy report | Host copies, and whether the backing was used | Host copies, and whether the strides were the preferred ones; nothing about copies inside Core AI |
+
+   - Goals: run a Core AI function as a step of a task on a `Worker`, with the same promises as
+     milestone 6: arrays stay on the worker, inputs pinned until Core AI lets go, the wait is a
+     `Step::Wait`, a report of what was copied; states that are MLX arrays; Core AI's GPU work
+     inside the order of steps and the `Gate`, or no GPU; on macOS before 27, or without the
+     feature, Core ML as before.
+   - The shim. A Swift file, `runtime/src/coreai.swift`, behind C functions in
+     `mlx/rt/coreai.h`, named like milestone 6's: `mlx_rt_coreai_available` (macOS 27 or later
+     at run time, checked with `#available`), `_available_units`, `_model_load` (path, units,
+     cache directory) / `_free` / `_functions`, `_function_load` / `_free` / `_inputs` /
+     `_outputs` / `_states` / `_descriptor` (shape, element type, preferred strides, dynamic
+     dimensions), `_prediction_new` / `_set_input` / `_set_output` / `_set_state` / `_start` /
+     `_done` / `_output` / `_free`, and `_encode` for the ordered GPU path. The memory functions
+     take an `MTLBuffer` and a byte offset that `array.cpp` takes from the pinned array; Swift gets
+     the buffer as an unretained pointer and builds the `RawView`s inside the task that runs,
+     because views are non-escapable and cannot be kept between C calls. `@_cdecl` functions are
+     synchronous: `_start` starts a `Task` that awaits `run` and calls a C completion (function
+     pointer and context, as milestone 6's) that sets a flag and wakes the step. What crosses into
+     the task is wrapped in `@unchecked Sendable` structs of plain pointers; the model and the
+     function are `Sendable` already. Swift errors become the runtime's error strings.
+   - Building. CMake's Makefile generator, which the `cmake` crate uses, does not compile Swift,
+     so `mlx-rt-sys`'s build script runs `swiftc -parse-as-library -emit-library -static`
+     itself and links the result with the Swift runtime of the OS (`/usr/lib/swift`). The
+     feature is `coreai`, off by default, because it needs the macOS 27 SDK (Xcode 27); the
+     deployment target stays macOS 14, every Core AI call sits under `#available(macOS 27, *)`,
+     and the framework is linked weakly, so one binary runs on older systems and reports Core AI
+     unavailable there. In Rust, `mlx_rt::coreai` mirrors `mlx_rt::coreml` (`Model::load`,
+     `Function`, `predict` returning a `Prediction` to wait for, `Outputs` with a `Report`), and a
+     small `neural::Model` takes an `.aimodel` and an `.mlpackage` of the same model and uses
+     the first that loads: Core AI when it is available, Core ML otherwise. The formats differ, so
+     the fallback needs both files; there is no conversion between them.
+   - Compute units, in two steps. First `CpuOnly` alone, and `All` only through the ordered path:
+     the inference encoded with `encode` on a `ComputeStream` made over the command queue of the
+     worker's MLX stream (reachable from MLX's current command buffer), inside a step that holds
+     the `Gate`, after MLX's pending work has been committed, and the step waiting on the result as
+     a `Step::Wait`. A preferred Neural Engine is offered only once the measurements say where its
+     fallback work runs.
+   - Open questions, each to be answered on the machine with a Neural Engine before the API is
+     fixed:
+     1. Does Core AI keep to the views it is given: are inputs read and outputs and states written
+        at the `MTLBuffer`s passed, or copied? The Core AI instrument's data and a test that
+        compares addresses (as milestone 6's) should tell.
+     2. With a `ComputeStream` over the worker's queue, does all of Core AI's GPU work go to that
+        queue, and how is Neural Engine work ordered against it? Does `run`, without a stream, use a
+        queue of its own? MLX's buffers are created with untracked hazards, so Core AI must not read
+        them before MLX's writes complete; the shim commits and waits first unless the answer
+        allows less.
+     3. Where does specialization cache for a program that is not an app bundle, and how long
+        does it take for a small and a large model; is an `.aimodelc` from `coreai-build` worth
+        shipping?
+     4. What does cancelling the Swift task do to a running inference? Until known, as with Core
+        ML: the inference runs to its end and lets go of its inputs then.
+     5. Is a function safe to run from two workers at once with different states (the
+        documentation says a function may run from several tasks)?
+     6. Are the preferred strides of common models row-major? If not, inputs are copied on the GPU
+        into the preferred layout before, and reported as such.
+     7. What units does the hosted runner's virtual machine report?
+   - Tests. CI: a job on GitHub's `xcode-27` runner (an arm64 virtual machine with macOS 27.0.1,
+     Xcode 27.0 to 27.2, Rust 1.100 and Python 3.15, per actions/runner-images) builds with
+     `coreai`, prints the units Core AI reports (`tools/coreai_devices.swift`), makes a small
+     model with `tools/make_coreai_model.py` (pinned `coreai-core`, no PyTorch, nothing
+     checked in) and runs the CPU-only tests: values against the formulas, the report,
+     outputs and states written into MLX arrays, errors for wrong shapes and types, a waiting
+     task with a background task beside it, cancelling while an inference runs, and Core AI
+     reported unavailable when the shim is told to act as on an older system. The `macos-15` job
+     goes on building without the feature, and with `coreai` it must fail clearly, not link
+     wrongly. The reference values can also come from `coreai-core`'s own runtime. By hand, on
+     the Mac with macOS 27 and a Neural Engine: the tests named `ane_` and a `coreai_bench` with
+     the same model through Core ML and Core AI — time to load the first time and from the cache,
+     steady-state inference, copies seen in a trace, a decode-shaped MLX step alone and beside an
+     inference with the GPU allowed through the ordered path, and the answers to the questions
+     above.
+   - Not in this milestone: images (`CVPixelBuffer` values), `LanguageModelSession` and the
+     Foundation Models framework, Core AI's custom Metal kernels, compression (`coreai-opt`), and
+     downloading or choosing `.aimodelc` files per architecture.
