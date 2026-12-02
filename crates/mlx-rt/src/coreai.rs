@@ -94,7 +94,8 @@ pub fn is_available() -> bool {
     unsafe { sys::mlx_rt_coreai_available() }
 }
 
-/// For tests: makes the bridge act as on a system without Core AI (`true`), or as the system is.
+/// For tests: makes the bridge act, on the calling thread only, as on a system without Core AI
+/// (`true`), or as the system is.
 #[doc(hidden)]
 pub fn act_unavailable(unavailable: bool) {
     unsafe { sys::_mlx_rt_coreai_act_unavailable(unavailable) }

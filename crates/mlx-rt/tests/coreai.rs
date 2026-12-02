@@ -15,11 +15,11 @@
 //! python3 -m venv ca && ca/bin/pip install coreai-core==1.0.0 numpy==2.5.5
 //! ca/bin/python tools/make_coreai_model.py target/coreai
 //! MLX_RT_COREAI_TEST_MODEL=target/coreai/tiny.aimodel \
-//!     cargo test -p mlx-rt --features coreai --test coreai -- --ignored ane_ --nocapture --test-threads=1
+//!     cargo test -p mlx-rt --features coreai --test coreai -- --ignored ane_ --nocapture
 //! ```
 //!
-//! One at a time (`--test-threads=1`): one test makes the bridge act as on an older system, which
-//! every other test would see meanwhile.
+//! The tests that make the bridge act as on an older system do so on their own thread only, so the
+//! tests may run in parallel.
 #![cfg(feature = "coreai")]
 
 use std::path::PathBuf;
