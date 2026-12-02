@@ -115,3 +115,34 @@ jobs:
       - name: Cache statistics
         if: always()
         run: if command -v sccache > /dev/null; then sccache --show-stats; fi
+
+  coreai:
+    name: Core AI (macOS 27)
+    runs-on: xcode-27
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Probe
+        run: |
+          sw_vers; xcodebuild -version; ls /Applications | grep -i xcode || true
+          sysctl -n machdep.cpu.brand_string hw.ncpu hw.memsize
+          SDK=$(xcrun --sdk macosx --show-sdk-path); echo "$SDK"
+          ls "$SDK/System/Library/Frameworks" | grep -i -E "coreai|ml" || true
+          find "$SDK/System/Library/Frameworks/CoreAI.framework" -name "*.swiftinterface" | head
+          mkdir -p probe
+          for f in $(find "$SDK/System/Library/Frameworks/CoreAI.framework" -name "arm64e-apple-macos.swiftinterface"); do cp "$f" probe/CoreAI.swiftinterface; done
+          find "$SDK/System/Library/Frameworks/CoreAI.framework" -maxdepth 3 | head -50
+          which swiftc; swiftc --version
+          ls /usr/lib/swift | head; ls $(dirname $(xcrun -f swiftc))/../lib/swift/macosx | head -40 || true
+          python3 --version || true
+          python3 -m pip install coreai-core 2>&1 | tail -3 || true
+          python3 -m pip show -f coreai-core | head -80 || true
+          xcrun --find coreai-build || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: probe
+          path: probe
