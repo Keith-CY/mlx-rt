@@ -29,8 +29,9 @@
 //!   place or a Float32 input converted first.
 //! - `beside`: a decode-like step on the GPU (a chain of matrix-vector products over about 1 GB of
 //!   Float16 weights, memory-bound as a decode step is) alone, then with the encoder predicting in
-//!   a loop on the same worker through `Step::Wait`, on the CPU and Neural Engine; and the
-//!   encoder's own time alone and beside the decode.
+//!   a loop at the same priority, on the CPU and Neural Engine, on the same worker through
+//!   `Step::Wait` and on a worker of its own; and the encoder's own time alone and beside the
+//!   decode (on the same worker that is the time until the worker reads the prediction).
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -265,6 +266,7 @@ fn decode_step(weights: &[Array], x: &Array) -> Result<Array> {
 fn beside(model: &Path, reps: usize) -> Result<()> {
     let path = compiled(model, "beside")?;
     let worker = Worker::spawn("coreml_bench")?;
+    let other = Worker::spawn("coreml_bench encoder")?;
     // 32 layers of 4096 x 4096 Float16: 1 GB read per step
     let weights = worker.own(|| {
         let weights = (0..32)
@@ -273,7 +275,7 @@ fn beside(model: &Path, reps: usize) -> Result<()> {
         mlx_rt::eval_all(&weights.iter().collect::<Vec<_>>())?;
         Ok(weights)
     })?;
-    let decode = |label: &'static str| -> Result<()> {
+    let decode = |fields: &str| -> Result<()> {
         let weights = weights.clone();
         let mut samples = Vec::new();
         let mut n = 0;
@@ -287,15 +289,17 @@ fn beside(model: &Path, reps: usize) -> Result<()> {
             n += 1;
             Ok(if n < reps { Step::More } else { Step::Done(std::mem::take(&mut samples)) })
         });
-        record("decode_step", &format!("\"beside\":\"{label}\""), task.wait()?);
+        record("decode_step", fields, task.wait()?);
         Ok(())
     };
-    let encoder = |units: ComputeUnits, stop: Arc<AtomicBool>, limit: usize| -> Result<Task<Vec<f64>>> {
+    let encoder = |on: &Worker, units: ComputeUnits, stop: Arc<AtomicBool>, limit: usize| -> Result<Task<Vec<f64>>> {
         let loaded = Model::load(&path, units)?;
         let mut pending: Option<(Prediction, Instant)> = None;
         let mut x = None;
         let mut samples = Vec::new();
-        Ok(worker.spawn_task(Priority::Normal, move |cx| {
+        // the decode's priority: a task of a lower one starts no step while the decode has steps to
+        // run, so it would start one prediction and read it only after the decode had ended
+        Ok(on.spawn_task(Priority::Interactive, move |cx| {
             if let Some((prediction, start)) = pending.take() {
                 let mut outputs = prediction.finish(cx)?;
                 outputs.take(&loaded.outputs()[0].name)?.eval()?;
@@ -316,15 +320,20 @@ fn beside(model: &Path, reps: usize) -> Result<()> {
             Ok(Step::Wait(wait))
         }))
     };
-    decode("nothing")?;
+    decode("\"beside\":\"nothing\"")?;
     for units in UNITS {
-        let alone = encoder(units, Arc::new(AtomicBool::new(false)), reps)?.wait()?;
+        let alone = encoder(&worker, units, Arc::new(AtomicBool::new(false)), reps)?.wait()?;
         record("encoder", &format!("\"units\":\"{}\",\"beside\":\"nothing\"", units_name(units)), alone);
-        let stop = Arc::new(AtomicBool::new(false));
-        let running = encoder(units, stop.clone(), usize::MAX)?;
-        decode(units_name(units))?;
-        stop.store(true, Ordering::SeqCst);
-        record("encoder", &format!("\"units\":\"{}\",\"beside\":\"decode\"", units_name(units)), running.wait()?);
+        // on the decode's worker, a prediction is read at the step after the decode step it ran
+        // beside, so the encoder's time is the decode's; on a worker of its own, it is the encoder's
+        for (on, place) in [(&worker, "same"), (&other, "other")] {
+            let stop = Arc::new(AtomicBool::new(false));
+            let running = encoder(on, units, stop.clone(), usize::MAX)?;
+            decode(&format!("\"beside\":\"{}\",\"worker\":\"{place}\"", units_name(units)))?;
+            stop.store(true, Ordering::SeqCst);
+            let fields = format!("\"units\":\"{}\",\"beside\":\"decode\",\"worker\":\"{place}\"", units_name(units));
+            record("encoder", &fields, running.wait()?);
+        }
     }
     Ok(())
 }
