@@ -2,6 +2,10 @@
 # as errors, and the tests of the whole workspace, the ones that compute on the GPU included. The
 # runner is a virtual machine whose GPU is a virtual Metal device; MLX runs on it.
 #
+# The Core ML tests (crates/mlx-rt/tests/coreml.rs) run here with a model made in a step before
+# them. The runner reports no Neural Engine (the first step prints what Core ML sees), so a model
+# loaded for the CPU and the Neural Engine runs on the CPU.
+#
 # What this does not cover:
 # - `rope_matches_python` in crates/mlx-rt/tests/parity.rs, which is skipped. On the runner's GPU
 #   one of its cases (offset 100) differs from the Python reference by 1.4e-5, where the test
@@ -9,6 +13,8 @@
 #   pass there unchanged.
 # - The Qwen3.5 example against a real checkpoint (`qwen35 --check`, parity with mlx-lm): it
 #   needs the 9B model. Its tests on the small model in the repository do run.
+# - Anything the Neural Engine does: the tests named `ane_*` are ignored here, and the Core ML
+#   measurements (crates/mlx-rt/examples/coreml_bench.rs) are built but not run.
 # - Speed, release builds, the minimum supported Rust version (the runner's stable is used), and
 #   macOS versions other than the runner's.
 #
@@ -42,6 +48,11 @@ jobs:
         with:
           submodules: recursive
 
+      # Whether this machine has a Neural Engine decides what the Core ML tests below can show: on
+      # a virtual machine without one, Core ML runs models loaded for the Neural Engine on the CPU.
+      - name: Compute devices Core ML reports
+        run: swift tools/coreml_devices.swift
+
       - name: Toolchain
         run: |
           rustup toolchain install stable --profile minimal --component rustfmt,clippy
@@ -54,6 +65,18 @@ jobs:
 
       - name: Format
         run: cargo fmt --all --check
+
+      # The Core ML tests' model, made from tools/make_coreml_model.py with a pinned coremltools
+      # rather than kept in the repository as a binary.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Core ML test model
+        run: |
+          python -m pip install --quiet coremltools==8.3.0 numpy==1.26.4
+          python tools/make_coreml_model.py "$RUNNER_TEMP/coreml"
+          echo "MLX_RT_COREML_TEST_MODEL=$RUNNER_TEMP/coreml/tiny.mlpackage" >> "$GITHUB_ENV"
 
       # The compiler cache holds the objects of MLX and mlx-c and of the Rust dependencies. A
       # fresh checkout gives every source file a new time stamp, so keeping the build directory
@@ -77,6 +100,10 @@ jobs:
 
       - name: Test
         run: cargo test --workspace --no-fail-fast -- --skip rope_matches_python
+
+      # The library without the Core ML bridge (`default-features = false`) builds, without warnings
+      - name: Without Core ML
+        run: cargo clippy -p mlx-rt --all-targets --no-default-features -- -D warnings
 
       # sccache is there only if the job got as far as installing it
       - name: Cache statistics

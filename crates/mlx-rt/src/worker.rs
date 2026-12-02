@@ -1249,7 +1249,7 @@ impl<'a> Cx<'a> {
     /// once it is done with the memory; the value is then dropped on the worker as any other.
     /// Until then the worker does not end: dropping the [`Worker`] waits for it. If the worker
     /// thread ends otherwise, the value is leaked rather than dropped, so the memory stays valid.
-    #[allow(dead_code)]
+    #[cfg_attr(not(feature = "coreml"), allow(dead_code))]
     pub(crate) fn pin<S: 'static>(&mut self, value: S) -> Owned<S> {
         self.shared.lock().pins += 1;
         self.keep(value, true)

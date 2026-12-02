@@ -9,6 +9,12 @@ repository.workspace = true
 links = "mlxc"
 build = "build.rs"
 
+[features]
+default = ["coreml"]
+# The Core ML bridge of the runtime layer (runtime/src/coreml.mm); links Core ML, CoreVideo and
+# IOSurface
+coreml = []
+
 [build-dependencies]
 bindgen = "0.72"
 cmake = "0.1"

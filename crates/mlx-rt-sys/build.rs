@@ -1,4 +1,10 @@
-//! Builds MLX and mlx-c from the sources pinned in `vendor/` and generates the raw bindings.
+//! Builds MLX and mlx-c from the sources pinned in `vendor/`, with this library's runtime layer
+//! (`runtime/`) compiled into the mlx-c library, and generates the raw bindings of both.
+//!
+//! The runtime layer is C++ and Objective-C++ with a C interface of its own (`mlx/rt/*.h`), for what
+//! mlx-c does not offer: wrapping memory MLX does not own with a report of whether it was copied,
+//! and, with the `coreml` feature, Core ML models whose inputs and outputs are MLX arrays. That
+//! feature links the Core ML, CoreVideo and IOSurface frameworks.
 //!
 //! MLX_METAL_JIT is on: MLX compiles its templated Metal kernels the first time each is used and the
 //! system caches them, so the shader library built here stays small.
@@ -15,10 +21,13 @@ fn main() {
     }
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed={}", root.join("patches").display());
+    println!("cargo:rerun-if-changed={}", root.join("runtime").display());
+    let coreml = env::var_os("CARGO_FEATURE_COREML").is_some();
 
     // mlx-c is built from a patched copy, so the submodule's working tree stays clean
     let out = PathBuf::from(env::var("OUT_DIR").unwrap());
     let mlx_c = patched_copy(&mlx_c, &root.join("patches/mlx-c"), &out.join("mlx-c"));
+    with_runtime(&root.join("runtime"), &mlx_c);
     println!("cargo:rerun-if-changed={}", mlx_c.join("mlx/c").display());
     println!("cargo:rerun-if-env-changed=MLX_RS_METAL_JIT");
 
@@ -35,6 +44,7 @@ fn main() {
         .define("MLX_BUILD_PYTHON_STUBS", "OFF")
         .define("MLX_USE_CCACHE", "OFF")
         .define("CMAKE_OSX_DEPLOYMENT_TARGET", "14.0")
+        .define("MLX_RT_COREML", if coreml { "ON" } else { "OFF" })
         .profile("Release")
         .build();
 
@@ -46,12 +56,25 @@ fn main() {
     for framework in ["Metal", "Foundation", "QuartzCore", "Accelerate", "IOKit"] {
         println!("cargo:rustc-link-lib=framework={framework}");
     }
+    // the Core ML bridge; CoreVideo and IOSurface are for Float16 buffers that Core ML hands to the
+    // Neural Engine without a copy
+    if coreml {
+        for framework in ["CoreML", "CoreVideo", "IOSurface"] {
+            println!("cargo:rustc-link-lib=framework={framework}");
+        }
+    }
     // where the shader library ended up, for crates above to pass to mlx_metal_set_metallib_path
     println!("cargo:root={}", dst.display());
 
-    let bindings = bindgen::Builder::default()
-        .header(mlx_c.join("mlx/c/mlx.h").to_str().unwrap())
+    let mut builder = bindgen::Builder::default()
+        // mlx-c's header, and the runtime layer's
+        .header(mlx_c.join("runtime/mlx/rt/rt.h").to_str().unwrap())
         .clang_arg(format!("-I{}", mlx_c.display()))
+        .clang_arg(format!("-I{}", mlx_c.join("runtime").display()));
+    if coreml {
+        builder = builder.clang_arg("-DMLX_RT_COREML");
+    }
+    let bindings = builder
         .allowlist_function("mlx_.*")
         .allowlist_function("_mlx_.*")
         .allowlist_type("mlx_.*")
@@ -59,8 +82,19 @@ fn main() {
         .default_enum_style(bindgen::EnumVariation::Rust { non_exhaustive: false })
         .parse_callbacks(Box::new(bindgen::CargoCallbacks::new()))
         .generate()
-        .expect("bindgen over mlx/c/mlx.h");
+        .expect("bindgen over mlx/rt/rt.h");
     bindings.write_to_file(out.join("bindings.rs")).unwrap();
+}
+
+/// Puts the runtime layer into the copy of mlx-c at `mlx_c`, built into its library by
+/// `runtime/runtime.cmake`.
+fn with_runtime(runtime: &std::path::Path, mlx_c: &std::path::Path) {
+    use std::io::Write;
+    use std::process::Command;
+    let copied = Command::new("cp").arg("-R").arg(runtime).arg(mlx_c.join("runtime")).status().expect("cp");
+    assert!(copied.success(), "copying {} failed", runtime.display());
+    let mut lists = std::fs::OpenOptions::new().append(true).open(mlx_c.join("CMakeLists.txt")).unwrap();
+    writeln!(lists, "\ninclude(${{CMAKE_CURRENT_LIST_DIR}}/runtime/runtime.cmake)").unwrap();
 }
 
 /// Copies `source` to `target` and applies every `*.patch` in `patches`, in name order.

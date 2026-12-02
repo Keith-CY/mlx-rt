@@ -7,8 +7,20 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+default = ["coreml"]
+# `mlx_rt::coreml`: Core ML models whose inputs and outputs are MLX arrays, for the Neural Engine.
+# Links the Core ML, CoreVideo and IOSurface frameworks. Turn it off with
+# `default-features = false`.
+coreml = ["mlx-rt-sys/coreml"]
+
 [dependencies]
-mlx-rt-sys = { path = "../mlx-rt-sys", version = "0.0.1" }
+mlx-rt-sys = { path = "../mlx-rt-sys", version = "0.0.1", default-features = false }
 # reads the quantization entry of a checkpoint's config.json; in tests, the listing of reference
 # cases in tests/parity.rs
 serde_json = "1"
+
+# the measurements of mlx_rt::coreml; see its first lines for how to run them
+[[example]]
+name = "coreml_bench"
+required-features = ["coreml"]
