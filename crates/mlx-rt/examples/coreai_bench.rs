@@ -294,6 +294,9 @@ fn predict(files: &Files, reps: usize) -> Result<()> {
     Ok(())
 }
 
+/// The time of each inference, the first report, and how long each call that started one took.
+type EncoderRun = (Vec<f64>, String, Vec<f64>);
+
 /// The encoder in a loop on `worker`, each inference awaited with `Step::Wait`, until `stop` or
 /// `limit` inferences: the time of each, the first report, and how long the call that starts each
 /// one blocked the worker.
@@ -303,7 +306,7 @@ fn encoder_task(
     stop: Arc<AtomicBool>,
     limit: usize,
     first_report: bool,
-) -> Result<Task<(Vec<f64>, String, Vec<f64>)>> {
+) -> Result<Task<EncoderRun>> {
     let output = output_name(&loaded);
     let mut pending: Option<(Running, Instant)> = None;
     let mut x = None;
