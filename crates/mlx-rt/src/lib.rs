@@ -31,7 +31,15 @@
 //! ([`Cx::yield_point`]) between two layers of a forward pass. [`Prefill`] reads a long prompt as
 //! such a task, in chunks of a size or of a duration ([`ChunkSize`]), with yield points or without.
 //! Workers behind one [`Gate`] keep that order among all their tasks, so that several workers can
-//! share the GPU. The [`Worker`] documentation says what the order promises and what it does not.
+//! share the GPU. A task that waits for work outside the worker, such as the Neural Engine, returns
+//! [`Step::Wait`] and lets other tasks run until a [`Waker`] puts it back in its line. The [`Worker`]
+//! documentation says what the order promises and what it does not.
+//!
+//! And for the Neural Engine: [`coreml`] runs Core ML models whose inputs and outputs are MLX
+//! arrays, handed over without a copy where the conditions allow and with a report of what was
+//! copied where they do not, from a worker's steps, blocking or with [`Step::Wait`]. It is the
+//! `coreml` cargo feature, on by default. [`Array::from_external`] wraps memory MLX does not own
+//! and says whether MLX copied it.
 //!
 //! And for loading a model: [`Params`] is a checkpoint's arrays as a tree that a model's loader
 //! takes from, with an account at the end of what was left; [`Linear`] and [`Embedding`] read a
@@ -39,9 +47,12 @@
 //! says; [`Parameters`] lists the arrays a model holds, with their names.
 mod array;
 mod compile;
+#[cfg(feature = "coreml")]
+pub mod coreml;
 mod dtype;
 mod error;
 mod eval;
+mod external;
 pub mod fast;
 mod gate;
 mod io;
@@ -53,6 +64,7 @@ mod prefill;
 mod quant;
 pub mod random;
 mod shape;
+mod wait;
 mod worker;
 
 pub use array::Array;
@@ -60,6 +72,7 @@ pub use compile::Compiled;
 pub use dtype::{Dtype, Element};
 pub use error::{Error, Result};
 pub use eval::{async_eval, eval_all, synchronize};
+pub use external::page_size;
 pub use gate::Gate;
 pub use io::{load_safetensors, save_safetensors, version};
 pub use layers::{Embedding, Linear};
@@ -68,6 +81,7 @@ pub use params::{Parameters, Params, QuantizationConfig};
 pub use prefill::{ChunkSize, Chunker, Prefill};
 pub use quant::{dequantize, quantize, quantized_matmul, Quantization};
 pub use shape::{concatenate, stack};
+pub use wait::{Wait, Waker};
 pub use worker::{
     Cx, Owned, Priority, Ref, RefMut, Step, Task, TaskControl, TaskMemory, Ticket, Worker, WorkerOptions,
 };

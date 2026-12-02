@@ -18,6 +18,7 @@ use crate::error::{Error, Result};
 use crate::eval::{eval_all, synchronize};
 use crate::gate::{Gate, Link};
 use crate::memory;
+use crate::wait::Wait;
 
 /// The number of priorities, and of lines of waiting tasks.
 pub(crate) const LINES: usize = 3;
@@ -39,6 +40,8 @@ struct Slot {
     writer: Option<usize>,
     /// The depths of the steps that have it borrowed to read it, one entry per borrow
     readers: Vec<usize>,
+    /// Kept for an engine outside the worker that reads its memory ([`Cx::pin`])
+    pinned: bool,
 }
 
 impl Slot {
@@ -90,6 +93,11 @@ pub enum Step<T> {
     More,
     /// The task has ended and this is its result, for [`Task::wait`].
     Done(T),
+    /// The task waits for work outside the worker, such as a prediction on the Neural Engine, and
+    /// has a next step once that work wakes it ([`Wait`]). Meanwhile it is in none of the lines,
+    /// so other tasks' steps run, whatever their priority; once woken it goes to the back of the
+    /// line of its priority. If it was woken before the step returned, it goes there at once.
+    Wait(Wait),
 }
 
 /// How a worker looks after memory, and whether it shares the GPU through a [`Gate`], for
@@ -182,7 +190,7 @@ impl Flags {
 }
 
 /// How a step left its task.
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug)]
 enum Outcome {
     /// The task has more steps
     More,
@@ -191,6 +199,8 @@ enum Outcome {
     /// The step was let in at a yield point and asked for a value that the step at this depth
     /// holds: it runs again once that step has returned
     Deferred(usize),
+    /// The task waits for work outside the worker, and has its next step once woken
+    Wait(Wait),
 }
 
 /// A task with its type of result hidden, as the queue holds it.
@@ -233,6 +243,7 @@ where
         let (shared, depth) = (cx.shared, cx.depth);
         let outcome = match catch_unwind(AssertUnwindSafe(|| step(cx))) {
             Ok(Ok(Step::More)) => return Outcome::More,
+            Ok(Ok(Step::Wait(wait))) => return Outcome::Wait(wait),
             Ok(Ok(Step::Done(value))) => Ok(value),
             Ok(Err(error)) => match error.lent_by() {
                 // held by a step this one was let in by: not this step's turn yet
@@ -258,6 +269,8 @@ struct Entry {
     flags: Arc<Flags>,
     /// `None` while one of its steps runs: the worker holds it then
     run: Option<Box<dyn Run>>,
+    /// The task waits for work outside the worker ([`Step::Wait`]) and is in no line
+    waiting: bool,
 }
 
 /// The tasks waiting for their next step, a line per priority, the most urgent first. Which lines
@@ -330,7 +343,12 @@ struct State {
     /// Values whose last handle was dropped, to drop before the next step
     releases: Vec<u64>,
     next_task: u64,
-    /// The worker was dropped: its thread ends once nothing is left to run
+    /// How many tasks wait for work outside the worker ([`Step::Wait`])
+    waiting: usize,
+    /// How many values are kept for an engine outside the worker that reads their memory
+    /// ([`Cx::pin`])
+    pins: usize,
+    /// The worker was dropped: its thread ends once nothing is left to run, to wait for and pinned
     stop: bool,
     /// The thread has ended, and its values with it
     ended: bool,
@@ -344,9 +362,26 @@ impl State {
             deferred: Vec::new(),
             releases: Vec::new(),
             next_task: 0,
+            waiting: 0,
+            pins: 0,
             stop: false,
             ended: false,
         }
+    }
+
+    /// Puts task `id`, which waits for work outside the worker, at the back of the line of its
+    /// priority. False if it does not wait: it has ended, was cancelled, or was put back already.
+    fn wake(&mut self, id: u64) -> bool {
+        let line = match self.tasks.get_mut(&id) {
+            Some(entry) if entry.waiting => {
+                entry.waiting = false;
+                entry.flags.priority().line()
+            }
+            _ => return false,
+        };
+        self.waiting -= 1;
+        self.lines.push_back(line, id);
+        true
     }
 
     /// Nothing to run, nothing to drop and no reason to end.
@@ -453,13 +488,27 @@ impl Shared {
 /// returned. So a step that can be let in somewhere should borrow what it needs before it changes
 /// anything, as the library's own tasks do.
 ///
+/// # Waiting for work outside the worker
+///
+/// A step that has started work elsewhere, such as a prediction on the Neural Engine
+/// ([`coreml::Model::predict`](crate::coreml::Model::predict)), returns [`Step::Wait`] with the
+/// [`Wait`] of that work instead of waiting for it. The task then leaves the lines: it is not picked,
+/// and the worker runs other tasks' steps, those of lower priorities included, so the GPU is not left
+/// idle while the Neural Engine works. When the work wakes it ([`Waker`](crate::Waker)), from
+/// whatever thread, the task goes to the back of the line of its priority, and from then on the rules
+/// below hold for it again. Its arrays stay on the worker throughout: the work outside gets memory
+/// and gives memory back, never an array.
+///
 /// # What priority means
 ///
 /// Promised:
 ///
 /// - Once [`Worker::spawn_task`] has returned, no step of a task with a lower priority starts
-///   before this task has ended, has been cancelled or has had its priority lowered. The same holds
-///   from the moment [`Task::set_priority`] raises a task.
+///   before this task has ended, has been cancelled or has had its priority lowered, except while it
+///   waits for work outside the worker ([`Step::Wait`]): from the step that returned `Step::Wait`
+///   until the work wakes it, other tasks' steps run, whatever their priority. The same holds from
+///   the moment [`Task::set_priority`] raises a task; a waiting task that is raised goes to the line
+///   of its new priority when it is woken.
 /// - At a yield point, a task of a higher priority than the yielding task that is waiting when the
 ///   yield point is reached starts its next step before the yielding step goes on, and so do the
 ///   steps of every other task of a higher priority, until none is left waiting. Tasks of the same
@@ -468,9 +517,15 @@ impl Shared {
 ///   before any further step that is not more urgent than it; meanwhile the yield points let in
 ///   only tasks more urgent than it.
 /// - A cancelled task runs no further step ([`Task::cancel`]). A step of it that is running when it
-///   is cancelled gets an error from its next yield point instead of going on.
+///   is cancelled gets an error from its next yield point instead of going on. A task cancelled
+///   while it waits for work outside the worker ends at once; that work runs on to its end, since
+///   Core ML has no way to stop a prediction, and what it was given is released when it ends.
 ///
 /// Not promised:
+///
+/// - Anything about the work outside the worker: when it ends, in which order the Neural Engine
+///   takes it, or what else uses the Neural Engine. A task that is woken waits for the running step
+///   to end or to reach a yield point, like any task that becomes runnable.
 ///
 /// - Any bound in time. A task that becomes runnable waits for the step that is running to end or
 ///   to reach a yield point, however long its author made it, and the GPU then still has whatever
@@ -503,9 +558,11 @@ impl Shared {
 /// A step that panics does not take the thread down: its task ends with an error that has the
 /// panic's message, and the other tasks carry on.
 ///
-/// Dropping the `Worker` lets every task already submitted run to its end, drops every [`Owned`]
-/// value still there (on the worker thread) and joins the thread. A task that never ends keeps the
-/// drop waiting; cancel it first. Dropped from a step of another worker behind the same [`Gate`], a
+/// Dropping the `Worker` lets every task already submitted run to its end, those that wait for work
+/// outside the worker included, drops every [`Owned`] value still there (on the worker thread) and
+/// joins the thread. It also waits until Core ML has let go of the memory of every array it was given
+/// to read: those arrays stay on the worker until then. A task that never ends keeps the drop
+/// waiting; cancel it first. Dropped from a step of another worker behind the same [`Gate`], a
 /// worker does not wait: that step holds the token its tasks need, and the thread ends on its own
 /// once they have run.
 ///
@@ -626,7 +683,7 @@ impl Worker {
         let refused = if state.ended {
             Some(run)
         } else {
-            state.tasks.insert(id, Entry { flags: flags.clone(), run: Some(run) });
+            state.tasks.insert(id, Entry { flags: flags.clone(), run: Some(run), waiting: false });
             state.lines.push_back(priority.line(), id);
             None
         };
@@ -740,6 +797,12 @@ impl Worker {
         Ticket { task: self.spawn_task(Priority::Normal, step) }
     }
 
+    /// How many values are kept for an engine outside the worker ([`Cx::pin`]).
+    #[cfg(test)]
+    pub(crate) fn pins(&self) -> usize {
+        self.shared.lock().pins
+    }
+
     /// An error on the worker's own thread, where waiting for another job would never end.
     fn outside(&self) -> Result<()> {
         if thread::current().id() == self.thread_id {
@@ -816,11 +879,30 @@ impl Drop for Ending<'_> {
     }
 }
 
+/// Leaks the pinned values still in the table when the worker thread ends, instead of dropping
+/// them: an engine outside the worker may still read their memory. The thread ends normally only
+/// once none is left; this is for a thread that ends otherwise.
+struct KeepPinned<'a>(&'a RefCell<Table>);
+
+impl Drop for KeepPinned<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut table) = self.0.try_borrow_mut() {
+            table.retain(|_, slot| {
+                if slot.pinned {
+                    std::mem::forget(slot.value.take());
+                }
+                !slot.pinned
+            });
+        }
+    }
+}
+
 /// The worker thread: runs steps until it is told to stop and nothing is left, then drops the
 /// values it still holds.
 fn work(shared: Arc<Shared>) {
     // dropped after `_ending`, when no handle can queue anything for the values any more
     let table = RefCell::new(Table::new());
+    let _pinned = KeepPinned(&table);
     let _ending = Ending(&shared);
     if let Some(gate) = &shared.gate {
         ON_GATE.with(|on| on.set(gate.gate()));
@@ -879,7 +961,9 @@ fn work(shared: Arc<Shared>) {
             step(&shared, &table, id, run, &flags, 0, LINES);
             continue;
         }
-        if state.stop {
+        // a task that waits for work outside the worker still has steps to run, and memory that an
+        // engine outside it still reads must not be given back
+        if state.stop && state.waiting == 0 && state.pins == 0 {
             break;
         }
         match shared.options.idle_clear {
@@ -931,9 +1015,13 @@ fn release(shared: &Shared, table: &RefCell<Table>, slots: Vec<u64>, all: bool) 
     if !kept.is_empty() {
         shared.lock().releases.extend(kept);
     }
+    let unpinned = gone.iter().filter(|slot| slot.pinned).count();
     for value in gone {
         // a panicking destructor is the value's own business; the thread carries on
         let _ = catch_unwind(AssertUnwindSafe(move || drop(value)));
+    }
+    if unpinned > 0 {
+        shared.lock().pins -= unpinned;
     }
 }
 
@@ -969,13 +1057,30 @@ fn step(
     let cancel = match outcome {
         Outcome::Ended => false,
         _ if flags.cancelled.load(Ordering::SeqCst) => true,
-        _ => {
+        outcome => {
             // the priority may have changed during the step
             let line = flags.priority().line();
             if let Some(entry) = state.tasks.get_mut(&id) {
                 entry.run = Some(run);
+                entry.waiting = matches!(outcome, Outcome::Wait(_));
                 match outcome {
                     Outcome::Deferred(holder) => state.deferred.push((holder, id)),
+                    Outcome::Wait(wait) => {
+                        state.waiting += 1;
+                        // the waker runs this on its own thread, after it has let go of the wait's lock
+                        let worker = Arc::downgrade(shared);
+                        let woken = move || {
+                            if let Some(shared) = worker.upgrade() {
+                                if shared.lock().wake(id) {
+                                    shared.wake.notify_one();
+                                }
+                            }
+                        };
+                        // woken before the step returned: back into its line at once
+                        if !wait.on_wake(Box::new(woken)) {
+                            state.wake(id);
+                        }
+                    }
                     _ => state.lines.push_back(line, id),
                 }
             }
@@ -1136,9 +1241,24 @@ impl<'a> Cx<'a> {
     /// and keep the handle in its closure: when the task ends or is cancelled, the closure goes,
     /// with it the handle, and the value is dropped on the worker.
     pub fn own<S: 'static>(&mut self, value: S) -> Owned<S> {
+        self.keep(value, false)
+    }
+
+    /// [`Cx::own`] for a value whose memory an engine outside the worker reads, such as an array
+    /// that Core ML reads in place. The engine holds the handle and drops it, on whatever thread,
+    /// once it is done with the memory; the value is then dropped on the worker as any other.
+    /// Until then the worker does not end: dropping the [`Worker`] waits for it. If the worker
+    /// thread ends otherwise, the value is leaked rather than dropped, so the memory stays valid.
+    #[cfg_attr(not(feature = "coreml"), allow(dead_code))]
+    pub(crate) fn pin<S: 'static>(&mut self, value: S) -> Owned<S> {
+        self.shared.lock().pins += 1;
+        self.keep(value, true)
+    }
+
+    fn keep<S: 'static>(&mut self, value: S, pinned: bool) -> Owned<S> {
         let slot = NEXT_SLOT.fetch_add(1, Ordering::Relaxed);
         let value: Rc<dyn Any> = Rc::new(value);
-        self.table.borrow_mut().insert(slot, Slot { value: Some(value), writer: None, readers: Vec::new() });
+        self.table.borrow_mut().insert(slot, Slot { value: Some(value), writer: None, readers: Vec::new(), pinned });
         Owned { handle: Arc::new(Handle { slot, shared: self.shared.clone() }), _kind: PhantomData }
     }
 
@@ -1436,6 +1556,7 @@ impl TaskControl {
                 None => return,
             };
             self.flags.cancelled.store(true, Ordering::SeqCst);
+            let waiting = entry.waiting;
             match entry.run.take() {
                 // a step of it is running: the worker ends it when the step returns; a step that waits at
                 // a yield point for the token of a gate asks for it again, to end soon
@@ -1448,14 +1569,21 @@ impl TaskControl {
                 Some(run) => {
                     state.tasks.remove(&self.id);
                     let id = self.id;
+                    // a task that waits for work outside the worker is in no line; that work runs on
+                    // to its end and wakes nothing
+                    if waiting {
+                        state.waiting -= 1;
+                    }
                     state.lines.remove(self.flags.priority().line(), id);
-                    state.deferred.retain(|&(_, waiting)| waiting != id);
+                    state.deferred.retain(|&(_, aside)| aside != id);
                     run
                 }
             }
         };
         // outside the lock: what the task held may hold handles, whose drop takes the lock
         let _ = catch_unwind(AssertUnwindSafe(move || run.cancel()));
+        // a worker that was dropped may have been waiting for this task
+        self.shared.wake.notify_one();
     }
 
     /// Moves the task to the line of `priority`, at its back. Moving it to the priority it has
@@ -1463,8 +1591,8 @@ impl TaskControl {
     /// the change takes effect when the step returns, and at the step's yield points.
     pub fn set_priority(&self, priority: Priority) {
         let mut state = self.shared.lock();
-        let queued = match state.tasks.get(&self.id) {
-            Some(entry) => entry.run.is_some(),
+        let (queued, waiting) = match state.tasks.get(&self.id) {
+            Some(entry) => (entry.run.is_some(), entry.waiting),
             None => return,
         };
         let before = self.flags.priority();
@@ -1473,9 +1601,10 @@ impl TaskControl {
         }
         self.flags.priority.store(priority.line() as u8, Ordering::SeqCst);
         let id = self.id;
-        // a task set aside goes to the line of its priority when it comes back
-        let aside = state.deferred.iter().any(|&(_, waiting)| waiting == id);
-        if queued && !aside {
+        // a task set aside, or waiting for work outside the worker, goes to the line of its priority
+        // when it comes back
+        let aside = state.deferred.iter().any(|&(_, deferred)| deferred == id);
+        if queued && !aside && !waiting {
             state.lines.remove(before.line(), id);
             state.lines.push_back(priority.line(), id);
         } else if let (false, Some(gate)) = (queued, &self.shared.gate) {
@@ -1691,5 +1820,60 @@ mod tests {
             });
             assert_eq!(task.wait().unwrap(), (false, evaluated, Duration::ZERO), "{priority:?}");
         }
+    }
+
+    /// Notes the thread it is dropped on.
+    struct Noted(Sender<ThreadId>);
+
+    impl Drop for Noted {
+        fn drop(&mut self) {
+            let _ = self.0.send(thread::current().id());
+        }
+    }
+
+    /// A value pinned on `worker`, as Core ML's inputs are, and where it will be dropped.
+    fn pinned(worker: &Worker) -> (Owned<Noted>, Receiver<ThreadId>) {
+        let (dropped, on) = channel();
+        let mut value = Some(Noted(dropped));
+        let pin = worker.spawn_task(Priority::Normal, move |cx| Ok(Step::Done(cx.pin(value.take().unwrap()))));
+        (pin.wait().unwrap(), on)
+    }
+
+    #[test]
+    fn a_pinned_value_whose_handle_goes_on_another_thread_is_dropped_on_the_worker() {
+        let worker = Worker::spawn("pins").unwrap();
+        let here = worker.run(|| Ok(thread::current().id())).unwrap();
+        let (pin, on) = pinned(&worker);
+        assert_eq!(worker.pins(), 1);
+        thread::spawn(move || drop(pin)).join().unwrap();
+        assert_eq!(on.recv().unwrap(), here);
+        // the count is settled before the next step
+        worker.run(|| Ok(())).unwrap();
+        assert_eq!(worker.pins(), 0);
+    }
+
+    #[test]
+    fn dropping_a_worker_waits_for_its_pinned_values() {
+        let worker = Worker::spawn("pins at the end").unwrap();
+        let here = worker.run(|| Ok(thread::current().id())).unwrap();
+        let (pin, on) = pinned(&worker);
+        let (release, released) = channel::<()>();
+        let holder = thread::spawn(move || {
+            released.recv().unwrap();
+            drop(pin);
+        });
+        let (ended, has_ended) = channel::<()>();
+        let dropper = thread::spawn(move || {
+            drop(worker);
+            ended.send(()).unwrap();
+        });
+        // an engine outside the worker still reads the value's memory: the worker does not end
+        assert!(has_ended.recv_timeout(Duration::from_millis(200)).is_err());
+        release.send(()).unwrap();
+        has_ended.recv().unwrap();
+        // dropped on the worker, not leaked
+        assert_eq!(on.recv().unwrap(), here);
+        holder.join().unwrap();
+        dropper.join().unwrap();
     }
 }
