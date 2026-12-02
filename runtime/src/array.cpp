@@ -8,6 +8,7 @@
 #include "internal.h"
 #include "mlx/c/private/array.h"
 #include "mlx/c/private/enums.h"
+#include "mlx/backend/metal/device.h"
 #include "mlx/mlx.h"
 
 namespace mx = mlx::core;
@@ -168,4 +169,67 @@ extern "C" int mlx_rt_array_new_external(
     MLX_RT_REPORT(e.what());
     return 1;
   }
+}
+
+namespace {
+
+// Runs `body`, turning an exception into a reported error.
+template <typename Body>
+int reported(Body&& body) {
+  try {
+    body();
+    return 0;
+  } catch (const std::exception& e) {
+    MLX_RT_REPORT(e.what());
+    return 1;
+  }
+}
+
+} // namespace
+
+extern "C" int mlx_rt_array_metal_buffer(void** buffer, size_t* offset, const mlx_array handle) {
+  return reported([&] {
+    mx::array& array = mlx_array_get_(handle);
+    if (!array.is_available()) {
+      throw mlx_rt::Failure("the array is not evaluated");
+    }
+    void* ptr = array.buffer().ptr();
+    if (ptr == nullptr) {
+      throw mlx_rt::Failure("the array has no Metal buffer");
+    }
+    *buffer = ptr;
+    *offset = static_cast<size_t>(array.offset());
+  });
+}
+
+extern "C" int mlx_rt_array_new_unwritten(mlx_array* res, const int* shape, int dim, mlx_dtype dtype) {
+  return reported([&] {
+    if (dim < 0 || (dim > 0 && shape == nullptr)) {
+      throw mlx_rt::Failure("no shape was given");
+    }
+    auto type = mlx_dtype_to_cpp(dtype);
+    size_t bytes = mx::size_of(type);
+    for (int d = 0; d < dim; ++d) {
+      if (shape[d] < 0) {
+        throw mlx_rt::Failure("a negative size in shape " + mlx_rt::shape_text(std::vector<int>(shape, shape + dim)));
+      }
+      bytes *= static_cast<size_t>(shape[d]);
+    }
+    mx::Shape sizes(shape, shape + dim);
+    mlx_array made = mlx_array_new_(mx::array(mx::allocator::malloc(bytes), std::move(sizes), type));
+    mlx_array_free(*res);
+    *res = made;
+  });
+}
+
+extern "C" int mlx_rt_gpu_queue(void** queue) {
+  return reported([&] {
+    auto stream = mx::default_stream(mx::Device::gpu);
+    mx::synchronize(stream);
+    auto* buffer = mx::metal::get_command_encoder(stream).get_command_buffer();
+    if (buffer == nullptr) {
+      throw mlx_rt::Failure("the GPU stream has no command buffer");
+    }
+    *queue = buffer->commandQueue();
+  });
 }

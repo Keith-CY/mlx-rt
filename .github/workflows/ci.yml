@@ -129,12 +129,12 @@ jobs:
         run: |
           SDK=$(xcrun --sdk macosx --show-sdk-path); echo "$SDK"
           mkdir -p probe
-          find "$SDK" -iname "*CoreAI*" -maxdepth 6 | head -40
-          for f in $(find "$SDK" -path "*CoreAI*" -name "arm64e-apple-macos.swiftinterface"); do n=$(echo "$f" | sed 's|.*/\([^/]*\)\.swiftmodule/.*|\1|'); cp "$f" "probe/$n.swiftinterface"; done
-          for f in $(find "$SDK" -path "*CoreAI*" -name "*.h" | head -50); do cp "$f" probe/; done
+          find -L "$SDK/" -name "*CoreAI*" 2>/dev/null | head -40
+          find -L "$SDK/" -name "arm64e-apple-macos.swiftinterface" -path "*CoreAI*" 2>/dev/null | while read -r f; do n=$(basename "$(dirname "$f")" .swiftmodule); cp "$f" "probe/$n.swiftinterface"; done
+          find -L "$SDK/" -path "*CoreAI*" -name "*.h" 2>/dev/null | head -60 | while read -r f; do cp "$f" probe/; done
+          grep -l "CoreAIDelegates" -r "$SDK/System/Library/Frameworks/CoreAI.framework/" 2>/dev/null | head
+          cat "$SDK/System/Library/Frameworks/CoreAI.framework/CoreAI.tbd" | head -40
           ls -la probe
-          xcrun coreai-build --help || true
-          python3 -m venv /tmp/cai && /tmp/cai/bin/pip install --quiet coreai-core numpy && /tmp/cai/bin/pip list | grep -i -E "coreai|numpy"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

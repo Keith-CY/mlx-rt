@@ -79,6 +79,31 @@ int mlx_rt_array_new_external(
     void* payload,
     void (*release)(void* payload));
 
+/**
+ * The Metal buffer under an evaluated array, for a framework that reads or writes MLX's memory
+ * through Metal buffers (Core AI): `*buffer` is the `id<MTLBuffer>`, not retained, valid while
+ * the array lives; `*offset` is where the array's first element is, in bytes. MLX's allocator
+ * makes buffers in shared storage with untracked hazards: nothing orders another framework's
+ * reads and writes against MLX's but waiting for MLX (an evaluated array is computed).
+ *
+ * Fails if the array is not evaluated.
+ */
+int mlx_rt_array_metal_buffer(void** buffer, size_t* offset, const mlx_array array);
+
+/**
+ * A new array of `shape` and `dtype` in memory of MLX's allocator, evaluated but not written: for
+ * another framework to write into before anyone reads it.
+ */
+int mlx_rt_array_new_unwritten(mlx_array* res, const int* shape, int dim, mlx_dtype dtype);
+
+/**
+ * Commits the work encoded on the calling thread's default GPU stream and waits until it has
+ * completed; `*queue` is then that stream's `id<MTLCommandQueue>`, not retained, valid while the
+ * thread lives. Work another framework encodes on that queue runs after MLX's committed work
+ * and before MLX's next command buffer, which is committed later on the same queue.
+ */
+int mlx_rt_gpu_queue(void** queue);
+
 #ifdef __cplusplus
 }
 #endif
