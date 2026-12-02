@@ -111,7 +111,112 @@ jobs:
       - name: Without Core ML
         run: cargo clippy -p mlx-rt --all-targets --no-default-features -- -D warnings
 
+      # The `coreai` feature needs the macOS 27 SDK, which this runner does not have: the build must
+      # stop at once and say so, not link wrongly
+      - name: Core AI without its SDK
+        run: |
+          if cargo check -p mlx-rt-sys --features coreai 2> "$RUNNER_TEMP/coreai.txt"; then
+            echo "the coreai feature built without the macOS 27 SDK"; exit 1
+          fi
+          grep "needs the macOS 27 SDK" "$RUNNER_TEMP/coreai.txt"
+
       # sccache is there only if the job got as far as installing it
+      - name: Cache statistics
+        if: always()
+        run: if command -v sccache > /dev/null; then sccache --show-stats; fi
+
+  # Core AI (the `coreai` feature) needs the macOS 27 SDK, which this runner has: an arm64 virtual
+  # machine with macOS 27 and Xcode 27. Its Core AI reports the CPU alone (the first step prints
+  # that), so the tests run Core AI on the CPU, and the ordered path with every unit says what it
+  # got rather than requiring it. Nothing here has a Neural Engine: the `ane_` tests are ignored,
+  # and the measurements (crates/mlx-rt/examples/coreai_bench.rs) are built but not run.
+  coreai:
+    name: Core AI (macOS 27)
+    runs-on: xcode-27
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Compute units Core AI reports
+        run: swift tools/coreai_devices.swift
+
+      # the Swift side alone, as build.rs compiles it, before the long build
+      - name: Compile the Swift bridge
+        run: |
+          xcrun swiftc -parse-as-library -emit-library -static -O -whole-module-optimization -swift-version 5 \
+            -module-name MlxRtCoreAI -target arm64-apple-macos14.0 -o "$RUNNER_TEMP/libmlxrt_coreai.a" runtime/src/coreai.swift
+
+      - name: Toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          rustup default stable
+          rustc --version
+          cmake --version
+          xcodebuild -version
+          sw_vers
+          sysctl -n machdep.cpu.brand_string hw.ncpu hw.memsize
+
+      # The test models, made with pinned packages rather than kept in the repository: Core AI's
+      # with coreai-core (checked with its own runtime on the CPU), Core ML's with coremltools for
+      # the tests of `neural`, which falls back to it.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Test models
+        run: |
+          python -m venv "$RUNNER_TEMP/ca"
+          "$RUNNER_TEMP/ca/bin/pip" install --quiet coreai-core==1.0.0 numpy==2.5.5
+          "$RUNNER_TEMP/ca/bin/python" tools/make_coreai_model.py "$RUNNER_TEMP/coreai" --check
+          echo "MLX_RT_COREAI_TEST_MODEL=$RUNNER_TEMP/coreai/tiny.aimodel" >> "$GITHUB_ENV"
+          python -m venv "$RUNNER_TEMP/cm"
+          "$RUNNER_TEMP/cm/bin/pip" install --quiet coremltools==8.3.0 numpy==1.26.4
+          "$RUNNER_TEMP/cm/bin/python" tools/make_coreml_model.py "$RUNNER_TEMP/coreml"
+          echo "MLX_RT_COREML_TEST_MODEL=$RUNNER_TEMP/coreml/tiny.mlpackage" >> "$GITHUB_ENV"
+
+      - uses: mozilla-actions/sccache-action@v0.0.9
+
+      - name: Use the compiler cache
+        run: |
+          echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
+          echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
+          echo "CMAKE_C_COMPILER_LAUNCHER=sccache" >> "$GITHUB_ENV"
+          echo "CMAKE_CXX_COMPILER_LAUNCHER=sccache" >> "$GITHUB_ENV"
+
+      - name: Build
+        run: cargo test -p mlx-rt --features coreai --no-run
+
+      # Core AI must be linked weakly, so that the same binary starts before macOS 27
+      - name: Core AI is linked weakly
+        run: |
+          binary=$(cargo test -p mlx-rt --features coreai --test coreai --no-run --message-format=json \
+            | jq -r 'select(.executable != null) | .executable' | head -1)
+          echo "$binary"
+          test -f "$binary"
+          loads=$(otool -l "$binary" | awk '/cmd LC_LOAD/ { cmd = $2 } /^ *name / { print cmd, $2 }')
+          echo "$loads" | grep -i "coreai" || true
+          if echo "$loads" | grep "^LC_LOAD_DYLIB " | grep -i "coreai"; then
+            echo "Core AI is linked strongly"; exit 1
+          fi
+          echo "$loads" | grep "^LC_LOAD_WEAK_DYLIB " | grep -qi "coreai" || { echo "Core AI is not linked at all"; exit 1; }
+
+      - name: Core AI tests
+        run: |
+          touch "$RUNNER_TEMP/before"
+          cargo test -p mlx-rt --features coreai --test coreai -- --test-threads=1 --nocapture
+
+      # Where Core AI cached its specialization for a program that is not an app bundle
+      - name: Core AI's cache
+        if: ${{ !cancelled() }}
+        run: |
+          find "$HOME/Library" "${TMPDIR:-/tmp}" -newer "$RUNNER_TEMP/before" -maxdepth 6 \( -iname "*coreai*" -o -iname "*aimodel*" \) 2>/dev/null | head -40 || true
+
+      - name: Clippy
+        if: ${{ !cancelled() }}
+        run: cargo clippy -p mlx-rt --all-targets --features coreai -- -D warnings
+
       - name: Cache statistics
         if: always()
         run: if command -v sccache > /dev/null; then sccache --show-stats; fi

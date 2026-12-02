@@ -453,7 +453,7 @@ Issues other projects hit, and what is done about each here:
      priority with a limit in flight; Core ML's GPU units once there is a way to order their work.
      Not planned for now: flexible and enumerated shapes, `MLState` (its buffers are Core ML's),
      and batch predictions (backings are ignored there). Core AI is milestone 7.
-7. Planned: Core AI models on MLX arrays, beside Core ML. Core AI is the framework Apple
+7. In progress: Core AI models on MLX arrays, beside Core ML. Core AI is the framework Apple
    introduced at WWDC26 for neural networks on the CPU, GPU and Neural Engine (session 324, "Meet
    Core AI", developer.apple.com/videos/play/wwdc2026/324; documentation at
    developer.apple.com/documentation/coreai). What follows separates what Apple's documentation
@@ -593,6 +593,43 @@ Issues other projects hit, and what is done about each here:
      steady-state inference, copies seen in a trace, a decode-shaped MLX step alone and beside an
      inference with the GPU allowed through the ordered path, and the answers to the questions
      above.
+   - Where it stands. Built as planned, with these differences in the shim: one setter,
+     `mlx_rt_coreai_prediction_set` (kind: input, output or state; the value's index; the
+     `MTLBuffer`, byte offset and shape; a pin and its release), in place of three; values
+     described by `_function_count` and `_function_value` (name, element type, shape with `-1` for
+     a dynamic dimension, preferred strides); `_prediction_finish` checks that each output came
+     back in the buffer it was given and copies it there otherwise, and reports it; the cache
+     directory argument is reserved (`NULL`), since Core AI's own cache is the only one it
+     offers. In Rust: `coreai::{is_available, units, Model, Function, State, Prediction, Outputs,
+     Report}`, `Function::predict_now`, `predict` (a `Step::Wait`) and `predict_ordered` (the
+     ordered path, which first waits for the worker's MLX stream, then encodes on a
+     `ComputeStream` over its command queue), and `neural::Model`. A model loaded with `All` runs
+     only through `predict_ordered`. The program needs `MACOSX_DEPLOYMENT_TARGET` 14.0 and a run
+     path to `/usr/lib/swift` (both in the workspace's `.cargo/config.toml`), since Rust's default
+     target of 11.0 makes the Swift runtime libraries load from `@rpath`.
+   - Answers so far, from the CI job (an M1 virtual machine with macOS 27.0.1, CPU only); "seen"
+     is what the job printed or asserted, "inferred" is not checked yet:
+     1. Partly. Outputs and states came back in the `MTLBuffer`s passed (seen: no copy in the
+        report, values right, and the state updated in place across runs). Whether Core AI copies
+        an input internally is not visible from outside; it needs the instrument's trace by hand.
+     2. Open. The ordered path ran on the VM, but with the CPU alone; whether Core AI's GPU work
+        all goes to the given queue, and how Neural Engine work is ordered against it, needs the
+        Mac with a GPU that Core AI uses. The shim waits for MLX's stream before encoding.
+     3. Partly. A program that is not an app bundle caches under
+        `~/Library/Caches/coreai-cache/<OS build>/<program name>` (seen, together with
+        `~/Library/Application Support/coreai-cache` and `~/Library/Caches/coreai-<program name>`
+        being created). Timings, and whether an `.aimodelc` is worth shipping, are for
+        `coreai_bench` by hand.
+     4. Partly. On the CPU, cancelling the Swift task that awaits `run` right after starting it
+        still gave the full outputs (seen); the model is small enough that the inference may have
+        ended before the cancel arrived, so the answer for a long inference is inferred. The
+        shim treats either ending alike and lets go of the pins after it, as with Core ML.
+     5. Seen on the CPU: one function ran from two workers at once with states of their own, for
+        20 rounds, with the right values on both. Inferred for the other units.
+     6. Seen for the test model: every preferred stride is row-major, so nothing is copied. For
+        models specialized for the Neural Engine, open.
+     7. Seen: `cpu` alone, and `deviceArchitectureName` "unknown". Core ML on the `macos-15` runner
+        reports the CPU and a paravirtual GPU.
    - Not in this milestone: images (`CVPixelBuffer` values), `LanguageModelSession` and the
      Foundation Models framework, Core AI's custom Metal kernels, compression (`coreai-opt`), and
      downloading or choosing `.aimodelc` files per architecture.
