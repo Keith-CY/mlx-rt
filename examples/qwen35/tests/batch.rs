@@ -6,9 +6,9 @@
 //! kernel depends on the number of rows (see tests/prefill.rs); the tokens are the same.
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use mlx_rt::serve::{BatchHandle, Batcher, BatcherOptions, HookRow, LogitsHook, Request};
+use mlx_rt::serve::{BatchHandle, Batcher, BatcherOptions, DiskTier, HookRow, LogitsHook, Request};
 use mlx_rt::{
     eval_all, load_safetensors, Array, ChunkSize, Dtype, Error, Parameters, Params, QuantizationConfig, Result, Worker,
 };
@@ -165,4 +165,33 @@ fn preempted_sequences_give_the_same_tokens() {
         assert_eq!(got, alone(&model, tokens, *count).unwrap().0);
     }
     assert!(handle.stats().preempted > 0, "{:?}", handle.stats());
+}
+
+#[test]
+fn prefixes_come_back_from_the_disk_after_a_restart() {
+    let dir = std::env::temp_dir().join(format!("mlx-rt-qwen35-disk-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let model = load("tiny_f32.safetensors").unwrap();
+    let (tokens, count) = (prompt(130, 6), 7);
+    let want = alone(&model, &tokens, count).unwrap().0;
+    for round in 0..2 {
+        let disk = DiskTier::open(&dir, 1 << 28).unwrap();
+        let options = BatcherOptions { disk: Some(disk.clone()), ..BatcherOptions::default() };
+        let (worker, handle, _) = serve("tiny_f32.safetensors", options);
+        let mut generation = handle.submit(Request::new(tokens.clone(), count as u32)).unwrap();
+        let got: Vec<u32> = generation.by_ref().map(|t| t.unwrap()).collect();
+        assert_eq!(got, want, "round {round}");
+        // the second time, four full blocks and the state at their end came from the disk
+        assert_eq!(generation.cached(), Some(if round == 0 { 0 } else { 128 }));
+        drop(handle);
+        // the batcher ends, and writes its cached blocks
+        let start = Instant::now();
+        while disk.len() < 4 {
+            assert!(start.elapsed() < Duration::from_secs(10), "{} files", disk.len());
+            std::thread::sleep(Duration::from_millis(10));
+            disk.flush();
+        }
+        drop(worker);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }

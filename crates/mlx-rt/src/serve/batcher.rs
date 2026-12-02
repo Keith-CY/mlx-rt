@@ -1,6 +1,6 @@
 //! Continuous batching: one task on a model's worker that runs a step of every running sequence
 //! at each of its steps.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
@@ -17,6 +17,7 @@ use crate::worker::{Cx, Owned, Priority, Step, TaskControl, Worker};
 
 use super::budget::{bounded, Account, Grant, Level, MemoryBudget, Reclaim};
 use super::cache::{Batch, BatchSequence, CacheView, LayerCache, PagedCache};
+use super::disk::{DiskTier, Reply, Tensor};
 use super::name::{BlockName, NameKeys};
 use super::sample::{sample, Row, Sampling};
 
@@ -135,6 +136,10 @@ pub struct BatcherOptions {
     /// asked to) when other holders or the system's memory pressure need the memory, and the pools
     /// shrink when blocks are given back.
     pub budget: Option<MemoryBudget>,
+    /// Where named blocks go when they leave memory (evicted, given back to the budget, or still
+    /// cached when the batcher ends), to be read back for a request that starts the same way, even
+    /// after a restart, with the same model. Off by default: prompts become files.
+    pub disk: Option<DiskTier>,
 }
 
 impl Default for BatcherOptions {
@@ -149,6 +154,7 @@ impl Default for BatcherOptions {
             mixed: true,
             hook: None,
             budget: None,
+            disk: None,
         }
     }
 }
@@ -425,6 +431,8 @@ struct Sequence {
     admitted: bool,
     /// Where the current chunk ends, if a snapshot of the state is to be kept there
     snapshot_at: Option<usize>,
+    /// Its prefix was looked for on the disk once already
+    tried_disk: bool,
 }
 
 impl Sequence {
@@ -487,6 +495,17 @@ struct Engine {
     /// Set when the budget refused to let the pools grow: woken when memory comes back
     memory_wait: Option<Wait>,
     initial_blocks: u32,
+    disk: Option<DiskTier>,
+    /// Blocks sent to the disk tier, not yet evicted
+    spilled: HashSet<BlockName>,
+    /// Waiting requests whose prefix is being read from the disk
+    loading: Vec<Loading>,
+}
+
+struct Loading {
+    sequence: Sequence,
+    reply: Reply,
+    wait: Wait,
 }
 
 /// What the budget asked the batcher to give back, and what it could: read by the budget on any
@@ -572,20 +591,30 @@ impl Engine {
             asked,
             memory_wait: None,
             initial_blocks: options.blocks,
+            disk: options.disk,
+            spilled: HashSet::new(),
+            loading: Vec::new(),
         })
     }
 
     fn step<M: BatchModel>(&mut self, model: &M, cx: &mut Cx<'_>, inbox: &Inbox) -> Result<Step<()>> {
         let handles = self.intake(inbox);
         self.drop_cancelled();
+        self.install_loaded()?;
         self.give_back()?;
         self.admit();
         self.set_priority(inbox);
         let pieces = self.plan()?;
         if pieces.is_empty() {
             self.publish(inbox);
-            if self.running.is_empty() && self.waiting.is_empty() && handles == 0 {
+            if self.running.is_empty() && self.waiting.is_empty() && self.loading.is_empty() && handles == 0 {
+                // the cached blocks leave memory with the batcher: to the disk, if there is one
+                self.spill(self.cache.cached())?;
                 return Ok(Step::Done(()));
+            }
+            if let Some(loading) = self.loading.first() {
+                // the next step looks at new requests too
+                return Ok(Step::Wait(bounded(&loading.wait, Duration::from_millis(50))));
             }
             if let Some(wait) = self.memory_wait.take() {
                 // waiting for the budget, but not for ever: the next step asks again
@@ -655,6 +684,7 @@ impl Engine {
                 fresh: false,
                 admitted: false,
                 snapshot_at: None,
+                tried_disk: false,
             };
             if bad_media {
                 sequence.send(Event::Failed(Error::new("media beyond the end of the prompt")));
@@ -676,6 +706,7 @@ impl Engine {
             }
         }
         self.waiting.retain(|s| !s.cancel.load(Ordering::SeqCst));
+        self.loading.retain(|l| !l.sequence.cancel.load(Ordering::SeqCst));
     }
 
     /// Frees what a sequence holds.
@@ -698,6 +729,14 @@ impl Engine {
         while self.running.len() < self.max_sequences && !self.waiting.is_empty() {
             let Some(slot) = self.free_slots.pop() else { break };
             let mut sequence = self.waiting.remove(0);
+            if let Some(names) = self.disk_prefix(&mut sequence) {
+                self.free_slots.push(slot);
+                if let Some(disk) = &self.disk {
+                    let (reply, wait) = disk.read_later(names, self.fingerprint);
+                    self.loading.push(Loading { sequence, reply, wait });
+                }
+                continue;
+            }
             sequence.slot = Some(slot);
             sequence.fresh = true;
             self.find_prefix(&mut sequence);
@@ -715,24 +754,9 @@ impl Engine {
     /// the last snapshot in it.
     fn find_prefix(&mut self, sequence: &mut Sequence) {
         let size = self.block_size as usize;
-        let most = (sequence.tokens.len() - 1) / size;
-        let mut names = Vec::new();
-        let mut parent = None;
-        for i in 0..most {
-            let range = i * size..(i + 1) * size;
-            // a prefix may not end inside a media span: it would split the span
-            if sequence.media_end(range.end).is_some() {
-                break;
-            }
-            let media = sequence.media_in(range.clone());
-            let keys = NameKeys { fingerprint: self.fingerprint, salt: sequence.salt, media: &media };
-            let name = BlockName::new(parent, &sequence.tokens[range], &keys);
-            if !self.cache.contains(&name) {
-                break;
-            }
-            names.push(name);
-            parent = Some(name);
-        }
+        let mut names = self.chain(sequence);
+        let found = names.iter().take_while(|name| self.cache.contains(name)).count();
+        names.truncate(found);
         if self.has_state {
             // the longest chain that ends at a snapshot
             let usable = names.iter().rposition(|name| self.snapshots.contains_key(name)).map_or(0, |i| i + 1);
@@ -766,6 +790,127 @@ impl Engine {
         }
         sequence.cached = names.len() * size;
         sequence.names = names;
+    }
+
+    /// The names of the full blocks a prefix hit may take: up to the last token, and not ending
+    /// inside a media span (it would split the span).
+    fn chain(&self, sequence: &Sequence) -> Vec<BlockName> {
+        let size = self.block_size as usize;
+        let most = (sequence.tokens.len() - 1) / size;
+        let mut names = Vec::new();
+        let mut parent = None;
+        for i in 0..most {
+            let range = i * size..(i + 1) * size;
+            if sequence.media_end(range.end).is_some() {
+                break;
+            }
+            let media = sequence.media_in(range.clone());
+            let keys = NameKeys { fingerprint: self.fingerprint, salt: sequence.salt, media: &media };
+            let name = BlockName::new(parent, &sequence.tokens[range], &keys);
+            names.push(name);
+            parent = Some(name);
+        }
+        names
+    }
+
+    /// The blocks to read from the disk tier before the sequence starts: those that continue its
+    /// prefix in memory, as far as the disk has them (for models with state, as far as the last
+    /// that holds a snapshot). `None` when there are none, or the disk was tried once already.
+    fn disk_prefix(&self, sequence: &mut Sequence) -> Option<Vec<BlockName>> {
+        let disk = self.disk.as_ref()?;
+        if sequence.tried_disk {
+            return None;
+        }
+        sequence.tried_disk = true;
+        let names = self.chain(sequence);
+        let in_memory = names.iter().take_while(|name| self.cache.contains(name)).count();
+        let on_disk: Vec<(BlockName, bool)> =
+            names[in_memory..].iter().map_while(|name| disk.contains(name).map(|state| (*name, state))).collect();
+        let usable = if self.has_state {
+            on_disk.iter().rposition(|&(_, state)| state).map_or(0, |i| i + 1)
+        } else {
+            on_disk.len()
+        };
+        (usable > 0).then(|| on_disk[..usable].iter().map(|&(name, _)| name).collect())
+    }
+
+    /// Puts the blocks read from the disk into the pools, as cached blocks, and the requests that
+    /// waited for them back in the waiting line, where the prefix lookup finds them.
+    fn install_loaded(&mut self) -> Result<()> {
+        let mut i = 0;
+        while i < self.loading.len() {
+            let reply = self.loading[i].reply.lock().unwrap_or_else(PoisonError::into_inner).take();
+            let Some(blocks) = reply else {
+                i += 1;
+                continue;
+            };
+            let Loading { sequence, .. } = self.loading.remove(i);
+            let names = self.chain(&sequence);
+            let start = names.iter().take_while(|name| self.cache.contains(name)).count();
+            for (name, loaded) in names[start..].iter().zip(blocks) {
+                let Some(arrays) = loaded.and_then(|l| l.arrays().ok()) else { break };
+                let pick = |prefix: &str| -> Vec<Array> {
+                    let mut picked: Vec<(usize, Array)> = arrays
+                        .iter()
+                        .filter_map(|(key, a)| Some((key.strip_prefix(prefix)?.parse().ok()?, a.clone())))
+                        .collect();
+                    picked.sort_by_key(|(at, _)| *at);
+                    picked.into_iter().map(|(_, a)| a).collect()
+                };
+                let (blocks, state) = (pick("kv."), pick("state."));
+                if self.cache.contains(name) {
+                    continue;
+                }
+                self.make_room(1)?;
+                let Some(block) = self.cache.allocate() else { break };
+                if self.cache.write_block(block, &blocks).is_err() || !self.cache.set_name(block, *name) {
+                    self.cache.release(block);
+                    break;
+                }
+                if !state.is_empty() {
+                    self.snapshots.insert(*name, state);
+                }
+                self.cache.release(block);
+            }
+            self.waiting.insert(0, sequence);
+        }
+        Ok(())
+    }
+
+    /// With a disk tier, writes the cached blocks the next `count` allocations would take, when
+    /// no free block is left, so that they are not lost.
+    fn make_room(&mut self, count: usize) -> Result<()> {
+        if self.disk.is_none() || self.cache.available() > self.cache.cached() {
+            return Ok(());
+        }
+        self.spill(count.max(8))
+    }
+
+    /// Sends the `count` least recently used cached blocks, and their snapshots, to the disk tier.
+    fn spill(&mut self, count: usize) -> Result<()> {
+        let Some(disk) = &self.disk else { return Ok(()) };
+        if self.spilled.len() > 4 * self.cache.capacity() as usize {
+            let cache = &self.cache;
+            self.spilled.retain(|name| cache.contains(name));
+        }
+        for (block, name) in self.cache.oldest_cached(count) {
+            if self.spilled.contains(&name) || disk.contains(&name).is_some() {
+                continue;
+            }
+            let blocks = self.cache.read_block(block)?;
+            let state = self.snapshots.get(&name).cloned().unwrap_or_default();
+            eval_all(&blocks.iter().chain(&state).collect::<Vec<_>>())?;
+            let mut tensors = Vec::new();
+            for (i, array) in blocks.iter().enumerate() {
+                tensors.push(Tensor::of(format!("kv.{i}"), array)?);
+            }
+            for (i, array) in state.iter().enumerate() {
+                tensors.push(Tensor::of(format!("state.{i}"), array)?);
+            }
+            disk.write_later(name, self.fingerprint, tensors, !state.is_empty());
+            self.spilled.insert(name);
+        }
+        Ok(())
     }
 
     fn let_go_blocks(&mut self, sequence: &mut Sequence) {
@@ -891,6 +1036,7 @@ impl Engine {
         let size = self.block_size as usize;
         let needed = (self.running[index].cached + tokens).div_ceil(size);
         while self.running[index].table.len() < needed {
+            self.make_room(needed - self.running[index].table.len())?;
             if let Some(block) = self.cache.allocate() {
                 self.running[index].table.push(block);
                 continue;
@@ -1174,6 +1320,7 @@ impl Engine {
         let Some((bytes, level)) = asked else { return Ok(()) };
         let per_block = self.cache.bytes_per_block().max(1);
         let mut freed = 0;
+        self.spill(bytes.div_ceil(per_block))?;
         for (_, name) in self.cache.evict(bytes.div_ceil(per_block)) {
             freed += per_block;
             if let Some(snapshot) = self.snapshots.remove(&name) {
