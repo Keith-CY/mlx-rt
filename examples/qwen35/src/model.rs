@@ -21,9 +21,11 @@
 //! One sequence at a time: the batch axis is there and has length one.
 use std::path::Path;
 
-use mlx_rt::fast::{gated_delta_update, rms_norm, rope, scaled_dot_product_attention, Mask};
+use mlx_rt::fast::{rms_norm, rope, scaled_dot_product_attention, Mask};
 use mlx_rt::{concatenate, conv1d, Array, Compiled, Cx, Dtype, Embedding, Error, Linear, Parameters, Params, Result};
 use serde_json::Value;
+
+pub use crate::delta_kernel::Recurrence;
 
 /// The numbers of `config.json` the text model depends on.
 #[derive(Debug, Clone, PartialEq)]
@@ -45,6 +47,9 @@ pub struct Config {
     pub delta_key_dim: i32,
     pub delta_value_dim: i32,
     pub conv_kernel: i32,
+    /// How the gated delta layers run their recurrence: mlx-lm's kernels by default, which is
+    /// what the Python reference computes. Not in `config.json`.
+    pub recurrence: Recurrence,
 }
 
 impl Config {
@@ -91,6 +96,7 @@ impl Config {
             delta_key_dim: int("linear_key_head_dim")?,
             delta_value_dim: int("linear_value_head_dim")?,
             conv_kernel: int("linear_conv_kernel_dim")?,
+            recurrence: Recurrence::default(),
         })
     }
 
@@ -377,6 +383,7 @@ pub struct GatedDelta {
     eps: f32,
     /// The eps of the reference's unit-length normalization, in the terms of rms_norm
     norm_eps: f32,
+    recurrence: Recurrence,
     fused: Fused,
 }
 
@@ -413,6 +420,7 @@ impl GatedDelta {
             value_dim: config.delta_value_dim,
             kernel: config.conv_kernel,
             eps: config.norm_eps,
+            recurrence: config.recurrence,
             fused: fused.clone(),
         })
     }
@@ -456,7 +464,7 @@ impl GatedDelta {
         let step = b.sigmoid()?;
 
         // the recurrence over the positions of this call, from the memory the last call left
-        let (read, memory) = gated_delta_update(&q, &k, &v, &stay, &step, cache.memory.as_ref(), None)?;
+        let (read, memory) = self.recurrence.run(&q, &k, &v, &stay, &step, cache.memory.as_ref(), None)?;
         cache.memory = Some(memory);
 
         // normalized per head, and gated by the fourth projection in float32
