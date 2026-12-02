@@ -372,15 +372,74 @@ Issues other projects hit, and what is done about each here:
      once off a page boundary. The scheduling of waiting tasks is tested with a fake engine
      (`tests/wait.rs`). A first CI step prints the devices Core ML reports
      (`tools/coreml_devices.swift`).
-   - Not tested without a Neural Engine: anything it does, its numerics in Float16, whether Core
-     ML still copies inside a prediction, timings, and GPU and Neural Engine work at the same time.
-     The tests named `ane_` are ignored and run on a Mac that has one:
+   - Not tested in CI, which has no Neural Engine: anything it does, its numerics in Float16,
+     whether Core ML still copies inside a prediction, timings, and GPU and Neural Engine work at
+     the same time. The tests named `ane_` are ignored and run on a Mac that has one:
      `MLX_RT_COREML_TEST_MODEL=<dir>/tiny.mlpackage cargo test -p mlx-rt --test coreml -- --ignored ane_ --nocapture`
-     (the model from `tools/make_coreml_model.py <dir>`). The measurements are
-     `crates/mlx-rt/examples/coreml_bench.rs` (`wrap`, `load`, `predict`, `beside`, commands in its
-     first lines): copying against wrapping per MB, a load from a new path against a cached one,
-     the first prediction against the steady state, and a decode-shaped GPU step alone and beside
-     an encoder on the Neural Engine. Not run yet.
+     (the model from `tools/make_coreml_model.py <dir>`; an absolute path, since the tests run in
+     the crate's directory). The measurements are `crates/mlx-rt/examples/coreml_bench.rs`
+     (`wrap`, `load`, `predict`, `beside`, commands in its first lines): copying against wrapping
+     per MB, a load from a new path against a cached one, the first prediction against the steady
+     state, and a decode-shaped GPU step alone and beside an encoder on the Neural Engine.
+   - Run once on an Apple M6 with 32 GB (macOS 27.0.1; Core ML reports 32 Neural Engine cores),
+     while the machine was shared with other work, so the numbers are a first look rather than a
+     baseline. The `ane_` tests pass, and the full test suite but for one test of the example
+     (`qwen35`'s chunked prefill, which expects the same bits from three 32-token pieces as from
+     the 96 tokens at once and differs in the last bits on this GPU). Medians; ranges are over
+     runs.
+     - Where it runs. `tools/coreml_compute_plan.swift` (Core ML's `MLComputePlan`) puts all 48
+       operations of the encoder (24 convolutions, 12 GELUs, 12 additions) on the Neural Engine
+       when loaded for the CPU and Neural Engine, and on the CPU when loaded for the CPU only. The
+       five operations of the test model are on the CPU in both: it is too small, and partly
+       Float32, for the Neural Engine. So the `ane_` tests check the hand-over with a model loaded
+       for the Neural Engine, not the Neural Engine's arithmetic; the encoder's numerics below do.
+       The timings agree: 0.80 ms on the Neural Engine against 2.41 ms on the CPU, about 8 and 2.7
+       TFLOP/s for its 6.4 GFLOP.
+     - Numerics in Float16. The encoder on a Float16 input, against a float64 computation from the
+       same weights (output RMS 10.4), predicted through coremltools: on the Neural Engine a
+       relative L2 error of 0.27% and a largest error of 0.14; on the CPU only 1.4% and 0.67. The
+       Neural Engine is the closer of the two.
+     - Copies. The reports say no copy at the boundary on either unit: the Float16 input read at
+       the array's address, the output the memory Core ML was given; an output left to Core ML is
+       copied once, a Float32 input converted once. Whether Core ML copies inside a prediction is
+       not visible from outside; with 128 KB in and out, a copy would take microseconds, under
+       what the timings resolve (0.80 ms with the output in this library's memory, 0.83 ms left
+       to Core ML, 0.96 ms with a Float32 input converted on the GPU first).
+     - Timings. The encoder on Float16 [1, 512, 1, 128]:
+
+       | | CPU only | CPU and Neural Engine |
+       |---|---|---|
+       | Load from a new path (Core ML specializes the model) | 52 ms | 431 ms |
+       | Load from a path loaded before (95th percentile) | 0.18 ms (49 ms) | 8.9 ms (399 ms) |
+       | First prediction after a load | 5.7 to 7.2 ms | 1.2 to 1.3 ms |
+       | Prediction, steady | 2.41 ms | 0.80 ms |
+
+       `compile` of the package took 23 ms. Handing memory over: at 256 MB, MLX takes
+       page-aligned memory in 0.012 ms, against 9.0 ms for a `memcpy` and 5.6 ms for a Float32
+       to Float16 conversion on the GPU; memory off a page boundary is copied (8.8 ms).
+     - Beside the GPU. A decode step of 1 GB of Float16 weights takes 10.1 ms alone. With the
+       encoder predicting in a loop at the same priority:
+
+       | Encoder | Decode step | Encoder prediction |
+       |---|---|---|
+       | none | 10.1 ms | CPU 2.1 to 2.4 ms, Neural Engine 0.83 to 1.15 ms alone |
+       | on the CPU, on the decode's worker | 9.9 to 10.7 ms | one per decode step |
+       | on the CPU, on a worker of its own | 10.8 to 13.2 ms | 2.5 to 2.7 ms |
+       | on the Neural Engine, on the decode's worker | 10.9 to 11.1 ms | one per decode step |
+       | on the Neural Engine, on a worker of its own | 15.5 to 15.8 ms | 0.87 ms |
+
+       The Neural Engine runs beside the GPU at its own speed (about 530 predictions during 30
+       decode steps), but the decode, which is bound by memory bandwidth, takes about 55% longer:
+       the encoder reads its 50 MB of weights at every prediction, near 60 GB/s, from the same
+       memory. On the decode's worker the encoder gets one prediction per decode step and costs
+       the decode 8 to 10%. So Neural Engine work is not free beside a decode, and the lane in
+       front of Core ML (next) needs its limit in flight for that, not only its order.
+     - A model keeps its latest inputs. From a model's second prediction on, Core ML keeps the
+       inputs of its latest prediction until the next prediction or until the model goes, on both
+       units; the pins of those inputs stay on the worker until then, and dropping the worker
+       waits for them. The `ane_` prediction test kept a clone of its model across two predictions on
+       short-lived workers and never ended; it now loads a model per prediction. A long-lived
+       worker that predicts in a loop holds one prediction's inputs too many, which is harmless.
    - Next, in this order: IOSurface-backed Float16 buffers (`MLMultiArray(pixelBuffer:shape:)`,
      `kCVPixelFormatType_OneComponent16Half`) as inputs and output backings, wrapped by MLX at the
      surface's base address, kept only if the measurement shows that they beat page-aligned host
