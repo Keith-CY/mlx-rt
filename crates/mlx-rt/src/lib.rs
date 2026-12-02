@@ -54,6 +54,9 @@
 //! ([`gather_mm`] and [`gather_qmm`] underneath), and [`fast::MetalKernel`] runs a kernel of one's
 //! own.
 //!
+//! For serving many sequences of a model at once: [`serve`] has a KV cache in blocks shared
+//! between sequences with a common prefix, and attention that reads it.
+//!
 //! For vision and audio encoders: the convolutions ([`conv2d`], [`conv3d`], [`conv_general`] and
 //! the transposed ones), [`nn`] for activations, normalizations, pooling and upsampling as
 //! functions, and [`fft`] for the Fourier transforms of an audio front end.
@@ -83,6 +86,7 @@ mod params;
 mod prefill;
 mod quant;
 pub mod random;
+pub mod serve;
 mod shape;
 mod wait;
 mod worker;
