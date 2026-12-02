@@ -151,6 +151,35 @@ def main(path):
     )
 
     table(
+        "M3: two workers behind one gate",
+        [
+            "prefill read",
+            "decode alone: first, ms",
+            "later steps, ms (p95)",
+            "during the prefill: first, ms",
+            "later steps, ms (p95)",
+            "slowest step during",
+            "prefill alone, s",
+            "prefill with the decode loop, s",
+            "prefill result as alone",
+        ],
+        [
+            [
+                "with yield points" if r["yields"] else f"in chunks of {r['chunk']}",
+                r["decode_alone_first_ms"],
+                spread(r["decode_alone_ms"]),
+                r["decode_first_during_prefill_ms"],
+                spread(r["decode_during_prefill_ms"]),
+                r["decode_during_prefill_ms"].get("max", "-"),
+                r["prefill_alone"]["seconds"],
+                r["prefill_with_decode"]["seconds"],
+                "yes" if r["prefill_identical"] else "NO",
+            ]
+            for r in of("M3", "gated")
+        ],
+    )
+
+    table(
         "M5: an evaluation at every layer boundary, decode",
         ["evaluated", "ms per step, median (p95)", "ms per layer, median (p95)", "slowest layer of a step, median (p95)"],
         [

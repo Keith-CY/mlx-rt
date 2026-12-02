@@ -1,7 +1,7 @@
 //! The thread that owns arrays, and the order in which it works. What the order promises is in the
 //! documentation of [`Worker`].
 use std::any::{type_name, Any};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::marker::PhantomData;
 use std::ops::{Deref, DerefMut};
@@ -16,10 +16,16 @@ use std::time::{Duration, Instant};
 use crate::array::Array;
 use crate::error::{Error, Result};
 use crate::eval::{eval_all, synchronize};
+use crate::gate::{Gate, Link};
 use crate::memory;
 
 /// The number of priorities, and of lines of waiting tasks.
-const LINES: usize = 3;
+pub(crate) const LINES: usize = 3;
+
+thread_local! {
+    /// The number of the gate of the worker whose thread this is, 0 for none
+    static ON_GATE: Cell<u64> = const { Cell::new(0) };
+}
 
 /// A value the worker keeps between steps, and the steps that have it borrowed.
 ///
@@ -86,16 +92,17 @@ pub enum Step<T> {
     Done(T),
 }
 
-/// How a worker looks after memory, for [`Worker::spawn_with`]. The default is what
-/// [`Worker::spawn`] uses: neither of the two.
+/// How a worker looks after memory, and whether it shares the GPU through a [`Gate`], for
+/// [`Worker::spawn_with`]. The default is what [`Worker::spawn`] uses: none of the three.
 #[derive(Clone, Debug, Default)]
 pub struct WorkerOptions {
     idle_clear: Option<Duration>,
     task_memory: bool,
+    gate: Option<Gate>,
 }
 
 impl WorkerOptions {
-    /// Neither option set.
+    /// No option set.
     pub fn new() -> WorkerOptions {
         WorkerOptions::default()
     }
@@ -124,6 +131,14 @@ impl WorkerOptions {
     /// step that yielded.
     pub fn measure_task_memory(mut self, on: bool) -> WorkerOptions {
         self.task_memory = on;
+        self
+    }
+
+    /// Puts the worker behind `gate`, with every other worker made with the same gate: only one of
+    /// them runs a step at a time, and which one goes by priority, as among the tasks of one worker.
+    /// See [`Gate`].
+    pub fn gate(mut self, gate: &Gate) -> WorkerOptions {
+        self.gate = Some(gate.clone());
         self
     }
 }
@@ -246,16 +261,18 @@ struct Entry {
 }
 
 /// The tasks waiting for their next step, a line per priority, the most urgent first. Which lines
-/// have tasks is also kept in an atomic, which a yield point reads without taking the lock.
+/// have tasks is also kept in an atomic, which a yield point reads without taking the lock; and on a
+/// worker behind a gate, the gate learns the most urgent of them as soon as it changes.
 struct Lines {
     queues: [VecDeque<u64>; LINES],
     /// Bit `i` is set while line `i` has a task
     waiting: Arc<AtomicU8>,
+    gate: Option<Arc<Link>>,
 }
 
 impl Lines {
-    fn new(waiting: Arc<AtomicU8>) -> Lines {
-        Lines { queues: Default::default(), waiting }
+    fn new(waiting: Arc<AtomicU8>, gate: Option<Arc<Link>>) -> Lines {
+        Lines { queues: Default::default(), waiting, gate }
     }
 
     fn push_back(&mut self, line: usize, id: u64) {
@@ -289,9 +306,17 @@ impl Lines {
         self.queues.iter().all(VecDeque::is_empty)
     }
 
+    /// The most urgent line that has a task, [`LINES`] if none has.
+    fn most_urgent(&self) -> usize {
+        (0..LINES).find(|&line| !self.queues[line].is_empty()).unwrap_or(LINES)
+    }
+
     fn publish(&self) {
         let mask = (0..LINES).filter(|&line| !self.queues[line].is_empty()).fold(0u8, |mask, line| mask | (1 << line));
         self.waiting.store(mask, Ordering::SeqCst);
+        if let Some(gate) = &self.gate {
+            gate.local(self.most_urgent());
+        }
     }
 }
 
@@ -312,9 +337,9 @@ struct State {
 }
 
 impl State {
-    fn new(waiting: Arc<AtomicU8>) -> State {
+    fn new(waiting: Arc<AtomicU8>, gate: Option<Arc<Link>>) -> State {
         State {
-            lines: Lines::new(waiting),
+            lines: Lines::new(waiting, gate),
             tasks: HashMap::new(),
             deferred: Vec::new(),
             releases: Vec::new(),
@@ -327,6 +352,11 @@ impl State {
     /// Nothing to run, nothing to drop and no reason to end.
     fn idle(&self) -> bool {
         self.releases.is_empty() && self.lines.is_empty() && self.deferred.is_empty() && !self.stop
+    }
+
+    /// The most urgent line of the worker's tasks that wait, set aside or not.
+    fn local_line(&self) -> usize {
+        self.lines.most_urgent().min(self.deferred_line())
     }
 
     /// The most urgent line of the tasks set aside, [`LINES`] if there are none.
@@ -359,6 +389,8 @@ struct Shared {
     wake: Condvar,
     /// The lines that have tasks, as [`Lines`] keeps it
     waiting: Arc<AtomicU8>,
+    /// The worker's place at its gate, if it has one
+    gate: Option<Arc<Link>>,
 }
 
 impl Shared {
@@ -367,10 +399,10 @@ impl Shared {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Whether a task of a line below `ceiling` is waiting. Read without the lock: a task queued at
-    /// this moment may be seen only at the next look.
-    fn waiting_below(&self, ceiling: usize) -> bool {
-        (self.waiting.load(Ordering::SeqCst) & ((1u8 << ceiling) - 1)) != 0
+    /// The most urgent line that has a task waiting, [`LINES`] if none has. Read without the lock: a
+    /// task queued at this moment may be seen only at the next look.
+    fn most_urgent(&self) -> usize {
+        first_line(self.waiting.load(Ordering::SeqCst))
     }
 }
 
@@ -457,11 +489,14 @@ impl Shared {
 ///
 /// # Several models
 ///
-/// Put several models on one worker. Steps of their tasks then take turns under the rules above.
-/// Two workers each have their own thread and their own Metal command queue, and nothing decides
-/// between them: measured on an M3 Ultra, a decode step on one worker took about 70 times as long
-/// while the other worker read a long prompt. A gate that lets several workers share the GPU by
-/// priority is planned.
+/// Put several models on one worker, or on workers behind one [`Gate`]. Steps of their tasks then
+/// take turns under the rules above, on one worker because it runs one step at a time, behind a gate
+/// because only the worker that holds its token runs a step. Two workers that share no gate each
+/// have their own thread and their own Metal command queue, and nothing decides between them:
+/// measured on an M3 Ultra, a decode step on one worker took about 70 times as long while the other
+/// worker read a long prompt. Workers behind a gate are what to use when the CPU work of several
+/// models (building graphs, sampling, detokenizing) should overlap, or when a model should be
+/// dropped with its thread; one worker for all models costs no hand-over at all.
 ///
 /// # Failures, the end, and what crosses threads
 ///
@@ -470,7 +505,9 @@ impl Shared {
 ///
 /// Dropping the `Worker` lets every task already submitted run to its end, drops every [`Owned`]
 /// value still there (on the worker thread) and joins the thread. A task that never ends keeps the
-/// drop waiting; cancel it first.
+/// drop waiting; cancel it first. Dropped from a step of another worker behind the same [`Gate`], a
+/// worker does not wait: that step holds the token its tasks need, and the thread ends on its own
+/// once they have run.
 ///
 /// A job's closure and its result cross threads and must be `Send` and `'static`; what the closure
 /// builds while it runs need not be. So this works:
@@ -513,7 +550,7 @@ impl Worker {
         Worker::spawn_with(name, WorkerOptions::new())
     }
 
-    /// [`Worker::spawn`] with options for memory.
+    /// [`Worker::spawn`] with options for memory, and a gate to share the GPU with other workers.
     ///
     /// ```
     /// use std::time::Duration;
@@ -525,12 +562,14 @@ impl Worker {
     /// ```
     pub fn spawn_with(name: &str, options: WorkerOptions) -> Result<Worker> {
         let waiting = Arc::new(AtomicU8::new(0));
+        let gate = options.gate.as_ref().map(|gate| Arc::new(gate.link()));
         let shared = Arc::new(Shared {
             name: name.to_string(),
             options,
-            state: Mutex::new(State::new(waiting.clone())),
+            state: Mutex::new(State::new(waiting.clone(), gate.clone())),
             wake: Condvar::new(),
             waiting,
+            gate,
         });
         let inside = shared.clone();
         let thread = thread::Builder::new()
@@ -602,7 +641,8 @@ impl Worker {
     /// Runs `job` on the worker thread and waits for it.
     ///
     /// Calling this from inside a job of the same worker is an error: the job waited for could
-    /// only start once the one waiting has finished.
+    /// only start once the one waiting has finished. So is calling it from a job of a worker behind
+    /// the same [`Gate`].
     pub fn run<T, F>(&self, job: F) -> Result<T>
     where
         T: Send + 'static,
@@ -717,8 +757,10 @@ impl Drop for Worker {
         self.shared.lock().stop = true;
         self.shared.wake.notify_one();
         if let Some(thread) = self.thread.take() {
-            // a task that held the last reference to its own worker cannot join itself
-            if thread::current().id() != self.thread_id {
+            // a task that held the last reference to its own worker cannot join itself; and a step of
+            // another worker behind the same gate holds the token that this one needs to end
+            let same_gate = self.shared.gate.as_ref().is_some_and(|gate| ON_GATE.with(Cell::get) == gate.gate());
+            if thread::current().id() != self.thread_id && !same_gate {
                 let _ = thread.join();
             }
         }
@@ -730,6 +772,9 @@ impl std::fmt::Debug for Worker {
         write!(f, "Worker({:?})", self.shared.name)
     }
 }
+
+/// Why a step on a worker behind a gate cannot wait for a task of another worker behind it.
+const SAME_GATE: &str = "a step cannot wait for a task of another worker behind the same gate: it holds the token";
 
 fn called_twice() -> Error {
     Error::new("a task of one step was called a second time")
@@ -762,6 +807,10 @@ impl Drop for Ending<'_> {
             state.releases.clear();
             std::mem::take(&mut state.tasks)
         };
+        // however the thread ends, it does not keep the token of its gate
+        if let Some(gate) = &self.0.gate {
+            gate.leave();
+        }
         // outside the lock: what the tasks held may hold handles, whose drop takes the lock
         let _ = catch_unwind(AssertUnwindSafe(move || drop(left)));
     }
@@ -773,8 +822,13 @@ fn work(shared: Arc<Shared>) {
     // dropped after `_ending`, when no handle can queue anything for the values any more
     let table = RefCell::new(Table::new());
     let _ending = Ending(&shared);
+    if let Some(gate) = &shared.gate {
+        ON_GATE.with(|on| on.set(gate.gate()));
+    }
     // whether a step ran since the cache was last cleared for being idle
     let mut busy = false;
+    // whether the worker has run a step since it got the token of its gate
+    let mut stepped = false;
     loop {
         let mut state = shared.lock();
         if !state.releases.is_empty() {
@@ -784,9 +838,44 @@ fn work(shared: Arc<Shared>) {
             release(&shared, &table, releases, true);
             continue;
         }
-        if let Some((id, run, flags)) = pick(&mut state, LINES) {
+        let picked = match &shared.gate {
+            None => pick(&mut state, LINES),
+            Some(gate) => {
+                // the token can also have come while the worker slept: from a task queued on it
+                let local = state.lines.most_urgent();
+                if !gate.ask(local) {
+                    stepped = false;
+                    if local < LINES {
+                        drop(state);
+                        gate.wait();
+                        continue;
+                    }
+                    None
+                } else {
+                    // after a step, a worker waiting with tasks of the same priority goes first: they
+                    // take turns
+                    let kept = match local < LINES {
+                        true => gate.keep(local, stepped, || pick(&mut state, LINES)),
+                        false => None,
+                    };
+                    match kept {
+                        Some(picked) => picked,
+                        None => {
+                            drop(state);
+                            // the next holder is to find the GPU free of this worker's work
+                            let _ = synchronize();
+                            let state = shared.lock();
+                            gate.pass(state.lines.most_urgent(), LINES);
+                            stepped = false;
+                            continue;
+                        }
+                    }
+                }
+            }
+        };
+        if let Some((id, run, flags)) = picked {
             drop(state);
-            busy = true;
+            (busy, stepped) = (true, true);
             step(&shared, &table, id, run, &flags, 0, LINES);
             continue;
         }
@@ -902,6 +991,11 @@ fn step(
         }
         drop(run)
     }));
+}
+
+/// The most urgent line of a mask of lines, [`LINES`] for none.
+pub(crate) fn first_line(mask: u8) -> usize {
+    (mask.trailing_zeros() as usize).min(LINES)
 }
 
 fn missing() -> Error {
@@ -1077,7 +1171,9 @@ impl<'a> Cx<'a> {
     /// 4. If a task of a higher priority than this one is waiting on the worker, runs its steps on
     ///    this thread, and those of every other task of a higher priority than this one, until none
     ///    of them is left; then returns (with the error of step 1 if the task was cancelled
-    ///    meanwhile). Tasks of the same or a lower priority wait for the end of the step.
+    ///    meanwhile). Tasks of the same or a lower priority wait for the end of the step. On a worker
+    ///    behind a [`Gate`], the tasks of the other workers behind it count as well: for one of
+    ///    them, the worker hands the gate's token over and waits here until it comes back.
     ///
     /// A task queued at the moment the yield point looks may be seen only at the next one.
     ///
@@ -1109,13 +1205,11 @@ impl<'a> Cx<'a> {
             return Ok(());
         }
         eval_all(arrays)?;
-        if self.shared.waiting_below(self.ceiling()) {
-            self.let_in();
-            if self.cancelled() {
-                return Err(stopped());
-            }
+        self.let_in();
+        match self.cancelled() {
+            true => Err(stopped()),
+            false => Ok(()),
         }
-        Ok(())
     }
 
     /// How long this step has spent so far running other tasks' steps at its yield points. A step
@@ -1129,32 +1223,88 @@ impl<'a> Cx<'a> {
         self.bound.min(self.flags.priority().line())
     }
 
-    /// Runs the steps of the tasks of a line below [`Cx::ceiling`] until none is left waiting.
+    /// Runs the steps of the tasks of a line below [`Cx::ceiling`] until none is left waiting: the
+    /// worker's own, here, and those of other workers behind its gate, by handing the token over.
+    /// The more urgent go first; between a task of this worker and one of another worker of the
+    /// same line, this worker's goes first, and then they take turns, a step each.
     fn let_in(&mut self) {
+        let ceiling = self.ceiling();
+        let gate = self.shared.gate.clone();
+        let elsewhere = || gate.as_ref().map_or(LINES, |gate| gate.most_urgent());
+        // nobody is waiting: the usual case, two atomic loads
+        if self.shared.most_urgent() >= ceiling && elsewhere() >= ceiling {
+            return;
+        }
         let measuring = self.shared.options.task_memory;
         if measuring {
             self.carried = self.carried.max(memory::peak().unwrap_or(0));
         }
         let start = Instant::now();
+        // whether a step was let in here since the worker last had the token back
+        let mut stepped = false;
         loop {
-            let (releases, picked) = {
+            let (releases, deferred) = {
                 let mut state = self.shared.lock();
-                // a task set aside until this step returns waits for whatever is let in here: nothing
-                // less urgent than it may be
-                let ceiling = self.ceiling().min(state.deferred_line());
-                (std::mem::take(&mut state.releases), pick(&mut state, ceiling).map(|picked| (picked, ceiling)))
+                (std::mem::take(&mut state.releases), state.deferred_line())
             };
             release(self.shared, self.table, releases, false);
-            let ((id, run, flags), ceiling) = match picked {
-                Some(picked) => picked,
-                None => break,
-            };
-            step(self.shared, self.table, id, run, &flags, self.depth + 1, ceiling);
+            // a task set aside until this step returns waits for whatever is let in here: nothing
+            // less urgent than it may be
+            let ceiling = self.ceiling().min(deferred);
+            let (here, there) = (self.shared.most_urgent(), elsewhere());
+            let first_there = there < ceiling && (there < here || (stepped && there == here));
+            if let (true, Some(gate)) = (first_there, &gate) {
+                self.hand_over(gate);
+                stepped = false;
+                continue;
+            }
+            if here >= ceiling {
+                break;
+            }
+            let picked = pick(&mut self.shared.lock(), ceiling);
+            match picked {
+                Some((id, run, flags)) => step(self.shared, self.table, id, run, &flags, self.depth + 1, ceiling),
+                None => continue,
+            }
+            stepped = true;
         }
         self.yielded += start.elapsed();
         if measuring {
             // the rest of this step is measured from here
             let _ = memory::reset_peak();
+        }
+    }
+
+    /// Gives the token of the worker's gate to the worker that waits for it for a more urgent
+    /// line, and waits until it comes back.
+    fn hand_over(&mut self, gate: &Link) {
+        // the next holder is to find the GPU free of this worker's work
+        let _ = synchronize();
+        let mut holding = {
+            let state = self.shared.lock();
+            gate.pass(state.local_line(), self.paused_line())
+        };
+        while !holding {
+            // Values whose last handle has gone are dropped before the worker waits, and each time
+            // one wakes it; so is a change to this task: what the worker asks for is renewed then.
+            let releases = std::mem::take(&mut self.shared.lock().releases);
+            release(self.shared, self.table, releases, false);
+            holding = {
+                let state = self.shared.lock();
+                gate.renew(state.local_line(), self.paused_line())
+            };
+            if !holding {
+                holding = gate.wait();
+            }
+        }
+    }
+
+    /// The line for which a step paused at a yield point asks for the token back: its own, or the
+    /// most urgent if its task was cancelled, so that it ends soon.
+    fn paused_line(&self) -> usize {
+        match self.cancelled() {
+            true => 0,
+            false => self.ceiling(),
         }
     }
 }
@@ -1287,8 +1437,14 @@ impl TaskControl {
             };
             self.flags.cancelled.store(true, Ordering::SeqCst);
             match entry.run.take() {
-                // a step of it is running: the worker ends it when the step returns
-                None => return,
+                // a step of it is running: the worker ends it when the step returns; a step that waits at
+                // a yield point for the token of a gate asks for it again, to end soon
+                None => {
+                    if let Some(gate) = &self.shared.gate {
+                        gate.poke();
+                    }
+                    return;
+                }
                 Some(run) => {
                     state.tasks.remove(&self.id);
                     let id = self.id;
@@ -1322,6 +1478,10 @@ impl TaskControl {
         if queued && !aside {
             state.lines.remove(before.line(), id);
             state.lines.push_back(priority.line(), id);
+        } else if let (false, Some(gate)) = (queued, &self.shared.gate) {
+            // a step of its worker that waits at a yield point for the token of a gate asks for it at
+            // the new priority, if that is more urgent
+            gate.raise(priority.line());
         }
     }
 
@@ -1369,11 +1529,17 @@ impl<T> Task<T> {
     /// [`Step::Done`], its error, an error with the message of a panic, or an error for which
     /// [`Error::is_cancelled`] is true.
     ///
-    /// Waiting from inside a step on the same worker is an error; the task waited for stays queued
-    /// and still runs.
+    /// Waiting from inside a step on the same worker is an error, and so is waiting from a step on a
+    /// worker behind the same [`Gate`]: the step holds the gate's token, which the task waited for
+    /// needs. The task waited for stays queued and still runs.
     pub fn wait(self) -> Result<T> {
         if thread::current().id() == self.worker {
             return Err(Error::new("a task cannot wait for another task on the same worker"));
+        }
+        if let Some(gate) = &self.control.shared.gate {
+            if ON_GATE.with(Cell::get) == gate.gate() {
+                return Err(Error::new(SAME_GATE));
+            }
         }
         self.result.recv().unwrap_or_else(|_| Err(Error::new("the worker stopped before the task ended")))
     }
@@ -1489,6 +1655,10 @@ impl Drop for Handle {
             state.releases.push(self.slot);
             drop(state);
             self.shared.wake.notify_one();
+            // a worker waiting for the token of its gate drops the value meanwhile
+            if let Some(gate) = &self.shared.gate {
+                gate.poke();
+            }
         }
     }
 }

@@ -63,6 +63,13 @@ fn every_measurement_runs_on_the_small_model() {
     assert_eq!(pairs[1]["class_prefill"], "utility");
     assert_eq!(pairs[2]["class_prefill"], "background");
     assert_eq!(pairs[2]["class_decode"], "user-interactive");
+    // and behind a gate, the prefill read without yield points and with them: the decode loop ran its
+    // steps during the prefill, and the prefill it held up gave the result of its run alone
+    let gated = of(&records, "M3", "gated");
+    assert_eq!(gated.len(), 2);
+    assert_eq!((gated[0]["yields"].as_bool(), gated[1]["yields"].as_bool()), (Some(false), Some(true)));
+    assert!(gated.iter().all(|r| r["decode_during_prefill_ms"]["n"] == 6), "{gated:?}");
+    assert!(gated.iter().all(|r| r["prefill_identical"] == true), "{gated:?}");
 
     // M5: evaluating at every layer boundary gives the same result, and a time per layer
     let layered = of(&records, "M5", "prefill");

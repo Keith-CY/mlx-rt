@@ -208,7 +208,7 @@ fn run() -> Result<(), Failure> {
             "load_and_warm_up_seconds": round(start.elapsed().as_secs_f64()),
         }));
     }
-    let mut bench = Bench { options, source, first, second: None, prompts };
+    let mut bench = Bench { options, source, first, second: None, gated: None, prompts };
     for name in names {
         let start = Instant::now();
         match name {

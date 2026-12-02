@@ -7,8 +7,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use mlx_rt::{
-    eval_all, memory, synchronize, Array, ChunkSize, Cx, Error, Parameters, Prefill, Priority, Result, Step, Task,
-    Ticket,
+    eval_all, memory, synchronize, Array, ChunkSize, Cx, Error, Gate, Owned, Parameters, Prefill, Priority, Result,
+    Step, Task, Ticket, WorkerOptions,
 };
 use qwen35::model::{token_ids, Cache, Model};
 use serde_json::{json, Value};
@@ -29,6 +29,8 @@ pub struct Bench {
     pub first: Loaded,
     /// The same files loaded again on a second worker, for the measurements with two threads
     pub second: Option<Loaded>,
+    /// The same files loaded on two more workers, behind one gate, for M3's measurement with a gate
+    pub gated: Option<(Loaded, Loaded)>,
     pub prompts: Prompts,
 }
 
@@ -316,10 +318,88 @@ fn load_second(bench: &mut Bench) -> std::result::Result<(), Failure> {
     Ok(())
 }
 
-/// M3. Two queues with no gate between them, both threads as they come.
+/// M3. Two queues with no gate between them, both threads as they come; then the same two jobs on
+/// two workers behind one gate, with the prefill read without yield points and with them.
 pub fn m3(bench: &mut Bench) -> std::result::Result<(), Failure> {
     load_second(bench)?;
-    two_queues(bench, "M3", None)
+    two_queues(bench, "M3", None)?;
+    if bench.gated.is_none() {
+        let (gate, warm_up): (Gate, Vec<i32>) = (Gate::new(), (1..=32).collect());
+        let options = WorkerOptions::new().gate(&gate);
+        let a = Loaded::with_options("gated-a", &bench.source, &warm_up, options.clone())?;
+        let b = Loaded::with_options("gated-b", &bench.source, &warm_up, options)?;
+        bench.gated = Some((a, b));
+    }
+    for yields in [false, true] {
+        gated_pair(bench, yields)?;
+    }
+    // the two copies of the model are not needed any more
+    bench.gated = None;
+    Ok(())
+}
+
+/// A decode loop as a task of the interactive priority, one decode step per step, decoding one
+/// step ahead as the example's engine does: `steps` tokens after the one its prompt gives. The
+/// task gives the time of every step in milliseconds, from the end of the step before (or from
+/// its submission for the first, which reads the prompt) to its own end: what the stream sees,
+/// waits for the gate included.
+fn decode_task(loaded: &Loaded, prompt: Arc<Vec<i32>>, steps: usize) -> Task<Vec<f64>> {
+    let model = loaded.model.clone();
+    let mut talk: Option<Owned<Talk>> = None;
+    let (mut times, mut last) = (Vec::new(), Instant::now());
+    loaded.worker.spawn_task(Priority::Interactive, move |cx| {
+        let model = cx.borrow(&model)?;
+        if let Some(talk) = &talk {
+            cx.borrow_mut(talk)?.next_ahead(&model)?;
+        } else {
+            talk = Some(cx.own(Talk::start(&model, &model.config, &prompt)?));
+        }
+        times.push(ms(last));
+        last = Instant::now();
+        Ok(if times.len() > steps { Step::Done(std::mem::take(&mut times)) } else { Step::More })
+    })
+}
+
+/// M3 on two workers behind one gate: the decode loop on one as an interactive task, a step per
+/// token; the long prompt on the other as a background `Prefill` task in chunks of
+/// `--pair-chunk`, with a yield point between every two layers or without. Each alone, then the
+/// decode loop started during the prefill. With a gate, a task of a higher priority keeps the GPU
+/// while it has steps to run, so the prefill waits for the decode loop to end.
+fn gated_pair(bench: &Bench, yields: bool) -> std::result::Result<(), Failure> {
+    let (a, b) = bench.gated.as_ref().ok_or("the gated workers are not loaded")?;
+    let (prompts, steps) = (&bench.prompts, bench.options.decode_steps);
+    let size = ChunkSize::Fixed(bench.options.pair_chunk);
+    warm(a, prompts, &[bench.options.pair_chunk])?;
+    let decode_alone = decode_task(b, prompts.short.clone(), steps).wait()?;
+    let prefill_alone = scheduled(a, prompts, size, yields)?;
+    // the decode loop arrives a third of the way into the prefill
+    let lead = Duration::from_secs_f64(prefill_alone.seconds / 3.0);
+    let (prefill_together, decode_together) = thread::scope(|scope| {
+        let decoding = scope.spawn(|| {
+            thread::sleep(lead);
+            decode_task(b, prompts.short.clone(), steps).wait()
+        });
+        (scheduled(a, prompts, size, yields), decoding.join())
+    });
+    let prefill_together = prefill_together?;
+    let decode_together = decode_together.map_err(|_| "the decoding thread panicked")??;
+    let prefill_record = |run: &Scheduled| {
+        json!({
+            "seconds": round(run.seconds), "tokens_per_s": per_second(prompts.long.len(), run.seconds),
+            "step_ms": stats(&run.steps()), "yield_ms": stats(&run.yield_ms),
+        })
+    };
+    emit(json!({
+        "m": "M3", "what": "gated", "chunk": bench.options.pair_chunk, "yields": yields,
+        "decode_alone_first_ms": round(decode_alone[0]), "decode_alone_ms": stats(&decode_alone[1..]),
+        "decode_first_during_prefill_ms": round(decode_together[0]),
+        "decode_during_prefill_ms": stats(&decode_together[1..]),
+        "decode_during_prefill_ms_all": rounded(&decode_together),
+        "prefill_alone": prefill_record(&prefill_alone), "prefill_with_decode": prefill_record(&prefill_together),
+        "prefill_identical": prefill_together.token == prefill_alone.token
+            && same_bits(&prefill_together.scores, &prefill_alone.scores),
+    }));
+    Ok(())
 }
 
 /// M4. The same with the decoding thread at the highest class and the prefilling thread at a

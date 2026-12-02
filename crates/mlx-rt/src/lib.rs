@@ -30,7 +30,8 @@
 //! in between the steps of one that can wait. A long step can let it in earlier, at a yield point
 //! ([`Cx::yield_point`]) between two layers of a forward pass. [`Prefill`] reads a long prompt as
 //! such a task, in chunks of a size or of a duration ([`ChunkSize`]), with yield points or without.
-//! The [`Worker`] documentation says what the order promises and what it does not.
+//! Workers behind one [`Gate`] keep that order among all their tasks, so that several workers can
+//! share the GPU. The [`Worker`] documentation says what the order promises and what it does not.
 //!
 //! And for loading a model: [`Params`] is a checkpoint's arrays as a tree that a model's loader
 //! takes from, with an account at the end of what was left; [`Linear`] and [`Embedding`] read a
@@ -42,6 +43,7 @@ mod dtype;
 mod error;
 mod eval;
 pub mod fast;
+mod gate;
 mod io;
 mod layers;
 pub mod memory;
@@ -58,6 +60,7 @@ pub use compile::Compiled;
 pub use dtype::{Dtype, Element};
 pub use error::{Error, Result};
 pub use eval::{async_eval, eval_all, synchronize};
+pub use gate::Gate;
 pub use io::{load_safetensors, save_safetensors, version};
 pub use layers::{Embedding, Linear};
 pub use ops::{conv1d, einsum, where_};

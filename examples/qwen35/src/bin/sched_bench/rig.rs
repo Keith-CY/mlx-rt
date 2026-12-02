@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use mlx_rt::{
     async_eval, eval_all, load_safetensors, memory, Array, Dtype, Error, Owned, Parameters, Params, QuantizationConfig,
-    Result, Worker,
+    Result, Worker, WorkerOptions,
 };
 use qwen35::chat::{chat_prompt, Vocabulary};
 use qwen35::model::{token_ids, Cache, Config, Model};
@@ -145,7 +145,17 @@ impl Loaded {
     /// Starts the worker `name`, loads the model on it and runs a short prompt and a few steps,
     /// so that the kernels are compiled before anything is timed.
     pub fn new(name: &str, source: &Source, warm_up: &[i32]) -> std::result::Result<Loaded, Failure> {
-        let worker = Worker::spawn(name)?;
+        Loaded::with_options(name, source, warm_up, WorkerOptions::new())
+    }
+
+    /// [`Loaded::new`] on a worker with `options`, such as a gate.
+    pub fn with_options(
+        name: &str,
+        source: &Source,
+        warm_up: &[i32],
+        options: WorkerOptions,
+    ) -> std::result::Result<Loaded, Failure> {
+        let worker = Worker::spawn_with(name, options)?;
         if matches!(source, Source::Dir(_)) {
             // as the example's engine does: the weights stay resident between steps
             worker.run(|| memory::set_wired_limit(memory::recommended_working_set()?))?;
