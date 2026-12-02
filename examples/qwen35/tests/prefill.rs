@@ -143,7 +143,9 @@ fn a_prompt_read_in_chunks_by_the_scheduler_gives_what_it_gives_read_by_hand_and
         let same_chunks = by_hand(&worker, &model, tokens.clone(), sizes.clone()).unwrap();
         assert_eq!(differences(&bits, &same_chunks), (0, 0.0), "{size:?} in {sizes:?} against the same by hand");
         match same_bits {
-            true => assert_eq!(differences(&bits, &whole), (0, 0.0), "{size:?} in {sizes:?} against the prompt at once"),
+            true => {
+                assert_eq!(differences(&bits, &whole), (0, 0.0), "{size:?} in {sizes:?} against the prompt at once")
+            }
             false => assert_rounding_only(&bits, &whole, &format!("{size:?} in {sizes:?}")),
         }
     }
