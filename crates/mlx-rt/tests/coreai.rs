@@ -121,8 +121,8 @@ fn inputs() -> Result<(Array, Array)> {
     Ok((x, g))
 }
 
-/// Runs `body` once as a task on a new worker, and drops the worker: which waits until Core AI has
-/// let go of everything it was given.
+/// Runs `body` once as a task on a new worker, and drops the worker. What Core AI still holds of
+/// what it was given outlives the worker.
 fn on_worker<T: Send + 'static>(body: impl FnOnce(&mut Cx<'_>) -> Result<T> + Send + 'static) -> T {
     let worker = Worker::spawn("coreai").unwrap();
     let mut body = Some(body);
@@ -410,7 +410,7 @@ fn a_task_cancelled_while_its_inference_runs_ends_and_lets_go_of_what_it_gave() 
     let error = task.wait().unwrap_err();
     assert!(error.is_cancelled(), "{error}");
     assert_eq!(steps.load(Ordering::SeqCst), 1);
-    // returns once Core AI has let go of what it was given, which was pinned on the worker
+    // returns whether or not Core AI has let go of what it was given yet
     drop(worker);
 }
 

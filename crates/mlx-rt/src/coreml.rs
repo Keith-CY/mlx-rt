@@ -302,7 +302,8 @@ impl Drop for RawPrediction {
 }
 
 /// Lets go of an input's pin: called by the runtime layer once Core ML has let go of the array's
-/// memory, on whatever thread. The array is then dropped on its worker.
+/// memory, on whatever thread. The array is then dropped on its worker, or here if the worker has
+/// ended meanwhile.
 unsafe extern "C" fn release_pin(pin: *mut c_void) {
     let pin = Box::from_raw(pin.cast::<Owned<Array>>());
     let _ = catch_unwind(AssertUnwindSafe(move || drop(pin)));

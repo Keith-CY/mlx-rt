@@ -111,8 +111,8 @@ fn inputs() -> Result<(Array, Array)> {
     Ok((x, g))
 }
 
-/// Runs `body` once as a task on a new worker, and drops the worker: which waits until Core ML has
-/// let go of every input it was given.
+/// Runs `body` once as a task on a new worker, and drops the worker. What Core ML still holds of
+/// the inputs it was given outlives the worker.
 fn on_worker<T: Send + 'static>(body: impl FnOnce(&mut Cx<'_>) -> Result<T> + Send + 'static) -> T {
     let worker = Worker::spawn("coreml").unwrap();
     let mut body = Some(body);
@@ -212,6 +212,42 @@ fn memory_that_metal_refuses_is_copied_and_reported() {
     let y = seen.report.output("y").unwrap();
     assert_eq!(y.copied, Copied::Refused, "{:#?}", seen.report);
     assert!(!y.page_aligned);
+}
+
+/// Predictions with one model on workers that do not outlive it, each dropped while the model is
+/// kept: Core ML holds on to the inputs of a model's latest prediction from its second on, until
+/// the next or until the model goes. Dropping such a worker used to wait for that, which with the
+/// model still alive in the same thread was forever (#17).
+fn one_model_on_short_lived_workers(units: ComputeUnits, model: Model) {
+    for round in 0..4 {
+        let worker = Worker::spawn("coreml short-lived").unwrap();
+        let (clone, options) = (model.clone(), Options::new());
+        let task = worker.spawn_task(Priority::Normal, move |cx| {
+            let (x, g) = inputs()?;
+            let mut outputs = clone.predict_now_with(cx, &[("x", &x), ("g", &g)], &options)?;
+            Ok(Step::Done(read(&mut outputs)?))
+        });
+        check_values(&task.wait().unwrap(), &G);
+        let (ended, has_ended) = channel::<()>();
+        let dropper = thread::spawn(move || {
+            drop(worker);
+            let _ = ended.send(());
+        });
+        if has_ended.recv_timeout(Duration::from_secs(60)).is_err() {
+            panic!("{units:?}: dropping the worker of prediction {round} did not return while the model lives");
+        }
+        dropper.join().unwrap();
+    }
+    // the model predicts on: what Core ML held of the last worker's inputs goes now
+    let seen = predict_now(model.clone(), Options::new(), inputs);
+    check_values(&seen, &G);
+    drop(model);
+}
+
+#[test]
+fn a_worker_is_dropped_while_its_model_lives_on() {
+    let model = model!(ComputeUnits::CpuOnly);
+    one_model_on_short_lived_workers(ComputeUnits::CpuOnly, model);
 }
 
 #[test]
@@ -358,7 +394,7 @@ fn a_task_cancelled_while_its_prediction_runs_ends_and_lets_go_of_its_inputs() {
     let error = task.wait().unwrap_err();
     assert!(error.is_cancelled(), "{error}");
     assert_eq!(steps.load(Ordering::SeqCst), 1);
-    // returns once Core ML has let go of the inputs, which were pinned on the worker
+    // returns whether or not Core ML has let go of the inputs yet
     drop(worker);
 }
 
@@ -399,15 +435,15 @@ fn ane_the_neural_engine_is_there() {
 #[test]
 #[ignore = "needs a Neural Engine: run with --ignored ane_ on Apple silicon outside a virtual machine"]
 fn ane_predictions_on_the_neural_engine_agree_with_the_reference() {
-    // a model per prediction: from its second prediction on, Core ML keeps the inputs of the
-    // latest one until the next or until the model goes, and dropping the worker waits for them
+    // one model across predictions on short-lived workers: from its second prediction on, Core ML
+    // keeps the inputs of the latest one while the model lives, and the workers end all the same
+    let model = model!(ComputeUnits::CpuAndNeuralEngine);
     for options in [Options::new(), Options::new().backing("y", Backing::CoreMl)] {
-        let model = model!(ComputeUnits::CpuAndNeuralEngine);
-        let seen = predict_now(model, options.clone(), inputs);
+        let seen = predict_now(model.clone(), options.clone(), inputs);
         println!("{options:?}: {:#?}", seen.report);
         check_values(&seen, &G);
     }
-    let model = model!(ComputeUnits::CpuAndNeuralEngine);
+    one_model_on_short_lived_workers(ComputeUnits::CpuAndNeuralEngine, model.clone());
     let mut pending: Option<Prediction> = None;
     let worker = Worker::spawn("ane").unwrap();
     let task = worker.spawn_task(Priority::Interactive, move |cx| {
