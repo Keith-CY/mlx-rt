@@ -35,6 +35,15 @@ fn main() {
     // before MLX is built, so that a missing SDK stops the build at once
     if coreai {
         require_sdk(27);
+        println!("cargo:rerun-if-env-changed=MACOSX_DEPLOYMENT_TARGET");
+        let target = env::var("MACOSX_DEPLOYMENT_TARGET").unwrap_or_default();
+        let major = target.split('.').next().and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
+        if major < 14 {
+            println!(
+                "cargo:warning=the `coreai` feature links Swift's runtime from /usr/lib/swift: link the program with \
+                 MACOSX_DEPLOYMENT_TARGET=14.0 and -C link-arg=-Wl,-rpath,/usr/lib/swift (see mlx_rt::coreai)"
+            );
+        }
     }
 
     // mlx-c is built from a patched copy, so the submodule's working tree stays clean

@@ -9,6 +9,11 @@
 //! and later: Core AI is linked weakly, and [`is_available`] says whether this system has it.
 //! [`neural::Model`](crate::neural::Model) picks Core AI where it is and Core ML elsewhere.
 //!
+//! The bridge brings Swift's runtime with it, which a program finds in `/usr/lib/swift`: link it
+//! for macOS 14 (`MACOSX_DEPLOYMENT_TARGET=14.0`; Rust's default is older, for which the linker
+//! names Swift's libraries through the run path) with `/usr/lib/swift` on its run path
+//! (`-C link-arg=-Wl,-rpath,/usr/lib/swift`). This workspace does both in `.cargo/config.toml`.
+//!
 //! # What is copied
 //!
 //! MLX allocates its arrays in Metal buffers in shared storage, which Core AI takes as views
