@@ -7,11 +7,16 @@
 #   src/coreml.mm   Objective-C++ against Core ML, with automatic reference counting: models,
 #                   predictions, inputs read in place and outputs written into memory of ours
 #                   (mlx/rt/coreml.h). Only with MLX_RT_COREML. It includes no MLX header.
+#   src/coreai.swift  Swift against Core AI (mlx/rt/coreai.h), with MLX_RT_COREAI. Not built
+#                   here: CMake's Makefile generator does not compile Swift, so
+#                   crates/mlx-rt-sys/build.rs compiles it into a static library of its own. It
+#                   sees MLX only as Metal buffers, which array.cpp gives it.
 #
 # The frameworks are linked by whoever links the library: Core ML (and Foundation) for
 # coreml.mm, besides what MLX needs.
 
 option(MLX_RT_COREML "Build the Core ML bridge of the runtime layer" ON)
+option(MLX_RT_COREAI "Declare the Core AI bridge of the runtime layer (built by build.rs)" OFF)
 
 set(MLX_RT_DIR ${CMAKE_CURRENT_LIST_DIR})
 
@@ -24,4 +29,8 @@ if(MLX_RT_COREML)
   target_compile_definitions(mlxc PUBLIC MLX_RT_COREML)
   set_target_properties(mlxc PROPERTIES OBJCXX_STANDARD 20 OBJCXX_STANDARD_REQUIRED ON)
   set_source_files_properties(${MLX_RT_DIR}/src/coreml.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+endif()
+
+if(MLX_RT_COREAI)
+  target_compile_definitions(mlxc PUBLIC MLX_RT_COREAI)
 endif()
