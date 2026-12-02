@@ -20,14 +20,16 @@
 //! ```
 //!
 //! Every line is a JSON record. Times are in milliseconds: medians, with the 95th percentile where
-//! there are enough samples. "Paths" are `coreai_cpu` (Core AI, CPU only, `run`), `coreai_all`
-//! (Core AI, every unit, encoded on the worker's queue), `coreml_cpu` and `coreml_cpu_and_ne`.
+//! there are enough samples. "Paths" are `coreai_cpu` (Core AI, CPU only, `run`), `coreai_gpu` and
+//! `coreai_ne` (Core AI, the GPU or the Neural Engine preferred, encoded on the worker's queue),
+//! `coreml_cpu` and `coreml_cpu_and_ne`.
 //!
 //! - `load`: Core AI's first load of a model at a path it has not seen (the `.aimodel` is copied to
 //!   a new directory each time; Core AI specializes and caches), and a load of a path it has; the
 //!   same for Core ML (compiled once ahead).
 //! - `predict`: the first inference after a load and the steady state, for each path, with the
-//!   report of what was copied.
+//!   report of what was copied, and how long the call that starts an inference blocks the worker
+//!   (`predict_call`).
 //! - `beside`: a decode-like step on the GPU (a chain of matrix-vector products over about 1 GB of
 //!   Float16 weights) alone, then with the encoder running in a loop through `Step::Wait`, at the
 //!   decode's priority, on the decode's worker and on a worker of its own (`"worker"`), for each
@@ -48,18 +50,20 @@ use mlx_rt::{coreai, coreml, random, Array, Dtype, Priority, Result, Step, Task,
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Route {
     AiCpu,
-    AiAll,
+    AiGpu,
+    AiNe,
     MlCpu,
     MlCpuAndNe,
 }
 
-const PATHS: [Route; 4] = [Route::AiCpu, Route::AiAll, Route::MlCpu, Route::MlCpuAndNe];
+const PATHS: [Route; 5] = [Route::AiCpu, Route::AiGpu, Route::AiNe, Route::MlCpu, Route::MlCpuAndNe];
 
 impl Route {
     fn name(self) -> &'static str {
         match self {
             Route::AiCpu => "coreai_cpu",
-            Route::AiAll => "coreai_all",
+            Route::AiGpu => "coreai_gpu",
+            Route::AiNe => "coreai_ne",
             Route::MlCpu => "coreml_cpu",
             Route::MlCpuAndNe => "coreml_cpu_and_ne",
         }
@@ -150,8 +154,12 @@ enum Loaded {
 
 fn load_path(files: &Files, path: Route, at: Option<&Path>) -> Result<Loaded> {
     Ok(match path {
-        Route::AiCpu | Route::AiAll => {
-            let units = if path == Route::AiCpu { coreai::ComputeUnits::CpuOnly } else { coreai::ComputeUnits::All };
+        Route::AiCpu | Route::AiGpu | Route::AiNe => {
+            let units = match path {
+                Route::AiGpu => coreai::ComputeUnits::PreferGpu,
+                Route::AiNe => coreai::ComputeUnits::PreferNeuralEngine,
+                _ => coreai::ComputeUnits::CpuOnly,
+            };
             Loaded::CoreAi(coreai::Model::load(at.unwrap_or(&files.aimodel), units)?.function("main")?)
         }
         Route::MlCpu | Route::MlCpuAndNe => {
@@ -170,7 +178,7 @@ fn load(files: &Files, reps: usize) -> Result<()> {
     for path in PATHS {
         let fields = format!("\"path\":\"{}\"", path.name());
         let source = match path {
-            Route::AiCpu | Route::AiAll => &files.aimodel,
+            Route::AiCpu | Route::AiGpu | Route::AiNe => &files.aimodel,
             _ => &files.mlmodelc,
         };
         let extension = source.extension().and_then(|e| e.to_str()).unwrap_or("model");
@@ -248,7 +256,7 @@ impl Running {
 
 fn start(loaded: &Loaded, cx: &mut mlx_rt::Cx<'_>, name: &str, x: &Array) -> Result<Running> {
     Ok(match loaded {
-        Loaded::CoreAi(f) if f.model().units() == coreai::ComputeUnits::All => {
+        Loaded::CoreAi(f) if f.model().units().is_ordered_only() => {
             Running::CoreAi(f.predict_ordered(cx, &[(name, x)], &[])?)
         }
         Loaded::CoreAi(f) => Running::CoreAi(f.predict(cx, &[(name, x)], &[])?),
@@ -273,7 +281,7 @@ fn predict(files: &Files, reps: usize) -> Result<()> {
             }
         };
         let task = encoder_task(&worker, loaded, Arc::new(AtomicBool::new(false)), reps + 1, true)?;
-        let (samples, report) = task.wait()?;
+        let (samples, report, starts) = task.wait()?;
         let fields = format!("\"path\":\"{}\"", path.name());
         record(
             "predict_first",
@@ -281,23 +289,29 @@ fn predict(files: &Files, reps: usize) -> Result<()> {
             samples[..1].to_vec(),
         );
         record("predict_steady", &fields, samples[1..].to_vec());
+        record("predict_call", &fields, starts[1..].to_vec());
     }
     Ok(())
 }
 
+/// The time of each inference, the first report, and how long each call that started one took.
+type EncoderRun = (Vec<f64>, String, Vec<f64>);
+
 /// The encoder in a loop on `worker`, each inference awaited with `Step::Wait`, until `stop` or
-/// `limit` inferences: the time of each, and the first report.
+/// `limit` inferences: the time of each, the first report, and how long the call that starts each
+/// one blocked the worker.
 fn encoder_task(
     worker: &Worker,
     loaded: Loaded,
     stop: Arc<AtomicBool>,
     limit: usize,
     first_report: bool,
-) -> Result<Task<(Vec<f64>, String)>> {
+) -> Result<Task<EncoderRun>> {
     let output = output_name(&loaded);
     let mut pending: Option<(Running, Instant)> = None;
     let mut x = None;
     let mut samples = Vec::new();
+    let mut starts = Vec::new();
     let mut report = String::new();
     // the decode's priority: a task of a lower one starts no step while the decode has steps to
     // run, so it would start one inference and read it only after the decode had ended
@@ -310,7 +324,11 @@ fn encoder_task(
                 report = text;
             }
             if stop.load(Ordering::SeqCst) || samples.len() >= limit {
-                return Ok(Step::Done((std::mem::take(&mut samples), std::mem::take(&mut report))));
+                return Ok(Step::Done((
+                    std::mem::take(&mut samples),
+                    std::mem::take(&mut report),
+                    std::mem::take(&mut starts),
+                )));
             }
         }
         if x.is_none() {
@@ -319,6 +337,7 @@ fn encoder_task(
         let (name, input) = cx.with(x.as_ref().unwrap(), |(n, x)| Ok((n.clone(), x.clone())))?;
         let start = Instant::now();
         let running = self::start(&loaded, cx, &name, &input)?;
+        starts.push(ms(start));
         let wait = running.wait();
         pending = Some((running, start));
         Ok(Step::Wait(wait))
@@ -369,7 +388,7 @@ fn beside(files: &Files, reps: usize) -> Result<()> {
             Ok(loaded) => loaded,
             Err(_) => continue,
         };
-        let (alone, _) =
+        let (alone, _, _) =
             encoder_task(&worker, loaded.clone(), Arc::new(AtomicBool::new(false)), reps, false)?.wait()?;
         record("encoder", &format!("\"path\":\"{}\",\"beside\":\"nothing\"", path.name()), alone);
         for (on, place) in [(&worker, "same"), (&other, "other")] {
@@ -377,7 +396,7 @@ fn beside(files: &Files, reps: usize) -> Result<()> {
             let running = encoder_task(on, loaded.clone(), stop.clone(), usize::MAX, false)?;
             decode(&format!("\"beside\":\"{}\",\"worker\":\"{place}\"", path.name()))?;
             stop.store(true, Ordering::SeqCst);
-            let (with, _) = running.wait()?;
+            let (with, _, _) = running.wait()?;
             let fields = format!("\"path\":\"{}\",\"beside\":\"decode\",\"worker\":\"{place}\"", path.name());
             record("encoder", &fields, with);
         }
