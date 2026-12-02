@@ -78,6 +78,7 @@ jobs:
       - name: Test
         run: cargo test --workspace --no-fail-fast -- --skip rope_matches_python
 
+      # sccache is there only if the job got as far as installing it
       - name: Cache statistics
         if: always()
-        run: sccache --show-stats
+        run: if command -v sccache > /dev/null; then sccache --show-stats; fi

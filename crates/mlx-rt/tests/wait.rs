@@ -41,7 +41,13 @@ fn let_go((release, held): (Sender<()>, Task<()>)) {
 
 /// A task that notes `<name><step>` at each step. Its first step hands a waker to `engine` and
 /// waits; it ends after its second step, with the number of steps.
-fn waits_once(worker: &Worker, priority: Priority, name: &'static str, log: &Log, engine: Sender<Waker>) -> Task<usize> {
+fn waits_once(
+    worker: &Worker,
+    priority: Priority,
+    name: &'static str,
+    log: &Log,
+    engine: Sender<Waker>,
+) -> Task<usize> {
     let log = log.clone();
     let mut step = 0;
     worker.spawn_task(priority, move |_| {
