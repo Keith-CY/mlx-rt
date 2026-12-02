@@ -317,6 +317,13 @@ impl Array {
     /// The array with `widths[i].0` elements added before and `widths[i].1` after along axis `i`,
     /// all holding `value`. `widths` needs one pair per axis.
     pub fn pad(&self, widths: &[(i32, i32)], value: &Array) -> Result<Array> {
+        self.pad_mode(widths, value, Pad::Constant)
+    }
+
+    /// [`Array::pad`] with the added elements chosen by `mode`; `value` is used only by
+    /// [`Pad::Constant`]. A reflected or symmetric pad needs fewer added elements than the axis
+    /// has (or as many, for symmetric).
+    pub fn pad_mode(&self, widths: &[(i32, i32)], value: &Array, mode: Pad) -> Result<Array> {
         if widths.len() != self.ndim() {
             return Err(Error::new(format!(
                 "{} pairs of pad widths for an array of {} dimensions",
@@ -338,10 +345,43 @@ impl Array {
                 after.as_ptr(),
                 after.len(),
                 value.raw,
-                c"constant".as_ptr(),
+                mode.name().as_ptr(),
                 s,
             )
         })
+    }
+
+    /// [`Array::pad_mode`] with `width` elements before and after along every axis.
+    pub fn pad_symmetric(&self, width: i32, value: &Array, mode: Pad) -> Result<Array> {
+        Array::build(|res, s| unsafe {
+            sys::mlx_pad_symmetric(res, self.raw, width, value.raw, mode.name().as_ptr(), s)
+        })
+    }
+
+    /// A view of this array's elements (in row-major order, as [`Array::contiguous`] lays them
+    /// out) with another shape and other strides: element `[i, j, ...]` of the result is element
+    /// `offset + i * strides[0] + j * strides[1] + ...` of the flattened array. Strides count
+    /// elements, and may make windows that overlap, which is how pooling looks at its windows.
+    /// Nothing is checked against the array's size: a view past its end reads other memory, so
+    /// this is for shapes worked out from the array's own.
+    pub fn as_strided(&self, shape: &[i32], strides: &[i64], offset: usize) -> Result<Array> {
+        if shape.len() != strides.len() {
+            return Err(Error::new(format!("{} strides for a shape of {} dimensions", strides.len(), shape.len())));
+        }
+        Array::build(|res, s| unsafe {
+            sys::mlx_as_strided(res, self.raw, shape.as_ptr(), shape.len(), strides.as_ptr(), strides.len(), offset, s)
+        })
+    }
+
+    /// The array with axis `source` moved to position `destination`, the others keeping their
+    /// order.
+    pub fn moveaxis(&self, source: i32, destination: i32) -> Result<Array> {
+        Array::build(|res, s| unsafe { sys::mlx_moveaxis(res, self.raw, source, destination, s) })
+    }
+
+    /// The array with the order of the elements along each of `axes` reversed.
+    pub fn flip(&self, axes: &[i32]) -> Result<Array> {
+        Array::build(|res, s| unsafe { sys::mlx_flip_axes(res, self.raw, axes.as_ptr(), axes.len(), s) })
     }
 
     /// The matrix with the elements above diagonal `k` set to zero; `k` is 0 for the main
@@ -430,5 +470,31 @@ impl ArrayList {
 impl Drop for ArrayList {
     fn drop(&mut self) {
         unsafe { sys::mlx_vector_array_free(self.raw) };
+    }
+}
+
+/// What [`Array::pad_mode`] puts in the added elements. For `[1, 2, 3]` padded by two on each
+/// side:
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pad {
+    /// The given value: `[v, v, 1, 2, 3, v, v]`
+    Constant,
+    /// Copies of the element at the edge: `[1, 1, 1, 2, 3, 3, 3]`
+    Edge,
+    /// The elements next to the edge mirrored, the edge itself not repeated: `[3, 2, 1, 2, 3, 2, 1]`
+    /// (`reflect` in NumPy and PyTorch, for audio frames)
+    Reflect,
+    /// The elements mirrored with the edge repeated: `[2, 1, 1, 2, 3, 3, 2]`
+    Symmetric,
+}
+
+impl Pad {
+    fn name(self) -> &'static std::ffi::CStr {
+        match self {
+            Pad::Constant => c"constant",
+            Pad::Edge => c"edge",
+            Pad::Reflect => c"reflect",
+            Pad::Symmetric => c"symmetric",
+        }
     }
 }

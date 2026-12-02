@@ -53,6 +53,10 @@
 //! And for models of more families: [`moe`] has what a mixture-of-experts layer needs
 //! ([`gather_mm`] and [`gather_qmm`] underneath), and [`fast::MetalKernel`] runs a kernel of one's
 //! own.
+//!
+//! For vision and audio encoders: the convolutions ([`conv2d`], [`conv3d`], [`conv_general`] and
+//! the transposed ones), [`nn`] for activations, normalizations, pooling and upsampling as
+//! functions, and [`fft`] for the Fourier transforms of an audio front end.
 mod array;
 mod compile;
 #[cfg(feature = "coreai")]
@@ -64,6 +68,7 @@ mod error;
 mod eval;
 mod external;
 pub mod fast;
+pub mod fft;
 mod gate;
 mod io;
 mod kernel;
@@ -72,6 +77,7 @@ pub mod memory;
 pub mod moe;
 #[cfg(feature = "coreai")]
 pub mod neural;
+pub mod nn;
 mod ops;
 mod params;
 mod prefill;
@@ -90,11 +96,14 @@ pub use external::page_size;
 pub use gate::Gate;
 pub use io::{load_safetensors, save_safetensors, version};
 pub use layers::{Embedding, Linear};
-pub use ops::{conv1d, einsum, gather_mm, segmented_mm, where_};
+pub use ops::{
+    conv1d, conv2d, conv3d, conv_general, conv_transpose1d, conv_transpose2d, conv_transpose3d, einsum, gather_mm,
+    segmented_mm, where_, ConvOptions,
+};
 pub use params::{Parameters, Params, QuantizationConfig};
 pub use prefill::{ChunkSize, Chunker, Prefill};
 pub use quant::{dequantize, gather_qmm, quantize, quantized_matmul, Quantization};
-pub use shape::{concatenate, stack};
+pub use shape::{concatenate, stack, Pad};
 pub use wait::{Wait, Waker};
 pub use worker::{
     Cx, Owned, Priority, Ref, RefMut, Step, Task, TaskControl, TaskMemory, Ticket, Worker, WorkerOptions,

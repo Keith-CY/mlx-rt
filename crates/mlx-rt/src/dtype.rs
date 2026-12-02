@@ -5,8 +5,8 @@ use crate::error::{check, Result};
 
 /// Element types.
 ///
-/// MLX also has complex64; it is left out until something here needs it, and an array of that type
-/// reports `None` from [`Array::dtype`].
+/// Complex64 (two float32 per element) is what the Fourier transforms ([`crate::fft`]) give;
+/// [`Array::real`] and [`Array::imag`] read its parts.
 ///
 /// Float64 exists but only on the CPU: creating and reading such an array works, computing with one
 /// on the GPU is an error.
@@ -25,6 +25,7 @@ pub enum Dtype {
     Bfloat16,
     Float32,
     Float64,
+    Complex64,
 }
 
 impl Dtype {
@@ -44,6 +45,7 @@ impl Dtype {
             Dtype::Bfloat16 => MLX_BFLOAT16,
             Dtype::Float32 => MLX_FLOAT32,
             Dtype::Float64 => MLX_FLOAT64,
+            Dtype::Complex64 => MLX_COMPLEX64,
         }
     }
 
@@ -63,7 +65,7 @@ impl Dtype {
             MLX_BFLOAT16 => Dtype::Bfloat16,
             MLX_FLOAT32 => Dtype::Float32,
             MLX_FLOAT64 => Dtype::Float64,
-            MLX_COMPLEX64 => return None,
+            MLX_COMPLEX64 => Dtype::Complex64,
         })
     }
 
@@ -73,7 +75,7 @@ impl Dtype {
             Dtype::Bool | Dtype::Uint8 | Dtype::Int8 => 1,
             Dtype::Uint16 | Dtype::Int16 | Dtype::Float16 | Dtype::Bfloat16 => 2,
             Dtype::Uint32 | Dtype::Int32 | Dtype::Float32 => 4,
-            Dtype::Uint64 | Dtype::Int64 | Dtype::Float64 => 8,
+            Dtype::Uint64 | Dtype::Int64 | Dtype::Float64 | Dtype::Complex64 => 8,
         }
     }
 }
