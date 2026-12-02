@@ -33,11 +33,15 @@ static NEXT: AtomicU64 = AtomicU64::new(1);
 /// - A worker waiting for the token sleeps on a condition variable. Its tasks can still be queued,
 ///   raised, lowered and cancelled meanwhile, and values whose last handle is dropped are still
 ///   dropped: none of that needs the token.
+/// - A task that waits for work outside the worker ([`Step::Wait`](crate::Step::Wait)) is in none
+///   of its worker's lines, so its worker does not ask for the token for it: while the Neural
+///   Engine works for it, the GPU goes to the other tasks behind the gate. Once woken, it asks for
+///   the token like a task that was just queued.
 ///
 /// Promised, in addition to what [`Worker`](crate::Worker) promises for one worker: once a task
 /// has been submitted to a worker behind the gate, no step of a task of a lower priority starts on
-/// any worker behind the gate before it has ended, has been cancelled or has been lowered; and at a
-/// yield point a task of a higher priority waiting on any worker behind the gate runs before the
+/// any worker behind the gate before it has ended, has been cancelled or has been lowered, except
+/// while it waits for work outside its worker; and at a yield point a task of a higher priority waiting on any worker behind the gate runs before the
 /// yielding step goes on. A worker that panics in a step, or is dropped, does not keep the token.
 ///
 /// What a gate does not solve:

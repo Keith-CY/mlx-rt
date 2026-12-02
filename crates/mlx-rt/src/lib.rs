@@ -31,7 +31,9 @@
 //! ([`Cx::yield_point`]) between two layers of a forward pass. [`Prefill`] reads a long prompt as
 //! such a task, in chunks of a size or of a duration ([`ChunkSize`]), with yield points or without.
 //! Workers behind one [`Gate`] keep that order among all their tasks, so that several workers can
-//! share the GPU. The [`Worker`] documentation says what the order promises and what it does not.
+//! share the GPU. A task that waits for work outside the worker, such as the Neural Engine, returns
+//! [`Step::Wait`] and lets other tasks run until a [`Waker`] puts it back in its line. The [`Worker`]
+//! documentation says what the order promises and what it does not.
 //!
 //! And for loading a model: [`Params`] is a checkpoint's arrays as a tree that a model's loader
 //! takes from, with an account at the end of what was left; [`Linear`] and [`Embedding`] read a
@@ -53,6 +55,7 @@ mod prefill;
 mod quant;
 pub mod random;
 mod shape;
+mod wait;
 mod worker;
 
 pub use array::Array;
@@ -68,6 +71,7 @@ pub use params::{Parameters, Params, QuantizationConfig};
 pub use prefill::{ChunkSize, Chunker, Prefill};
 pub use quant::{dequantize, quantize, quantized_matmul, Quantization};
 pub use shape::{concatenate, stack};
+pub use wait::{Wait, Waker};
 pub use worker::{
     Cx, Owned, Priority, Ref, RefMut, Step, Task, TaskControl, TaskMemory, Ticket, Worker, WorkerOptions,
 };
