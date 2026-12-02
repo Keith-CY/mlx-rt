@@ -736,6 +736,25 @@ Issues other projects hit, and what is done about each here:
      no GPU mode whose work keeps to the worker's order (milestone 6), so `Gpu` through Core ML
      runs on the CPU, and `neural::Model::units` says `Cpu`: a fallback that is reported rather than
      an error, since a `neural::Model` is there to run wherever it is loaded.
+   - The three choices on the Apple M6 32 GB (macOS 27.0.1; nothing else on the Neural Engine this
+     time, so the times are lower than the preliminary ones below). Seen with the `ane_` tests,
+     `coreai_bench` and `tools/coreai_probe.swift`:
+
+     | | `CpuOnly` | `PreferGpu` | `PreferNeuralEngine` |
+     |---|---|---|---|
+     | Copies (library report; 256 MB probes) | None | None; encode 3.8 ms with a 256 MB input over a buffer, 9.4 ms over an `NDArray`; 256 MB in and out 5.4 ms against 30 ms with `run` | None; 4.1 against 6.7 ms; 9.0 against 33 ms |
+     | Command buffers of the inference | No Metal work | All on the worker's queue | No compute on any queue other than the worker's (3 commits there, the probe's own blit and two event signals) |
+     | Work before it on the queue | Waited for by the library | Waited for by Core AI as well (an input written by a 57 to 75 ms fill was read after it, 3 of 3) | Not waited for by Core AI (the inference read the unwritten input, 3 of 3); `predict_ordered` completes MLX's work first, and the `ane_` test with 0.5 TFLOP of MLX work before the inference agrees with the reference |
+     | `predict_ordered` / `predict` returns in | 0.005 ms (`predict`) | 0.28 ms (0.37 ms in the test) | 0.76 ms (0.81 ms in the test): the inference has run |
+     | Encoder, steady | 1.94 ms | 1.99 ms alone; 0.80 ms after the decode's warm-up | 0.79 ms alone; 0.69 ms after it |
+     | First load from a new path, 50 MB encoder | 99 ms | 70 ms | 608 ms |
+     | Beside the decode (7.7 ms alone): decode step, encoder on a worker of its own | 8.4 ms, encoder 2.39 ms | 8.0 ms, encoder 5.4 ms | 10.2 ms, encoder 1.00 ms (306 in 30 steps) |
+
+     Core ML on the same run: CPU 2.01 ms, CPU and Neural Engine 1.76 ms alone and 0.94 ms beside
+     the decode, which then took 11.6 ms. On its own worker the Neural Engine preferred costs the
+     decode about 33% for 10 inferences a step; Core ML 51% for 12. On the decode's worker every
+     route leaves the decode at 7.5 to 8.0 ms, since the encoder runs between decode steps.
+
    - Core AI against Core ML on the M6, the encoder (Float16 [1, 512, 1, 128], 12 blocks); the
      Core AI "Neural Engine preferred" route was a local experiment, not in the library (`run`,
      with a unit choice added to the shim for the measurement):
