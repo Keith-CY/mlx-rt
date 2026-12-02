@@ -13,7 +13,7 @@
 
 option(MLX_RT_COREML "Build the Core ML bridge of the runtime layer" ON)
 
-set(MLX_RT_DIR ${CMAKE_CURRENT_LIST_DIR}/runtime)
+set(MLX_RT_DIR ${CMAKE_CURRENT_LIST_DIR})
 
 target_sources(mlxc PRIVATE ${MLX_RT_DIR}/src/array.cpp)
 target_include_directories(mlxc PUBLIC $<BUILD_INTERFACE:${MLX_RT_DIR}>)

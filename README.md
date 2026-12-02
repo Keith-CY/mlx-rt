@@ -14,7 +14,9 @@ MLX for people who build inference engines, in Rust.
   (interactive, normal, background), with cancellation, and reads a long prompt as such a task in chunks of
   a size or of a duration, so that a request someone waits for gets in between them, or, with yield points
   between the layers of the forward pass, between two layers. Several workers behind one gate share the GPU
-  by the same rules.
+  by the same rules. Core ML models run from a worker's steps on MLX arrays, for the Neural Engine, with
+  inputs and outputs handed over without a copy where the conditions allow, and a task waits for a
+  prediction while the worker's other tasks use the GPU.
 
 Status: early. What is there: the build of the pinned core, raw bindings (`mlx-rt-sys`), and the safe API
 (`mlx-rt`) up to what a language model's forward pass needs: arrays, error handling, the operations, weight
@@ -24,7 +26,9 @@ and embedding layers that read plain or quantized weights as the checkpoint has 
 checked against mlx-lm. The scheduling runtime has its first parts: priorities between the steps of tasks on
 a worker, cancellation, chunked prefill, yield points inside a step, and a gate between workers (`Task`,
 `Priority`, `Prefill`, `Cx::yield_point`, `Gate`; what the order promises and what it does not is in the
-documentation of `Worker` and `Gate`). See [docs/design.md](docs/design.md) for where it is going.
+documentation of `Worker` and `Gate`), and the first part of the runtime layer: C and Objective-C++
+functions next to mlx-c's for Core ML models whose inputs and outputs are MLX arrays (`mlx_rt::coreml`,
+`Step::Wait`). See [docs/design.md](docs/design.md) for where it is going.
 
 Not affiliated with Apple or the MLX project. The crates are `mlx-rt` and `mlx-rt-sys`. The crate named `mlx-rs` on crates.io is a different,
 existing project (oxiglade/mlx-rs).
@@ -40,6 +44,26 @@ cargo test
 ```
 
 The first build compiles MLX from source and takes several minutes.
+
+The `coreml` feature, on by default, adds `mlx_rt::coreml` and links the Core ML, CoreVideo and IOSurface
+frameworks. Without it:
+
+```toml
+mlx-rt = { version = "0.0.1", default-features = false }
+```
+
+## Core ML and the Neural Engine
+
+`mlx_rt::coreml` loads a Core ML model (`.mlmodelc`, or a `.mlpackage` compiled on load) for the CPU, or
+for the CPU and the Neural Engine, and runs it from a worker's step on MLX arrays. An input is read by
+Core ML in the array's own memory when the array has the input's element type and is contiguous; an
+output is written by Core ML into page-aligned memory that MLX then takes as the array's memory. Where
+that does not hold, one copy is made, and every prediction reports which input or output was copied and
+why. `Model::predict_now` blocks the worker for the prediction; `Model::predict` lets the step return
+`Step::Wait`, so that the worker's other tasks run on the GPU until Core ML has ended. Core ML's modes that
+use the GPU are not offered: their work would bypass the worker's order. See the module's documentation
+and milestone 6 in [docs/design.md](docs/design.md) for what is and is not copied, and for the tests that
+need a Neural Engine and the measurements.
 
 ## Example: Qwen3.5
 

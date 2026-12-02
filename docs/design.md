@@ -288,4 +288,99 @@ Issues other projects hit, and what is done about each here:
    - Not in this version: a gate per resource, so that work on the Neural Engine (milestone 6) does
      not wait for the GPU's token; anything that needs MLX's internals; ageing; admission by a
      memory budget.
-6. Second: zero-copy hand-over between MLX arrays and Core ML.
+6. In progress: Core ML models on MLX arrays, for the Neural Engine, with the hand-over between them
+   free of copies where the conditions allow, and a step that waits for Core ML while the GPU works
+   for other tasks.
+   - Where. The first part of the runtime layer: `runtime/`, C++ against MLX (`src/array.cpp`) and
+     Objective-C++ against Core ML (`src/coreml.mm`, with automatic reference counting and no MLX
+     header), behind C functions of this library (`mlx/rt/array.h`, `mlx/rt/coreml.h`) that are
+     compiled into the mlx-c library (`runtime/runtime.cmake`, put there by `mlx-rt-sys`'s build
+     script) and bound by bindgen with the rest. A pure-Rust bridge over the `objc2` crates would
+     have done for this version, but every binding gets this through the C interface, and the
+     next steps need MLX's classes (below). `mlx_rt::coreml` is the safe side.
+   - The C functions. `mlx_rt_array_new_external` wraps memory MLX does not own and says whether
+     MLX copied it; `mlx_rt_page_size`. `mlx_rt_coreml_available_devices`, `_compile`,
+     `_model_load` / `_free` / `_inputs` / `_outputs` / `_input` / `_output`, `_prepare_input`,
+     `_prediction_new` / `_free` / `_set_input` / `_set_backing` / `_run` / `_start` / `_done` /
+     `_output`; two functions for tests that give the addresses Core ML was given.
+   - In Rust: `coreml::Model::load` (a `.mlmodelc`, or a `.mlpackage` compiled first; fixed shapes;
+     Float16, Float32, Float64 and Int32), `Model::predict_now` (in a step, blocking the worker),
+     `Model::predict` returning a `Prediction` whose `wait` the step returns as `Step::Wait` and
+     whose `finish` reads the outputs in the next step, `Outputs` with a `Report` that says for
+     every input and output what was copied and why (`Copied`), `coreml::devices`,
+     `coreml::compile`; and `Array::from_external`.
+   - What is copied, and when:
+
+     | Direction | How | Copy on the host |
+     |---|---|---|
+     | MLX to Core ML | The array is evaluated on the worker, kept there (pinned) and given to Core ML as `MLMultiArray(dataPointer:shape:dataType:strides:deallocator:)` over its own memory; MLX does not reuse that memory while the pin is held, and the deallocator lets go of the pin | None if the array has the input's element type and is row-major without gaps; otherwise one, on the GPU, before: a conversion (`Converted`; Float32 to Float16 is one) or a contiguous copy of a view (`Contiguous`) |
+     | Core ML to MLX | Each output gets page-aligned memory of whole pages (`mmap`), given to Core ML as its backing (`MLPredictionOptions.outputBackings`); if the result is that same object, MLX takes the memory with `allocator::make_buffer`, which is `newBufferWithBytesNoCopy` | None if Core ML used the backing and Metal took the memory; one if Core ML used memory of its own (`CoreMlAllocated`, a copy out of its multi-array) or Metal refused the memory (`Refused`) |
+
+     Core ML's documentation says it may ignore a backing and that the way to tell is the identity
+     of the object it returns (`outputBackings`, developer.apple.com/documentation/coreml/mlpredictionoptions/outputbackings);
+     that is the check. Metal takes memory without a copy only from a page-aligned address
+     (developer.apple.com/documentation/metal/mtldevice/makebuffer(bytesnocopy:length:options:deallocator:)),
+     and MLX's own constructor over such memory copies without saying so when Metal refuses
+     (`array(void*, Shape, Dtype, deleter)` in `vendor/mlx/mlx/array.cpp`): the runtime layer
+     calls `make_buffer` itself so that a copy is reported. MLX lets go of memory it took this way
+     after the last array is gone and the GPU work that read it has completed, possibly on a
+     thread of Metal's, so the function that frees it calls no MLX.
+   - No copy on the host is not the same as no copy: inside a prediction Core ML may convert an
+     input to Float16 or lay it out for the Neural Engine, and no API says when. Apple recommends
+     IOSurface-backed Float16 buffers for that (WWDC22, "Optimize your Core ML usage",
+     developer.apple.com/videos/play/wwdc2022/10027). Only a trace (the Core ML instrument's data
+     lane) or a timing shows it.
+   - Compute units: CPU only and CPU with Neural Engine. Core ML's modes with the GPU submit Metal
+     work of their own, beside the worker's and outside the order of its steps and of a `Gate`,
+     the case that `sched_bench` M3 measured as two threads on the GPU; they stay out until that
+     work can be ordered. Without a Neural Engine, a model loaded for the CPU and the Neural Engine
+     runs on the CPU, and Core ML does not say so; `coreml::devices` lists what it can use.
+   - The waiting step. `Step::Wait(Wait)` takes a task out of the lines until its `Waker`, which is
+     `Send`, is called or dropped, from any thread; it then goes to the back of the line of its
+     priority. Meanwhile the worker runs other tasks' steps, whatever their priority, and behind a
+     gate it does not ask for the token for that task. The promise in `Worker`'s documentation
+     says so: no step of a lower priority starts before the task has ended, has been cancelled or
+     lowered, except while it waits for work outside the worker. Cancelling a waiting task ends it
+     at once; Core ML has no way to stop a prediction, so the prediction runs to its end and lets
+     go of what it was given then. Arrays never leave the worker: Core ML gets memory and gives
+     memory back, and the arrays it reads are pinned on the worker (`Cx::pin`) until it lets go of
+     them, from whatever thread; dropping the worker waits for that.
+   - Threads. A `Model` is `Send` and `Sync`. Core ML's synchronous prediction is not thread-safe
+     (WWDC23, "Improve Core ML integration with async prediction",
+     developer.apple.com/videos/play/wwdc2023/10049), so the runtime layer serializes those of one
+     model; the asynchronous one is, and its completion comes on a thread of Core ML's, where only
+     a flag is set and the task woken.
+   - The feature. `coreml`, on by default in `mlx-rt` and `mlx-rt-sys`; it compiles the Core ML
+     source and links Core ML, CoreVideo and IOSurface (the last two for the Float16 surfaces of
+     the next step). `default-features = false` leaves all of that out; CI checks that build with
+     clippy. Requires macOS 14 (asynchronous prediction), which the build targets already.
+   - Tested in CI, on a hosted runner (a virtual machine on an M1) that reports no Neural Engine:
+     with a small model made in a CI step by `tools/make_coreml_model.py` (coremltools 8.3.0,
+     MIL builder; Float16 and Float32 inputs and outputs) rather than kept in the repository as a
+     binary. Inputs are read at the array's address and outputs are the memory Core ML was given,
+     page-aligned and taken by MLX at that address; a Float32 input is reported converted, a
+     broadcast reported made contiguous, an output left to Core ML reported copied, memory off a
+     page boundary reported refused; values within Float16 tolerance of a reference computed from
+     the model's formulas; both compute units; outputs outliving the model; errors for inputs that
+     do not fit; a task waiting for a prediction and reading it in its next step, a background
+     task running meanwhile, and cancelling while the prediction runs; external memory taken
+     without a copy, released once after the GPU work that read it, and copied and released at
+     once off a page boundary. The scheduling of waiting tasks is tested with a fake engine
+     (`tests/wait.rs`). A first CI step prints the devices Core ML reports
+     (`tools/coreml_devices.swift`).
+   - Not tested without a Neural Engine: anything it does, its numerics in Float16, whether Core
+     ML still copies inside a prediction, timings, and GPU and Neural Engine work at the same time.
+     The tests named `ane_` are ignored and run on a Mac that has one:
+     `MLX_RT_COREML_TEST_MODEL=<dir>/tiny.mlpackage cargo test -p mlx-rt --test coreml -- --ignored ane_ --nocapture`
+     (the model from `tools/make_coreml_model.py <dir>`). The measurements are
+     `crates/mlx-rt/examples/coreml_bench.rs` (`wrap`, `load`, `predict`, `beside`, commands in its
+     first lines): copying against wrapping per MB, a load from a new path against a cached one,
+     the first prediction against the steady state, and a decode-shaped GPU step alone and beside
+     an encoder on the Neural Engine. Not run yet.
+   - Next, in this order: IOSurface-backed Float16 buffers (`MLMultiArray(pixelBuffer:shape:)`,
+     `kCVPixelFormatType_OneComponent16Half`) as inputs and output backings, wrapped by MLX at the
+     surface's base address, kept only if the measurement shows that they beat page-aligned host
+     memory on the Neural Engine; a lane in front of Core ML that orders Neural Engine requests by
+     priority with a limit in flight; Core ML's GPU units once there is a way to order their work.
+     Not planned for now: flexible and enumerated shapes, `MLState` (its buffers are Core ML's),
+     batch predictions (backings are ignored there), and Core AI (macOS 27, Swift only).
