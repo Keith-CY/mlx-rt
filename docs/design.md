@@ -177,8 +177,67 @@ Issues other projects hit, and what is done about each here:
      and nothing decides between them: measured in the same run, a decode step took about 800 ms
      next to the other worker's prefill against 12 ms alone, about 70 times as long. A gate that
      lets several workers share the GPU by priority is planned; the task interface stays the same.
-   - Not in this version: yield points between the layers of a forward pass, so that a step can
-     be cut short when something more urgent waits (next); the gate between workers; anything that
-     needs MLX's internals, such as a hook inside its evaluation loop; ageing, so that waiting
-     tasks of a low priority move up; admission of tasks by a memory budget.
+
+   The second part, yield points inside a step, is done the same way, in Rust above mlx-c.
+   - What it is. A step that takes long, such as a chunk of a prompt read through all the layers
+     of a model, calls `Cx::yield_point` between two layers with the arrays it has built so far
+     (the stream and what the layer wrote to its cache). If the task has been cancelled, the yield
+     point returns an error for which `is_cancelled` is true, and the step returns it. If the task
+     is `Interactive`, nothing can be more urgent and the yield point returns at once. Otherwise
+     it evaluates the arrays and, if a task of a higher priority than its own is waiting, runs
+     that task's steps on the worker thread, inside its own step, until no task of a higher
+     priority is left waiting; then the step goes on.
+   - Why it evaluates whether or not anyone waits. A forward pass builds its graph in a few
+     milliseconds and the GPU runs it when it is evaluated, at the end of the step. A yield point
+     that evaluated only when someone waits would be passed while the graph is built, before the
+     GPU has started, and a request arriving a moment later would wait for the whole step all the
+     same. So the step is evaluated a layer at a time, and that is what a yield point costs when
+     nobody waits: M5 of `sched_bench` measured exactly that, an evaluation at every layer
+     boundary, and saw no cost on chunks of 256 tokens and a decode step 83 % longer. Yield points
+     are for prefill, not for decoding, and at `Interactive` they cost nothing. The check whether
+     a task is waiting is one atomic read: the worker keeps a mask of the lines that have tasks,
+     updated under its lock whenever a line changes.
+   - Borrowing. The steps let in run while the step that yielded holds its values, so values are
+     borrowed through guards now, with the rules of a `RefCell` checked per value: `Cx::borrow`
+     to read one (any number at a time), `Cx::borrow_mut` to change it (one, and no reader);
+     `with` and `with2` borrow to change. A value borrowed to change it is out of the worker's
+     table while the guard lives, and one borrowed to read it is shared through an `Rc`, so the
+     table stays usable for the steps let in, with no `unsafe`. A step let in may read what the
+     yielding step reads, which is what lets a request use a model while a prompt is read with
+     it; it cannot have what the yielding step changes, nor change what it reads. Asking for such
+     a value gives an error for which `Error::is_lent` is true. A step that returns that error is
+     not ended: the worker sets it aside and calls it again, from its start, once the step that
+     yielded has returned, and before that task's next step. So a step that can be let in should
+     borrow before it changes anything of its own; `run_with`, the other jobs and `Prefill` do.
+     A check at run time rather than a type-level design because which values a step names is
+     known only when it runs: handles are numbers in a table that the yielding step and the steps
+     let in share. Calling the step again rather than failing it because a request should not
+     fail for having arrived while another task held what it needs.
+   - Nesting. Only tasks of a higher priority than the yielding one are let in, never the same or
+     a lower one, so steps nest at most two deep (a background step lets in a normal one, which
+     lets in an interactive one).
+   - Promised, in the documentation of `Worker`: at a yield point, a task of a higher priority
+     that was waiting when it was reached starts before the yielding step goes on, it and every
+     other task of a higher priority until none is left; a step let in that needs a lent value
+     runs after the step, as above, and still before any further step of a lower priority. The
+     yield points of a cancelled task's running step return an error. Not promised: a bound in
+     time (the wait is now the rest of a layer, however long the author's layers are); a task
+     queued at the moment a yield point looks may be seen only at the next one.
+   - `Prefill::spawn_yielding` hands the chunk and the last piece the step's `Cx`, borrows the
+     model to read it and the cache to change it, and times a chunk without what was let in, so a
+     time target still follows the prompt's own speed. The example engine reads every prompt this
+     way, at the priority it is given, with a yield point after every layer but the last (after
+     the last comes the evaluation of the step anyway). Its `--check` reads each prompt at
+     `Normal`, where every yield point evaluates, and once more at `Interactive`, where none does,
+     and requires the same bits. On the small model of the tests a prompt read with yield points
+     gives the bits it gives without, and a request let in at one changes neither result.
+   - What it leaves as a wait is one layer: in M5, a layer of a 2048-token chunk took 63 ms
+     (median), the slowest layer of a chunk 118 ms (median over the chunks) and 214 ms at most,
+     against about 2 s for the chunk. `sched_bench yield` measures the cost when nobody waits, a
+     yield point by itself, and the first token of a request arriving during a prefill with yield
+     points, for a run on a quiet machine.
+   - Not in this version: the gate between workers (next); keeping one layer in flight, which
+     would hide the cost of evaluating at every layer at the price of a second layer of wait;
+     anything that needs MLX's internals, such as a hook inside its evaluation loop; ageing, so
+     that waiting tasks of a low priority move up; admission of tasks by a memory budget.
 6. Second: zero-copy hand-over between MLX arrays and Core ML.

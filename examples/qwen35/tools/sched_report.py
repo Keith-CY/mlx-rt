@@ -296,11 +296,51 @@ def main(path):
         ],
     )
 
-    for r in of("SCHED", "probe-alone"):
-        print(f"\nInteractive request alone, as a task: first token after {spread(r['ttft_ms'])} ms, median (p95).")
-    alone = {r["size"]: r for r in of("SCHED", "background-alone")}
+    through_scheduler(of, "SCHED", "")
+
+    quiet = of("YIELD", "nobody-waiting")
     table(
-        "Background prefill through the scheduler, alone",
+        "Yield points between the layers, nobody waiting",
+        [
+            "chunking",
+            "tokens/s without",
+            "tokens/s with",
+            "with, of without",
+            "ms per yield point, median (p95)",
+            "slowest yield point, ms",
+            "peak memory without, with, MiB",
+            "result the same bits",
+        ],
+        [
+            [
+                sched_name(r["size"]),
+                f"{r['tokens_per_s_without']:.0f}",
+                f"{r['tokens_per_s_with']:.0f}",
+                f"{100 * r['tokens_per_s_with'] / r['tokens_per_s_without']:.0f}%",
+                spread(r["yield_ms"]),
+                r["yield_ms"].get("max", "-"),
+                f"{r['peak_mib_without']:.0f}, {r['peak_mib_with']:.0f}",
+                ("yes" if r["identical"] else "NO") if r["same_chunks"] else "other chunks",
+            ]
+            for r in quiet
+        ],
+    )
+    table(
+        "One yield point by itself: nothing to evaluate, nobody waiting",
+        ["priority", "calls", "ns per call"],
+        [[r["priority"], r["calls"], r["ns_per_call"]] for r in of("YIELD", "call")],
+    )
+    through_scheduler(of, "YIELD", ", with yield points between the layers")
+
+
+def through_scheduler(of, m, how):
+    """The background prefill task alone and the interactive task arriving during it, from the
+    records marked `m` (`SCHED`, or `YIELD` for the prefill with yield points)."""
+    for r in of(m, "probe-alone"):
+        print(f"\nInteractive request alone, as a task: first token after {spread(r['ttft_ms'])} ms, median (p95).")
+    alone = {r["size"]: r for r in of(m, "background-alone")}
+    table(
+        f"Background prefill through the scheduler{how}, alone",
         [
             "chunking",
             "tokens/s",
@@ -324,7 +364,7 @@ def main(path):
         ],
     )
     table(
-        "Time to first token of an interactive task arriving during a background prefill task",
+        f"Time to first token of an interactive task arriving during a background prefill task{how}",
         [
             "background prefill",
             "arrivals",
@@ -350,7 +390,7 @@ def main(path):
                 f"{r['identical_with_same_chunks']} of {r['same_chunks']}",
                 r["arrived_after_background"],
             ]
-            for r in of("SCHED", "summary")
+            for r in of(m, "summary")
         ],
     )
 
