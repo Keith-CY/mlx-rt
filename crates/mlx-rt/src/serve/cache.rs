@@ -100,6 +100,8 @@ pub struct Batch {
     fresh: Vec<bool>,
     bidirectional: Vec<Vec<Range<i32>>>,
     embeddings: Vec<(usize, Array)>,
+    /// The token ids as an array not yet evaluated, in place of `tokens`
+    token_array: Option<Array>,
     arrays: OnceCell<BatchArrays>,
 }
 
@@ -122,6 +124,7 @@ impl Batch {
             fresh: Vec::new(),
             bidirectional: Vec::new(),
             embeddings: Vec::new(),
+            token_array: None,
             arrays: OnceCell::new(),
         }
     }
@@ -187,6 +190,13 @@ impl Batch {
         Ok(out)
     }
 
+    /// Takes the token ids from `tokens`, int32 `[tokens]`, instead of the values pushed: the
+    /// tokens of a step whose results are not read yet.
+    pub(crate) fn set_token_array(&mut self, tokens: Array) {
+        self.token_array = Some(tokens);
+        self.arrays = OnceCell::new();
+    }
+
     /// The number of tokens.
     pub fn len(&self) -> usize {
         self.tokens.len()
@@ -239,8 +249,12 @@ impl Batch {
         let ids: Vec<i32> = self.tokens.iter().map(|&t| t as i32).collect();
         let rows: Vec<i32> =
             self.spans.iter().filter(|span| span.sample).map(|span| (span.start + span.len - 1) as i32).collect();
+        let tokens = match &self.token_array {
+            Some(tokens) => tokens.clone(),
+            None => Array::from_i32(&ids, &[ids.len() as i32])?,
+        };
         let arrays = BatchArrays {
-            tokens: Array::from_i32(&ids, &[ids.len() as i32])?,
+            tokens,
             positions: Array::from_i32(&self.positions, &[self.positions.len() as i32])?,
             sample_rows: Array::from_i32(&rows, &[rows.len() as i32])?,
         };

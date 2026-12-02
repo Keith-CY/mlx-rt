@@ -7,8 +7,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
 use crate::array::Array;
+use crate::dtype::Dtype;
 use crate::error::{Error, Result};
-use crate::eval::eval_all;
+use crate::eval::{async_eval, eval_all};
 use crate::memory;
 use crate::prefill::{ChunkSize, Chunker};
 use crate::shape::concatenate;
@@ -269,6 +270,8 @@ pub struct BatchStats {
     pub cached_tokens: u64,
     /// Sequences put back in the waiting line to make room
     pub preempted: u64,
+    /// Decoding steps built on the tokens of the step before while it was still running
+    pub ahead: u64,
     /// Bytes of the pools
     pub bytes: usize,
 }
@@ -466,6 +469,15 @@ struct Engine {
     snapshots: HashMap<BlockName, Vec<Array>>,
     stats: BatchStats,
     priority: Option<Priority>,
+    /// A decoding step sent to the GPU whose tokens are not read yet
+    ahead: Option<Ahead>,
+}
+
+/// A decoding step whose tokens are still being computed: the sequences it is for, in the order
+/// of its rows.
+struct Ahead {
+    ids: Vec<u64>,
+    tokens: Array,
 }
 
 /// One sequence's part of a step.
@@ -498,12 +510,24 @@ impl Engine {
             snapshots: HashMap::new(),
             stats: BatchStats::default(),
             priority: None,
+            ahead: None,
         })
     }
 
     fn step<M: BatchModel>(&mut self, model: &M, cx: &mut Cx<'_>, inbox: &Inbox) -> Result<Step<()>> {
         let handles = self.intake(inbox);
         self.drop_cancelled();
+        if let Some(ahead) = self.ahead.take() {
+            // the next decoding step built on the tokens of the last, before they are read
+            if let Some(next) = self.step_ahead(model, cx, &ahead)? {
+                self.settle(ahead)?;
+                self.ahead = Some(next);
+                self.stats.steps += 1;
+                self.publish(inbox);
+                return Ok(Step::More);
+            }
+            self.settle(ahead)?;
+        }
         self.admit();
         self.set_priority(inbox);
         let pieces = self.plan()?;
@@ -523,6 +547,22 @@ impl Engine {
             }
             state.waker = Some(waker);
             return Ok(Step::Wait(wait));
+        }
+        if self.can_go_ahead(&pieces) {
+            match self.decode_ahead(model, cx, &pieces, None) {
+                Ok(ahead) => {
+                    self.ahead = Some(ahead);
+                    self.stats.steps += 1;
+                    self.publish(inbox);
+                    return Ok(Step::More);
+                }
+                Err(error) if error.is_cancelled() => return Err(error),
+                Err(error) => {
+                    self.fail_running(&error);
+                    self.publish(inbox);
+                    return Ok(Step::More);
+                }
+            }
         }
         let start = Instant::now();
         let outcome = self.run(model, cx, &pieces);
@@ -980,6 +1020,129 @@ impl Engine {
             }
         }
         Ok(batch)
+    }
+
+    /// Whether a step of `pieces` can be sent to the GPU before its tokens are needed, and the next
+    /// built on them: decoding only, every sequence of the running set in it, nobody waiting to
+    /// join, no logits hook, no penalties (they need the token before).
+    fn can_go_ahead(&self, pieces: &[Piece]) -> bool {
+        self.hook.is_none()
+            && self.waiting.is_empty()
+            && !pieces.is_empty()
+            && pieces.len() == self.running.len()
+            && pieces.iter().all(|p| p.tokens == 1 && self.running[p.sequence].decoding())
+            && self.running.iter().all(|s| {
+                s.sampling.repetition_penalty.is_none() && s.sampling.presence_penalty.is_none() && s.slot.is_some()
+            })
+    }
+
+    /// Sends a decoding step of `pieces` to the GPU and returns without waiting for it. With
+    /// `after`, the step reads the token after each sequence's last, which `after` is computing.
+    fn decode_ahead<M: BatchModel>(
+        &mut self,
+        model: &M,
+        cx: &mut Cx<'_>,
+        pieces: &[Piece],
+        after: Option<&Array>,
+    ) -> Result<Ahead> {
+        let shift = after.is_some() as usize;
+        let mut batch = Batch::new(self.block_size);
+        for piece in pieces {
+            let s = &self.running[piece.sequence];
+            batch.push(BatchSequence {
+                tokens: &s.tokens[s.cached..s.cached + 1],
+                position: (s.cached + shift) as i32,
+                table: &s.table,
+                slot: s.slot.ok_or_else(|| Error::new("a running sequence without a slot"))?,
+                fresh: s.fresh,
+                sample: true,
+                bidirectional: &[],
+            })?;
+        }
+        if let Some(tokens) = after {
+            batch.set_token_array(tokens.astype(Dtype::Int32)?);
+        }
+        let logits = {
+            let mut view = self.cache.view(&batch)?;
+            model.forward(cx, &batch, &mut view)?
+        };
+        if logits.shape().first() != Some(&(pieces.len() as i32)) {
+            return Err(Error::new(format!(
+                "the model gave logits of shape {:?} for {} sampling sequences",
+                logits.shape(),
+                pieces.len()
+            )));
+        }
+        let rows: Vec<Row<'_>> = pieces
+            .iter()
+            .map(|p| {
+                let s = &self.running[p.sequence];
+                Row { sampling: &s.sampling, index: (s.tokens.len() + shift) as u64, seen: &[] }
+            })
+            .collect();
+        let tokens = sample(&logits, &rows)?;
+        let mut arrays = self.cache.arrays();
+        arrays.push(&tokens);
+        async_eval(&arrays)?;
+        for piece in pieces {
+            self.running[piece.sequence].fresh = false;
+        }
+        Ok(Ahead { ids: pieces.iter().map(|p| self.running[p.sequence].id).collect(), tokens })
+    }
+
+    /// The next decoding step on the tokens `ahead` is computing, if the running set is still
+    /// the one of `ahead` and every sequence has a block for the position after.
+    fn step_ahead<M: BatchModel>(&mut self, model: &M, cx: &mut Cx<'_>, ahead: &Ahead) -> Result<Option<Ahead>> {
+        if !self.waiting.is_empty() || self.hook.is_some() || self.running.len() != ahead.ids.len() {
+            return Ok(None);
+        }
+        // the order of the rows of `ahead`
+        let mut pieces = Vec::new();
+        for id in &ahead.ids {
+            let Some(index) = self.running.iter().position(|s| s.id == *id) else { return Ok(None) };
+            pieces.push(Piece { sequence: index, tokens: 1 });
+        }
+        if !self.can_go_ahead(&pieces) {
+            return Ok(None);
+        }
+        for piece in &pieces {
+            // the last token and the one after it
+            if !matches!(self.reserve(piece.sequence, 2)?, Reserved::Yes) {
+                return Ok(None);
+            }
+        }
+        match self.decode_ahead(model, cx, &pieces, Some(&ahead.tokens)) {
+            Ok(next) => {
+                self.stats.ahead += 1;
+                Ok(Some(next))
+            }
+            Err(error) if error.is_cancelled() => Err(error),
+            Err(_) => Ok(None),
+        }
+    }
+
+    /// Reads the tokens of a step sent ahead and hands them out, for the sequences of it still
+    /// running.
+    fn settle(&mut self, ahead: Ahead) -> Result<()> {
+        let read = match ahead.tokens.to_vec::<u32>() {
+            Ok(read) => read,
+            Err(error) if error.is_cancelled() => return Err(error),
+            Err(error) => {
+                self.fail_running(&error);
+                return Ok(());
+            }
+        };
+        let mut pieces = Vec::new();
+        let mut tokens = Vec::new();
+        for (id, token) in ahead.ids.iter().zip(read) {
+            let Some(index) = self.running.iter().position(|s| s.id == *id) else { continue };
+            if !self.running[index].decoding() {
+                continue;
+            }
+            pieces.push(Piece { sequence: index, tokens: 1 });
+            tokens.push(token);
+        }
+        self.finish_step(&pieces, &tokens)
     }
 
     /// After the step: positions counted, full blocks named, tokens handed out, finished sequences
