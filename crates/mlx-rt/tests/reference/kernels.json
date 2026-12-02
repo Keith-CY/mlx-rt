@@ -1,0 +1,74 @@
+{
+  "mlx_version": "0.32.5",
+  "cases": [
+    {
+      "name": "kernel_copy",
+      "op": "metal_kernel",
+      "dtype": "float32",
+      "params": {
+        "kernel": "copy"
+      }
+    },
+    {
+      "name": "kernel_args_on",
+      "op": "metal_kernel",
+      "dtype": "float32",
+      "params": {
+        "kernel": "args",
+        "e": true
+      }
+    },
+    {
+      "name": "kernel_args_off",
+      "op": "metal_kernel",
+      "dtype": "float32",
+      "params": {
+        "kernel": "args",
+        "e": false
+      }
+    },
+    {
+      "name": "kernel_strides_copied",
+      "op": "metal_kernel",
+      "dtype": "float32",
+      "params": {
+        "kernel": "strides",
+        "row_contiguous": true
+      }
+    },
+    {
+      "name": "kernel_strides_in_place",
+      "op": "metal_kernel",
+      "dtype": "float32",
+      "params": {
+        "kernel": "strides",
+        "row_contiguous": false
+      }
+    },
+    {
+      "name": "kernel_helper",
+      "op": "metal_kernel",
+      "dtype": "float32",
+      "params": {
+        "kernel": "helper"
+      }
+    },
+    {
+      "name": "kernel_histogram",
+      "op": "metal_kernel",
+      "dtype": "float32",
+      "params": {
+        "kernel": "histogram",
+        "init_value": 2.0
+      }
+    },
+    {
+      "name": "kernel_compiled",
+      "op": "metal_kernel",
+      "dtype": "float32",
+      "params": {
+        "kernel": "compiled"
+      }
+    }
+  ]
+}

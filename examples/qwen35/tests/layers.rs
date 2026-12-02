@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 
 use mlx_rt::{dequantize, load_safetensors, Array, Dtype, Parameters, Params, Quantization, QuantizationConfig};
-use qwen35::model::{token_ids, Cache, Config, Mixer, Model};
+use qwen35::model::{token_ids, Cache, Config, Mixer, Model, Recurrence};
 
 const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/reference");
 
@@ -29,9 +29,15 @@ fn read(name: &str) -> (HashMap<String, Array>, String, HashMap<String, Array>) 
 
 impl Reference {
     fn load(name: &str) -> Reference {
+        Reference::load_with(name, Recurrence::default())
+    }
+
+    /// [`Reference::load`] with the gated delta recurrence of `recurrence`.
+    fn load_with(name: &str, recurrence: Recurrence) -> Reference {
         let (weights, config, recorded) = read(name);
         let params = Params::new(weights).with_quantization(QuantizationConfig::from_config_json(&config).unwrap());
-        let model = Model::new(&Config::from_json(&config).unwrap(), &params).unwrap();
+        let config = Config { recurrence, ..Config::from_json(&config).unwrap() };
+        let model = Model::new(&config, &params).unwrap();
         // the model took every array of the checkpoint
         params.finish().unwrap();
         Reference { model, arrays: recorded }
@@ -135,7 +141,10 @@ impl Reference {
     }
 }
 
-/// Float32 parameters: the only differences are the order of additions inside a kernel.
+/// Float32 parameters: the only differences are the order of additions inside a kernel. With
+/// mlx-lm's kernels for the recurrence (the default) there are none on an Apple M6, where the
+/// reference was made on an M3 Ultra; the allowance is for the GPUs on which MLX picks other
+/// kernels for the quantized products than the reference's machine did.
 const F32_TOLERANCE: f32 = 1e-5;
 
 /// Bfloat16 parameters, as in the real checkpoint: neighbouring values are up to 1/128 apart
@@ -169,6 +178,13 @@ fn bfloat16_calls_match_python_stage_by_stage() {
 #[test]
 fn bfloat16_layers_match_python_one_by_one() {
     Reference::load("tiny_bf16").compare_each_layer_alone("bfloat16", BF16_TOLERANCE);
+}
+
+/// MLX's own kernel for the recurrence sums in another order than mlx-lm's: within rounding.
+#[test]
+fn with_mlx_s_recurrence_the_calls_match_python_within_rounding() {
+    Reference::load_with("tiny_f32", Recurrence::Mlx).compare_the_calls("float32, MLX's recurrence", F32_TOLERANCE);
+    Reference::load_with("tiny_bf16", Recurrence::Mlx).compare_the_calls("bfloat16, MLX's recurrence", BF16_TOLERANCE);
 }
 
 /// Multiplying by the packed matrix and by the same matrix unpacked differ in the order of their

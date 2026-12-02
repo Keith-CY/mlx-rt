@@ -6,12 +6,14 @@ Run it with the Python MLX of the version pinned in vendor/mlx:
     python -m venv ref && ref/bin/pip install mlx==0.32.5 numpy
     ref/bin/python tools/make_reference.py
 
-It writes two files to crates/mlx-rt/tests/reference/:
+It writes two files per group of cases to crates/mlx-rt/tests/reference/:
 
-- reference.safetensors: the inputs and the output of every case, named `<case>.<role>`.
-- reference.json: the cases, each with its operation, element type and parameters.
+- <group>.safetensors: the inputs and the output of every case, named `<case>.<role>`.
+- <group>.json: the cases, each with its operation, element type and parameters.
 
-Every random input comes from a fixed key, so a second run writes the same values.
+The groups: `reference` (the transformer pieces: tests/parity.rs) and `kernels` (custom Metal
+kernels: tests/kernel.rs). Every random input comes from a fixed key, counted from 1 in each
+group, so a second run writes the same values and a new group leaves the others as they were.
 """
 import json
 import math
@@ -133,22 +135,119 @@ def gated_delta():
          q=q, k=k, v=v, gates=gates, beta=beta, state=state, output=out, memory=memory)
 
 
+def metal_kernels():
+    """Custom Metal kernels, after MLX's own tests of `metal_kernel` (python/tests/test_fast.py).
+    Each case names its kernel in `params["kernel"]`; the Rust test has the same sources."""
+    copy = mx.fast.metal_kernel(
+        name="copy", input_names=["a"], output_names=["out1"],
+        source="uint elem = thread_position_in_grid.x; out1[elem] = a[elem];")
+    a = normal((2, 2))
+    out = copy(inputs=[a], grid=(4, 1, 1), threadgroup=(2, 1, 1),
+               output_shapes=[(2, 2)], output_dtypes=[mx.float32])
+    case("kernel_copy", "metal_kernel", "float32", {"kernel": "copy"}, a=a, output=out[0])
+
+    # inputs of three element types, a scalar, and template arguments of the three kinds
+    args = mx.fast.metal_kernel(
+        name="args", input_names=["a", "b", "c", "d"], output_names=["out1", "out2"],
+        source="""
+            uint elem = thread_position_in_grid.x;
+            T tmp = a[0];
+            if (e) {
+                out1[elem] = a[1] + b[2] + c[3] + d + f + tmp;
+            } else {
+                out1[elem] = 1;
+            }
+            out2[elem] = a[1] + b[2] + c[1] - d;
+        """)
+    a, c = normal((3, 6)), normal((2, 2)).astype(mx.bfloat16)
+    b, d = mx.array([3, 4, 5], dtype=mx.int32), mx.array(7.25)
+    for e in (True, False):
+        out = args(inputs=[a, b, c, d], template=[("e", e), ("f", 3), ("T", mx.float16)],
+                   grid=(6, 1, 1), threadgroup=(2, 1, 1),
+                   output_shapes=[(3, 2), (3, 2)], output_dtypes=[mx.float32, mx.int32])
+        case(f"kernel_args_{'on' if e else 'off'}", "metal_kernel", "float32", {"kernel": "args", "e": e},
+             a=a, b=b, c=c, d=d, output=out[0], output2=out[1])
+
+    # a transposed input, read in place through its strides or copied first
+    strided = """
+        uint elem = thread_position_in_grid.x;
+        uint loc = elem_to_loc(elem, inp_shape, inp_strides, inp_ndim);
+        T tmp = inp[loc];
+        out[elem] = metal::precise::exp(tmp) * threads_per_simdgroup;
+    """
+    contiguous = """
+        uint elem = thread_position_in_grid.x;
+        T tmp = inp[elem];
+        out[elem] = metal::precise::exp(tmp) * threads_per_simdgroup;
+    """
+    x = normal((6, 4))
+    for row_contiguous in (True, False):
+        kernel = mx.fast.metal_kernel(
+            name=f"strides_{'copied' if row_contiguous else 'in_place'}", input_names=["inp"],
+            output_names=["out"], source=contiguous if row_contiguous else strided,
+            ensure_row_contiguous=row_contiguous)
+        out = kernel(inputs=[x.T], template=[("T", mx.float32)], grid=(24, 1, 1), threadgroup=(256, 1, 1),
+                     output_shapes=[(4, 6)], output_dtypes=[mx.float32])
+        case(f"kernel_strides_{'copied' if row_contiguous else 'in_place'}", "metal_kernel", "float32",
+             {"kernel": "strides", "row_contiguous": row_contiguous}, x=x, output=out[0])
+
+    # a helper function in the header
+    helper = mx.fast.metal_kernel(
+        name="helper", input_names=["a"], output_names=["out1"],
+        header="template <typename T> T do_exp(T x) { return metal::precise::exp(x); }",
+        source="uint elem = thread_position_in_grid.x; out1[elem] = do_exp(a[elem]);")
+    a = normal((2, 2))
+    out = helper(inputs=[a], grid=(4, 1, 1), threadgroup=(2, 1, 1),
+                 output_shapes=[(2, 2)], output_dtypes=[mx.float32])
+    case("kernel_helper", "metal_kernel", "float32", {"kernel": "helper"}, a=a, output=out[0])
+
+    # threads adding to the same elements of an atomic output that starts at init_value
+    histogram = mx.fast.metal_kernel(
+        name="histogram", input_names=["bins"], output_names=["counts"], atomic_outputs=True,
+        source="""
+            uint elem = thread_position_in_grid.x;
+            atomic_fetch_add_explicit(&counts[bins[elem]], 1.0f, memory_order_relaxed);
+        """)
+    bins = mx.random.randint(0, 8, (100,), key=mx.random.key(next(seeds))).astype(mx.int32)
+    out = histogram(inputs=[bins], grid=(100, 1, 1), threadgroup=(32, 1, 1),
+                    output_shapes=[(8,)], output_dtypes=[mx.float32], init_value=2.0)
+    case("kernel_histogram", "metal_kernel", "float32", {"kernel": "histogram", "init_value": 2.0},
+         bins=bins, output=out[0])
+
+    # a kernel as one operation of a compiled function
+    @mx.compile
+    def doubled_plus_one(x):
+        y = copy(inputs=[x * 2], grid=(4, 1, 1), threadgroup=(2, 1, 1),
+                 output_shapes=[(2, 2)], output_dtypes=[mx.float32])[0]
+        return y + 1
+
+    x = normal((2, 2))
+    case("kernel_compiled", "metal_kernel", "float32", {"kernel": "compiled"}, x=x, output=doubled_plus_one(x))
+
+
+GROUPS = {
+    "reference": [attention, norms, rope, softmax, quantized, gated_delta],
+    "kernels": [metal_kernels],
+}
+
+
 def main():
+    global seeds
     version = mx.__version__
     if version != PINNED:
         print(f"warning: this is MLX {version}, the pinned core is {PINNED}", file=sys.stderr)
-    attention()
-    norms()
-    rope()
-    softmax()
-    quantized()
-    gated_delta()
-    mx.eval(list(arrays.values()))
     OUT.mkdir(parents=True, exist_ok=True)
-    mx.save_safetensors(str(OUT / "reference.safetensors"), arrays, {"mlx_version": version})
-    listing = {"mlx_version": version, "cases": cases}
-    (OUT / "reference.json").write_text(json.dumps(listing, indent=2) + "\n")
-    print(f"{len(cases)} cases, {len(arrays)} arrays, MLX {version}")
+    for group, makers in GROUPS.items():
+        arrays.clear()
+        cases.clear()
+        seeds = iter(range(1, 1000))
+        for make in makers:
+            make()
+        mx.eval(list(arrays.values()))
+        mx.save_safetensors(str(OUT / f"{group}.safetensors"), arrays, {"mlx_version": version})
+        listing = {"mlx_version": version, "cases": cases}
+        (OUT / f"{group}.json").write_text(json.dumps(listing, indent=2) + "\n")
+        print(f"{group}: {len(cases)} cases, {len(arrays)} arrays, MLX {version}")
 
 
 if __name__ == "__main__":

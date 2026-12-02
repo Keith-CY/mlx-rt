@@ -899,6 +899,41 @@ the gated delta recurrence. This milestone has four parts.
   shape; the compilation counter. The CI runner's paravirtual GPU runs Metal compute, so all of
   this runs there. Real Mac: speed of the example's gated delta kernel against
   `fast::gated_delta_update`. Size: S.
+- Done (`fast::MetalKernel`, `KernelSource`, `Launch`, `TemplateArg`; tests in
+  `crates/mlx-rt/tests/kernel.rs`). What was learned:
+  - Threads. `MetalKernel` is `Send` and `Sync`. MLX's function object captures its
+    configuration by value, and its call operator is const. The cache of generated sources it
+    shares takes a mutex on every access, and the Metal device caches compiled libraries under a
+    lock of its own. One kernel object was used from four workers at once in the tests.
+  - Where errors surface. `call` checks the counts, sizes and names. A source that does not
+    compile, or a threadgroup larger than the pipeline allows, fails at evaluation, with the
+    Metal compiler's message, and the thread keeps working. MLX writes the source only when it
+    knows the inputs: it declares a scalar input as a reference, an input with fewer than 8
+    elements in the constant address space, and any other input as a device pointer. So no
+    earlier check is possible without evaluating.
+  - What compilation costs. Measured on an Apple M6 with 32 GB by `delta_bench` in the
+    example. The first call of mlx-lm's packed gated delta kernel took 41 ms in a fresh process,
+    compilation included, and MLX's own kernel 68 ms (MLX compiles it just in time too). In a
+    second process both took under 1 ms: Metal's shader cache keeps the compiled code across
+    process starts, so a server pays the cost once per machine and kernel source, not at every
+    start. Milestone 10 measures it again with the embedded shader library.
+  - The example's gated delta layers now run mlx-lm 0.32.2's own kernels (generic and packed,
+    `examples/qwen35/src/delta_kernel.rs`). The small model's layers then match the Python
+    reference exactly, in float32 and in bfloat16; before, they matched within rounding.
+    `Config::recurrence` switches back to `fast::gated_delta_update`. Speed at 16 key heads and
+    32 value heads of 128, bfloat16, with a float32 state (median per call, evaluated):
+
+    | Positions | mlx-lm's kernel | `fast::gated_delta_update` |
+    |---|---|---|
+    | 1 | 0.14 ms | 0.15 ms |
+    | 16 | 0.16 ms | 0.18 ms |
+    | 128 | 0.32 ms | 0.50 ms |
+    | 512 | 0.89 ms | 1.74 ms |
+    | 2048 | 3.06 ms | 6.61 ms |
+
+    For one position (a decode step) the two are equal. For a prompt chunk the packed kernel takes
+    half the time: it keeps 32 elements of the state per thread and sums with an explicit
+    butterfly, where MLX's kernel uses one SIMD-group per row and `simd_sum`.
 
 **8b. Mixture-of-experts operations.**
 
