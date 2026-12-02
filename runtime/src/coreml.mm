@@ -662,12 +662,16 @@ extern "C" int mlx_rt_coreml_prediction_start(
     MLPredictionOptions* options = nil;
     MLDictionaryFeatureProvider* features = prediction->begin(&options);
     prediction->let_go_of_inputs();
+    // copies: a block captures a variable of reference type, as the lambda's captures are, by
+    // reference, and this function's arguments are gone by the time Core ML calls the block
+    void (*on_done)(void*) = done;
+    void* context = payload;
     [prediction->model->model predictionFromFeatures:features
                                              options:options
                                    completionHandler:^(id<MLFeatureProvider> output, NSError* error) {
                                      prediction->end(output, error);
-                                     if (done) {
-                                       done(payload);
+                                     if (on_done) {
+                                       on_done(context);
                                      }
                                    }];
     started = true;
