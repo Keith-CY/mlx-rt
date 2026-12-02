@@ -166,3 +166,27 @@ fn preempted_sequences_give_the_same_tokens() {
     }
     assert!(handle.stats().preempted > 0, "{:?}", handle.stats());
 }
+
+#[test]
+fn tokens_are_the_same_when_decoding_steps_go_ahead() {
+    // no logits hook: decoding steps are built on the tokens of the step before while it runs
+    let worker = Worker::spawn("ahead").unwrap();
+    let model = worker.own(|| Served::new(load("tiny_f32.safetensors")?)).unwrap();
+    let handle = Batcher::spawn(&worker, model, BatcherOptions::default()).unwrap();
+    let alone_model = load("tiny_f32.safetensors").unwrap();
+    let requests: Vec<(Vec<u32>, usize)> = (0..6).map(|i| (prompt(3 + 23 * i, 40 + i as u32), 20 + 9 * i)).collect();
+    let threads: Vec<_> = requests
+        .iter()
+        .cloned()
+        .map(|(tokens, count)| {
+            let handle = handle.clone();
+            std::thread::spawn(move || {
+                handle.submit(Request::new(tokens, count as u32)).unwrap().map(|t| t.unwrap()).collect::<Vec<u32>>()
+            })
+        })
+        .collect();
+    for ((tokens, count), thread) in requests.iter().zip(threads) {
+        assert_eq!(thread.join().unwrap(), alone(&alone_model, tokens, *count).unwrap().0);
+    }
+    assert!(handle.stats().ahead > 0, "{:?}", handle.stats());
+}
