@@ -322,7 +322,10 @@ Issues other projects hit, and what is done about each here:
      (developer.apple.com/documentation/metal/mtldevice/makebuffer(bytesnocopy:length:options:deallocator:)),
      and MLX's own constructor over such memory copies without saying so when Metal refuses
      (`array(void*, Shape, Dtype, deleter)` in `vendor/mlx/mlx/array.cpp`): the runtime layer
-     calls `make_buffer` itself so that a copy is reported. MLX lets go of memory it took this way
+     calls `make_buffer` itself so that a copy is reported. It also takes memory without a copy
+     only from a page-aligned address, and only if the buffer then reads at that address: on the
+     CI runner Metal accepted an address 64 bytes past a page boundary, which Apple does not
+     document. MLX lets go of memory it took this way
      after the last array is gone and the GPU work that read it has completed, possibly on a
      thread of Metal's, so the function that frees it calls no MLX.
    - No copy on the host is not the same as no copy: inside a prediction Core ML may convert an
@@ -361,7 +364,7 @@ Issues other projects hit, and what is done about each here:
      binary. Inputs are read at the array's address and outputs are the memory Core ML was given,
      page-aligned and taken by MLX at that address; a Float32 input is reported converted, a
      broadcast reported made contiguous, an output left to Core ML reported copied, memory off a
-     page boundary reported refused; values within Float16 tolerance of a reference computed from
+     page boundary reported copied (`Refused`); values within Float16 tolerance of a reference computed from
      the model's formulas; both compute units; outputs outliving the model; errors for inputs that
      do not fit; a task waiting for a prediction and reading it in its next step, a background
      task running meanwhile, and cancelling while the prediction runs; external memory taken

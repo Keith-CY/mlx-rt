@@ -50,9 +50,9 @@ size_t mlx_rt_page_size(void);
 /**
  * An array over `length` bytes at `data`, memory that the caller owns.
  *
- * MLX takes the memory without a copy when Metal accepts it for a buffer without a copy
- * (`newBufferWithBytesNoCopy`): `data` must start on a page boundary, and Apple documents
- * `length` as a whole number of pages. `length` must be at least the array's size in bytes.
+ * MLX takes the memory without a copy when `data` starts on a page boundary and Metal accepts it
+ * for a buffer without a copy (`newBufferWithBytesNoCopy`) that reads at `data`; Apple documents
+ * `length` as a whole number of pages too. `length` must be at least the array's size in bytes.
  * Otherwise MLX copies the bytes into memory of its own. `*copied` says which happened; mlx-c's
  * `mlx_array_new_data_managed` does the same but does not say.
  *

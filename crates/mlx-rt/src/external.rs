@@ -21,9 +21,9 @@ impl Array {
     /// An array of `shape` and `dtype` over `length` bytes at `data`, memory the caller owns, and
     /// whether MLX copied it (`true`) or took it as it is (`false`).
     ///
-    /// MLX takes the memory without a copy when Metal accepts it for a buffer without a copy
-    /// (`newBufferWithBytesNoCopy`): `data` must start on a page boundary (16 KiB on Apple
-    /// silicon), and Apple documents `length` as a whole number of pages. Otherwise MLX copies the
+    /// MLX takes the memory without a copy when `data` starts on a page boundary (16 KiB on Apple
+    /// silicon) and Metal accepts it for a buffer without a copy (`newBufferWithBytesNoCopy`);
+    /// Apple documents `length` as a whole number of pages too. Otherwise MLX copies the
     /// values into memory of its own, and says so here, where mlx-c's
     /// `mlx_array_new_data_managed` does not. MLX never writes into memory it was given this way.
     ///
