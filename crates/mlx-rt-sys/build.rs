@@ -128,9 +128,10 @@ fn require_sdk(major: u32) {
 /// Compiles the Swift file `source` into the static library `lib<name>.a` in `out` and links it,
 /// with the Swift runtime of the OS.
 ///
-/// The Core AI framework is not linked by name: its symbols, newer than the deployment target, are
-/// imported weakly, and a library all of whose symbols are weak is linked weakly, so the program
-/// starts on systems without it. CI checks that with `otool`.
+/// The library names the Core AI frameworks for the linker itself (Swift's autolinking). Their
+/// symbols, newer than the deployment target, are imported weakly, and the linker links weakly a
+/// library all of whose symbols are weak, so the program starts on systems without Core AI. CI
+/// checks that with `otool`.
 fn swift_library(source: &std::path::Path, out: &std::path::Path, name: &str) {
     use std::process::Command;
     let library = out.join(format!("lib{name}.a"));
@@ -147,8 +148,6 @@ fn swift_library(source: &std::path::Path, out: &std::path::Path, name: &str) {
         .arg(format!("{arch}-apple-macos14.0"))
         .arg("-module-cache-path")
         .arg(&module_cache)
-        .args(["-Xfrontend", "-disable-autolink-framework", "-Xfrontend", "CoreAI"])
-        .args(["-Xfrontend", "-disable-autolink-framework", "-Xfrontend", "CoreAIDelegates"])
         .arg("-o")
         .arg(&library)
         .arg(source)
@@ -164,7 +163,8 @@ fn swift_library(source: &std::path::Path, out: &std::path::Path, name: &str) {
     if let Some(toolchain) = swiftc.parent().and_then(|bin| bin.parent()) {
         println!("cargo:rustc-link-search=native={}", toolchain.join("lib/swift/macosx").display());
     }
-    let sdk = Command::new("xcrun").args(["--sdk", "macosx", "--show-sdk-path"]).output().expect("xcrun --show-sdk-path");
+    let sdk =
+        Command::new("xcrun").args(["--sdk", "macosx", "--show-sdk-path"]).output().expect("xcrun --show-sdk-path");
     let sdk = PathBuf::from(String::from_utf8_lossy(&sdk.stdout).trim());
     println!("cargo:rustc-link-search=native={}", sdk.join("usr/lib/swift").display());
     println!("cargo:rustc-link-search=framework={}", sdk.join("System/Library/Frameworks").display());

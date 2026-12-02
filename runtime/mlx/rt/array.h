@@ -80,6 +80,21 @@ int mlx_rt_array_new_external(
     void (*release)(void* payload));
 
 /**
+ * Makes `array` ready to be read in place by another framework: of `dtype` (converted by MLX if
+ * not: MLX_RT_COPIED_CONVERTED), evaluated, and laid out row-major without gaps (copied by MLX if
+ * not: MLX_RT_COPIED_CONTIGUOUS). The shape must be `shape`. `*res` is a new handle: to `array`
+ * itself if nothing had to change, or to the copy. Evaluates on the calling thread's default
+ * stream, and returns once the array is computed.
+ */
+int mlx_rt_array_prepare(
+    mlx_array* res,
+    mlx_rt_copied* copied,
+    const mlx_array array,
+    mlx_dtype dtype,
+    const int* shape,
+    int dim);
+
+/**
  * The Metal buffer under an evaluated array, for a framework that reads or writes MLX's memory
  * through Metal buffers (Core AI): `*buffer` is the `id<MTLBuffer>`, not retained, valid while
  * the array lives; `*offset` is where the array's first element is, in bytes. MLX's allocator
@@ -95,6 +110,12 @@ int mlx_rt_array_metal_buffer(void** buffer, size_t* offset, const mlx_array arr
  * another framework to write into before anyone reads it.
  */
 int mlx_rt_array_new_unwritten(mlx_array* res, const int* shape, int dim, mlx_dtype dtype);
+
+/**
+ * A copy of `array` (evaluated first) in a buffer of MLX's allocator that no other array shares,
+ * row-major: for another framework to write into in place, as Core AI does a state.
+ */
+int mlx_rt_array_new_unshared(mlx_array* res, const mlx_array array);
 
 /**
  * Commits the work encoded on the calling thread's default GPU stream and waits until it has

@@ -39,7 +39,10 @@
 //! arrays, handed over without a copy where the conditions allow and with a report of what was
 //! copied where they do not, from a worker's steps, blocking or with [`Step::Wait`]. It is the
 //! `coreml` cargo feature, on by default. [`Array::from_external`] wraps memory MLX does not own
-//! and says whether MLX copied it.
+//! and says whether MLX copied it. With the `coreai` feature (off by default; it needs the macOS
+//! 27 SDK), `coreai` does the same for Core AI models from macOS 27, whose inputs, outputs and
+//! states are views over MLX's own Metal buffers, and `neural` runs one model through Core AI
+//! where the system has it and Core ML elsewhere.
 //!
 //! And for loading a model: [`Params`] is a checkpoint's arrays as a tree that a model's loader
 //! takes from, with an account at the end of what was left; [`Linear`] and [`Embedding`] read a
@@ -47,6 +50,8 @@
 //! says; [`Parameters`] lists the arrays a model holds, with their names.
 mod array;
 mod compile;
+#[cfg(feature = "coreai")]
+pub mod coreai;
 #[cfg(feature = "coreml")]
 pub mod coreml;
 mod dtype;
@@ -58,6 +63,8 @@ mod gate;
 mod io;
 mod layers;
 pub mod memory;
+#[cfg(feature = "coreai")]
+pub mod neural;
 mod ops;
 mod params;
 mod prefill;

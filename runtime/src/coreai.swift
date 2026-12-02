@@ -16,7 +16,7 @@ import Foundation
 import Metal
 @_weakLinked import CoreAI
 
-typealias Callback = @convention(c) (UnsafeMutableRawPointer?) -> Void
+public typealias Callback = @convention(c) (UnsafeMutableRawPointer?) -> Void
 
 // mlx-c's error handler, through the runtime layer (array.cpp): the message of a failed call
 @_silgen_name("mlx_rt_report_error")

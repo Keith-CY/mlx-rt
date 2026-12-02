@@ -187,6 +187,25 @@ int reported(Body&& body) {
 
 } // namespace
 
+extern "C" int mlx_rt_array_prepare(
+    mlx_array* res,
+    mlx_rt_copied* copied,
+    const mlx_array array,
+    mlx_dtype dtype,
+    const int* shape,
+    int dim) {
+  return reported([&] {
+    if (dim < 0 || (dim > 0 && shape == nullptr)) {
+      throw mlx_rt::Failure("no shape was given");
+    }
+    mlx_rt_copied how = MLX_RT_COPIED_NO;
+    mlx_array ready = mlx_rt::prepare(array, dtype, std::vector<int>(shape, shape + dim), &how);
+    mlx_array_free(*res);
+    *res = ready;
+    *copied = how;
+  });
+}
+
 extern "C" int mlx_rt_array_metal_buffer(void** buffer, size_t* offset, const mlx_array handle) {
   return reported([&] {
     mx::array& array = mlx_array_get_(handle);
@@ -217,6 +236,25 @@ extern "C" int mlx_rt_array_new_unwritten(mlx_array* res, const int* shape, int 
     }
     mx::Shape sizes(shape, shape + dim);
     mlx_array made = mlx_array_new_(mx::array(mx::allocator::malloc(bytes), std::move(sizes), type));
+    mlx_array_free(*res);
+    *res = made;
+  });
+}
+
+extern "C" int mlx_rt_array_new_unshared(mlx_array* res, const mlx_array handle) {
+  return reported([&] {
+    mx::array array = mlx_array_get_(handle);
+    std::vector<int> shape(array.shape().begin(), array.shape().end());
+    mlx_rt_copied how = MLX_RT_COPIED_NO;
+    mlx_array prepared = mlx_rt::prepare(handle, mlx_dtype_to_c(array.dtype()), shape, &how);
+    mx::array ready = mlx_array_get_(prepared);
+    mlx_array_free(prepared);
+    size_t bytes = ready.nbytes();
+    auto owned = mx::allocator::malloc(bytes);
+    if (bytes > 0) {
+      std::memcpy(owned.buffer().raw_ptr(), ready.data<void>(), bytes);
+    }
+    mlx_array made = mlx_array_new_(mx::array(std::move(owned), ready.shape(), ready.dtype()));
     mlx_array_free(*res);
     *res = made;
   });
