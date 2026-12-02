@@ -2,9 +2,10 @@
 //!
 //! A prompt of 16k tokens read in one evaluation keeps the GPU for many seconds, and nothing can
 //! run before it ends: the worker's order decides only which step starts next. Read in chunks, a
-//! request of a higher priority waits for one chunk instead. [`Prefill`] is that loop as a task,
-//! and [`ChunkSize`] says how long a chunk is: a number of tokens, or the number of tokens that
-//! takes about a given time.
+//! request of a higher priority waits for one chunk instead, and with yield points between the
+//! layers of the forward pass for one layer. [`Prefill`] is that loop as a task, and [`ChunkSize`]
+//! says how long a chunk is: a number of tokens, or the number of tokens that takes about a given
+//! time.
 //!
 //! The loop is mlx-lm's (`generate_step` in `mlx_lm/generate.py`, MIT license): build a chunk's
 //! graph, evaluate the cache's arrays and nothing else, give MLX's cache of free buffers back, and
@@ -127,19 +128,20 @@ impl Chunker {
 /// reads it, evaluates the arrays `chunk` returns (the cache's) and, unless told otherwise, gives
 /// MLX's cache of free buffers back ([`memory::clear_cache`]). The last step hands what is left of
 /// the prompt to `finish`, which reads it and makes the task's result, such as the first token.
-/// Between two steps the worker runs the steps of tasks with a higher priority. This is the loop
-/// with which mlx-lm reads a prompt (`generate_step` in `mlx_lm/generate.py`).
+/// Between two steps the worker runs the steps of tasks with a higher priority, and with
+/// [`Prefill::spawn_yielding`] also between two layers of a chunk. This is the loop with which
+/// mlx-lm reads a prompt (`generate_step` in `mlx_lm/generate.py`).
 ///
 /// The defaults: [`ChunkSize::default`] (a target of 300 ms), [`Priority::Normal`], and the cache
 /// cleared after every chunk. Clearing takes 2.5 to 4.6 ms on the model and machine of
 /// [`ChunkSize::default`], about 1 % of a 300 ms chunk; without it MLX's cache grew to 7.7 to 25 GiB
 /// during one prompt of 16k tokens (depending on the chunk size), with it it stayed under 3 GiB.
 ///
-/// A prompt read twice with the same chunks gives the same result bit for bit. Read with other
-/// chunks, or at once, it can differ in the last bits where MLX runs another kernel for another
-/// shape: its quantized matrix product does for a product of few rows (in the tests, a piece of 16
-/// tokens or fewer). A time target picks the chunks by the clock, so two runs of it may not read
-/// the same chunks.
+/// A prompt read twice with the same chunks gives the same result bit for bit, with yield points
+/// or without. Read with other chunks, or at once, it can differ in the last bits where MLX runs
+/// another kernel for another shape: its quantized matrix product does for a product of few rows
+/// (in the tests, a piece of 16 tokens or fewer). A time target picks the chunks by the clock, so
+/// two runs of it may not read the same chunks.
 ///
 /// ```
 /// use mlx_rt::{Array, ChunkSize, Dtype, Prefill, Priority, Worker};
@@ -218,13 +220,112 @@ impl<I: Send + 'static> Prefill<I> {
         F: FnMut(&mut M, &mut C, &[I]) -> Result<Vec<Array>> + Send + 'static,
         G: FnOnce(&mut M, &mut C, &[I]) -> Result<T> + Send + 'static,
     {
+        let (model, cache) = (model.clone(), cache.clone());
+        let mut finish = Some(finish);
+        self.spawn_pieces(worker, move |cx, piece, last| {
+            // both borrowed before anything else: a step that is called again, because it was let
+            // in at a yield point and found a value lent, finds `finish` where it was
+            cx.with2(&model, &cache, |model, cache| match last {
+                false => evaluate(chunk(model, cache, piece)?).map(|_| None),
+                true => {
+                    let finish = finish.take().ok_or_else(read_twice)?;
+                    finish(model, cache, piece).map(Some)
+                }
+            })
+        })
+    }
+
+    /// [`Prefill::spawn`] for a forward pass that lets more urgent tasks in between its layers.
+    ///
+    /// `chunk` and `finish` get the step's [`Cx`] as well, to call [`Cx::yield_point`] with
+    /// between two layers: a request of a higher priority then waits for one layer of a chunk
+    /// instead of the whole chunk. When nobody is waiting, every yield point costs an evaluation;
+    /// see [`Cx::yield_point`] for what that was measured to cost. At [`Priority::Interactive`]
+    /// nothing can be more urgent and the yield points do nothing.
+    ///
+    /// The model is borrowed to read it and the cache to change it, so the tasks let in can use the
+    /// same model, with a cache of their own, while the prompt is being read; a forward pass takes
+    /// its model by `&` anyway. A task let in that asks for this cache, or to change the model,
+    /// runs once the step has returned instead.
+    ///
+    /// A chunk is timed without what the tasks let in took ([`Cx::yielded`]), so a time target
+    /// still sizes the chunks by the speed of the prompt alone. With the same chunks, a prompt read
+    /// with yield points gives the same result, bit for bit, as without.
+    ///
+    /// ```
+    /// use mlx_rt::{Array, ChunkSize, Dtype, Prefill, Priority, Worker};
+    ///
+    /// // a stand-in for a layer of a model: adds the weighted tokens to the stream
+    /// fn layer(weight: &Array, ids: &[i32], stream: &Array) -> mlx_rt::Result<Array> {
+    ///     let ids = Array::from_i32(ids, &[ids.len() as i32])?.astype(Dtype::Float32)?;
+    ///     stream.add(&ids.mul(weight)?.sum(None, false)?)
+    /// }
+    ///
+    /// let worker = Worker::spawn("prefill").unwrap();
+    /// let model = worker.own(|| Array::scalar(2.0f32)).unwrap();
+    /// let cache = worker.own(|| Array::scalar(0.0f32)).unwrap();
+    /// let tokens: Vec<i32> = (1..=1000).collect();
+    /// let task = Prefill::new(tokens).chunks(ChunkSize::Fixed(256)).priority(Priority::Background).spawn_yielding(
+    ///     &worker,
+    ///     &model,
+    ///     &cache,
+    ///     // two layers, and a yield point between them
+    ///     |weight, sum, ids, cx| {
+    ///         let first = layer(weight, ids, sum)?;
+    ///         cx.yield_point(&[&first])?;
+    ///         *sum = layer(weight, ids, &first)?;
+    ///         Ok(vec![sum.clone()])
+    ///     },
+    ///     |weight, sum, ids, cx| {
+    ///         let first = layer(weight, ids, sum)?;
+    ///         cx.yield_point(&[&first])?;
+    ///         layer(weight, ids, &first)?.item_f32()
+    ///     },
+    /// );
+    /// assert_eq!(task.wait().unwrap(), 2002000.0);
+    /// ```
+    pub fn spawn_yielding<M, C, T, F, G>(
+        self,
+        worker: &Worker,
+        model: &Owned<M>,
+        cache: &Owned<C>,
+        mut chunk: F,
+        finish: G,
+    ) -> Task<T>
+    where
+        M: 'static,
+        C: 'static,
+        T: Send + 'static,
+        F: FnMut(&M, &mut C, &[I], &mut Cx<'_>) -> Result<Vec<Array>> + Send + 'static,
+        G: FnOnce(&M, &mut C, &[I], &mut Cx<'_>) -> Result<T> + Send + 'static,
+    {
+        let (model, cache) = (model.clone(), cache.clone());
+        let mut finish = Some(finish);
+        self.spawn_pieces(worker, move |cx, piece, last| {
+            // both borrowed before anything else, as in `spawn`
+            let read = cx.borrow(&model)?;
+            let mut written = cx.borrow_mut(&cache)?;
+            match last {
+                false => evaluate(chunk(&*read, &mut *written, piece, cx)?).map(|_| None),
+                true => {
+                    let finish = finish.take().ok_or_else(read_twice)?;
+                    finish(&*read, &mut *written, piece, cx).map(Some)
+                }
+            }
+        })
+    }
+
+    /// The loop of both: `piece` reads a piece of the prompt and, for the last, makes the result.
+    fn spawn_pieces<T, F>(self, worker: &Worker, mut piece: F) -> Task<T>
+    where
+        T: Send + 'static,
+        F: FnMut(&mut Cx<'_>, &[I], bool) -> Result<Option<T>> + Send + 'static,
+    {
         let Prefill { tokens, size, priority, clear_cache } = self;
         let mut chunker = match Chunker::new(size) {
             Ok(chunker) => chunker,
             Err(error) => return worker.spawn_task(priority, move |_: &mut Cx<'_>| Err(error.clone())),
         };
-        let (model, cache) = (model.clone(), cache.clone());
-        let mut finish = Some(finish);
         let mut read = 0;
         worker.spawn_task(priority, move |cx: &mut Cx<'_>| {
             let rest = &tokens[read..];
@@ -234,20 +335,26 @@ impl<I: Send + 'static> Prefill<I> {
             let size = chunker.size();
             if rest.len() > size {
                 let start = Instant::now();
-                let piece = &rest[..size];
-                cx.with2(&model, &cache, |model, cache| {
-                    let arrays = chunk(model, cache, piece)?;
-                    eval_all(&arrays.iter().collect::<Vec<_>>())
-                })?;
+                piece(cx, &rest[..size], false)?;
                 if clear_cache {
                     memory::clear_cache()?;
                 }
-                chunker.took(size, start.elapsed());
+                // what the tasks let in at its yield points took is not the chunk's time
+                chunker.took(size, start.elapsed().saturating_sub(cx.yielded()));
                 read += size;
                 return Ok(Step::More);
             }
-            let finish = finish.take().ok_or_else(|| Error::new("the last chunk of a prefill was read twice"))?;
-            cx.with2(&model, &cache, |model, cache| finish(model, cache, rest)).map(Step::Done)
+            let result = piece(cx, rest, true)?;
+            result.map(Step::Done).ok_or_else(|| Error::new("the last piece of a prefill made no result"))
         })
     }
+}
+
+/// Evaluates what a chunk returned.
+fn evaluate(arrays: Vec<Array>) -> Result<()> {
+    eval_all(&arrays.iter().collect::<Vec<_>>())
+}
+
+fn read_twice() -> Error {
+    Error::new("the last chunk of a prefill was read twice")
 }

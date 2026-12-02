@@ -6,13 +6,17 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use mlx_rt::{memory, synchronize, ChunkSize, Error, Parameters, Prefill, Priority, Result, Step, Task, Ticket};
+use mlx_rt::{
+    eval_all, memory, synchronize, Array, ChunkSize, Cx, Error, Parameters, Prefill, Priority, Result, Step, Task,
+    Ticket,
+};
 use qwen35::model::{token_ids, Cache, Model};
 use serde_json::{json, Value};
 
 use crate::qos::{self, Qos};
 use crate::rig::{
-    emit, fingerprint, ms, pieces, prefill, read, round, rounded, stats, Failure, Loaded, Prompts, Random, Source, Talk,
+    emit, fingerprint, ms, pieces, prefill, read, round, rounded, stats, Failure, Loaded, Picked, Prompts, Random,
+    Source, Talk,
 };
 use crate::{buffers, Options};
 
@@ -659,6 +663,8 @@ struct Scheduled {
     sizes: Vec<usize>,
     /// When the step of each piece started, in milliseconds after the prefill was submitted
     starts: Vec<f64>,
+    /// With yield points: how long each of them took, in milliseconds, without the steps it let in
+    yield_ms: Vec<f64>,
     peak_mib: f64,
 }
 
@@ -671,30 +677,89 @@ impl Scheduled {
     }
 }
 
+/// Whether two lists of scores are the same bits.
+fn same_bits(a: &[f32], b: &[f32]) -> bool {
+    a.iter().map(|score| score.to_bits()).eq(b.iter().map(|score| score.to_bits()))
+}
+
+/// [`Model::hidden_yielding`], with the time of every yield point noted in `times`, in
+/// milliseconds: the evaluation of one layer, and when something was let in, not what that took.
+fn timed_hidden(
+    model: &Model,
+    cache: &mut Cache,
+    ids: &[i32],
+    cx: &mut Cx<'_>,
+    times: &Mutex<Vec<f64>>,
+) -> Result<Array> {
+    let last = model.layers.len().saturating_sub(1);
+    let mut boundary = |index: usize, built: &[&Array]| {
+        if index >= last {
+            return Ok(());
+        }
+        let (start, let_in) = (Instant::now(), cx.yielded());
+        cx.yield_point(built)?;
+        let took = start.elapsed().saturating_sub(cx.yielded() - let_in);
+        times.lock().unwrap().push(took.as_secs_f64() * 1e3);
+        Ok(())
+    };
+    model.hidden_with_boundaries(&token_ids(ids)?, cache, None, Some(&mut boundary))
+}
+
 /// Reads the long prompt on the first worker as a `Prefill` task at the background priority, cut
-/// as `size` says, into a new cache.
-fn scheduled(first: &Loaded, prompts: &Prompts, size: ChunkSize) -> std::result::Result<Scheduled, Failure> {
+/// as `size` says, into a new cache; with `yields`, with a yield point between every two layers.
+fn scheduled(
+    first: &Loaded,
+    prompts: &Prompts,
+    size: ChunkSize,
+    yields: bool,
+) -> std::result::Result<Scheduled, Failure> {
     let config = first.config.clone();
     first.worker.run(memory::reset_peak)?;
     let cache = first.worker.own(move || Ok(Cache::new(&config)))?;
     let marks = Arc::new(Mutex::new(Vec::new()));
     let (noted, noted_last) = (marks.clone(), marks.clone());
+    let yield_times = Arc::new(Mutex::new(Vec::new()));
+    let (timed, timed_last) = (yield_times.clone(), yield_times.clone());
     let begin = Instant::now();
-    let task = Prefill::new(prompts.long.to_vec()).chunks(size).priority(Priority::Background).spawn(
-        &first.worker,
-        &first.model,
-        &cache,
-        move |model: &mut Model, cache: &mut Cache, ids: &[i32]| {
-            noted.lock().unwrap().push((ms(begin), ids.len()));
-            model.hidden(&token_ids(ids)?, cache, None)?;
-            Ok(cache.arrays().into_iter().cloned().collect())
-        },
-        move |model: &mut Model, cache: &mut Cache, ids: &[i32]| {
-            noted_last.lock().unwrap().push((ms(begin), ids.len()));
-            let picked = read(model, cache, ids, true, None)?.ok_or_else(|| Error::new("no token was picked"))?;
-            Ok((picked.token()?, picked.scores()?))
-        },
-    );
+    let prefill = Prefill::new(prompts.long.to_vec()).chunks(size).priority(Priority::Background);
+    let task = match yields {
+        false => prefill.spawn(
+            &first.worker,
+            &first.model,
+            &cache,
+            move |model: &mut Model, cache: &mut Cache, ids: &[i32]| {
+                noted.lock().unwrap().push((ms(begin), ids.len()));
+                model.hidden(&token_ids(ids)?, cache, None)?;
+                Ok(cache.arrays().into_iter().cloned().collect())
+            },
+            move |model: &mut Model, cache: &mut Cache, ids: &[i32]| {
+                noted_last.lock().unwrap().push((ms(begin), ids.len()));
+                let picked = read(model, cache, ids, true, None)?.ok_or_else(|| Error::new("no token was picked"))?;
+                Ok((picked.token()?, picked.scores()?))
+            },
+        ),
+        true => prefill.spawn_yielding(
+            &first.worker,
+            &first.model,
+            &cache,
+            move |model: &Model, cache: &mut Cache, ids: &[i32], cx: &mut Cx<'_>| {
+                noted.lock().unwrap().push((ms(begin), ids.len()));
+                timed_hidden(model, cache, ids, cx, &timed)?;
+                Ok(cache.arrays().into_iter().cloned().collect())
+            },
+            move |model: &Model, cache: &mut Cache, ids: &[i32], cx: &mut Cx<'_>| {
+                noted_last.lock().unwrap().push((ms(begin), ids.len()));
+                let hidden = timed_hidden(model, cache, ids, cx, &timed_last)?;
+                let logits = model.logits(&hidden.at(1, -1)?)?;
+                let choice = logits.argmax(Some(-1), true)?;
+                let mut outputs = cache.arrays();
+                outputs.extend([&choice, &logits]);
+                eval_all(&outputs)?;
+                let picked = Picked { choice, logits };
+                Ok((picked.token()?, picked.scores()?))
+            },
+        ),
+    };
     let (token, scores) = task.wait()?;
     let seconds = begin.elapsed().as_secs_f64();
     let peak = first.worker.run(|| {
@@ -703,21 +768,22 @@ fn scheduled(first: &Loaded, prompts: &Prompts, size: ChunkSize) -> std::result:
     })?;
     let marks = marks.lock().unwrap().clone();
     let (starts, sizes) = marks.into_iter().unzip();
-    Ok(Scheduled { seconds, token, scores, sizes, starts, peak_mib: peak as f64 / MIB })
+    let yield_ms = yield_times.lock().unwrap().clone();
+    Ok(Scheduled { seconds, token, scores, sizes, starts, yield_ms, peak_mib: peak as f64 / MIB })
 }
 
 /// The short request as a task at the interactive priority: a new cache, the short prompt, the
 /// first token. The task gives how long it waited for its step, in milliseconds, and the token.
+/// It borrows the model to read it, so it can run at a yield point of the background prefill.
 fn interactive_probe(first: &Loaded, prompt: Arc<Vec<i32>>) -> Task<(f64, i32)> {
     let submitted = Instant::now();
     let model = first.model.clone();
     first.worker.spawn_task(Priority::Interactive, move |cx| {
+        let model = cx.borrow(&model)?;
         let queued = ms(submitted);
-        let token = cx.with(&model, |model| {
-            let mut cache = Cache::new(&model.config);
-            read(model, &mut cache, &prompt, true, None)?.ok_or_else(|| Error::new("no token was picked"))?.token()
-        })?;
-        Ok(Step::Done((queued, token)))
+        let mut cache = Cache::new(&model.config);
+        let picked = read(&model, &mut cache, &prompt, true, None)?.ok_or_else(|| Error::new("no token was picked"))?;
+        Ok(Step::Done((queued, picked.token()?)))
     })
 }
 
@@ -725,6 +791,58 @@ fn interactive_probe(first: &Loaded, prompt: Arc<Vec<i32>>) -> Task<(f64, i32)> 
 /// priority, cut as each of `--sched-sizes` says, and the short request a task at the interactive
 /// priority that arrives at a random point of it.
 pub fn sched(bench: &Bench) -> std::result::Result<(), Failure> {
+    arrivals(bench, "SCHED", &bench.options.sched_sizes, false)
+}
+
+/// `yield`: the same with a yield point between every two layers of the background prefill; and
+/// before that, what the yield points cost when nobody is waiting, and what one costs by itself.
+pub fn yields(bench: &Bench) -> std::result::Result<(), Failure> {
+    let (first, prompts, options) = (&bench.first, &bench.prompts, &bench.options);
+    for (label, size) in &options.yield_sizes {
+        // the first run reads the shapes this chunking picks for the first time; then one run
+        // without yield points and one with, nothing else on the worker
+        scheduled(first, prompts, *size, false)?;
+        let without = scheduled(first, prompts, *size, false)?;
+        let with = scheduled(first, prompts, *size, true)?;
+        // a time target picks its chunks by the clock: results compare only when the chunks are the same
+        let same_chunks = with.sizes == without.sizes;
+        emit(json!({
+            "m": "YIELD", "what": "nobody-waiting", "size": label,
+            "seconds_without": round(without.seconds), "seconds_with": round(with.seconds),
+            "tokens_per_s_without": per_second(prompts.long.len(), without.seconds),
+            "tokens_per_s_with": per_second(prompts.long.len(), with.seconds),
+            "step_ms_without": stats(&without.steps()), "step_ms_with": stats(&with.steps()),
+            "yield_ms": stats(&with.yield_ms),
+            "peak_mib_without": round(without.peak_mib), "peak_mib_with": round(with.peak_mib),
+            "same_chunks": same_chunks,
+            "identical": same_chunks && with.token == without.token && same_bits(&with.scores, &without.scores),
+        }));
+    }
+    // a yield point with nothing to evaluate and nobody waiting, at each priority: at the
+    // interactive one it returns at once, at the others it calls an evaluation that finds the
+    // array computed and looks whether a task is waiting
+    let calls = options.yield_calls.max(1);
+    for priority in [Priority::Interactive, Priority::Normal, Priority::Background] {
+        let task = first.worker.spawn_task(priority, move |cx| {
+            let array = Array::scalar(1.0f32)?;
+            array.eval()?;
+            let start = Instant::now();
+            for _ in 0..calls {
+                cx.yield_point(&[&array])?;
+            }
+            Ok(Step::Done(start.elapsed().as_secs_f64() * 1e9 / calls as f64))
+        });
+        let ns = task.wait()?;
+        let priority = format!("{priority:?}");
+        emit(json!({ "m": "YIELD", "what": "call", "priority": priority, "calls": calls, "ns_per_call": round(ns) }));
+    }
+    arrivals(bench, "YIELD", &options.yield_sizes, true)
+}
+
+/// The short request, as a task at the interactive priority, arriving at a random point of the
+/// background prefill cut as each of `sizes` says, with yield points between its layers or without.
+/// Records are marked `m`.
+fn arrivals(bench: &Bench, m: &str, sizes: &[(String, ChunkSize)], yields: bool) -> std::result::Result<(), Failure> {
     let (first, prompts, options) = (&bench.first, &bench.prompts, &bench.options);
     let mut floor = Vec::new();
     for _ in 0..options.arrivals.max(3) {
@@ -732,18 +850,19 @@ pub fn sched(bench: &Bench) -> std::result::Result<(), Failure> {
         interactive_probe(first, prompts.short.clone()).wait()?;
         floor.push(ms(start));
     }
-    emit(json!({ "m": "SCHED", "what": "probe-alone", "ttft_ms": stats(&floor), "ttft_ms_all": rounded(&floor) }));
+    emit(json!({ "m": m, "what": "probe-alone", "ttft_ms": stats(&floor), "ttft_ms_all": rounded(&floor) }));
 
-    for (index, (label, size)) in options.sched_sizes.iter().enumerate() {
+    for (index, (label, size)) in sizes.iter().enumerate() {
         // the first run reads the shapes this chunking picks for the first time, the second is timed
-        scheduled(first, prompts, *size)?;
-        let alone = scheduled(first, prompts, *size)?;
-        let sizes: Vec<f64> = alone.sizes.iter().map(|&size| size as f64).collect();
+        scheduled(first, prompts, *size, yields)?;
+        let alone = scheduled(first, prompts, *size, yields)?;
+        let chunk_tokens: Vec<f64> = alone.sizes.iter().map(|&size| size as f64).collect();
         emit(json!({
-            "m": "SCHED", "what": "background-alone", "size": label,
+            "m": m, "what": "background-alone", "size": label, "yields": yields,
             "seconds": round(alone.seconds), "tokens_per_s": per_second(prompts.long.len(), alone.seconds),
-            "chunk_tokens": stats(&sizes), "chunk_tokens_all": alone.sizes,
+            "chunk_tokens": stats(&chunk_tokens), "chunk_tokens_all": alone.sizes,
             "step_ms": stats(&alone.steps()), "step_ms_all": rounded(&alone.steps()),
+            "yield_ms": stats(&alone.yield_ms),
             "peak_mib": round(alone.peak_mib), "first_token": alone.token, "logits": fingerprint(&alone.scores),
         }));
         let mut random = Random::new(options.seed.wrapping_add(1000 + index as u64));
@@ -758,20 +877,19 @@ pub fn sched(bench: &Bench) -> std::result::Result<(), Failure> {
                     let start = Instant::now();
                     interactive_probe(first, prompts.short.clone()).wait().map(|(queued, _)| (ms(start), queued))
                 });
-                (scheduled(first, prompts, *size), arrival.join())
+                (scheduled(first, prompts, *size, yields), arrival.join())
             });
             let run = run?;
             let (wait, in_queue) = arrival.map_err(|_| "the arriving thread panicked")??;
             // a time target picks its chunks by the clock: results compare only when the chunks are the same
             let same_chunks = run.sizes == alone.sizes;
-            let same = run.token == alone.token
-                && run.scores.iter().map(|s| s.to_bits()).eq(alone.scores.iter().map(|s| s.to_bits()));
+            let same = run.token == alone.token && same_bits(&run.scores, &alone.scores);
             compared += usize::from(same_chunks);
             identical += usize::from(same_chunks && same);
             tokens_same += usize::from(run.token == alone.token);
             let after = offset.as_secs_f64() > run.seconds;
             emit(json!({
-                "m": "SCHED", "what": "arrival", "size": label, "offset_ms": round(offset.as_secs_f64() * 1e3),
+                "m": m, "what": "arrival", "size": label, "offset_ms": round(offset.as_secs_f64() * 1e3),
                 "ttft_ms": round(wait), "queued_ms": round(in_queue), "background_seconds": round(run.seconds),
                 "same_chunks": same_chunks, "background_identical": same, "after_background": after,
                 "peak_mib": round(run.peak_mib),
@@ -786,10 +904,10 @@ pub fn sched(bench: &Bench) -> std::result::Result<(), Failure> {
             }
         }
         emit(json!({
-            "m": "SCHED", "what": "summary", "size": label, "ttft_ms": stats(&waits), "queued_ms": stats(&queued),
-            "background_seconds": stats(&slowed), "background_seconds_alone": round(alone.seconds),
-            "same_chunks": compared, "identical_with_same_chunks": identical, "same_token": tokens_same,
-            "arrived_after_background": late,
+            "m": m, "what": "summary", "size": label, "yields": yields, "ttft_ms": stats(&waits),
+            "queued_ms": stats(&queued), "background_seconds": stats(&slowed),
+            "background_seconds_alone": round(alone.seconds), "same_chunks": compared,
+            "identical_with_same_chunks": identical, "same_token": tokens_same, "arrived_after_background": late,
         }));
     }
     Ok(())

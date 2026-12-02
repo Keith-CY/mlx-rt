@@ -7,7 +7,16 @@ use std::sync::Once;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Error {
     message: String,
-    cancelled: bool,
+    kind: Kind,
+}
+
+/// What [`Error::is_cancelled`] and [`Error::is_lent`] tell apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Failed,
+    Cancelled,
+    /// A value was asked for that a step at this nesting depth has borrowed
+    Lent(usize),
 }
 
 impl Error {
@@ -15,12 +24,17 @@ impl Error {
     /// this library's `Result`, and not all that fails in a job is an MLX call: a weight that is
     /// missing from a file, a prompt longer than the context.
     pub fn new(message: impl Into<String>) -> Self {
-        Error { message: message.into(), cancelled: false }
+        Error { message: message.into(), kind: Kind::Failed }
     }
 
     /// The error of a task that was cancelled.
     pub(crate) fn cancelled(message: impl Into<String>) -> Self {
-        Error { message: message.into(), cancelled: true }
+        Error { message: message.into(), kind: Kind::Cancelled }
+    }
+
+    /// The error of asking for a value that a step at nesting depth `holder` has borrowed.
+    pub(crate) fn lent(holder: usize, message: impl Into<String>) -> Self {
+        Error { message: message.into(), kind: Kind::Lent(holder) }
     }
 
     pub fn message(&self) -> &str {
@@ -28,10 +42,27 @@ impl Error {
     }
 
     /// True for what [`Task::wait`](crate::Task::wait) returns when the task was cancelled before
-    /// it ended, and for nothing else: an engine can tell a request that was called off from one
+    /// it ended, and for what [`Cx::yield_point`](crate::Cx::yield_point) returns in a step of a
+    /// cancelled task; for nothing else. An engine can tell a request that was called off from one
     /// that failed.
     pub fn is_cancelled(&self) -> bool {
-        self.cancelled
+        self.kind == Kind::Cancelled
+    }
+
+    /// True when a step that was let in at a [yield point](crate::Cx::yield_point) asked for a
+    /// value that the step which yielded has borrowed. Returned from the step as it is, this error
+    /// has the worker call the step again once the step that yielded has returned; see
+    /// [`Cx::yield_point`](crate::Cx::yield_point).
+    pub fn is_lent(&self) -> bool {
+        matches!(self.kind, Kind::Lent(_))
+    }
+
+    /// The nesting depth of the step that holds the value, for an error of [`Error::is_lent`].
+    pub(crate) fn lent_by(&self) -> Option<usize> {
+        match self.kind {
+            Kind::Lent(holder) => Some(holder),
+            _ => None,
+        }
     }
 }
 

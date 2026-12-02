@@ -8,11 +8,12 @@
 //! sched_bench all --tiny examples/qwen35/tests/reference/tiny_f32.safetensors --prompt-tokens 96 ...
 //! ```
 //!
-//! The first argument is what to run: `m1` to `m7`, `ttft`, `sched`, or `all`. Every record is one
-//! line of JSON, appended to the file of `--out` or printed. `m1` to `m7` and `ttft` measure what
-//! the library's scheduler was designed from, with the worker as it was before (one job after the
-//! other); `sched` measures the scheduler. What they need beyond the library (thread classes, a
-//! count of command buffers) is local to this program.
+//! The first argument is what to run: `m1` to `m7`, `ttft`, `sched`, `yield`, or `all`. Every
+//! record is one line of JSON, appended to the file of `--out` or printed. `m1` to `m7` and `ttft`
+//! measure what the library's scheduler was designed from, with the worker as it was before (one
+//! job after the other); `sched` measures the scheduler, and `yield` the yield points between
+//! layers. What they need beyond the library (thread classes, a count of command buffers) is local
+//! to this program.
 mod buffers;
 mod measure;
 mod qos;
@@ -33,7 +34,7 @@ const MODEL_DIR: &str = "MLX_RT_QWEN35_DIR";
 
 /// The measurements `all` runs, in this order: the ones on one worker first, then the sweep in
 /// child processes, then the ones that load the model a second time.
-const ALL: [&str; 9] = ["m1", "m5", "m6", "m7", "ttft", "sched", "m2", "m3", "m4"];
+const ALL: [&str; 10] = ["m1", "m5", "m6", "m7", "ttft", "sched", "yield", "m2", "m3", "m4"];
 
 /// What the command line set, with the defaults of a full run.
 pub struct Options {
@@ -49,6 +50,10 @@ pub struct Options {
     pub ttft_chunks: Vec<usize>,
     /// How the scheduler cuts the background prefill in `sched`, as given and as read
     pub sched_sizes: Vec<(String, ChunkSize)>,
+    /// How the background prefill is cut in `yield`, which reads it with yield points between its layers
+    pub yield_sizes: Vec<(String, ChunkSize)>,
+    /// How many yield points `yield` times one by one, at each priority
+    pub yield_calls: usize,
     /// Chunk size of the prefill in M3 and M4
     pub pair_chunk: usize,
     /// Chunk size of the prefill in M7
@@ -100,7 +105,7 @@ fn chunk_sizes(text: &str) -> Result<Vec<(String, ChunkSize)>, Failure> {
 
 fn arguments() -> Result<(String, Source, Option<PathBuf>, Options), Failure> {
     let mut args = std::env::args().skip(1);
-    let command = args.next().ok_or("say what to run: m1 .. m7, ttft, sched or all; see sched_bench/main.rs")?;
+    let command = args.next().ok_or("say what to run: m1 .. m7, ttft, sched, yield or all; see sched_bench/main.rs")?;
     let given: Vec<String> = args.collect();
     let mut values = HashMap::new();
     let mut rest = given.iter();
@@ -116,6 +121,8 @@ fn arguments() -> Result<(String, Source, Option<PathBuf>, Options), Failure> {
         arrivals: take("arrivals", "30").parse()?,
         ttft_chunks: list(&take("ttft-chunks", "0,2048,512,256"))?,
         sched_sizes: chunk_sizes(&take("sched-sizes", "t300,512"))?,
+        yield_sizes: chunk_sizes(&take("yield-sizes", "2048,t300"))?,
+        yield_calls: take("yield-calls", "100000").parse()?,
         pair_chunk: take("pair-chunk", "2048").parse()?,
         m7_chunk: take("m7-chunk", "256").parse()?,
         m5_chunks: list(&take("m5-chunks", "2048,256"))?,
@@ -149,7 +156,7 @@ fn run() -> Result<(), Failure> {
     open_output(out.as_deref())?;
     let names: Vec<&str> = match command.as_str() {
         "all" => ALL.to_vec(),
-        "m1" | "m2" | "m2-one" | "m3" | "m4" | "m5" | "m6" | "m7" | "ttft" | "sched" => vec![command.as_str()],
+        name if ALL.contains(&name) || name == "m2-one" => vec![name],
         other => return Err(format!("unknown measurement {other}").into()),
     };
     // one of the sweep's child processes says nothing about the conditions: its parent has
@@ -164,6 +171,8 @@ fn run() -> Result<(), Failure> {
                 "arrivals": options.arrivals,
                 "ttft_chunks": options.ttft_chunks,
                 "sched_sizes": options.sched_sizes.iter().map(|(label, _)| label.as_str()).collect::<Vec<_>>(),
+                "yield_sizes": options.yield_sizes.iter().map(|(label, _)| label.as_str()).collect::<Vec<_>>(),
+                "yield_calls": options.yield_calls,
                 "pair_chunk": options.pair_chunk,
                 "m7_chunk": options.m7_chunk,
                 "m5_chunks": options.m5_chunks,
@@ -212,6 +221,7 @@ fn run() -> Result<(), Failure> {
             "m6" => measure::m6(&bench)?,
             "m7" => measure::m7(&bench)?,
             "sched" => measure::sched(&bench)?,
+            "yield" => measure::yields(&bench)?,
             _ => measure::ttft(&bench)?,
         }
         if name != "m2-one" {

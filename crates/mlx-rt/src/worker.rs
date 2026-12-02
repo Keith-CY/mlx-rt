@@ -1,22 +1,49 @@
 //! The thread that owns arrays, and the order in which it works. What the order promises is in the
 //! documentation of [`Worker`].
-use std::any::Any;
+use std::any::{type_name, Any};
+use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::marker::PhantomData;
-use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
+use std::ops::{Deref, DerefMut};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle, ThreadId};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use crate::array::Array;
 use crate::error::{Error, Result};
-use crate::eval::synchronize;
+use crate::eval::{eval_all, synchronize};
 use crate::memory;
+
+/// The number of priorities, and of lines of waiting tasks.
+const LINES: usize = 3;
+
+/// A value the worker keeps between steps, and the steps that have it borrowed.
+///
+/// Steps nest: a step that reaches a yield point can let other tasks' steps run inside it. The
+/// nesting depth of a step is 0 when the worker picked it between two steps, and one more than the
+/// depth of the step at whose yield point it was let in.
+struct Slot {
+    /// `None` while a step has it borrowed to change it
+    value: Option<Rc<dyn Any>>,
+    /// The depth of the step that has it borrowed to change it
+    writer: Option<usize>,
+    /// The depths of the steps that have it borrowed to read it, one entry per borrow
+    readers: Vec<usize>,
+}
+
+impl Slot {
+    fn busy(&self) -> bool {
+        self.writer.is_some() || !self.readers.is_empty()
+    }
+}
 
 /// The values the worker keeps between steps, by the number in their [`Owned`] handle. The table
 /// is a local variable of the worker thread and never leaves it.
-type Slots = HashMap<u64, Box<dyn Any>>;
+type Table = HashMap<u64, Slot>;
 
 /// Numbers for [`Owned`] values. One counter for the whole process, so a handle shown to a worker
 /// other than its own finds nothing there.
@@ -92,7 +119,9 @@ impl WorkerOptions {
     /// ([`memory::reset_peak`]); after it, it reads the peak. The figure belongs to the task
     /// because one worker runs one step at a time. It is the process's memory all the same: other
     /// threads using MLX meanwhile show in it, and so do other workers measuring the same way.
-    /// Whoever else reads [`memory::peak`] finds it reset at every step.
+    /// Whoever else reads [`memory::peak`] finds it reset at every step. The steps let in at a
+    /// yield point are measured as steps of their own tasks, and left out of the figure of the
+    /// step that yielded.
     pub fn measure_task_memory(mut self, on: bool) -> WorkerOptions {
         self.task_memory = on;
         self
@@ -137,10 +166,22 @@ impl Flags {
     }
 }
 
+/// How a step left its task.
+#[derive(Clone, Copy, Debug)]
+enum Outcome {
+    /// The task has more steps
+    More,
+    /// The task has ended; its waiter has its result
+    Ended,
+    /// The step was let in at a yield point and asked for a value that the step at this depth
+    /// holds: it runs again once that step has returned
+    Deferred(usize),
+}
+
 /// A task with its type of result hidden, as the queue holds it.
 trait Run: Send {
-    /// Runs one step. True when the task has ended; its waiter has its result then.
-    fn step(&mut self, cx: &mut Cx<'_>) -> bool;
+    /// Runs one step.
+    fn step(&mut self, cx: &mut Cx<'_>) -> Outcome;
 
     /// Ends the task without another step: its waiter gets an error that says so.
     fn cancel(&mut self);
@@ -169,23 +210,27 @@ where
     T: Send + 'static,
     F: FnMut(&mut Cx<'_>) -> Result<Step<T>> + Send + 'static,
 {
-    fn step(&mut self, cx: &mut Cx<'_>) -> bool {
+    fn step(&mut self, cx: &mut Cx<'_>) -> Outcome {
         let step = match self.step.as_mut() {
             Some(step) => step,
-            None => return true,
+            None => return Outcome::Ended,
         };
-        let shared = cx.shared;
+        let (shared, depth) = (cx.shared, cx.depth);
         let outcome = match catch_unwind(AssertUnwindSafe(|| step(cx))) {
-            Ok(Ok(Step::More)) => return false,
+            Ok(Ok(Step::More)) => return Outcome::More,
             Ok(Ok(Step::Done(value))) => Ok(value),
-            Ok(Err(error)) => Err(error),
+            Ok(Err(error)) => match error.lent_by() {
+                // held by a step this one was let in by: not this step's turn yet
+                Some(holder) if holder < depth => return Outcome::Deferred(holder),
+                _ => Err(error),
+            },
             Err(panic) => {
                 let text = panic_text(panic.as_ref());
                 Err(Error::new(format!("a task on worker {:?} panicked: {text}", shared.name)))
             }
         };
         self.end(outcome);
-        true
+        Outcome::Ended
     }
 
     fn cancel(&mut self) {
@@ -200,12 +245,63 @@ struct Entry {
     run: Option<Box<dyn Run>>,
 }
 
+/// The tasks waiting for their next step, a line per priority, the most urgent first. Which lines
+/// have tasks is also kept in an atomic, which a yield point reads without taking the lock.
+struct Lines {
+    queues: [VecDeque<u64>; LINES],
+    /// Bit `i` is set while line `i` has a task
+    waiting: Arc<AtomicU8>,
+}
+
+impl Lines {
+    fn new(waiting: Arc<AtomicU8>) -> Lines {
+        Lines { queues: Default::default(), waiting }
+    }
+
+    fn push_back(&mut self, line: usize, id: u64) {
+        self.queues[line].push_back(id);
+        self.publish();
+    }
+
+    fn push_front(&mut self, line: usize, id: u64) {
+        self.queues[line].push_front(id);
+        self.publish();
+    }
+
+    /// The task at the front of the most urgent line below `ceiling`, taken out of it.
+    fn pop_below(&mut self, ceiling: usize) -> Option<u64> {
+        let id = self.queues[..ceiling].iter_mut().find_map(VecDeque::pop_front);
+        self.publish();
+        id
+    }
+
+    fn remove(&mut self, line: usize, id: u64) {
+        self.queues[line].retain(|&waiting| waiting != id);
+        self.publish();
+    }
+
+    fn clear(&mut self) {
+        self.queues.iter_mut().for_each(VecDeque::clear);
+        self.publish();
+    }
+
+    fn is_empty(&self) -> bool {
+        self.queues.iter().all(VecDeque::is_empty)
+    }
+
+    fn publish(&self) {
+        let mask = (0..LINES).filter(|&line| !self.queues[line].is_empty()).fold(0u8, |mask, line| mask | (1 << line));
+        self.waiting.store(mask, Ordering::SeqCst);
+    }
+}
+
 /// What the worker and the threads that hand it work share, under one lock.
-#[derive(Default)]
 struct State {
-    /// The tasks waiting for their next step, a line per priority, the most urgent first
-    lines: [VecDeque<u64>; 3],
+    lines: Lines,
     tasks: HashMap<u64, Entry>,
+    /// Tasks whose step, let in at a yield point, asked for a value that a step paused there holds:
+    /// with the depth of that step, they wait here until it has returned
+    deferred: Vec<(usize, u64)>,
     /// Values whose last handle was dropped, to drop before the next step
     releases: Vec<u64>,
     next_task: u64,
@@ -216,9 +312,42 @@ struct State {
 }
 
 impl State {
+    fn new(waiting: Arc<AtomicU8>) -> State {
+        State {
+            lines: Lines::new(waiting),
+            tasks: HashMap::new(),
+            deferred: Vec::new(),
+            releases: Vec::new(),
+            next_task: 0,
+            stop: false,
+            ended: false,
+        }
+    }
+
     /// Nothing to run, nothing to drop and no reason to end.
     fn idle(&self) -> bool {
-        self.releases.is_empty() && self.lines.iter().all(VecDeque::is_empty) && !self.stop
+        self.releases.is_empty() && self.lines.is_empty() && self.deferred.is_empty() && !self.stop
+    }
+
+    /// The most urgent line of the tasks set aside, [`LINES`] if there are none.
+    fn deferred_line(&self) -> usize {
+        let lines = self.deferred.iter().filter_map(|(_, id)| self.tasks.get(id));
+        lines.map(|entry| entry.flags.priority().line()).min().unwrap_or(LINES)
+    }
+
+    /// Puts the tasks set aside for a value held by a step at `depth` or deeper back at the front
+    /// of their lines, in the order they came: that step has returned.
+    fn undefer(&mut self, depth: usize) {
+        if self.deferred.is_empty() {
+            return;
+        }
+        let (now, later): (Vec<_>, Vec<_>) = self.deferred.drain(..).partition(|&(holder, _)| holder >= depth);
+        self.deferred = later;
+        for &(_, id) in now.iter().rev() {
+            if let Some(line) = self.tasks.get(&id).map(|entry| entry.flags.priority().line()) {
+                self.lines.push_front(line, id);
+            }
+        }
     }
 }
 
@@ -228,12 +357,20 @@ struct Shared {
     state: Mutex<State>,
     /// Tells the worker thread there is something new
     wake: Condvar,
+    /// The lines that have tasks, as [`Lines`] keeps it
+    waiting: Arc<AtomicU8>,
 }
 
 impl Shared {
     fn lock(&self) -> MutexGuard<'_, State> {
         // no code of a task runs while the lock is held, but a poisoned lock is no reason to stop
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether a task of a line below `ceiling` is waiting. Read without the lock: a task queued at
+    /// this moment may be seen only at the next look.
+    fn waiting_below(&self, ceiling: usize) -> bool {
+        (self.waiting.load(Ordering::SeqCst) & ((1u8 << ceiling) - 1)) != 0
     }
 }
 
@@ -267,6 +404,23 @@ impl Shared {
 /// [`Priority::Normal`]. With nothing else on the worker they run one at a time in the order they
 /// were submitted, as they always have.
 ///
+/// # Yield points
+///
+/// Once a step's work is given to the GPU it runs to its end. A step that takes long, such as a
+/// chunk of a prompt read through all the layers of a model, can instead offer places where it
+/// lets more urgent tasks in before it goes on: [`Cx::yield_point`], which a forward pass calls
+/// between two layers. There the step evaluates what it has built so far and, if a task of a higher
+/// priority than its own is waiting, runs that task's steps on the worker thread, inside its own.
+/// [`Prefill::spawn_yielding`](crate::Prefill::spawn_yielding) reads a prompt that way.
+///
+/// The steps let in run while the step that yielded still has its values borrowed. They can read
+/// what it reads ([`Cx::borrow`]), so a request can use a model while a prompt is being read with
+/// it; they cannot have what it changes, nor change what it reads. A step let in that asks for such
+/// a value gets an error for which [`Error::is_lent`](crate::Error::is_lent) is true, and if it
+/// returns that error the worker calls it again, from its start, once the step that yielded has
+/// returned. So a step that can be let in somewhere should borrow what it needs before it changes
+/// anything, as the library's own tasks do.
+///
 /// # What priority means
 ///
 /// Promised:
@@ -274,16 +428,26 @@ impl Shared {
 /// - Once [`Worker::spawn_task`] has returned, no step of a task with a lower priority starts
 ///   before this task has ended, has been cancelled or has had its priority lowered. The same holds
 ///   from the moment [`Task::set_priority`] raises a task.
-/// - A cancelled task runs no further step ([`Task::cancel`]).
+/// - At a yield point, a task of a higher priority than the yielding task that is waiting when the
+///   yield point is reached starts its next step before the yielding step goes on, and so do the
+///   steps of every other task of a higher priority, until none is left waiting. Tasks of the same
+///   or a lower priority are not let in, so steps nest at most two deep. The exception is a step
+///   that asks for a value the yielding step holds: it runs again after that step, as above, and
+///   before any further step that is not more urgent than it; meanwhile the yield points let in
+///   only tasks more urgent than it.
+/// - A cancelled task runs no further step ([`Task::cancel`]). A step of it that is running when it
+///   is cancelled gets an error from its next yield point instead of going on.
 ///
 /// Not promised:
 ///
-/// - Any bound in time. A task that becomes runnable waits for the step that is running to end,
-///   however long its author made it, and the GPU then still has whatever that step left running
-///   (work started with [`async_eval`](crate::async_eval)). For a prompt,
+/// - Any bound in time. A task that becomes runnable waits for the step that is running to end or
+///   to reach a yield point, however long its author made it, and the GPU then still has whatever
+///   that step left running (work started with [`async_eval`](crate::async_eval)). For a prompt,
 ///   [`ChunkSize::Target`](crate::ChunkSize::Target) makes the length of a step a number the
-///   author chooses; for other steps it is the author's to keep short.
-/// - Interrupting work already given to the GPU. There is no way to: a step runs to its end.
+///   author chooses, and yield points between layers make the wait one layer; for other steps it
+///   is the author's to keep short.
+/// - Interrupting work already given to the GPU. There is no way to: an evaluation runs to its
+///   end.
 /// - Anything about other processes, the window server or Core ML using the GPU. The order is this
 ///   worker's own.
 /// - Progress of lower priorities under a constant load of higher ones. A `Background` task waits
@@ -360,11 +524,13 @@ impl Worker {
     /// let worker = Worker::spawn_with("model", options).unwrap();
     /// ```
     pub fn spawn_with(name: &str, options: WorkerOptions) -> Result<Worker> {
+        let waiting = Arc::new(AtomicU8::new(0));
         let shared = Arc::new(Shared {
             name: name.to_string(),
             options,
-            state: Mutex::new(State::default()),
+            state: Mutex::new(State::new(waiting.clone())),
             wake: Condvar::new(),
+            waiting,
         });
         let inside = shared.clone();
         let thread = thread::Builder::new()
@@ -422,7 +588,7 @@ impl Worker {
             Some(run)
         } else {
             state.tasks.insert(id, Entry { flags: flags.clone(), run: Some(run) });
-            state.lines[priority.line()].push_back(id);
+            state.lines.push_back(priority.line(), id);
             None
         };
         drop(state);
@@ -489,7 +655,15 @@ impl Worker {
         F: FnOnce(&mut S) -> Result<T> + Send + 'static,
     {
         let state = state.clone();
-        Ticket { task: self.spawn_task(Priority::Normal, once(move |cx: &mut Cx<'_>| cx.with(&state, job))) }
+        let mut job = Some(job);
+        let step = move |cx: &mut Cx<'_>| {
+            // borrowed before the job is taken: a step that finds the value lent at a yield point
+            // is called again later, and the job has to be there then
+            let mut value = cx.borrow_mut(&state)?;
+            let job = job.take().ok_or_else(called_twice)?;
+            job(&mut *value).map(Step::Done)
+        };
+        Ticket { task: self.spawn_task(Priority::Normal, step) }
     }
 
     /// [`Worker::run_with`] for two values at once, such as a model and the KV cache of one
@@ -514,7 +688,15 @@ impl Worker {
         F: FnOnce(&mut A, &mut B) -> Result<T> + Send + 'static,
     {
         let (first, second) = (first.clone(), second.clone());
-        let step = once(move |cx: &mut Cx<'_>| cx.with2(&first, &second, job));
+        let mut job = Some(job);
+        let step = move |cx: &mut Cx<'_>| {
+            // as in `submit_with`: both borrowed before the job is taken
+            let result = cx.with2(&first, &second, |a, b| {
+                let job = job.take().ok_or_else(called_twice)?;
+                job(a, b)
+            });
+            result.map(Step::Done)
+        };
         Ticket { task: self.spawn_task(Priority::Normal, step) }
     }
 
@@ -549,6 +731,10 @@ impl std::fmt::Debug for Worker {
     }
 }
 
+fn called_twice() -> Error {
+    Error::new("a task of one step was called a second time")
+}
+
 /// A task of one step, made from a closure that is called once.
 fn once<T, F>(job: F) -> impl FnMut(&mut Cx<'_>) -> Result<Step<T>> + Send + 'static
 where
@@ -558,7 +744,7 @@ where
     let mut job = Some(job);
     move |cx: &mut Cx<'_>| match job.take() {
         Some(job) => job(cx).map(Step::Done),
-        None => Err(Error::new("a task of one step was called a second time")),
+        None => Err(called_twice()),
     }
 }
 
@@ -571,7 +757,8 @@ impl Drop for Ending<'_> {
         let left = {
             let mut state = self.0.lock();
             state.ended = true;
-            state.lines.iter_mut().for_each(VecDeque::clear);
+            state.lines.clear();
+            state.deferred.clear();
             state.releases.clear();
             std::mem::take(&mut state.tasks)
         };
@@ -584,7 +771,7 @@ impl Drop for Ending<'_> {
 /// values it still holds.
 fn work(shared: Arc<Shared>) {
     // dropped after `_ending`, when no handle can queue anything for the values any more
-    let mut slots = Slots::new();
+    let table = RefCell::new(Table::new());
     let _ending = Ending(&shared);
     // whether a step ran since the cache was last cleared for being idle
     let mut busy = false;
@@ -593,22 +780,14 @@ fn work(shared: Arc<Shared>) {
         if !state.releases.is_empty() {
             let releases = std::mem::take(&mut state.releases);
             drop(state);
-            for slot in releases {
-                let value = slots.remove(&slot);
-                // a panicking destructor is the value's own business; the thread carries on
-                let _ = catch_unwind(AssertUnwindSafe(move || drop(value)));
-            }
+            // between two steps nothing can be borrowed
+            release(&shared, &table, releases, true);
             continue;
         }
-        if let Some(id) = state.lines.iter_mut().find_map(VecDeque::pop_front) {
-            // a task that waits in a line always has its closure
-            let run = state.tasks.get_mut(&id).and_then(|entry| entry.run.take());
-            let flags = state.tasks.get(&id).map(|entry| entry.flags.clone());
+        if let Some((id, run, flags)) = pick(&mut state, LINES) {
             drop(state);
-            if let (Some(run), Some(flags)) = (run, flags) {
-                busy = true;
-                step(&shared, &mut slots, id, run, &flags);
-            }
+            busy = true;
+            step(&shared, &table, id, run, &flags, 0, LINES);
             continue;
         }
         if state.stop {
@@ -631,46 +810,123 @@ fn work(shared: Arc<Shared>) {
     }
 }
 
-/// Runs one step of task `id`, then puts the task at the back of its line or ends it.
-fn step(shared: &Arc<Shared>, slots: &mut Slots, id: u64, mut run: Box<dyn Run>, flags: &Flags) {
+/// Takes the task at the front of the most urgent line below `ceiling` out of its line, with its
+/// closure and its flags.
+fn pick(state: &mut State, ceiling: usize) -> Option<(u64, Box<dyn Run>, Arc<Flags>)> {
+    while let Some(id) = state.lines.pop_below(ceiling) {
+        // a task that waits in a line always has its closure
+        if let Some(entry) = state.tasks.get_mut(&id) {
+            if let Some(run) = entry.run.take() {
+                return Some((id, run, entry.flags.clone()));
+            }
+        }
+    }
+    None
+}
+
+/// Drops the values of `slots`, whose last handle has gone. A value that a step has borrowed waits
+/// for the next time, unless `all`: between two steps nothing can be borrowed, except by a guard
+/// that was leaked, and the value goes then.
+fn release(shared: &Shared, table: &RefCell<Table>, slots: Vec<u64>, all: bool) {
+    let mut kept = Vec::new();
+    let mut gone = Vec::new();
+    {
+        let mut table = table.borrow_mut();
+        for slot in slots {
+            match table.get(&slot).is_some_and(Slot::busy) && !all {
+                true => kept.push(slot),
+                false => gone.extend(table.remove(&slot)),
+            }
+        }
+    }
+    if !kept.is_empty() {
+        shared.lock().releases.extend(kept);
+    }
+    for value in gone {
+        // a panicking destructor is the value's own business; the thread carries on
+        let _ = catch_unwind(AssertUnwindSafe(move || drop(value)));
+    }
+}
+
+/// Runs one step of task `id` at nesting depth `depth`, letting in at its yield points only tasks
+/// of a line below `bound`. Then puts the task at the back of its line, or aside until the step
+/// that holds a value it asked for has returned, or ends it.
+fn step(
+    shared: &Arc<Shared>,
+    table: &RefCell<Table>,
+    id: u64,
+    mut run: Box<dyn Run>,
+    flags: &Flags,
+    depth: usize,
+    bound: usize,
+) {
     let before = shared.options.task_memory.then(|| {
         let active = memory::active().unwrap_or(0);
         let _ = memory::reset_peak();
         active
     });
-    let ended = run.step(&mut Cx { slots, shared, flags });
-    flags.steps.fetch_add(1, Ordering::Relaxed);
-    if let Some(active) = before {
-        flags.note_memory(active, memory::peak().unwrap_or(0));
+    let mut cx = Cx { table, shared, flags, depth, bound, carried: 0, yielded: Duration::ZERO };
+    let outcome = run.step(&mut cx);
+    let carried = cx.carried;
+    if !matches!(outcome, Outcome::Deferred(_)) {
+        flags.steps.fetch_add(1, Ordering::Relaxed);
+        if let Some(active) = before {
+            flags.note_memory(active, memory::peak().unwrap_or(0).max(carried));
+        }
     }
     let mut state = shared.lock();
-    if ended {
-        state.tasks.remove(&id);
-        drop(state);
-    } else if flags.cancelled.load(Ordering::SeqCst) {
-        state.tasks.remove(&id);
-        drop(state);
-        run.cancel();
-    } else {
-        // the priority may have changed during the step
-        let line = flags.priority().line();
-        if let Some(entry) = state.tasks.get_mut(&id) {
-            entry.run = Some(run);
-            state.lines[line].push_back(id);
+    // what waited for a value this step held can have its turn again
+    state.undefer(depth);
+    let cancel = match outcome {
+        Outcome::Ended => false,
+        _ if flags.cancelled.load(Ordering::SeqCst) => true,
+        _ => {
+            // the priority may have changed during the step
+            let line = flags.priority().line();
+            if let Some(entry) = state.tasks.get_mut(&id) {
+                entry.run = Some(run);
+                match outcome {
+                    Outcome::Deferred(holder) => state.deferred.push((holder, id)),
+                    _ => state.lines.push_back(line, id),
+                }
+            }
+            return;
         }
-        return;
-    }
+    };
+    state.tasks.remove(&id);
+    drop(state);
     // outside the lock: what the task held may hold handles, whose drop takes the lock
-    let _ = catch_unwind(AssertUnwindSafe(move || drop(run)));
+    let _ = catch_unwind(AssertUnwindSafe(move || {
+        if cancel {
+            run.cancel();
+        }
+        drop(run)
+    }));
 }
 
 fn missing() -> Error {
     Error::new("the value behind this handle is not on this worker")
 }
 
-fn borrow<S: 'static>(slots: &mut Slots, slot: u64) -> Result<&mut S> {
-    slots.get_mut(&slot).and_then(|value| value.downcast_mut::<S>()).ok_or_else(missing)
+/// Why a step at `depth` cannot borrow the value of `slot`, to change it if `change`; `None` if it
+/// can.
+fn refusal<S>(slot: u64, entry: &Slot, depth: usize, change: bool) -> Option<Error> {
+    let holder = match entry.writer {
+        Some(writer) => writer,
+        None if change => entry.readers.iter().copied().min()?,
+        None => return None,
+    };
+    let what = format!("Owned<{}>(#{slot})", type_name::<S>());
+    let how = if entry.writer.is_some() { "to change it" } else { "to read it" };
+    if holder < depth {
+        let message = format!("{what} is borrowed {how} by a step paused at a yield point; {AGAIN}");
+        return Some(Error::lent(holder, message));
+    }
+    Some(Error::new(format!("{what} is borrowed {how} by this step already")))
 }
+
+/// What a step let in at a yield point does with the error of a value it cannot have.
+const AGAIN: &str = "returned as it is, this error has the worker run the step again after that one";
 
 pub(crate) fn panic_text(panic: &(dyn Any + Send)) -> &str {
     if let Some(text) = panic.downcast_ref::<&str>() {
@@ -682,23 +938,87 @@ pub(crate) fn panic_text(panic: &(dyn Any + Send)) -> &str {
     }
 }
 
-/// What a step works with: the values on the worker, and the state of its task.
+/// What a step works with: the values on the worker, the state of its task, and its yield points.
 ///
-/// A value is borrowed for as long as the closure given to [`Cx::with`] runs, and given back when
-/// it returns. So no value stays borrowed between two steps, and tasks that take turns can use the
-/// same model.
+/// A step borrows the values it uses: [`Cx::borrow`] to read one and [`Cx::borrow_mut`] to change
+/// it, or [`Cx::with`] and [`Cx::with2`] with a closure. A borrow lasts until its guard is dropped,
+/// at the latest when the step returns, so no value stays borrowed between two steps and tasks that
+/// take turns can use the same model. The rules are those of a `RefCell`, checked when a value is
+/// borrowed: any number of borrows to read it, or one to change it. A borrow that would break them
+/// is an error, not a panic.
+///
+/// A step that takes long can let more urgent tasks in before it ends: see [`Cx::yield_point`].
 pub struct Cx<'a> {
-    slots: &'a mut Slots,
+    table: &'a RefCell<Table>,
     shared: &'a Arc<Shared>,
     flags: &'a Flags,
+    /// 0 for a step the worker picked between two steps, one more for each yield point it was let
+    /// in at
+    depth: usize,
+    /// A yield point of this step lets in tasks of a line below this one and below its own task's
+    bound: usize,
+    /// The allocator's peak during the parts of the step before its yield points let others in,
+    /// on a worker that measures
+    carried: usize,
+    /// How long the step's yield points have run other tasks' steps
+    yielded: Duration,
 }
 
-impl Cx<'_> {
-    /// Runs `f` with the value behind `value`. A handle of another worker's value is an error.
+impl<'a> Cx<'a> {
+    /// Borrows the value behind `value` to read it, until the guard is dropped. Other borrows to
+    /// read it can be there meanwhile, those of steps let in at a yield point of this one among
+    /// them; none to change it.
+    ///
+    /// An error if the value is borrowed to be changed, by this step or by a step paused at a
+    /// yield point (then [`Error::is_lent`] is true); and if it is not on this worker.
+    pub fn borrow<S: 'static>(&self, value: &Owned<S>) -> Result<Ref<'a, S>> {
+        let slot = value.slot();
+        let mut table = self.table.borrow_mut();
+        let entry = table.get_mut(&slot).ok_or_else(missing)?;
+        if let Some(error) = refusal::<S>(slot, entry, self.depth, false) {
+            return Err(error);
+        }
+        let value = entry.value.clone().ok_or_else(missing)?.downcast::<S>().map_err(|_| missing())?;
+        entry.readers.push(self.depth);
+        Ok(Ref { value, table: self.table, slot, depth: self.depth })
+    }
+
+    /// Borrows the value behind `value` to change it, until the guard is dropped. No other step can
+    /// read it or change it meanwhile.
+    ///
+    /// An error if the value is borrowed, by this step or by a step paused at a yield point (then
+    /// [`Error::is_lent`] is true); and if it is not on this worker.
+    pub fn borrow_mut<S: 'static>(&self, value: &Owned<S>) -> Result<RefMut<'a, S>> {
+        let slot = value.slot();
+        let mut table = self.table.borrow_mut();
+        let entry = table.get_mut(&slot).ok_or_else(missing)?;
+        if let Some(error) = refusal::<S>(slot, entry, self.depth, true) {
+            return Err(error);
+        }
+        let taken = entry.value.take().ok_or_else(missing)?;
+        let mut value = match taken.downcast::<S>() {
+            Ok(value) => value,
+            Err(taken) => {
+                entry.value = Some(taken);
+                return Err(missing());
+            }
+        };
+        // with no borrow to read it, this is the only reference to the value
+        if Rc::get_mut(&mut value).is_none() {
+            entry.value = Some(value);
+            return Err(Error::new(format!("Owned<{}>(#{slot}) is still borrowed", type_name::<S>())));
+        }
+        entry.writer = Some(self.depth);
+        Ok(RefMut { value: Some(value), table: self.table, slot })
+    }
+
+    /// Runs `f` with the value behind `value`, borrowed to change it ([`Cx::borrow_mut`]). A handle
+    /// of another worker's value is an error.
     ///
     /// If `f` panics the value stays, in whatever condition `f` left it.
     pub fn with<S: 'static, R>(&mut self, value: &Owned<S>, f: impl FnOnce(&mut S) -> Result<R>) -> Result<R> {
-        f(borrow(self.slots, value.slot())?)
+        let mut value = self.borrow_mut(value)?;
+        f(&mut *value)
     }
 
     /// [`Cx::with`] for two values at once, such as a model and the KV cache of one request.
@@ -709,19 +1029,12 @@ impl Cx<'_> {
         second: &Owned<B>,
         f: impl FnOnce(&mut A, &mut B) -> Result<R>,
     ) -> Result<R> {
-        let (first, second) = (first.slot(), second.slot());
-        if first == second {
+        if first.slot() == second.slot() {
             return Err(Error::new("the same value was named twice for one step"));
         }
-        // the first value leaves the table while `f` runs, so both can be borrowed
-        let mut taken = self.slots.remove(&first).ok_or_else(missing)?;
-        let slots = &mut *self.slots;
-        let outcome = catch_unwind(AssertUnwindSafe(|| {
-            let a = taken.downcast_mut::<A>().ok_or_else(missing)?;
-            f(a, borrow(slots, second)?)
-        }));
-        self.slots.insert(first, taken);
-        outcome.unwrap_or_else(|panic| resume_unwind(panic))
+        let mut a = self.borrow_mut(first)?;
+        let mut b = self.borrow_mut(second)?;
+        f(&mut *a, &mut *b)
     }
 
     /// Keeps `value` on the worker and returns its handle, as [`Worker::own`] does from another
@@ -730,12 +1043,13 @@ impl Cx<'_> {
     /// with it the handle, and the value is dropped on the worker.
     pub fn own<S: 'static>(&mut self, value: S) -> Owned<S> {
         let slot = NEXT_SLOT.fetch_add(1, Ordering::Relaxed);
-        self.slots.insert(slot, Box::new(value));
+        let value: Rc<dyn Any> = Rc::new(value);
+        self.table.borrow_mut().insert(slot, Slot { value: Some(value), writer: None, readers: Vec::new() });
         Owned { handle: Arc::new(Handle { slot, shared: self.shared.clone() }), _kind: PhantomData }
     }
 
-    /// True once the task has been cancelled. The worker runs no step after a cancelled one; a
-    /// long step can look here to stop early.
+    /// True once the task has been cancelled. The worker runs no step after a cancelled one, and
+    /// the step's yield points return an error; a long step can also look here to stop early.
     pub fn cancelled(&self) -> bool {
         self.flags.cancelled.load(Ordering::SeqCst)
     }
@@ -743,6 +1057,195 @@ impl Cx<'_> {
     /// The task's priority now.
     pub fn priority(&self) -> Priority {
         self.flags.priority()
+    }
+
+    /// Lets tasks more urgent than this one run here, in the middle of the step, if any is
+    /// waiting.
+    ///
+    /// The work of a step runs on the GPU when it is evaluated, which for a forward pass is at its
+    /// end, and once an evaluation has started nothing can run before it ends. A forward pass that
+    /// calls this between two layers, with the arrays it has built up to there (the stream and
+    /// what the layer wrote to its cache), cuts its step into evaluations of one layer each, and
+    /// between two of them more urgent work can go first. In order:
+    ///
+    /// 1. If the task has been cancelled, returns an error for which [`Error::is_cancelled`] is
+    ///    true, and evaluates nothing. The step should return it.
+    /// 2. If no task can be more urgent than this one (it is [`Priority::Interactive`]), returns
+    ///    at once: such a task is never interrupted, so its yield points evaluate nothing and cost
+    ///    nothing.
+    /// 3. Evaluates `arrays`, so that the step's work up to here is done.
+    /// 4. If a task of a higher priority than this one is waiting on the worker, runs its steps on
+    ///    this thread, and those of every other task of a higher priority than this one, until none
+    ///    of them is left; then returns (with the error of step 1 if the task was cancelled
+    ///    meanwhile). Tasks of the same or a lower priority wait for the end of the step.
+    ///
+    /// A task queued at the moment the yield point looks may be seen only at the next one.
+    ///
+    /// What it costs when nobody is waiting is the evaluation of step 3: the step is evaluated in
+    /// pieces instead of at once. With yield points after every layer, measured with `sched_bench`
+    /// on Qwen3.5-9B (4-bit) on an M3 Ultra under other load (indicative numbers), that showed no
+    /// cost for chunks of a prompt of 256 tokens and made a decode step 83 % longer: yield points
+    /// are for prefill, not for decoding. A layer of a 2048-token chunk took 63 ms (median), the
+    /// slowest layer of a chunk 118 ms (median over the chunks): that is the wait they leave there,
+    /// against about 2 s for the whole chunk. Evaluating earlier changes no result: on the test
+    /// model and on that one, a prompt read with yield points gives the same bits as without.
+    ///
+    /// The steps let in may read the values this step has borrowed to read, and nothing else of
+    /// what it has borrowed. One that asks for anything else gets an error for which
+    /// [`Error::is_lent`] is true; if it returns that error (with `?`), the worker calls it again,
+    /// from its start, once this step has returned, and before this task's next step; until then the
+    /// yield points of this step let in nothing that is not more urgent than it. A step that can be
+    /// let in somewhere should therefore borrow before it changes anything of its own.
+    /// [`Worker::run_with`], the other jobs and [`Prefill`](crate::Prefill) do.
+    ///
+    /// The steps let in run inside this one, on the same thread: whatever this step would do after
+    /// the yield point, they cannot wait for. A step let in can reach yield points of its own,
+    /// which let in only tasks more urgent than it, so steps nest at most two deep.
+    pub fn yield_point(&mut self, arrays: &[&Array]) -> Result<()> {
+        if self.cancelled() {
+            return Err(stopped());
+        }
+        if self.ceiling() == 0 {
+            return Ok(());
+        }
+        eval_all(arrays)?;
+        if self.shared.waiting_below(self.ceiling()) {
+            self.let_in();
+            if self.cancelled() {
+                return Err(stopped());
+            }
+        }
+        Ok(())
+    }
+
+    /// How long this step has spent so far running other tasks' steps at its yield points. A step
+    /// that times itself, as [`Prefill`](crate::Prefill) does to size its chunks, leaves it out.
+    pub fn yielded(&self) -> Duration {
+        self.yielded
+    }
+
+    /// The tasks a yield point of this step may let in are of a line below this.
+    fn ceiling(&self) -> usize {
+        self.bound.min(self.flags.priority().line())
+    }
+
+    /// Runs the steps of the tasks of a line below [`Cx::ceiling`] until none is left waiting.
+    fn let_in(&mut self) {
+        let measuring = self.shared.options.task_memory;
+        if measuring {
+            self.carried = self.carried.max(memory::peak().unwrap_or(0));
+        }
+        let start = Instant::now();
+        loop {
+            let (releases, picked) = {
+                let mut state = self.shared.lock();
+                // a task set aside until this step returns waits for whatever is let in here: nothing
+                // less urgent than it may be
+                let ceiling = self.ceiling().min(state.deferred_line());
+                (std::mem::take(&mut state.releases), pick(&mut state, ceiling).map(|picked| (picked, ceiling)))
+            };
+            release(self.shared, self.table, releases, false);
+            let ((id, run, flags), ceiling) = match picked {
+                Some(picked) => picked,
+                None => break,
+            };
+            step(self.shared, self.table, id, run, &flags, self.depth + 1, ceiling);
+        }
+        self.yielded += start.elapsed();
+        if measuring {
+            // the rest of this step is measured from here
+            let _ = memory::reset_peak();
+        }
+    }
+}
+
+fn stopped() -> Error {
+    Error::cancelled("the task was cancelled; its step stopped at a yield point")
+}
+
+/// A value of a worker borrowed to read it, from [`Cx::borrow`]. The borrow ends when this is
+/// dropped, at the latest with the step.
+pub struct Ref<'a, S> {
+    value: Rc<S>,
+    table: &'a RefCell<Table>,
+    slot: u64,
+    depth: usize,
+}
+
+impl<S> Deref for Ref<'_, S> {
+    type Target = S;
+
+    fn deref(&self) -> &S {
+        &self.value
+    }
+}
+
+impl<S> Drop for Ref<'_, S> {
+    fn drop(&mut self) {
+        // the table is borrowed only inside this module's functions, never while a step's code runs
+        let mut table = self.table.borrow_mut();
+        if let Some(entry) = table.get_mut(&self.slot) {
+            if let Some(at) = entry.readers.iter().position(|&depth| depth == self.depth) {
+                entry.readers.swap_remove(at);
+            }
+        }
+    }
+}
+
+impl<S: std::fmt::Debug> std::fmt::Debug for Ref<'_, S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(&**self, f)
+    }
+}
+
+/// A value of a worker borrowed to change it, from [`Cx::borrow_mut`]. The borrow ends when this is
+/// dropped, at the latest with the step; the value is back in the worker's table then.
+pub struct RefMut<'a, S: 'static> {
+    /// The only reference to the value while it is borrowed; `None` once it is back in the table
+    value: Option<Rc<S>>,
+    table: &'a RefCell<Table>,
+    slot: u64,
+}
+
+impl<S: 'static> Deref for RefMut<'_, S> {
+    type Target = S;
+
+    fn deref(&self) -> &S {
+        self.value.as_deref().expect("a borrowed value is there until the borrow ends")
+    }
+}
+
+impl<S: 'static> DerefMut for RefMut<'_, S> {
+    fn deref_mut(&mut self) -> &mut S {
+        // the value is out of the table and no borrow to read it was there: nothing else refers to it
+        self.value.as_mut().and_then(Rc::get_mut).expect("a value borrowed to change it has no other reference")
+    }
+}
+
+impl<S: 'static> Drop for RefMut<'_, S> {
+    fn drop(&mut self) {
+        let value: Rc<dyn Any> = match self.value.take() {
+            Some(value) => value,
+            None => return,
+        };
+        let left = {
+            let mut table = self.table.borrow_mut();
+            match table.get_mut(&self.slot) {
+                Some(entry) => {
+                    entry.value = Some(value);
+                    entry.writer = None;
+                    None
+                }
+                None => Some(value),
+            }
+        };
+        drop(left);
+    }
+}
+
+impl<S: std::fmt::Debug + 'static> std::fmt::Debug for RefMut<'_, S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(&**self, f)
     }
 }
 
@@ -769,8 +1272,8 @@ pub struct TaskControl {
 
 impl TaskControl {
     /// Cancels the task: it runs no further step. If a step of it is running, that step finishes
-    /// first; [`Cx::cancelled`] tells the step. If the task has ended already, or the running step
-    /// ends it, this changes nothing.
+    /// first, unless it reaches a yield point, which returns an error then; [`Cx::cancelled`] tells
+    /// the step. If the task has ended already, or the running step ends it, this changes nothing.
     ///
     /// A cancelled task's [`Task::wait`] returns an error for which [`Error::is_cancelled`] is
     /// true. By then its closure has been dropped, and the [`Owned`] values whose last handle it
@@ -789,7 +1292,8 @@ impl TaskControl {
                 Some(run) => {
                     state.tasks.remove(&self.id);
                     let id = self.id;
-                    state.lines[self.flags.priority().line()].retain(|&waiting| waiting != id);
+                    state.lines.remove(self.flags.priority().line(), id);
+                    state.deferred.retain(|&(_, waiting)| waiting != id);
                     run
                 }
             }
@@ -800,7 +1304,7 @@ impl TaskControl {
 
     /// Moves the task to the line of `priority`, at its back. Moving it to the priority it has
     /// changes nothing, and so does moving a task that has ended or was cancelled. During a step
-    /// the change takes effect when the step returns.
+    /// the change takes effect when the step returns, and at the step's yield points.
     pub fn set_priority(&self, priority: Priority) {
         let mut state = self.shared.lock();
         let queued = match state.tasks.get(&self.id) {
@@ -812,10 +1316,12 @@ impl TaskControl {
             return;
         }
         self.flags.priority.store(priority.line() as u8, Ordering::SeqCst);
-        if queued {
-            let id = self.id;
-            state.lines[before.line()].retain(|&waiting| waiting != id);
-            state.lines[priority.line()].push_back(id);
+        let id = self.id;
+        // a task set aside goes to the line of its priority when it comes back
+        let aside = state.deferred.iter().any(|&(_, waiting)| waiting == id);
+        if queued && !aside {
+            state.lines.remove(before.line(), id);
+            state.lines.push_back(priority.line(), id);
         }
     }
 
@@ -932,8 +1438,8 @@ impl<T> Ticket<T> {
 /// and still refers to them from anywhere. The value sits in a table on the worker thread; the
 /// handle holds only its number in that table and the worker's queue. So the handle is `Send` and
 /// `Sync` whatever `S` is, without any `unsafe`: no method gives access to the value except on the
-/// worker ([`Worker::run_with`], [`Cx::with`]), and the value is created, used and dropped on that
-/// one thread.
+/// worker ([`Worker::run_with`], [`Cx::with`], [`Cx::borrow`]), and the value is created, used and
+/// dropped on that one thread.
 ///
 /// A clone is another handle to the same value. When the last handle is dropped, the value is
 /// dropped on the worker thread, before the worker's next step. A job of
@@ -983,6 +1489,37 @@ impl Drop for Handle {
             state.releases.push(self.slot);
             drop(state);
             self.shared.wake.notify_one();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mlx_rt_sys as sys;
+
+    use super::*;
+
+    /// Whether MLX has computed `array`.
+    fn available(array: &Array) -> bool {
+        let mut available = false;
+        assert_eq!(unsafe { sys::_mlx_array_is_available(&mut available, array.raw) }, 0);
+        available
+    }
+
+    #[test]
+    fn a_yield_point_evaluates_what_it_is_given_unless_nothing_can_be_more_urgent() {
+        let worker = Worker::spawn("yield points evaluate").unwrap();
+        let cases = [(Priority::Interactive, false), (Priority::Normal, true), (Priority::Background, true)];
+        for (priority, evaluated) in cases {
+            let task = worker.spawn_task(priority, |cx| {
+                let one = Array::from_f32(&[1.0, 2.0], &[2])?;
+                let sum = one.add(&one)?;
+                let before = available(&sum);
+                cx.yield_point(&[&sum])?;
+                // nobody was waiting: nothing ran in between
+                Ok(Step::Done((before, available(&sum), cx.yielded())))
+            });
+            assert_eq!(task.wait().unwrap(), (false, evaluated, Duration::ZERO), "{priority:?}");
         }
     }
 }
