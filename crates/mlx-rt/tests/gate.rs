@@ -142,6 +142,68 @@ fn at_a_yield_point_the_most_urgent_task_goes_first_whichever_worker_has_it() {
 }
 
 #[test]
+fn a_step_paused_at_a_yield_point_gets_the_gate_back_at_its_raised_priority() {
+    let gate = Gate::new();
+    let (a, b, c) = (gated("raised a", &gate), gated("raised b", &gate), gated("raised c", &gate));
+    let log = Log::default();
+    let (there, reached) = channel::<()>();
+    let (go, wait_for_go) = channel::<()>();
+    let noted = log.clone();
+    let yielding = a.spawn_task(Priority::Background, move |cx| {
+        note(&noted, "a:start");
+        there.send(()).unwrap();
+        wait_for_go.recv().unwrap();
+        cx.yield_point(&[])?;
+        note(&noted, "a:end");
+        Ok(Step::Done(()))
+    });
+    reached.recv().unwrap();
+    // an interactive task on `b` that holds the token until the test lets it go
+    let (b_there, b_reached) = channel::<()>();
+    let (b_go, b_wait_for_go) = channel::<()>();
+    let noted = log.clone();
+    let interactive = b.spawn_task(Priority::Interactive, move |_| {
+        note(&noted, "b:start");
+        b_there.send(()).unwrap();
+        b_wait_for_go.recv().unwrap();
+        note(&noted, "b:end");
+        Ok(Step::Done(()))
+    });
+    go.send(()).unwrap();
+    // `a` has handed the token over at its yield point, and `b` runs
+    b_reached.recv().unwrap();
+    let normal = steps(&c, Priority::Normal, "c", 1, &log);
+    // raised above the normal task of `c` while its step waits for the token
+    yielding.set_priority(Priority::Interactive);
+    b_go.send(()).unwrap();
+    yielding.wait().unwrap();
+    interactive.wait().unwrap();
+    normal.wait().unwrap();
+    assert_eq!(seen(&log), ["a:start", "b:start", "b:end", "a:end", "c1"]);
+}
+
+#[test]
+fn dropping_a_worker_from_a_step_behind_the_same_gate_does_not_wait_for_it() {
+    let gate = Gate::new();
+    let (a, c) = (gated("drops c", &gate), gated("dropped by a step", &gate));
+    let log = Log::default();
+    let held = hold(&a, &log);
+    // waits for the token, which the step below holds when it drops `c`
+    let queued = steps(&c, Priority::Normal, "c", 1, &log);
+    let mut worker = Some(c);
+    let noted = log.clone();
+    let dropper = a.spawn_task(Priority::Interactive, move |_| {
+        drop(worker.take());
+        note(&noted, "dropped");
+        Ok(Step::Done(()))
+    });
+    let_go(held);
+    dropper.wait().unwrap();
+    assert_eq!(queued.wait().unwrap(), 1);
+    assert_eq!(seen(&log), ["hold", "dropped", "c1"]);
+}
+
+#[test]
 fn ungated_workers_and_other_gates_do_not_wait_for_a_gate() {
     let gate = Gate::new();
     let a = gated("held", &gate);

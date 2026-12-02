@@ -80,6 +80,7 @@ impl Gate {
             state: Mutex::new(State::default()),
             changed: Condvar::new(),
             wanted: AtomicU8::new(0),
+            holder: AtomicU64::new(0),
         };
         Gate { inner: Arc::new(inner) }
     }
@@ -110,12 +111,16 @@ struct Inner {
     /// Bit `i` is set while a worker waits for the token for line `i`: what a yield point of the
     /// holder reads, without the lock
     wanted: AtomicU8,
+    /// The worker that holds the token, 0 for none, as `State::holder` says it
+    holder: AtomicU64,
 }
 
 /// Who holds the token and who waits for it.
 #[derive(Default)]
 struct State {
     holder: Option<u64>,
+    /// The line the holder was given the token for
+    granted: usize,
     /// The workers that wait for the token, which the holder never does
     wants: HashMap<u64, Want>,
     next_turn: u64,
@@ -152,11 +157,20 @@ impl State {
 
     /// Gives the free token to the worker that should have it, if one waits.
     fn grant(&mut self) {
-        let next = self.next().map(|(worker, _)| worker);
-        if let Some(worker) = next {
+        let next = self.next();
+        if let Some((worker, line)) = next {
             self.wants.remove(&worker);
+            self.granted = line;
         }
-        self.holder = next;
+        self.holder = next.map(|(worker, _)| worker);
+    }
+
+    /// Whether a waiting worker should have the token rather than the holder, whose most urgent
+    /// line is `local`: one that waits for a more urgent line; or for the same line once the holder
+    /// has run a step, or once what the holder was given the token for has gone.
+    fn others_first(&self, local: usize, stepped: bool) -> bool {
+        let turns = stepped || local > self.granted;
+        self.next().is_some_and(|(_, line)| line < local || (turns && line == local))
     }
 
     /// Records that `worker`, which does not hold the token, wants it for `local` and `paused` (or
@@ -205,6 +219,7 @@ impl Link {
     /// Tells the others that something changed, after `state` has.
     fn changed(&self, state: &State) {
         self.inner.wanted.store(state.wanted(), Ordering::SeqCst);
+        self.inner.holder.store(state.holder.unwrap_or(0), Ordering::SeqCst);
         self.inner.changed.notify_all();
     }
 
@@ -215,8 +230,14 @@ impl Link {
     /// The worker's tasks changed: `local` is its most urgent line with a task, [`LINES`] if none.
     /// Called under the worker's lock, so a task is waiting at the gate as soon as it is queued.
     pub(crate) fn local(&self, local: usize) {
+        // The holder looks at its tasks itself, at the end of every step. Only the holder's own
+        // thread gives the token up, under the worker's lock, which the caller holds: if the
+        // worker holds the token now, it keeps it until this returns. And while the holder picks its
+        // next step under the gate's lock ([`Link::keep`]), this must not take that lock again.
+        if self.inner.holder.load(Ordering::SeqCst) == self.worker {
+            return;
+        }
         let mut state = self.lock();
-        // the holder looks at its tasks itself, at the end of every step
         if self.holds(&state) {
             return;
         }
@@ -232,6 +253,32 @@ impl Link {
             want.poked = true;
             self.inner.changed.notify_all();
         }
+    }
+
+    /// A task of the worker whose step runs was raised to `line`: a step of the worker paused at a
+    /// yield point now asks for the token for that line, if it is more urgent. Called under the
+    /// worker's lock.
+    pub(crate) fn raise(&self, line: usize) {
+        let mut state = self.lock();
+        let (local, paused) = match state.wants.get(&self.worker) {
+            Some(want) if want.paused < LINES => (want.local, want.paused.min(line)),
+            _ => return,
+        };
+        state.wish(self.worker, local, paused);
+        self.changed(&state);
+    }
+
+    /// A worker paused at a yield point asks again for the token, for `local` and `paused`, keeping
+    /// a more urgent line it was raised to meanwhile. True if it holds the token. Called under the
+    /// worker's lock.
+    pub(crate) fn renew(&self, local: usize, paused: usize) -> bool {
+        let mut state = self.lock();
+        if !self.holds(&state) {
+            let paused = state.wants.get(&self.worker).map_or(paused, |want| want.paused.min(paused));
+            state.wish(self.worker, local, paused);
+            self.changed(&state);
+        }
+        self.holds(&state)
     }
 
     /// Whether the worker holds the token, after asking for it for `local` if it does not. Called
@@ -266,11 +313,17 @@ impl Link {
         }
     }
 
-    /// Whether another worker should have the token rather than the holder, whose most urgent line
-    /// is `local`: one that waits for a more urgent line, or, once the holder has run a step, for the
-    /// same one.
-    pub(crate) fn others_first(&self, local: usize, stepped: bool) -> bool {
-        self.lock().next().is_some_and(|(_, line)| line < local || (stepped && line == local))
+    /// At the end of a step: unless another worker should have the token rather than the holder,
+    /// whose most urgent line is `local` ([`State::others_first`]), runs `then`, in which the holder
+    /// picks its next step, with the gate's lock held, so that no worker can ask for the token
+    /// between the look and the pick; and returns what it gave. `None` if another worker should
+    /// have the token. Called under the worker's lock.
+    pub(crate) fn keep<R>(&self, local: usize, stepped: bool, then: impl FnOnce() -> R) -> Option<R> {
+        let state = self.lock();
+        match state.others_first(local, stepped) {
+            true => None,
+            false => Some(then()),
+        }
     }
 
     /// The most urgent line a worker waits for the token for, [`LINES`] if none waits. Read without

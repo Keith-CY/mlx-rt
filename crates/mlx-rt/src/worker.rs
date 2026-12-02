@@ -354,6 +354,17 @@ impl State {
         self.releases.is_empty() && self.lines.is_empty() && self.deferred.is_empty() && !self.stop
     }
 
+    /// The most urgent line of the worker's tasks that wait, set aside or not.
+    fn local_line(&self) -> usize {
+        self.lines.most_urgent().min(self.deferred_line())
+    }
+
+    /// The most urgent line of the tasks set aside, [`LINES`] if there are none.
+    fn deferred_line(&self) -> usize {
+        let lines = self.deferred.iter().filter_map(|(_, id)| self.tasks.get(id));
+        lines.map(|entry| entry.flags.priority().line()).min().unwrap_or(LINES)
+    }
+
     /// Puts the tasks set aside for a value held by a step at `depth` or deeper back at the front
     /// of their lines, in the order they came: that step has returned.
     fn undefer(&mut self, depth: usize) {
@@ -450,11 +461,12 @@ impl Shared {
 ///   before this task has ended, has been cancelled or has had its priority lowered. The same holds
 ///   from the moment [`Task::set_priority`] raises a task.
 /// - At a yield point, a task of a higher priority than the yielding task that is waiting when the
-///   yield point is reached starts its next step before the yielding step goes on. Its steps, and
-///   those of every other task of a higher priority than the yielding one, run until none of them
-///   is left waiting. Tasks of the same or a lower priority are not let in, so steps nest at most
-///   two deep. A step let in that asks for a value the yielding step holds runs again after that
-///   step, as above, and still before any further step of a lower priority.
+///   yield point is reached starts its next step before the yielding step goes on, and so do the
+///   steps of every other task of a higher priority, until none is left waiting. Tasks of the same
+///   or a lower priority are not let in, so steps nest at most two deep. The exception is a step
+///   that asks for a value the yielding step holds: it runs again after that step, as above, and
+///   before any further step that is not more urgent than it; meanwhile the yield points let in
+///   only tasks more urgent than it.
 /// - A cancelled task runs no further step ([`Task::cancel`]). A step of it that is running when it
 ///   is cancelled gets an error from its next yield point instead of going on.
 ///
@@ -493,7 +505,9 @@ impl Shared {
 ///
 /// Dropping the `Worker` lets every task already submitted run to its end, drops every [`Owned`]
 /// value still there (on the worker thread) and joins the thread. A task that never ends keeps the
-/// drop waiting; cancel it first.
+/// drop waiting; cancel it first. Dropped from a step of another worker behind the same [`Gate`], a
+/// worker does not wait: that step holds the token its tasks need, and the thread ends on its own
+/// once they have run.
 ///
 /// A job's closure and its result cross threads and must be `Send` and `'static`; what the closure
 /// builds while it runs need not be. So this works:
@@ -743,8 +757,10 @@ impl Drop for Worker {
         self.shared.lock().stop = true;
         self.shared.wake.notify_one();
         if let Some(thread) = self.thread.take() {
-            // a task that held the last reference to its own worker cannot join itself
-            if thread::current().id() != self.thread_id {
+            // a task that held the last reference to its own worker cannot join itself; and a step of
+            // another worker behind the same gate holds the token that this one needs to end
+            let same_gate = self.shared.gate.as_ref().is_some_and(|gate| ON_GATE.with(Cell::get) == gate.gate());
+            if thread::current().id() != self.thread_id && !same_gate {
                 let _ = thread.join();
             }
         }
@@ -822,28 +838,42 @@ fn work(shared: Arc<Shared>) {
             release(&shared, &table, releases, true);
             continue;
         }
-        if let Some(gate) = &shared.gate {
-            // the token can also have come while the worker slept: from a task queued on it
-            let local = state.lines.most_urgent();
-            if !gate.ask(local) {
-                stepped = false;
-                if local < LINES {
-                    drop(state);
-                    gate.wait();
-                    continue;
+        let picked = match &shared.gate {
+            None => pick(&mut state, LINES),
+            Some(gate) => {
+                // the token can also have come while the worker slept: from a task queued on it
+                let local = state.lines.most_urgent();
+                if !gate.ask(local) {
+                    stepped = false;
+                    if local < LINES {
+                        drop(state);
+                        gate.wait();
+                        continue;
+                    }
+                    None
+                } else {
+                    // after a step, a worker waiting with tasks of the same priority goes first: they
+                    // take turns
+                    let kept = match local < LINES {
+                        true => gate.keep(local, stepped, || pick(&mut state, LINES)),
+                        false => None,
+                    };
+                    match kept {
+                        Some(picked) => picked,
+                        None => {
+                            drop(state);
+                            // the next holder is to find the GPU free of this worker's work
+                            let _ = synchronize();
+                            let state = shared.lock();
+                            gate.pass(state.lines.most_urgent(), LINES);
+                            stepped = false;
+                            continue;
+                        }
+                    }
                 }
-            } else if local == LINES || gate.others_first(local, stepped) {
-                // after a step, a worker waiting with tasks of the same priority goes first: they take turns
-                drop(state);
-                // the next holder is to find the GPU free of this worker's work
-                let _ = synchronize();
-                let state = shared.lock();
-                gate.pass(state.lines.most_urgent(), LINES);
-                stepped = false;
-                continue;
             }
-        }
-        if let Some((id, run, flags)) = pick(&mut state, LINES) {
+        };
+        if let Some((id, run, flags)) = picked {
             drop(state);
             (busy, stepped) = (true, true);
             step(&shared, &table, id, run, &flags, 0, LINES);
@@ -1159,8 +1189,9 @@ impl<'a> Cx<'a> {
     /// The steps let in may read the values this step has borrowed to read, and nothing else of
     /// what it has borrowed. One that asks for anything else gets an error for which
     /// [`Error::is_lent`] is true; if it returns that error (with `?`), the worker calls it again,
-    /// from its start, once this step has returned, and before this task's next step. A step that
-    /// can be let in somewhere should therefore borrow before it changes anything of its own.
+    /// from its start, once this step has returned, and before this task's next step; until then the
+    /// yield points of this step let in nothing that is not more urgent than it. A step that can be
+    /// let in somewhere should therefore borrow before it changes anything of its own.
     /// [`Worker::run_with`], the other jobs and [`Prefill`](crate::Prefill) do.
     ///
     /// The steps let in run inside this one, on the same thread: whatever this step would do after
@@ -1212,9 +1243,14 @@ impl<'a> Cx<'a> {
         // whether a step was let in here since the worker last had the token back
         let mut stepped = false;
         loop {
-            let ceiling = self.ceiling();
-            let releases = std::mem::take(&mut self.shared.lock().releases);
+            let (releases, deferred) = {
+                let mut state = self.shared.lock();
+                (std::mem::take(&mut state.releases), state.deferred_line())
+            };
             release(self.shared, self.table, releases, false);
+            // a task set aside until this step returns waits for whatever is let in here: nothing
+            // less urgent than it may be
+            let ceiling = self.ceiling().min(deferred);
             let (here, there) = (self.shared.most_urgent(), elsewhere());
             let first_there = there < ceiling && (there < here || (stepped && there == here));
             if let (true, Some(gate)) = (first_there, &gate) {
@@ -1246,17 +1282,29 @@ impl<'a> Cx<'a> {
         let _ = synchronize();
         let mut holding = {
             let state = self.shared.lock();
-            gate.pass(state.lines.most_urgent(), self.ceiling())
+            gate.pass(state.local_line(), self.paused_line())
         };
         while !holding {
-            holding = gate.wait();
-            if !holding {
-                // woken to drop values whose last handle has gone; it waits on afterwards
-                let releases = std::mem::take(&mut self.shared.lock().releases);
-                release(self.shared, self.table, releases, false);
+            // Values whose last handle has gone are dropped before the worker waits, and each time
+            // one wakes it; so is a change to this task: what the worker asks for is renewed then.
+            let releases = std::mem::take(&mut self.shared.lock().releases);
+            release(self.shared, self.table, releases, false);
+            holding = {
                 let state = self.shared.lock();
-                holding = gate.ask(state.lines.most_urgent());
+                gate.renew(state.local_line(), self.paused_line())
+            };
+            if !holding {
+                holding = gate.wait();
             }
+        }
+    }
+
+    /// The line for which a step paused at a yield point asks for the token back: its own, or the
+    /// most urgent if its task was cancelled, so that it ends soon.
+    fn paused_line(&self) -> usize {
+        match self.cancelled() {
+            true => 0,
+            false => self.ceiling(),
         }
     }
 }
@@ -1389,8 +1437,14 @@ impl TaskControl {
             };
             self.flags.cancelled.store(true, Ordering::SeqCst);
             match entry.run.take() {
-                // a step of it is running: the worker ends it when the step returns
-                None => return,
+                // a step of it is running: the worker ends it when the step returns; a step that waits at
+                // a yield point for the token of a gate asks for it again, to end soon
+                None => {
+                    if let Some(gate) = &self.shared.gate {
+                        gate.poke();
+                    }
+                    return;
+                }
                 Some(run) => {
                     state.tasks.remove(&self.id);
                     let id = self.id;
@@ -1424,6 +1478,10 @@ impl TaskControl {
         if queued && !aside {
             state.lines.remove(before.line(), id);
             state.lines.push_back(priority.line(), id);
+        } else if let (false, Some(gate)) = (queued, &self.shared.gate) {
+            // a step of its worker that waits at a yield point for the token of a gate asks for it at
+            // the new priority, if that is more urgent
+            gate.raise(priority.line());
         }
     }
 
