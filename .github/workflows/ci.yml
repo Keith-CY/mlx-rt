@@ -127,20 +127,14 @@ jobs:
 
       - name: Probe
         run: |
-          sw_vers; xcodebuild -version; ls /Applications | grep -i xcode || true
-          sysctl -n machdep.cpu.brand_string hw.ncpu hw.memsize
           SDK=$(xcrun --sdk macosx --show-sdk-path); echo "$SDK"
-          ls "$SDK/System/Library/Frameworks" | grep -i -E "coreai|ml" || true
-          find "$SDK/System/Library/Frameworks/CoreAI.framework" -name "*.swiftinterface" | head
           mkdir -p probe
-          for f in $(find "$SDK/System/Library/Frameworks/CoreAI.framework" -name "arm64e-apple-macos.swiftinterface"); do cp "$f" probe/CoreAI.swiftinterface; done
-          find "$SDK/System/Library/Frameworks/CoreAI.framework" -maxdepth 3 | head -50
-          which swiftc; swiftc --version
-          ls /usr/lib/swift | head; ls $(dirname $(xcrun -f swiftc))/../lib/swift/macosx | head -40 || true
-          python3 --version || true
-          python3 -m pip install coreai-core 2>&1 | tail -3 || true
-          python3 -m pip show -f coreai-core | head -80 || true
-          xcrun --find coreai-build || true
+          find "$SDK" -iname "*CoreAI*" -maxdepth 6 | head -40
+          for f in $(find "$SDK" -path "*CoreAI*" -name "arm64e-apple-macos.swiftinterface"); do n=$(echo "$f" | sed 's|.*/\([^/]*\)\.swiftmodule/.*|\1|'); cp "$f" "probe/$n.swiftinterface"; done
+          for f in $(find "$SDK" -path "*CoreAI*" -name "*.h" | head -50); do cp "$f" probe/; done
+          ls -la probe
+          xcrun coreai-build --help || true
+          python3 -m venv /tmp/cai && /tmp/cai/bin/pip install --quiet coreai-core numpy && /tmp/cai/bin/pip list | grep -i -E "coreai|numpy"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
