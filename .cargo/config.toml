@@ -1,0 +1,14 @@
+# How the programs of this workspace are linked on macOS.
+#
+# The deployment target of MLX and the runtime layer is macOS 14 (crates/mlx-rt-sys/build.rs);
+# Rust's own default for Apple silicon is macOS 11. With the `coreai` feature the runtime layer
+# has Swift in it, and for a target that old the linker names Swift's libraries through @rpath
+# (back deployment), as it always does the libraries that back-deploy newer parts of Swift (such
+# as libswiftCompatibilitySpan). Those are in /usr/lib/swift on the systems this library runs on,
+# so a program that uses the feature is linked for macOS 14 with /usr/lib/swift on its run path.
+# A program outside this workspace does the same (see crates/mlx-rt/src/coreai.rs).
+[env]
+MACOSX_DEPLOYMENT_TARGET = "14.0"
+
+[target.'cfg(target_os = "macos")']
+rustflags = ["-C", "link-arg=-Wl,-rpath,/usr/lib/swift"]

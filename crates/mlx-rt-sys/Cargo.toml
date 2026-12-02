@@ -14,6 +14,9 @@ default = ["coreml"]
 # The Core ML bridge of the runtime layer (runtime/src/coreml.mm); links Core ML, CoreVideo and
 # IOSurface
 coreml = []
+# The Core AI bridge (runtime/src/coreai.swift), off by default: it needs the macOS 27 SDK (Xcode
+# 27) to build. The binary still runs on older systems, where Core AI is reported unavailable.
+coreai = []
 
 [build-dependencies]
 bindgen = "0.72"

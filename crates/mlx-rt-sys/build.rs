@@ -6,6 +6,14 @@
 //! and, with the `coreml` feature, Core ML models whose inputs and outputs are MLX arrays. That
 //! feature links the Core ML, CoreVideo and IOSurface frameworks.
 //!
+//! With the `coreai` feature, Core AI models on MLX arrays too (`runtime/src/coreai.swift`). Core
+//! AI's interface is in Swift only, so that file is Swift, behind C functions (`mlx/rt/coreai.h`).
+//! CMake's Makefile generator, which builds the rest, does not compile Swift: this script runs
+//! `swiftc -emit-library -static` itself. The feature needs the macOS 27 SDK (Xcode 27); with an
+//! older one the build stops here and says so. The deployment target stays macOS 14: every Core AI
+//! call is behind `#available(macOS 27, *)`, its symbols are imported weakly, and so is the
+//! framework, so that one binary runs on older systems and reports Core AI unavailable there.
+//!
 //! MLX_METAL_JIT is on: MLX compiles its templated Metal kernels the first time each is used and the
 //! system caches them, so the shader library built here stays small.
 use std::env;
@@ -23,6 +31,20 @@ fn main() {
     println!("cargo:rerun-if-changed={}", root.join("patches").display());
     println!("cargo:rerun-if-changed={}", root.join("runtime").display());
     let coreml = env::var_os("CARGO_FEATURE_COREML").is_some();
+    let coreai = env::var_os("CARGO_FEATURE_COREAI").is_some();
+    // before MLX is built, so that a missing SDK stops the build at once
+    if coreai {
+        require_sdk(27);
+        println!("cargo:rerun-if-env-changed=MACOSX_DEPLOYMENT_TARGET");
+        let target = env::var("MACOSX_DEPLOYMENT_TARGET").unwrap_or_default();
+        let major = target.split('.').next().and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
+        if major < 14 {
+            println!(
+                "cargo:warning=the `coreai` feature links Swift's runtime from /usr/lib/swift: link the program with \
+                 MACOSX_DEPLOYMENT_TARGET=14.0 and -C link-arg=-Wl,-rpath,/usr/lib/swift (see mlx_rt::coreai)"
+            );
+        }
+    }
 
     // mlx-c is built from a patched copy, so the submodule's working tree stays clean
     let out = PathBuf::from(env::var("OUT_DIR").unwrap());
@@ -45,6 +67,7 @@ fn main() {
         .define("MLX_USE_CCACHE", "OFF")
         .define("CMAKE_OSX_DEPLOYMENT_TARGET", "14.0")
         .define("MLX_RT_COREML", if coreml { "ON" } else { "OFF" })
+        .define("MLX_RT_COREAI", if coreai { "ON" } else { "OFF" })
         .profile("Release")
         .build();
 
@@ -63,6 +86,9 @@ fn main() {
             println!("cargo:rustc-link-lib=framework={framework}");
         }
     }
+    if coreai {
+        swift_library(&root.join("runtime/src/coreai.swift"), &out, "mlxrt_coreai");
+    }
     // where the shader library ended up, for crates above to pass to mlx_metal_set_metallib_path
     println!("cargo:root={}", dst.display());
 
@@ -74,6 +100,9 @@ fn main() {
     if coreml {
         builder = builder.clang_arg("-DMLX_RT_COREML");
     }
+    if coreai {
+        builder = builder.clang_arg("-DMLX_RT_COREAI");
+    }
     let bindings = builder
         .allowlist_function("mlx_.*")
         .allowlist_function("_mlx_.*")
@@ -84,6 +113,70 @@ fn main() {
         .generate()
         .expect("bindgen over mlx/rt/rt.h");
     bindings.write_to_file(out.join("bindings.rs")).unwrap();
+}
+
+/// Stops the build unless the macOS SDK that `xcrun` finds is version `major` or later.
+fn require_sdk(major: u32) {
+    use std::process::Command;
+    println!("cargo:rerun-if-env-changed=DEVELOPER_DIR");
+    println!("cargo:rerun-if-env-changed=SDKROOT");
+    let output = Command::new("xcrun").args(["--sdk", "macosx", "--show-sdk-version"]).output();
+    let version = match output {
+        Ok(output) if output.status.success() => String::from_utf8_lossy(&output.stdout).trim().to_string(),
+        _ => String::from("unknown (xcrun failed)"),
+    };
+    let found = version.split('.').next().and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
+    if found < major {
+        panic!(
+            "the `coreai` feature needs the macOS {major} SDK (Xcode {major} or later); the SDK found is \
+             {version}. Select a newer Xcode (DEVELOPER_DIR or xcode-select), or build without the feature."
+        );
+    }
+}
+
+/// Compiles the Swift file `source` into the static library `lib<name>.a` in `out` and links it,
+/// with the Swift runtime of the OS.
+///
+/// The library names the Core AI frameworks for the linker itself (Swift's autolinking). Their
+/// symbols, newer than the deployment target, are imported weakly, and the linker links weakly a
+/// library all of whose symbols are weak, so the program starts on systems without Core AI. CI
+/// checks that with `otool`.
+fn swift_library(source: &std::path::Path, out: &std::path::Path, name: &str) {
+    use std::process::Command;
+    let library = out.join(format!("lib{name}.a"));
+    let module_cache = out.join("swift-module-cache");
+    let arch = match env::var("CARGO_CFG_TARGET_ARCH").as_deref() {
+        Ok("x86_64") => "x86_64",
+        _ => "arm64",
+    };
+    let status = Command::new("xcrun")
+        .args(["--sdk", "macosx", "swiftc"])
+        .args(["-parse-as-library", "-emit-library", "-static", "-O", "-whole-module-optimization"])
+        .args(["-swift-version", "5", "-module-name", "MlxRtCoreAI"])
+        .arg("-target")
+        .arg(format!("{arch}-apple-macos14.0"))
+        .arg("-module-cache-path")
+        .arg(&module_cache)
+        .arg("-o")
+        .arg(&library)
+        .arg(source)
+        .status()
+        .expect("xcrun swiftc");
+    assert!(status.success(), "swiftc failed on {}", source.display());
+    println!("cargo:rustc-link-search=native={}", out.display());
+    println!("cargo:rustc-link-lib=static={name}");
+    // the Swift runtime and its back-deployment libraries, which the library names for the linker
+    println!("cargo:rustc-link-search=native=/usr/lib/swift");
+    let swiftc = Command::new("xcrun").args(["--sdk", "macosx", "--find", "swiftc"]).output().expect("xcrun --find");
+    let swiftc = PathBuf::from(String::from_utf8_lossy(&swiftc.stdout).trim());
+    if let Some(toolchain) = swiftc.parent().and_then(|bin| bin.parent()) {
+        println!("cargo:rustc-link-search=native={}", toolchain.join("lib/swift/macosx").display());
+    }
+    let sdk =
+        Command::new("xcrun").args(["--sdk", "macosx", "--show-sdk-path"]).output().expect("xcrun --show-sdk-path");
+    let sdk = PathBuf::from(String::from_utf8_lossy(&sdk.stdout).trim());
+    println!("cargo:rustc-link-search=native={}", sdk.join("usr/lib/swift").display());
+    println!("cargo:rustc-link-search=framework={}", sdk.join("System/Library/Frameworks").display());
 }
 
 /// Puts the runtime layer into the copy of mlx-c at `mlx_c`, built into its library by
