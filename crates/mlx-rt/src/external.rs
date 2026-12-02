@@ -14,7 +14,7 @@ type Release = Box<dyn FnOnce() + Send>;
 /// Called by the runtime layer exactly once, on whatever thread lets go of the memory last.
 unsafe extern "C" fn release_external(payload: *mut c_void) {
     let release = Box::from_raw(payload.cast::<Release>());
-    let _ = catch_unwind(AssertUnwindSafe(move || release()));
+    let _ = catch_unwind(AssertUnwindSafe(release));
 }
 
 impl Array {

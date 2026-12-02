@@ -176,6 +176,8 @@ pub struct Model {
 }
 
 /// Where Core ML writes an output.
+// the hidden variant is for tests, not a marker of more variants to come
+#[allow(clippy::manual_non_exhaustive)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Backing {
     /// Page-aligned memory of this library, which MLX takes without a copy. The default.
