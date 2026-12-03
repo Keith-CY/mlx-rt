@@ -1145,8 +1145,8 @@ impl Engine {
             if capacity < self.max_blocks {
                 let per_block = self.cache.bytes_per_block();
                 let missing = (needed - self.running[index].table.len()) as u32;
-                // by a quarter, in multiples of 16: a pool at most a fifth larger than the most
-                // blocks held at once, where doubling left it up to twice as large
+                // by a quarter, in multiples of 16: a pool about a quarter larger than the most
+                // blocks held at once at most, where doubling left it up to twice as large
                 let mut grown = (capacity + (capacity / 4).max(missing)).div_ceil(16) * 16;
                 grown = grown.min(self.max_blocks);
                 if let Some(account) = &self.account {
