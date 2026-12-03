@@ -1,0 +1,440 @@
+//! The batcher on a model whose next token is known from its prefix: one attention layer whose
+//! queries are zero, so that it averages its values over the sequence, and values that hold the
+//! token. The mean times the number of positions is the sum of the sequence's tokens, and the next
+//! token is that sum modulo the vocabulary. Every token a sequence gets therefore depends on every
+//! key and value of its own sequence being in the cache where it should be, and on nothing of
+//! another sequence's.
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use mlx_rt::serve::{
+    Attend, Batch, BatchHandle, BatchModel, Batcher, BatcherOptions, CacheView, DiskTier, Finish, Grant, HookRow,
+    LayerCache, Level, LogitsHook, MemoryBudget, Pressure, Request, Sampling,
+};
+use mlx_rt::{Array, ChunkSize, Cx, Dtype, Priority, Result, Step, Worker};
+
+const VOCABULARY: i32 = 61;
+const DIM: i32 = 32;
+
+/// The model; `peaked` makes the scores of tokens other than the next one far lower, so that a
+/// draw at temperature 1 is the next token too.
+struct Summing {
+    peaked: bool,
+}
+
+impl BatchModel for Summing {
+    fn layers(&self) -> Vec<LayerCache> {
+        vec![LayerCache::Attention { kv_heads: 1, head_dim: DIM, dtype: Dtype::Float32, window: None }]
+    }
+
+    fn fingerprint(&self) -> [u8; 16] {
+        [7; 16]
+    }
+
+    fn forward(&self, _cx: &mut Cx<'_>, batch: &Batch, cache: &mut CacheView<'_>) -> Result<Array> {
+        let count = batch.len() as i32;
+        let tokens = batch.tokens()?.astype(Dtype::Float32)?.reshape(&[count, 1, 1])?;
+        // the token in the first feature, the rest zeros
+        let mask: Vec<f32> = (0..DIM).map(|i| if i == 0 { 1.0 } else { 0.0 }).collect();
+        let values = tokens.mul(&Array::from_f32(&mask, &[1, 1, DIM])?)?;
+        let queries = Array::zeros(&[count, 1, DIM], Dtype::Float32)?;
+        let mean = cache.attend(0, &queries, &values, &values, &Attend::new(1.0))?;
+        // the sum of the tokens so far: the mean times the number of positions
+        let positions = batch.positions()?.astype(Dtype::Float32)?.add_scalar(1.0)?;
+        let sum = mean.reshape(&[count, DIM])?.range(1, 0..1)?.reshape(&[count])?.mul(&positions)?.round(0)?;
+        let next = sum.take(batch.sample_rows()?, 0)?;
+        let next = next.sub(&next.div(&Array::scalar(VOCABULARY as f32)?)?.floor()?.mul_scalar(VOCABULARY as f32)?)?;
+        let ids = Array::arange(0.0, VOCABULARY as f64, 1.0, Dtype::Float32)?.reshape(&[1, VOCABULARY])?;
+        let hit = ids.eq(&next.reshape(&[-1, 1])?)?.astype(Dtype::Float32)?;
+        hit.mul_scalar(if self.peaked { 30.0 } else { 1.0 })
+    }
+}
+
+/// What the model gives: the running sums of the tokens, modulo the vocabulary.
+fn expected(prompt: &[u32], count: usize, stop: Option<u32>) -> Vec<u32> {
+    let mut sum: u64 = prompt.iter().map(|&t| t as u64).sum();
+    let mut out = Vec::new();
+    for _ in 0..count {
+        let next = (sum % VOCABULARY as u64) as u32;
+        out.push(next);
+        if Some(next) == stop {
+            break;
+        }
+        sum += next as u64;
+    }
+    out
+}
+
+fn prompt(length: usize, seed: u32) -> Vec<u32> {
+    (0..length as u32).map(|i| (i * 7 + seed * 13) % VOCABULARY as u32).collect()
+}
+
+fn start(options: BatcherOptions) -> (Worker, BatchHandle) {
+    let worker = Worker::spawn("batcher").unwrap();
+    let model = worker.own(|| Ok(Summing { peaked: true })).unwrap();
+    let handle = Batcher::spawn(&worker, model, options).unwrap();
+    (worker, handle)
+}
+
+fn small() -> BatcherOptions {
+    BatcherOptions { block_size: 8, step: ChunkSize::Fixed(24), blocks: 16, ..BatcherOptions::default() }
+}
+
+#[test]
+fn sequences_join_and_leave_at_every_step() {
+    let (worker, handle) = start(small());
+    let mut threads = Vec::new();
+    for i in 0..12usize {
+        let handle = handle.clone();
+        threads.push(std::thread::spawn(move || {
+            // arrivals spread over the steps of the others
+            std::thread::sleep(Duration::from_millis(3 * i as u64));
+            let tokens = prompt(1 + i * 9, i as u32);
+            let count = 3 + (i * 5) % 17;
+            let generation = handle.submit(Request::new(tokens.clone(), count as u32)).unwrap();
+            let got: Vec<u32> = generation.map(|t| t.unwrap()).collect();
+            assert_eq!(got, expected(&tokens, count, None), "request {i}");
+        }));
+    }
+    for thread in threads {
+        thread.join().unwrap();
+    }
+    let stats = handle.stats();
+    assert_eq!((stats.running, stats.waiting, stats.held), (0, 0, 0));
+    drop(handle);
+    drop(worker);
+}
+
+#[test]
+fn stop_sequences_end_a_generation() {
+    let (_worker, handle) = start(small());
+    let tokens = prompt(20, 3);
+    let all = expected(&tokens, 30, None);
+    let stop = all[6];
+    let mut request = Request::new(tokens.clone(), 30);
+    request.stop = vec![vec![stop]];
+    let mut generation = handle.submit(request).unwrap();
+    let got: Vec<u32> = generation.by_ref().map(|t| t.unwrap()).collect();
+    assert_eq!(got, expected(&tokens, 30, Some(stop)));
+    assert_eq!(generation.finish(), Some(&Finish::Stop));
+    let mut generation = handle.submit(Request::new(tokens, 4)).unwrap();
+    assert_eq!(generation.by_ref().count(), 4);
+    assert_eq!(generation.finish(), Some(&Finish::Length));
+}
+
+#[test]
+fn a_prefix_hit_gives_the_same_tokens() {
+    let (_worker, handle) = start(small());
+    let tokens = prompt(70, 5);
+    let first = handle.submit(Request::new(tokens.clone(), 5)).unwrap();
+    let got: Vec<u32> = first.map(|t| t.unwrap()).collect();
+    assert_eq!(got, expected(&tokens, 5, None));
+    // the same prompt and more: its full blocks are found
+    let mut longer = tokens.clone();
+    longer.extend(&got[..4]);
+    longer.extend(prompt(20, 9));
+    let mut second = handle.submit(Request::new(longer.clone(), 6)).unwrap();
+    let got: Vec<u32> = second.by_ref().map(|t| t.unwrap()).collect();
+    assert_eq!(got, expected(&longer, 6, None));
+    // 70 prompt tokens and 4 of the 5 generated were in the cache: 9 full blocks of 8
+    assert_eq!(second.cached(), Some(72));
+    // the same prompt with a salt finds nothing
+    let mut salted = Request::new(longer.clone(), 2);
+    salted.cache_salt = Some([1; 16]);
+    let mut third = handle.submit(salted).unwrap();
+    assert_eq!(third.by_ref().map(|t| t.unwrap()).collect::<Vec<_>>(), expected(&longer, 2, None));
+    assert_eq!(third.cached(), Some(0));
+    assert!(handle.stats().cached_tokens >= 72);
+}
+
+#[test]
+fn eviction_and_preemption_with_a_budget_of_a_few_blocks() {
+    // 10 blocks of 8 for sequences that need up to 6 each
+    let options = BatcherOptions { blocks: 6, max_blocks: 10, ..small() };
+    let (_worker, handle) = start(options);
+    let generations: Vec<_> = (0..6)
+        .map(|i| {
+            let tokens = prompt(10 + 5 * i, i as u32);
+            let mut request = Request::new(tokens.clone(), 20);
+            request.priority = if i % 2 == 0 { Priority::Normal } else { Priority::Background };
+            (tokens, handle.submit(request).unwrap())
+        })
+        .collect();
+    for (tokens, generation) in generations {
+        let got: Vec<u32> = generation.map(|t| t.unwrap()).collect();
+        assert_eq!(got, expected(&tokens, 20, None));
+    }
+    let stats = handle.stats();
+    assert!(stats.preempted > 0, "{stats:?}");
+    assert_eq!(stats.blocks, 10);
+    // a prompt that can never fit fails, and the batcher carries on
+    let too_long = handle.submit(Request::new(prompt(200, 1), 2)).unwrap();
+    assert!(too_long.into_iter().any(|t| t.is_err()));
+    let tokens = prompt(9, 2);
+    let got: Vec<u32> = handle.submit(Request::new(tokens.clone(), 3)).unwrap().map(|t| t.unwrap()).collect();
+    assert_eq!(got, expected(&tokens, 3, None));
+}
+
+#[test]
+fn a_dropped_generation_lets_go_of_its_blocks() {
+    let (_worker, handle) = start(small());
+    let mut generation = handle.submit(Request::new(prompt(40, 1), 1000)).unwrap();
+    generation.next().unwrap().unwrap();
+    drop(generation);
+    for _ in 0..200 {
+        if handle.stats().running == 0 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let stats = handle.stats();
+    assert_eq!((stats.running, stats.held), (0, 0), "{stats:?}");
+}
+
+#[test]
+fn draws_depend_on_the_seed_alone() {
+    let worker = Worker::spawn("batcher").unwrap();
+    let model = worker.own(|| Ok(Summing { peaked: false })).unwrap();
+    let handle = Batcher::spawn(&worker, model, small()).unwrap();
+    let run = |others: usize| -> Vec<u32> {
+        let background: Vec<_> = (0..others)
+            .map(|i| {
+                let mut request = Request::new(prompt(5 + 7 * i, i as u32), 30);
+                request.sampling = Sampling { top_k: Some(20), ..Sampling::temperature(1.0, 100 + i as u64) };
+                handle.submit(request).unwrap()
+            })
+            .collect();
+        let mut request = Request::new(prompt(30, 4), 25);
+        request.sampling = Sampling { top_p: Some(0.9), min_p: Some(0.05), ..Sampling::temperature(0.8, 42) };
+        let got = handle.submit(request).unwrap().map(|t| t.unwrap()).collect();
+        drop(background);
+        got
+    };
+    let alone = run(0);
+    assert_eq!(run(5), alone);
+    assert_eq!(run(3), alone);
+    // and differ from a greedy run
+    let greedy: Vec<u32> = handle.submit(Request::new(prompt(30, 4), 25)).unwrap().map(|t| t.unwrap()).collect();
+    assert_ne!(greedy, alone);
+}
+
+/// Records at which step of the batcher each request first sampled.
+struct FirstSample {
+    steps: u64,
+    seen: Arc<Mutex<Vec<(u64, u64)>>>,
+}
+
+impl LogitsHook for FirstSample {
+    fn logits(&mut self, rows: &[HookRow], logits: Array) -> Result<Array> {
+        self.steps += 1;
+        let mut seen = self.seen.lock().unwrap();
+        for row in rows.iter().filter(|row| row.generated == 0) {
+            seen.push((row.request, self.steps));
+        }
+        Ok(logits)
+    }
+}
+
+#[test]
+fn prompts_are_read_most_urgent_first() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let hook = FirstSample { steps: 0, seen: seen.clone() };
+    let worker = Worker::spawn("batcher").unwrap();
+    let model = worker.own(|| Ok(Summing { peaked: true })).unwrap();
+    // hold the worker so that both requests are there at the batcher's first step
+    let gate = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let held = gate.clone();
+    let blocker = worker.spawn_task(Priority::Interactive, move |_| {
+        held.wait();
+        std::thread::sleep(Duration::from_millis(50));
+        Ok(Step::Done(()))
+    });
+    gate.wait();
+    let options = BatcherOptions { step: ChunkSize::Fixed(16), hook: Some(Box::new(hook)), ..small() };
+    let handle = Batcher::spawn(&worker, model, options).unwrap();
+    let mut slow = Request::new(prompt(64, 1), 2);
+    slow.priority = Priority::Background;
+    let mut urgent = Request::new(prompt(64, 2), 2);
+    urgent.priority = Priority::Interactive;
+    let slow = handle.submit(slow).unwrap();
+    let urgent = handle.submit(urgent).unwrap();
+    let (slow_id, urgent_id) = (slow.id(), urgent.id());
+    assert_eq!(urgent.collect::<Result<Vec<_>>>().unwrap().len(), 2);
+    assert_eq!(slow.collect::<Result<Vec<_>>>().unwrap().len(), 2);
+    blocker.wait().unwrap();
+    let seen = seen.lock().unwrap().clone();
+    let step_of = |id: u64| seen.iter().find(|(r, _)| *r == id).unwrap().1;
+    // 64 tokens in steps of 16: the urgent prompt takes the first four steps
+    assert_eq!(step_of(urgent_id), 1, "{seen:?}");
+    assert!(step_of(slow_id) > step_of(urgent_id), "{seen:?}");
+}
+
+#[test]
+fn the_batcher_takes_the_priority_of_its_most_urgent_request() {
+    let (worker, handle) = start(small());
+    // Background: a task of Normal priority runs all its steps before the batcher's next one
+    let mut request = Request::new(prompt(10, 1), 400);
+    request.priority = Priority::Background;
+    let mut slow = handle.submit(request).unwrap();
+    slow.next().unwrap().unwrap();
+    let (watch, recorded) = (handle.clone(), Arc::new(Mutex::new(Vec::new())));
+    let into = recorded.clone();
+    let mut left = 5;
+    let task = worker.spawn_task(Priority::Normal, move |_| {
+        into.lock().unwrap().push(watch.stats().steps);
+        std::thread::sleep(Duration::from_millis(2));
+        left -= 1;
+        Ok(if left == 0 { Step::Done(()) } else { Step::More })
+    });
+    task.wait().unwrap();
+    let recorded = recorded.lock().unwrap().clone();
+    assert!(recorded.windows(2).all(|w| w[0] == w[1]), "the batcher stepped between: {recorded:?}");
+    drop(slow);
+
+    // Interactive: the batcher's request is done before a Normal task's step
+    let mut request = Request::new(prompt(10, 2), 40);
+    request.priority = Priority::Interactive;
+    let mut fast = handle.submit(request).unwrap();
+    fast.next().unwrap().unwrap();
+    let watch = handle.clone();
+    let task = worker.spawn_task(Priority::Normal, move |_| Ok(Step::Done(watch.stats().running)));
+    assert_eq!(task.wait().unwrap(), 0, "a Normal task ran while an Interactive request was running");
+    assert_eq!(fast.count(), 39);
+}
+
+/// Bytes of one block of `small()`: 8 positions of one head of 32 float32, keys and values.
+const BLOCK_BYTES: usize = 8 * DIM as usize * 4 * 2;
+
+fn run_together(handle: &BatchHandle, requests: &[(Vec<u32>, usize)]) {
+    let threads: Vec<_> = requests
+        .iter()
+        .cloned()
+        .enumerate()
+        .map(|(i, (tokens, count))| {
+            let handle = handle.clone();
+            std::thread::spawn(move || {
+                let got: Vec<u32> =
+                    handle.submit(Request::new(tokens.clone(), count as u32)).unwrap().map(|t| t.unwrap()).collect();
+                assert_eq!(got, expected(&tokens, count, None), "request {i}");
+            })
+        })
+        .collect();
+    for thread in threads {
+        thread.join().unwrap();
+    }
+}
+
+/// Asks for `bytes` until granted, for up to 10 s.
+fn request_until_granted(account: &mlx_rt::serve::Account, bytes: usize, level: Level) {
+    let start = Instant::now();
+    loop {
+        match account.request(bytes, level) {
+            Grant::Granted => return,
+            Grant::Wait(wait) => {
+                while !wait.is_woken() {
+                    assert!(start.elapsed() < Duration::from_secs(10), "not granted: {:?}", account);
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn pools_grow_only_as_far_as_the_budget_grants() {
+    // room for 12 blocks; two requests of 10 blocks each take turns
+    let budget = MemoryBudget::new(12 * BLOCK_BYTES);
+    let options = BatcherOptions { blocks: 4, budget: Some(budget.clone()), ..small() };
+    let (_worker, handle) = start(options);
+    run_together(&handle, &[(prompt(60, 1), 20), (prompt(60, 2), 20)]);
+    let stats = handle.stats();
+    assert!(stats.blocks <= 12, "{stats:?}");
+    assert!(budget.held() <= budget.limit());
+}
+
+#[test]
+fn another_holder_gets_cached_blocks_back() {
+    let budget = MemoryBudget::new(64 * BLOCK_BYTES);
+    let options = BatcherOptions { budget: Some(budget.clone()), ..small() };
+    let (_worker, handle) = start(options);
+    run_together(&handle, &[(prompt(100, 1), 10), (prompt(100, 2), 10), (prompt(100, 3), 10)]);
+    let before = handle.stats();
+    assert!(before.cached > 0 && before.blocks > 16, "{before:?}");
+    // another part of the program wants all but 16 blocks: the batcher gives back its cached
+    // blocks and shrinks its pools (to a multiple of 16 blocks)
+    let other = budget.account("other");
+    request_until_granted(&other, budget.limit() - 16 * BLOCK_BYTES, Level::Cached);
+    let after = handle.stats();
+    assert_eq!(after.cached, 0, "{after:?}");
+    assert!(after.bytes <= 16 * BLOCK_BYTES, "{after:?}");
+    // and it still serves, within what is left
+    drop(other);
+    run_together(&handle, &[(prompt(100, 1), 10)]);
+}
+
+#[test]
+fn critical_pressure_preempts_and_normal_lets_it_resume() {
+    let budget = MemoryBudget::new(64 * BLOCK_BYTES).with_low_water(4 * BLOCK_BYTES);
+    let options = BatcherOptions { budget: Some(budget.clone()), ..small() };
+    let (_worker, handle) = start(options);
+    let tokens = prompt(120, 4);
+    let count = 300;
+    let thread = {
+        let (handle, tokens) = (handle.clone(), tokens.clone());
+        std::thread::spawn(move || -> Vec<u32> {
+            let mut request = Request::new(tokens, count as u32);
+            request.priority = Priority::Background;
+            handle.submit(request).unwrap().map(|t| t.unwrap()).collect()
+        })
+    };
+    // under way
+    while handle.stats().running == 0 {
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    std::thread::sleep(Duration::from_millis(20));
+    budget.set_pressure(Pressure::Critical);
+    let start = Instant::now();
+    while handle.stats().preempted == 0 {
+        assert!(start.elapsed() < Duration::from_secs(10), "not preempted: {:?}", handle.stats());
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    std::thread::sleep(Duration::from_millis(50));
+    budget.set_pressure(Pressure::Normal);
+    assert_eq!(thread.join().unwrap(), expected(&tokens, count, None));
+}
+
+#[test]
+fn blocks_that_leave_memory_come_back_from_the_disk() {
+    let dir = std::env::temp_dir().join(format!("mlx-rt-batcher-disk-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let tokens = prompt(70, 5);
+    let mut longer = tokens.clone();
+    longer.extend(prompt(20, 9));
+    {
+        let disk = DiskTier::open(&dir, 1 << 24).unwrap();
+        // 16 blocks and no more: the next requests take the first one's cached blocks
+        let options = BatcherOptions { max_blocks: 16, disk: Some(disk.clone()), ..small() };
+        let (_worker, handle) = start(options);
+        run_together(&handle, &[(tokens.clone(), 5)]);
+        run_together(&handle, &[(prompt(100, 1), 20)]);
+        run_together(&handle, &[(prompt(100, 2), 20)]);
+        assert!(disk.len() >= 8, "{} files", disk.len());
+        let mut generation = handle.submit(Request::new(longer.clone(), 6)).unwrap();
+        let got: Vec<u32> = generation.by_ref().map(|t| t.unwrap()).collect();
+        assert_eq!(got, expected(&longer, 6, None));
+        // the 8 full blocks of the first 70 tokens came back from the disk
+        assert_eq!(generation.cached(), Some(64));
+    }
+    // another batcher, later, with the same directory
+    let disk = DiskTier::open(&dir, 1 << 24).unwrap();
+    let (_worker, handle) = start(BatcherOptions { disk: Some(disk), ..small() });
+    let mut generation = handle.submit(Request::new(longer.clone(), 6)).unwrap();
+    let got: Vec<u32> = generation.by_ref().map(|t| t.unwrap()).collect();
+    assert_eq!(got, expected(&longer, 6, None));
+    // at least those 8 blocks; more if the first batcher wrote the longer request's blocks too as it
+    // ended
+    let cached = generation.cached().unwrap();
+    assert!(cached >= 64 && cached % 8 == 0, "{cached} cached");
+    drop(handle);
+    let _ = std::fs::remove_dir_all(&dir);
+}

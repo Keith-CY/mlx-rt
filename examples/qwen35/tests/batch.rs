@@ -1,0 +1,221 @@
+//! The library's batcher on the small model of the repository (four layers, random weights,
+//! quantized like the real checkpoint; three gated delta layers and one attention layer): every
+//! request gets the tokens it gets alone, greedy, with the prompt read at once and one token per
+//! step, while others join and leave, with prompts read in chunks between other sequences' decode
+//! steps, and with prefixes found in the cache. Scores match within the rounding of products whose
+//! kernel depends on the number of rows (see tests/prefill.rs); the tokens are the same.
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use mlx_rt::serve::{BatchHandle, Batcher, BatcherOptions, DiskTier, HookRow, LogitsHook, Request};
+use mlx_rt::{
+    eval_all, load_safetensors, Array, ChunkSize, Dtype, Error, Parameters, Params, QuantizationConfig, Result, Worker,
+};
+use qwen35::model::{token_ids, Cache, Config, Model};
+use qwen35::served::Served;
+
+const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/reference");
+
+fn load(file: &str) -> Result<Model> {
+    let (mut arrays, mut metadata) = load_safetensors(format!("{DIR}/{file}"))?;
+    arrays.retain(|name, _| !name.starts_with("ref."));
+    let config = metadata.remove("config").ok_or_else(|| Error::new("the file has no configuration"))?;
+    let params = Params::new(arrays).with_quantization(QuantizationConfig::from_config_json(&config)?);
+    let model = Model::new(&Config::from_json(&config)?, &params)?;
+    params.finish()?;
+    model.eval()?;
+    Ok(model)
+}
+
+/// Greedy tokens and the scores they were picked from, the prompt read at once.
+fn alone(model: &Model, prompt: &[u32], count: usize) -> Result<(Vec<u32>, Vec<Vec<f32>>)> {
+    let mut cache = Cache::new(&model.config);
+    let ids: Vec<i32> = prompt.iter().map(|&t| t as i32).collect();
+    let mut logits = model.next_logits(&token_ids(&ids)?, &mut cache)?;
+    let (mut tokens, mut scores) = (Vec::new(), Vec::new());
+    for _ in 0..count {
+        let mut arrays = cache.arrays();
+        arrays.push(&logits);
+        eval_all(&arrays)?;
+        let row = logits.astype(Dtype::Float32)?.to_vec_f32()?;
+        let token = logits.argmax(Some(-1), false)?.item::<u32>()?;
+        tokens.push(token);
+        scores.push(row);
+        logits = model.next_logits(&token_ids(&[token as i32])?, &mut cache)?;
+    }
+    Ok((tokens, scores))
+}
+
+/// The scores of every row, by request and index.
+type Scores = Arc<Mutex<HashMap<(u64, usize), Vec<f32>>>>;
+
+struct Record(Scores);
+
+impl LogitsHook for Record {
+    fn logits(&mut self, rows: &[HookRow], logits: Array) -> Result<Array> {
+        let all = logits.astype(Dtype::Float32)?.to_vec_f32()?;
+        let width = all.len() / rows.len();
+        let mut seen = self.0.lock().unwrap();
+        for (i, row) in rows.iter().enumerate() {
+            seen.insert((row.request, row.generated), all[i * width..(i + 1) * width].to_vec());
+        }
+        Ok(logits)
+    }
+}
+
+fn prompt(length: usize, seed: u32) -> Vec<u32> {
+    (0..length as u32).map(|i| (i * 31 + seed * 17 + 3) % 256).collect()
+}
+
+fn serve(file: &str, options: BatcherOptions) -> (Worker, BatchHandle, Scores) {
+    let worker = Worker::spawn("batch").unwrap();
+    let path = file.to_string();
+    let model = worker.own(move || Served::new(load(&path)?)).unwrap();
+    let scores = Arc::new(Mutex::new(HashMap::new()));
+    let options = BatcherOptions { hook: Some(Box::new(Record(scores.clone()))), ..options };
+    let handle = Batcher::spawn(&worker, model, options).unwrap();
+    (worker, handle, scores)
+}
+
+fn check(file: &str, tolerance: f32, options: BatcherOptions) {
+    let (worker, handle, scores) = serve(file, options);
+    let requests: Vec<(Vec<u32>, usize)> =
+        (0..8).map(|i| (prompt([1, 5, 33, 64, 100, 17, 130, 2][i], i as u32), 4 + (i * 7) % 13)).collect();
+    let model_file = file.to_string();
+    let expected: Vec<(Vec<u32>, Vec<Vec<f32>>)> = {
+        let requests = requests.clone();
+        worker.run(move || {
+            let model = load(&model_file)?;
+            requests.iter().map(|(p, n)| alone(&model, p, *n)).collect::<Result<Vec<_>>>()
+        })
+    }
+    .unwrap();
+    let threads: Vec<_> = requests
+        .iter()
+        .cloned()
+        .enumerate()
+        .map(|(i, (tokens, count))| {
+            let handle = handle.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(2 * i as u64));
+                let generation = handle.submit(Request::new(tokens, count as u32)).unwrap();
+                let id = generation.id();
+                (id, generation.map(|t| t.unwrap()).collect::<Vec<u32>>())
+            })
+        })
+        .collect();
+    let mut worst = 0.0f32;
+    for (i, thread) in threads.into_iter().enumerate() {
+        let (id, got) = thread.join().unwrap();
+        let (tokens, rows) = &expected[i];
+        assert_eq!(&got, tokens, "request {i} ({file})");
+        let seen = scores.lock().unwrap();
+        for (n, row) in rows.iter().enumerate() {
+            let batched = &seen[&(id, n)];
+            let error = row.iter().zip(batched).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+            worst = worst.max(error);
+        }
+    }
+    println!("{file}: largest difference in the scores {worst:e}");
+    assert!(worst <= tolerance, "{file}: scores off by {worst}");
+
+    // the same prompts again: their prefixes are found, at the snapshot kept at the end of each
+    // prompt's last full block, and give the same tokens
+    let (tokens, count) = requests[6].clone();
+    let mut again = handle.submit(Request::new(tokens, count as u32)).unwrap();
+    let got: Vec<u32> = again.by_ref().map(|t| t.unwrap()).collect();
+    assert_eq!(got, expected[6].0);
+    assert_eq!(again.cached(), Some(128), "130 prompt tokens: four full blocks of 32 before the last token");
+    drop(handle);
+}
+
+#[test]
+fn batched_greedy_tokens_are_those_of_each_sequence_alone() {
+    check("tiny_f32.safetensors", 1e-4, BatcherOptions::default());
+    check("tiny_bf16.safetensors", 5e-2, BatcherOptions::default());
+}
+
+#[test]
+fn prompts_read_in_chunks_between_decode_steps() {
+    // chunks of 16: prompts take several steps, mixed with other sequences' decoding
+    let options = BatcherOptions { step: ChunkSize::Fixed(16), ..BatcherOptions::default() };
+    check("tiny_f32.safetensors", 1e-4, options);
+    // and in two forward passes per step, decoding apart from prompts
+    let options = BatcherOptions { step: ChunkSize::Fixed(16), mixed: false, ..BatcherOptions::default() };
+    check("tiny_f32.safetensors", 1e-4, options);
+}
+
+#[test]
+fn preempted_sequences_give_the_same_tokens() {
+    let options = BatcherOptions {
+        block_size: 16,
+        blocks: 8,
+        max_blocks: 12,
+        step: ChunkSize::Fixed(32),
+        ..BatcherOptions::default()
+    };
+    let (_worker, handle, _) = serve("tiny_f32.safetensors", options);
+    let model = load("tiny_f32.safetensors").unwrap();
+    let requests: Vec<(Vec<u32>, usize)> = (0..5).map(|i| (prompt(20 + 15 * i, i as u32), 30)).collect();
+    let generations: Vec<_> =
+        requests.iter().map(|(p, n)| handle.submit(Request::new(p.clone(), *n as u32)).unwrap()).collect();
+    for ((tokens, count), generation) in requests.iter().zip(generations) {
+        let got: Vec<u32> = generation.map(|t| t.unwrap()).collect();
+        assert_eq!(got, alone(&model, tokens, *count).unwrap().0);
+    }
+    assert!(handle.stats().preempted > 0, "{:?}", handle.stats());
+}
+
+#[test]
+fn prefixes_come_back_from_the_disk_after_a_restart() {
+    let dir = std::env::temp_dir().join(format!("mlx-rt-qwen35-disk-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let model = load("tiny_f32.safetensors").unwrap();
+    let (tokens, count) = (prompt(130, 6), 7);
+    let want = alone(&model, &tokens, count).unwrap().0;
+    for round in 0..2 {
+        let disk = DiskTier::open(&dir, 1 << 28).unwrap();
+        let options = BatcherOptions { disk: Some(disk.clone()), ..BatcherOptions::default() };
+        let (worker, handle, _) = serve("tiny_f32.safetensors", options);
+        let mut generation = handle.submit(Request::new(tokens.clone(), count as u32)).unwrap();
+        let got: Vec<u32> = generation.by_ref().map(|t| t.unwrap()).collect();
+        assert_eq!(got, want, "round {round}");
+        // the second time, four full blocks and the state at their end came from the disk
+        assert_eq!(generation.cached(), Some(if round == 0 { 0 } else { 128 }));
+        drop(handle);
+        // the batcher ends, and writes its cached blocks
+        let start = Instant::now();
+        while disk.len() < 4 {
+            assert!(start.elapsed() < Duration::from_secs(10), "{} files", disk.len());
+            std::thread::sleep(Duration::from_millis(10));
+            disk.flush();
+        }
+        drop(worker);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn tokens_are_the_same_when_decoding_steps_go_ahead() {
+    // no logits hook: decoding steps are built on the tokens of the step before while it runs
+    let worker = Worker::spawn("ahead").unwrap();
+    let model = worker.own(|| Served::new(load("tiny_f32.safetensors")?)).unwrap();
+    let handle = Batcher::spawn(&worker, model, BatcherOptions::default()).unwrap();
+    let alone_model = load("tiny_f32.safetensors").unwrap();
+    let requests: Vec<(Vec<u32>, usize)> = (0..6).map(|i| (prompt(3 + 23 * i, 40 + i as u32), 20 + 9 * i)).collect();
+    let threads: Vec<_> = requests
+        .iter()
+        .cloned()
+        .map(|(tokens, count)| {
+            let handle = handle.clone();
+            std::thread::spawn(move || {
+                handle.submit(Request::new(tokens, count as u32)).unwrap().map(|t| t.unwrap()).collect::<Vec<u32>>()
+            })
+        })
+        .collect();
+    for ((tokens, count), thread) in requests.iter().zip(threads) {
+        assert_eq!(thread.join().unwrap(), alone(&alone_model, tokens, *count).unwrap().0);
+    }
+    assert!(handle.stats().ahead > 0, "{:?}", handle.stats());
+}

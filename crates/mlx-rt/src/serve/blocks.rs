@@ -54,6 +54,49 @@ impl Blocks {
         self.free.extend((before..capacity).rev());
     }
 
+    /// Makes the blocks `capacity` long, moving the held and cached blocks numbered `capacity` or
+    /// more to free numbers below it. Returns the moves, `(from, to)`; `None`, and nothing changes,
+    /// when more than `capacity` blocks are held or cached.
+    pub fn shrink(&mut self, capacity: u32) -> Option<Vec<(u32, u32)>> {
+        if capacity >= self.capacity() {
+            return Some(Vec::new());
+        }
+        let used: Vec<bool> = (0..self.refs.len()).map(|b| self.refs[b] > 0 || self.names[b].is_some()).collect();
+        if used.iter().filter(|&&u| u).count() > capacity as usize {
+            return None;
+        }
+        let mut low: Vec<u32> = (0..capacity).filter(|&b| !used[b as usize]).rev().collect();
+        let mut moves = Vec::new();
+        for from in capacity..self.capacity() {
+            if !used[from as usize] {
+                continue;
+            }
+            let to = low.pop()?;
+            let (f, t) = (from as usize, to as usize);
+            self.refs[t] = self.refs[f];
+            self.names[t] = self.names[f].take();
+            self.tick_of[t] = self.tick_of[f];
+            if let Some(name) = self.names[t] {
+                self.by_name.insert(name, to);
+                if self.refs[t] == 0 {
+                    self.cached.insert(self.tick_of[t], to);
+                }
+            }
+            moves.push((from, to));
+        }
+        self.refs.truncate(capacity as usize);
+        self.names.truncate(capacity as usize);
+        self.tick_of.truncate(capacity as usize);
+        self.free =
+            (0..capacity).filter(|&b| self.refs[b as usize] == 0 && self.names[b as usize].is_none()).rev().collect();
+        Some(moves)
+    }
+
+    /// Blocks held by a sequence or cached.
+    pub fn used(&self) -> usize {
+        self.refs.len() - self.free.len()
+    }
+
     /// Blocks that an allocation can take: free ones and cached ones.
     pub fn available(&self) -> usize {
         self.free.len() + self.cached.len()
@@ -220,5 +263,28 @@ mod tests {
         assert_eq!(blocks.allocate(), Some(1));
         assert!(blocks.contains(&name(0)));
         assert!(!blocks.contains(&name(1)));
+    }
+
+    #[test]
+    fn shrinking_moves_used_blocks_down() {
+        let mut blocks = Blocks::new(8);
+        let taken: Vec<u32> = (0..8).map(|_| blocks.allocate().unwrap()).collect();
+        blocks.set_name(6, name(6));
+        blocks.set_name(7, name(7));
+        for &block in &taken[..6] {
+            blocks.release(block);
+        }
+        blocks.release(7);
+        // 6 is held, 7 cached, the rest free
+        assert_eq!(blocks.shrink(1), None);
+        assert_eq!(blocks.shrink(4), Some(vec![(6, 0), (7, 1)]));
+        assert_eq!(blocks.capacity(), 4);
+        assert_eq!(blocks.lookup(&name(7)), Some(1));
+        assert_eq!(blocks.name(0), Some(name(6)));
+        assert_eq!((blocks.used(), blocks.available()), (2, 2));
+        blocks.release(0);
+        blocks.release(1);
+        assert_eq!(blocks.oldest_cached(2), vec![(0, name(6)), (1, name(7))]);
+        assert_eq!(blocks.allocate(), Some(2));
     }
 }
