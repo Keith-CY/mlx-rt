@@ -45,6 +45,29 @@ cargo test
 
 The first build compiles MLX from source and takes several minutes.
 
+### Without a Metal toolchain: the prebuilt core
+
+MLX, mlx-c and this library's runtime layer can come prebuilt instead: static libraries, the
+shader library and the generated bindings, built by the release workflow and attached to the
+GitHub release of each version as archives (about 9 MB each). Then neither the Metal toolchain nor
+CMake is needed, only the Command Line Tools.
+
+```toml
+mlx-rt = { version = "0.0.1", features = ["prebuilt"] }
+```
+
+The archive is downloaded once into `$CARGO_HOME/mlx-rt-prebuilt` and checked against the SHA-256
+recorded in `crates/mlx-rt-sys/prebuilt.txt`; if that fails, the build falls back to the source
+build and says why in a warning. Without the feature nothing is downloaded. `MLX_RT_PREBUILT_DIR`
+points the build at an unpacked archive in a local directory instead. Archives are published
+only on GitHub releases; see `crates/mlx-rt-sys/prebuilt.rs`.
+
+### One executable
+
+MLX's shader library is inside the program (the `embed-metallib` feature, on by default) and is
+given to MLX from memory, so a program built on this library needs no file beside it: the
+executable can be copied alone. It links only system libraries and frameworks.
+
 The `coreml` feature, on by default, adds `mlx_rt::coreml` and links the Core ML, CoreVideo and IOSurface
 frameworks. Without it:
 
