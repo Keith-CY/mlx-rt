@@ -162,9 +162,10 @@ fn download(key: &Key, table: &Table) -> Result<PathBuf, String> {
         return Ok(dir);
     }
     std::fs::create_dir_all(&cache).map_err(|e| format!("{}: {e}", cache.display()))?;
-    let base = env::var("MLX_RT_PREBUILT_URL").ok().filter(|u| !u.is_empty()).unwrap_or_else(|| {
-        format!("https://github.com/Keith-CY/mlx-rt/releases/download/v{}", key.version)
-    });
+    let base = env::var("MLX_RT_PREBUILT_URL")
+        .ok()
+        .filter(|u| !u.is_empty())
+        .unwrap_or_else(|| format!("https://github.com/Keith-CY/mlx-rt/releases/download/v{}", key.version));
     let url = format!("{}/{archive}", base.trim_end_matches('/'));
     let file = cache.join(format!("{archive}.part"));
     let fetched = Command::new("curl")
@@ -200,8 +201,7 @@ fn download(key: &Key, table: &Table) -> Result<PathBuf, String> {
 
 /// The SHA-256 of a file, by the system's `shasum`, in lower-case hex.
 pub fn sha256(file: &Path) -> Result<String, String> {
-    let output =
-        Command::new("shasum").args(["-a", "256"]).arg(file).output().map_err(|e| format!("shasum: {e}"))?;
+    let output = Command::new("shasum").args(["-a", "256"]).arg(file).output().map_err(|e| format!("shasum: {e}"))?;
     if !output.status.success() {
         return Err(format!("shasum {} failed", file.display()));
     }
