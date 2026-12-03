@@ -99,6 +99,11 @@ fn sequences_join_and_leave_at_every_step() {
     for thread in threads {
         thread.join().unwrap();
     }
+    // the counters are those of the batcher's last step, published after it hands out the end
+    let start = Instant::now();
+    while handle.stats().running > 0 && start.elapsed() < Duration::from_secs(2) {
+        std::thread::sleep(Duration::from_millis(2));
+    }
     let stats = handle.stats();
     assert_eq!((stats.running, stats.waiting, stats.held), (0, 0, 0));
     drop(handle);
@@ -360,13 +365,14 @@ fn another_holder_gets_cached_blocks_back() {
     run_together(&handle, &[(prompt(100, 1), 10), (prompt(100, 2), 10), (prompt(100, 3), 10)]);
     let before = handle.stats();
     assert!(before.cached > 0 && before.blocks > 16, "{before:?}");
-    // another part of the program wants all but 16 blocks: the batcher gives back its cached
-    // blocks and shrinks its pools (to a multiple of 16 blocks)
+    // another part of the program wants all but 16 blocks: the batcher gives back cached blocks,
+    // the least recently used first, and shrinks its pools (to a multiple of 16 blocks)
     let other = budget.account("other");
     request_until_granted(&other, budget.limit() - 16 * BLOCK_BYTES, Level::Cached);
     let after = handle.stats();
-    assert_eq!(after.cached, 0, "{after:?}");
+    assert!(after.cached < before.cached && after.cached <= 16, "{after:?}");
     assert!(after.bytes <= 16 * BLOCK_BYTES, "{after:?}");
+    assert!(budget.held() <= budget.limit());
     // and it still serves, within what is left
     drop(other);
     run_together(&handle, &[(prompt(100, 1), 10)]);
@@ -503,4 +509,64 @@ fn a_long_prompt_is_not_starved_by_short_ones() {
     // 400 tokens in chunks of 16: 25 chunks, one in every 9 steps at worst
     assert!(step_of(long_id) <= 25 * 9 + 2, "the long prompt sampled first at step {}", step_of(long_id));
     assert!(step_of(long_id) < step_of(last_short), "{} {}", step_of(long_id), step_of(last_short));
+}
+
+#[test]
+fn cached_blocks_stay_under_the_cache_limit_and_keep_their_heads() {
+    let options = BatcherOptions { cache_limit: Some(4 * BLOCK_BYTES), ..small() };
+    let (_worker, handle) = start(options);
+    for i in 0..5 {
+        run_together(&handle, &[(prompt(40, i), 3)]);
+        let stats = handle.stats();
+        assert!(stats.cached <= 4, "{stats:?}");
+    }
+    // the last prompt's first four blocks are what is left: its end went first
+    let tokens = prompt(40, 4);
+    let mut again = handle.submit(Request::new(tokens.clone(), 3)).unwrap();
+    assert_eq!(again.by_ref().map(|t| t.unwrap()).collect::<Vec<_>>(), expected(&tokens, 3, None));
+    assert_eq!(again.cached(), Some(32));
+}
+
+/// [`Summing`] with a layer of state as well, which counts the steps a sequence took part in:
+/// snapshots of it are kept with the blocks of prompts.
+struct Counting;
+
+impl BatchModel for Counting {
+    fn layers(&self) -> Vec<LayerCache> {
+        let mut layers = Summing { peaked: true }.layers();
+        layers.push(LayerCache::State { shapes: vec![vec![DIM]], dtype: Dtype::Float32 });
+        layers
+    }
+
+    fn fingerprint(&self) -> [u8; 16] {
+        [8; 16]
+    }
+
+    fn forward(&self, cx: &mut Cx<'_>, batch: &Batch, cache: &mut CacheView<'_>) -> Result<Array> {
+        let state = cache.state(1)?;
+        let counted = state.into_iter().map(|s| s.add_scalar(1.0)).collect::<Result<Vec<_>>>()?;
+        cache.set_state(1, counted)?;
+        Summing { peaked: true }.forward(cx, batch, cache)
+    }
+}
+
+#[test]
+fn snapshots_go_with_the_blocks_that_are_taken() {
+    // 16 blocks, a snapshot at every block: distinct prompts of 5 blocks take the cached blocks
+    // of the ones before, and their snapshots must go with them
+    let worker = Worker::spawn("batcher").unwrap();
+    let model = worker.own(|| Ok(Counting)).unwrap();
+    let options = BatcherOptions { max_blocks: 16, snapshot_every: Some(1), ..small() };
+    let handle = Batcher::spawn(&worker, model, options).unwrap();
+    for i in 0..12 {
+        run_together(&handle, &[(prompt(40, i), 2)]);
+        let stats = handle.stats();
+        assert_eq!(stats.blocks, 16, "{stats:?}");
+        assert!(stats.snapshots <= stats.held + stats.cached, "{stats:?}");
+    }
+    // and a prefix is still found at a snapshot
+    let tokens = prompt(40, 11);
+    let mut again = handle.submit(Request::new(tokens.clone(), 2)).unwrap();
+    assert_eq!(again.by_ref().map(|t| t.unwrap()).collect::<Vec<_>>(), expected(&tokens, 2, None));
+    assert!(again.cached().unwrap() >= 32, "{:?}", again.cached());
 }
