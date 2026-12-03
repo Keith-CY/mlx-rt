@@ -3,6 +3,6 @@
 # over `executable_bytes` (tools/size_report.py). A pull request raises it only by changing this
 # file, with the reason in its description.
 #
-# Set from the first measurement, on the CI runner (macos-15, Xcode and Rust as the size job
-# prints them).
-executable_bytes = 17_681_440
+# Set from the first measurement, on the CI runner: macos-15 with Xcode 16.4 and Rust 1.100.1,
+# MLX 0.32.5 with MLX_METAL_JIT on. The same build with Xcode 27.2 measures 17,681,440 bytes.
+executable_bytes = 17_082_400
