@@ -149,7 +149,8 @@ class Stream:
                 self.error = f"HTTP {response.status}: {response.read()[:300]!r}"
                 return self
             buffer = b""
-            while True:
+            done = False
+            while not done:
                 chunk = response.read1(65536) if hasattr(response, "read1") else response.read(1)
                 if not chunk:
                     break
@@ -162,6 +163,7 @@ class Stream:
                             continue
                         data = line[6:].strip()
                         if data == b"[DONE]":
+                            done = True
                             continue
                         message = json.loads(data)
                         if message.get("usage"):

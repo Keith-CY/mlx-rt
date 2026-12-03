@@ -352,18 +352,18 @@ fn generate(state: &State, request: Request, job: Job) {
         return;
     }
 
-    // Server-sent events, on the connection itself: the body ends when the connection closes,
-    // and a write that fails (the client went away) ends the request
+    // Server-sent events, written on the connection itself in chunks (chunked transfer encoding),
+    // one per event, flushed at once; a write that fails (the client went away) ends the request
     let mut writer = request.into_writer();
-    let head =
-        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n";
+    let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
     if writer.write_all(head.as_bytes()).and_then(|_| writer.flush()).is_err() {
         return;
     }
-    let mut send = |value: &Value| -> bool {
-        let line = format!("data: {value}\n\n");
-        writer.write_all(line.as_bytes()).and_then(|_| writer.flush()).is_ok()
+    let mut chunk = move |data: &[u8]| -> bool {
+        let framed = [format!("{:x}\r\n", data.len()).as_bytes(), data, b"\r\n"].concat();
+        writer.write_all(&framed).and_then(|_| writer.flush()).is_ok()
     };
+    let mut send = |value: &Value| -> bool { chunk(format!("data: {value}\n\n").as_bytes()) };
     if job.chat && !send(&shaped(state, &job, &id, "", None, None, true)) {
         return;
     }
@@ -397,14 +397,17 @@ fn generate(state: &State, request: Request, job: Job) {
         }
     }
     if let Some(message) = failed {
-        send(&error_body(&message, "server_error"));
+        if send(&error_body(&message, "server_error")) {
+            chunk(b"");
+        }
         return;
     }
     let rest = detok.finish(&state.text).unwrap_or_default();
     let finish = if detok.stopped || generation.finish() == Some(&Finish::Stop) { "stop" } else { "length" };
     let cached = generation.cached().unwrap_or(0);
     let last = shaped(state, &job, &id, &rest, Some(finish), Some(usage(prompt_tokens, completion, cached)), true);
-    if send(&last) {
-        let _ = writer.write_all(b"data: [DONE]\n\n").and_then(|_| writer.flush());
+    if send(&last) && chunk(b"data: [DONE]\n\n") {
+        // the last chunk: an empty one
+        chunk(b"");
     }
 }
