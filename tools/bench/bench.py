@@ -318,6 +318,12 @@ class Stats:
             "bytes_per_token": per_token,
             "tokens": tokens,
             "pool_over_tokens": top["pool_bytes"] / (per_token * tokens) if tokens else None,
+            # the largest of each, where the server reports them
+            **{
+                f"max_{key}": max(s.get(key) or 0 for s in self.samples)
+                for key in ("snapshot_bytes", "budget_held_bytes", "mlx_active_bytes", "mlx_cache_bytes")
+                if any(key in s for s in self.samples)
+            },
         }
 
 
