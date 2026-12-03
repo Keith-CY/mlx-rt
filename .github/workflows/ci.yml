@@ -195,9 +195,18 @@ jobs:
           while IFS= read -r file; do mv "$file" "$file.away"; done < <(find target -name mlx.metallib)
           cd "$RUNNER_TEMP/alone"
           ls -la
+          # twice: the first run on a fresh machine compiles the JIT kernels, the second finds
+          # them in Metal's cache
           ./size "$RUNNER_TEMP/model.safetensors" | tee "$RUNNER_TEMP/run.txt"
+          ./size "$RUNNER_TEMP/model.safetensors" | tee -a "$RUNNER_TEMP/run.txt"
           grep -q "shader library from data" "$RUNNER_TEMP/run.txt"
-          bytes=$(sed -n 's/.*(\([0-9]*\) bytes embedded).*/\1/p' "$RUNNER_TEMP/run.txt")
+          {
+            echo "### First token of examples/size, alone in an empty directory"
+            echo '```'
+            cat "$RUNNER_TEMP/run.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          bytes=$(sed -n 's/.*(\([0-9]*\) bytes embedded).*/\1/p' "$RUNNER_TEMP/run.txt" | head -1)
           echo "METALLIB_BYTES=$bytes" >> "$GITHUB_ENV"
 
       - name: Size
