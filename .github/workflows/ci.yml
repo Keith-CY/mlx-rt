@@ -107,6 +107,22 @@ jobs:
         if: ${{ !cancelled() }}
         run: cargo test --workspace --no-fail-fast -- --skip rope_matches_python
 
+      # The shader library comes from the bytes inside the program (`embed-metallib`): the test
+      # binary, copied alone to an empty directory, runs with the build's mlx.metallib moved away
+      - name: Without a shader library file
+        run: |
+          binary=$(cargo test -p mlx-rt --test metallib --no-run --message-format=json \
+            | jq -r 'select(.executable != null) | .executable' | head -1)
+          test -f "$binary"
+          mkdir "$RUNNER_TEMP/alone"
+          cp "$binary" "$RUNNER_TEMP/alone/metallib"
+          hidden=()
+          while IFS= read -r file; do mv "$file" "$file.away"; hidden+=("$file"); done \
+            < <(find target -name mlx.metallib)
+          echo "moved away: ${hidden[*]}"
+          (cd "$RUNNER_TEMP/alone" && ./metallib --nocapture)
+          for file in "${hidden[@]}"; do mv "$file.away" "$file"; done
+
       # The library without the Core ML bridge (`default-features = false`) builds, without warnings
       - name: Without Core ML
         run: cargo clippy -p mlx-rt --all-targets --no-default-features -- -D warnings
