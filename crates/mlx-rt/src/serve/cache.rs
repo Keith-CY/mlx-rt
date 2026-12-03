@@ -436,6 +436,46 @@ impl PagedCache {
         Ok(())
     }
 
+    /// Makes the pools `blocks` blocks long, moving the blocks in use (held or cached) numbered
+    /// `blocks` or more to free numbers below it, and copying what is left into new pools so that
+    /// the old ones' memory goes. Returns the moves, `(from, to)`, for the block tables of the
+    /// sequences that hold them. An error, and nothing changes, when more than `blocks` blocks are
+    /// in use. Done between steps: it puts a copy of what stays next to the pools while it runs.
+    pub fn shrink(&mut self, blocks: u32) -> Result<Vec<(u32, u32)>> {
+        if blocks == 0 || blocks >= self.capacity() {
+            return Ok(Vec::new());
+        }
+        let moves = self
+            .blocks
+            .shrink(blocks)
+            .ok_or_else(|| Error::new(format!("{} blocks in use do not fit in {blocks}", self.blocks.used())))?;
+        let from: Vec<i32> = moves.iter().map(|&(f, _)| f as i32).collect();
+        let to: Vec<i32> = moves.iter().map(|&(_, t)| t as i32).collect();
+        let (from, to) = (Array::from_i32(&from, &[from.len() as i32])?, Array::from_i32(&to, &[to.len() as i32])?);
+        let keep = Array::arange(0.0, blocks as f64, 1.0, Dtype::Int32)?;
+        for pool in &mut self.pools {
+            if let Pool::Attention { keys, values } = pool {
+                for array in [keys, values] {
+                    if !moves.is_empty() {
+                        let mut shape = array.shape();
+                        shape[0] = moves.len() as i32;
+                        shape.insert(1, 1);
+                        let moved = array.take(&from, 0)?.reshape(&shape)?;
+                        *array = array.scatter(&[&to], &moved, &[0])?;
+                    }
+                    // a gather: a new buffer of what stays, not a view of the old one
+                    *array = array.take(&keep, 0)?;
+                }
+            }
+        }
+        Ok(moves)
+    }
+
+    /// Blocks held by a sequence or cached.
+    pub fn used(&self) -> usize {
+        self.blocks.used()
+    }
+
     /// Makes the state pools `slots` rows long.
     pub fn grow_slots(&mut self, slots: u32) -> Result<()> {
         if slots <= self.slots {

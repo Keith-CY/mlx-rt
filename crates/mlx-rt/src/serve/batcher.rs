@@ -1,10 +1,10 @@
 //! Continuous batching: one task on a model's worker that runs a step of every running sequence
 //! at each of its steps.
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Instant;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::time::{Duration, Instant};
 
 use crate::array::Array;
 use crate::dtype::Dtype;
@@ -16,6 +16,7 @@ use crate::shape::concatenate;
 use crate::wait::{Wait, Waker};
 use crate::worker::{Cx, Owned, Priority, Step, TaskControl, Worker};
 
+use super::budget::{bounded, Account, Grant, Level, MemoryBudget, Reclaim};
 use super::cache::{Batch, BatchSequence, CacheView, LayerCache, PagedCache};
 use super::name::{BlockName, NameKeys};
 use super::sample::{sample, Row, Sampling};
@@ -40,6 +41,12 @@ pub trait BatchModel: 'static {
     /// [`Cx::yield_point`] between layers, with what the pass has built and
     /// [`CacheView::layer_arrays`].
     fn forward(&self, cx: &mut Cx<'_>, batch: &Batch, cache: &mut CacheView<'_>) -> Result<Array>;
+
+    /// Bytes the model's weights take, counted once in the batcher's [`MemoryBudget`] when it has
+    /// one ([`memory::held`] gives them). 0 by default.
+    fn weight_bytes(&self) -> usize {
+        0
+    }
 }
 
 /// Embeddings that an encoder made (of an image, a sound) for a run of placeholder tokens of a
@@ -124,6 +131,11 @@ pub struct BatcherOptions {
     /// two
     pub mixed: bool,
     pub hook: Option<Box<dyn LogitsHook>>,
+    /// The budget the pools, the cached prefixes and the weights are counted in. With one, the
+    /// pools grow only as far as it grants, the batcher gives cached blocks back (and preempts, when
+    /// asked to) when other holders or the system's memory pressure need the memory, and the pools
+    /// shrink when blocks are given back.
+    pub budget: Option<MemoryBudget>,
 }
 
 impl Default for BatcherOptions {
@@ -137,6 +149,7 @@ impl Default for BatcherOptions {
             snapshot_every: None,
             mixed: true,
             hook: None,
+            budget: None,
         }
     }
 }
@@ -378,7 +391,7 @@ impl Batcher {
                     (Some(options), Some(chunker)) => (options, chunker),
                     _ => return Err(Error::new("the batcher's options are gone")),
                 };
-                engine = Some(cx.own(Engine::new(&*read, options, chunker)?));
+                engine = Some(cx.own(Engine::new(&*read, options, chunker, Arc::downgrade(&shared))?));
             }
             let Some(handle) = engine.as_ref() else { return Err(Error::new("the batcher's state is gone")) };
             let mut state = cx.borrow_mut(handle)?;
@@ -469,6 +482,14 @@ struct Engine {
     snapshots: HashMap<BlockName, Vec<Array>>,
     stats: BatchStats,
     priority: Option<Priority>,
+    /// The pools, the cached prefixes and the snapshots, in the budget
+    account: Option<Account>,
+    /// The weights, in the budget
+    _weights: Option<Account>,
+    asked: Arc<Asked>,
+    /// Set when the budget refused to let the pools grow: woken when memory comes back
+    memory_wait: Option<Wait>,
+    initial_blocks: u32,
     /// A decoding step sent to the GPU whose tokens are not read yet
     ahead: Option<Ahead>,
 }
@@ -480,6 +501,40 @@ struct Ahead {
     tokens: Array,
 }
 
+/// What the budget asked the batcher to give back, and what it could: read by the budget on any
+/// thread, acted on at the batcher's next step.
+struct Asked {
+    request: Mutex<Option<(usize, Level)>>,
+    cached: AtomicUsize,
+    running: AtomicUsize,
+    inbox: Weak<Inbox>,
+}
+
+impl Reclaim for Asked {
+    fn reclaimable(&self, level: Level) -> usize {
+        match level {
+            Level::Cached => self.cached.load(Ordering::SeqCst),
+            Level::Disk => 0,
+            Level::Preempt => self.running.load(Ordering::SeqCst),
+        }
+    }
+
+    fn reclaim(&self, bytes: usize, level: Level) {
+        {
+            let mut request = self.request.lock().unwrap_or_else(PoisonError::into_inner);
+            let (before, worst) = request.unwrap_or((0, Level::Cached));
+            *request = Some((before.max(bytes), worst.max(level)));
+        }
+        if let Some(inbox) = self.inbox.upgrade() {
+            inbox.wake();
+        }
+    }
+}
+
+fn bytes_of(arrays: &[Array]) -> usize {
+    arrays.iter().map(|a| a.shape().iter().product::<i32>() as usize * a.dtype().map_or(4, |d| d.size())).sum()
+}
+
 /// One sequence's part of a step.
 struct Piece {
     /// Index in `running`
@@ -488,7 +543,21 @@ struct Piece {
 }
 
 impl Engine {
-    fn new<M: BatchModel>(model: &M, options: BatcherOptions, chunker: Chunker) -> Result<Engine> {
+    fn new<M: BatchModel>(model: &M, options: BatcherOptions, chunker: Chunker, inbox: Weak<Inbox>) -> Result<Engine> {
+        let asked = Arc::new(Asked {
+            request: Mutex::new(None),
+            cached: AtomicUsize::new(0),
+            running: AtomicUsize::new(0),
+            inbox,
+        });
+        let (account, weights) = match &options.budget {
+            Some(budget) => {
+                let weights = budget.account("weights");
+                weights.set(model.weight_bytes());
+                (Some(budget.account_with("kv cache", asked.clone())), Some(weights))
+            }
+            None => (None, None),
+        };
         let layers = model.layers();
         let has_state = layers.iter().any(|l| matches!(l, LayerCache::State { .. }));
         let slots = options.max_sequences as u32;
@@ -510,6 +579,11 @@ impl Engine {
             snapshots: HashMap::new(),
             stats: BatchStats::default(),
             priority: None,
+            account,
+            _weights: weights,
+            asked,
+            memory_wait: None,
+            initial_blocks: options.blocks,
             ahead: None,
         })
     }
@@ -528,6 +602,7 @@ impl Engine {
             }
             self.settle(ahead)?;
         }
+        self.give_back()?;
         self.admit();
         self.set_priority(inbox);
         let pieces = self.plan()?;
@@ -536,9 +611,19 @@ impl Engine {
             if self.running.is_empty() && self.waiting.is_empty() && handles == 0 {
                 return Ok(Step::Done(()));
             }
+            if let Some(wait) = self.memory_wait.take() {
+                // waiting for the budget, but not for ever: the next step asks again
+                return Ok(Step::Wait(bounded(&wait, Duration::from_millis(500))));
+            }
             if !self.running.is_empty() || !self.waiting.is_empty() {
                 // sequences that could not get blocks this step: try again after the others
                 return Ok(Step::More);
+            }
+            // idle with pools much larger than what is in them: give the rest back
+            let floor = (self.cache.used() as u32).max(self.initial_blocks);
+            if self.cache.capacity() > 2 * floor {
+                self.compact(floor)?;
+                self.publish(inbox);
             }
             let (wait, waker) = Wait::new();
             let mut state = inbox.lock();
@@ -851,9 +936,28 @@ impl Engine {
                 continue;
             }
             let capacity = self.cache.capacity();
+            let mut refused = false;
             if capacity < self.max_blocks {
-                self.cache.grow((capacity * 2).min(self.max_blocks))?;
-                continue;
+                let per_block = self.cache.bytes_per_block();
+                let mut grown = (capacity * 2).min(self.max_blocks);
+                if let Some(account) = &self.account {
+                    if !account.fits((grown - capacity) as usize * per_block) {
+                        // not twice as large, then: what this sequence needs now
+                        let missing = (needed - self.running[index].table.len()) as u32;
+                        grown = (capacity + missing).min(self.max_blocks);
+                    }
+                }
+                let more = (grown - capacity) as usize * per_block;
+                match self.account.as_ref().map(|a| a.request(more, Level::Preempt)) {
+                    None | Some(Grant::Granted) => {
+                        self.cache.grow(grown)?;
+                        continue;
+                    }
+                    Some(Grant::Wait(wait)) => {
+                        self.memory_wait = Some(wait);
+                        refused = true;
+                    }
+                }
             }
             // the least urgent, latest: last in the running order
             let victim = (0..self.running.len()).max_by_key(|&i| (self.running[i].priority.line(), self.running[i].id));
@@ -863,12 +967,16 @@ impl Engine {
                     return Ok(Reserved::Preempted(victim));
                 }
                 _ => {
-                    if self.running.len() == 1 {
+                    let over_budget = self
+                        .account
+                        .as_ref()
+                        .is_some_and(|a| needed * self.cache.bytes_per_block() > a.configured_limit());
+                    if self.running.len() == 1 && (!refused || over_budget) {
                         // alone and still too long: it can never run
                         let sequence = self.running.remove(index);
                         let sequence = self.let_go(sequence);
                         sequence.send(Event::Failed(Error::new(format!(
-                            "a sequence of {} tokens does not fit in {} blocks of {}",
+                            "a sequence of {} tokens does not fit in {} blocks of {} or in the memory budget",
                             sequence.tokens.len(),
                             self.max_blocks,
                             size
@@ -1096,6 +1204,10 @@ impl Engine {
         if !self.waiting.is_empty() || self.hook.is_some() || self.running.len() != ahead.ids.len() {
             return Ok(None);
         }
+        if self.asked.request.lock().unwrap_or_else(PoisonError::into_inner).is_some() {
+            // memory to give back first
+            return Ok(None);
+        }
         // the order of the rows of `ahead`
         let mut pieces = Vec::new();
         for id in &ahead.ids {
@@ -1216,7 +1328,74 @@ impl Engine {
         }
     }
 
+    /// Bytes the batcher holds on purpose: the pools and the snapshots.
+    fn held_bytes(&self) -> usize {
+        self.cache.bytes() + self.snapshots.values().map(|s| bytes_of(s)).sum::<usize>()
+    }
+
+    /// Gives back what the budget asked for: cached blocks and their snapshots first, then, if
+    /// asked to preempt, running sequences of the lowest priority, the latest first; then shrinks
+    /// the pools to what is left.
+    fn give_back(&mut self) -> Result<()> {
+        let asked = self.asked.request.lock().unwrap_or_else(PoisonError::into_inner).take();
+        let Some((bytes, level)) = asked else { return Ok(()) };
+        let per_block = self.cache.bytes_per_block().max(1);
+        let mut freed = 0;
+        for (_, name) in self.cache.evict(bytes.div_ceil(per_block)) {
+            freed += per_block;
+            if let Some(snapshot) = self.snapshots.remove(&name) {
+                freed += bytes_of(&snapshot);
+            }
+        }
+        if level >= Level::Preempt {
+            while freed < bytes && !self.running.is_empty() {
+                let victim = (0..self.running.len())
+                    .max_by_key(|&i| (self.running[i].priority.line(), self.running[i].id))
+                    .unwrap_or(0);
+                let blocks = self.running[victim].table.len();
+                self.preempt(victim);
+                freed += blocks * per_block;
+                // what it held is cached now, or free
+                for (_, name) in self.cache.evict(blocks) {
+                    self.snapshots.remove(&name);
+                }
+            }
+        }
+        let floor = (self.cache.used() as u32).max(1);
+        self.compact(floor)
+    }
+
+    /// Shrinks the pools to `blocks`, rounded up to a multiple of 16, and moves the sequences'
+    /// tables along.
+    fn compact(&mut self, blocks: u32) -> Result<()> {
+        let target = blocks.div_ceil(16) * 16;
+        if target >= self.cache.capacity() {
+            return Ok(());
+        }
+        let moves: HashMap<u32, u32> = self.cache.shrink(target)?.into_iter().collect();
+        for sequence in &mut self.running {
+            for block in &mut sequence.table {
+                if let Some(&to) = moves.get(block) {
+                    *block = to;
+                }
+            }
+        }
+        eval_all(&self.cache.arrays())?;
+        memory::clear_cache()?;
+        if let Some(account) = &self.account {
+            account.set(self.held_bytes());
+        }
+        Ok(())
+    }
+
     fn publish(&mut self, inbox: &Inbox) {
+        if let Some(account) = &self.account {
+            account.set(self.held_bytes());
+            let per_block = self.cache.bytes_per_block();
+            let snapshots: usize = self.snapshots.values().map(|s| bytes_of(s)).sum();
+            self.asked.cached.store(self.cache.cached() * per_block + snapshots, Ordering::SeqCst);
+            self.asked.running.store(self.cache.held() * per_block, Ordering::SeqCst);
+        }
         self.stats.running = self.running.len();
         self.stats.waiting = self.waiting.len();
         self.stats.blocks = self.cache.capacity();

@@ -5,11 +5,11 @@
 //! key and value of its own sequence being in the cache where it should be, and on nothing of
 //! another sequence's.
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use mlx_rt::serve::{
-    Attend, Batch, BatchHandle, BatchModel, Batcher, BatcherOptions, CacheView, Finish, HookRow, LayerCache,
-    LogitsHook, Request, Sampling,
+    Attend, Batch, BatchHandle, BatchModel, Batcher, BatcherOptions, CacheView, Finish, Grant, HookRow, LayerCache,
+    Level, LogitsHook, MemoryBudget, Pressure, Request, Sampling,
 };
 use mlx_rt::{Array, ChunkSize, Cx, Dtype, Priority, Result, Step, Worker};
 
@@ -300,4 +300,105 @@ fn the_batcher_takes_the_priority_of_its_most_urgent_request() {
     let task = worker.spawn_task(Priority::Normal, move |_| Ok(Step::Done(watch.stats().running)));
     assert_eq!(task.wait().unwrap(), 0, "a Normal task ran while an Interactive request was running");
     assert_eq!(fast.count(), 39);
+}
+
+/// Bytes of one block of `small()`: 8 positions of one head of 32 float32, keys and values.
+const BLOCK_BYTES: usize = 8 * DIM as usize * 4 * 2;
+
+fn run_together(handle: &BatchHandle, requests: &[(Vec<u32>, usize)]) {
+    let threads: Vec<_> = requests
+        .iter()
+        .cloned()
+        .enumerate()
+        .map(|(i, (tokens, count))| {
+            let handle = handle.clone();
+            std::thread::spawn(move || {
+                let got: Vec<u32> =
+                    handle.submit(Request::new(tokens.clone(), count as u32)).unwrap().map(|t| t.unwrap()).collect();
+                assert_eq!(got, expected(&tokens, count, None), "request {i}");
+            })
+        })
+        .collect();
+    for thread in threads {
+        thread.join().unwrap();
+    }
+}
+
+/// Asks for `bytes` until granted, for up to 10 s.
+fn request_until_granted(account: &mlx_rt::serve::Account, bytes: usize, level: Level) {
+    let start = Instant::now();
+    loop {
+        match account.request(bytes, level) {
+            Grant::Granted => return,
+            Grant::Wait(wait) => {
+                while !wait.is_woken() {
+                    assert!(start.elapsed() < Duration::from_secs(10), "not granted: {:?}", account);
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn pools_grow_only_as_far_as_the_budget_grants() {
+    // room for 12 blocks; two requests of 10 blocks each take turns
+    let budget = MemoryBudget::new(12 * BLOCK_BYTES);
+    let options = BatcherOptions { blocks: 4, budget: Some(budget.clone()), ..small() };
+    let (_worker, handle) = start(options);
+    run_together(&handle, &[(prompt(60, 1), 20), (prompt(60, 2), 20)]);
+    let stats = handle.stats();
+    assert!(stats.blocks <= 12, "{stats:?}");
+    assert!(budget.held() <= budget.limit());
+}
+
+#[test]
+fn another_holder_gets_cached_blocks_back() {
+    let budget = MemoryBudget::new(64 * BLOCK_BYTES);
+    let options = BatcherOptions { budget: Some(budget.clone()), ..small() };
+    let (_worker, handle) = start(options);
+    run_together(&handle, &[(prompt(100, 1), 10), (prompt(100, 2), 10), (prompt(100, 3), 10)]);
+    let before = handle.stats();
+    assert!(before.cached > 0 && before.blocks > 16, "{before:?}");
+    // another part of the program wants all but 16 blocks: the batcher gives back its cached
+    // blocks and shrinks its pools (to a multiple of 16 blocks)
+    let other = budget.account("other");
+    request_until_granted(&other, budget.limit() - 16 * BLOCK_BYTES, Level::Cached);
+    let after = handle.stats();
+    assert_eq!(after.cached, 0, "{after:?}");
+    assert!(after.bytes <= 16 * BLOCK_BYTES, "{after:?}");
+    // and it still serves, within what is left
+    drop(other);
+    run_together(&handle, &[(prompt(100, 1), 10)]);
+}
+
+#[test]
+fn critical_pressure_preempts_and_normal_lets_it_resume() {
+    let budget = MemoryBudget::new(64 * BLOCK_BYTES).with_low_water(4 * BLOCK_BYTES);
+    let options = BatcherOptions { budget: Some(budget.clone()), ..small() };
+    let (_worker, handle) = start(options);
+    let tokens = prompt(120, 4);
+    let count = 300;
+    let thread = {
+        let (handle, tokens) = (handle.clone(), tokens.clone());
+        std::thread::spawn(move || -> Vec<u32> {
+            let mut request = Request::new(tokens, count as u32);
+            request.priority = Priority::Background;
+            handle.submit(request).unwrap().map(|t| t.unwrap()).collect()
+        })
+    };
+    // under way
+    while handle.stats().running == 0 {
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    std::thread::sleep(Duration::from_millis(20));
+    budget.set_pressure(Pressure::Critical);
+    let start = Instant::now();
+    while handle.stats().preempted == 0 {
+        assert!(start.elapsed() < Duration::from_secs(10), "not preempted: {:?}", handle.stats());
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    std::thread::sleep(Duration::from_millis(50));
+    budget.set_pressure(Pressure::Normal);
+    assert_eq!(thread.join().unwrap(), expected(&tokens, count, None));
 }

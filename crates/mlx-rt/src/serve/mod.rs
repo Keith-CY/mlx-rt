@@ -20,6 +20,7 @@
 //!   fused attention.
 mod batcher;
 mod blocks;
+mod budget;
 mod cache;
 mod name;
 mod paged;
@@ -29,6 +30,7 @@ pub use batcher::{
     BatchHandle, BatchModel, BatchStats, Batcher, BatcherOptions, Finish, Generation, HookRow, LogitsHook, Media,
     Request,
 };
+pub use budget::{Account, Grant, Level, MemoryBudget, Pressure, PressureWatch, Reclaim};
 pub use cache::{Attend, Batch, BatchSequence, CacheView, LayerCache, PagedCache, Span};
 pub use name::{BlockName, NameKeys};
 pub use paged::{paged_attention, supports as paged_supports, PagedOptions};
