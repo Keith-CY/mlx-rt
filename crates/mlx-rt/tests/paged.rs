@@ -355,6 +355,18 @@ fn state_rows_are_read_and_written_by_slot() {
     cache.write_state(3, &snapshot).unwrap();
     let read = step(&mut cache, &[(3, false)], None);
     assert_eq!(read[1], vec![1.0; 4]);
+    // the same spans in the same order read what the last step wrote; another order, their rows
+    step(&mut cache, &[(0, false), (3, false)], Some(1.0));
+    let read = step(&mut cache, &[(0, false), (3, false)], Some(1.0));
+    assert_eq!(read[1], vec![2.0; 8]);
+    let read = step(&mut cache, &[(3, false), (1, false), (0, false)], None);
+    assert_eq!(read[1], [vec![3.0; 4], vec![1.0; 4], vec![3.0; 4]].concat());
+    // a slot whose state is cleared reads zeros; the others keep theirs
+    cache.clear_state(3);
+    let read = step(&mut cache, &[(0, false), (3, false)], None);
+    assert_eq!(read[1], [vec![3.0; 4], vec![0.0; 4]].concat());
+    // two arrays of two entries: those of slot 0 and of slots 1 and 2
+    assert_eq!(cache.arrays().len(), 4);
 }
 
 #[test]

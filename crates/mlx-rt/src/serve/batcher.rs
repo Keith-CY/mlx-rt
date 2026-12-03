@@ -775,6 +775,7 @@ impl Engine {
             self.cache.release(block);
         }
         if let Some(slot) = sequence.slot.take() {
+            self.cache.clear_state(slot);
             self.free_slots.push(slot);
         }
         sequence.names.clear();

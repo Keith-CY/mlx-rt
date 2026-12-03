@@ -1,7 +1,7 @@
 //! Where the time of one decoding step of one sequence goes: the example's engine against the
 //! batched forward pass over a paged cache, at the same position, whole and by part.
 //!
-//! decode_parts <model directory> [--position N] [--steps N]
+//! decode_parts <model directory> [--position N] [--steps N] [--parts]
 //!
 //! Every measurement builds a step, evaluates it and waits, `--steps` times (100) after ten
 //! untimed, at a context of `--position` positions (576: a prompt of 512 and half of 128 generated
@@ -16,14 +16,14 @@
 //! - the parts of the batched path against the engine's, at the shapes of the model, as many as
 //!   a step has of each: reading and writing a slot's recurrent state in a pool, writing a
 //!   position's keys and values, the attention kernel, the rotary encoding, and making the step's
-//!   host arrays.
+//!   host arrays. With `--parts`, only these, from the model's `config.json` without its weights.
 use std::path::PathBuf;
 use std::time::Instant;
 
 use mlx_rt::fast::{rope, rope_dynamic, scaled_dot_product_attention, Frequencies, Mask};
 use mlx_rt::serve::{paged_attention, Attend, Batch, BatchSequence, PagedCache, PagedOptions};
 use mlx_rt::{eval_all, random, Array, Cx, Dtype, Error, Parameters, Priority, Result, Step, Worker};
-use qwen35::model::{token_ids, Cache, Mixer, Model};
+use qwen35::model::{token_ids, Cache, Config, Mixer, Model};
 
 const BLOCK: i32 = 32;
 
@@ -31,17 +31,18 @@ struct Args {
     dir: PathBuf,
     position: i32,
     steps: usize,
+    parts_only: bool,
 }
 
 fn args() -> Args {
     let mut argv = std::env::args().skip(1);
     let dir = PathBuf::from(argv.next().expect("usage: decode_parts <model directory> [--position N] [--steps N]"));
-    let mut args = Args { dir, position: 576, steps: 100 };
+    let mut args = Args { dir, position: 576, steps: 100, parts_only: false };
     while let Some(flag) = argv.next() {
-        let value = argv.next().and_then(|v| v.parse().ok());
         match flag.as_str() {
-            "--position" => args.position = value.expect("--position N") as i32,
-            "--steps" => args.steps = value.expect("--steps N"),
+            "--position" => args.position = argv.next().and_then(|v| v.parse().ok()).expect("--position N"),
+            "--steps" => args.steps = argv.next().and_then(|v| v.parse().ok()).expect("--steps N"),
+            "--parts" => args.parts_only = true,
             other => panic!("unknown argument {other}"),
         }
     }
@@ -248,7 +249,7 @@ fn run(model: &Model, cx: &mut Cx<'_>, args: &Args) -> Result<()> {
 }
 
 /// The parts, each as many times as a step has it.
-fn parts(config: &qwen35::model::Config, args: &Args, deltas: usize, attentions: usize) -> Result<()> {
+fn parts(config: &Config, args: &Args, deltas: usize, attentions: usize) -> Result<()> {
     let (p, steps) = (args.position, args.steps);
     let (heads, kv_heads, dim) = (config.heads, config.kv_heads, config.head_dim);
     let state = [config.delta_value_heads, config.delta_value_dim, config.delta_key_dim];
@@ -441,6 +442,17 @@ fn parts(config: &qwen35::model::Config, args: &Args, deltas: usize, attentions:
 fn main() -> Result<()> {
     let args = args();
     let worker = Worker::spawn("decode_parts")?;
+    if args.parts_only {
+        let path = args.dir.join("config.json");
+        let text = std::fs::read_to_string(&path).map_err(|e| Error::new(format!("{}: {e}", path.display())))?;
+        let config = Config::from_json(&text)?;
+        let deltas = (0..config.layers).filter(|&i| config.is_delta(i)).count();
+        let attentions = config.layers as usize - deltas;
+        println!("context of {} positions, {} steps each\n", args.position, args.steps);
+        println!("| what | per step | building it on the host |");
+        println!("|---|---|---|");
+        return worker.run(move || parts(&config, &args, deltas, attentions));
+    }
     let dir = args.dir.clone();
     let model = worker.own(move || Model::from_dir(&dir))?;
     let mut args = Some(args);
