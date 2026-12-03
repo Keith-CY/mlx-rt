@@ -43,6 +43,7 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 60
     strategy:
+      fail-fast: false
       matrix:
         features: [coreml, nocoreml]
     steps:
@@ -68,7 +69,9 @@ jobs:
 
       # No compiler cache: what is published is built from nothing
       - name: Build and pack
-        run: tools/pack_core.sh "$RUNNER_TEMP/core" ${{ matrix.features }} | tee "$RUNNER_TEMP/pack.txt"
+        run: |
+          set -o pipefail
+          tools/pack_core.sh "$RUNNER_TEMP/core" ${{ matrix.features }} | tee "$RUNNER_TEMP/pack.txt"
 
       - name: Summary
         run: |
@@ -150,6 +153,7 @@ jobs:
           export MLX_RT_PREBUILT_URL="file://$RUNNER_TEMP/archives"
           export CARGO_HOME="$RUNNER_TEMP/cargo-home-2"
           mkdir -p "$CARGO_HOME"
+          set -o pipefail
           cargo build -p mlx-rt-sys --features prebuilt --target-dir "$RUNNER_TEMP/t-fallback" 2>&1 | tee "$RUNNER_TEMP/fallback.txt"
           grep "is not used: its SHA-256 is" "$RUNNER_TEMP/fallback.txt"
           grep "building MLX from source" "$RUNNER_TEMP/fallback.txt"
