@@ -17,6 +17,7 @@ use qwen35::model::{token_ids, Cache, Config, Model};
 const DEFAULT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../qwen35/tests/reference/tiny_bf16.safetensors");
 
 fn run(path: &str) -> Result<()> {
+    let start = std::time::Instant::now();
     let (mut arrays, mut metadata) = load_safetensors(path)?;
     arrays.retain(|name, _| !name.starts_with("ref."));
     let config = metadata.remove("config").ok_or_else(|| Error::new("the file has no configuration"))?;
@@ -26,8 +27,15 @@ fn run(path: &str) -> Result<()> {
     let mut cache = Cache::new(&model.config);
     let logits = model.next_logits(&token_ids(&[1, 2, 3, 4, 5, 6, 7, 8])?, &mut cache)?;
     let token = logits.argmax(Some(-1), false)?.item::<u32>()?;
+    // from the start of the program to the first token: loading, the shader library, and the
+    // kernels compiled at first use (none the second time on the same machine, if Metal's cache
+    // keeps them)
+    let elapsed = start.elapsed().as_secs_f64() * 1e3;
     let origin = metal::library_origin()?.unwrap_or_default();
-    println!("next token {token}; shader library from {origin} ({} bytes embedded)", metal::embedded_size());
+    println!(
+        "next token {token} after {elapsed:.1} ms; shader library from {origin} ({} bytes embedded)",
+        metal::embedded_size()
+    );
     Ok(())
 }
 
