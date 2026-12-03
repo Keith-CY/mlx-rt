@@ -301,14 +301,18 @@ class Stats:
         self.thread.join()
 
     def kv(self, tokens):
-        """At the largest pool: its bytes, the bytes per token of a block, and the ratio of the
-        pool to what `tokens` (the run's prompt and output tokens) need."""
+        """At the largest pool: its bytes, the bytes per token of a block, the ratio of the pool to
+        what `tokens` (the run's prompt and output tokens) need, and to the blocks that hold
+        tokens (held by a sequence or cached)."""
         top = max(self.samples, key=lambda s: (s["pool_bytes"], s["held_blocks"]))
         per_token = top["pool_bytes"] / max(1, top["blocks"] * top["block_size"])
+        in_use = max(s["held_blocks"] + s["cached_blocks"] for s in self.samples)
         return {
             "pool_bytes": top["pool_bytes"],
             "blocks": top["blocks"],
             "held_blocks": max(s["held_blocks"] for s in self.samples),
+            "held_or_cached_blocks": in_use,
+            "pool_over_blocks_in_use": top["blocks"] / in_use if in_use else None,
             "bytes_per_token": per_token,
             "tokens": tokens,
             "pool_over_tokens": top["pool_bytes"] / (per_token * tokens) if tokens else None,
@@ -653,7 +657,8 @@ def table(args):
         row(f"3. {c} clients, tok/s (median)", lambda r, c=c: fmt(w(r, "3")[f"clients_{c}"]["tok_s"]["median"]))
         row(f"3. {c} clients, time per output token, ms (p95)", lambda r, c=c: fmt(w(r, "3")[f"clients_{c}"]["tpot_s"]["p95"], 1e3))
     row("3. peak footprint at 8 clients, GiB", lambda r: fmt(w(r, "3")["peak_footprint_bytes"], 1 / (1 << 30), 2))
-    row("3. KV pool / bytes of the tokens held", lambda r: fmt(w(r, "3")["kv"]["pool_over_tokens"], digits=2))
+    row("3. KV pool / bytes of the run's tokens", lambda r: fmt(w(r, "3")["kv"]["pool_over_tokens"], digits=2))
+    row("3. KV pool / blocks holding tokens", lambda r: fmt(w(r, "3")["kv"]["pool_over_blocks_in_use"], digits=2))
     row("4. turn 4 TTFT, ms (median)", lambda r: fmt(w(r, "4")["turn4_ttft_s"]["median"], 1e3, 0))
     row("4. same prompt cold, ms (median)", lambda r: fmt(w(r, "4")["cold_ttft_s"]["median"], 1e3, 0))
     row("4. turn 4 / cold (median)", lambda r: fmt(w(r, "4")["ratio"]["median"], digits=2))
