@@ -141,6 +141,81 @@ jobs:
         if: always()
         run: if command -v sccache > /dev/null; then sccache --show-stats; fi
 
+  # What an engine on this library ships: examples/size in the `size` profile. Its size, the
+  # parts it is made of (tools/size_report.py, from the linker's map) and the budget
+  # (size-budget.toml) go to the job summary; the job fails 5 % over the budget. The executable
+  # must link nothing outside the system (/System, /usr/lib) and run alone in an empty directory,
+  # with no shader library beside it.
+  size:
+    name: one executable, size budget
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version
+          xcodebuild -version
+
+      - uses: mozilla-actions/sccache-action@v0.0.9
+
+      - name: Use the compiler cache
+        run: |
+          echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
+          echo "CMAKE_C_COMPILER_LAUNCHER=sccache" >> "$GITHUB_ENV"
+          echo "CMAKE_CXX_COMPILER_LAUNCHER=sccache" >> "$GITHUB_ENV"
+
+      - name: Build
+        run: |
+          cargo build --profile size -p size --message-format=json > "$RUNNER_TEMP/build.json"
+          out=$(jq -r 'select(.reason == "build-script-executed" and (.package_id | test("/examples/size|size@"))) | .out_dir' "$RUNNER_TEMP/build.json" | tail -1)
+          binary=$(jq -r 'select(.executable != null and .target.name == "size") | .executable' "$RUNNER_TEMP/build.json" | tail -1)
+          test -f "$out/size.map" && test -f "$binary"
+          echo "SIZE_MAP=$out/size.map" >> "$GITHUB_ENV"
+          echo "SIZE_BIN=$binary" >> "$GITHUB_ENV"
+
+      - name: Links only the system
+        run: |
+          otool -L "$SIZE_BIN"
+          outside=$(otool -L "$SIZE_BIN" | tail -n +2 | awk '{print $1}' | grep -v -E '^/(System|usr/lib)/' || true)
+          if [ -n "$outside" ]; then echo "linked outside the system: $outside"; exit 1; fi
+
+      - name: Runs alone
+        run: |
+          mkdir "$RUNNER_TEMP/alone"
+          cp "$SIZE_BIN" "$RUNNER_TEMP/alone/size"
+          cp examples/qwen35/tests/reference/tiny_bf16.safetensors "$RUNNER_TEMP/model.safetensors"
+          while IFS= read -r file; do mv "$file" "$file.away"; done < <(find target -name mlx.metallib)
+          cd "$RUNNER_TEMP/alone"
+          ls -la
+          # twice: the first run on a fresh machine compiles the JIT kernels, the second finds
+          # them in Metal's cache
+          ./size "$RUNNER_TEMP/model.safetensors" | tee "$RUNNER_TEMP/run.txt"
+          ./size "$RUNNER_TEMP/model.safetensors" | tee -a "$RUNNER_TEMP/run.txt"
+          grep -q "shader library from data" "$RUNNER_TEMP/run.txt"
+          {
+            echo "### First token of examples/size, alone in an empty directory"
+            echo '```'
+            cat "$RUNNER_TEMP/run.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          bytes=$(sed -n 's/.*(\([0-9]*\) bytes embedded).*/\1/p' "$RUNNER_TEMP/run.txt" | head -1)
+          echo "METALLIB_BYTES=$bytes" >> "$GITHUB_ENV"
+
+      - name: Size
+        run: |
+          {
+            echo "### examples/size (profile size)"
+            echo
+            python3 tools/size_report.py "$SIZE_BIN" "$SIZE_MAP" --metallib-bytes "$METALLIB_BYTES" \
+              --budget size-budget.toml --json "$RUNNER_TEMP/size.json"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
   # Core AI (the `coreai` feature) needs the macOS 27 SDK, which this runner has: an arm64 virtual
   # machine with macOS 27 and Xcode 27. Its Core AI reports the CPU alone (the first step prints
   # that), so the tests run Core AI on the CPU, and the ordered path with every unit says what it

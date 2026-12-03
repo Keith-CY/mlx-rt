@@ -1,0 +1,13 @@
+[package]
+name = "size"
+description = "The smallest program on mlx-rt that computes something real: what an engine's executable costs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+mlx-rt = { path = "../../crates/mlx-rt" }
+qwen35 = { path = "../qwen35" }
