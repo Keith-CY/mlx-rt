@@ -22,6 +22,7 @@ mod batcher;
 mod blocks;
 mod budget;
 mod cache;
+mod disk;
 mod name;
 mod paged;
 mod sample;
@@ -32,6 +33,7 @@ pub use batcher::{
 };
 pub use budget::{Account, Grant, Level, MemoryBudget, Pressure, PressureWatch, Reclaim};
 pub use cache::{Attend, Batch, BatchSequence, CacheView, LayerCache, PagedCache, Span};
+pub use disk::{BlockCodec, DiskTier};
 pub use name::{BlockName, NameKeys};
 pub use paged::{paged_attention, supports as paged_supports, PagedOptions};
 pub use sample::Sampling;

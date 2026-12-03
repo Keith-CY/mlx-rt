@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use mlx_rt::serve::{
-    Attend, Batch, BatchHandle, BatchModel, Batcher, BatcherOptions, CacheView, Finish, Grant, HookRow, LayerCache,
-    Level, LogitsHook, MemoryBudget, Pressure, Request, Sampling,
+    Attend, Batch, BatchHandle, BatchModel, Batcher, BatcherOptions, CacheView, DiskTier, Finish, Grant, HookRow,
+    LayerCache, Level, LogitsHook, MemoryBudget, Pressure, Request, Sampling,
 };
 use mlx_rt::{Array, ChunkSize, Cx, Dtype, Priority, Result, Step, Worker};
 
@@ -401,4 +401,40 @@ fn critical_pressure_preempts_and_normal_lets_it_resume() {
     std::thread::sleep(Duration::from_millis(50));
     budget.set_pressure(Pressure::Normal);
     assert_eq!(thread.join().unwrap(), expected(&tokens, count, None));
+}
+
+#[test]
+fn blocks_that_leave_memory_come_back_from_the_disk() {
+    let dir = std::env::temp_dir().join(format!("mlx-rt-batcher-disk-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let tokens = prompt(70, 5);
+    let mut longer = tokens.clone();
+    longer.extend(prompt(20, 9));
+    {
+        let disk = DiskTier::open(&dir, 1 << 24).unwrap();
+        // 16 blocks and no more: the next requests take the first one's cached blocks
+        let options = BatcherOptions { max_blocks: 16, disk: Some(disk.clone()), ..small() };
+        let (_worker, handle) = start(options);
+        run_together(&handle, &[(tokens.clone(), 5)]);
+        run_together(&handle, &[(prompt(100, 1), 20)]);
+        run_together(&handle, &[(prompt(100, 2), 20)]);
+        assert!(disk.len() >= 8, "{} files", disk.len());
+        let mut generation = handle.submit(Request::new(longer.clone(), 6)).unwrap();
+        let got: Vec<u32> = generation.by_ref().map(|t| t.unwrap()).collect();
+        assert_eq!(got, expected(&longer, 6, None));
+        // the 8 full blocks of the first 70 tokens came back from the disk
+        assert_eq!(generation.cached(), Some(64));
+    }
+    // another batcher, later, with the same directory
+    let disk = DiskTier::open(&dir, 1 << 24).unwrap();
+    let (_worker, handle) = start(BatcherOptions { disk: Some(disk), ..small() });
+    let mut generation = handle.submit(Request::new(longer.clone(), 6)).unwrap();
+    let got: Vec<u32> = generation.by_ref().map(|t| t.unwrap()).collect();
+    assert_eq!(got, expected(&longer, 6, None));
+    // at least those 8 blocks; more if the first batcher wrote the longer request's blocks too as it
+    // ended
+    let cached = generation.cached().unwrap();
+    assert!(cached >= 64 && cached % 8 == 0, "{cached} cached");
+    drop(handle);
+    let _ = std::fs::remove_dir_all(&dir);
 }
