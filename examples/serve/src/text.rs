@@ -32,7 +32,10 @@ impl Text {
     /// of `generation_config.json` and `config.json`.
     pub fn from_dir(dir: &Path) -> Result<Text, Failure> {
         let read_json = |name: &str| -> Value {
-            std::fs::read_to_string(dir.join(name)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null)
+            std::fs::read_to_string(dir.join(name))
+                .ok()
+                .and_then(|t| serde_json::from_str(&t).ok())
+                .unwrap_or(Value::Null)
         };
         let path = dir.join("tokenizer.json");
         let tokenizer = Tokenizer::from_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -70,7 +73,12 @@ impl Text {
 
     /// The prompt of a conversation, with the model's chat template, up to where the answer
     /// starts. `extra` are the request's `chat_template_kwargs` (such as `enable_thinking`).
-    pub fn chat_prompt(&self, messages: &Value, tools: Option<&Value>, extra: Option<&Value>) -> Result<String, Failure> {
+    pub fn chat_prompt(
+        &self,
+        messages: &Value,
+        tools: Option<&Value>,
+        extra: Option<&Value>,
+    ) -> Result<String, Failure> {
         let template = self.template.as_deref().ok_or("the model has no chat template")?;
         let mut env = Environment::new();
         minijinja_contrib::add_to_environment(&mut env);

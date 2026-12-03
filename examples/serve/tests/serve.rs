@@ -135,7 +135,8 @@ fn every_endpoint() {
     let chunks = events(&server, "/v1/chat/completions", chat_stream);
     assert_eq!(chunks[0]["object"], "chat.completion.chunk");
     assert_eq!(chunks[chunks.len() - 2]["usage"]["completion_tokens"], 6);
-    let text: String = chunks[..chunks.len() - 1].iter().map(|c| c["choices"][0]["delta"]["content"].as_str().unwrap()).collect();
+    let text: String =
+        chunks[..chunks.len() - 1].iter().map(|c| c["choices"][0]["delta"]["content"].as_str().unwrap()).collect();
     assert_eq!(text, answer["choices"][0]["message"]["content"].as_str().unwrap());
 
     // sampling with a seed is repeatable too
@@ -170,8 +171,11 @@ fn a_client_that_goes_away_ends_its_request() {
     drop(reader);
 
     let start = Instant::now();
-    let (status, answer) =
-        post(&server, "/v1/completions", json!({"prompt": "hi", "max_tokens": 4, "temperature": 0, "ignore_eos": true}));
+    let (status, answer) = post(
+        &server,
+        "/v1/completions",
+        json!({"prompt": "hi", "max_tokens": 4, "temperature": 0, "ignore_eos": true}),
+    );
     assert_eq!(status, 200, "{answer}");
     assert_eq!(answer["usage"]["completion_tokens"], 4);
     assert!(start.elapsed() < Duration::from_secs(20), "the next request waited {:?}", start.elapsed());

@@ -174,7 +174,13 @@ fn handle(state: &State, mut request: Request) {
             }
             let body: Value = match serde_json::from_str(&body) {
                 Ok(v) => v,
-                Err(e) => return reply(request, 400, error_body(&format!("the body is not JSON: {e}"), "invalid_request_error")),
+                Err(e) => {
+                    return reply(
+                        request,
+                        400,
+                        error_body(&format!("the body is not JSON: {e}"), "invalid_request_error"),
+                    )
+                }
             };
             match prepare(state, &body, chat) {
                 Ok(job) => generate(state, request, job),
@@ -264,7 +270,15 @@ fn usage(prompt: usize, completion: usize, cached: usize) -> Value {
 
 /// One piece of output in the shape of the endpoint: a chunk when streaming, the whole answer
 /// otherwise.
-fn shaped(state: &State, job: &Job, id: &str, piece: &str, finish: Option<&str>, usage: Option<Value>, stream: bool) -> Value {
+fn shaped(
+    state: &State,
+    job: &Job,
+    id: &str,
+    piece: &str,
+    finish: Option<&str>,
+    usage: Option<Value>,
+    stream: bool,
+) -> Value {
     let created = now();
     let choice = match (job.chat, stream) {
         (true, true) => json!({"index": 0, "delta": {"role": "assistant", "content": piece}, "finish_reason": finish}),
@@ -278,8 +292,7 @@ fn shaped(state: &State, job: &Job, id: &str, piece: &str, finish: Option<&str>,
         (true, false) => "chat.completion",
         (false, _) => "text_completion",
     };
-    let mut value =
-        json!({"id": id, "object": object, "created": created, "model": state.name, "choices": [choice]});
+    let mut value = json!({"id": id, "object": object, "created": created, "model": state.name, "choices": [choice]});
     if let Some(usage) = usage {
         value["usage"] = usage;
     }
@@ -342,7 +355,8 @@ fn generate(state: &State, request: Request, job: Job) {
     // Server-sent events, on the connection itself: the body ends when the connection closes,
     // and a write that fails (the client went away) ends the request
     let mut writer = request.into_writer();
-    let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n";
+    let head =
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n";
     if writer.write_all(head.as_bytes()).and_then(|_| writer.flush()).is_err() {
         return;
     }
