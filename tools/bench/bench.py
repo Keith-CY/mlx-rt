@@ -52,6 +52,8 @@ ROOT = HERE.parent.parent
 
 # How each server is started: its documented settings, nothing tuned. {model}, {port} and {python}
 # are filled in. mlx-lm's batch sizes are its defaults (decode 32, prompts 8), written out.
+# On Apple M5 and later, build serve with MACOSX_DEPLOYMENT_TARGET=26.2 (see docs/bench.md), as
+# mlx-lm's wheels and mlx-swift have MLX's kernels for the GPU's neural accelerators.
 SERVERS = {
     "serve": "{root}/target/release/mlx-rt-serve --model {model} --port {port}",
     "mlx-lm": "{python} -m mlx_lm server --model {model} --port {port} "
