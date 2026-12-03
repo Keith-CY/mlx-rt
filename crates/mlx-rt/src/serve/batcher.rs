@@ -130,9 +130,9 @@ pub struct BatcherOptions {
     /// is found only up to a snapshot. 16 by default (every 512 positions with blocks of 32).
     ///
     /// Memory: a snapshot is the whole state of one sequence, every recurrent layer's (for
-    /// Qwen3.5-9B, 48 MiB in float32), kept with the named block it ends, counted in the
-    /// [`MemoryBudget`] and given back with the cached blocks. A prompt of 8192 positions keeps
-    /// 16 of them while its blocks are cached. Set `None` to keep snapshots at the end of prompts
+    /// Qwen3.5-9B, 50 MiB), kept with the named block it ends, counted in the [`MemoryBudget`]
+    /// and given back with the cached blocks. A prompt of 8192 positions keeps 16 of them (about
+    /// 800 MiB) while its blocks are cached. Set `None` to keep snapshots at the end of prompts
     /// only. Models without state keep none.
     pub snapshot_every: Option<i32>,
     /// Whether decoding sequences and prompt chunks go through one forward pass (the default) or
