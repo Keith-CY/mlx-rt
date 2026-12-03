@@ -1,0 +1,1236 @@
+//! Continuous batching: one task on a model's worker that runs a step of every running sequence
+//! at each of its steps.
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Instant;
+
+use crate::array::Array;
+use crate::dtype::Dtype;
+use crate::error::{Error, Result};
+use crate::eval::{async_eval, eval_all};
+use crate::memory;
+use crate::prefill::{ChunkSize, Chunker};
+use crate::shape::concatenate;
+use crate::wait::{Wait, Waker};
+use crate::worker::{Cx, Owned, Priority, Step, TaskControl, Worker};
+
+use super::cache::{Batch, BatchSequence, CacheView, LayerCache, PagedCache};
+use super::name::{BlockName, NameKeys};
+use super::sample::{sample, Row, Sampling};
+
+/// What a model implements to be run by a [`Batcher`].
+///
+/// The model computes its queries, keys and values as it likes (projections, norms, its rotary
+/// encoding with [`Batch::positions`]) and calls [`CacheView::attend`] for attention over the
+/// cache; layers with a state per sequence read and write it with [`CacheView::state`] and
+/// [`CacheView::set_state`]. The batch's tokens are flat, `[tokens]`, decoding sequences first.
+pub trait BatchModel: 'static {
+    /// What each layer keeps between steps, in the order of the layers' indices in
+    /// [`CacheView::attend`].
+    fn layers(&self) -> Vec<LayerCache>;
+
+    /// Names the weights and the layout of the cache: blocks of one model are never taken for
+    /// blocks of another. Hashed into the name of every block.
+    fn fingerprint(&self) -> [u8; 16];
+
+    /// Logits for [`Batch::sample_rows`], `[rows, vocabulary]`: one row per sequence that picks a
+    /// token at this step. A step with a prompt in it ([`Batch::has_prompt`]) can call
+    /// [`Cx::yield_point`] between layers, with what the pass has built and
+    /// [`CacheView::layer_arrays`].
+    fn forward(&self, cx: &mut Cx<'_>, batch: &Batch, cache: &mut CacheView<'_>) -> Result<Array>;
+}
+
+/// Embeddings that an encoder made (of an image, a sound) for a run of placeholder tokens of a
+/// request's prompt.
+pub struct Media {
+    /// A hash of the content, which names the blocks that hold its tokens: two requests with the
+    /// same placeholders and different images do not share blocks
+    pub hash: [u8; 16],
+    /// The index of the first placeholder token in the prompt
+    pub start: u32,
+    /// The number of placeholder tokens: the rows of `embeddings`
+    pub len: u32,
+    /// `[len, hidden]`, kept on the batcher's worker
+    pub embeddings: Owned<Array>,
+    /// Whether the tokens attend to each other in both directions (with
+    /// [`Attend::bidirectional`](super::Attend::bidirectional))
+    pub bidirectional: bool,
+}
+
+/// What [`BatchHandle::submit`] takes.
+pub struct Request {
+    pub tokens: Vec<u32>,
+    /// The most tokens to generate
+    pub max_tokens: u32,
+    /// Sequences of tokens that end the generation when it produces one of them (included)
+    pub stop: Vec<Vec<u32>>,
+    pub sampling: Sampling,
+    pub priority: Priority,
+    /// Hashed into the names of the request's blocks: requests with different salts share no
+    /// cached prefix
+    pub cache_salt: Option<[u8; 16]>,
+    pub media: Vec<Media>,
+}
+
+impl Request {
+    /// Greedy, at [`Priority::Normal`], no stop sequence, no salt, no media.
+    pub fn new(tokens: Vec<u32>, max_tokens: u32) -> Request {
+        Request {
+            tokens,
+            max_tokens,
+            stop: Vec::new(),
+            sampling: Sampling::greedy(),
+            priority: Priority::Normal,
+            cache_salt: None,
+            media: Vec::new(),
+        }
+    }
+}
+
+/// One row of the logits handed to a [`LogitsHook`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HookRow {
+    /// [`Generation::id`] of the request
+    pub request: u64,
+    /// How many tokens it has generated before this one
+    pub generated: usize,
+}
+
+/// Sees and may change the logits of every step before the tokens are picked: to mask tokens for
+/// grammar-constrained output, to record scores. Runs on the worker.
+pub trait LogitsHook: Send + 'static {
+    /// `logits` is `[rows, vocabulary]`, a row per entry of `rows`; the result has that shape.
+    fn logits(&mut self, rows: &[HookRow], logits: Array) -> Result<Array>;
+}
+
+/// How a [`Batcher`] works.
+pub struct BatcherOptions {
+    /// Positions per block: 32 by default
+    pub block_size: i32,
+    /// The most sequences running at once: 16 by default
+    pub max_sequences: usize,
+    /// How many tokens a step reads: [`ChunkSize::default`], a target of 300 ms
+    pub step: ChunkSize,
+    /// Blocks made at the start; the pools double when they are full, up to `max_blocks`
+    pub blocks: u32,
+    pub max_blocks: u32,
+    /// For models with per-sequence state: a snapshot of the state is kept every this many blocks
+    /// of a prompt, as well as at the end of every prompt, so that later requests can resume
+    /// there. `None`: at the end of prompts only.
+    pub snapshot_every: Option<i32>,
+    /// Whether decoding sequences and prompt chunks go through one forward pass (the default) or
+    /// two
+    pub mixed: bool,
+    pub hook: Option<Box<dyn LogitsHook>>,
+}
+
+impl Default for BatcherOptions {
+    fn default() -> BatcherOptions {
+        BatcherOptions {
+            block_size: 32,
+            max_sequences: 16,
+            step: ChunkSize::default(),
+            blocks: 256,
+            max_blocks: 16384,
+            snapshot_every: None,
+            mixed: true,
+            hook: None,
+        }
+    }
+}
+
+/// How a generation ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Finish {
+    /// It produced a stop sequence
+    Stop,
+    /// It produced `max_tokens`
+    Length,
+}
+
+enum Event {
+    Admitted { cached: usize },
+    Token(u32),
+    End(Finish),
+    Failed(Error),
+}
+
+/// The tokens of one request as they come. An iterator of token ids; dropping it cancels the
+/// request.
+pub struct Generation {
+    id: u64,
+    events: Receiver<Event>,
+    cancel: Arc<AtomicBool>,
+    inbox: Arc<Inbox>,
+    cached: Option<usize>,
+    finish: Option<Finish>,
+    done: bool,
+}
+
+impl Generation {
+    /// A number for the request, unique in its batcher.
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    /// How many tokens of the prompt were found in the cache, once the request has been admitted.
+    pub fn cached(&self) -> Option<usize> {
+        self.cached
+    }
+
+    /// How it ended, once it has.
+    pub fn finish(&self) -> Option<&Finish> {
+        self.finish.as_ref()
+    }
+}
+
+impl Iterator for Generation {
+    type Item = Result<u32>;
+
+    /// The next token, waiting for it. `None` once the generation has ended.
+    fn next(&mut self) -> Option<Result<u32>> {
+        while !self.done {
+            match self.events.recv() {
+                Ok(Event::Admitted { cached }) => self.cached = Some(cached),
+                Ok(Event::Token(token)) => return Some(Ok(token)),
+                Ok(Event::End(finish)) => {
+                    self.finish = Some(finish);
+                    self.done = true;
+                }
+                Ok(Event::Failed(error)) => {
+                    self.done = true;
+                    return Some(Err(error));
+                }
+                Err(_) => {
+                    self.done = true;
+                    return Some(Err(Error::new("the batcher ended before the request did")));
+                }
+            }
+        }
+        None
+    }
+}
+
+impl Drop for Generation {
+    fn drop(&mut self) {
+        if !self.done {
+            self.cancel.store(true, Ordering::SeqCst);
+            self.inbox.wake();
+        }
+    }
+}
+
+/// What the handles and the batcher's task share.
+struct Inbox {
+    state: Mutex<InboxState>,
+    next_id: AtomicU64,
+    control: Mutex<Option<TaskControl>>,
+    stats: Mutex<BatchStats>,
+}
+
+struct InboxState {
+    incoming: Vec<Incoming>,
+    waker: Option<Waker>,
+    handles: usize,
+}
+
+struct Incoming {
+    id: u64,
+    request: Request,
+    events: Sender<Event>,
+    cancel: Arc<AtomicBool>,
+}
+
+impl Inbox {
+    fn lock(&self) -> MutexGuard<'_, InboxState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn wake(&self) {
+        let waker = self.lock().waker.take();
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    }
+}
+
+/// Counters of a batcher, as of its last step.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BatchStats {
+    pub steps: u64,
+    pub running: usize,
+    pub waiting: usize,
+    /// Blocks in the pools, held by a sequence, and cached
+    pub blocks: u32,
+    pub held: usize,
+    pub cached: usize,
+    /// Prompt tokens found in the cache, over all requests
+    pub cached_tokens: u64,
+    /// Sequences put back in the waiting line to make room
+    pub preempted: u64,
+    /// Decoding steps built on the tokens of the step before while it was still running
+    pub ahead: u64,
+    /// Bytes of the pools
+    pub bytes: usize,
+}
+
+/// Sends requests to a [`Batcher`] from any thread. `Clone` and `Send`. The batcher ends once
+/// every handle has been dropped and its requests have ended.
+pub struct BatchHandle {
+    inbox: Arc<Inbox>,
+}
+
+impl Clone for BatchHandle {
+    fn clone(&self) -> BatchHandle {
+        self.inbox.lock().handles += 1;
+        BatchHandle { inbox: self.inbox.clone() }
+    }
+}
+
+impl Drop for BatchHandle {
+    fn drop(&mut self) {
+        self.inbox.lock().handles -= 1;
+        self.inbox.wake();
+    }
+}
+
+impl BatchHandle {
+    /// Queues a request. An error for a prompt of no tokens or a `max_tokens` of zero.
+    pub fn submit(&self, request: Request) -> Result<Generation> {
+        if request.tokens.is_empty() || request.max_tokens == 0 {
+            return Err(Error::new("a request of no tokens, or for no tokens"));
+        }
+        let id = self.inbox.next_id.fetch_add(1, Ordering::Relaxed);
+        let (events, received) = channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.inbox.lock().incoming.push(Incoming { id, request, events, cancel: cancel.clone() });
+        self.inbox.wake();
+        Ok(Generation {
+            id,
+            events: received,
+            cancel,
+            inbox: self.inbox.clone(),
+            cached: None,
+            finish: None,
+            done: false,
+        })
+    }
+
+    /// The batcher's counters as of its last step.
+    pub fn stats(&self) -> BatchStats {
+        self.inbox.stats.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+}
+
+/// Continuous batching of one model on one worker.
+///
+/// A batcher is a task on the model's worker. Each of its steps admits waiting requests, builds a
+/// [`Batch`] of one token of every decoding sequence followed by chunks of prompts, most urgent
+/// request first, until the step's token budget ([`BatcherOptions::step`]); runs the model's
+/// forward pass once over it, picks every sampling sequence's next token, and hands the tokens out.
+/// Sequences join and leave at every step. The task's priority is that of its most urgent running
+/// or waiting request, so that between models, and across a [`Gate`](crate::Gate), the order of
+/// [`Worker`] holds.
+///
+/// The KV cache is a [`PagedCache`]: blocks shared between sequences with a common prefix, and
+/// kept, named, after a request ends, for the next one that starts the same way. For models with
+/// per-sequence state, a prefix is resumed only where a snapshot of the state was kept: at the end
+/// of every prompt (rounded down to a block) and every [`BatcherOptions::snapshot_every`] blocks.
+/// When the pools are full and cannot grow, the running sequence of the lowest priority that came
+/// last is preempted: its blocks are let go of and its request goes back to the waiting line, to be
+/// read again (or found in the cache) later.
+///
+/// Promised: a sequence's tokens are those it would get alone with the same sampling and seed, up
+/// to the rounding of products whose kernel depends on the number of rows (MLX's quantized matrix
+/// product does: see [`Prefill`](crate::Prefill)); joins, leaves, preemption and prefix hits do not
+/// change that beyond it. A request's prompt chunks are scheduled in the order of its priority.
+/// Not promised: a bound in time; fairness between requests of one priority beyond taking turns at
+/// admission; that a preempted request keeps its place.
+///
+/// Drop every [`BatchHandle`] before the worker: the worker's drop waits for its tasks, and the
+/// batcher waits for requests while a handle is alive.
+pub struct Batcher;
+
+impl Batcher {
+    /// Starts a batcher for `model` on `worker`. The model is borrowed to read it at every step.
+    pub fn spawn<M: BatchModel>(worker: &Worker, model: Owned<M>, options: BatcherOptions) -> Result<BatchHandle> {
+        if options.block_size <= 0 || options.max_sequences == 0 || options.blocks == 0 {
+            return Err(Error::new("a batcher with blocks of no positions, no sequences or no blocks"));
+        }
+        let mut chunker = Some(Chunker::new(options.step)?);
+        let inbox = Arc::new(Inbox {
+            state: Mutex::new(InboxState { incoming: Vec::new(), waker: None, handles: 1 }),
+            next_id: AtomicU64::new(0),
+            control: Mutex::new(None),
+            stats: Mutex::new(BatchStats::default()),
+        });
+        let shared = inbox.clone();
+        let mut options = Some(options);
+        let mut engine: Option<Owned<Engine>> = None;
+        let task = worker.spawn_task(Priority::Background, move |cx: &mut Cx<'_>| {
+            // borrowed before anything changes: a step let in at a yield point and refused a value
+            // is called again later
+            let read = cx.borrow(&model)?;
+            if engine.is_none() {
+                let (options, chunker) = match (options.take(), chunker.take()) {
+                    (Some(options), Some(chunker)) => (options, chunker),
+                    _ => return Err(Error::new("the batcher's options are gone")),
+                };
+                engine = Some(cx.own(Engine::new(&*read, options, chunker)?));
+            }
+            let Some(handle) = engine.as_ref() else { return Err(Error::new("the batcher's state is gone")) };
+            let mut state = cx.borrow_mut(handle)?;
+            state.step(&*read, cx, &shared)
+        });
+        *inbox.control.lock().unwrap_or_else(PoisonError::into_inner) = Some(task.control());
+        Ok(BatchHandle { inbox })
+    }
+}
+
+/// A request on the worker, waiting or running.
+struct Sequence {
+    id: u64,
+    priority: Priority,
+    /// The prompt, then what has been generated
+    tokens: Vec<u32>,
+    generated: usize,
+    max_tokens: u32,
+    stop: Vec<Vec<u32>>,
+    sampling: Sampling,
+    salt: Option<[u8; 16]>,
+    media: Vec<Media>,
+    events: Sender<Event>,
+    cancel: Arc<AtomicBool>,
+    /// Its blocks, position `p` in block `table[p / block_size]`
+    table: Vec<u32>,
+    /// The names of its first blocks, as far as they are full
+    names: Vec<BlockName>,
+    /// Positions in the cache
+    cached: usize,
+    slot: Option<u32>,
+    /// Whether its state starts from zeros at its next step
+    fresh: bool,
+    admitted: bool,
+    /// Where the current chunk ends, if a snapshot of the state is to be kept there
+    snapshot_at: Option<usize>,
+}
+
+impl Sequence {
+    fn decoding(&self) -> bool {
+        self.tokens.len() - self.cached == 1
+    }
+
+    fn send(&self, event: Event) {
+        // nobody listens if the generation was dropped; the next step sees the cancel flag
+        let _ = self.events.send(event);
+    }
+
+    /// The hashes of the media whose tokens fall in positions `range`.
+    fn media_in(&self, range: std::ops::Range<usize>) -> Vec<[u8; 16]> {
+        self.media
+            .iter()
+            .filter(|m| {
+                let len = m.len as usize;
+                let start = m.start as usize;
+                start < range.end && start + len > range.start
+            })
+            .map(|m| m.hash)
+            .collect()
+    }
+
+    /// If `end` falls strictly inside a media span, the end of that span.
+    fn media_end(&self, end: usize) -> Option<usize> {
+        self.media
+            .iter()
+            .map(|m| (m.start as usize, m.start as usize + m.len as usize))
+            .find(|&(s, e)| s < end && end < e)
+            .map(|(_, e)| e)
+    }
+}
+
+/// What the batcher keeps on the worker.
+struct Engine {
+    cache: PagedCache,
+    block_size: i32,
+    max_sequences: usize,
+    max_blocks: u32,
+    snapshot_every: Option<i32>,
+    mixed: bool,
+    hook: Option<Box<dyn LogitsHook>>,
+    fingerprint: [u8; 16],
+    has_state: bool,
+    chunker: Chunker,
+    running: Vec<Sequence>,
+    waiting: Vec<Sequence>,
+    free_slots: Vec<u32>,
+    /// The state at the end of a named block, for models with per-sequence state
+    snapshots: HashMap<BlockName, Vec<Array>>,
+    stats: BatchStats,
+    priority: Option<Priority>,
+    /// A decoding step sent to the GPU whose tokens are not read yet
+    ahead: Option<Ahead>,
+}
+
+/// A decoding step whose tokens are still being computed: the sequences it is for, in the order
+/// of its rows.
+struct Ahead {
+    ids: Vec<u64>,
+    tokens: Array,
+}
+
+/// One sequence's part of a step.
+struct Piece {
+    /// Index in `running`
+    sequence: usize,
+    tokens: usize,
+}
+
+impl Engine {
+    fn new<M: BatchModel>(model: &M, options: BatcherOptions, chunker: Chunker) -> Result<Engine> {
+        let layers = model.layers();
+        let has_state = layers.iter().any(|l| matches!(l, LayerCache::State { .. }));
+        let slots = options.max_sequences as u32;
+        let cache = PagedCache::new(layers, options.block_size, options.blocks, slots)?;
+        Ok(Engine {
+            cache,
+            block_size: options.block_size,
+            max_sequences: options.max_sequences,
+            max_blocks: options.max_blocks.max(options.blocks),
+            snapshot_every: options.snapshot_every.filter(|&n| n > 0),
+            mixed: options.mixed,
+            hook: options.hook,
+            fingerprint: model.fingerprint(),
+            has_state,
+            chunker,
+            running: Vec::new(),
+            waiting: Vec::new(),
+            free_slots: (0..slots).rev().collect(),
+            snapshots: HashMap::new(),
+            stats: BatchStats::default(),
+            priority: None,
+            ahead: None,
+        })
+    }
+
+    fn step<M: BatchModel>(&mut self, model: &M, cx: &mut Cx<'_>, inbox: &Inbox) -> Result<Step<()>> {
+        let handles = self.intake(inbox);
+        self.drop_cancelled();
+        if let Some(ahead) = self.ahead.take() {
+            // the next decoding step built on the tokens of the last, before they are read
+            if let Some(next) = self.step_ahead(model, cx, &ahead)? {
+                self.settle(ahead)?;
+                self.ahead = Some(next);
+                self.stats.steps += 1;
+                self.publish(inbox);
+                return Ok(Step::More);
+            }
+            self.settle(ahead)?;
+        }
+        self.admit();
+        self.set_priority(inbox);
+        let pieces = self.plan()?;
+        if pieces.is_empty() {
+            self.publish(inbox);
+            if self.running.is_empty() && self.waiting.is_empty() && handles == 0 {
+                return Ok(Step::Done(()));
+            }
+            if !self.running.is_empty() || !self.waiting.is_empty() {
+                // sequences that could not get blocks this step: try again after the others
+                return Ok(Step::More);
+            }
+            let (wait, waker) = Wait::new();
+            let mut state = inbox.lock();
+            if !state.incoming.is_empty() || state.handles == 0 {
+                return Ok(Step::More);
+            }
+            state.waker = Some(waker);
+            return Ok(Step::Wait(wait));
+        }
+        if self.can_go_ahead(&pieces) {
+            match self.decode_ahead(model, cx, &pieces, None) {
+                Ok(ahead) => {
+                    self.ahead = Some(ahead);
+                    self.stats.steps += 1;
+                    self.publish(inbox);
+                    return Ok(Step::More);
+                }
+                Err(error) if error.is_cancelled() => return Err(error),
+                Err(error) => {
+                    self.fail_running(&error);
+                    self.publish(inbox);
+                    return Ok(Step::More);
+                }
+            }
+        }
+        let start = Instant::now();
+        let outcome = self.run(model, cx, &pieces);
+        let prompt = pieces.iter().any(|p| p.tokens > 1);
+        match outcome {
+            Ok(tokens) => self.finish_step(&pieces, &tokens)?,
+            Err(error) if error.is_cancelled() => return Err(error),
+            Err(error) => self.fail_running(&error),
+        }
+        if prompt {
+            let total = pieces.iter().map(|p| p.tokens).sum();
+            self.chunker.took(total, start.elapsed().saturating_sub(cx.yielded()));
+            memory::clear_cache()?;
+        }
+        self.stats.steps += 1;
+        self.publish(inbox);
+        Ok(Step::More)
+    }
+
+    /// Takes the requests that came in; returns the number of handles alive.
+    fn intake(&mut self, inbox: &Inbox) -> usize {
+        let (incoming, handles) = {
+            let mut state = inbox.lock();
+            (std::mem::take(&mut state.incoming), state.handles)
+        };
+        for Incoming { id, request, events, cancel } in incoming {
+            let Request { tokens, max_tokens, stop, sampling, priority, cache_salt, media } = request;
+            let bad_media = media.iter().any(|m| m.start as usize + m.len as usize > tokens.len());
+            let sequence = Sequence {
+                id,
+                priority,
+                tokens,
+                generated: 0,
+                max_tokens,
+                stop,
+                sampling,
+                salt: cache_salt,
+                media,
+                events,
+                cancel,
+                table: Vec::new(),
+                names: Vec::new(),
+                cached: 0,
+                slot: None,
+                fresh: false,
+                admitted: false,
+                snapshot_at: None,
+            };
+            if bad_media {
+                sequence.send(Event::Failed(Error::new("media beyond the end of the prompt")));
+                continue;
+            }
+            self.waiting.push(sequence);
+        }
+        handles
+    }
+
+    fn drop_cancelled(&mut self) {
+        let mut i = 0;
+        while i < self.running.len() {
+            if self.running[i].cancel.load(Ordering::SeqCst) {
+                let sequence = self.running.remove(i);
+                self.let_go(sequence);
+            } else {
+                i += 1;
+            }
+        }
+        self.waiting.retain(|s| !s.cancel.load(Ordering::SeqCst));
+    }
+
+    /// Frees what a sequence holds.
+    fn let_go(&mut self, mut sequence: Sequence) -> Sequence {
+        for block in sequence.table.drain(..) {
+            self.cache.release(block);
+        }
+        if let Some(slot) = sequence.slot.take() {
+            self.free_slots.push(slot);
+        }
+        sequence.names.clear();
+        sequence.cached = 0;
+        sequence
+    }
+
+    /// Moves waiting requests into the running set, most urgent first, as far as there are slots.
+    fn admit(&mut self) {
+        // stable: requests of one priority in the order they came
+        self.waiting.sort_by_key(|s| s.priority.line());
+        while self.running.len() < self.max_sequences && !self.waiting.is_empty() {
+            let Some(slot) = self.free_slots.pop() else { break };
+            let mut sequence = self.waiting.remove(0);
+            sequence.slot = Some(slot);
+            sequence.fresh = true;
+            self.find_prefix(&mut sequence);
+            if !sequence.admitted {
+                sequence.admitted = true;
+                self.stats.cached_tokens += sequence.cached as u64;
+                sequence.send(Event::Admitted { cached: sequence.cached });
+            }
+            self.running.push(sequence);
+        }
+    }
+
+    /// Takes the blocks of the longest named prefix of the sequence's tokens that the cache has,
+    /// up to the last token (which must be read to give logits), and for models with state up to
+    /// the last snapshot in it.
+    fn find_prefix(&mut self, sequence: &mut Sequence) {
+        let size = self.block_size as usize;
+        let most = (sequence.tokens.len() - 1) / size;
+        let mut names = Vec::new();
+        let mut parent = None;
+        for i in 0..most {
+            let range = i * size..(i + 1) * size;
+            // a prefix may not end inside a media span: it would split the span
+            if sequence.media_end(range.end).is_some() {
+                break;
+            }
+            let media = sequence.media_in(range.clone());
+            let keys = NameKeys { fingerprint: self.fingerprint, salt: sequence.salt, media: &media };
+            let name = BlockName::new(parent, &sequence.tokens[range], &keys);
+            if !self.cache.contains(&name) {
+                break;
+            }
+            names.push(name);
+            parent = Some(name);
+        }
+        if self.has_state {
+            // the longest chain that ends at a snapshot
+            let usable = names.iter().rposition(|name| self.snapshots.contains_key(name)).map_or(0, |i| i + 1);
+            names.truncate(usable);
+        }
+        if names.is_empty() {
+            return;
+        }
+        for name in &names {
+            match self.cache.lookup(name) {
+                Some(block) => sequence.table.push(block),
+                None => break,
+            }
+        }
+        names.truncate(sequence.table.len());
+        if self.has_state {
+            match names.last().and_then(|name| self.snapshots.get(name)) {
+                Some(snapshot) => {
+                    let (Some(slot), snapshot) = (sequence.slot, snapshot.clone()) else { return };
+                    if self.cache.write_state(slot, &snapshot).is_err() {
+                        self.let_go_blocks(sequence);
+                        return;
+                    }
+                    sequence.fresh = false;
+                }
+                None => {
+                    self.let_go_blocks(sequence);
+                    return;
+                }
+            }
+        }
+        sequence.cached = names.len() * size;
+        sequence.names = names;
+    }
+
+    fn let_go_blocks(&mut self, sequence: &mut Sequence) {
+        for block in sequence.table.drain(..) {
+            self.cache.release(block);
+        }
+    }
+
+    /// The task's priority: its most urgent request's.
+    fn set_priority(&mut self, inbox: &Inbox) {
+        let most = self.running.iter().chain(&self.waiting).map(|s| s.priority).min_by_key(|p| p.line());
+        let Some(most) = most else { return };
+        if self.priority != Some(most) {
+            if let Some(control) = inbox.control.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
+                control.set_priority(most);
+            }
+            self.priority = Some(most);
+        }
+    }
+
+    /// What this step reads: a token of every decoding sequence, then prompt chunks up to the
+    /// budget, most urgent first; with the blocks they need allocated.
+    fn plan(&mut self) -> Result<Vec<Piece>> {
+        // most urgent first, then in the order they came
+        self.running.sort_by_key(|s| (s.priority.line(), s.id));
+        let mut pieces: Vec<Piece> = Vec::new();
+        let mut i = 0;
+        // decoding sequences
+        while i < self.running.len() {
+            if self.running[i].decoding() {
+                match self.reserve(i, 1)? {
+                    Reserved::Yes => pieces.push(Piece { sequence: i, tokens: 1 }),
+                    Reserved::No => {}
+                    Reserved::Preempted(index) => {
+                        pieces.retain(|p| p.sequence != index);
+                        // indices after the removed one moved down
+                        for piece in &mut pieces {
+                            if piece.sequence > index {
+                                piece.sequence -= 1;
+                            }
+                        }
+                        if index < i {
+                            i -= 1;
+                        }
+                        continue;
+                    }
+                }
+            }
+            i += 1;
+        }
+        let decoding = pieces.len();
+        let mut budget = self.chunker.size().saturating_sub(decoding);
+        if decoding == 0 {
+            budget = budget.max(1);
+        }
+        let mut i = 0;
+        while i < self.running.len() && budget > 0 {
+            let sequence = &self.running[i];
+            if sequence.decoding() || pieces.iter().any(|p| p.sequence == i) {
+                i += 1;
+                continue;
+            }
+            let rest = sequence.tokens.len() - sequence.cached;
+            let mut n = rest.min(budget);
+            let end = sequence.cached + n;
+            // a media span is read in one piece
+            if let Some(span_end) = sequence.media_end(end) {
+                n = span_end - sequence.cached;
+            }
+            let mut snapshot_at = None;
+            if self.has_state {
+                if let Some(at) = self.snapshot_point(sequence) {
+                    if at > sequence.cached && at <= sequence.cached + n {
+                        n = at - sequence.cached;
+                        snapshot_at = Some(at);
+                    }
+                }
+            }
+            match self.reserve(i, n)? {
+                Reserved::Yes => {
+                    self.running[i].snapshot_at = snapshot_at;
+                    pieces.push(Piece { sequence: i, tokens: n });
+                    budget = budget.saturating_sub(n);
+                    i += 1;
+                }
+                Reserved::No => i += 1,
+                Reserved::Preempted(index) => {
+                    pieces.retain(|p| p.sequence != index);
+                    for piece in &mut pieces {
+                        if piece.sequence > index {
+                            piece.sequence -= 1;
+                        }
+                    }
+                    if index < i {
+                        i -= 1;
+                    }
+                }
+            }
+        }
+        Ok(pieces)
+    }
+
+    /// The next position of the sequence's prompt at which a snapshot of its state is kept: the
+    /// end of the prompt's last full block, and every `snapshot_every` blocks.
+    fn snapshot_point(&self, sequence: &Sequence) -> Option<usize> {
+        let size = self.block_size as usize;
+        let last = (sequence.tokens.len() - 1) / size * size;
+        let mut point = (last > sequence.cached).then_some(last);
+        if let Some(every) = self.snapshot_every {
+            let every = every as usize * size;
+            let next = (sequence.cached / every + 1) * every;
+            if next < last {
+                point = Some(point.map_or(next, |p| p.min(next)));
+            }
+        }
+        point
+    }
+
+    /// Blocks for `tokens` more positions of running sequence `index`. When none are left and the
+    /// pools cannot grow, preempts the least urgent sequence that came last, unless that is this
+    /// one, which then waits.
+    fn reserve(&mut self, index: usize, tokens: usize) -> Result<Reserved> {
+        let size = self.block_size as usize;
+        let needed = (self.running[index].cached + tokens).div_ceil(size);
+        while self.running[index].table.len() < needed {
+            if let Some(block) = self.cache.allocate() {
+                self.running[index].table.push(block);
+                continue;
+            }
+            let capacity = self.cache.capacity();
+            if capacity < self.max_blocks {
+                self.cache.grow((capacity * 2).min(self.max_blocks))?;
+                continue;
+            }
+            // the least urgent, latest: last in the running order
+            let victim = (0..self.running.len()).max_by_key(|&i| (self.running[i].priority.line(), self.running[i].id));
+            match victim {
+                Some(victim) if victim != index => {
+                    self.preempt(victim);
+                    return Ok(Reserved::Preempted(victim));
+                }
+                _ => {
+                    if self.running.len() == 1 {
+                        // alone and still too long: it can never run
+                        let sequence = self.running.remove(index);
+                        let sequence = self.let_go(sequence);
+                        sequence.send(Event::Failed(Error::new(format!(
+                            "a sequence of {} tokens does not fit in {} blocks of {}",
+                            sequence.tokens.len(),
+                            self.max_blocks,
+                            size
+                        ))));
+                        return Ok(Reserved::Preempted(index));
+                    }
+                    return Ok(Reserved::No);
+                }
+            }
+        }
+        Ok(Reserved::Yes)
+    }
+
+    fn preempt(&mut self, index: usize) {
+        let sequence = self.running.remove(index);
+        let sequence = self.let_go(sequence);
+        self.stats.preempted += 1;
+        self.waiting.push(sequence);
+    }
+
+    /// Builds the step's batch or batches, runs the model and picks the tokens. Returns a token per
+    /// sampling piece, in the order of `pieces`.
+    fn run<M: BatchModel>(&mut self, model: &M, cx: &mut Cx<'_>, pieces: &[Piece]) -> Result<Vec<u32>> {
+        let decoding = pieces.iter().take_while(|p| p.tokens == 1 && self.running[p.sequence].decoding()).count();
+        let groups: Vec<&[Piece]> = match self.mixed || decoding == 0 || decoding == pieces.len() {
+            true => vec![pieces],
+            false => vec![&pieces[..decoding], &pieces[decoding..]],
+        };
+        let mut logits = Vec::new();
+        for group in groups {
+            let batch = self.batch(cx, group)?;
+            let mut view = self.cache.view(&batch)?;
+            let out = model.forward(cx, &batch, &mut view)?;
+            if out.shape().first() != Some(&(batch.samples() as i32)) {
+                return Err(Error::new(format!(
+                    "the model gave logits of shape {:?} for {} sampling sequences",
+                    out.shape(),
+                    batch.samples()
+                )));
+            }
+            logits.push(out);
+        }
+        let samples: Vec<usize> = pieces
+            .iter()
+            .filter(|p| self.running[p.sequence].cached + p.tokens == self.running[p.sequence].tokens.len())
+            .map(|p| p.sequence)
+            .collect();
+        // snapshots of state taken in the same evaluation as the step that makes them
+        let mut snapshots = Vec::new();
+        for piece in pieces {
+            let sequence = &self.running[piece.sequence];
+            if let (Some(at), Some(slot)) = (sequence.snapshot_at, sequence.slot) {
+                if at == sequence.cached + piece.tokens {
+                    snapshots.push((piece.sequence, at, self.cache.read_state(slot)?));
+                }
+            }
+        }
+        let mut sampled = None;
+        if !samples.is_empty() {
+            let mut logits = match logits.len() {
+                1 => logits.pop().ok_or_else(|| Error::new("no logits"))?,
+                _ => concatenate(&logits.iter().collect::<Vec<_>>(), 0)?,
+            };
+            if let Some(hook) = self.hook.as_mut() {
+                let rows: Vec<HookRow> = samples
+                    .iter()
+                    .map(|&i| HookRow { request: self.running[i].id, generated: self.running[i].generated })
+                    .collect();
+                logits = hook.logits(&rows, logits)?;
+            }
+            let rows: Vec<Row<'_>> = samples
+                .iter()
+                .map(|&i| {
+                    let s = &self.running[i];
+                    Row { sampling: &s.sampling, index: s.tokens.len() as u64, seen: &s.tokens }
+                })
+                .collect();
+            sampled = Some(sample(&logits, &rows)?);
+        }
+        let mut arrays = self.cache.arrays();
+        arrays.extend(sampled.iter());
+        arrays.extend(snapshots.iter().flat_map(|(_, _, state)| state.iter()));
+        eval_all(&arrays)?;
+        for (index, at, state) in snapshots {
+            let block = at / self.block_size as usize;
+            let sequence = &self.running[index];
+            // the name of the block that ends at `at`: named in `finish_step`, computed here
+            if let Some(name) = self.block_name(sequence, block - 1) {
+                self.snapshots.insert(name, state);
+            }
+        }
+        match sampled {
+            Some(tokens) => tokens.to_vec::<u32>(),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// The name of block `block` of the sequence, from the names before it.
+    fn block_name(&self, sequence: &Sequence, block: usize) -> Option<BlockName> {
+        let size = self.block_size as usize;
+        let mut parent = None;
+        for i in 0..=block {
+            if let Some(name) = sequence.names.get(i) {
+                parent = Some(*name);
+                continue;
+            }
+            let range = i * size..(i + 1) * size;
+            let tokens = sequence.tokens.get(range.clone())?;
+            let media = sequence.media_in(range);
+            let keys = NameKeys { fingerprint: self.fingerprint, salt: sequence.salt, media: &media };
+            parent = Some(BlockName::new(parent, tokens, &keys));
+        }
+        parent
+    }
+
+    /// The batch of `pieces`, with media embeddings borrowed from the worker.
+    fn batch(&self, cx: &mut Cx<'_>, pieces: &[Piece]) -> Result<Batch> {
+        let mut batch = Batch::new(self.block_size);
+        for piece in pieces {
+            let s = &self.running[piece.sequence];
+            let range = s.cached..s.cached + piece.tokens;
+            let mut bidirectional = Vec::new();
+            let mut embeddings = Vec::new();
+            for media in &s.media {
+                let (start, end) = (media.start as usize, media.start as usize + media.len as usize);
+                if start >= range.end || end <= range.start {
+                    continue;
+                }
+                if media.bidirectional {
+                    bidirectional.push(start as i32..end as i32);
+                }
+                let rows = cx.borrow(&media.embeddings)?;
+                let from = range.start.max(start);
+                let to = range.end.min(end);
+                let part = rows.range(0, (from - start) as i32..(to - start) as i32)?;
+                embeddings.push((from - range.start, part));
+            }
+            batch.push(BatchSequence {
+                tokens: &s.tokens[range.clone()],
+                position: s.cached as i32,
+                table: &s.table,
+                slot: s.slot.ok_or_else(|| Error::new("a running sequence without a slot"))?,
+                fresh: s.fresh,
+                sample: range.end == s.tokens.len(),
+                bidirectional: &bidirectional,
+            })?;
+            for (at, rows) in embeddings {
+                batch.add_embeddings(batch.spans().len() - 1, at, rows)?;
+            }
+        }
+        Ok(batch)
+    }
+
+    /// Whether a step of `pieces` can be sent to the GPU before its tokens are needed, and the next
+    /// built on them: decoding only, every sequence of the running set in it, nobody waiting to
+    /// join, no logits hook, no penalties (they need the token before).
+    fn can_go_ahead(&self, pieces: &[Piece]) -> bool {
+        self.hook.is_none()
+            && self.waiting.is_empty()
+            && !pieces.is_empty()
+            && pieces.len() == self.running.len()
+            && pieces.iter().all(|p| p.tokens == 1 && self.running[p.sequence].decoding())
+            && self.running.iter().all(|s| {
+                s.sampling.repetition_penalty.is_none() && s.sampling.presence_penalty.is_none() && s.slot.is_some()
+            })
+    }
+
+    /// Sends a decoding step of `pieces` to the GPU and returns without waiting for it. With
+    /// `after`, the step reads the token after each sequence's last, which `after` is computing.
+    fn decode_ahead<M: BatchModel>(
+        &mut self,
+        model: &M,
+        cx: &mut Cx<'_>,
+        pieces: &[Piece],
+        after: Option<&Array>,
+    ) -> Result<Ahead> {
+        let shift = after.is_some() as usize;
+        let mut batch = Batch::new(self.block_size);
+        for piece in pieces {
+            let s = &self.running[piece.sequence];
+            batch.push(BatchSequence {
+                tokens: &s.tokens[s.cached..s.cached + 1],
+                position: (s.cached + shift) as i32,
+                table: &s.table,
+                slot: s.slot.ok_or_else(|| Error::new("a running sequence without a slot"))?,
+                fresh: s.fresh,
+                sample: true,
+                bidirectional: &[],
+            })?;
+        }
+        if let Some(tokens) = after {
+            batch.set_token_array(tokens.astype(Dtype::Int32)?);
+        }
+        let logits = {
+            let mut view = self.cache.view(&batch)?;
+            model.forward(cx, &batch, &mut view)?
+        };
+        if logits.shape().first() != Some(&(pieces.len() as i32)) {
+            return Err(Error::new(format!(
+                "the model gave logits of shape {:?} for {} sampling sequences",
+                logits.shape(),
+                pieces.len()
+            )));
+        }
+        let rows: Vec<Row<'_>> = pieces
+            .iter()
+            .map(|p| {
+                let s = &self.running[p.sequence];
+                Row { sampling: &s.sampling, index: (s.tokens.len() + shift) as u64, seen: &[] }
+            })
+            .collect();
+        let tokens = sample(&logits, &rows)?;
+        let mut arrays = self.cache.arrays();
+        arrays.push(&tokens);
+        async_eval(&arrays)?;
+        for piece in pieces {
+            self.running[piece.sequence].fresh = false;
+        }
+        Ok(Ahead { ids: pieces.iter().map(|p| self.running[p.sequence].id).collect(), tokens })
+    }
+
+    /// The next decoding step on the tokens `ahead` is computing, if the running set is still
+    /// the one of `ahead` and every sequence has a block for the position after.
+    fn step_ahead<M: BatchModel>(&mut self, model: &M, cx: &mut Cx<'_>, ahead: &Ahead) -> Result<Option<Ahead>> {
+        if !self.waiting.is_empty() || self.hook.is_some() || self.running.len() != ahead.ids.len() {
+            return Ok(None);
+        }
+        // the order of the rows of `ahead`
+        let mut pieces = Vec::new();
+        for id in &ahead.ids {
+            let Some(index) = self.running.iter().position(|s| s.id == *id) else { return Ok(None) };
+            pieces.push(Piece { sequence: index, tokens: 1 });
+        }
+        if !self.can_go_ahead(&pieces) {
+            return Ok(None);
+        }
+        for piece in &pieces {
+            // the last token and the one after it
+            if !matches!(self.reserve(piece.sequence, 2)?, Reserved::Yes) {
+                return Ok(None);
+            }
+        }
+        match self.decode_ahead(model, cx, &pieces, Some(&ahead.tokens)) {
+            Ok(next) => {
+                self.stats.ahead += 1;
+                Ok(Some(next))
+            }
+            Err(error) if error.is_cancelled() => Err(error),
+            Err(_) => Ok(None),
+        }
+    }
+
+    /// Reads the tokens of a step sent ahead and hands them out, for the sequences of it still
+    /// running.
+    fn settle(&mut self, ahead: Ahead) -> Result<()> {
+        let read = match ahead.tokens.to_vec::<u32>() {
+            Ok(read) => read,
+            Err(error) if error.is_cancelled() => return Err(error),
+            Err(error) => {
+                self.fail_running(&error);
+                return Ok(());
+            }
+        };
+        let mut pieces = Vec::new();
+        let mut tokens = Vec::new();
+        for (id, token) in ahead.ids.iter().zip(read) {
+            let Some(index) = self.running.iter().position(|s| s.id == *id) else { continue };
+            if !self.running[index].decoding() {
+                continue;
+            }
+            pieces.push(Piece { sequence: index, tokens: 1 });
+            tokens.push(token);
+        }
+        self.finish_step(&pieces, &tokens)
+    }
+
+    /// After the step: positions counted, full blocks named, tokens handed out, finished sequences
+    /// let go of.
+    fn finish_step(&mut self, pieces: &[Piece], tokens: &[u32]) -> Result<()> {
+        let size = self.block_size as usize;
+        let mut tokens = tokens.iter();
+        let mut ended = Vec::new();
+        for piece in pieces {
+            let index = piece.sequence;
+            let samples = self.running[index].cached + piece.tokens == self.running[index].tokens.len();
+            {
+                let s = &mut self.running[index];
+                s.cached += piece.tokens;
+                s.fresh = false;
+                s.snapshot_at = None;
+            }
+            // name the blocks that are full now
+            loop {
+                let s = &self.running[index];
+                let named = s.names.len();
+                if (named + 1) * size > s.cached {
+                    break;
+                }
+                let Some(name) = self.block_name(s, named) else { break };
+                let block = s.table[named];
+                if self.cache.name(block).is_none() {
+                    self.cache.set_name(block, name);
+                }
+                self.running[index].names.push(name);
+            }
+            if !samples {
+                continue;
+            }
+            let token = *tokens.next().ok_or_else(|| Error::new("fewer tokens than sampling sequences"))?;
+            let s = &mut self.running[index];
+            s.tokens.push(token);
+            s.generated += 1;
+            s.send(Event::Token(token));
+            let generated = &s.tokens[s.tokens.len() - s.generated..];
+            if s.stop.iter().any(|stop| !stop.is_empty() && generated.ends_with(stop)) {
+                ended.push((index, Finish::Stop));
+            } else if s.generated >= s.max_tokens as usize {
+                ended.push((index, Finish::Length));
+            }
+        }
+        // from the back, so the indices stay right
+        ended.sort_by_key(|&(index, _)| std::cmp::Reverse(index));
+        for (index, finish) in ended {
+            let sequence = self.running.remove(index);
+            let sequence = self.let_go(sequence);
+            sequence.send(Event::End(finish));
+        }
+        self.prune_snapshots();
+        Ok(())
+    }
+
+    /// Ends every running sequence with the error of a failed step.
+    fn fail_running(&mut self, error: &Error) {
+        for sequence in std::mem::take(&mut self.running) {
+            let sequence = self.let_go(sequence);
+            sequence.send(Event::Failed(error.clone()));
+        }
+    }
+
+    /// Forgets the snapshots of blocks the cache no longer has.
+    fn prune_snapshots(&mut self) {
+        if self.snapshots.len() > 2 * self.cache.capacity() as usize {
+            let cache = &self.cache;
+            self.snapshots.retain(|name, _| cache.contains(name));
+        }
+    }
+
+    fn publish(&mut self, inbox: &Inbox) {
+        self.stats.running = self.running.len();
+        self.stats.waiting = self.waiting.len();
+        self.stats.blocks = self.cache.capacity();
+        self.stats.held = self.cache.held();
+        self.stats.cached = self.cache.cached();
+        self.stats.bytes = self.cache.bytes();
+        *inbox.stats.lock().unwrap_or_else(PoisonError::into_inner) = self.stats.clone();
+    }
+}
+
+enum Reserved {
+    Yes,
+    /// Not now: the sequence waits for a later step
+    No,
+    /// The running sequence of this index was taken out (preempted, or failed)
+    Preempted(usize),
+}

@@ -21,7 +21,8 @@
 //! One sequence at a time: the batch axis is there and has length one.
 use std::path::Path;
 
-use mlx_rt::fast::{rms_norm, rope, scaled_dot_product_attention, Mask};
+use mlx_rt::fast::{rms_norm, rope, rope_dynamic, scaled_dot_product_attention, Frequencies, Mask};
+use mlx_rt::serve::{Attend, Batch, CacheView, LayerCache as ServedLayer};
 use mlx_rt::{concatenate, conv1d, Array, Compiled, Cx, Dtype, Embedding, Error, Linear, Parameters, Params, Result};
 use serde_json::Value;
 
@@ -340,6 +341,45 @@ impl Attention {
     }
 }
 
+impl Attention {
+    /// [`Attention::forward`] for the flat tokens of a batch: `x` is `[tokens, hidden]`,
+    /// `positions` `[tokens]`, and the keys and values go to the batch's paged cache.
+    pub fn forward_batch(
+        &self,
+        x: &Array,
+        positions: &Array,
+        cache: &mut CacheView<'_>,
+        layer: usize,
+    ) -> Result<Array> {
+        let tokens = x.shape()[0];
+        let halves = self.q_proj.forward(x)?.reshape(&[tokens, self.heads, -1])?.split(2, -1)?;
+        let [queries, gate]: [Array; 2] =
+            halves.try_into().map_err(|_| Error::new("the query projection did not split in two"))?;
+        let gate = gate.reshape(&[tokens, -1])?;
+        let queries = rms_norm(&queries, Some(&self.q_norm), self.eps)?;
+        let keys =
+            rms_norm(&self.k_proj.forward(x)?.reshape(&[tokens, self.kv_heads, -1])?, Some(&self.k_norm), self.eps)?;
+        let values = self.v_proj.forward(x)?.reshape(&[tokens, self.kv_heads, -1])?;
+        // every token at its own position: a batch of tokens of length one
+        let turn = |x: &Array, heads: i32| -> Result<Array> {
+            let shape = x.shape();
+            let turned = rope_dynamic(
+                &x.reshape(&[tokens, heads, 1, shape[2]])?,
+                self.rope_dims,
+                false,
+                Frequencies::Base(self.rope_base),
+                1.0,
+                positions,
+            )?;
+            turned.reshape(&shape)
+        };
+        let queries = turn(&queries, self.heads)?;
+        let keys = turn(&keys, self.kv_heads)?;
+        let mixed = cache.attend(layer, &queries, &keys, &values, &Attend::new(self.scale))?;
+        self.o_proj.forward(&mixed.reshape(&[tokens, -1])?.mul(&gate.sigmoid()?)?)
+    }
+}
+
 impl Parameters for Attention {
     fn parameters<'a>(&'a self, visit: &mut dyn FnMut(&str, &'a Array)) {
         self.q_proj.parameters_under("q_proj", visit);
@@ -471,6 +511,56 @@ impl GatedDelta {
         let normed = rms_norm(&read, Some(&self.norm), self.eps)?;
         let gated = fused(&self.fused.precise_swiglu, &[&z, &normed])?;
         self.out_proj.forward(&gated.reshape(&[batch, length, -1])?)
+    }
+}
+
+impl GatedDelta {
+    /// The shapes of what the layer keeps per sequence, for a paged cache: the convolution's last
+    /// inputs and the memory, both kept in float32.
+    fn state_shapes(&self) -> Vec<Vec<i32>> {
+        let channels = 2 * self.key_heads * self.key_dim + self.value_heads * self.value_dim;
+        vec![vec![self.kernel - 1, channels], vec![self.value_heads, self.value_dim, self.key_dim]]
+    }
+
+    /// [`GatedDelta::forward`] for the flat tokens of a batch, `x` `[tokens, hidden]`, with the
+    /// state of every sequence in the batch's cache. The decoding sequences (the leading spans of
+    /// one token) run as one batch of length one; every other span on its own.
+    pub fn forward_batch(&self, x: &Array, batch: &Batch, cache: &mut CacheView<'_>, layer: usize) -> Result<Array> {
+        let dtype = x.dtype().ok_or_else(|| Error::new("the hidden states have no usable element type"))?;
+        let hidden = x.shape()[1];
+        let [conv, memory]: [Array; 2] =
+            cache.state(layer)?.try_into().map_err(|_| Error::new("a gated delta layer keeps two arrays"))?;
+        let spans = batch.spans();
+        let decoding = spans.iter().take_while(|span| span.len == 1).count() as i32;
+        let mut outputs = Vec::new();
+        let (mut convs, mut memories) = (Vec::new(), Vec::new());
+        let mut run = |x: &Array, rows: std::ops::Range<i32>, length: i32| -> Result<()> {
+            let count = rows.end - rows.start;
+            let mut state = DeltaState {
+                conv: Some(conv.range(0, rows.clone())?.astype(dtype)?),
+                memory: Some(memory.range(0, rows)?),
+            };
+            let out = self.forward(&x.reshape(&[count, length, hidden])?, &mut state)?;
+            outputs.push(out.reshape(&[count * length, hidden])?);
+            convs.push(state.conv.ok_or_else(|| Error::new("no convolution state"))?.astype(Dtype::Float32)?);
+            memories.push(state.memory.ok_or_else(|| Error::new("no memory"))?);
+            Ok(())
+        };
+        if decoding > 0 {
+            run(&x.range(0, ..decoding)?, 0..decoding, 1)?;
+        }
+        for (i, span) in spans.iter().enumerate().skip(decoding as usize) {
+            let (start, length) = (span.start as i32, span.len as i32);
+            run(&x.range(0, start..start + length)?, i as i32..i as i32 + 1, length)?;
+        }
+        let join = |arrays: &[Array]| -> Result<Array> {
+            match arrays.len() {
+                1 => Ok(arrays[0].clone()),
+                _ => concatenate(&arrays.iter().collect::<Vec<_>>(), 0),
+            }
+        };
+        cache.set_state(layer, vec![join(&convs)?, join(&memories)?])?;
+        join(&outputs)
     }
 }
 
@@ -710,6 +800,50 @@ impl Model {
         let h = rms_norm(&h, Some(&self.norm), self.config.norm_eps)?;
         record(&h);
         Ok(h)
+    }
+
+    /// What each layer keeps, for a paged cache ([`mlx_rt::serve`]): attention layers their keys
+    /// and values in `dtype`, gated delta layers their state.
+    pub fn served_layers(&self, dtype: Dtype) -> Vec<ServedLayer> {
+        self.layers
+            .iter()
+            .map(|layer| match &layer.mixer {
+                Mixer::Attention(_) => ServedLayer::Attention {
+                    kv_heads: self.config.kv_heads,
+                    head_dim: self.config.head_dim,
+                    dtype,
+                    window: None,
+                },
+                Mixer::Delta(delta) => ServedLayer::State { shapes: delta.state_shapes(), dtype: Dtype::Float32 },
+            })
+            .collect()
+    }
+
+    /// The logits of the sampling rows of a batch of several sequences, read with a paged cache:
+    /// what [`mlx_rt::serve::BatchModel::forward`] asks for. A batch with a prompt in it lets more
+    /// urgent tasks in between the layers.
+    pub fn forward_batch(&self, cx: &mut Cx<'_>, batch: &Batch, cache: &mut CacheView<'_>) -> Result<Array> {
+        let ids = batch.tokens()?;
+        let positions = batch.positions()?;
+        let mut h = batch.with_embeddings(&self.embedding.rows(ids)?)?;
+        let yields = batch.has_prompt();
+        let last = self.layers.len().saturating_sub(1);
+        for (index, layer) in self.layers.iter().enumerate() {
+            let normed = rms_norm(&h, Some(&layer.input_norm), layer.eps)?;
+            let mixed = match &layer.mixer {
+                Mixer::Attention(attention) => attention.forward_batch(&normed, positions, cache, index)?,
+                Mixer::Delta(delta) => delta.forward_batch(&normed, batch, cache, index)?,
+            };
+            let mid = h.add(&mixed)?;
+            h = mid.add(&layer.mlp.forward(&rms_norm(&mid, Some(&layer.post_norm), layer.eps)?)?)?;
+            if yields && index < last {
+                let mut built = cache.layer_arrays(index);
+                built.push(&h);
+                cx.yield_point(&built)?;
+            }
+        }
+        let rows = h.take(batch.sample_rows()?, 0)?;
+        self.logits(&rms_norm(&rows, Some(&self.norm), self.config.norm_eps)?)
     }
 
     /// The scores of every token of the vocabulary to come next, for hidden states of any shape

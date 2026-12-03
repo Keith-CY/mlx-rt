@@ -99,6 +99,9 @@ pub struct Batch {
     tables: Vec<Vec<u32>>,
     fresh: Vec<bool>,
     bidirectional: Vec<Vec<Range<i32>>>,
+    embeddings: Vec<(usize, Array)>,
+    /// The token ids as an array not yet evaluated, in place of `tokens`
+    token_array: Option<Array>,
     arrays: OnceCell<BatchArrays>,
 }
 
@@ -120,6 +123,8 @@ impl Batch {
             tables: Vec::new(),
             fresh: Vec::new(),
             bidirectional: Vec::new(),
+            embeddings: Vec::new(),
+            token_array: None,
             arrays: OnceCell::new(),
         }
     }
@@ -150,6 +155,46 @@ impl Batch {
         self.fresh.push(fresh);
         self.bidirectional.push(bidirectional.to_vec());
         Ok(())
+    }
+
+    /// Gives the tokens of span `span` from its `at`th on the input embeddings `rows`,
+    /// `[count, hidden]`, in place of their token's embedding: what an encoder made for the
+    /// placeholder tokens of an image or a sound.
+    pub fn add_embeddings(&mut self, span: usize, at: usize, rows: Array) -> Result<()> {
+        let Some(s) = self.spans.get(span) else {
+            return Err(Error::new(format!("span {span} of a batch of {}", self.spans.len())));
+        };
+        let count = rows.shape().first().copied().unwrap_or(0) as usize;
+        if rows.ndim() != 2 || at + count > s.len {
+            return Err(Error::new(format!("embeddings of shape {:?} at {at} of a span of {}", rows.shape(), s.len)));
+        }
+        self.embeddings.push((s.start + at, rows));
+        Ok(())
+    }
+
+    /// The input embeddings given with [`Batch::add_embeddings`], by the index of their first token
+    /// in [`Batch::tokens`].
+    pub fn embeddings(&self) -> &[(usize, Array)] {
+        &self.embeddings
+    }
+
+    /// `embedded`, the token embeddings `[tokens, hidden]`, with the rows that have input
+    /// embeddings replaced by them.
+    pub fn with_embeddings(&self, embedded: &Array) -> Result<Array> {
+        let mut out = embedded.clone();
+        for (at, rows) in &self.embeddings {
+            let dtype = out.dtype().ok_or_else(|| Error::new("embeddings without an element type"))?;
+            let end = (*at + rows.shape()[0] as usize) as i32;
+            out = out.with_range(0, *at as i32..end, &rows.astype(dtype)?)?;
+        }
+        Ok(out)
+    }
+
+    /// Takes the token ids from `tokens`, int32 `[tokens]`, instead of the values pushed: the
+    /// tokens of a step whose results are not read yet.
+    pub(crate) fn set_token_array(&mut self, tokens: Array) {
+        self.token_array = Some(tokens);
+        self.arrays = OnceCell::new();
     }
 
     /// The number of tokens.
@@ -204,8 +249,12 @@ impl Batch {
         let ids: Vec<i32> = self.tokens.iter().map(|&t| t as i32).collect();
         let rows: Vec<i32> =
             self.spans.iter().filter(|span| span.sample).map(|span| (span.start + span.len - 1) as i32).collect();
+        let tokens = match &self.token_array {
+            Some(tokens) => tokens.clone(),
+            None => Array::from_i32(&ids, &[ids.len() as i32])?,
+        };
         let arrays = BatchArrays {
-            tokens: Array::from_i32(&ids, &[ids.len() as i32])?,
+            tokens,
             positions: Array::from_i32(&self.positions, &[self.positions.len() as i32])?,
             sample_rows: Array::from_i32(&rows, &[rows.len() as i32])?,
         };
