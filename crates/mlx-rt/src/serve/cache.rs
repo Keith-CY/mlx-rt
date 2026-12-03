@@ -1,6 +1,7 @@
 //! The KV cache in blocks, the batch of one step, and attention over both.
 use std::cell::OnceCell;
 use std::ops::Range;
+use std::rc::Rc;
 
 use crate::array::Array;
 use crate::dtype::Dtype;
@@ -270,8 +271,84 @@ impl Batch {
 /// One layer's arrays in the cache.
 enum Pool {
     Attention { keys: Array, values: Array },
-    State(Vec<Array>),
+    State(States),
     None,
+}
+
+/// The state of one state layer, per slot: the row of the arrays that last wrote it.
+///
+/// There is no pool of every slot to write into. A step's new state is an array of a row per
+/// span, which the model makes anyway ([`CacheView::set_state`]), and each slot keeps its row of
+/// it. The next step of the same spans in the same order reads that array as it is; any other
+/// step gathers the rows it needs. Writing the rows into a pool instead would copy the whole pool
+/// at every step: MLX writes in place only into an array that nothing else in the step reads, and
+/// a step reads the state before it writes it.
+struct States {
+    shapes: Vec<Vec<i32>>,
+    dtype: Dtype,
+    slots: Vec<Option<Row>>,
+}
+
+/// One slot's state: row `row` of `arrays`, one array per entry of the layer's shapes.
+#[derive(Clone)]
+struct Row {
+    arrays: Rc<Vec<Array>>,
+    row: i32,
+}
+
+impl States {
+    fn new(shapes: &[Vec<i32>], dtype: Dtype, slots: u32) -> States {
+        States { shapes: shapes.to_vec(), dtype, slots: vec![None; slots as usize] }
+    }
+
+    /// Every array held, once.
+    fn arrays(&self) -> Vec<&Array> {
+        let mut seen: Vec<*const Vec<Array>> = Vec::new();
+        let mut arrays = Vec::new();
+        for held in self.slots.iter().flatten() {
+            if !seen.contains(&Rc::as_ptr(&held.arrays)) {
+                seen.push(Rc::as_ptr(&held.arrays));
+                arrays.extend(held.arrays.iter());
+            }
+        }
+        arrays
+    }
+
+    fn zeros(&self, entry: usize) -> Result<Array> {
+        let mut shape = vec![1];
+        shape.extend(&self.shapes[entry]);
+        Array::zeros(&shape, self.dtype)
+    }
+
+    /// Entry `entry` of the state of `slot`, `[1, ...shape]`: a view of its row, or zeros for a
+    /// slot that holds none.
+    fn row(&self, slot: u32, entry: usize) -> Result<Array> {
+        match self.slots.get(slot as usize).and_then(Option::as_ref) {
+            None => self.zeros(entry),
+            Some(held) => {
+                let array = &held.arrays[entry];
+                match array.shape().first() == Some(&1) {
+                    true => Ok(array.clone()),
+                    false => array.range(0, held.row..held.row + 1),
+                }
+            }
+        }
+    }
+
+    /// Copies out the rows of arrays whose other rows no slot holds any more, so that a step's
+    /// array is not kept whole for the one or two sequences that have not been in a step since.
+    fn compact(&mut self) -> Result<()> {
+        for held in self.slots.iter_mut().flatten() {
+            let rows = held.arrays.first().map_or(0, |array| array.shape()[0]);
+            if rows > 1 && (Rc::strong_count(&held.arrays) as i32) < rows {
+                let index = Array::from_i32(&[held.row], &[1])?;
+                // a gather: a buffer of its own, where a slice would be a view of the whole
+                let arrays = held.arrays.iter().map(|array| array.take(&index, 0)).collect::<Result<Vec<_>>>()?;
+                *held = Row { arrays: Rc::new(arrays), row: 0 };
+            }
+        }
+        Ok(())
+    }
 }
 
 /// A KV cache in blocks, for many sequences at once, with the state of layers that keep one per
@@ -279,8 +356,8 @@ enum Pool {
 ///
 /// Per attention layer, one pool of keys and one of values, `[blocks, kv_heads, block_size,
 /// head_dim]` in the layer's element type; a block number names the same block in every layer.
-/// Per state layer, one pool per array of its state, `[slots, ...]`. Which blocks are free, held or
-/// cached is kept here as well, with the names of full blocks for prefix sharing.
+/// Per state layer, the state of every slot, kept as described at [`States`]. Which blocks are free,
+/// held or cached is kept here as well, with the names of full blocks for prefix sharing.
 ///
 /// Writing a step's keys replaces each pool by the result of a scatter into it; when nothing else
 /// holds the pool, MLX writes into its buffer instead of copying it, so a step costs what it
@@ -476,23 +553,30 @@ impl PagedCache {
         self.blocks.used()
     }
 
-    /// Makes the state pools `slots` rows long.
+    /// Makes room for the state of `slots` sequences.
     pub fn grow_slots(&mut self, slots: u32) -> Result<()> {
         if slots <= self.slots {
             return Ok(());
         }
-        let extra = (slots - self.slots) as i32;
-        for (layer, pool) in self.layers.iter().zip(self.pools.iter_mut()) {
-            if let (LayerCache::State { shapes, dtype }, Pool::State(arrays)) = (layer, &mut *pool) {
-                for (array, shape) in arrays.iter_mut().zip(shapes) {
-                    let mut full = vec![extra];
-                    full.extend(shape);
-                    *array = concatenate(&[array, &Array::zeros(&full, *dtype)?], 0)?;
-                }
+        for pool in &mut self.pools {
+            if let Pool::State(states) = pool {
+                states.slots.resize(slots as usize, None);
             }
         }
         self.slots = slots;
         Ok(())
+    }
+
+    /// Forgets the state of `slot`, whose sequence has ended, so that its memory can go. The slot
+    /// reads as zeros until it is written again.
+    pub fn clear_state(&mut self, slot: u32) {
+        for pool in &mut self.pools {
+            if let Pool::State(states) = pool {
+                if let Some(held) = states.slots.get_mut(slot as usize) {
+                    *held = None;
+                }
+            }
+        }
     }
 
     /// Every array of the pools, to evaluate at the end of a step.
@@ -501,7 +585,7 @@ impl PagedCache {
         for pool in &self.pools {
             match pool {
                 Pool::Attention { keys, values } => arrays.extend([keys, values]),
-                Pool::State(states) => arrays.extend(states),
+                Pool::State(states) => arrays.extend(states.arrays()),
                 Pool::None => {}
             }
         }
@@ -512,7 +596,7 @@ impl PagedCache {
     pub fn layer_arrays(&self, layer: usize) -> Vec<&Array> {
         match self.pools.get(layer) {
             Some(Pool::Attention { keys, values }) => vec![keys, values],
-            Some(Pool::State(states)) => states.iter().collect(),
+            Some(Pool::State(states)) => states.arrays(),
             _ => Vec::new(),
         }
     }
@@ -556,11 +640,13 @@ impl PagedCache {
     /// A copy of one slot's state in every state layer, an array per entry: a snapshot to resume
     /// a prefix from.
     pub fn read_state(&self, slot: u32) -> Result<Vec<Array>> {
+        let first = Array::from_i32(&[0], &[1])?;
         let mut arrays = Vec::new();
         for pool in &self.pools {
             if let Pool::State(states) = pool {
-                for state in states {
-                    arrays.push(state.at(0, slot as i32)?.contiguous()?);
+                for (entry, shape) in states.shapes.iter().enumerate() {
+                    // a gather: a buffer of its own, not a view that keeps the step's array
+                    arrays.push(states.row(slot, entry)?.take(&first, 0)?.reshape(shape)?);
                 }
             }
         }
@@ -569,16 +655,20 @@ impl PagedCache {
 
     /// Writes into one slot what [`PagedCache::read_state`] gave.
     pub fn write_state(&mut self, slot: u32, arrays: &[Array]) -> Result<()> {
-        let index = Array::from_i32(&[slot as i32], &[1])?;
+        if slot >= self.slots {
+            return Err(Error::new(format!("slot {slot} of a cache of {} slots", self.slots)));
+        }
         let mut given = arrays.iter();
         for pool in &mut self.pools {
             if let Pool::State(states) = pool {
-                for state in states.iter_mut() {
+                let mut row = Vec::with_capacity(states.shapes.len());
+                for _ in 0..states.shapes.len() {
                     let array = given.next().ok_or_else(|| Error::new("fewer arrays than the slot's layers"))?;
-                    let mut shape = vec![1, 1];
+                    let mut shape = vec![1];
                     shape.extend(array.shape());
-                    *state = state.scatter(&[&index], &array.reshape(&shape)?, &[0])?;
+                    row.push(array.reshape(&shape)?.astype(states.dtype)?);
                 }
+                states.slots[slot as usize] = Some(Row { arrays: Rc::new(row), row: 0 });
             }
         }
         Ok(())
@@ -620,16 +710,7 @@ fn make_pool(layer: &LayerCache, block_size: i32, blocks: i32, slots: i32) -> Re
                 values: Array::zeros(&shape, *dtype)?.contiguous()?,
             }
         }
-        LayerCache::State { shapes, dtype } => Pool::State(
-            shapes
-                .iter()
-                .map(|shape| {
-                    let mut full = vec![slots];
-                    full.extend(shape);
-                    Array::zeros(&full, *dtype)?.contiguous()
-                })
-                .collect::<Result<_>>()?,
-        ),
+        LayerCache::State { shapes, dtype } => Pool::State(States::new(shapes, *dtype, slots as u32)),
         LayerCache::None => Pool::None,
     })
 }
@@ -647,9 +728,6 @@ struct StepArrays {
     longest: i32,
     /// The block table of every other span, `[blocks]`
     tables: Vec<Option<Array>>,
-    /// Every span's slot, `[spans]`, and whether it starts from zeros
-    slots: Array,
-    fresh: Option<Array>,
 }
 
 /// The cache as one step sees it: what a model's forward pass calls to attend over the cache and
@@ -668,10 +746,6 @@ impl CacheView<'_> {
     /// The arrays of one layer's pools, to evaluate at a yield point after it.
     pub fn layer_arrays(&self, layer: usize) -> Vec<&Array> {
         self.cache.layer_arrays(layer)
-    }
-
-    fn slot_run(&self) -> Option<std::ops::Range<i32>> {
-        slot_run(&self.batch.spans)
     }
 
     fn step(&self) -> Result<&StepArrays> {
@@ -716,14 +790,6 @@ impl CacheView<'_> {
                 }
             })
             .collect::<Result<_>>()?;
-        let slots: Vec<i32> = batch.spans.iter().map(|span| span.slot as i32).collect();
-        let fresh = match batch.fresh.iter().any(|&f| f) {
-            true => {
-                let flags: Vec<i32> = batch.fresh.iter().map(|&f| f as i32).collect();
-                Some(Array::from_i32(&flags, &[flags.len() as i32])?.astype(Dtype::Bool)?)
-            }
-            false => None,
-        };
         let step = StepArrays {
             write_blocks: Array::from_i32(&blocks, &[blocks.len() as i32])?,
             write_offsets: Array::from_i32(&offsets, &[offsets.len() as i32])?,
@@ -732,8 +798,6 @@ impl CacheView<'_> {
             decode_lengths,
             longest,
             tables,
-            slots: Array::from_i32(&slots, &[slots.len() as i32])?,
-            fresh,
         };
         Ok(self.step.get_or_init(|| step))
     }
@@ -837,71 +901,67 @@ impl CacheView<'_> {
     }
 
     /// The state of layer `layer` for the step's spans, in their order: one array per entry of
-    /// the layer's shapes, `[spans, ...shape]`. A span that is `fresh` gets zeros.
+    /// the layer's shapes, `[spans, ...shape]`. A span that is `fresh` gets zeros. When the spans
+    /// are those of the step that wrote the state, in the same order, these are the arrays that
+    /// step wrote; otherwise the spans' rows gathered.
     pub fn state(&self, layer: usize) -> Result<Vec<Array>> {
-        let step = self.step()?;
-        let run = self.slot_run();
-        let Some(Pool::State(pools)) = self.cache.pools.get(layer) else {
+        let Some(Pool::State(states)) = self.cache.pools.get(layer) else {
             return Err(Error::new(format!("layer {layer} has no state")));
         };
-        pools
-            .iter()
-            .map(|pool| {
-                // consecutive slots: a view of the pool, not a copy
-                let rows = match &run {
-                    Some(run) => pool.range(0, run.clone())?,
-                    None => pool.take(&step.slots, 0)?,
-                };
-                match &step.fresh {
-                    None => Ok(rows),
-                    Some(fresh) => {
-                        let mut shape = vec![fresh.shape()[0]];
-                        shape.extend(std::iter::repeat_n(1, rows.ndim() - 1));
-                        let zeros = Array::zeros(&[1], rows.dtype().unwrap_or(Dtype::Float32))?;
-                        where_(&fresh.reshape(&shape)?, &zeros, &rows)
-                    }
+        let (spans, fresh) = (&self.batch.spans, &self.batch.fresh);
+        let held: Vec<Option<&Row>> =
+            spans.iter().map(|span| states.slots.get(span.slot as usize).and_then(Option::as_ref)).collect();
+        if let Some(Some(first)) = held.first() {
+            let rows = first.arrays.first().map_or(0, |array| array.shape()[0]);
+            let same = rows == spans.len() as i32
+                && held.iter().zip(fresh).enumerate().all(|(i, (held, &fresh))| {
+                    !fresh && held.is_some_and(|h| Rc::ptr_eq(&h.arrays, &first.arrays) && h.row == i as i32)
+                });
+            if same {
+                return Ok(first.arrays.to_vec());
+            }
+        }
+        (0..states.shapes.len())
+            .map(|entry| {
+                let mut rows = spans
+                    .iter()
+                    .zip(fresh)
+                    .map(|(span, &fresh)| match fresh {
+                        true => states.zeros(entry),
+                        false => states.row(span.slot, entry),
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                match rows.len() {
+                    1 => rows.pop().ok_or_else(|| Error::new("no state")),
+                    _ => concatenate(&rows.iter().collect::<Vec<_>>(), 0),
                 }
             })
             .collect()
     }
 
     /// Writes the state of layer `layer` for the step's spans, in the form [`CacheView::state`]
-    /// gave it.
+    /// gave it. The arrays are kept as they are, each span's slot holding its row of them.
     pub fn set_state(&mut self, layer: usize, states: Vec<Array>) -> Result<()> {
         let spans = self.batch.spans.len() as i32;
-        self.step()?;
-        let step = self.step.get().ok_or_else(|| Error::new("the step's arrays are missing"))?;
-        let run = slot_run(&self.batch.spans);
-        let Some(Pool::State(pools)) = self.cache.pools.get_mut(layer) else {
+        let Some(Pool::State(pool)) = self.cache.pools.get_mut(layer) else {
             return Err(Error::new(format!("layer {layer} has no state")));
         };
-        if states.len() != pools.len() {
-            return Err(Error::new(format!("{} state arrays for a layer of {}", states.len(), pools.len())));
+        if states.len() != pool.shapes.len() {
+            return Err(Error::new(format!("{} state arrays for a layer of {}", states.len(), pool.shapes.len())));
         }
-        for (pool, state) in pools.iter_mut().zip(states) {
-            let mut shape = state.shape();
-            if shape.first() != Some(&spans) {
-                return Err(Error::new(format!("a state of shape {shape:?} for {spans} spans")));
+        let mut arrays = Vec::with_capacity(states.len());
+        for state in states {
+            if state.shape().first() != Some(&spans) {
+                return Err(Error::new(format!("a state of shape {:?} for {spans} spans", state.shape())));
             }
-            let dtype = pool.dtype().ok_or_else(|| Error::new("a state pool without an element type"))?;
-            let state = state.astype(dtype)?;
-            *pool = match &run {
-                // consecutive slots: written over in place
-                Some(run) => pool.with_range(0, run.clone(), &state)?,
-                None => {
-                    shape.insert(1, 1);
-                    pool.scatter(&[&step.slots], &state.reshape(&shape)?, &[0])?
-                }
-            };
+            arrays.push(state.astype(pool.dtype)?);
         }
-        Ok(())
+        let arrays = Rc::new(arrays);
+        for (i, span) in self.batch.spans.iter().enumerate() {
+            pool.slots[span.slot as usize] = Some(Row { arrays: arrays.clone(), row: i as i32 });
+        }
+        pool.compact()
     }
-}
-
-/// The slots of `spans` as a range, when they are consecutive and ascending.
-fn slot_run(spans: &[Span]) -> Option<std::ops::Range<i32>> {
-    let first = spans.first()?.slot as i32;
-    spans.iter().enumerate().all(|(i, s)| s.slot as i32 == first + i as i32).then(|| first..first + spans.len() as i32)
 }
 
 /// Attention of one span's queries over its blocks gathered into one array.

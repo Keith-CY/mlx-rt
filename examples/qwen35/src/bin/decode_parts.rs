@@ -1,0 +1,467 @@
+//! Where the time of one decoding step of one sequence goes: the example's engine against the
+//! batched forward pass over a paged cache, at the same position, whole and by part.
+//!
+//! decode_parts <model directory> [--position N] [--steps N] [--parts]
+//!
+//! Every measurement builds a step, evaluates it and waits, `--steps` times (100) after ten
+//! untimed, at a context of `--position` positions (576: a prompt of 512 and half of 128 generated
+//! tokens, the middle of serve_bench's decoding). The model's numbers are the real ones; what the
+//! caches hold before the position is zeros or random, which costs the same.
+//!
+//! - the whole step: the engine (`Model::next_logits` over its own cache) against
+//!   `Model::forward_batch` over a paged cache whose state pools have one slot or 16 (the
+//!   batcher's default `max_sequences`), each with greedy picking.
+//! - the recurrent layers alone (their mixers, 24 of Qwen3.5's 32 layers), both ways.
+//! - the attention layers alone (8), both ways.
+//! - the parts of the batched path against the engine's, at the shapes of the model, as many as
+//!   a step has of each: reading and writing a slot's recurrent state in a pool, writing a
+//!   position's keys and values, the attention kernel, the rotary encoding, and making the step's
+//!   host arrays. With `--parts`, only these, from the model's `config.json` without its weights.
+use std::path::PathBuf;
+use std::time::Instant;
+
+use mlx_rt::fast::{rope, rope_dynamic, scaled_dot_product_attention, Frequencies, Mask};
+use mlx_rt::serve::{paged_attention, Attend, Batch, BatchSequence, PagedCache, PagedOptions};
+use mlx_rt::{eval_all, random, Array, Cx, Dtype, Error, Parameters, Priority, Result, Step, Worker};
+use qwen35::model::{token_ids, Cache, Config, Mixer, Model};
+
+const BLOCK: i32 = 32;
+
+struct Args {
+    dir: PathBuf,
+    position: i32,
+    steps: usize,
+    parts_only: bool,
+}
+
+fn args() -> Args {
+    let mut argv = std::env::args().skip(1);
+    let dir = PathBuf::from(argv.next().expect("usage: decode_parts <model directory> [--position N] [--steps N]"));
+    let mut args = Args { dir, position: 576, steps: 100, parts_only: false };
+    while let Some(flag) = argv.next() {
+        match flag.as_str() {
+            "--position" => args.position = argv.next().and_then(|v| v.parse().ok()).expect("--position N"),
+            "--steps" => args.steps = argv.next().and_then(|v| v.parse().ok()).expect("--steps N"),
+            "--parts" => args.parts_only = true,
+            other => panic!("unknown argument {other}"),
+        }
+    }
+    args
+}
+
+/// Milliseconds per step of `step`, which builds one step and returns what to evaluate, over
+/// `steps` steps after ten untimed. Also the share of it spent building, on the host.
+fn time(steps: usize, mut step: impl FnMut(i32) -> Result<Vec<Array>>) -> Result<(f64, f64)> {
+    for i in 0..10 {
+        let out = step(i)?;
+        eval_all(&out.iter().collect::<Vec<_>>())?;
+    }
+    let (mut total, mut building) = (0.0, 0.0);
+    for i in 0..steps {
+        let start = Instant::now();
+        let out = step(10 + i as i32)?;
+        let built = start.elapsed();
+        eval_all(&out.iter().collect::<Vec<_>>())?;
+        total += start.elapsed().as_secs_f64();
+        building += built.as_secs_f64();
+    }
+    Ok((total * 1e3 / steps as f64, building * 1e3 / steps as f64))
+}
+
+fn row(what: &str, (ms, build): (f64, f64)) {
+    println!("| {what} | {ms:.2} ms | {build:.2} ms |");
+}
+
+/// A paged cache for the model with `slots` state slots and blocks for `positions` positions and
+/// some to spare, and the block table of the one sequence in it.
+fn paged(model: &Model, slots: u32, positions: i32) -> Result<(PagedCache, Vec<u32>)> {
+    let blocks = (positions + 256) / BLOCK + 1;
+    let cache = PagedCache::new(model.served_layers(Dtype::Bfloat16), BLOCK, blocks as u32, slots)?;
+    Ok((cache, (0..blocks as u32).collect()))
+}
+
+fn decode_batch(table: &[u32], position: i32, token: u32) -> Result<Batch> {
+    let mut batch = Batch::new(BLOCK);
+    let tokens = [token];
+    batch.push(BatchSequence {
+        tokens: &tokens,
+        position,
+        table,
+        slot: 0,
+        fresh: false,
+        sample: true,
+        bidirectional: &[],
+    })?;
+    Ok(batch)
+}
+
+fn run(model: &Model, cx: &mut Cx<'_>, args: &Args) -> Result<()> {
+    let config = &model.config;
+    let p = args.position;
+    let steps = args.steps;
+    let hidden = config.hidden_size;
+    let token = 1000u32;
+    println!("context of {p} positions, {steps} steps each\n");
+    println!("| what | per step | building it on the host |");
+    println!("|---|---|---|");
+
+    // the whole step
+    {
+        let mut cache = Cache::new(config);
+        let prompt: Vec<i32> = (0..p).map(|i| 1000 + (i * 7919) % 100_000).collect();
+        let logits = model.next_logits(&token_ids(&prompt)?, &mut cache)?;
+        let mut held = cache.arrays();
+        held.push(&logits);
+        eval_all(&held)?;
+        row(
+            "whole step, engine",
+            time(steps, |_| {
+                let choice = model.next_logits(&token_ids(&[token as i32])?, &mut cache)?.argmax(Some(-1), true)?;
+                let mut out: Vec<Array> = cache.arrays().into_iter().cloned().collect();
+                out.push(choice);
+                Ok(out)
+            })?,
+        );
+    }
+    for slots in [1, 16] {
+        let (mut cache, table) = paged(model, slots, p + 2 * (steps as i32 + 10))?;
+        row(
+            &format!("whole step, batched, {slots} slot(s)"),
+            time(steps, |i| {
+                let batch = decode_batch(&table, p + i, token)?;
+                let logits = {
+                    let mut view = cache.view(&batch)?;
+                    model.forward_batch(cx, &batch, &mut view)?
+                };
+                let choice = logits.argmax(Some(-1), false)?.astype(Dtype::Uint32)?;
+                let mut out: Vec<Array> = cache.arrays().into_iter().cloned().collect();
+                out.push(choice);
+                Ok(out)
+            })?,
+        );
+    }
+
+    // the mixers alone
+    let x = random::normal(&[1, 1, hidden], Dtype::Bfloat16, 0.0, 1.0, None)?;
+    let flat = x.reshape(&[1, hidden])?;
+    let deltas: Vec<usize> =
+        model.layers.iter().enumerate().filter(|(_, l)| matches!(l.mixer, Mixer::Delta(_))).map(|(i, _)| i).collect();
+    let attentions: Vec<usize> = model
+        .layers
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| matches!(l.mixer, Mixer::Attention(_)))
+        .map(|(i, _)| i)
+        .collect();
+    {
+        let mut cache = Cache::new(config);
+        row(
+            &format!("{} recurrent mixers, engine", deltas.len()),
+            time(steps, |_| {
+                let mut out = Vec::new();
+                for &i in &deltas {
+                    let (Mixer::Delta(delta), Some(qwen35::model::LayerCache::Delta(state))) =
+                        (&model.layers[i].mixer, cache.layer_mut(i))
+                    else {
+                        return Err(Error::new("not a recurrent layer"));
+                    };
+                    out.push(delta.forward(&x, state)?);
+                }
+                out.extend(cache.arrays().into_iter().cloned());
+                Ok(out)
+            })?,
+        );
+    }
+    for slots in [1, 16] {
+        let (mut cache, table) = paged(model, slots, p + 2 * (steps as i32 + 10))?;
+        row(
+            &format!("{} recurrent mixers, batched, {slots} slot(s)", deltas.len()),
+            time(steps, |i| {
+                let batch = decode_batch(&table, p + i, token)?;
+                let mut out = Vec::new();
+                {
+                    let mut view = cache.view(&batch)?;
+                    for &l in &deltas {
+                        let Mixer::Delta(delta) = &model.layers[l].mixer else {
+                            return Err(Error::new("not a recurrent layer"));
+                        };
+                        out.push(delta.forward_batch(&flat, &batch, &mut view, l)?);
+                    }
+                }
+                out.extend(cache.arrays().into_iter().cloned());
+                Ok(out)
+            })?,
+        );
+    }
+    {
+        let mut cache = Cache::new(config);
+        let prompt = random::normal(&[1, p, hidden], Dtype::Bfloat16, 0.0, 1.0, None)?;
+        for &i in &attentions {
+            let (Mixer::Attention(attention), Some(qwen35::model::LayerCache::Attention(kv))) =
+                (&model.layers[i].mixer, cache.layer_mut(i))
+            else {
+                return Err(Error::new("not an attention layer"));
+            };
+            attention.forward(&prompt, kv)?;
+        }
+        eval_all(&cache.arrays())?;
+        row(
+            &format!("{} attention mixers, engine", attentions.len()),
+            time(steps, |_| {
+                let mut out = Vec::new();
+                for &i in &attentions {
+                    let (Mixer::Attention(attention), Some(qwen35::model::LayerCache::Attention(kv))) =
+                        (&model.layers[i].mixer, cache.layer_mut(i))
+                    else {
+                        return Err(Error::new("not an attention layer"));
+                    };
+                    out.push(attention.forward(&x, kv)?);
+                }
+                out.extend(cache.arrays().into_iter().cloned());
+                Ok(out)
+            })?,
+        );
+    }
+    {
+        let (mut cache, table) = paged(model, 1, p + 2 * (steps as i32 + 10))?;
+        row(
+            &format!("{} attention mixers, batched", attentions.len()),
+            time(steps, |i| {
+                let batch = decode_batch(&table, p + i, token)?;
+                let mut out = Vec::new();
+                {
+                    let positions = batch.positions()?.clone();
+                    let mut view = cache.view(&batch)?;
+                    for &l in &attentions {
+                        let Mixer::Attention(attention) = &model.layers[l].mixer else {
+                            return Err(Error::new("not an attention layer"));
+                        };
+                        out.push(attention.forward_batch(&flat, &positions, &mut view, l)?);
+                    }
+                }
+                out.extend(cache.arrays().into_iter().cloned());
+                Ok(out)
+            })?,
+        );
+    }
+
+    parts(config, args, deltas.len(), attentions.len())
+}
+
+/// The parts, each as many times as a step has it.
+fn parts(config: &Config, args: &Args, deltas: usize, attentions: usize) -> Result<()> {
+    let (p, steps) = (args.position, args.steps);
+    let (heads, kv_heads, dim) = (config.heads, config.kv_heads, config.head_dim);
+    let state = [config.delta_value_heads, config.delta_value_dim, config.delta_key_dim];
+    let normal = |shape: &[i32], dtype| random::normal(shape, dtype, 0.0, 1.0, None);
+
+    // the recurrent state of one sequence, read, changed as the kernel would (read and written
+    // once) and written back
+    {
+        let mut states: Vec<Array> = (0..deltas).map(|_| normal(&state, Dtype::Float32)).collect::<Result<_>>()?;
+        row(
+            &format!("recurrent state x{deltas}, engine: kept as an array"),
+            time(steps, |_| {
+                for s in states.iter_mut() {
+                    *s = s.mul_scalar(0.999)?;
+                }
+                Ok(states.clone())
+            })?,
+        );
+    }
+    for slots in [1, 16] {
+        let mut shape = vec![slots];
+        shape.extend(state);
+        let mut pools: Vec<Array> =
+            (0..deltas).map(|_| Array::zeros(&shape, Dtype::Float32)?.contiguous()).collect::<Result<_>>()?;
+        eval_all(&pools.iter().collect::<Vec<_>>())?;
+        row(
+            &format!("recurrent state x{deltas}, pool of {slots}: slice, slice update"),
+            time(steps, |_| {
+                for pool in pools.iter_mut() {
+                    let new = pool.range(0, 0..1)?.mul_scalar(0.999)?;
+                    *pool = pool.with_range(0, 0..1, &new)?;
+                }
+                Ok(pools.clone())
+            })?,
+        );
+        let index = Array::from_i32(&[0], &[1])?;
+        row(
+            &format!("recurrent state x{deltas}, pool of {slots}: take, scatter"),
+            time(steps, |_| {
+                for pool in pools.iter_mut() {
+                    let new = pool.take(&index, 0)?.mul_scalar(0.999)?;
+                    let mut update = vec![1, 1];
+                    update.extend(state);
+                    *pool = pool.scatter(&[&index], &new.reshape(&update)?, &[0])?;
+                }
+                Ok(pools.clone())
+            })?,
+        );
+    }
+
+    // writing one position's keys and values
+    let blocks = (p + 2 * (steps as i32 + 10) + 256) / BLOCK + 1;
+    {
+        let room = (p + 2 * (steps as i32 + 10) + 255) / 256 * 256;
+        let mut held: Vec<Array> = (0..2 * attentions)
+            .map(|_| Array::zeros(&[1, kv_heads, room, dim], Dtype::Bfloat16)?.contiguous())
+            .collect::<Result<_>>()?;
+        let new = normal(&[1, kv_heads, 1, dim], Dtype::Bfloat16)?;
+        eval_all(&held.iter().collect::<Vec<_>>())?;
+        row(
+            &format!("keys and values x{attentions}, engine: slice update"),
+            time(steps, |i| {
+                for h in held.iter_mut() {
+                    *h = h.with_range(2, p + i..p + i + 1, &new)?;
+                }
+                Ok(held.clone())
+            })?,
+        );
+    }
+    {
+        let mut pools: Vec<Array> = (0..2 * attentions)
+            .map(|_| Array::zeros(&[blocks, kv_heads, BLOCK, dim], Dtype::Bfloat16)?.contiguous())
+            .collect::<Result<_>>()?;
+        let new = normal(&[1, 1, kv_heads, 1, dim], Dtype::Bfloat16)?;
+        eval_all(&pools.iter().collect::<Vec<_>>())?;
+        row(
+            &format!("keys and values x{attentions}, batched: scatter by block and offset"),
+            time(steps, |i| {
+                let at = p + i;
+                let block = Array::from_i32(&[at / BLOCK], &[1])?;
+                let offset = Array::from_i32(&[at % BLOCK], &[1])?;
+                for pool in pools.iter_mut() {
+                    *pool = pool.scatter(&[&block, &offset], &new, &[0, 2])?;
+                }
+                Ok(pools.clone())
+            })?,
+        );
+    }
+
+    // attention of one query over the context
+    let scale = (dim as f32).powf(-0.5);
+    {
+        let keys = normal(&[1, kv_heads, p, dim], Dtype::Bfloat16)?;
+        let values = normal(&[1, kv_heads, p, dim], Dtype::Bfloat16)?;
+        let q = normal(&[1, heads, 1, dim], Dtype::Bfloat16)?;
+        eval_all(&[&keys, &values, &q])?;
+        row(
+            &format!("attention x{attentions}, engine: fused attention"),
+            time(steps, |_| {
+                (0..attentions).map(|_| scaled_dot_product_attention(&q, &keys, &values, scale, Mask::None)).collect()
+            })?,
+        );
+    }
+    {
+        let keys = normal(&[blocks, kv_heads, BLOCK, dim], Dtype::Bfloat16)?;
+        let values = normal(&[blocks, kv_heads, BLOCK, dim], Dtype::Bfloat16)?;
+        let q = normal(&[1, heads, dim], Dtype::Bfloat16)?;
+        let table: Vec<i32> = (0..(p + BLOCK) / BLOCK).collect();
+        let tables = Array::from_i32(&table, &[1, table.len() as i32])?;
+        let lengths = Array::from_i32(&[p], &[1])?;
+        eval_all(&[&keys, &values, &q])?;
+        for partitions in [None, Some(1)] {
+            let options = PagedOptions { scale, window: None, soft_cap: None, sinks: None, partitions };
+            let label = match partitions {
+                None => "paged kernel".to_string(),
+                Some(n) => format!("paged kernel, {n} partition"),
+            };
+            row(
+                &format!("attention x{attentions}, batched: {label}"),
+                time(steps, |_| {
+                    (0..attentions)
+                        .map(|_| paged_attention(&q, &keys, &values, &tables, &lengths, p, &options))
+                        .collect()
+                })?,
+            );
+        }
+    }
+
+    // rotary encoding of the queries and keys
+    {
+        let q = normal(&[1, heads, 1, dim], Dtype::Bfloat16)?;
+        let k = normal(&[1, kv_heads, 1, dim], Dtype::Bfloat16)?;
+        eval_all(&[&q, &k])?;
+        let (dims, base) = (config.rope_dims, config.rope_base);
+        row(
+            &format!("rotary x{attentions}, engine: offset"),
+            time(steps, |i| {
+                let mut out = Vec::new();
+                for _ in 0..attentions {
+                    out.push(rope(&q, dims, false, base, 1.0, p + i)?);
+                    out.push(rope(&k, dims, false, base, 1.0, p + i)?);
+                }
+                Ok(out)
+            })?,
+        );
+        let qd = q.reshape(&[1, heads, 1, dim])?;
+        let kd = k.reshape(&[1, kv_heads, 1, dim])?;
+        row(
+            &format!("rotary x{attentions}, batched: positions array"),
+            time(steps, |i| {
+                let positions = Array::from_i32(&[p + i], &[1])?;
+                let mut out = Vec::new();
+                for _ in 0..attentions {
+                    out.push(rope_dynamic(&qd, dims, false, Frequencies::Base(base), 1.0, &positions)?);
+                    out.push(rope_dynamic(&kd, dims, false, Frequencies::Base(base), 1.0, &positions)?);
+                }
+                Ok(out)
+            })?,
+        );
+    }
+
+    // the host arrays of a step: the batch's and the view's, without the model
+    {
+        let (mut cache, table) = {
+            let layers = vec![mlx_rt::serve::LayerCache::Attention {
+                kv_heads,
+                head_dim: dim,
+                dtype: Dtype::Bfloat16,
+                window: None,
+            }];
+            (PagedCache::new(layers, BLOCK, blocks as u32, 1)?, (0..blocks as u32).collect::<Vec<_>>())
+        };
+        let q = normal(&[1, heads, dim], Dtype::Bfloat16)?;
+        let kv = normal(&[1, kv_heads, dim], Dtype::Bfloat16)?;
+        eval_all(&[&q, &kv])?;
+        row(
+            "one attention layer with the step's host arrays, batched",
+            time(steps, |i| {
+                let batch = decode_batch(&table, p + i, 1000)?;
+                let out = cache.view(&batch)?.attend(0, &q, &kv, &kv, &Attend::new(scale))?;
+                let mut all: Vec<Array> = cache.arrays().into_iter().cloned().collect();
+                all.push(out);
+                Ok(all)
+            })?,
+        );
+    }
+    Ok(())
+}
+
+fn main() -> Result<()> {
+    let args = args();
+    let worker = Worker::spawn("decode_parts")?;
+    if args.parts_only {
+        let path = args.dir.join("config.json");
+        let text = std::fs::read_to_string(&path).map_err(|e| Error::new(format!("{}: {e}", path.display())))?;
+        let config = Config::from_json(&text)?;
+        let deltas = (0..config.layers).filter(|&i| config.is_delta(i)).count();
+        let attentions = config.layers as usize - deltas;
+        println!("context of {} positions, {} steps each\n", args.position, args.steps);
+        println!("| what | per step | building it on the host |");
+        println!("|---|---|---|");
+        return worker.run(move || parts(&config, &args, deltas, attentions));
+    }
+    let dir = args.dir.clone();
+    let model = worker.own(move || Model::from_dir(&dir))?;
+    let mut args = Some(args);
+    worker
+        .spawn_task(Priority::Normal, move |cx| {
+            let model = cx.borrow(&model)?;
+            let args = args.take().ok_or_else(|| Error::new("run twice"))?;
+            run(&model, cx, &args)?;
+            Ok(Step::Done(()))
+        })
+        .wait()
+}
