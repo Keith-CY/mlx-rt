@@ -24,14 +24,14 @@
 //! `n` > 1; log probabilities; images (the model is text-only).
 mod text;
 
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use mlx_rt::serve::{BatchHandle, Batcher, BatcherOptions, Finish, Request as Generate, Sampling};
-use mlx_rt::{load_safetensors, Error, Params, Priority, QuantizationConfig, Worker};
+use mlx_rt::{load_safetensors, Error, Parameters, Params, Priority, QuantizationConfig, Worker};
 use qwen35::model::{Config, Model};
 use qwen35::served::Served;
 use serde_json::{json, Value};
