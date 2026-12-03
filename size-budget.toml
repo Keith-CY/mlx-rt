@@ -5,4 +5,4 @@
 #
 # Set from the first measurement, on the CI runner (macos-15, Xcode and Rust as the size job
 # prints them).
-executable_bytes = 0
+executable_bytes = 17_681_440
