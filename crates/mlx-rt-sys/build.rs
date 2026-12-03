@@ -17,12 +17,18 @@
 //! MLX_METAL_JIT is on: MLX compiles its templated Metal kernels the first time each is used and the
 //! system caches them, so the shader library built here stays small.
 //!
+//! The core can also come prebuilt, from the archives of a GitHub release or a directory: see
+//! `prebuilt.rs` for where this script looks and when it builds from source instead.
+//!
 //! MLX and mlx-c are built from copies with the patches of `patches/` applied, so that the
 //! submodules' working trees stay clean. The shader library (`mlx.metallib`) ends up in
 //! `$OUT_DIR/lib`; with the `embed-metallib` feature this crate has its bytes as
 //! [`MLX_METALLIB`], for `mlx-rt` to give MLX at run time instead of a file.
 use std::env;
 use std::path::PathBuf;
+
+#[path = "prebuilt.rs"]
+mod prebuilt;
 
 fn main() {
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
@@ -61,24 +67,49 @@ fn main() {
     println!("cargo:rerun-if-env-changed=MLX_RS_METAL_JIT");
 
     let jit = env::var("MLX_RS_METAL_JIT").map(|v| v != "0").unwrap_or(true);
-    let dst = cmake::Config::new(&mlx_c)
-        // mlx-c fetches MLX by tag; point it at the pinned checkout instead
-        .define("FETCHCONTENT_SOURCE_DIR_MLX", &mlx)
-        .define("FETCHCONTENT_FULLY_DISCONNECTED", "OFF")
-        .define("MLX_C_BUILD_EXAMPLES", "OFF")
-        .define("BUILD_SHARED_LIBS", "OFF")
-        .define("MLX_BUILD_METAL", "ON")
-        .define("MLX_METAL_JIT", if jit { "ON" } else { "OFF" })
-        .define("MLX_BUILD_GGUF", "OFF")
-        .define("MLX_BUILD_PYTHON_STUBS", "OFF")
-        .define("MLX_USE_CCACHE", "OFF")
-        .define("CMAKE_OSX_DEPLOYMENT_TARGET", "14.0")
-        .define("MLX_RT_COREML", if coreml { "ON" } else { "OFF" })
-        .define("MLX_RT_COREAI", if coreai { "ON" } else { "OFF" })
-        .profile("Release")
-        .build();
+    println!("cargo:rerun-if-changed={}", manifest.join("prebuilt.txt").display());
+    let table = prebuilt::Table::read(&manifest.join("prebuilt.txt"));
+    let key = prebuilt::Key {
+        version: env::var("CARGO_PKG_VERSION").unwrap(),
+        mlx_commit: table.mlx_commit.clone(),
+        coreml,
+        digest: prebuilt::core_digest(&root),
+    };
+    // for tools/pack_core.sh, which writes it into the archive
+    std::fs::write(out.join("MANIFEST"), key.manifest()).unwrap();
+    std::fs::write(out.join("ARCHIVE"), key.archive()).unwrap();
+    let prebuilt = prebuilt::find(&key, &table, jit);
 
-    println!("cargo:rustc-link-search=native={}", dst.join("lib").display());
+    let lib = match &prebuilt {
+        Some(dir) => {
+            // the shader library where the source build leaves it, for `MLX_METALLIB`
+            std::fs::create_dir_all(out.join("lib")).unwrap();
+            std::fs::copy(dir.join("lib/mlx.metallib"), out.join("lib/mlx.metallib")).unwrap();
+            println!("cargo:rerun-if-changed={}", dir.join("MANIFEST").display());
+            dir.join("lib")
+        }
+        None => {
+            let dst = cmake::Config::new(&mlx_c)
+                // mlx-c fetches MLX by tag; point it at the pinned checkout instead
+                .define("FETCHCONTENT_SOURCE_DIR_MLX", &mlx)
+                .define("FETCHCONTENT_FULLY_DISCONNECTED", "OFF")
+                .define("MLX_C_BUILD_EXAMPLES", "OFF")
+                .define("BUILD_SHARED_LIBS", "OFF")
+                .define("MLX_BUILD_METAL", "ON")
+                .define("MLX_METAL_JIT", if jit { "ON" } else { "OFF" })
+                .define("MLX_BUILD_GGUF", "OFF")
+                .define("MLX_BUILD_PYTHON_STUBS", "OFF")
+                .define("MLX_USE_CCACHE", "OFF")
+                .define("CMAKE_OSX_DEPLOYMENT_TARGET", "14.0")
+                .define("MLX_RT_COREML", if coreml { "ON" } else { "OFF" })
+                .define("MLX_RT_COREAI", if coreai { "ON" } else { "OFF" })
+                .profile("Release")
+                .build();
+            dst.join("lib")
+        }
+    };
+
+    println!("cargo:rustc-link-search=native={}", lib.display());
     println!("cargo:rustc-link-lib=static=mlxc");
     println!("cargo:rustc-link-lib=static=mlx");
     println!("cargo:rustc-link-lib=c++");
@@ -96,8 +127,15 @@ fn main() {
     if coreai {
         swift_library(&root.join("runtime/src/coreai.swift"), &out, "mlxrt_coreai");
     }
-    // where the shader library ended up, for crates above to pass to mlx_metal_set_metallib_path
-    println!("cargo:root={}", dst.display());
+    // the directory of the static libraries and the shader library
+    println!("cargo:root={}", lib.display());
+
+    // the archive's bindings, made for the same headers and features, unless the Core AI bridge
+    // adds its own (the archives are built without it)
+    if let (Some(dir), false) = (&prebuilt, coreai) {
+        std::fs::copy(dir.join("bindings.rs"), out.join("bindings.rs")).unwrap();
+        return;
+    }
 
     let mut builder = bindgen::Builder::default()
         // mlx-c's header, and the runtime layer's
