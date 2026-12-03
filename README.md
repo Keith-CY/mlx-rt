@@ -45,6 +45,12 @@ cargo test
 
 The first build compiles MLX from source and takes several minutes.
 
+MLX is built for macOS 14.0 unless `MACOSX_DEPLOYMENT_TARGET` names a later version. On Apple M5
+and later, build with `MACOSX_DEPLOYMENT_TARGET=26.2` (or later) and an SDK of 26.2 or later:
+only then does MLX include its kernels for the GPU's neural accelerators, which read a prompt
+about three times faster there. The program then starts only on macOS 26.2 or later. The
+prebuilt archives are built for 14.0.
+
 ### Without a Metal toolchain: the prebuilt core
 
 MLX, mlx-c and this library's runtime layer can come prebuilt instead: static libraries, the

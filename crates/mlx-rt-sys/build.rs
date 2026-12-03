@@ -66,6 +66,7 @@ fn main() {
     println!("cargo:rerun-if-changed={}", mlx_c.join("mlx/c").display());
     println!("cargo:rerun-if-env-changed=MLX_RS_METAL_JIT");
 
+    let deployment = deployment_target();
     let jit = env::var("MLX_RS_METAL_JIT").map(|v| v != "0").unwrap_or(true);
     println!("cargo:rerun-if-changed={}", manifest.join("prebuilt.txt").display());
     let table = prebuilt::Table::read(&manifest.join("prebuilt.txt"));
@@ -74,6 +75,7 @@ fn main() {
         mlx_commit: table.mlx_commit.clone(),
         coreml,
         digest: prebuilt::core_digest(&root),
+        deployment: deployment.clone(),
     };
     // for tools/pack_core.sh, which writes it into the archive
     std::fs::write(out.join("MANIFEST"), key.manifest()).unwrap();
@@ -100,7 +102,7 @@ fn main() {
                 .define("MLX_BUILD_GGUF", "OFF")
                 .define("MLX_BUILD_PYTHON_STUBS", "OFF")
                 .define("MLX_USE_CCACHE", "OFF")
-                .define("CMAKE_OSX_DEPLOYMENT_TARGET", "14.0")
+                .define("CMAKE_OSX_DEPLOYMENT_TARGET", &deployment)
                 .define("MLX_RT_COREML", if coreml { "ON" } else { "OFF" })
                 .define("MLX_RT_COREAI", if coreai { "ON" } else { "OFF" })
                 .profile("Release")
@@ -197,6 +199,29 @@ fn require_sdk(major: u32) {
             "the `coreai` feature needs the macOS {major} SDK (Xcode {major} or later); the SDK found is \
              {version}. Select a newer Xcode (DEVELOPER_DIR or xcode-select), or build without the feature."
         );
+    }
+}
+
+/// The macOS MLX is built for: `MACOSX_DEPLOYMENT_TARGET` when it names 14.0 or later, 14.0
+/// otherwise.
+///
+/// MLX builds its kernels for the neural accelerators of the GPU (Apple M5 and later; MLX calls
+/// them NAX) only for a target of 26.2 or later, with an SDK of 26.2 or later: at 14.0 a large
+/// matrix product, and with it the reading of a prompt, runs on the GPU's ordinary cores, about
+/// three times slower on such a chip. A program built for 26.2 starts only on macOS 26.2 or later;
+/// on an older chip MLX picks the ordinary kernels at run time.
+fn deployment_target() -> String {
+    println!("cargo:rerun-if-env-changed=MACOSX_DEPLOYMENT_TARGET");
+    let asked = env::var("MACOSX_DEPLOYMENT_TARGET").unwrap_or_default();
+    let version = |text: &str| -> Option<(u32, u32)> {
+        let mut parts = text.trim().split('.');
+        let major = parts.next()?.parse().ok()?;
+        let minor = parts.next().map(|m| m.parse().ok()).unwrap_or(Some(0))?;
+        Some((major, minor))
+    };
+    match version(&asked) {
+        Some((major, minor)) if major >= 14 => format!("{major}.{minor}"),
+        _ => "14.0".to_string(),
     }
 }
 
