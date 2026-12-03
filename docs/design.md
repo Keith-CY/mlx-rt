@@ -1399,6 +1399,45 @@ by 10's upgrade job).
   fallback when the archive's hash does not match; the tests run from a copy of the test binary in
   an empty directory, with no shader library beside it; the `otool` check; the size job. Real Mac:
   first-use compilation costs with and without JIT. Size: M.
+- Done. Shader library from memory: `patches/mlx/0001-metallib-from-memory.patch` adds
+  `metal::set_metallib_data` and `get_metallib_origin`, the runtime layer wraps them
+  (`mlx/rt/metal.h`), and `mlx_rt::metal` reports the origin; the feature `embed-metallib` is
+  on by default. Prebuilt core: `.github/workflows/release.yml`, `tools/pack_core.sh`,
+  `crates/mlx-rt-sys/prebuilt.rs` and `prebuilt.txt`, the `prebuilt` feature and
+  `MLX_RT_PREBUILT_DIR`. One executable and size: `examples/size`, the `size` profile,
+  `tools/size_report.py`, `size-budget.toml` and the size job of CI. Upgrades:
+  `tools/mlx_upgrade.py` and `.github/workflows/mlx-upgrade.yml`. What was learned:
+  - The archive's `MANIFEST` also carries a digest of `patches/`, `runtime/` and the build
+    scripts. Without it, an archive of the same version built from other patches would be
+    used.
+  - An archive is 9.2 MB compressed. Inside: `libmlx.a` is 35.0 MB, `libmlxc.a` with the
+    runtime layer is 1.6 MB, and `mlx.metallib` is 3.8 MB with JIT on. That is under crates.io's
+    limit, but the archives stay off the crate as planned: the crate would carry one build
+    per feature set.
+  - `newLibraryWithData:` takes MLX's library on macOS 27.0.1 (Apple M6) and on the CI
+    runner's macOS 15.
+  - Fat LTO internalizes Rust's builtins, so `__isPlatformVersionAtLeast`, which MLX's
+    objects call behind `@available`, no longer links. `mlx-rt-sys` now passes clang's
+    runtime library (`libclang_rt.osx.a`) to the final link, unbundled.
+  - Size of `examples/size` (`size` profile, stripped): 17,082,400 bytes on the CI runner
+    (Xcode 16.4) and 17,681,440 with Xcode 27.2. From the linker's map: MLX 74 %, the
+    embedded shader library 22 %, Rust code (the example, the library, the Qwen3.5 model)
+    2.7 %, mlx-c 0.6 %, and under 1 KB of the runtime layer that the program reaches. It
+    links only `/usr/lib` and `/System` libraries and runs alone in an empty directory.
+  - JIT against no JIT, `examples/size` on the Apple M6 32 GB: the executable is 17.7 MB
+    against 168 MB (the full shader library is 154 MB). Time to the first token of the small
+    model: with JIT, about 41 ms in the first run of a new executable and about 20 ms after;
+    without JIT, 165 to 372 ms in a first run and 70 ms after. On the CI runner's virtual
+    GPU, with JIT: 7.2 s in the first process on a fresh machine, 0.96 s in the second.
+  - Where compiled kernels are kept: Metal keeps them per user and machine, not per process.
+    A new copy of the executable under another name or directory compiles nothing again.
+    A server therefore pays JIT compilation once per machine and kernel. Ship JIT on; 11
+    measures the first request of a real model.
+  - MLX upgrades: daily rather than weekly, so that the 3-day target for patch releases can
+    hold. Pull requests opened with the workflow's token start no workflows of their own, so
+    the upgrade workflow starts CI and the release workflow on its branch.
+  - Not done here: offering the MLX patch upstream; the first GitHub release with archives,
+    and the hashes it gives for `prebuilt.txt`.
 
 ### 11. Reference engine and public benchmarks
 
