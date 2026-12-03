@@ -1215,8 +1215,8 @@ by 10's upgrade job).
     are written with `scatter` (or `slice_update_dynamic`) into the pool and the pool replaced by
     the result, which MLX does in place when the pool has no other reference, as the example's
     cache does with `slice_update` today; a test checks that with the memory counters. The pool
-    grows by reallocation at a step boundary (one copy of what is live, doubling up to the
-    budget) and shrinks by moving live blocks down and slicing, when the worker is idle;
+    grows by reallocation at a step boundary (one copy of what is live, by a quarter, up to the
+    budget; it doubled until milestone 11's measurements) and shrinks by moving live blocks down and slicing, when the worker is idle;
     preallocating all memory at start, as servers on discrete GPUs do, would take memory from the
     rest of the machine, which on a Mac is the user's.
   - **Per-sequence state.** Layers whose state is per sequence (gated delta and other recurrent
@@ -1234,7 +1234,12 @@ by 10's upgrade job).
     named ones. For models with per-sequence state a prefix can only be resumed where the state at
     that point was kept: the batcher stores a snapshot of the state at the end of every prompt
     (rounded down to a block) and, optionally, every `n` blocks during prefill, attached to the
-    block's name; a lookup takes the longest chain of blocks that ends at a snapshot.
+    block's name; a lookup takes the longest chain of blocks that ends at a snapshot. A snapshot
+    goes with its block's name, whether the block is evicted or taken by an allocation. A
+    finished sequence's blocks go to the list from its last block to its first, so that the
+    least recently used end of a cached prefix goes first and the prefix is shortened, not cut
+    off at its head. What the list and the snapshots keep can be bounded on its own
+    (`BatcherOptions::cache_limit`), the least recently used given back first.
   - **Memory accounting.** A `MemoryBudget` (`Send`, `Sync`) is shared by everything that holds
     memory on purpose: weights (counted once, from `held`), KV pools, state pools, the prefix
     cache. It has a limit and a low-water mark. A holder registers as a `Reclaim` with what it can
@@ -1532,14 +1537,30 @@ by 10's upgrade job).
     Swift server's). Missed and published: decode (0.97 times the Swift server's), throughput at
     8 clients (1.12 times, with time per output token 1.47 times), prefix reuse in absolute time
     (176 ms against 158 ms; the ratio, 0.08, is met), peak memory (23.1 GiB against 12.2 GiB:
-    no memory budget is set, so finished requests' blocks and state snapshots stay cached), size
-    against the Swift server (0.74 times; against mlx-lm's environment 0.058 times, met). The
+    no memory budget was set, and the snapshots of cached blocks taken by allocations stayed; see
+    below), size against the Swift server (0.74 times; against mlx-lm's environment 0.058 times,
+    met). The
     correctness gate passes under milestone 4's rule; one of three answers differs at a token
     whose two best scores are one bfloat16 step apart.
   - What the first run found: `mlx-rt-sys` fixed MLX's deployment target at macOS 14.0, and MLX
     builds its kernels for the GPU's neural accelerators (M5 and later) only for 26.2 or later.
     Prefill was 304 tok/s against mlx-lm's 950 until the build honored
     `MACOSX_DEPLOYMENT_TARGET` (default still 14.0), then 1155.
+  - Peak memory, after the first run: the batcher kept the snapshots of cached blocks that an
+    allocation had taken (they went only once there were twice as many as blocks: 14.6 GiB of
+    snapshots at the end of workload 3), and the example set no budget. Now a snapshot goes with
+    its block's name; `examples/serve` counts everything in a `MemoryBudget` of the working set the
+    GPU recommends (`--memory-budget`, 25.0 GiB on the first machine) and keeps at most an eighth
+    of it for later requests (`--prefix-cache`, cached blocks and snapshots, least recently used
+    first); the pools grow by a quarter instead of doubling. Peak footprint at 8 clients 10.41 GiB,
+    from 23.07 (mlx-lm 12.44 in the same session, 0.84 times), with throughput, time per output
+    token and turn 4 of workload 4 unchanged. Still missed: against the Swift server (5.96 GiB,
+    one request at a time; 1.75 times), and the KV clause read against the run's tokens (the pool
+    is exactly the blocks in use, but 480 of its 800 are cached prefixes of earlier requests:
+    2.5 times). Throughput at 8 clients is still missed (1.09 times mlx-lm's in the same
+    session, time per output token 1.43 times): a decoding sequence pays for the other prompts
+    read beside it however they are cut, and steps of 150 ms instead of 300 lowered throughput
+    (96.1 tok/s) without lowering the 95th percentile of time per output token (70.0 ms).
   - Not done: the Gemma 4 model with vision (workload 5) and its gate; the second machine (Max
     or Ultra).
 
