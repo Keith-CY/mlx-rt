@@ -1,0 +1,185 @@
+# The prebuilt core (crates/mlx-rt-sys/prebuilt.rs): MLX, mlx-c and the runtime layer built as
+# static libraries with the shader library and the generated bindings, one archive with the
+# Core ML bridge and one without, for programs that should build without a Metal toolchain.
+#
+# - On a tag `v*`: built, tested, and attached to the GitHub release of the tag (made if it does
+#   not exist). The SHA-256 lines it prints go into crates/mlx-rt-sys/prebuilt.txt afterwards.
+# - On pull requests that touch what the archives are made from, and by hand: built and tested,
+#   not published. The archives are kept as the run's artifacts for a week.
+#
+# The tests: the library's tests with MLX_RT_PREBUILT_DIR pointing at the unpacked archive (no
+# MLX source build); the `prebuilt` feature downloading from a local copy of the archives with
+# the right SHA-256; and the same with a wrong SHA-256, which must fall back to the source build
+# with a warning.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - tools/pack_core.sh
+      - crates/mlx-rt-sys/**
+      - patches/**
+      - runtime/**
+      - vendor/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  build:
+    name: core (${{ matrix.features }})
+    runs-on: macos-15
+    timeout-minutes: 60
+    strategy:
+      matrix:
+        features: [coreml, nocoreml]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version
+          cmake --version
+          xcodebuild -version
+          sw_vers
+
+      # prebuilt.txt names the archives by MLX's commit: it must be the submodule's
+      - name: MLX's commit in prebuilt.txt
+        run: |
+          pinned=$(git -C vendor/mlx rev-parse HEAD)
+          grep -qx "mlx $pinned" crates/mlx-rt-sys/prebuilt.txt \
+            || { echo "crates/mlx-rt-sys/prebuilt.txt does not name vendor/mlx at $pinned"; exit 1; }
+
+      # No compiler cache: what is published is built from nothing
+      - name: Build and pack
+        run: tools/pack_core.sh "$RUNNER_TEMP/core" ${{ matrix.features }} | tee "$RUNNER_TEMP/pack.txt"
+
+      - name: Summary
+        run: |
+          {
+            echo "### core (${{ matrix.features }})"
+            echo '```'
+            cat "$RUNNER_TEMP/pack.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: core-${{ matrix.features }}
+          path: ${{ runner.temp }}/core/*.tar.gz
+          retention-days: 7
+          if-no-files-found: error
+
+  test:
+    name: tests on the prebuilt core
+    needs: build
+    runs-on: macos-15
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: core-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/archives
+
+      - name: Unpack
+        run: |
+          ls -l "$RUNNER_TEMP/archives"
+          archive=$(ls "$RUNNER_TEMP"/archives/*-coreml-*.tar.gz)
+          mkdir "$RUNNER_TEMP/core"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/core"
+          cat "$RUNNER_TEMP/core/MANIFEST"
+
+      # The Core ML tests need a model made with coremltools; the rest of the library's tests run
+      - name: Tests with MLX_RT_PREBUILT_DIR
+        run: |
+          export MLX_RT_PREBUILT_DIR="$RUNNER_TEMP/core"
+          cargo test -p mlx-rt --no-run -vv 2> "$RUNNER_TEMP/build.txt" || { tail -50 "$RUNNER_TEMP/build.txt"; exit 1; }
+          if grep -q "Building mlx.metallib\|building MLX from source" "$RUNNER_TEMP/build.txt"; then
+            echo "MLX was built from source"; exit 1
+          fi
+          cargo test -p mlx-rt --no-fail-fast -- --skip rope_matches_python
+
+      # The `prebuilt` feature, from a local copy of the release's archives: with the right hash
+      # it unpacks the archive into CARGO_HOME and builds nothing of MLX
+      - name: Download with the right SHA-256
+        run: |
+          (cd "$RUNNER_TEMP/archives" && shasum -a 256 *.tar.gz) >> crates/mlx-rt-sys/prebuilt.txt
+          export MLX_RT_PREBUILT_URL="file://$RUNNER_TEMP/archives"
+          export CARGO_HOME="$RUNNER_TEMP/cargo-home"
+          mkdir -p "$CARGO_HOME"
+          cargo build -p mlx-rt --features prebuilt --target-dir "$RUNNER_TEMP/t-download" -vv 2> "$RUNNER_TEMP/download.txt" \
+            || { tail -50 "$RUNNER_TEMP/download.txt"; exit 1; }
+          if grep -q "Building mlx.metallib\|building MLX from source" "$RUNNER_TEMP/download.txt"; then
+            echo "MLX was built from source"; exit 1
+          fi
+          ls "$CARGO_HOME/mlx-rt-prebuilt"
+          git checkout crates/mlx-rt-sys/prebuilt.txt
+
+      # A wrong hash: not used, and the build falls back to the source with a warning that says why
+      - name: Fall back on a wrong SHA-256
+        run: |
+          for archive in "$RUNNER_TEMP"/archives/*.tar.gz; do
+            echo "$(printf '0%.0s' {1..64})  $(basename "$archive")" >> crates/mlx-rt-sys/prebuilt.txt
+          done
+          export MLX_RT_PREBUILT_URL="file://$RUNNER_TEMP/archives"
+          export CARGO_HOME="$RUNNER_TEMP/cargo-home-2"
+          mkdir -p "$CARGO_HOME"
+          cargo build -p mlx-rt-sys --features prebuilt --target-dir "$RUNNER_TEMP/t-fallback" 2>&1 | tee "$RUNNER_TEMP/fallback.txt"
+          grep "is not used: its SHA-256 is" "$RUNNER_TEMP/fallback.txt"
+          grep "building MLX from source" "$RUNNER_TEMP/fallback.txt"
+          git checkout crates/mlx-rt-sys/prebuilt.txt
+
+  publish:
+    name: attach to the release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build, test]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: core-*
+          merge-multiple: true
+          path: archives
+
+      - name: Attach
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1 \
+            || gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "$TAG" --notes "Prebuilt core: see crates/mlx-rt-sys/prebuilt.rs."
+          gh release upload "$TAG" archives/*.tar.gz --repo "$GITHUB_REPOSITORY" --clobber
+          {
+            echo "### SHA-256 for crates/mlx-rt-sys/prebuilt.txt"
+            echo '```'
+            (cd archives && sha256sum *.tar.gz)
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

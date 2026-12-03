@@ -1,0 +1,7 @@
+# The prebuilt core of this library (see prebuilt.rs).
+#
+# `mlx` is the commit of vendor/mlx, which names the archives; CI checks that it is the
+# submodule's. Below it, the SHA-256 of each archive attached to a GitHub release, as `shasum -a
+# 256` prints it, added after the release workflow has published them. An archive whose name is
+# not listed here is not downloaded.
+mlx cfc675e9e59cb6ee29a647cf8fe87ef844eff879
