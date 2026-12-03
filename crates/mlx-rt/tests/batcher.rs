@@ -438,3 +438,69 @@ fn blocks_that_leave_memory_come_back_from_the_disk() {
     drop(handle);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A batcher with a hook that records at which step each request first sampled.
+/// The steps at which requests first sampled, by request.
+type Seen = Arc<Mutex<Vec<(u64, u64)>>>;
+
+fn recorded(options: BatcherOptions) -> (Worker, BatchHandle, Seen) {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let hook = FirstSample { steps: 0, seen: seen.clone() };
+    let worker = Worker::spawn("batcher").unwrap();
+    let model = worker.own(|| Ok(Summing { peaked: true })).unwrap();
+    let options = BatcherOptions { hook: Some(Box::new(hook)), ..options };
+    let handle = Batcher::spawn(&worker, model, options).unwrap();
+    (worker, handle, seen)
+}
+
+#[test]
+fn a_short_prompt_goes_before_a_long_one_of_the_same_priority() {
+    let options = BatcherOptions { step: ChunkSize::Fixed(16), max_blocks: 1024, ..small() };
+    let (_worker, handle, seen) = recorded(options);
+    let long_tokens = prompt(400, 1);
+    let long = handle.submit(Request::new(long_tokens.clone(), 3)).unwrap();
+    // the long prompt under way
+    while handle.stats().steps < 3 {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let short_tokens = prompt(20, 2);
+    let short = handle.submit(Request::new(short_tokens.clone(), 3)).unwrap();
+    let (long_id, short_id) = (long.id(), short.id());
+    assert_eq!(short.map(|t| t.unwrap()).collect::<Vec<_>>(), expected(&short_tokens, 3, None));
+    assert_eq!(long.map(|t| t.unwrap()).collect::<Vec<_>>(), expected(&long_tokens, 3, None));
+    let seen = seen.lock().unwrap().clone();
+    let step_of = |id: u64| seen.iter().find(|(r, _)| *r == id).unwrap().1;
+    assert!(step_of(short_id) < step_of(long_id), "{seen:?}");
+}
+
+#[test]
+fn a_long_prompt_is_not_starved_by_short_ones() {
+    let options = BatcherOptions { step: ChunkSize::Fixed(16), max_blocks: 4096, ..small() };
+    let (_worker, handle, seen) = recorded(options);
+    let long_tokens = prompt(400, 1);
+    let long = handle.submit(Request::new(long_tokens.clone(), 2)).unwrap();
+    while handle.stats().steps < 1 {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    // a stream of short prompts, each taking a whole step, for longer than the long one needs
+    let shorts: Vec<(Vec<u32>, mlx_rt::serve::Generation)> = (0..300)
+        .map(|i| {
+            let tokens = prompt(16, 10 + i);
+            let generation = handle.submit(Request::new(tokens.clone(), 1)).unwrap();
+            (tokens, generation)
+        })
+        .collect();
+    let long_id = long.id();
+    assert_eq!(long.map(|t| t.unwrap()).collect::<Vec<_>>(), expected(&long_tokens, 2, None));
+    let mut last_short = 0;
+    for (tokens, generation) in shorts {
+        let id = generation.id();
+        assert_eq!(generation.map(|t| t.unwrap()).collect::<Vec<_>>(), expected(&tokens, 1, None));
+        last_short = last_short.max(id);
+    }
+    let seen = seen.lock().unwrap().clone();
+    let step_of = |id: u64| seen.iter().find(|(r, _)| *r == id).unwrap().1;
+    // 400 tokens in chunks of 16: 25 chunks, one in every 9 steps at worst
+    assert!(step_of(long_id) <= 25 * 9 + 2, "the long prompt sampled first at step {}", step_of(long_id));
+    assert!(step_of(long_id) < step_of(last_short), "{} {}", step_of(long_id), step_of(last_short));
+}

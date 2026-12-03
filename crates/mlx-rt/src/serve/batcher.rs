@@ -124,9 +124,16 @@ pub struct BatcherOptions {
     /// Blocks made at the start; the pools double when they are full, up to `max_blocks`
     pub blocks: u32,
     pub max_blocks: u32,
-    /// For models with per-sequence state: a snapshot of the state is kept every this many blocks
-    /// of a prompt, as well as at the end of every prompt, so that later requests can resume
-    /// there. `None`: at the end of prompts only.
+    /// For models with per-sequence state (hybrid models): a snapshot of the state is kept every
+    /// this many blocks of a prompt, as well as at the end of every prompt, so that a later
+    /// request that shares only the start of a prompt can resume there: a prefix of such a model
+    /// is found only up to a snapshot. 16 by default (every 512 positions with blocks of 32).
+    ///
+    /// Memory: a snapshot is the whole state of one sequence, every recurrent layer's (for
+    /// Qwen3.5-9B, 50 MiB), kept with the named block it ends, counted in the [`MemoryBudget`]
+    /// and given back with the cached blocks. A prompt of 8192 positions keeps 16 of them (about
+    /// 800 MiB) while its blocks are cached. Set `None` to keep snapshots at the end of prompts
+    /// only. Models without state keep none.
     pub snapshot_every: Option<i32>,
     /// Whether decoding sequences and prompt chunks go through one forward pass (the default) or
     /// two
@@ -151,7 +158,7 @@ impl Default for BatcherOptions {
             step: ChunkSize::default(),
             blocks: 256,
             max_blocks: 16384,
-            snapshot_every: None,
+            snapshot_every: Some(16),
             mixed: true,
             hook: None,
             budget: None,
@@ -293,6 +300,9 @@ pub struct BatchStats {
     pub ahead: u64,
     /// Bytes of the pools
     pub bytes: usize,
+    /// Snapshots of the state kept with named blocks, and their bytes
+    pub snapshots: usize,
+    pub snapshot_bytes: usize,
 }
 
 /// Sends requests to a [`Batcher`] from any thread. `Clone` and `Send`. The batcher ends once
@@ -434,6 +444,8 @@ struct Sequence {
     admitted: bool,
     /// Where the current chunk ends, if a snapshot of the state is to be kept there
     snapshot_at: Option<usize>,
+    /// Steps in a row in which a prompt of the same priority that came later was read first
+    passed_over: u32,
     /// Its prefix was looked for on the disk once already
     tried_disk: bool,
 }
@@ -553,6 +565,13 @@ impl Reclaim for Asked {
 fn bytes_of(arrays: &[Array]) -> usize {
     arrays.iter().map(|a| a.shape().iter().product::<i32>() as usize * a.dtype().map_or(4, |d| d.size())).sum()
 }
+
+/// How many steps in a row a prompt lets prompts of its priority with less left to read, that came
+/// after it, go first. Each such step still gives it what is left of the step's token budget, and
+/// costs it at most one step (the chunker aims at 300 ms); 8 lets a request of up to 8 chunks
+/// through ahead of a long prompt, and bounds the long prompt's wait to 8 steps before it goes
+/// first for one step.
+const MAX_YIELDS: u32 = 8;
 
 /// One sequence's part of a step.
 struct Piece {
@@ -724,6 +743,7 @@ impl Engine {
                 fresh: false,
                 admitted: false,
                 snapshot_at: None,
+                passed_over: 0,
                 tried_disk: false,
             };
             if bad_media {
@@ -1006,11 +1026,28 @@ impl Engine {
         if decoding == 0 {
             budget = budget.max(1);
         }
-        let mut i = 0;
-        while i < self.running.len() && budget > 0 {
+        // Prompts by priority; within one, the shortest remainder first, so that a short prompt is
+        // not held behind a long one of the same priority; but a prompt passed over `MAX_YIELDS`
+        // steps in a row goes first among its priority.
+        let mut order: Vec<((usize, bool, usize, u64), u64)> = self
+            .running
+            .iter()
+            .enumerate()
+            .filter(|&(i, s)| !s.decoding() && !pieces.iter().any(|p| p.sequence == i))
+            .map(|(_, s)| ((s.priority.line(), s.passed_over < MAX_YIELDS, s.tokens.len() - s.cached, s.id), s.id))
+            .collect();
+        order.sort();
+        let order: Vec<(usize, u64)> = order.into_iter().map(|((line, ..), id)| (line, id)).collect();
+        let mut served: Vec<(usize, u64)> = Vec::new();
+        let mut k = 0;
+        while k < order.len() && budget > 0 {
+            let Some(i) = self.running.iter().position(|s| s.id == order[k].1) else {
+                k += 1;
+                continue;
+            };
             let sequence = &self.running[i];
-            if sequence.decoding() || pieces.iter().any(|p| p.sequence == i) {
-                i += 1;
+            if sequence.decoding() {
+                k += 1;
                 continue;
             }
             let rest = sequence.tokens.len() - sequence.cached;
@@ -1034,9 +1071,11 @@ impl Engine {
                     self.running[i].snapshot_at = snapshot_at;
                     pieces.push(Piece { sequence: i, tokens: n });
                     budget = budget.saturating_sub(n);
-                    i += 1;
+                    served.push(order[k]);
+                    k += 1;
                 }
-                Reserved::No => i += 1,
+                Reserved::No => k += 1,
+                // the same request again, unless it was the one preempted
                 Reserved::Preempted(index) => {
                     pieces.retain(|p| p.sequence != index);
                     for piece in &mut pieces {
@@ -1044,11 +1083,15 @@ impl Engine {
                             piece.sequence -= 1;
                         }
                     }
-                    if index < i {
-                        i -= 1;
-                    }
                 }
             }
+        }
+        // a prompt passed over: one of its priority that came after it was read before it
+        for &(line, id) in &order {
+            let Some(s) = self.running.iter_mut().find(|s| s.id == id) else { continue };
+            let first = served.iter().position(|&(_, other)| other == id).unwrap_or(usize::MAX);
+            let overtaken = served[..first.min(served.len())].iter().any(|&(l, other)| l == line && other > id);
+            s.passed_over = if overtaken { s.passed_over + 1 } else { 0 };
         }
         Ok(pieces)
     }
@@ -1549,6 +1592,8 @@ impl Engine {
         self.stats.held = self.cache.held();
         self.stats.cached = self.cache.cached();
         self.stats.bytes = self.cache.bytes();
+        self.stats.snapshots = self.snapshots.len();
+        self.stats.snapshot_bytes = self.snapshots.values().map(|s| bytes_of(s)).sum();
         *inbox.stats.lock().unwrap_or_else(PoisonError::into_inner) = self.stats.clone();
     }
 }

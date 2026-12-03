@@ -670,6 +670,10 @@ impl CacheView<'_> {
         self.cache.layer_arrays(layer)
     }
 
+    fn slot_run(&self) -> Option<std::ops::Range<i32>> {
+        slot_run(&self.batch.spans)
+    }
+
     fn step(&self) -> Result<&StepArrays> {
         if let Some(step) = self.step.get() {
             return Ok(step);
@@ -836,13 +840,18 @@ impl CacheView<'_> {
     /// the layer's shapes, `[spans, ...shape]`. A span that is `fresh` gets zeros.
     pub fn state(&self, layer: usize) -> Result<Vec<Array>> {
         let step = self.step()?;
+        let run = self.slot_run();
         let Some(Pool::State(pools)) = self.cache.pools.get(layer) else {
             return Err(Error::new(format!("layer {layer} has no state")));
         };
         pools
             .iter()
             .map(|pool| {
-                let rows = pool.take(&step.slots, 0)?;
+                // consecutive slots: a view of the pool, not a copy
+                let rows = match &run {
+                    Some(run) => pool.range(0, run.clone())?,
+                    None => pool.take(&step.slots, 0)?,
+                };
                 match &step.fresh {
                     None => Ok(rows),
                     Some(fresh) => {
@@ -862,6 +871,7 @@ impl CacheView<'_> {
         let spans = self.batch.spans.len() as i32;
         self.step()?;
         let step = self.step.get().ok_or_else(|| Error::new("the step's arrays are missing"))?;
+        let run = slot_run(&self.batch.spans);
         let Some(Pool::State(pools)) = self.cache.pools.get_mut(layer) else {
             return Err(Error::new(format!("layer {layer} has no state")));
         };
@@ -873,12 +883,25 @@ impl CacheView<'_> {
             if shape.first() != Some(&spans) {
                 return Err(Error::new(format!("a state of shape {shape:?} for {spans} spans")));
             }
-            shape.insert(1, 1);
             let dtype = pool.dtype().ok_or_else(|| Error::new("a state pool without an element type"))?;
-            *pool = pool.scatter(&[&step.slots], &state.astype(dtype)?.reshape(&shape)?, &[0])?;
+            let state = state.astype(dtype)?;
+            *pool = match &run {
+                // consecutive slots: written over in place
+                Some(run) => pool.with_range(0, run.clone(), &state)?,
+                None => {
+                    shape.insert(1, 1);
+                    pool.scatter(&[&step.slots], &state.reshape(&shape)?, &[0])?
+                }
+            };
         }
         Ok(())
     }
+}
+
+/// The slots of `spans` as a range, when they are consecutive and ascending.
+fn slot_run(spans: &[Span]) -> Option<std::ops::Range<i32>> {
+    let first = spans.first()?.slot as i32;
+    spans.iter().enumerate().all(|(i, s)| s.slot as i32 == first + i as i32).then(|| first..first + spans.len() as i32)
 }
 
 /// Attention of one span's queries over its blocks gathered into one array.
