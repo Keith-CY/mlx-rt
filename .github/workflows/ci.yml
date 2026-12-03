@@ -27,6 +27,8 @@ on:
   push:
     branches: [main]
   pull_request:
+  # the MLX upgrade workflow starts it on the branches it opens pull requests from
+  workflow_dispatch:
 
 permissions:
   contents: read

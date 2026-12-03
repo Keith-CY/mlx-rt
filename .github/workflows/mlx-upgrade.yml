@@ -1,0 +1,116 @@
+# New releases of MLX and mlx-c: looks every day (and by hand) for release tags newer than the
+# submodules, and for each new pair opens a draft pull request that moves the submodules, updates
+# the version pins, checks the patches (applies, taken upstream, no longer applies), regenerates
+# the parity references with the Python MLX of the new version, and lists the C functions mlx-c
+# added and removed for milestone 8d's table (tools/mlx_upgrade.py). CI then runs on it.
+#
+# The target: a patch release of MLX in this library within 3 days, a minor release within 14,
+# unless a test fails, in which case the pull request says what failed. Daily rather than weekly,
+# so that the 3 days hold.
+#
+# Pull requests opened with the workflow's token do not start other workflows by themselves, so
+# this one starts CI on the new branch (`workflow_dispatch`). What is not regenerated here: the
+# reference of the Qwen3.5 example against the 9B checkpoint (examples/qwen35/reference), which
+# needs the model; the pull request says so.
+name: MLX upgrade
+
+on:
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write
+
+concurrency:
+  group: mlx-upgrade
+  cancel-in-progress: false
+
+jobs:
+  upgrade:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Look for new releases
+        id: check
+        run: |
+          found=$(python3 tools/mlx_upgrade.py check)
+          echo "$found"
+          mlx=$(echo "$found" | jq -r '.mlx // empty')
+          mlx_c=$(echo "$found" | jq -r '.mlx_c // empty')
+          branch="mlx-upgrade/mlx-${mlx:-same}-mlx-c-${mlx_c:-same}"
+          echo "mlx=$mlx" >> "$GITHUB_OUTPUT"
+          echo "mlx_c=$mlx_c" >> "$GITHUB_OUTPUT"
+          echo "branch=$branch" >> "$GITHUB_OUTPUT"
+          if [ -z "$mlx$mlx_c" ]; then
+            echo "nothing new" >> "$GITHUB_STEP_SUMMARY"; echo "new=false" >> "$GITHUB_OUTPUT"
+          elif git ls-remote --exit-code --heads origin "$branch" > /dev/null; then
+            echo "$branch exists already" >> "$GITHUB_STEP_SUMMARY"; echo "new=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "new=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Move the submodules
+        if: steps.check.outputs.new == 'true'
+        env:
+          MLX: ${{ steps.check.outputs.mlx }}
+          MLX_C: ${{ steps.check.outputs.mlx_c }}
+        run: |
+          args=()
+          [ -n "$MLX" ] && args+=(--mlx "$MLX")
+          [ -n "$MLX_C" ] && args+=(--mlx-c "$MLX_C")
+          python3 tools/mlx_upgrade.py apply "${args[@]}" --report "$RUNNER_TEMP/report.md"
+
+      - uses: actions/setup-python@v5
+        if: steps.check.outputs.new == 'true'
+        with:
+          python-version: "3.12"
+
+      # With the Python MLX of the new version; mlx-lm at whichever version pip pairs with it
+      - name: Regenerate the parity references
+        if: steps.check.outputs.new == 'true'
+        run: |
+          version=$(git -C vendor/mlx describe --tags --exact-match HEAD | sed 's/^v//')
+          python -m venv "$RUNNER_TEMP/ref"
+          "$RUNNER_TEMP/ref/bin/pip" install --quiet "mlx==$version" mlx-lm numpy
+          "$RUNNER_TEMP/ref/bin/pip" freeze | grep -i "^mlx" | tee "$RUNNER_TEMP/versions.txt"
+          status=0
+          "$RUNNER_TEMP/ref/bin/python" tools/make_reference.py || status=1
+          "$RUNNER_TEMP/ref/bin/python" examples/qwen35/tools/layer_reference.py || status=1
+          {
+            echo
+            echo "### Parity references"
+            echo
+            echo "Regenerated with $(paste -sd ' ' "$RUNNER_TEMP/versions.txt" | sed 's/ /, /g')."
+            if [ "$status" != 0 ]; then echo; echo "**A reference tool failed**: see the workflow run's log."; fi
+            echo "Not regenerated here: \`examples/qwen35/reference\`, which needs the 9B checkpoint."
+          } >> "$RUNNER_TEMP/report.md"
+
+      - name: Open the pull request
+        if: steps.check.outputs.new == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ steps.check.outputs.branch }}
+        run: |
+          title="Core: $(head -1 "$RUNNER_TEMP/report.md" | sed 's/^Moves the pinned core to //; s/\.$//')"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$BRANCH"
+          git add -A
+          git commit -m "$title" -m "$(cat "$RUNNER_TEMP/report.md")"
+          git push origin "$BRANCH"
+          {
+            cat "$RUNNER_TEMP/report.md"
+            echo
+            echo "Opened by the MLX upgrade workflow. Still to do by hand when a row above says so: redo or delete patches, update the table of milestone 8d in docs/design.md, add to the runtime layer any new MLX operation that mlx-c has no C function for yet."
+          } > "$RUNNER_TEMP/body.md"
+          gh pr create --draft --base main --head "$BRANCH" --title "$title" --body-file "$RUNNER_TEMP/body.md"
+          gh workflow run ci.yml --ref "$BRANCH"
+          gh workflow run release.yml --ref "$BRANCH"
