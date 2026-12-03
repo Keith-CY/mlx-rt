@@ -12,7 +12,7 @@ out=${1:?output directory}
 features=${2:-coreml}
 case "$features" in
   coreml) flags=(--features coreml) ;;
-  nocoreml) flags=() ;;
+  nocoreml) flags=(--features embed-metallib) ;;
   *) echo "the second argument is coreml or nocoreml" >&2; exit 2 ;;
 esac
 
