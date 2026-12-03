@@ -4,6 +4,8 @@
 #
 #   src/array.cpp   C++ against MLX: arrays over memory MLX does not own, with a report of
 #                   whether MLX copied it (mlx/rt/array.h)
+#   src/metal.cpp   MLX's shader library from bytes in memory rather than a file (mlx/rt/metal.h),
+#                   over patches/mlx/0001-metallib-from-memory.patch
 #   src/coreml.mm   Objective-C++ against Core ML, with automatic reference counting: models,
 #                   predictions, inputs read in place and outputs written into memory of ours
 #                   (mlx/rt/coreml.h). Only with MLX_RT_COREML. It includes no MLX header.
@@ -20,7 +22,7 @@ option(MLX_RT_COREAI "Declare the Core AI bridge of the runtime layer (built by 
 
 set(MLX_RT_DIR ${CMAKE_CURRENT_LIST_DIR})
 
-target_sources(mlxc PRIVATE ${MLX_RT_DIR}/src/array.cpp)
+target_sources(mlxc PRIVATE ${MLX_RT_DIR}/src/array.cpp ${MLX_RT_DIR}/src/metal.cpp)
 target_include_directories(mlxc PUBLIC $<BUILD_INTERFACE:${MLX_RT_DIR}>)
 
 if(MLX_RT_COREML)

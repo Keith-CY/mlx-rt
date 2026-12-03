@@ -16,6 +16,11 @@
 //!
 //! MLX_METAL_JIT is on: MLX compiles its templated Metal kernels the first time each is used and the
 //! system caches them, so the shader library built here stays small.
+//!
+//! MLX and mlx-c are built from copies with the patches of `patches/` applied, so that the
+//! submodules' working trees stay clean. The shader library (`mlx.metallib`) ends up in
+//! `$OUT_DIR/lib`; with the `embed-metallib` feature this crate has its bytes as
+//! [`MLX_METALLIB`], for `mlx-rt` to give MLX at run time instead of a file.
 use std::env;
 use std::path::PathBuf;
 
@@ -49,6 +54,8 @@ fn main() {
     // mlx-c is built from a patched copy, so the submodule's working tree stays clean
     let out = PathBuf::from(env::var("OUT_DIR").unwrap());
     let mlx_c = patched_copy(&mlx_c, &root.join("patches/mlx-c"), &out.join("mlx-c"));
+    // and MLX too: the shader library from memory (patches/mlx)
+    let mlx = patched_copy(&mlx, &root.join("patches/mlx"), &out.join("mlx"));
     with_runtime(&root.join("runtime"), &mlx_c);
     println!("cargo:rerun-if-changed={}", mlx_c.join("mlx/c").display());
     println!("cargo:rerun-if-env-changed=MLX_RS_METAL_JIT");
