@@ -21,7 +21,10 @@ let package = Package(
                 .product(name: "MLXHuggingFace", package: "mlx-swift-lm"),
                 .product(name: "HuggingFace", package: "swift-huggingface"),
                 .product(name: "Tokenizers", package: "swift-transformers"),
-            ]
+            ],
+            // top-level code sharing the model between connection threads, written for Swift 5's
+            // checking
+            swiftSettings: [.swiftLanguageMode(.v5)]
         )
     ]
 )
