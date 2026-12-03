@@ -34,6 +34,32 @@ pub fn scaled_dot_product_attention(
     scale: f32,
     mask: Mask<'_>,
 ) -> Result<Array> {
+    attention(queries, keys, values, scale, mask, None)
+}
+
+/// [`scaled_dot_product_attention`] with attention sinks: one learned score per query head,
+/// `sinks` of shape `[heads]`, that takes part in each row's softmax as one more key with no
+/// value. Part of each row's weight goes to the sink and none of the keys has to take it, as in
+/// models trained with sinks (gpt-oss, for one).
+pub fn scaled_dot_product_attention_with_sinks(
+    queries: &Array,
+    keys: &Array,
+    values: &Array,
+    scale: f32,
+    mask: Mask<'_>,
+    sinks: &Array,
+) -> Result<Array> {
+    attention(queries, keys, values, scale, mask, Some(sinks))
+}
+
+fn attention(
+    queries: &Array,
+    keys: &Array,
+    values: &Array,
+    scale: f32,
+    mask: Mask<'_>,
+    sinks: Option<&Array>,
+) -> Result<Array> {
     let (mode, mask) = match mask {
         Mask::None => (c"", None),
         Mask::Causal => (c"causal", None),
@@ -48,8 +74,8 @@ pub fn scaled_dot_product_attention(
             scale,
             mode.as_ptr(),
             Array::raw_or_null(mask),
-            Array::raw_or_null(None), // no attention sinks
-            false,                    // MLX picks the fused kernel when it applies
+            Array::raw_or_null(sinks),
+            false, // MLX picks the fused kernel when it applies
             s,
         )
     })
@@ -81,6 +107,50 @@ pub fn rope(x: &Array, dims: i32, traditional: bool, base: f32, scale: f32, offs
     let base = sys::mlx_optional_float { value: base, has_value: true };
     Array::build(|res, s| unsafe {
         sys::mlx_fast_rope(res, x.raw, dims, traditional, base, scale, offset, Array::raw_or_null(None), s)
+    })
+}
+
+/// What turns the pairs of features in [`rope_dynamic`].
+#[derive(Debug, Clone, Copy)]
+pub enum Frequencies<'a> {
+    /// Pair `i` turns at `base^(-2i / dims)` radians per position, as in [`rope`]
+    Base(f32),
+    /// Pair `i` turns at `1 / periods[i]` radians per position: `periods` is a one-dimensional
+    /// array of `dims / 2` wavelengths, which is how the scaled variants of RoPE (Llama 3's,
+    /// YaRN's, LongRoPE's) are given, the model working them out once from its configuration
+    Periods(&'a Array),
+}
+
+/// [`rope`] with the position offset in an array and a choice of frequencies.
+///
+/// `offset` is an int32 array: a scalar for the whole batch, or one offset per element of the
+/// batch (shape `[batch]`, with `x` of shape `[batch, ..., length, dims]`) when the sequences of a
+/// batch are at different positions. Being an array, the offset can change from one step to the
+/// next without a compiled step being traced again.
+pub fn rope_dynamic(
+    x: &Array,
+    dims: i32,
+    traditional: bool,
+    frequencies: Frequencies<'_>,
+    scale: f32,
+    offset: &Array,
+) -> Result<Array> {
+    let (base, periods) = match frequencies {
+        Frequencies::Base(base) => (sys::mlx_optional_float { value: base, has_value: true }, None),
+        Frequencies::Periods(periods) => (sys::mlx_optional_float { value: 0.0, has_value: false }, Some(periods)),
+    };
+    Array::build(|res, s| unsafe {
+        sys::mlx_fast_rope_dynamic(
+            res,
+            x.raw,
+            dims,
+            traditional,
+            base,
+            scale,
+            offset.raw,
+            Array::raw_or_null(periods),
+            s,
+        )
     })
 }
 

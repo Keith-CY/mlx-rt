@@ -10,6 +10,10 @@ type Unary = unsafe extern "C" fn(*mut sys::mlx_array, sys::mlx_array, sys::mlx_
 type Binary = unsafe extern "C" fn(*mut sys::mlx_array, sys::mlx_array, sys::mlx_array, sys::mlx_stream) -> i32;
 type ReduceAll = unsafe extern "C" fn(*mut sys::mlx_array, sys::mlx_array, bool, sys::mlx_stream) -> i32;
 type ReduceAxis = unsafe extern "C" fn(*mut sys::mlx_array, sys::mlx_array, i32, bool, sys::mlx_stream) -> i32;
+type ReduceAxes =
+    unsafe extern "C" fn(*mut sys::mlx_array, sys::mlx_array, *const i32, usize, bool, sys::mlx_stream) -> i32;
+type Spread = unsafe extern "C" fn(*mut sys::mlx_array, sys::mlx_array, bool, i32, sys::mlx_stream) -> i32;
+type SpreadAxis = unsafe extern "C" fn(*mut sys::mlx_array, sys::mlx_array, i32, bool, i32, sys::mlx_stream) -> i32;
 
 impl Array {
     fn unary(&self, op: Unary) -> Result<Array> {
@@ -81,7 +85,7 @@ impl Array {
     }
 
     /// `value` as a zero-dimensional array of this array's element type.
-    fn scalar_like(&self, value: f32) -> Result<Array> {
+    pub(crate) fn scalar_like(&self, value: f32) -> Result<Array> {
         let scalar = Array::scalar(value)?;
         match self.dtype() {
             Some(dtype) => scalar.astype(dtype),
@@ -194,6 +198,78 @@ impl Array {
         self.unary(sys::mlx_erf)
     }
 
+    /// Sine, of radians.
+    pub fn sin(&self) -> Result<Array> {
+        self.unary(sys::mlx_sin)
+    }
+
+    /// Cosine, of radians.
+    pub fn cos(&self) -> Result<Array> {
+        self.unary(sys::mlx_cos)
+    }
+
+    /// The largest integer not above each element, in the same element type.
+    pub fn floor(&self) -> Result<Array> {
+        self.unary(sys::mlx_floor)
+    }
+
+    /// The smallest integer not below each element, in the same element type.
+    pub fn ceil(&self) -> Result<Array> {
+        self.unary(sys::mlx_ceil)
+    }
+
+    /// Each element rounded to `decimals` decimal places, halves to even.
+    pub fn round(&self, decimals: i32) -> Result<Array> {
+        Array::build(|res, s| unsafe { sys::mlx_round(res, self.raw, decimals, s) })
+    }
+
+    /// Where the elements differ.
+    pub fn ne(&self, other: &Array) -> Result<Array> {
+        self.binary(other, sys::mlx_not_equal)
+    }
+
+    /// Element-wise and of two arrays taken as truth values.
+    pub fn logical_and(&self, other: &Array) -> Result<Array> {
+        self.binary(other, sys::mlx_logical_and)
+    }
+
+    /// Element-wise or of two arrays taken as truth values.
+    pub fn logical_or(&self, other: &Array) -> Result<Array> {
+        self.binary(other, sys::mlx_logical_or)
+    }
+
+    /// Element-wise not, as a bool array.
+    pub fn logical_not(&self) -> Result<Array> {
+        self.unary(sys::mlx_logical_not)
+    }
+
+    /// Where the elements are not a number.
+    pub fn isnan(&self) -> Result<Array> {
+        self.unary(sys::mlx_isnan)
+    }
+
+    /// Where the elements are infinite, of either sign.
+    pub fn isinf(&self) -> Result<Array> {
+        self.unary(sys::mlx_isinf)
+    }
+
+    /// The array with not-a-number replaced by `nan` and the infinities by `posinf` and `neginf`;
+    /// `None` for those stands for the largest and the lowest finite value of the element type.
+    pub fn nan_to_num(&self, nan: f32, posinf: Option<f32>, neginf: Option<f32>) -> Result<Array> {
+        let optional = |v: Option<f32>| sys::mlx_optional_float { value: v.unwrap_or(0.0), has_value: v.is_some() };
+        Array::build(|res, s| unsafe { sys::mlx_nan_to_num(res, self.raw, nan, optional(posinf), optional(neginf), s) })
+    }
+
+    /// The real parts of a complex array, as float32.
+    pub fn real(&self) -> Result<Array> {
+        self.unary(sys::mlx_real)
+    }
+
+    /// The imaginary parts of a complex array, as float32.
+    pub fn imag(&self) -> Result<Array> {
+        self.unary(sys::mlx_imag)
+    }
+
     // The reductions work over one axis, or over the whole array when `axis` is `None`. With
     // `keep_dims` the reduced axes stay in the result with length one.
 
@@ -226,6 +302,93 @@ impl Array {
     /// The logarithm of the sum of the exponentials, computed without overflow.
     pub fn logsumexp(&self, axis: Option<i32>, keep_dims: bool) -> Result<Array> {
         self.reduce(axis, keep_dims, sys::mlx_logsumexp, sys::mlx_logsumexp_axis)
+    }
+
+    /// [`Array::sum`] over several axes at once.
+    pub fn sum_axes(&self, axes: &[i32], keep_dims: bool) -> Result<Array> {
+        self.reduce_axes(axes, keep_dims, sys::mlx_sum_axes)
+    }
+
+    /// [`Array::mean`] over several axes at once.
+    pub fn mean_axes(&self, axes: &[i32], keep_dims: bool) -> Result<Array> {
+        self.reduce_axes(axes, keep_dims, sys::mlx_mean_axes)
+    }
+
+    /// [`Array::max`] over several axes at once.
+    pub fn max_axes(&self, axes: &[i32], keep_dims: bool) -> Result<Array> {
+        self.reduce_axes(axes, keep_dims, sys::mlx_max_axes)
+    }
+
+    /// [`Array::min`] over several axes at once.
+    pub fn min_axes(&self, axes: &[i32], keep_dims: bool) -> Result<Array> {
+        self.reduce_axes(axes, keep_dims, sys::mlx_min_axes)
+    }
+
+    fn reduce_axes(&self, axes: &[i32], keep_dims: bool, op: ReduceAxes) -> Result<Array> {
+        Array::build(|res, s| unsafe { op(res, self.raw, axes.as_ptr(), axes.len(), keep_dims, s) })
+    }
+
+    /// Whether every element is true (non-zero), as a bool array.
+    pub fn all(&self, axis: Option<i32>, keep_dims: bool) -> Result<Array> {
+        self.reduce(axis, keep_dims, sys::mlx_all, sys::mlx_all_axis)
+    }
+
+    /// Whether any element is true (non-zero), as a bool array.
+    pub fn any(&self, axis: Option<i32>, keep_dims: bool) -> Result<Array> {
+        self.reduce(axis, keep_dims, sys::mlx_any, sys::mlx_any_axis)
+    }
+
+    /// Position of the smallest element, as uint32; see [`Array::argmax`].
+    pub fn argmin(&self, axis: Option<i32>, keep_dims: bool) -> Result<Array> {
+        self.reduce(axis, keep_dims, sys::mlx_argmin, sys::mlx_argmin_axis)
+    }
+
+    /// Product of the elements.
+    pub fn prod(&self, axis: Option<i32>, keep_dims: bool) -> Result<Array> {
+        self.reduce(axis, keep_dims, sys::mlx_prod, sys::mlx_prod_axis)
+    }
+
+    /// Variance of the elements: the mean square distance from their mean, divided by
+    /// `n - ddof` rather than `n` (`ddof` 0 for the population's, 1 for a sample's).
+    pub fn var(&self, axis: Option<i32>, keep_dims: bool, ddof: i32) -> Result<Array> {
+        self.spread(axis, keep_dims, ddof, sys::mlx_var, sys::mlx_var_axis)
+    }
+
+    /// Standard deviation: the square root of [`Array::var`].
+    pub fn std(&self, axis: Option<i32>, keep_dims: bool, ddof: i32) -> Result<Array> {
+        self.spread(axis, keep_dims, ddof, sys::mlx_std, sys::mlx_std_axis)
+    }
+
+    fn spread(&self, axis: Option<i32>, keep_dims: bool, ddof: i32, all: Spread, one: SpreadAxis) -> Result<Array> {
+        Array::build(|res, s| unsafe {
+            match axis {
+                Some(axis) => one(res, self.raw, axis, keep_dims, ddof, s),
+                None => all(res, self.raw, keep_dims, ddof, s),
+            }
+        })
+    }
+
+    /// The norm of the vectors along one axis, as in `mx.linalg.norm(x, ord, axis)`: `ord` 2 for
+    /// the Euclidean length, 1 for the sum of absolute values, `f64::INFINITY` for the largest.
+    /// Over two axes it is the matrix norm of the same order, which for `ord` 2 (the largest
+    /// singular value) MLX computes only on the CPU stream; [`Array::l2_norm`] is the Frobenius
+    /// norm.
+    pub fn norm(&self, ord: f64, axes: Option<&[i32]>, keep_dims: bool) -> Result<Array> {
+        let (pointer, count) = match axes {
+            Some(axes) => (axes.as_ptr(), axes.len()),
+            None => (std::ptr::null(), 0),
+        };
+        Array::build(|res, s| unsafe { sys::mlx_linalg_norm(res, self.raw, ord, pointer, count, keep_dims, s) })
+    }
+
+    /// The square root of the sum of squares over `axes` (all of them when `None`): the Euclidean
+    /// length of vectors, the Frobenius norm of matrices.
+    pub fn l2_norm(&self, axes: Option<&[i32]>, keep_dims: bool) -> Result<Array> {
+        let (pointer, count) = match axes {
+            Some(axes) => (axes.as_ptr(), axes.len()),
+            None => (std::ptr::null(), 0),
+        };
+        Array::build(|res, s| unsafe { sys::mlx_linalg_norm_l2(res, self.raw, pointer, count, keep_dims, s) })
     }
 
     /// Running sum along `axis`: each position holds the sum of the elements up to and including
@@ -321,6 +484,12 @@ impl Array {
     pub fn softmax(&self, axis: i32) -> Result<Array> {
         Array::build(|res, s| unsafe { sys::mlx_softmax_axis(res, self.raw, axis, false, s) })
     }
+
+    /// [`Array::softmax`] computed in float32 for float16 and bfloat16 inputs, and given back in
+    /// their type: what routers and attention over many positions use (`precise=True` in Python).
+    pub fn softmax_precise(&self, axis: i32) -> Result<Array> {
+        Array::build(|res, s| unsafe { sys::mlx_softmax_axis(res, self.raw, axis, true, s) })
+    }
 }
 
 /// `x` where `condition` is true and `y` elsewhere; the three broadcast against each other.
@@ -387,4 +556,194 @@ pub fn gather_mm(
 /// result has shape `segments.shape[:-1]` followed by `[M, N]`.
 pub fn segmented_mm(a: &Array, b: &Array, segments: &Array) -> Result<Array> {
     Array::build(|res, s| unsafe { sys::mlx_segmented_mm(res, a.raw, b.raw, segments.raw, s) })
+}
+
+/// Two-dimensional convolution of `input`, `[batch, height, width, channels]`, with `weight`,
+/// `[out_channels, kernel_height, kernel_width, channels / groups]`. Channels last, as everywhere
+/// in MLX. `stride`, `padding` (zeros on both sides) and `dilation` are per spatial axis.
+pub fn conv2d(
+    input: &Array,
+    weight: &Array,
+    stride: [i32; 2],
+    padding: [i32; 2],
+    dilation: [i32; 2],
+    groups: i32,
+) -> Result<Array> {
+    Array::build(|res, s| unsafe {
+        sys::mlx_conv2d(
+            res,
+            input.raw,
+            weight.raw,
+            stride[0],
+            stride[1],
+            padding[0],
+            padding[1],
+            dilation[0],
+            dilation[1],
+            groups,
+            s,
+        )
+    })
+}
+
+/// Three-dimensional convolution of `input`, `[batch, depth, height, width, channels]`, with
+/// `weight`, `[out_channels, kd, kh, kw, channels / groups]`: a patch embedding over video
+/// frames, for instance.
+pub fn conv3d(
+    input: &Array,
+    weight: &Array,
+    stride: [i32; 3],
+    padding: [i32; 3],
+    dilation: [i32; 3],
+    groups: i32,
+) -> Result<Array> {
+    Array::build(|res, s| unsafe {
+        sys::mlx_conv3d(
+            res,
+            input.raw,
+            weight.raw,
+            stride[0],
+            stride[1],
+            stride[2],
+            padding[0],
+            padding[1],
+            padding[2],
+            dilation[0],
+            dilation[1],
+            dilation[2],
+            groups,
+            s,
+        )
+    })
+}
+
+/// What [`conv_general`] takes besides its arrays, per spatial axis. Empty slices mean the
+/// defaults (stride 1, no padding, no dilation).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ConvOptions<'a> {
+    pub stride: &'a [i32],
+    /// Zeros before each spatial axis
+    pub padding_low: &'a [i32],
+    /// Zeros after each spatial axis
+    pub padding_high: &'a [i32],
+    /// Spacing between the kernel's taps
+    pub kernel_dilation: &'a [i32],
+    /// Spacing put between the input's elements (zeros in between), as a transposed convolution
+    /// does
+    pub input_dilation: &'a [i32],
+    pub groups: i32,
+    /// Correlation when false (what the other convolutions compute), convolution with the kernel
+    /// flipped when true
+    pub flip: bool,
+}
+
+/// A convolution over any number of spatial axes, with every option: different padding before
+/// and after, kernel and input dilation, groups, a flipped kernel.
+pub fn conv_general(input: &Array, weight: &Array, options: &ConvOptions<'_>) -> Result<Array> {
+    let spatial = input.ndim().saturating_sub(2);
+    let or = |given: &[i32], default: i32| if given.is_empty() { vec![default; spatial] } else { given.to_vec() };
+    let (stride, low, high) = (or(options.stride, 1), or(options.padding_low, 0), or(options.padding_high, 0));
+    let (kernel, dilation) = (or(options.kernel_dilation, 1), or(options.input_dilation, 1));
+    let groups = options.groups.max(1);
+    Array::build(|res, s| unsafe {
+        sys::mlx_conv_general(
+            res,
+            input.raw,
+            weight.raw,
+            stride.as_ptr(),
+            stride.len(),
+            low.as_ptr(),
+            low.len(),
+            high.as_ptr(),
+            high.len(),
+            kernel.as_ptr(),
+            kernel.len(),
+            dilation.as_ptr(),
+            dilation.len(),
+            groups,
+            options.flip,
+            s,
+        )
+    })
+}
+
+/// Transposed one-dimensional convolution (the gradient of [`conv1d`]), for upsampling: `input`
+/// `[batch, length, channels]`, `weight` `[out_channels, kernel, channels / groups]`.
+/// `output_padding` adds positions at the end of the output, to reach a length a stride does not.
+pub fn conv_transpose1d(
+    input: &Array,
+    weight: &Array,
+    stride: i32,
+    padding: i32,
+    dilation: i32,
+    output_padding: i32,
+    groups: i32,
+) -> Result<Array> {
+    Array::build(|res, s| unsafe {
+        sys::mlx_conv_transpose1d(res, input.raw, weight.raw, stride, padding, dilation, output_padding, groups, s)
+    })
+}
+
+/// Transposed two-dimensional convolution; see [`conv_transpose1d`] and [`conv2d`].
+#[allow(clippy::too_many_arguments)]
+pub fn conv_transpose2d(
+    input: &Array,
+    weight: &Array,
+    stride: [i32; 2],
+    padding: [i32; 2],
+    dilation: [i32; 2],
+    output_padding: [i32; 2],
+    groups: i32,
+) -> Result<Array> {
+    Array::build(|res, s| unsafe {
+        sys::mlx_conv_transpose2d(
+            res,
+            input.raw,
+            weight.raw,
+            stride[0],
+            stride[1],
+            padding[0],
+            padding[1],
+            dilation[0],
+            dilation[1],
+            output_padding[0],
+            output_padding[1],
+            groups,
+            s,
+        )
+    })
+}
+
+/// Transposed three-dimensional convolution; see [`conv_transpose1d`] and [`conv3d`].
+#[allow(clippy::too_many_arguments)]
+pub fn conv_transpose3d(
+    input: &Array,
+    weight: &Array,
+    stride: [i32; 3],
+    padding: [i32; 3],
+    dilation: [i32; 3],
+    output_padding: [i32; 3],
+    groups: i32,
+) -> Result<Array> {
+    Array::build(|res, s| unsafe {
+        sys::mlx_conv_transpose3d(
+            res,
+            input.raw,
+            weight.raw,
+            stride[0],
+            stride[1],
+            stride[2],
+            padding[0],
+            padding[1],
+            padding[2],
+            dilation[0],
+            dilation[1],
+            dilation[2],
+            output_padding[0],
+            output_padding[1],
+            output_padding[2],
+            groups,
+            s,
+        )
+    })
 }

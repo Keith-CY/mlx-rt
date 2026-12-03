@@ -4,16 +4,18 @@
 Run it with the Python MLX of the version pinned in vendor/mlx:
 
     python -m venv ref && ref/bin/pip install mlx==0.32.5 mlx-lm==0.32.2 numpy
-    ref/bin/python tools/make_reference.py
+    ref/bin/python tools/make_reference.py [group ...]
 
-It writes two files per group of cases to crates/mlx-rt/tests/reference/:
+It writes two files per group of cases (all groups, or those named) to crates/mlx-rt/tests/reference/:
 
 - <group>.safetensors: the inputs and the output of every case, named `<case>.<role>`.
 - <group>.json: the cases, each with its operation, element type and parameters.
 
 The groups: `reference` (the transformer pieces: tests/parity.rs), `kernels` (custom Metal
 kernels: tests/kernel.rs) and `moe` (mixture-of-experts operations and a toy layer of mlx-lm's
-`SwitchGLU`: tests/moe.rs). Every random input comes from a fixed key, counted from 1 in each
+`SwitchGLU`: tests/moe.rs) and `encoders` (convolutions, pooling, upsampling, activations,
+normalizations, Fourier transforms and the other operations of vision and audio encoders, a ViT
+block and an audio front end: tests/encoders.rs). Every random input comes from a fixed key, counted from 1 in each
 group, so a second run writes the same values and a new group leaves the others as they were.
 """
 import json
@@ -356,10 +358,294 @@ def moe():
                  {"bits": quantized or 0, "tokens": tokens, "weights": first},
                  x=x, experts=inds, output=out, **stored)
 
+def encoders():
+    """The operations of vision and audio encoders, the layers of mlx.nn they make up, a small ViT
+    block and a small Whisper-style front end, all with random inputs.
+
+    Convolutions, attention with sinks and the two models are computed on the CPU, as the products
+    of `moe` are: what the GPU gives depends on its generation and on how MLX was built. On an
+    Apple M6 the prebuilt wheel's GPU kernels give these small float32 attentions 5e-4 away from
+    the CPU, where MLX built from source agrees with the CPU to the last place.
+    """
+    import numpy as np
+    import mlx.nn as nn
+
+    cpu = mx.cpu
+    f32 = "float32"
+
+    # convolutions
+    x, w = normal((2, 9, 9, 4)), normal((6, 3, 3, 4))
+    params = {"stride": [2, 1], "padding": [1, 0], "dilation": [1, 2], "groups": 1}
+    case("conv2d", "conv2d", f32, params, x=x, weight=w,
+         output=mx.conv2d(x, w, stride=(2, 1), padding=(1, 0), dilation=(1, 2), stream=cpu))
+    w = normal((6, 3, 3, 2))
+    params = {"stride": [1, 1], "padding": [1, 1], "dilation": [1, 1], "groups": 2}
+    case("conv2d_grouped", "conv2d", f32, params, x=x, weight=w,
+         output=mx.conv2d(x, w, padding=1, groups=2, stream=cpu))
+    x, w = normal((1, 4, 6, 6, 3)), normal((5, 2, 3, 3, 3))
+    params = {"stride": [1, 2, 2], "padding": [0, 1, 1], "dilation": [1, 1, 1], "groups": 1}
+    case("conv3d", "conv3d", f32, params, x=x, weight=w,
+         output=mx.conv3d(x, w, stride=(1, 2, 2), padding=(0, 1, 1), stream=cpu))
+    x, w = normal((1, 7, 7, 4)), normal((4, 3, 3, 2))
+    params = {"stride": [1, 2], "padding_low": [1, 0], "padding_high": [0, 2], "kernel_dilation": [2, 1],
+              "input_dilation": [1, 2], "groups": 2, "flip": True}
+    case("conv_general", "conv_general", f32, params, x=x, weight=w,
+         output=mx.conv_general(x, w, stride=[1, 2], padding=([1, 0], [0, 2]), kernel_dilation=[2, 1],
+                                input_dilation=[1, 2], groups=2, flip=True, stream=cpu))
+    x, w = normal((2, 8, 4)), normal((3, 4, 4))
+    params = {"stride": 2, "padding": 1, "dilation": 1, "output_padding": 1, "groups": 1}
+    case("conv_transpose1d", "conv_transpose1d", f32, params, x=x, weight=w,
+         output=mx.conv_transpose1d(x, w, stride=2, padding=1, output_padding=1, stream=cpu))
+    x, w = normal((1, 5, 5, 4)), normal((3, 3, 3, 4))
+    params = {"stride": [2, 2], "padding": [1, 1], "dilation": [1, 1], "output_padding": [1, 1], "groups": 1}
+    case("conv_transpose2d", "conv_transpose2d", f32, params, x=x, weight=w,
+         output=mx.conv_transpose2d(x, w, stride=2, padding=1, output_padding=1, stream=cpu))
+    x, w = normal((1, 3, 4, 4, 2)), normal((2, 2, 3, 3, 2))
+    params = {"stride": [1, 2, 2], "padding": [0, 1, 1], "dilation": [1, 1, 1], "output_padding": [0, 0, 0],
+              "groups": 1}
+    case("conv_transpose3d", "conv_transpose3d", f32, params, x=x, weight=w,
+         output=mx.conv_transpose3d(x, w, stride=(1, 2, 2), padding=(0, 1, 1), stream=cpu))
+
+    # shapes
+    x = normal((3, 5))
+    widths = [(1, 2), (2, 3)]
+    for mode in ("constant", "edge", "reflect", "symmetric"):
+        case(f"pad_{mode}", "pad", f32, {"mode": mode, "widths": widths, "value": 0.5}, x=x,
+             output=mx.pad(x, widths, mode=mode, constant_values=0.5))
+    x = normal((4, 5))
+    case("pad_symmetric_reflect", "pad_symmetric", f32, {"mode": "reflect", "width": 2}, x=x,
+         output=mx.pad(x, 2, mode="reflect"))
+    x = mx.arange(24, dtype=mx.float32).reshape(4, 6)
+    case("as_strided", "as_strided", f32, {"shape": [3, 4], "strides": [5, 1], "offset": 2}, x=x,
+         output=mx.as_strided(x, [3, 4], [5, 1], 2))
+    x = normal((2, 3, 4))
+    case("moveaxis", "moveaxis", f32, {"source": 0, "destination": -1}, x=x, output=mx.moveaxis(x, 0, -1))
+    case("flip", "flip", f32, {"axes": [0, 2]}, x=x, output=x[::-1, :, ::-1])
+
+    # element-wise
+    x, y = uniform((4, 8)) * 4, uniform((4, 8)) * 4
+    for op, out in (("sin", mx.sin(x)), ("cos", mx.cos(x)), ("floor", mx.floor(x)), ("ceil", mx.ceil(x)),
+                    ("round", mx.round(x)), ("round_1", mx.round(x, 1))):
+        case(op, "unary", f32, {"fn": op}, x=x, output=out)
+    a, b = x > 0, y > 0
+    case("logical_and", "logical", "bool", {"fn": "and"}, a=a, b=b, output=mx.logical_and(a, b))
+    case("logical_or", "logical", "bool", {"fn": "or"}, a=a, b=b, output=mx.logical_or(a, b))
+    case("logical_not", "logical", "bool", {"fn": "not"}, a=a, b=b, output=mx.logical_not(a))
+    rx, ry = mx.round(x), mx.round(y)
+    case("not_equal", "not_equal", f32, {}, a=rx, b=ry, output=rx != ry)
+    special = mx.array([0.0, float("nan"), float("inf"), -float("inf"), 1.5, -2.0])
+    case("isnan", "special", f32, {"fn": "isnan"}, x=special, output=mx.isnan(special))
+    case("isinf", "special", f32, {"fn": "isinf"}, x=special, output=mx.isinf(special))
+    case("nan_to_num", "special", f32, {"fn": "nan_to_num"}, x=special, output=mx.nan_to_num(special))
+    case("nan_to_num_given", "special", f32, {"fn": "nan_to_num_given"}, x=special,
+         output=mx.nan_to_num(special, nan=-1.0, posinf=100.0, neginf=-100.0))
+
+    # reductions
+    x = uniform((3, 4, 5))
+    positive = x > 0
+    reductions = [
+        ("all_1", positive, mx.all(positive, axis=1)), ("all", positive, mx.all(positive)),
+        ("any_1", positive, mx.any(positive, axis=1)), ("any", positive, mx.any(positive)),
+        ("argmin", x, mx.argmin(x, axis=-1)), ("prod", x, mx.prod(x, axis=1)),
+        ("var", x, mx.var(x, axis=2, ddof=1)), ("std", x, mx.std(x)),
+        ("sum_axes", x, mx.sum(x, axis=(0, 2))), ("mean_axes", x, mx.mean(x, axis=(0, 2), keepdims=True)),
+        ("max_axes", x, mx.max(x, axis=(0, 2))), ("min_axes", x, mx.min(x, axis=(0, 2))),
+    ]
+    for name, inp, out in reductions:
+        case(name, "reduction", f32, {"fn": name}, x=inp, output=out)
+
+    # softmax in full precision
+    x = (uniform((2, 64)) * 8).astype(mx.bfloat16)
+    case("softmax_precise", "softmax_precise", "bfloat16", {}, x=x, output=mx.softmax(x, axis=-1, precise=True))
+
+    # norms
+    x = uniform((3, 4, 5))
+    for name, out in (("norm_2", mx.linalg.norm(x, ord=2, axis=-1)), ("norm_1", mx.linalg.norm(x, ord=1, axis=-1)),
+                      ("norm_inf", mx.linalg.norm(x, ord=float("inf"), axis=-1)),
+                      ("l2_norm", mx.linalg.norm(x, axis=(0, 1))), ("l2_norm_all", mx.linalg.norm(x))):
+        case(name, "norm", f32, {"fn": name}, x=x, output=out)
+
+    # rope with an array of offsets, and with custom frequencies
+    x = uniform((2, 2, 5, 8))
+    offsets = mx.array([3, 7], dtype=mx.int32)
+    for traditional in (False, True):
+        case(f"rope_offsets_{'traditional' if traditional else 'split'}", "rope_dynamic", f32,
+             {"traditional": traditional, "base": 10000.0, "scale": 1.0}, x=x, offset=offsets,
+             output=mx.fast.rope(x, 8, traditional=traditional, base=10000.0, scale=1.0, offset=offsets))
+    periods = mx.exp(uniform((4,)) * 3) + 1
+    offset = mx.array(4, dtype=mx.int32)
+    case("rope_periods", "rope_dynamic", f32, {"traditional": False, "scale": 0.5}, x=x, offset=offset,
+         periods=periods,
+         output=mx.fast.rope(x, 8, traditional=False, base=None, scale=0.5, offset=offset, freqs=periods))
+
+    # attention with sinks, grouped heads
+    for name, dtype in (("float32", mx.float32), ("float16", mx.float16)):
+        q, k, v = uniform((1, 4, 6, 8), dtype), uniform((1, 2, 6, 8), dtype), uniform((1, 2, 6, 8), dtype)
+        sinks = uniform((4,), dtype)
+        for mask in (None, "causal"):
+            out = mx.fast.scaled_dot_product_attention(q, k, v, scale=0.35, mask=mask, sinks=sinks, stream=cpu)
+            case(f"attention_sinks_{mask or 'none'}_{name}", "attention_sinks", name,
+                 {"scale": 0.35, "mask": mask or "none"}, queries=q, keys=k, values=v, sinks=sinks, output=out)
+
+    # Fourier transforms: complex outputs as their real and imaginary parts
+    x = uniform((3, 16))
+    for name, out in (("rfft", mx.fft.rfft(x)), ("rfft_12", mx.fft.rfft(x, n=12)),
+                      ("fft", mx.fft.fft(x)), ("fft_ortho", mx.fft.fft(x, norm="ortho"))):
+        case(name, "fft", f32, {"fn": name}, x=x, real=mx.real(out), imag=mx.imag(out))
+    case("irfft", "fft_inverse", f32, {"fn": "irfft"}, x=x, output=mx.fft.irfft(mx.fft.rfft(x)))
+    case("ifft", "fft_inverse", f32, {"fn": "ifft"}, x=x, output=mx.real(mx.fft.ifft(mx.fft.fft(x))))
+    for name, window in (("hanning", np.hanning(16)), ("hamming", np.hamming(16)),
+                         ("hanning_periodic", np.hanning(17)[:-1]), ("hamming_periodic", np.hamming(17)[:-1])):
+        case(name, "window", f32, {"fn": name.split("_")[0], "periodic": name.endswith("periodic"), "length": 16},
+             output=mx.array(window.astype(np.float32)))
+
+    # activations
+    activations = {"gelu": nn.gelu, "gelu_approx": nn.gelu_approx, "gelu_fast_approx": nn.gelu_fast_approx,
+                   "silu": nn.silu, "relu": nn.relu, "relu_squared": nn.relu2, "softplus": nn.softplus,
+                   "glu": nn.glu}
+    for dtype_name, dtype in (("float32", mx.float32), ("bfloat16", mx.bfloat16)):
+        x = (uniform((4, 32)) * 6).astype(dtype)
+        for name, fn in activations.items():
+            case(f"{name}_{dtype_name}", "activation", dtype_name, {"fn": name}, x=x, output=fn(x))
+
+    # normalizations
+    for dtype_name, dtype in (("float32", mx.float32), ("bfloat16", mx.bfloat16)):
+        x = (uniform((2, 4, 4, 8)) * 3 + 1).astype(dtype)
+        weight, bias = uniform((8,), dtype), uniform((8,), dtype)
+        for compatible in (False, True):
+            layer = nn.GroupNorm(4, 8, eps=1e-5, pytorch_compatible=compatible)
+            layer.weight, layer.bias = weight, bias
+            case(f"group_norm_{'pytorch' if compatible else 'mlx'}_{dtype_name}", "group_norm", dtype_name,
+                 {"groups": 4, "eps": 1e-5, "pytorch_compatible": compatible}, x=x, weight=weight, bias=bias,
+                 output=layer(x))
+    x = uniform((2, 5, 5, 6)) * 3
+    layer = nn.InstanceNorm(6, eps=1e-5, affine=True)
+    layer.weight, layer.bias = uniform((6,)), uniform((6,))
+    case("instance_norm", "instance_norm", f32, {"eps": 1e-5}, x=x, weight=layer.weight, bias=layer.bias,
+         output=layer(x))
+    layer = nn.BatchNorm(6, eps=1e-5)
+    layer.running_mean, layer.running_var = uniform((6,)), mx.abs(uniform((6,))) + 0.5
+    layer.weight, layer.bias = uniform((6,)), uniform((6,))
+    layer.eval()
+    case("batch_norm", "batch_norm", f32, {"eps": 1e-5}, x=x, mean=layer.running_mean, var=layer.running_var,
+         weight=layer.weight, bias=layer.bias, output=layer(x))
+    x = uniform((3, 16)) * 2
+    case("layer_norm_plain", "layer_norm_plain", f32, {"eps": 1e-5}, x=x,
+         output=mx.fast.layer_norm(x, None, None, 1e-5))
+
+    # pooling
+    pools = [
+        ("1d", (2, 10, 3), [3], [2], [1], nn.MaxPool1d, nn.AvgPool1d),
+        ("2d_tiled", (1, 8, 8, 2), [2, 2], [2, 2], [0, 0], nn.MaxPool2d, nn.AvgPool2d),
+        ("2d", (1, 8, 7, 2), [3, 2], [2, 1], [1, 0], nn.MaxPool2d, nn.AvgPool2d),
+        ("3d", (1, 4, 5, 4, 2), [2, 2, 2], [2, 1, 2], [0, 1, 0], nn.MaxPool3d, nn.AvgPool3d),
+    ]
+    for name, shape, kernel, stride, padding, max_pool, avg_pool in pools:
+        x = uniform(shape)
+        for kind, layer in (("max", max_pool), ("avg", avg_pool)):
+            out = layer(kernel_size=tuple(kernel), stride=tuple(stride), padding=tuple(padding))(x)
+            case(f"{kind}_pool_{name}", "pool", f32,
+                 {"kind": kind, "kernel": kernel, "stride": stride, "padding": padding}, x=x, output=out)
+
+    # upsampling
+    from mlx.nn.layers.upsample import upsample_cubic, upsample_linear, upsample_nearest
+    x4 = uniform((1, 4, 5, 2))
+    x8 = uniform((1, 8, 8, 2))
+    ups = [
+        ("nearest_2", x4, "nearest", [2.0, 2.0], False, False),
+        ("nearest_fraction", x4, "nearest", [1.5, 2.5], False, False),
+        ("nearest_down", x8, "nearest", [0.5, 0.75], False, False),
+        ("linear", x4, "linear", [2.0, 1.5], False, False),
+        ("linear_corners", x4, "linear", [2.0, 1.5], True, False),
+        ("linear_1d", uniform((1, 6, 3)), "linear", [2.5], False, False),
+        ("cubic", x4, "cubic", [2.0, 1.5], False, False),
+        ("cubic_corners", x4, "cubic", [2.0, 1.5], True, False),
+        ("linear_antialias", x8, "linear", [0.5, 0.5], False, True),
+        ("cubic_antialias", x8, "cubic", [0.5, 0.75], False, True),
+        ("nearest_3d", uniform((1, 2, 3, 2, 2)), "nearest", [2.0, 1.0, 3.0], False, False),
+    ]
+    for name, x, mode, scale, corners, antialias in ups:
+        if mode == "nearest":
+            out = upsample_nearest(x, tuple(scale))
+        elif mode == "linear":
+            out = upsample_linear(x, tuple(scale), corners, antialias)
+        else:
+            out = upsample_cubic(x, tuple(scale), corners, antialias)
+        case(f"upsample_{name}", "upsample", f32,
+             {"mode": mode, "scale": scale, "align_corners": corners, "antialias": antialias}, x=x, output=out)
+    x = uniform((1, 4, 5, 2), mx.bfloat16)
+    case("upsample_linear_bfloat16", "upsample", "bfloat16",
+         {"mode": "linear", "scale": [2.0, 2.0], "align_corners": False, "antialias": False}, x=x,
+         output=upsample_linear(x, (2.0, 2.0)))
+
+    vit_block()
+    audio_front_end()
+
+
+def vit_block():
+    """A ViT layer on a 16 by 16 image: patch embedding by a convolution of stride 4, positions,
+    then pre-norm attention and an MLP with the tanh GELU. Weights at the scale of an initialized
+    model."""
+    dims, heads = 32, 4
+    image = uniform((1, 16, 16, 3))
+    p = {
+        "patch": normal((dims, 4, 4, 3)) * 0.1, "patch_bias": normal((dims,)) * 0.1,
+        "positions": normal((16, dims)) * 0.1,
+        "norm1": 1 + normal((dims,)) * 0.1, "norm1_bias": normal((dims,)) * 0.1,
+        "qkv": normal((3 * dims, dims)) * 0.1, "qkv_bias": normal((3 * dims,)) * 0.1,
+        "proj": normal((dims, dims)) * 0.1, "proj_bias": normal((dims,)) * 0.1,
+        "norm2": 1 + normal((dims,)) * 0.1, "norm2_bias": normal((dims,)) * 0.1,
+        "fc1": normal((4 * dims, dims)) * 0.1, "fc1_bias": normal((4 * dims,)) * 0.1,
+        "fc2": normal((dims, 4 * dims)) * 0.1, "fc2_bias": normal((dims,)) * 0.1,
+    }
+    import mlx.nn as nn
+    with mx.stream(mx.cpu):
+        x = mx.conv2d(image, p["patch"], stride=4) + p["patch_bias"]
+        x = x.reshape(1, 16, dims) + p["positions"]
+        h = mx.fast.layer_norm(x, p["norm1"], p["norm1_bias"], 1e-6)
+        qkv = h @ p["qkv"].T + p["qkv_bias"]
+        q, k, v = [t.reshape(1, 16, heads, dims // heads).transpose(0, 2, 1, 3) for t in mx.split(qkv, 3, axis=-1)]
+        a = mx.fast.scaled_dot_product_attention(q, k, v, scale=(dims // heads) ** -0.5)
+        a = a.transpose(0, 2, 1, 3).reshape(1, 16, dims)
+        x = x + a @ p["proj"].T + p["proj_bias"]
+        h = mx.fast.layer_norm(x, p["norm2"], p["norm2_bias"], 1e-6)
+        h = nn.gelu_approx(h @ p["fc1"].T + p["fc1_bias"])
+        out = x + h @ p["fc2"].T + p["fc2_bias"]
+    case("vit_block", "vit_block", "float32", {"dims": dims, "heads": heads}, image=image, output=out,
+         **{f"param_{k}": v for k, v in p.items()})
+
+
+def audio_front_end():
+    """A Whisper-style front end on 512 samples: a short-time Fourier transform (frames of 64 with
+    a hop of 16, a periodic Hann window, reflected edges), power, a mel-like filter bank, the log,
+    then two convolutions with GELU, the second of stride 2."""
+    import numpy as np
+    import mlx.nn as nn
+    n_fft, hop, mels, dims = 64, 16, 8, 16
+    audio = uniform((512,)) * 0.5
+    filters = mx.abs(normal((n_fft // 2 + 1, mels))) * 0.1
+    conv1, conv1_bias = normal((dims, 3, mels)) * 0.1, normal((dims,)) * 0.1
+    conv2, conv2_bias = normal((dims, 3, dims)) * 0.1, normal((dims,)) * 0.1
+    window = mx.array(np.hanning(n_fft + 1)[:-1].astype(np.float32))
+    with mx.stream(mx.cpu):
+        padded = mx.pad(audio, [(n_fft // 2, n_fft // 2)], mode="reflect")
+        frames = (padded.size - n_fft) // hop + 1
+        windows = mx.as_strided(padded, [frames, n_fft], [hop, 1]) * window
+        spectrum = mx.fft.rfft(windows)
+        power = mx.real(spectrum) ** 2 + mx.imag(spectrum) ** 2
+        mel = mx.log(mx.maximum(power @ filters, 1e-10))[None]
+        x = nn.gelu(mx.conv1d(mel, conv1, padding=1) + conv1_bias)
+        out = nn.gelu(mx.conv1d(x, conv2, stride=2, padding=1) + conv2_bias)
+    case("audio_front_end", "audio_front_end", "float32", {"n_fft": n_fft, "hop": hop}, audio=audio,
+         filters=filters, conv1=conv1, conv1_bias=conv1_bias, conv2=conv2, conv2_bias=conv2_bias, mel=mel,
+         output=out)
+
+
 GROUPS = {
     "reference": [attention, norms, rope, softmax, quantized, gated_delta],
     "kernels": [metal_kernels],
     "moe": [moe],
+    "encoders": [encoders],
 }
 
 
@@ -369,7 +655,9 @@ def main():
     if version != PINNED:
         print(f"warning: this is MLX {version}, the pinned core is {PINNED}", file=sys.stderr)
     OUT.mkdir(parents=True, exist_ok=True)
-    for group, makers in GROUPS.items():
+    chosen = sys.argv[1:] or list(GROUPS)
+    for group in chosen:
+        makers = GROUPS[group]
         arrays.clear()
         cases.clear()
         seeds = iter(range(1, 1000))
