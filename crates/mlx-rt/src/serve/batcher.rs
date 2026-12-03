@@ -784,7 +784,9 @@ impl Engine {
 
     /// Frees what a sequence holds.
     fn let_go(&mut self, mut sequence: Sequence) -> Sequence {
-        for block in sequence.table.drain(..) {
+        // the last block first: the least recently used of the sequence's cached blocks is then
+        // its end, and an eviction shortens a cached prefix instead of cutting its head off
+        for block in sequence.table.drain(..).rev() {
             self.cache.release(block);
         }
         if let Some(slot) = sequence.slot.take() {
@@ -988,7 +990,7 @@ impl Engine {
     }
 
     fn let_go_blocks(&mut self, sequence: &mut Sequence) {
-        for block in sequence.table.drain(..) {
+        for block in sequence.table.drain(..).rev() {
             self.cache.release(block);
         }
     }
