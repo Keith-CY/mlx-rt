@@ -99,6 +99,11 @@ fn sequences_join_and_leave_at_every_step() {
     for thread in threads {
         thread.join().unwrap();
     }
+    // the counters are those of the batcher's last step, published after it hands out the end
+    let start = Instant::now();
+    while handle.stats().running > 0 && start.elapsed() < Duration::from_secs(2) {
+        std::thread::sleep(Duration::from_millis(2));
+    }
     let stats = handle.stats();
     assert_eq!((stats.running, stats.waiting, stats.held), (0, 0, 0));
     drop(handle);
