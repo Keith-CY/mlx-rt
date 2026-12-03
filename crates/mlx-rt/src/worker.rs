@@ -2,7 +2,7 @@
 //! documentation of [`Worker`].
 use std::any::{type_name, Any};
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::marker::PhantomData;
 use std::ops::{Deref, DerefMut};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -560,9 +560,11 @@ impl Shared {
 ///
 /// Dropping the `Worker` lets every task already submitted run to its end, those that wait for work
 /// outside the worker included, drops every [`Owned`] value still there (on the worker thread) and
-/// joins the thread. It also waits until Core ML has let go of the memory of every array it was given
-/// to read: those arrays stay on the worker until then. A task that never ends keeps the drop
-/// waiting; cancel it first. Dropped from a step of another worker behind the same [`Gate`], a
+/// joins the thread. A task that never ends keeps the drop waiting; cancel it first. It does not
+/// wait for Core ML or Core AI to let go of the arrays they were given to read, which they can keep
+/// for as long as the model lives (Core ML keeps a model's latest inputs until its next prediction):
+/// those arrays outlive the worker, and each is dropped when the framework lets go of it, on the
+/// framework's thread. Dropped from a step of another worker behind the same [`Gate`], a
 /// worker does not wait: that step holds the token its tasks need, and the thread ends on its own
 /// once they have run.
 ///
@@ -961,9 +963,11 @@ fn work(shared: Arc<Shared>) {
             step(&shared, &table, id, run, &flags, 0, LINES);
             continue;
         }
-        // a task that waits for work outside the worker still has steps to run, and memory that an
-        // engine outside it still reads must not be given back
-        if state.stop && state.waiting == 0 && state.pins == 0 {
+        // a task that waits for work outside the worker still has steps to run. Memory that an
+        // engine outside it still reads is not waited for: Core ML keeps a model's latest inputs
+        // for as long as the model lives, which can be longer than the worker
+        if state.stop && state.waiting == 0 {
+            orphan(&table, &mut state);
             break;
         }
         match shared.options.idle_clear {
@@ -981,6 +985,54 @@ fn work(shared: Arc<Shared>) {
             _ => drop(shared.wake.wait(state).unwrap_or_else(PoisonError::into_inner)),
         }
     }
+}
+
+/// Arrays whose worker has ended while an engine outside it still read their memory, by the number
+/// of their handle. Each is dropped when its handle goes ([`Handle`]'s drop).
+static ORPHANS: Mutex<BTreeMap<u64, Orphan>> = Mutex::new(BTreeMap::new());
+
+/// A pinned array that has outlived its worker.
+struct Orphan(#[allow(dead_code)] Array);
+
+// SAFETY: an array is not `Send` because MLX's graph and stream state belong to the thread that
+// built it. An orphan is an evaluated array (Core ML and Core AI are given evaluated arrays only)
+// whose worker thread has ended and dropped every other array: nothing else can reach it, and all
+// that is left to do with it is to drop it, which counts down shared references and gives its
+// buffer back to MLX's allocator, whose state is guarded by a lock of its own.
+unsafe impl Send for Orphan {}
+
+/// Moves the arrays still pinned in `table` to [`ORPHANS`] and marks the worker ended, under the
+/// lock of `state`: a handle dropped after this finds its array there, one dropped before was
+/// released by the worker already.
+fn orphan(table: &RefCell<Table>, state: &mut State) {
+    state.ended = true;
+    if state.pins == 0 {
+        return;
+    }
+    let mut table = table.borrow_mut();
+    let mut orphans = ORPHANS.lock().unwrap_or_else(PoisonError::into_inner);
+    table.retain(|&slot, entry| {
+        if !entry.pinned {
+            return true;
+        }
+        match entry.value.take().map(|value| value.downcast::<Array>().map(Rc::try_unwrap)) {
+            Some(Ok(Ok(array))) => {
+                orphans.insert(slot, Orphan(array));
+            }
+            // borrowed by a guard that was leaked: leaked with it
+            Some(Ok(Err(shared))) => std::mem::forget(shared),
+            Some(Err(other)) => std::mem::forget(other),
+            None => {}
+        }
+        state.pins -= 1;
+        false
+    });
+}
+
+/// Whether the array of handle `slot` has outlived its worker and is still there.
+#[cfg(test)]
+fn orphaned(slot: u64) -> bool {
+    ORPHANS.lock().unwrap_or_else(PoisonError::into_inner).contains_key(&slot)
 }
 
 /// Takes the task at the front of the most urgent line below `ceiling` out of its line, with its
@@ -1244,15 +1296,19 @@ impl<'a> Cx<'a> {
         self.keep(value, false)
     }
 
-    /// [`Cx::own`] for a value whose memory an engine outside the worker reads, such as an array
-    /// that Core ML reads in place. The engine holds the handle and drops it, on whatever thread,
-    /// once it is done with the memory; the value is then dropped on the worker as any other.
-    /// Until then the worker does not end: dropping the [`Worker`] waits for it. If the worker
-    /// thread ends otherwise, the value is leaked rather than dropped, so the memory stays valid.
+    /// [`Cx::own`] for an evaluated array whose memory an engine outside the worker reads, such
+    /// as an input that Core ML reads in place. The engine holds the handle and drops it, on
+    /// whatever thread, once it is done with the memory; the array is then dropped on the worker
+    /// as any other value.
+    ///
+    /// The worker does not wait for that to end. If it ends first, the arrays still pinned outlive
+    /// it ([`orphan`]): each is dropped when its handle goes, on the thread that drops the handle.
+    /// If the worker thread ends otherwise (a panic outside a step), they are leaked rather than
+    /// dropped, so the memory stays valid.
     #[cfg_attr(not(feature = "coreml"), allow(dead_code))]
-    pub(crate) fn pin<S: 'static>(&mut self, value: S) -> Owned<S> {
+    pub(crate) fn pin(&mut self, array: Array) -> Owned<Array> {
         self.shared.lock().pins += 1;
-        self.keep(value, true)
+        self.keep(array, true)
     }
 
     fn keep<S: 'static>(&mut self, value: S, pinned: bool) -> Owned<S> {
@@ -1779,15 +1835,19 @@ struct Handle {
 impl Drop for Handle {
     fn drop(&mut self) {
         let mut state = self.shared.lock();
-        // a worker that has ended took its values with it
-        if !state.ended {
-            state.releases.push(self.slot);
+        // a worker that has ended took its values with it, but for the pinned arrays it left
+        if state.ended {
             drop(state);
-            self.shared.wake.notify_one();
-            // a worker waiting for the token of its gate drops the value meanwhile
-            if let Some(gate) = &self.shared.gate {
-                gate.poke();
-            }
+            let orphan = ORPHANS.lock().unwrap_or_else(PoisonError::into_inner).remove(&self.slot);
+            drop(orphan);
+            return;
+        }
+        state.releases.push(self.slot);
+        drop(state);
+        self.shared.wake.notify_one();
+        // a worker waiting for the token of its gate drops the value meanwhile
+        if let Some(gate) = &self.shared.gate {
+            gate.poke();
         }
     }
 }
@@ -1822,58 +1882,48 @@ mod tests {
         }
     }
 
-    /// Notes the thread it is dropped on.
-    struct Noted(Sender<ThreadId>);
-
-    impl Drop for Noted {
-        fn drop(&mut self) {
-            let _ = self.0.send(thread::current().id());
-        }
-    }
-
-    /// A value pinned on `worker`, as Core ML's inputs are, and where it will be dropped.
-    fn pinned(worker: &Worker) -> (Owned<Noted>, Receiver<ThreadId>) {
-        let (dropped, on) = channel();
-        let mut value = Some(Noted(dropped));
-        let pin = worker.spawn_task(Priority::Normal, move |cx| Ok(Step::Done(cx.pin(value.take().unwrap()))));
-        (pin.wait().unwrap(), on)
+    /// An array pinned on `worker`, as Core ML's inputs are.
+    fn pinned(worker: &Worker) -> Owned<Array> {
+        let pin = worker.spawn_task(Priority::Normal, |cx| {
+            let array = Array::from_f32(&[1.0, 2.0], &[2])?;
+            array.eval()?;
+            Ok(Step::Done(cx.pin(array)))
+        });
+        pin.wait().unwrap()
     }
 
     #[test]
-    fn a_pinned_value_whose_handle_goes_on_another_thread_is_dropped_on_the_worker() {
+    fn a_pinned_array_whose_handle_goes_on_another_thread_is_dropped_on_the_worker() {
         let worker = Worker::spawn("pins").unwrap();
-        let here = worker.run(|| Ok(thread::current().id())).unwrap();
-        let (pin, on) = pinned(&worker);
+        let pin = pinned(&worker);
+        let slot = pin.handle.slot;
         assert_eq!(worker.pins(), 1);
         thread::spawn(move || drop(pin)).join().unwrap();
-        assert_eq!(on.recv().unwrap(), here);
         // the count is settled before the next step
         worker.run(|| Ok(())).unwrap();
         assert_eq!(worker.pins(), 0);
+        drop(worker);
+        // released while the worker ran, not left behind at its end
+        assert!(!orphaned(slot));
     }
 
     #[test]
-    fn dropping_a_worker_waits_for_its_pinned_values() {
+    fn dropping_a_worker_does_not_wait_for_its_pinned_arrays() {
         let worker = Worker::spawn("pins at the end").unwrap();
-        let here = worker.run(|| Ok(thread::current().id())).unwrap();
-        let (pin, on) = pinned(&worker);
-        let (release, released) = channel::<()>();
-        let holder = thread::spawn(move || {
-            released.recv().unwrap();
-            drop(pin);
-        });
+        let pin = pinned(&worker);
+        let slot = pin.handle.slot;
+        assert_eq!(worker.pins(), 1);
+        // an engine outside the worker still reads the array's memory, and the worker ends anyway
         let (ended, has_ended) = channel::<()>();
         let dropper = thread::spawn(move || {
             drop(worker);
             ended.send(()).unwrap();
         });
-        // an engine outside the worker still reads the value's memory: the worker does not end
-        assert!(has_ended.recv_timeout(Duration::from_millis(200)).is_err());
-        release.send(()).unwrap();
-        has_ended.recv().unwrap();
-        // dropped on the worker, not leaked
-        assert_eq!(on.recv().unwrap(), here);
-        holder.join().unwrap();
+        has_ended.recv_timeout(Duration::from_secs(30)).expect("dropping the worker waited for its pinned array");
         dropper.join().unwrap();
+        // the array is kept past the worker, and dropped with its handle on another thread
+        assert!(orphaned(slot));
+        thread::spawn(move || drop(pin)).join().unwrap();
+        assert!(!orphaned(slot));
     }
 }

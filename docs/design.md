@@ -352,7 +352,9 @@ Issues other projects hit, and what is done about each here:
      at once; Core ML has no way to stop a prediction, so the prediction runs to its end and lets
      go of what it was given then. Arrays never leave the worker: Core ML gets memory and gives
      memory back, and the arrays it reads are pinned on the worker (`Cx::pin`) until it lets go of
-     them, from whatever thread; dropping the worker waits for that.
+     them, from whatever thread. Dropping the worker does not wait for that: the arrays still
+     pinned then outlive it and are dropped when Core ML lets go of them, on Core ML's thread
+     (#17; see milestone 6).
    - Threads. A `Model` is `Send` and `Sync`. Core ML's synchronous prediction is not thread-safe
      (WWDC23, "Improve Core ML integration with async prediction",
      developer.apple.com/videos/play/wwdc2023/10049), so the runtime layer serializes those of one
@@ -440,13 +442,18 @@ Issues other projects hit, and what is done about each here:
        front of Core ML (next) needs its limit in flight for that, not only its order.
      - A model keeps its latest inputs. From a model's second prediction on, Core ML keeps the
        inputs of its latest prediction until the next prediction or until the model goes, on both
-       units; the pins of those inputs stay on the worker until then, and dropping the worker
-       waits for them. The `ane_` prediction test kept a clone of its model across two predictions on
-       short-lived workers and never ended; it now loads a model per prediction. A long-lived
-       worker that predicts in a loop holds one prediction's inputs too many, which is harmless.
-   - Next, in this order: a worker whose drop does not wait for the inputs Core ML keeps for a
-     model that outlives it (#17: the pins go to the model rather than the worker, or are
-     released with a copy, and a bounded wait reports what is left); IOSurface-backed Float16 buffers (`MLMultiArray(pixelBuffer:shape:)`,
+       units. The pins of those inputs stayed on the worker until then, and dropping the worker
+       waited for them: a test that kept a clone of its model across two predictions on
+       short-lived workers never ended (#17). Now a worker that is dropped leaves the arrays still
+       pinned behind: they outlive its thread, in a table of the library, and each is dropped when
+       Core ML lets go of it, on Core ML's thread. That is safe because such an array is evaluated
+       and nothing else can reach it once its worker has ended; dropping it only counts down
+       references and gives its buffer back to MLX's allocator, which has a lock of its own. The
+       memory comes back as before, at the model's next prediction or when it goes. The tests keep
+       one model across predictions on short-lived workers again, on the CPU in CI and on the
+       Neural Engine by hand. A long-lived worker that predicts in a loop holds one prediction's
+       inputs too many, which is harmless.
+   - Next, in this order: IOSurface-backed Float16 buffers (`MLMultiArray(pixelBuffer:shape:)`,
      `kCVPixelFormatType_OneComponent16Half`) as inputs and output backings, wrapped by MLX at the
      surface's base address, kept only if the measurement shows that they beat page-aligned host
      memory on the Neural Engine; a lane in front of Core ML that orders Neural Engine requests by
