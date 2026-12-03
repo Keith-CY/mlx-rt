@@ -487,6 +487,11 @@ impl PagedCache {
         self.blocks.evict(count)
     }
 
+    /// How many times a block has lost its name so far (taken by an allocation, or evicted).
+    pub fn forgotten(&self) -> u64 {
+        self.blocks.forgotten()
+    }
+
     /// The cached blocks that would be evicted first.
     pub fn oldest_cached(&self, count: usize) -> Vec<(u32, BlockName)> {
         self.blocks.oldest_cached(count)

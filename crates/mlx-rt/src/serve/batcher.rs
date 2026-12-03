@@ -121,7 +121,8 @@ pub struct BatcherOptions {
     pub max_sequences: usize,
     /// How many tokens a step reads: [`ChunkSize::default`], a target of 300 ms
     pub step: ChunkSize,
-    /// Blocks made at the start; the pools double when they are full, up to `max_blocks`
+    /// Blocks made at the start; when they are all held the pools grow by a quarter (at least
+    /// what the step needs), up to `max_blocks`, and shrink back when the batcher is idle
     pub blocks: u32,
     pub max_blocks: u32,
     /// For models with per-sequence state (hybrid models): a snapshot of the state is kept every
@@ -144,6 +145,12 @@ pub struct BatcherOptions {
     /// asked to) when other holders or the system's memory pressure need the memory, and the pools
     /// shrink when blocks are given back.
     pub budget: Option<MemoryBudget>,
+    /// The most bytes kept for later requests: cached blocks (of finished or preempted requests'
+    /// prompts and outputs) and the snapshots of state. Beyond it the least recently used go,
+    /// with their snapshots, after every step. `None` (the default): kept until the blocks are
+    /// needed or the budget asks for them back. With a budget, what is kept is also given back
+    /// whenever the budget's total is over its limit (snapshots are made without asking it).
+    pub cache_limit: Option<usize>,
     /// Where named blocks go when they leave memory (evicted, given back to the budget, or still
     /// cached when the batcher ends), to be read back for a request that starts the same way, even
     /// after a restart, with the same model. Off by default: prompts become files.
@@ -162,6 +169,7 @@ impl Default for BatcherOptions {
             mixed: true,
             hook: None,
             budget: None,
+            cache_limit: None,
             disk: None,
         }
     }
@@ -500,6 +508,9 @@ struct Engine {
     free_slots: Vec<u32>,
     /// The state at the end of a named block, for models with per-sequence state
     snapshots: HashMap<BlockName, Vec<Array>>,
+    /// The cache's [`PagedCache::forgotten`] when the snapshots were last matched to its names
+    snapshots_checked: u64,
+    cache_limit: Option<usize>,
     stats: BatchStats,
     priority: Option<Priority>,
     /// The pools, the cached prefixes and the snapshots, in the budget
@@ -615,6 +626,8 @@ impl Engine {
             waiting: Vec::new(),
             free_slots: (0..slots).rev().collect(),
             snapshots: HashMap::new(),
+            snapshots_checked: 0,
+            cache_limit: options.cache_limit,
             stats: BatchStats::default(),
             priority: None,
             account,
@@ -669,7 +682,7 @@ impl Engine {
             }
             // idle with pools much larger than what is in them: give the rest back
             let floor = (self.cache.used() as u32).max(self.initial_blocks);
-            if self.cache.capacity() > 2 * floor {
+            if self.cache.capacity() > floor + floor / 4 + 16 {
                 self.compact(floor)?;
                 self.publish(inbox);
             }
@@ -1129,11 +1142,14 @@ impl Engine {
             let mut refused = false;
             if capacity < self.max_blocks {
                 let per_block = self.cache.bytes_per_block();
-                let mut grown = (capacity * 2).min(self.max_blocks);
+                let missing = (needed - self.running[index].table.len()) as u32;
+                // by a quarter, in multiples of 16: a pool at most a fifth larger than the most
+                // blocks held at once, where doubling left it up to twice as large
+                let mut grown = (capacity + (capacity / 4).max(missing)).div_ceil(16) * 16;
+                grown = grown.min(self.max_blocks);
                 if let Some(account) = &self.account {
                     if !account.fits((grown - capacity) as usize * per_block) {
-                        // not twice as large, then: what this sequence needs now
-                        let missing = (needed - self.running[index].table.len()) as u32;
+                        // not a quarter larger, then: what this sequence needs now
                         grown = (capacity + missing).min(self.max_blocks);
                     }
                 }
@@ -1499,6 +1515,7 @@ impl Engine {
             sequence.send(Event::End(finish));
         }
         self.prune_snapshots();
+        self.trim();
         Ok(())
     }
 
@@ -1510,12 +1527,50 @@ impl Engine {
         }
     }
 
-    /// Forgets the snapshots of blocks the cache no longer has.
+    /// Forgets the snapshots of blocks the cache no longer has: a cached block taken by an
+    /// allocation loses its name, and its snapshot is of no use from then on.
     fn prune_snapshots(&mut self) {
-        if self.snapshots.len() > 2 * self.cache.capacity() as usize {
+        let forgotten = self.cache.forgotten();
+        if forgotten != self.snapshots_checked {
             let cache = &self.cache;
             self.snapshots.retain(|name, _| cache.contains(name));
+            self.snapshots_checked = forgotten;
         }
+    }
+
+    /// Bytes kept for later requests: the cached blocks and the snapshots.
+    fn kept_bytes(&self) -> usize {
+        self.cache.cached() * self.cache.bytes_per_block() + self.snapshots.values().map(|s| bytes_of(s)).sum::<usize>()
+    }
+
+    /// Gives back the least recently used cached blocks and their snapshots: what is kept beyond
+    /// [`BatcherOptions::cache_limit`], and as much as the budget's total is over its limit. The
+    /// blocks go back to the pools' free blocks; the pools shrink when the batcher is idle or the
+    /// budget asks.
+    fn trim(&mut self) {
+        let per_block = self.cache.bytes_per_block();
+        if let Some(limit) = self.cache_limit {
+            let mut kept = self.kept_bytes();
+            while kept > limit {
+                let Some((_, name)) = self.cache.evict(1).pop() else { break };
+                kept = kept.saturating_sub(per_block);
+                if let Some(snapshot) = self.snapshots.remove(&name) {
+                    kept = kept.saturating_sub(bytes_of(&snapshot));
+                }
+            }
+        }
+        let held = self.held_bytes();
+        let Some(account) = &self.account else { return };
+        account.set(held);
+        let mut over = account.excess();
+        // only the snapshots free memory at once; the blocks stay in the pools until they shrink
+        while over > 0 {
+            let Some((_, name)) = self.cache.evict(1).pop() else { break };
+            if let Some(snapshot) = self.snapshots.remove(&name) {
+                over = over.saturating_sub(bytes_of(&snapshot));
+            }
+        }
+        self.snapshots_checked = self.cache.forgotten();
     }
 
     /// Bytes the batcher holds on purpose: the pools and the snapshots.

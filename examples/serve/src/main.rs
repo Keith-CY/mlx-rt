@@ -4,6 +4,7 @@
 //! ```text
 //! mlx-rt-serve --model <directory> [--host 127.0.0.1] [--port 8080] [--name <model id>]
 //!              [--max-sequences 16] [--block-size 32]
+//!              [--memory-budget <GiB>] [--prefix-cache <GiB>]
 //! ```
 //!
 //! The model directory is a Qwen3.5 checkpoint in MLX's format (`mlx-community/Qwen3.5-9B-4bit`
@@ -11,6 +12,14 @@
 //! `tokenizer_config.json`. `--model` may instead be one `.safetensors` file whose metadata has
 //! the configuration (the small test model of `examples/qwen35/tests/reference`), with
 //! `--tokenizer <directory>` for the text files.
+//!
+//! Memory: the weights, the KV pools, the cached prefixes and the snapshots of state are counted
+//! in a [`MemoryBudget`] of `--memory-budget` GiB, by default the working set the GPU recommends
+//! (about two thirds to three quarters of the machine's memory), which follows the system's
+//! memory pressure; `off` sets none. Of it, at most `--prefix-cache` GiB (by default an eighth of
+//! the budget) is kept for later requests: blocks of finished requests and snapshots of the
+//! state, the least recently used given back first; `off` keeps them until the budget needs
+//! them.
 //!
 //! Endpoints: `GET /v1/models`, `POST /v1/completions`, `POST /v1/chat/completions`, `GET
 //! /health`, and `GET /v1/stats` with the batcher's counters (blocks, bytes of the pools). Both generation endpoints stream with `"stream": true` (server-sent events, ended by
@@ -30,8 +39,8 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use mlx_rt::serve::{BatchHandle, Batcher, BatcherOptions, Finish, Request as Generate, Sampling};
-use mlx_rt::{load_safetensors, Error, Parameters, Params, Priority, QuantizationConfig, Worker};
+use mlx_rt::serve::{BatchHandle, Batcher, BatcherOptions, Finish, MemoryBudget, Request as Generate, Sampling};
+use mlx_rt::{load_safetensors, memory, Error, Parameters, Params, Priority, QuantizationConfig, Worker};
 use qwen35::model::{Config, Model};
 use qwen35::served::Served;
 use serde_json::{json, Value};
@@ -47,6 +56,23 @@ struct Options {
     name: Option<String>,
     max_sequences: usize,
     block_size: i32,
+    /// Bytes; `None` for no budget
+    memory_budget: Option<usize>,
+    /// Bytes; `None` for no limit of its own
+    prefix_cache: Option<usize>,
+}
+
+const GIB: f64 = (1u64 << 30) as f64;
+
+/// A size in GiB, or `off`.
+fn gib(flag: &str, value: &str) -> Result<Option<usize>, Failure> {
+    if value == "off" {
+        return Ok(None);
+    }
+    match value.parse::<f64>() {
+        Ok(gib) if gib > 0.0 && gib.is_finite() => Ok(Some((gib * GIB) as usize)),
+        _ => Err(format!("{flag} is a number of GiB above 0, or off").into()),
+    }
 }
 
 fn options() -> Result<Options, Failure> {
@@ -58,7 +84,10 @@ fn options() -> Result<Options, Failure> {
         name: None,
         max_sequences: BatcherOptions::default().max_sequences,
         block_size: BatcherOptions::default().block_size,
+        memory_budget: None,
+        prefix_cache: None,
     };
+    let (mut budget, mut prefix) = (None, None);
     let mut args = std::env::args().skip(1);
     while let Some(flag) = args.next() {
         let mut value = || args.next().ok_or(format!("{flag} needs a value"));
@@ -70,12 +99,23 @@ fn options() -> Result<Options, Failure> {
             "--name" => parsed.name = Some(value()?),
             "--max-sequences" => parsed.max_sequences = value()?.parse()?,
             "--block-size" => parsed.block_size = value()?.parse()?,
+            "--memory-budget" => budget = Some(gib(&flag, &value()?)?),
+            "--prefix-cache" => prefix = Some(gib(&flag, &value()?)?),
             other => return Err(format!("unknown argument {other}; see the top of src/main.rs").into()),
         }
     }
     if parsed.model.as_os_str().is_empty() {
         return Err("--model <directory> is needed".into());
     }
+    parsed.memory_budget = match budget {
+        Some(given) => given,
+        // no budget on a device that recommends none
+        None => memory::recommended_working_set().ok().filter(|&bytes| bytes > 0),
+    };
+    parsed.prefix_cache = match prefix {
+        Some(given) => given,
+        None => parsed.memory_budget.map(|budget| budget / 8),
+    };
     Ok(parsed)
 }
 
@@ -101,6 +141,7 @@ struct State {
     text: Text,
     name: String,
     created: u64,
+    budget: Option<MemoryBudget>,
 }
 
 fn now() -> u64 {
@@ -124,18 +165,35 @@ fn run() -> Result<(), Failure> {
     let worker = Worker::spawn("serve")?;
     let path = options.model.clone();
     let model = worker.own(move || Served::new(load(&path)?))?;
+    let budget = options.memory_budget.map(MemoryBudget::new);
+    // the budget follows the system's memory pressure for as long as the server runs
+    let _pressure = budget.as_ref().map(MemoryBudget::watch_system_pressure).transpose()?;
     let batcher = Batcher::spawn(
         &worker,
         model,
-        BatcherOptions { max_sequences: options.max_sequences, block_size: options.block_size, ..Default::default() },
+        BatcherOptions {
+            max_sequences: options.max_sequences,
+            block_size: options.block_size,
+            budget: budget.clone(),
+            cache_limit: options.prefix_cache,
+            ..Default::default()
+        },
     )?;
     let name = options.name.clone().unwrap_or_else(|| {
         let model = options.model.canonicalize().unwrap_or(options.model.clone());
         model.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "model".into())
     });
-    let state = Arc::new(State { batcher, block_size: options.block_size, text, name, created: now() });
+    let state = Arc::new(State { batcher, block_size: options.block_size, text, name, created: now(), budget });
     let server = Server::http((options.host.as_str(), options.port)).map_err(|e| format!("listening: {e}"))?;
-    eprintln!("mlx-rt-serve: {} on http://{}:{}", state.name, options.host, options.port);
+    let shown = |bytes: Option<usize>| bytes.map_or("off".to_string(), |b| format!("{:.1} GiB", b as f64 / GIB));
+    eprintln!(
+        "mlx-rt-serve: {} on http://{}:{} (memory budget {}, prefix cache {})",
+        state.name,
+        options.host,
+        options.port,
+        shown(options.memory_budget),
+        shown(options.prefix_cache)
+    );
     for request in server.incoming_requests() {
         let state = state.clone();
         std::thread::spawn(move || handle(&state, request));
@@ -174,6 +232,9 @@ fn handle(state: &State, mut request: Request) {
                     "cached_tokens": stats.cached_tokens, "preempted": stats.preempted,
                     "pool_bytes": stats.bytes, "block_size": state.block_size,
                     "snapshots": stats.snapshots, "snapshot_bytes": stats.snapshot_bytes,
+                    "budget_bytes": state.budget.as_ref().map(MemoryBudget::limit),
+                    "budget_held_bytes": state.budget.as_ref().map(MemoryBudget::held),
+                    "mlx_active_bytes": memory::active().ok(), "mlx_cache_bytes": memory::cache().ok(),
                 }),
             )
         }

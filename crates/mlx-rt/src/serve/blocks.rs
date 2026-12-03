@@ -19,6 +19,8 @@ pub(crate) struct Blocks {
     /// The tick under which a cached block is in `cached`
     tick_of: Vec<u64>,
     tick: u64,
+    /// How many times a block lost its name (taken by an allocation, or evicted)
+    forgotten: u64,
 }
 
 impl Blocks {
@@ -31,6 +33,7 @@ impl Blocks {
             cached: BTreeMap::new(),
             tick_of: Vec::new(),
             tick: 0,
+            forgotten: 0,
         };
         blocks.grow(capacity);
         blocks
@@ -201,9 +204,16 @@ impl Blocks {
         self.cached.values().take(count).filter_map(|&block| Some((block, self.names[block as usize]?))).collect()
     }
 
+    /// How many times a block has lost its name so far: what changes when something keyed by
+    /// the names of blocks may have to be forgotten too.
+    pub fn forgotten(&self) -> u64 {
+        self.forgotten
+    }
+
     fn unname(&mut self, block: u32) -> Option<BlockName> {
         let name = self.names[block as usize].take()?;
         self.by_name.remove(&name);
+        self.forgotten += 1;
         Some(name)
     }
 }

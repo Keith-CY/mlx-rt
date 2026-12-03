@@ -306,6 +306,12 @@ impl Account {
         Grant::Wait(wait)
     }
 
+    /// How far every account together is over the limit now: 0 when under it.
+    pub fn excess(&self) -> usize {
+        let state = self.budget.lock();
+        state.held().saturating_sub(state.limit)
+    }
+
     /// Whether `bytes` more would fit under the limit now, without asking anyone.
     pub fn fits(&self, bytes: usize) -> bool {
         let state = self.budget.lock();
