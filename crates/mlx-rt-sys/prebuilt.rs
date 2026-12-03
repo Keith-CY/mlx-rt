@@ -4,8 +4,8 @@
 //!
 //! An archive holds `lib/libmlx.a`, `lib/libmlxc.a`, `lib/mlx.metallib`, the generated
 //! `bindings.rs` and `MANIFEST`. It is named by this library's version, MLX's commit, the
-//! features it was built with and the deployment target:
-//! `mlx-rt-core-0.0.1-mlx-cfc675e9e59c-coreml-macos14.0-arm64.tar.gz`. Its `MANIFEST` also has a
+//! features it was built with and the deployment target (14.0 unless `MACOSX_DEPLOYMENT_TARGET`
+//! says otherwise): `mlx-rt-core-0.0.1-mlx-cfc675e9e59c-coreml-macos14.0-arm64.tar.gz`. Its `MANIFEST` also has a
 //! digest of what the build of the core depends on in this repository (`patches/`, `runtime/`
 //! and the build script), which must equal the digest of the source being built: an archive of
 //! the same version built from other patches is not used.
@@ -29,9 +29,9 @@ pub struct Key {
     pub mlx_commit: String,
     pub coreml: bool,
     pub digest: String,
+    /// The macOS the core is built for, such as `14.0`
+    pub deployment: String,
 }
-
-pub const TARGET: &str = "macos14.0-arm64";
 
 impl Key {
     pub fn features(&self) -> &'static str {
@@ -42,6 +42,11 @@ impl Key {
         }
     }
 
+    /// The target of the archive's name and `MANIFEST`: `macos14.0-arm64`.
+    pub fn target(&self) -> String {
+        format!("macos{}-arm64", self.deployment)
+    }
+
     /// The archive's file name.
     pub fn archive(&self) -> String {
         format!(
@@ -49,7 +54,7 @@ impl Key {
             self.version,
             &self.mlx_commit[..12.min(self.mlx_commit.len())],
             self.features(),
-            TARGET
+            self.target()
         )
     }
 
@@ -60,7 +65,7 @@ impl Key {
             self.version,
             self.mlx_commit,
             self.features(),
-            TARGET,
+            self.target(),
             self.digest
         )
     }
