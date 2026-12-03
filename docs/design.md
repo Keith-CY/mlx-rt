@@ -1518,6 +1518,30 @@ by 10's upgrade job).
   endpoint including streaming, and survives clients that disconnect mid-stream; the harness runs
   against it at 4 clients for a few seconds and writes a well-formed report. Real Mac: everything
   measured above, by hand, with the public weights. Size: L.
+- Partly done. `examples/serve` (binary `mlx-rt-serve`): the OpenAI-compatible server on the
+  batcher, with Qwen3.5 text only; chat templates through minijinja with its Python-compatible
+  methods, tokenizers from the `tokenizers` crate, streaming as server-sent events in chunked
+  transfer encoding. `tools/bench`: the harness (`bench.py`) and the Swift server
+  (`swift-server`, on mlx-swift-lm 3.33.0, which has no batched generation, so it runs one request
+  at a time). CI builds the server in the size profile, copies it alone into an empty directory,
+  runs every endpoint and a client that disconnects mid-stream against the small model, and runs
+  the harness's smoke workload against it.
+  - First machine, Apple M6 32 GB, results in `docs/bench.md`. Met: prefill (1.05 times), time to
+    first token under concurrency (809 ms at the 95th percentile against 24.5 s), throughput at
+    4 clients (1.03 times), start-up to the first token (0.34 times mlx-lm's, 0.73 times the
+    Swift server's). Missed and published: decode (0.97 times the Swift server's), throughput at
+    8 clients (1.12 times, with time per output token 1.47 times), prefix reuse in absolute time
+    (176 ms against 158 ms; the ratio, 0.08, is met), peak memory (23.1 GiB against 12.2 GiB:
+    no memory budget is set, so finished requests' blocks and state snapshots stay cached), size
+    against the Swift server (0.74 times; against mlx-lm's environment 0.058 times, met). The
+    correctness gate passes under milestone 4's rule; one of three answers differs at a token
+    whose two best scores are one bfloat16 step apart.
+  - What the first run found: `mlx-rt-sys` fixed MLX's deployment target at macOS 14.0, and MLX
+    builds its kernels for the GPU's neural accelerators (M5 and later) only for 26.2 or later.
+    Prefill was 304 tok/s against mlx-lm's 950 until the build honored
+    `MACOSX_DEPLOYMENT_TARGET` (default still 14.0), then 1155.
+  - Not done: the Gemma 4 model with vision (workload 5) and its gate; the second machine (Max
+    or Ultra).
 
 The order is the order of dependence: 9's paged kernel is written with 8a and its batched RoPE is
 8c's; 11 needs 8b and 8c for its second model, 9 for every concurrent workload and 10 for its

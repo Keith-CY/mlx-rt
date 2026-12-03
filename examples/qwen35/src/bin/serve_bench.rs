@@ -2,7 +2,7 @@
 //! several sequences at once.
 //!
 //! ```text
-//! serve_bench <model directory> [all|throughput|arrival|prefix|blocks|mixed|alone] [--generate N] [--prompt N]
+//! serve_bench <model directory> [all|throughput|arrival|prefix|chunks|blocks|mixed|alone] [--generate N] [--prompt N]
 //! ```
 //!
 //! - `throughput`: 1, 2, 4, 8 and 16 requests submitted together, each with a prompt of `--prompt`
@@ -14,6 +14,8 @@
 //! - `prefix`: a prompt of 2048 tokens and a different end of 64, read cold and then with the 2048
 //!   found in the cache (a prefix of a hybrid model ends at a snapshot of the state, kept every
 //!   16 blocks by default), and the same prompt again; and the snapshots' memory.
+//! - `chunks`: `throughput` at 1 and 4 requests with prompt chunks of a fixed 256, 512, 1024 and
+//!   2048 tokens, against the default time target.
 //! - `blocks`: `throughput` at 8 requests with blocks of 16, 32 and 64 positions.
 //! - `mixed`: `throughput` with decoding and prompts in one forward pass per step, and in two.
 //! - `alone`: one sequence through the example's own engine (one cache buffer per sequence, the
@@ -250,6 +252,17 @@ fn main() -> Result<()> {
         throughput(&args, "one forward per step", BatcherOptions::default, &[4, 16])?;
         let two = || BatcherOptions { mixed: false, ..BatcherOptions::default() };
         throughput(&args, "two forwards per step", two, &[4, 16])?;
+    }
+    if all || args.what == "chunks" {
+        header();
+        for tokens in [256, 512, 1024, 2048] {
+            let label = format!("chunks of {tokens}");
+            let step = mlx_rt::ChunkSize::Fixed(tokens);
+            throughput(&args, &label, || BatcherOptions { step, ..BatcherOptions::default() }, &[1, 4])?;
+        }
+        let step = mlx_rt::ChunkSize::Fixed(2048);
+        let label = "chunks of 2048, no snapshots";
+        throughput(&args, label, || BatcherOptions { step, snapshot_every: None, ..BatcherOptions::default() }, &[1])?;
     }
     if all || args.what == "blocks" {
         header();

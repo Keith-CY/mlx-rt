@@ -1,0 +1,201 @@
+//! The server on the small model of the repository (random weights: the outputs are checked for
+//! shape, counts and determinism, not sense): every endpoint, streamed and not, and a client that
+//! goes away in the middle of a stream.
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+
+const MODEL: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../qwen35/tests/reference/tiny_bf16.safetensors");
+const TEXT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/tiny");
+
+struct Server {
+    child: Child,
+    port: u16,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn start(extra: &[&str]) -> Server {
+    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let child = Command::new(env!("CARGO_BIN_EXE_mlx-rt-serve"))
+        .args(["--model", MODEL, "--tokenizer", TEXT, "--name", "tiny", "--port", &port.to_string()])
+        .args(extra)
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let server = Server { child, port };
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(60) {
+        if let Ok((200, _)) = call(&server, "GET", "/v1/models", None) {
+            return server;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    panic!("the server did not start");
+}
+
+fn send(server: &Server, method: &str, path: &str, body: Option<&Value>) -> std::io::Result<TcpStream> {
+    let mut stream = TcpStream::connect(("127.0.0.1", server.port))?;
+    stream.set_read_timeout(Some(Duration::from_secs(60)))?;
+    let body = body.map(Value::to_string).unwrap_or_default();
+    write!(
+        stream,
+        "{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    )?;
+    Ok(stream)
+}
+
+/// Status and body of a request.
+fn call(server: &Server, method: &str, path: &str, body: Option<&Value>) -> std::io::Result<(u16, String)> {
+    let mut stream = send(server, method, path, body)?;
+    let mut response = String::new();
+    stream.read_to_string(&mut response)?;
+    let status = response.split_whitespace().nth(1).and_then(|s| s.parse().ok()).unwrap_or(0);
+    let (head, body) = response.split_once("\r\n\r\n").unwrap_or((&response, ""));
+    if head.to_ascii_lowercase().contains("transfer-encoding: chunked") {
+        return Ok((status, dechunk(body)));
+    }
+    Ok((status, body.to_string()))
+}
+
+/// The body of a response in chunked transfer encoding; every chunk is checked to end where
+/// its size says, and the body to end with the empty chunk.
+fn dechunk(mut rest: &str) -> String {
+    let mut body = String::new();
+    loop {
+        let (size, after) = rest.split_once("\r\n").expect("a chunk size line");
+        let size = usize::from_str_radix(size.trim(), 16).expect("a chunk size");
+        if size == 0 {
+            return body;
+        }
+        body.push_str(&after[..size]);
+        assert_eq!(&after[size..size + 2], "\r\n");
+        rest = &after[size + 2..];
+    }
+}
+
+fn post(server: &Server, path: &str, body: Value) -> (u16, Value) {
+    let (status, text) = call(server, "POST", path, Some(&body)).unwrap();
+    (status, serde_json::from_str(&text).unwrap_or_else(|e| panic!("{e}: {text}")))
+}
+
+/// The events of a streamed response, `[DONE]` as `Value::Null`.
+fn events(server: &Server, path: &str, body: Value) -> Vec<Value> {
+    let (status, text) = call(server, "POST", path, Some(&body)).unwrap();
+    assert_eq!(status, 200, "{text}");
+    text.split("\n\n")
+        .filter_map(|event| event.strip_prefix("data: "))
+        .map(|data| if data == "[DONE]" { Value::Null } else { serde_json::from_str(data).unwrap() })
+        .collect()
+}
+
+#[test]
+fn every_endpoint() {
+    let server = start(&[]);
+
+    let (status, models) = call(&server, "GET", "/v1/models", None).unwrap();
+    assert_eq!(status, 200);
+    let models: Value = serde_json::from_str(&models).unwrap();
+    assert_eq!(models["data"][0]["id"], "tiny");
+
+    // a completion: as many tokens as asked for, and the same text twice (greedy)
+    let ask = json!({"prompt": "hello", "max_tokens": 8, "temperature": 0, "ignore_eos": true});
+    let (status, first) = post(&server, "/v1/completions", ask.clone());
+    assert_eq!(status, 200, "{first}");
+    assert_eq!(first["object"], "text_completion");
+    assert_eq!(first["usage"]["prompt_tokens"], 5);
+    assert_eq!(first["usage"]["completion_tokens"], 8);
+    assert_eq!(first["usage"]["total_tokens"], 13);
+    assert_eq!(first["choices"][0]["finish_reason"], "length");
+    let (_, second) = post(&server, "/v1/completions", ask.clone());
+    assert_eq!(first["choices"][0]["text"], second["choices"][0]["text"]);
+
+    // token ids as the prompt: "hello" is these bytes
+    let ids = json!({"prompt": [104, 101, 108, 108, 111], "max_tokens": 8, "temperature": 0, "ignore_eos": true});
+    let (_, by_ids) = post(&server, "/v1/completions", ids);
+    assert_eq!(by_ids["choices"][0]["text"], first["choices"][0]["text"]);
+
+    // streamed: a chunk per token, the last with the finish reason and the usage, then [DONE]
+    let mut streamed = ask.clone();
+    streamed["stream"] = json!(true);
+    let chunks = events(&server, "/v1/completions", streamed);
+    assert_eq!(chunks.last(), Some(&Value::Null));
+    let data = &chunks[..chunks.len() - 1];
+    assert_eq!(data.len(), 9, "{data:?}");
+    let last = data.last().unwrap();
+    assert_eq!(last["choices"][0]["finish_reason"], "length");
+    assert_eq!(last["usage"]["completion_tokens"], 8);
+    let text: String = data.iter().map(|c| c["choices"][0]["text"].as_str().unwrap()).collect();
+    assert_eq!(text, first["choices"][0]["text"].as_str().unwrap());
+
+    // chat, with the template of tests/tiny
+    let chat = json!({
+        "messages": [{"role": "user", "content": "hi"}],
+        "max_tokens": 6, "temperature": 0, "ignore_eos": true
+    });
+    let (status, answer) = post(&server, "/v1/chat/completions", chat.clone());
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(answer["object"], "chat.completion");
+    assert_eq!(answer["choices"][0]["message"]["role"], "assistant");
+    // "<user>hi\n<assistant>"
+    assert_eq!(answer["usage"]["prompt_tokens"], 20);
+    assert_eq!(answer["usage"]["completion_tokens"], 6);
+    let mut chat_stream = chat;
+    chat_stream["stream"] = json!(true);
+    let chunks = events(&server, "/v1/chat/completions", chat_stream);
+    assert_eq!(chunks[0]["object"], "chat.completion.chunk");
+    assert_eq!(chunks[chunks.len() - 2]["usage"]["completion_tokens"], 6);
+    let text: String =
+        chunks[..chunks.len() - 1].iter().map(|c| c["choices"][0]["delta"]["content"].as_str().unwrap()).collect();
+    assert_eq!(text, answer["choices"][0]["message"]["content"].as_str().unwrap());
+
+    // sampling with a seed is repeatable too
+    let seeded = json!({"prompt": "hello", "max_tokens": 8, "temperature": 0.8, "seed": 7, "ignore_eos": true});
+    let (_, a) = post(&server, "/v1/completions", seeded.clone());
+    let (_, b) = post(&server, "/v1/completions", seeded);
+    assert_eq!(a["choices"][0]["text"], b["choices"][0]["text"]);
+
+    // what is wrong with a request is said, with 400
+    let (status, text) = call(&server, "POST", "/v1/completions", Some(&json!({"max_tokens": 3}))).unwrap();
+    assert_eq!(status, 400, "{text}");
+    let (status, _) = call(&server, "GET", "/v1/nothing", None).unwrap();
+    assert_eq!(status, 404);
+}
+
+#[test]
+fn a_client_that_goes_away_ends_its_request() {
+    // one sequence at a time: a request left running would hold up the next one
+    let server = start(&["--max-sequences", "1"]);
+    let long = json!({"prompt": "hello", "max_tokens": 100000, "temperature": 0, "ignore_eos": true, "stream": true});
+    let stream = send(&server, "POST", "/v1/completions", Some(&long)).unwrap();
+    let mut reader = BufReader::new(stream);
+    let mut seen = 0;
+    let mut line = String::new();
+    while seen < 5 {
+        line.clear();
+        assert!(reader.read_line(&mut line).unwrap() > 0, "the stream ended");
+        if line.starts_with("data: ") {
+            seen += 1;
+        }
+    }
+    drop(reader);
+
+    let start = Instant::now();
+    let (status, answer) = post(
+        &server,
+        "/v1/completions",
+        json!({"prompt": "hi", "max_tokens": 4, "temperature": 0, "ignore_eos": true}),
+    );
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(answer["usage"]["completion_tokens"], 4);
+    assert!(start.elapsed() < Duration::from_secs(20), "the next request waited {:?}", start.elapsed());
+}

@@ -209,6 +209,30 @@ jobs:
           bytes=$(sed -n 's/.*(\([0-9]*\) bytes embedded).*/\1/p' "$RUNNER_TEMP/run.txt" | head -1)
           echo "METALLIB_BYTES=$bytes" >> "$GITHUB_ENV"
 
+      # The reference engine of milestone 11 (examples/serve), built the same way: system
+      # libraries only, runs alone, and the benchmark harness drives it at 4 clients for a few
+      # seconds on the small model and writes a well-formed report
+      - name: Reference engine
+        run: |
+          cargo build --profile size -p serve
+          serve=target/size/mlx-rt-serve
+          ls -l "$serve"
+          outside=$(otool -L "$serve" | tail -n +2 | awk '{print $1}' | grep -v -E '^/(System|usr/lib)/' || true)
+          if [ -n "$outside" ]; then echo "linked outside the system: $outside"; exit 1; fi
+          mkdir -p "$RUNNER_TEMP/engine"
+          cp "$serve" "$RUNNER_TEMP/engine/mlx-rt-serve"
+          python3 -m venv "$RUNNER_TEMP/bench"
+          "$RUNNER_TEMP/bench/bin/pip" install --quiet tokenizers
+          "$RUNNER_TEMP/bench/bin/python" tools/bench/bench.py run --server serve --workloads smoke --runs 2 \
+            --model "$RUNNER_TEMP/model.safetensors" --tokenizer examples/serve/tests/tiny --out "$RUNNER_TEMP/bench-out" \
+            --command "$RUNNER_TEMP/engine/mlx-rt-serve --model {model} --tokenizer $PWD/examples/serve/tests/tiny --port {port}"
+          jq -e '.workloads.smoke.tok_s.median > 0 and (.notes | length == 0)' "$RUNNER_TEMP/bench-out/serve.json"
+          {
+            echo "### examples/serve: $(stat -f %z "$serve") bytes"
+            echo
+            "$RUNNER_TEMP/bench/bin/python" tools/bench/bench.py table "$RUNNER_TEMP/bench-out"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
       - name: Size
         run: |
           {

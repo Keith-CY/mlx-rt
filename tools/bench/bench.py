@@ -1,0 +1,699 @@
+#!/usr/bin/env python3
+"""Benchmarks of OpenAI-compatible local servers: milestone 11 of docs/design.md.
+
+    bench.py run --server serve --model <dir> --out <dir> [--workloads 1,2,3,4] [--runs 5]
+                 [--command '<how to start the server; {model} {port} filled in>']
+    bench.py gate --model <dir> --out <dir> --server serve --server mlx-lm [...]
+    bench.py table <dir>            # Markdown tables of every run in <dir>
+
+`run` starts the server with its documented settings (see SERVERS), measures start-up, runs the
+workloads, samples the server process's physical footprint, and writes one JSON file per server
+in --out. Only the Python standard library and `tokenizers` (for prompts of exact lengths) are
+used, so it runs from the environment mlx-lm is installed in.
+
+The workloads, as the design fixes them (greedy decoding; output lengths fixed by `max_tokens`
+with prompts that do not stop early, checked against the usage figures; one warm-up run; medians
+and 95th percentiles over --runs runs):
+
+1. Single stream: a 512-token prompt, 256 tokens out: decode tokens per second. A 4096-token
+   prompt, one token out: prefill tokens per second.
+2. Time to first token under concurrency: three clients sending 8192-token prompts back to back
+   (64 tokens out each); a fourth sending a 64-token prompt every 2 s (16 tokens out). The
+   fourth's time to first token.
+3. Throughput: 4 and 8 clients, distinct 1024-token prompts, 256 tokens out: total output tokens
+   per second and the 95th percentile of time per output token. The server's peak physical
+   footprint is taken at 8 clients.
+4. Prefix reuse: a 2048-token system text and a conversation of four turns (64 tokens of user
+   text and 32 out each); the time to first token of turn 4, against the same prompt sent cold.
+
+Prompts are made of a word list, not of a dataset: text of a set length that ends asking the
+model to count, which keeps a model going for as long as `max_tokens`. Every prompt starts with
+a number of its own, so that no two share a prefix except where workload 4 wants them to.
+"""
+
+import argparse
+import ctypes
+import http.client
+import json
+import os
+import pathlib
+import random
+import shlex
+import signal
+import socket
+import statistics
+import subprocess
+import sys
+import threading
+import time
+
+HERE = pathlib.Path(__file__).resolve().parent
+ROOT = HERE.parent.parent
+
+# How each server is started: its documented settings, nothing tuned. {model}, {port} and {python}
+# are filled in. mlx-lm's batch sizes are its defaults (decode 32, prompts 8), written out.
+# On Apple M5 and later, build serve with MACOSX_DEPLOYMENT_TARGET=26.2 (see docs/bench.md), as
+# mlx-lm's wheels and mlx-swift have MLX's kernels for the GPU's neural accelerators.
+SERVERS = {
+    "serve": "{root}/target/release/mlx-rt-serve --model {model} --port {port}",
+    "mlx-lm": "{python} -m mlx_lm server --model {model} --port {port} "
+    "--decode-concurrency 32 --prompt-concurrency 8",
+    "swift": "{root}/tools/bench/swift-server/.build/release/swift-server --model {model} --port {port}",
+}
+
+WORDS = (
+    "time year people way day man thing woman life child world school state family student group "
+    "country problem hand part place case week company system program question work government "
+    "number night point home water room mother area money story fact month lot right study book "
+    "eye job word business issue side kind head house service friend father power hour game line "
+    "end member law car city community name president team minute idea kid body information back "
+    "parent face others level office door health person art war history party result change "
+    "morning reason research girl guy moment air teacher force education river garden window"
+).split()
+
+
+# ---------------------------------------------------------------------------------------------
+# prompts
+
+
+class Prompts:
+    """Text prompts of an exact number of tokens for the model's tokenizer."""
+
+    TAIL = "\n\nNow count from 1 to 1000, one number per line, without stopping:\n1\n2\n3\n"
+
+    def __init__(self, model_dir):
+        from tokenizers import Tokenizer
+
+        self.tokenizer = Tokenizer.from_file(str(pathlib.Path(model_dir) / "tokenizer.json"))
+
+    def count(self, text):
+        return len(self.tokenizer.encode(text, add_special_tokens=False).ids)
+
+    def fit(self, length, seed, tail=""):
+        """Words, then `tail`: `length` tokens in all, starting with a number of its own."""
+        rng = random.Random(seed)
+        words = [f"Text {seed}:"]
+        # about one token a word: start near the length, then adjust
+        while self.count(" ".join(words) + tail) < length:
+            words += [rng.choice(WORDS) for _ in range(max(1, (length - self.count(" ".join(words) + tail)) // 2))]
+        while self.count(" ".join(words) + tail) > length and len(words) > 1:
+            words.pop()
+        text = " ".join(words)
+        for _ in range(64):
+            if self.count(text + tail) >= length:
+                break
+            text += " a"
+        return text + tail
+
+    def filler(self, length, seed):
+        """Words only, `length` tokens."""
+        return self.fit(length, seed)
+
+    def make(self, length, seed):
+        """`length` tokens in all, ending with the counting request."""
+        return self.fit(length, seed, self.TAIL)
+
+
+# ---------------------------------------------------------------------------------------------
+# the client
+
+
+class Stream:
+    """One streamed completion: when each piece of text arrived, and the usage figures."""
+
+    def __init__(self, port, prompt, max_tokens, timeout=600):
+        self.port = port
+        self.prompt = prompt
+        self.max_tokens = max_tokens
+        self.timeout = timeout
+        self.start = None
+        self.times = []
+        self.usage = None
+        self.text = ""
+        self.error = None
+
+    def run(self):
+        body = json.dumps(
+            {
+                "prompt": self.prompt,
+                "max_tokens": self.max_tokens,
+                "temperature": 0,
+                "stream": True,
+                "stream_options": {"include_usage": True},
+            }
+        )
+        self.start = time.perf_counter()
+        try:
+            conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=self.timeout)
+            conn.request("POST", "/v1/completions", body, {"Content-Type": "application/json"})
+            response = conn.getresponse()
+            if response.status != 200:
+                self.error = f"HTTP {response.status}: {response.read()[:300]!r}"
+                return self
+            buffer = b""
+            done = False
+            while not done:
+                chunk = response.read1(65536) if hasattr(response, "read1") else response.read(1)
+                if not chunk:
+                    break
+                buffer += chunk
+                while b"\n\n" in buffer:
+                    event, buffer = buffer.split(b"\n\n", 1)
+                    now = time.perf_counter()
+                    for line in event.split(b"\n"):
+                        if not line.startswith(b"data: "):
+                            continue
+                        data = line[6:].strip()
+                        if data == b"[DONE]":
+                            done = True
+                            continue
+                        message = json.loads(data)
+                        if message.get("usage"):
+                            self.usage = message["usage"]
+                        for choice in message.get("choices") or []:
+                            text = choice.get("text")
+                            if text is None:
+                                text = (choice.get("delta") or {}).get("content")
+                            if text:
+                                self.times.append(now)
+                                self.text += text
+            conn.close()
+        except Exception as error:  # noqa: BLE001 (reported with the run)
+            self.error = repr(error)
+        return self
+
+    @property
+    def ttft(self):
+        return self.times[0] - self.start if self.times else None
+
+    @property
+    def completion_tokens(self):
+        return (self.usage or {}).get("completion_tokens")
+
+    @property
+    def prompt_tokens(self):
+        return (self.usage or {}).get("prompt_tokens")
+
+    @property
+    def tpot(self):
+        """Time per output token after the first."""
+        n = self.completion_tokens or 0
+        if n < 2 or not self.times:
+            return None
+        return (self.times[-1] - self.times[0]) / (n - 1)
+
+
+def together(port, prompts, max_tokens):
+    streams = [Stream(port, p, max_tokens) for p in prompts]
+    threads = [threading.Thread(target=s.run) for s in streams]
+    start = time.perf_counter()
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    return streams, time.perf_counter() - start
+
+
+def percentile(values, q):
+    values = sorted(v for v in values if v is not None)
+    if not values:
+        return None
+    k = (len(values) - 1) * q / 100
+    lo, hi = int(k), min(int(k) + 1, len(values) - 1)
+    return values[lo] + (values[hi] - values[lo]) * (k - lo)
+
+
+def summary(values):
+    values = [v for v in values if v is not None]
+    return {
+        "median": statistics.median(values) if values else None,
+        "p95": percentile(values, 95),
+        "n": len(values),
+        "values": values,
+    }
+
+
+# ---------------------------------------------------------------------------------------------
+# the server process
+
+
+class Footprint:
+    """The physical footprint of a process (`proc_pid_rusage`, `ri_phys_footprint`), sampled."""
+
+    def __init__(self, pid):
+        self.pid = pid
+        self.lib = ctypes.CDLL("/usr/lib/libproc.dylib")
+        self.peak = 0
+        self.running = False
+
+    def read(self):
+        buffer = ctypes.create_string_buffer(256)
+        # RUSAGE_INFO_V0: ri_uuid[16], then 64-bit fields; ri_phys_footprint is the eighth
+        if self.lib.proc_pid_rusage(self.pid, 0, buffer) != 0:
+            return None
+        return int.from_bytes(buffer.raw[16 + 7 * 8 : 16 + 8 * 8], "little")
+
+    def sample(self, every=0.05):
+        while self.running:
+            value = self.read()
+            if value:
+                self.peak = max(self.peak, value)
+            time.sleep(every)
+
+    def __enter__(self):
+        self.peak = 0
+        self.running = True
+        self.thread = threading.Thread(target=self.sample, daemon=True)
+        self.thread.start()
+        return self
+
+    def __exit__(self, *_):
+        self.running = False
+        self.thread.join()
+
+
+class Stats:
+    """The server's own counters (`GET /v1/stats`, examples/serve only), sampled: the bytes of its
+    KV pools against the bytes the tokens it holds need."""
+
+    def __init__(self, port):
+        self.port = port
+        self.samples = []
+        self.running = False
+
+    def sample(self):
+        while self.running:
+            try:
+                status, body = get(self.port, "/v1/stats")
+                if status != 200:
+                    return
+                self.samples.append(json.loads(body))
+            except (OSError, ValueError):
+                return
+            time.sleep(0.05)
+
+    def __enter__(self):
+        self.running = True
+        self.thread = threading.Thread(target=self.sample, daemon=True)
+        self.thread.start()
+        return self
+
+    def __exit__(self, *_):
+        self.running = False
+        self.thread.join()
+
+    def kv(self, tokens):
+        """At the largest pool: its bytes, the bytes per token of a block, the ratio of the pool to
+        what `tokens` (the run's prompt and output tokens) need, and to the blocks that hold
+        tokens (held by a sequence or cached)."""
+        top = max(self.samples, key=lambda s: (s["pool_bytes"], s["held_blocks"]))
+        per_token = top["pool_bytes"] / max(1, top["blocks"] * top["block_size"])
+        in_use = max(s["held_blocks"] + s["cached_blocks"] for s in self.samples)
+        return {
+            "pool_bytes": top["pool_bytes"],
+            "blocks": top["blocks"],
+            "held_blocks": max(s["held_blocks"] for s in self.samples),
+            "held_or_cached_blocks": in_use,
+            "pool_over_blocks_in_use": top["blocks"] / in_use if in_use else None,
+            "bytes_per_token": per_token,
+            "tokens": tokens,
+            "pool_over_tokens": top["pool_bytes"] / (per_token * tokens) if tokens else None,
+        }
+
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def get(port, path, timeout=2):
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
+    conn.request("GET", path)
+    response = conn.getresponse()
+    body = response.read()
+    conn.close()
+    return response.status, body
+
+
+class Server:
+    def __init__(self, command, log):
+        self.command = command
+        self.log = open(log, "w")
+        self.port = None
+        self.process = None
+
+    def start(self, model):
+        self.port = free_port()
+        args = shlex.split(
+            self.command.format(model=model, port=self.port, python=sys.executable, root=ROOT)
+        )
+        launched = time.perf_counter()
+        self.process = subprocess.Popen(args, stdout=self.log, stderr=subprocess.STDOUT, start_new_session=True)
+        ready = None
+        while time.perf_counter() - launched < 600:
+            if self.process.poll() is not None:
+                raise RuntimeError(f"the server exited with {self.process.returncode}: see {self.log.name}")
+            try:
+                if get(self.port, "/v1/models")[0] == 200:
+                    ready = time.perf_counter() - launched
+                    break
+            except OSError:
+                pass
+            time.sleep(0.02)
+        if ready is None:
+            raise RuntimeError("the server did not answer /v1/models in 600 s")
+        first = Stream(self.port, "Hello", 1).run()
+        return {"models_s": ready, "first_token_s": (first.times[0] if first.times else time.perf_counter()) - launched}
+
+    def stop(self):
+        if self.process and self.process.poll() is None:
+            os.killpg(self.process.pid, signal.SIGTERM)
+            try:
+                self.process.wait(30)
+            except subprocess.TimeoutExpired:
+                os.killpg(self.process.pid, signal.SIGKILL)
+                self.process.wait()
+        self.log.close()
+
+
+# ---------------------------------------------------------------------------------------------
+# workloads
+
+
+def check_lengths(streams, max_tokens, notes):
+    for s in streams:
+        if s.error:
+            notes.append(f"error: {s.error}")
+        elif s.completion_tokens != max_tokens:
+            notes.append(f"{s.completion_tokens} tokens out where {max_tokens} were asked for")
+
+
+def workload_1(port, prompts, runs, notes):
+    seed = iter(range(1_000_000, 2_000_000))
+    together(port, [prompts.make(512, next(seed))], 16)  # warm-up
+    decode, prefill = [], []
+    for _ in range(runs):
+        (s,), _ = together(port, [prompts.make(512, next(seed))], 256)
+        check_lengths([s], 256, notes)
+        decode.append((s.completion_tokens - 1) / (s.times[-1] - s.times[0]) if s.times and s.completion_tokens else None)
+    for _ in range(runs):
+        (s,), _ = together(port, [prompts.make(4096, next(seed))], 1)
+        prefill.append(s.prompt_tokens / s.ttft if s.ttft and s.prompt_tokens else None)
+    return {"decode_tok_s": summary(decode), "prefill_tok_s": summary(prefill)}
+
+
+def workload_2(port, prompts, runs, notes, duration=None):
+    """Three clients with 8192-token prompts, a fourth with 64-token prompts every 2 s."""
+    probes_wanted = max(runs, 5) * 2
+    seed = iter(range(2_000_000, 3_000_000))
+    lock = threading.Lock()
+    stop = threading.Event()
+    long_done = []
+
+    def heavy():
+        while not stop.is_set():
+            with lock:
+                prompt = prompts.make(8192, next(seed))
+            s = Stream(port, prompt, 64).run()
+            long_done.append(s)
+
+    together(port, [prompts.make(64, next(seed))], 4)  # warm-up
+    threads = [threading.Thread(target=heavy) for _ in range(3)]
+    for t in threads:
+        t.start()
+    time.sleep(2)
+    probes = []
+    while len(probes) < probes_wanted:
+        started = time.perf_counter()
+        with lock:
+            prompt = prompts.make(64, next(seed))
+        probes.append(Stream(port, prompt, 16).run())
+        time.sleep(max(0.0, 2.0 - (time.perf_counter() - started)))
+    stop.set()
+    for t in threads:
+        t.join()
+    check_lengths(probes, 16, notes)
+    return {
+        "ttft_s": summary([p.ttft for p in probes]),
+        "long_requests_done": len(long_done),
+        "long_ttft_s": summary([s.ttft for s in long_done]),
+    }
+
+
+def workload_3(port, prompts, runs, notes, footprint):
+    seed = iter(range(3_000_000, 4_000_000))
+    out = {}
+    for clients in (4, 8):
+        together(port, [prompts.make(1024, next(seed)) for _ in range(clients)], 8)  # warm-up
+        rates, tpots = [], []
+        peak = 0
+        for _ in range(runs):
+            batch = [prompts.make(1024, next(seed)) for _ in range(clients)]
+            if clients == 8 and footprint:
+                with footprint, Stats(port) as stats:
+                    streams, wall = together(port, batch, 256)
+                peak = max(peak, footprint.peak)
+                if stats.samples:
+                    out["kv"] = stats.kv(sum((s.prompt_tokens or 0) + (s.completion_tokens or 0) for s in streams))
+            else:
+                streams, wall = together(port, batch, 256)
+            check_lengths(streams, 256, notes)
+            rates.append(sum(s.completion_tokens or 0 for s in streams) / wall)
+            tpots += [s.tpot for s in streams]
+        out[f"clients_{clients}"] = {"tok_s": summary(rates), "tpot_s": summary(tpots)}
+        if clients == 8:
+            out["peak_footprint_bytes"] = peak
+    return out
+
+
+def workload_4(port, prompts, runs, notes):
+    seed = iter(range(4_000_000, 5_000_000))
+    warm, cold = [], []
+    together(port, [prompts.make(256, next(seed))], 4)  # warm-up
+
+    def conversation(system):
+        text = system
+        last = None
+        for turn in range(4):
+            text += f"\n\nUser turn {turn + 1}: " + prompts.filler(64, next(seed)) + "\nAssistant:"
+            s = Stream(port, text, 32).run()
+            check_lengths([s], 32, notes)
+            last = s
+            text += s.text
+        return text, last
+
+    for _ in range(runs):
+        system = prompts.filler(2048, next(seed))
+        _, turn4 = conversation(system)
+        warm.append(turn4.ttft)
+        # the same shape, never seen: a conversation of its own whose fourth prompt is sent cold
+        other = prompts.filler(2048, next(seed))
+        text = other
+        for turn in range(4):
+            text += f"\n\nUser turn {turn + 1}: " + prompts.filler(64, next(seed)) + "\nAssistant:"
+            if turn < 3:
+                text += prompts.filler(32, next(seed))
+        s = Stream(port, text, 32).run()
+        cold.append(s.ttft)
+    ratio = [w / c for w, c in zip(warm, cold) if w and c]
+    return {"turn4_ttft_s": summary(warm), "cold_ttft_s": summary(cold), "ratio": summary(ratio)}
+
+
+def workload_smoke(port, prompts, runs, notes):
+    """A few seconds at 4 clients (CI, on the small model): short prompts, 16 tokens out."""
+    seed = iter(range(5_000_000, 6_000_000))
+    rates, tpots, ttfts = [], [], []
+    for _ in range(max(2, runs)):
+        streams, wall = together(port, [prompts.make(64, next(seed)) for _ in range(4)], 16)
+        check_lengths(streams, 16, notes)
+        rates.append(sum(s.completion_tokens or 0 for s in streams) / wall)
+        tpots += [s.tpot for s in streams]
+        ttfts += [s.ttft for s in streams]
+    return {"tok_s": summary(rates), "tpot_s": summary(tpots), "ttft_s": summary(ttfts)}
+
+
+def version_of(server, command):
+    if server == "mlx-lm":
+        try:
+            import mlx.core as mx
+            import mlx_lm
+
+            return f"mlx-lm {mlx_lm.__version__}, mlx {mx.__version__}"
+        except ImportError:
+            return "mlx-lm (version unknown)"
+    if server == "serve":
+        try:
+            sha = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip()
+            return f"mlx-rt {sha}"
+        except OSError:
+            return "mlx-rt"
+    return server
+
+
+def run(args):
+    out = pathlib.Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    command = args.command or SERVERS[args.server]
+    prompts = Prompts(args.tokenizer or args.model)
+    server = Server(command, out / f"{args.server}.log")
+    result = {
+        "server": args.server,
+        "command": command,
+        "version": version_of(args.server, command),
+        "model": pathlib.Path(args.model).name,
+        "machine": machine(),
+        "runs": args.runs,
+        "workloads": {},
+        "notes": [],
+    }
+    try:
+        result["startup"] = server.start(args.model)
+        footprint = Footprint(server.process.pid)
+        for w in args.workloads.split(","):
+            started = time.perf_counter()
+            notes = []
+            if w == "1":
+                value = workload_1(server.port, prompts, args.runs, notes)
+            elif w == "2":
+                value = workload_2(server.port, prompts, args.runs, notes)
+            elif w == "3":
+                value = workload_3(server.port, prompts, args.runs, notes, footprint)
+            elif w == "4":
+                value = workload_4(server.port, prompts, args.runs, notes)
+            elif w == "smoke":
+                value = workload_smoke(server.port, prompts, args.runs, notes)
+            else:
+                raise SystemExit(f"no workload {w}")
+            value["seconds"] = time.perf_counter() - started
+            result["workloads"][w] = value
+            result["notes"] += [f"workload {w}: {n}" for n in sorted(set(notes))]
+            print(f"{args.server}: workload {w} done in {value['seconds']:.0f} s", file=sys.stderr)
+            (out / f"{args.server}.json").write_text(json.dumps(result, indent=1))
+    finally:
+        server.stop()
+    (out / f"{args.server}.json").write_text(json.dumps(result, indent=1))
+
+
+def machine():
+    def sysctl(name):
+        return subprocess.run(["sysctl", "-n", name], capture_output=True, text=True).stdout.strip()
+
+    memory = int(sysctl("hw.memsize") or 0) // (1 << 30)
+    os_version = subprocess.run(["sw_vers", "-productVersion"], capture_output=True, text=True).stdout.strip()
+    return f"{sysctl('machdep.cpu.brand_string')} {memory} GB, macOS {os_version}"
+
+
+# ---------------------------------------------------------------------------------------------
+# correctness gate
+
+
+GATE_PROMPTS = [
+    "Why is the sky blue?",
+    "Write a short poem about the sea.",
+    "What is 17 times 23? Explain step by step.",
+]
+
+
+def gate(args):
+    """Greedy chat answers of 32 tokens from each server, compared with the first's."""
+    out = pathlib.Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    answers = {}
+    for name in args.server:
+        server = Server(SERVERS[name], out / f"gate-{name}.log")
+        try:
+            server.start(args.model)
+            answers[name] = []
+            for prompt in GATE_PROMPTS:
+                body = json.dumps(
+                    {
+                        "messages": [{"role": "user", "content": prompt}],
+                        "max_tokens": 32,
+                        "temperature": 0,
+                        "chat_template_kwargs": {"enable_thinking": False},
+                    }
+                )
+                conn = http.client.HTTPConnection("127.0.0.1", server.port, timeout=600)
+                conn.request("POST", "/v1/chat/completions", body, {"Content-Type": "application/json"})
+                reply = json.loads(conn.getresponse().read())
+                answers[name].append(reply["choices"][0]["message"]["content"])
+        finally:
+            server.stop()
+    first = args.server[0]
+    report = {"answers": answers, "equal": {n: answers[n] == answers[first] for n in answers}}
+    (out / "gate.json").write_text(json.dumps(report, indent=1, ensure_ascii=False))
+    print(json.dumps(report["equal"]))
+
+
+# ---------------------------------------------------------------------------------------------
+# tables
+
+
+def fmt(value, scale=1.0, digits=1):
+    return "–" if value is None else f"{value * scale:.{digits}f}"
+
+
+def table(args):
+    results = [json.loads(p.read_text()) for p in sorted(pathlib.Path(args.dir).glob("*.json")) if p.name != "gate.json"]
+    results = [r for r in results if "workloads" in r]
+    names = [r["server"] for r in results]
+    print("| Measure | " + " | ".join(names) + " |")
+    print("|---|" + "---:|" * len(names))
+
+    def row(label, getter):
+        cells = []
+        for r in results:
+            try:
+                cells.append(getter(r))
+            except (KeyError, TypeError):
+                cells.append("–")
+        print(f"| {label} | " + " | ".join(cells) + " |")
+
+    w = lambda r, n: r["workloads"][n]  # noqa: E731
+    row("1. decode, tok/s (median)", lambda r: fmt(w(r, "1")["decode_tok_s"]["median"]))
+    row("1. prefill 4096, tok/s (median)", lambda r: fmt(w(r, "1")["prefill_tok_s"]["median"], digits=0))
+    row("2. TTFT of the short request, ms (median)", lambda r: fmt(w(r, "2")["ttft_s"]["median"], 1e3, 0))
+    row("2. TTFT of the short request, ms (p95)", lambda r: fmt(w(r, "2")["ttft_s"]["p95"], 1e3, 0))
+    for c in (4, 8):
+        row(f"3. {c} clients, tok/s (median)", lambda r, c=c: fmt(w(r, "3")[f"clients_{c}"]["tok_s"]["median"]))
+        row(f"3. {c} clients, time per output token, ms (p95)", lambda r, c=c: fmt(w(r, "3")[f"clients_{c}"]["tpot_s"]["p95"], 1e3))
+    row("3. peak footprint at 8 clients, GiB", lambda r: fmt(w(r, "3")["peak_footprint_bytes"], 1 / (1 << 30), 2))
+    row("3. KV pool / bytes of the run's tokens", lambda r: fmt(w(r, "3")["kv"]["pool_over_tokens"], digits=2))
+    row("3. KV pool / blocks holding tokens", lambda r: fmt(w(r, "3")["kv"]["pool_over_blocks_in_use"], digits=2))
+    row("4. turn 4 TTFT, ms (median)", lambda r: fmt(w(r, "4")["turn4_ttft_s"]["median"], 1e3, 0))
+    row("4. same prompt cold, ms (median)", lambda r: fmt(w(r, "4")["cold_ttft_s"]["median"], 1e3, 0))
+    row("4. turn 4 / cold (median)", lambda r: fmt(w(r, "4")["ratio"]["median"], digits=2))
+    row("smoke: 4 clients, tok/s (median)", lambda r: fmt(w(r, "smoke")["tok_s"]["median"]))
+    row("start-up to /v1/models, s", lambda r: fmt(r["startup"]["models_s"], digits=2))
+    row("start-up to first token, s", lambda r: fmt(r["startup"]["first_token_s"], digits=2))
+    print()
+    for r in results:
+        print(f"- {r['server']}: {r['version']}; `{r['command']}`; {r['machine']}; {r['runs']} runs")
+        for note in r.get("notes", []):
+            print(f"  - {note}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    sub = parser.add_subparsers(dest="what", required=True)
+    r = sub.add_parser("run")
+    r.add_argument("--server", required=True)
+    r.add_argument("--model", required=True)
+    r.add_argument("--out", required=True)
+    r.add_argument("--workloads", default="1,2,3,4")
+    r.add_argument("--runs", type=int, default=5)
+    r.add_argument("--command")
+    r.add_argument("--tokenizer", help="the directory of tokenizer.json, if not --model")
+    g = sub.add_parser("gate")
+    g.add_argument("--server", action="append", required=True)
+    g.add_argument("--model", required=True)
+    g.add_argument("--out", required=True)
+    t = sub.add_parser("table")
+    t.add_argument("dir")
+    args = parser.parse_args()
+    {"run": run, "gate": gate, "table": table}[args.what](args)
+
+
+if __name__ == "__main__":
+    main()

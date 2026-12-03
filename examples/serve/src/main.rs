@@ -1,0 +1,429 @@
+//! An OpenAI-compatible local server on the library's batcher ([`mlx_rt::serve`]): what an engine
+//! built on mlx-rt looks like, and the reference engine of the benchmarks (`tools/bench`).
+//!
+//! ```text
+//! mlx-rt-serve --model <directory> [--host 127.0.0.1] [--port 8080] [--name <model id>]
+//!              [--max-sequences 16] [--block-size 32]
+//! ```
+//!
+//! The model directory is a Qwen3.5 checkpoint in MLX's format (`mlx-community/Qwen3.5-9B-4bit`
+//! and its siblings): `config.json`, the `.safetensors` files, `tokenizer.json` and
+//! `tokenizer_config.json`. `--model` may instead be one `.safetensors` file whose metadata has
+//! the configuration (the small test model of `examples/qwen35/tests/reference`), with
+//! `--tokenizer <directory>` for the text files.
+//!
+//! Endpoints: `GET /v1/models`, `POST /v1/completions`, `POST /v1/chat/completions`, `GET
+//! /health`, and `GET /v1/stats` with the batcher's counters (blocks, bytes of the pools). Both generation endpoints stream with `"stream": true` (server-sent events, ended by
+//! `data: [DONE]`); every response, streamed or not, has `usage`. What a request may set:
+//! `max_tokens` (or `max_completion_tokens`), `temperature`, `top_p`, `top_k`, `min_p`, `seed`,
+//! `presence_penalty`, `repetition_penalty`, `stop` (strings), `ignore_eos`, and for chat
+//! `chat_template_kwargs` (for Qwen3.5, `{"enable_thinking": false}`). A prompt of
+//! `/v1/completions` is a string or a list of token ids. A client that goes away ends its request.
+//!
+//! What is not here: tool calls and structured output beyond passing `tools` to the template;
+//! `n` > 1; log probabilities; images (the model is text-only).
+mod text;
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use mlx_rt::serve::{BatchHandle, Batcher, BatcherOptions, Finish, Request as Generate, Sampling};
+use mlx_rt::{load_safetensors, Error, Parameters, Params, Priority, QuantizationConfig, Worker};
+use qwen35::model::{Config, Model};
+use qwen35::served::Served;
+use serde_json::{json, Value};
+use tiny_http::{Header, Method, Request, Response, Server};
+
+use crate::text::{Detokenizer, Failure, Text};
+
+struct Options {
+    model: PathBuf,
+    tokenizer: Option<PathBuf>,
+    host: String,
+    port: u16,
+    name: Option<String>,
+    max_sequences: usize,
+    block_size: i32,
+}
+
+fn options() -> Result<Options, Failure> {
+    let mut parsed = Options {
+        model: PathBuf::new(),
+        tokenizer: None,
+        host: "127.0.0.1".into(),
+        port: 8080,
+        name: None,
+        max_sequences: BatcherOptions::default().max_sequences,
+        block_size: BatcherOptions::default().block_size,
+    };
+    let mut args = std::env::args().skip(1);
+    while let Some(flag) = args.next() {
+        let mut value = || args.next().ok_or(format!("{flag} needs a value"));
+        match flag.as_str() {
+            "--model" => parsed.model = PathBuf::from(value()?),
+            "--tokenizer" => parsed.tokenizer = Some(PathBuf::from(value()?)),
+            "--host" => parsed.host = value()?,
+            "--port" => parsed.port = value()?.parse()?,
+            "--name" => parsed.name = Some(value()?),
+            "--max-sequences" => parsed.max_sequences = value()?.parse()?,
+            "--block-size" => parsed.block_size = value()?.parse()?,
+            other => return Err(format!("unknown argument {other}; see the top of src/main.rs").into()),
+        }
+    }
+    if parsed.model.as_os_str().is_empty() {
+        return Err("--model <directory> is needed".into());
+    }
+    Ok(parsed)
+}
+
+/// A model from a directory, or from one `.safetensors` file with its configuration in the
+/// metadata (arrays named `ref.*`, the test file's references, are left out).
+fn load(path: &Path) -> mlx_rt::Result<Model> {
+    if path.is_dir() {
+        return Model::from_dir(path);
+    }
+    let (mut arrays, mut metadata) = load_safetensors(path)?;
+    arrays.retain(|name, _| !name.starts_with("ref."));
+    let config = metadata.remove("config").ok_or_else(|| Error::new("the file has no configuration"))?;
+    let params = Params::new(arrays).with_quantization(QuantizationConfig::from_config_json(&config)?);
+    let model = Model::new(&Config::from_json(&config)?, &params)?;
+    params.finish()?;
+    model.eval()?;
+    Ok(model)
+}
+
+struct State {
+    batcher: BatchHandle,
+    block_size: i32,
+    text: Text,
+    name: String,
+    created: u64,
+}
+
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("mlx-rt-serve: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run() -> Result<(), Failure> {
+    let options = options()?;
+    let text_dir = options.tokenizer.clone().unwrap_or_else(|| options.model.clone());
+    let text = Text::from_dir(&text_dir)?;
+    let worker = Worker::spawn("serve")?;
+    let path = options.model.clone();
+    let model = worker.own(move || Served::new(load(&path)?))?;
+    let batcher = Batcher::spawn(
+        &worker,
+        model,
+        BatcherOptions { max_sequences: options.max_sequences, block_size: options.block_size, ..Default::default() },
+    )?;
+    let name = options.name.clone().unwrap_or_else(|| {
+        let model = options.model.canonicalize().unwrap_or(options.model.clone());
+        model.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "model".into())
+    });
+    let state = Arc::new(State { batcher, block_size: options.block_size, text, name, created: now() });
+    let server = Server::http((options.host.as_str(), options.port)).map_err(|e| format!("listening: {e}"))?;
+    eprintln!("mlx-rt-serve: {} on http://{}:{}", state.name, options.host, options.port);
+    for request in server.incoming_requests() {
+        let state = state.clone();
+        std::thread::spawn(move || handle(&state, request));
+    }
+    drop(worker);
+    Ok(())
+}
+
+fn json_response(status: u16, body: &Value) -> Response<std::io::Cursor<Vec<u8>>> {
+    Response::from_data(body.to_string().into_bytes())
+        .with_status_code(status)
+        .with_header(Header::from_bytes("Content-Type", "application/json").unwrap())
+}
+
+fn error_body(message: &str, kind: &str) -> Value {
+    json!({"error": {"message": message, "type": kind}})
+}
+
+fn handle(state: &State, mut request: Request) {
+    let url = request.url().split('?').next().unwrap_or("").to_string();
+    let method = request.method().clone();
+    let reply = |request: Request, status: u16, body: Value| {
+        let _ = request.respond(json_response(status, &body));
+    };
+    match (method, url.as_str()) {
+        (Method::Get, "/health") => reply(request, 200, json!({"status": "ok"})),
+        // the batcher's counters as of its last step (not an OpenAI endpoint)
+        (Method::Get, "/v1/stats") => {
+            let stats = state.batcher.stats();
+            reply(
+                request,
+                200,
+                json!({
+                    "steps": stats.steps, "running": stats.running, "waiting": stats.waiting,
+                    "blocks": stats.blocks, "held_blocks": stats.held, "cached_blocks": stats.cached,
+                    "cached_tokens": stats.cached_tokens, "preempted": stats.preempted,
+                    "pool_bytes": stats.bytes, "block_size": state.block_size,
+                    "snapshots": stats.snapshots, "snapshot_bytes": stats.snapshot_bytes,
+                }),
+            )
+        }
+        (Method::Get, "/v1/models") => reply(
+            request,
+            200,
+            json!({"object": "list", "data": [{"id": state.name, "object": "model", "created": state.created, "owned_by": "mlx-rt"}]}),
+        ),
+        (Method::Post, "/v1/completions") | (Method::Post, "/v1/chat/completions") => {
+            let chat = url.ends_with("chat/completions");
+            let mut body = String::new();
+            if let Err(e) = request.as_reader().read_to_string(&mut body) {
+                return reply(request, 400, error_body(&format!("reading the body: {e}"), "invalid_request_error"));
+            }
+            let body: Value = match serde_json::from_str(&body) {
+                Ok(v) => v,
+                Err(e) => {
+                    return reply(
+                        request,
+                        400,
+                        error_body(&format!("the body is not JSON: {e}"), "invalid_request_error"),
+                    )
+                }
+            };
+            match prepare(state, &body, chat) {
+                Ok(job) => generate(state, request, job),
+                Err(e) => reply(request, 400, error_body(&e.to_string(), "invalid_request_error")),
+            }
+        }
+        _ => reply(request, 404, error_body("not found", "not_found_error")),
+    }
+}
+
+/// A request read and checked, ready to be submitted.
+struct Job {
+    chat: bool,
+    stream: bool,
+    prompt: Vec<u32>,
+    max_tokens: u32,
+    stops: Vec<String>,
+    sampling: Sampling,
+    stop_ids: Vec<u32>,
+}
+
+fn prepare(state: &State, body: &Value, chat: bool) -> Result<Job, Failure> {
+    let prompt = if chat {
+        let messages = body.get("messages").ok_or("`messages` is needed")?;
+        let prompt = state.text.chat_prompt(messages, body.get("tools"), body.get("chat_template_kwargs"))?;
+        state.text.encode(&prompt)?
+    } else {
+        match body.get("prompt") {
+            Some(Value::String(prompt)) => state.text.encode(prompt)?,
+            Some(Value::Array(ids)) if ids.iter().all(Value::is_u64) => {
+                ids.iter().map(|v| v.as_u64().unwrap() as u32).collect()
+            }
+            Some(Value::Array(list)) if list.len() == 1 && list[0].is_string() => {
+                state.text.encode(list[0].as_str().unwrap())?
+            }
+            _ => return Err("`prompt` is a string or a list of token ids".into()),
+        }
+    };
+    if prompt.is_empty() {
+        return Err("the prompt is empty".into());
+    }
+    let number = |key: &str| body.get(key).and_then(Value::as_f64);
+    let max_tokens = number("max_completion_tokens").or(number("max_tokens")).unwrap_or(256.0);
+    if !(1.0..=1e6).contains(&max_tokens) {
+        return Err("`max_tokens` is between 1 and 1000000".into());
+    }
+    if body.get("n").and_then(Value::as_u64).is_some_and(|n| n != 1) {
+        return Err("only `n` = 1 is served".into());
+    }
+    let stops = match body.get("stop") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::String(s)) => vec![s.clone()],
+        Some(Value::Array(list)) => list.iter().filter_map(Value::as_str).map(str::to_string).collect(),
+        _ => return Err("`stop` is a string or a list of strings".into()),
+    };
+    let temperature = number("temperature").unwrap_or(1.0) as f32;
+    let sampling = Sampling {
+        temperature,
+        top_k: body.get("top_k").and_then(Value::as_u64).filter(|&k| k > 0).map(|k| k as u32),
+        top_p: number("top_p").filter(|&p| p < 1.0).map(|p| p as f32),
+        min_p: number("min_p").filter(|&p| p > 0.0).map(|p| p as f32),
+        repetition_penalty: number("repetition_penalty").filter(|&p| p != 1.0).map(|p| p as f32),
+        presence_penalty: number("presence_penalty").filter(|&p| p != 0.0).map(|p| p as f32),
+        seed: body.get("seed").and_then(Value::as_u64).unwrap_or_else(now),
+    };
+    let ignore_eos = body.get("ignore_eos").and_then(Value::as_bool).unwrap_or(false);
+    let stop_ids = if ignore_eos { Vec::new() } else { state.text.stop_ids.clone() };
+    Ok(Job {
+        chat,
+        stream: body.get("stream").and_then(Value::as_bool).unwrap_or(false),
+        prompt,
+        max_tokens: max_tokens as u32,
+        stops,
+        sampling,
+        stop_ids,
+    })
+}
+
+fn usage(prompt: usize, completion: usize, cached: usize) -> Value {
+    json!({
+        "prompt_tokens": prompt,
+        "completion_tokens": completion,
+        "total_tokens": prompt + completion,
+        "prompt_tokens_details": {"cached_tokens": cached},
+    })
+}
+
+/// One piece of output in the shape of the endpoint: a chunk when streaming, the whole answer
+/// otherwise.
+fn shaped(
+    state: &State,
+    job: &Job,
+    id: &str,
+    piece: &str,
+    finish: Option<&str>,
+    usage: Option<Value>,
+    stream: bool,
+) -> Value {
+    let created = now();
+    let choice = match (job.chat, stream) {
+        (true, true) => json!({"index": 0, "delta": {"role": "assistant", "content": piece}, "finish_reason": finish}),
+        (true, false) => {
+            json!({"index": 0, "message": {"role": "assistant", "content": piece}, "finish_reason": finish})
+        }
+        (false, _) => json!({"index": 0, "text": piece, "finish_reason": finish, "logprobs": null}),
+    };
+    let object = match (job.chat, stream) {
+        (true, true) => "chat.completion.chunk",
+        (true, false) => "chat.completion",
+        (false, _) => "text_completion",
+    };
+    let mut value = json!({"id": id, "object": object, "created": created, "model": state.name, "choices": [choice]});
+    if let Some(usage) = usage {
+        value["usage"] = usage;
+    }
+    value
+}
+
+fn generate(state: &State, request: Request, job: Job) {
+    let prompt_tokens = job.prompt.len();
+    let mut submit = Generate::new(job.prompt.clone(), job.max_tokens);
+    submit.sampling = job.sampling.clone();
+    submit.stop = job.stop_ids.iter().map(|&id| vec![id]).collect();
+    submit.priority = Priority::Normal;
+    let mut generation = match state.batcher.submit(submit) {
+        Ok(g) => g,
+        Err(e) => {
+            let _ = request.respond(json_response(503, &error_body(&e.to_string(), "server_error")));
+            return;
+        }
+    };
+    let id = format!("{}-{}", if job.chat { "chatcmpl" } else { "cmpl" }, generation.id());
+    let mut detok = Detokenizer::new(job.stops.clone());
+    let mut completion = 0usize;
+
+    if !job.stream {
+        let mut out = String::new();
+        let mut failure = None;
+        for token in generation.by_ref() {
+            match token {
+                Ok(token) => {
+                    completion += 1;
+                    if job.stop_ids.contains(&token) {
+                        continue;
+                    }
+                    match detok.push(&state.text, token) {
+                        Ok(piece) => out.push_str(&piece),
+                        Err(e) => failure = Some(e.to_string()),
+                    }
+                    if detok.stopped || failure.is_some() {
+                        break;
+                    }
+                }
+                Err(e) => {
+                    failure = Some(e.to_string());
+                    break;
+                }
+            }
+        }
+        if let Some(message) = failure {
+            let _ = request.respond(json_response(500, &error_body(&message, "server_error")));
+            return;
+        }
+        out.push_str(&detok.finish(&state.text).unwrap_or_default());
+        let finish = if detok.stopped || generation.finish() == Some(&Finish::Stop) { "stop" } else { "length" };
+        let cached = generation.cached().unwrap_or(0);
+        let body = shaped(state, &job, &id, &out, Some(finish), Some(usage(prompt_tokens, completion, cached)), false);
+        let _ = request.respond(json_response(200, &body));
+        return;
+    }
+
+    // Server-sent events, written on the connection itself in chunks (chunked transfer encoding),
+    // one per event, flushed at once; a write that fails (the client went away) ends the request
+    let mut writer = request.into_writer();
+    let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+    if writer.write_all(head.as_bytes()).and_then(|_| writer.flush()).is_err() {
+        return;
+    }
+    let mut chunk = move |data: &[u8]| -> bool {
+        let framed = [format!("{:x}\r\n", data.len()).as_bytes(), data, b"\r\n"].concat();
+        writer.write_all(&framed).and_then(|_| writer.flush()).is_ok()
+    };
+    let mut send = |value: &Value| -> bool { chunk(format!("data: {value}\n\n").as_bytes()) };
+    if job.chat && !send(&shaped(state, &job, &id, "", None, None, true)) {
+        return;
+    }
+    let mut failed = None;
+    for token in generation.by_ref() {
+        match token {
+            Ok(token) => {
+                completion += 1;
+                if job.stop_ids.contains(&token) {
+                    continue;
+                }
+                let piece = match detok.push(&state.text, token) {
+                    Ok(piece) => piece,
+                    Err(e) => {
+                        failed = Some(e.to_string());
+                        break;
+                    }
+                };
+                // a chunk per token, even an empty one, so that clients count tokens as they come
+                if !send(&shaped(state, &job, &id, &piece, None, None, true)) {
+                    return; // the generation is dropped: the batcher cancels it
+                }
+                if detok.stopped {
+                    break;
+                }
+            }
+            Err(e) => {
+                failed = Some(e.to_string());
+                break;
+            }
+        }
+    }
+    if let Some(message) = failed {
+        if send(&error_body(&message, "server_error")) {
+            chunk(b"");
+        }
+        return;
+    }
+    let rest = detok.finish(&state.text).unwrap_or_default();
+    let finish = if detok.stopped || generation.finish() == Some(&Finish::Stop) { "stop" } else { "length" };
+    let cached = generation.cached().unwrap_or(0);
+    let last = shaped(state, &job, &id, &rest, Some(finish), Some(usage(prompt_tokens, completion, cached)), true);
+    if send(&last) && chunk(b"data: [DONE]\n\n") {
+        // the last chunk: an empty one
+        chunk(b"");
+    }
+}

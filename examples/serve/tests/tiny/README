@@ -1,0 +1,4 @@
+The text files of the small test model (examples/qwen35/tests/reference/tiny_bf16.safetensors,
+vocabulary of 256): a byte-level tokenizer with one token per byte and no merges, and a plain chat
+template. The model has random weights, so what it says has no sense; the tests check shapes,
+counts and determinism.
