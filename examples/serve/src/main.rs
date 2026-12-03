@@ -4,7 +4,7 @@
 //! ```text
 //! mlx-rt-serve --model <directory> [--host 127.0.0.1] [--port 8080] [--name <model id>]
 //!              [--max-sequences 16] [--block-size 32]
-//!              [--memory-budget <GiB>] [--prefix-cache <GiB>]
+//!              [--memory-budget <GiB>] [--prefix-cache <GiB>] [--step-ms 300]
 //! ```
 //!
 //! The model directory is a Qwen3.5 checkpoint in MLX's format (`mlx-community/Qwen3.5-9B-4bit`
@@ -20,6 +20,10 @@
 //! the budget) is kept for later requests: blocks of finished requests and snapshots of the
 //! state, the least recently used given back first; `off` keeps them until the budget needs
 //! them.
+//!
+//! `--step-ms` is the time a step that reads prompts aims at (the batcher's
+//! [`ChunkSize::Target`]): what a decoding sequence waits for its next token while prompts are
+//! read beside it.
 //!
 //! Endpoints: `GET /v1/models`, `POST /v1/completions`, `POST /v1/chat/completions`, `GET
 //! /health`, and `GET /v1/stats` with the batcher's counters (blocks, bytes of the pools). Both generation endpoints stream with `"stream": true` (server-sent events, ended by
@@ -40,7 +44,7 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use mlx_rt::serve::{BatchHandle, Batcher, BatcherOptions, Finish, MemoryBudget, Request as Generate, Sampling};
-use mlx_rt::{load_safetensors, memory, Error, Parameters, Params, Priority, QuantizationConfig, Worker};
+use mlx_rt::{load_safetensors, memory, ChunkSize, Error, Parameters, Params, Priority, QuantizationConfig, Worker};
 use qwen35::model::{Config, Model};
 use qwen35::served::Served;
 use serde_json::{json, Value};
@@ -60,6 +64,7 @@ struct Options {
     memory_budget: Option<usize>,
     /// Bytes; `None` for no limit of its own
     prefix_cache: Option<usize>,
+    step: ChunkSize,
 }
 
 const GIB: f64 = (1u64 << 30) as f64;
@@ -86,6 +91,7 @@ fn options() -> Result<Options, Failure> {
         block_size: BatcherOptions::default().block_size,
         memory_budget: None,
         prefix_cache: None,
+        step: ChunkSize::default(),
     };
     let (mut budget, mut prefix) = (None, None);
     let mut args = std::env::args().skip(1);
@@ -101,6 +107,12 @@ fn options() -> Result<Options, Failure> {
             "--block-size" => parsed.block_size = value()?.parse()?,
             "--memory-budget" => budget = Some(gib(&flag, &value()?)?),
             "--prefix-cache" => prefix = Some(gib(&flag, &value()?)?),
+            "--step-ms" => {
+                let ms: u64 = value()?.parse()?;
+                // the default's chunks of 128 to 2048 tokens, with another time
+                let step = std::time::Duration::from_millis(ms.max(1));
+                parsed.step = ChunkSize::Target { step, min: 128, max: 2048 };
+            }
             other => return Err(format!("unknown argument {other}; see the top of src/main.rs").into()),
         }
     }
@@ -176,6 +188,7 @@ fn run() -> Result<(), Failure> {
             block_size: options.block_size,
             budget: budget.clone(),
             cache_limit: options.prefix_cache,
+            step: options.step,
             ..Default::default()
         },
     )?;
