@@ -300,6 +300,9 @@ pub struct BatchStats {
     pub ahead: u64,
     /// Bytes of the pools
     pub bytes: usize,
+    /// Snapshots of the state kept with named blocks, and their bytes
+    pub snapshots: usize,
+    pub snapshot_bytes: usize,
 }
 
 /// Sends requests to a [`Batcher`] from any thread. `Clone` and `Send`. The batcher ends once
@@ -1589,6 +1592,8 @@ impl Engine {
         self.stats.held = self.cache.held();
         self.stats.cached = self.cache.cached();
         self.stats.bytes = self.cache.bytes();
+        self.stats.snapshots = self.snapshots.len();
+        self.stats.snapshot_bytes = self.snapshots.values().map(|s| bytes_of(s)).sum();
         *inbox.stats.lock().unwrap_or_else(PoisonError::into_inner) = self.stats.clone();
     }
 }

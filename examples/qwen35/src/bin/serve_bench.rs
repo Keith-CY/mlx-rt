@@ -12,8 +12,8 @@
 //! - `arrival`: a request arriving while 1, 4, 8 or 15 others are decoding, and while another reads
 //!   a prompt of 8192 tokens: its time to the first token, at `Interactive` and at `Normal`.
 //! - `prefix`: a prompt of 2048 tokens and a different end of 64, read cold and then with the 2048
-//!   found in the cache (with a snapshot of the state every 16 blocks, which a prefix of a hybrid
-//!   model needs to end at), and the same prompt again.
+//!   found in the cache (a prefix of a hybrid model ends at a snapshot of the state, kept every
+//!   16 blocks by default), and the same prompt again; and the snapshots' memory.
 //! - `blocks`: `throughput` at 8 requests with blocks of 16, 32 and 64 positions.
 //! - `mixed`: `throughput` with decoding and prompts in one forward pass per step, and in two.
 //! - `alone`: one sequence through the example's own engine (one cache buffer per sequence, the
@@ -193,8 +193,7 @@ fn arrival(args: &Args) -> Result<()> {
 
 fn prefix(args: &Args) -> Result<()> {
     let worker = Worker::spawn("serve")?;
-    let options = BatcherOptions { snapshot_every: Some(16), ..BatcherOptions::default() };
-    let handle = start(&worker, &args.dir, options)?;
+    let handle = start(&worker, &args.dir, BatcherOptions::default())?;
     together(&handle, 2, args.prompt, 8, 999)?;
     let shared = prompt(2048, 1);
     println!("| run | prompt tokens found in the cache | first token |");
@@ -210,6 +209,13 @@ fn prefix(args: &Args) -> Result<()> {
         let took = ms(start.elapsed());
         println!("| {label} | {} | {took:.0} ms |", generation.cached().unwrap_or(0));
     }
+    let stats = handle.stats();
+    println!(
+        "\n{} snapshots of the state kept, {:.1} MiB in all, {:.1} MiB each",
+        stats.snapshots,
+        stats.snapshot_bytes as f64 / (1 << 20) as f64,
+        stats.snapshot_bytes as f64 / stats.snapshots.max(1) as f64 / (1 << 20) as f64
+    );
     Ok(())
 }
 

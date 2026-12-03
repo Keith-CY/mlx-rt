@@ -440,7 +440,10 @@ fn blocks_that_leave_memory_come_back_from_the_disk() {
 }
 
 /// A batcher with a hook that records at which step each request first sampled.
-fn recorded(options: BatcherOptions) -> (Worker, BatchHandle, Arc<Mutex<Vec<(u64, u64)>>>) {
+/// The steps at which requests first sampled, by request.
+type Seen = Arc<Mutex<Vec<(u64, u64)>>>;
+
+fn recorded(options: BatcherOptions) -> (Worker, BatchHandle, Seen) {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let hook = FirstSample { steps: 0, seen: seen.clone() };
     let worker = Worker::spawn("batcher").unwrap();
