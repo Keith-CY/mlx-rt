@@ -113,6 +113,7 @@ fn main() {
     println!("cargo:rustc-link-lib=static=mlxc");
     println!("cargo:rustc-link-lib=static=mlx");
     println!("cargo:rustc-link-lib=c++");
+    compiler_runtime();
     // IOKit: the quantized kernels ask it how many cores the GPU has
     for framework in ["Metal", "Foundation", "QuartzCore", "Accelerate", "IOKit"] {
         println!("cargo:rustc-link-lib=framework={framework}");
@@ -158,6 +159,26 @@ fn main() {
         .generate()
         .expect("bindgen over mlx/rt/rt.h");
     bindings.write_to_file(out.join("bindings.rs")).unwrap();
+}
+
+/// Links clang's runtime library (`libclang_rt.osx.a`), for what MLX's objects call in it
+/// (`__isPlatformVersionAtLeast`, behind `@available`). Rust's own builtins provide that symbol
+/// in most builds, but not to native code after fat LTO, which internalizes them; the program
+/// then does not link. Not bundled into the rlib: given to the final link, where only the
+/// members still undefined are taken.
+fn compiler_runtime() {
+    use std::process::Command;
+    let Ok(output) = Command::new("xcrun").args(["clang", "-print-resource-dir"]).output() else {
+        println!("cargo:warning=xcrun clang -print-resource-dir failed: not linking libclang_rt.osx.a");
+        return;
+    };
+    let dir = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim()).join("lib/darwin");
+    if dir.join("libclang_rt.osx.a").is_file() {
+        println!("cargo:rustc-link-search=native={}", dir.display());
+        println!("cargo:rustc-link-lib=static:-bundle=clang_rt.osx");
+    } else {
+        println!("cargo:warning={} has no libclang_rt.osx.a: not linking it", dir.display());
+    }
 }
 
 /// Stops the build unless the macOS SDK that `xcrun` finds is version `major` or later.
