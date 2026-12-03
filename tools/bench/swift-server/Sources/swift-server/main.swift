@@ -39,10 +39,12 @@ let created = Int(Date().timeIntervalSince1970)
 let generating = DispatchSemaphore(value: 1)
 
 func write(_ fd: Int32, _ text: String) -> Bool {
-    var data = Array(text.utf8)
+    let data = Array(text.utf8)
+    let total = data.count
     var offset = 0
-    while offset < data.count {
-        let n = data.withUnsafeMutableBytes { Darwin.write(fd, $0.baseAddress! + offset, data.count - offset) }
+    while offset < total {
+        let start = offset
+        let n = data.withUnsafeBytes { Darwin.write(fd, $0.baseAddress! + start, total - start) }
         if n <= 0 { return false }
         offset += n
     }
