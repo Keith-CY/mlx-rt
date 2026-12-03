@@ -270,6 +270,51 @@ class Footprint:
         self.thread.join()
 
 
+class Stats:
+    """The server's own counters (`GET /v1/stats`, examples/serve only), sampled: the bytes of its
+    KV pools against the bytes the tokens it holds need."""
+
+    def __init__(self, port):
+        self.port = port
+        self.samples = []
+        self.running = False
+
+    def sample(self):
+        while self.running:
+            try:
+                status, body = get(self.port, "/v1/stats")
+                if status != 200:
+                    return
+                self.samples.append(json.loads(body))
+            except (OSError, ValueError):
+                return
+            time.sleep(0.05)
+
+    def __enter__(self):
+        self.running = True
+        self.thread = threading.Thread(target=self.sample, daemon=True)
+        self.thread.start()
+        return self
+
+    def __exit__(self, *_):
+        self.running = False
+        self.thread.join()
+
+    def kv(self, tokens):
+        """At the largest pool: its bytes, the bytes per token of a block, and the ratio of the
+        pool to what `tokens` (the run's prompt and output tokens) need."""
+        top = max(self.samples, key=lambda s: (s["pool_bytes"], s["held_blocks"]))
+        per_token = top["pool_bytes"] / max(1, top["blocks"] * top["block_size"])
+        return {
+            "pool_bytes": top["pool_bytes"],
+            "blocks": top["blocks"],
+            "held_blocks": max(s["held_blocks"] for s in self.samples),
+            "bytes_per_token": per_token,
+            "tokens": tokens,
+            "pool_over_tokens": top["pool_bytes"] / (per_token * tokens) if tokens else None,
+        }
+
+
 def free_port():
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -400,9 +445,11 @@ def workload_3(port, prompts, runs, notes, footprint):
         for _ in range(runs):
             batch = [prompts.make(1024, next(seed)) for _ in range(clients)]
             if clients == 8 and footprint:
-                with footprint:
+                with footprint, Stats(port) as stats:
                     streams, wall = together(port, batch, 256)
                 peak = max(peak, footprint.peak)
+                if stats.samples:
+                    out["kv"] = stats.kv(sum((s.prompt_tokens or 0) + (s.completion_tokens or 0) for s in streams))
             else:
                 streams, wall = together(port, batch, 256)
             check_lengths(streams, 256, notes)
@@ -606,6 +653,7 @@ def table(args):
         row(f"3. {c} clients, tok/s (median)", lambda r, c=c: fmt(w(r, "3")[f"clients_{c}"]["tok_s"]["median"]))
         row(f"3. {c} clients, time per output token, ms (p95)", lambda r, c=c: fmt(w(r, "3")[f"clients_{c}"]["tpot_s"]["p95"], 1e3))
     row("3. peak footprint at 8 clients, GiB", lambda r: fmt(w(r, "3")["peak_footprint_bytes"], 1 / (1 << 30), 2))
+    row("3. KV pool / bytes of the tokens held", lambda r: fmt(w(r, "3")["kv"]["pool_over_tokens"], digits=2))
     row("4. turn 4 TTFT, ms (median)", lambda r: fmt(w(r, "4")["turn4_ttft_s"]["median"], 1e3, 0))
     row("4. same prompt cold, ms (median)", lambda r: fmt(w(r, "4")["cold_ttft_s"]["median"], 1e3, 0))
     row("4. turn 4 / cold (median)", lambda r: fmt(w(r, "4")["ratio"]["median"], digits=2))

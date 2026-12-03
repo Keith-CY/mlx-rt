@@ -13,7 +13,7 @@
 //! `--tokenizer <directory>` for the text files.
 //!
 //! Endpoints: `GET /v1/models`, `POST /v1/completions`, `POST /v1/chat/completions`, `GET
-//! /health`. Both generation endpoints stream with `"stream": true` (server-sent events, ended by
+//! /health`, and `GET /v1/stats` with the batcher's counters (blocks, bytes of the pools). Both generation endpoints stream with `"stream": true` (server-sent events, ended by
 //! `data: [DONE]`); every response, streamed or not, has `usage`. What a request may set:
 //! `max_tokens` (or `max_completion_tokens`), `temperature`, `top_p`, `top_k`, `min_p`, `seed`,
 //! `presence_penalty`, `repetition_penalty`, `stop` (strings), `ignore_eos`, and for chat
@@ -97,6 +97,7 @@ fn load(path: &Path) -> mlx_rt::Result<Model> {
 
 struct State {
     batcher: BatchHandle,
+    block_size: i32,
     text: Text,
     name: String,
     created: u64,
@@ -132,7 +133,7 @@ fn run() -> Result<(), Failure> {
         let model = options.model.canonicalize().unwrap_or(options.model.clone());
         model.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "model".into())
     });
-    let state = Arc::new(State { batcher, text, name, created: now() });
+    let state = Arc::new(State { batcher, block_size: options.block_size, text, name, created: now() });
     let server = Server::http((options.host.as_str(), options.port)).map_err(|e| format!("listening: {e}"))?;
     eprintln!("mlx-rt-serve: {} on http://{}:{}", state.name, options.host, options.port);
     for request in server.incoming_requests() {
@@ -161,6 +162,21 @@ fn handle(state: &State, mut request: Request) {
     };
     match (method, url.as_str()) {
         (Method::Get, "/health") => reply(request, 200, json!({"status": "ok"})),
+        // the batcher's counters as of its last step (not an OpenAI endpoint)
+        (Method::Get, "/v1/stats") => {
+            let stats = state.batcher.stats();
+            reply(
+                request,
+                200,
+                json!({
+                    "steps": stats.steps, "running": stats.running, "waiting": stats.waiting,
+                    "blocks": stats.blocks, "held_blocks": stats.held, "cached_blocks": stats.cached,
+                    "cached_tokens": stats.cached_tokens, "preempted": stats.preempted,
+                    "pool_bytes": stats.bytes, "block_size": state.block_size,
+                    "snapshots": stats.snapshots, "snapshot_bytes": stats.snapshot_bytes,
+                }),
+            )
+        }
         (Method::Get, "/v1/models") => reply(
             request,
             200,
