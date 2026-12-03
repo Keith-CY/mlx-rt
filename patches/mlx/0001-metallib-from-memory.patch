@@ -1,0 +1,171 @@
+--- a/mlx/backend/metal/device.cpp
++++ b/mlx/backend/metal/device.cpp
+@@ -21,6 +21,8 @@
+ #include "mlx/backend/metal/utils.h"
+ #include "mlx/utils.h"
+ 
++#include <dispatch/dispatch.h>
++
+ namespace std {
+ 
+ // Required for putting the pointer in unordered_set.
+@@ -35,6 +37,10 @@
+ 
+ namespace mlx::core::metal {
+ 
++// metal.cpp
++std::pair<const void*, size_t> get_metallib_data();
++void set_metallib_origin(const std::string& origin);
++
+ namespace {
+ 
+ constexpr const char* default_mtllib_path = METAL_PATH;
+@@ -171,7 +177,11 @@
+     path.replace_extension(".metallib");
+   }
+ 
+-  return load_library_from_path(device, path.c_str());
++  auto loaded = load_library_from_path(device, path.c_str());
++  if (loaded.first) {
++    set_metallib_origin(path.string());
++  }
++  return loaded;
+ }
+ 
+ std::pair<MTL::Library*, NS::Error*> load_swiftpm_library(
+@@ -206,9 +216,42 @@
+   }
+ #endif
+   return {nullptr, nullptr};
++}
++
++// The library from the bytes given to set_metallib_data, if any.
++MTL::Library* load_library_from_data(MTL::Device* device) {
++  auto [bytes, size] = get_metallib_data();
++  if (bytes == nullptr) {
++    return nullptr;
++  }
++  // DISPATCH_DATA_DESTRUCTOR_DEFAULT: dispatch copies the bytes
++  auto data = dispatch_data_create(
++      bytes, size, nullptr, DISPATCH_DATA_DESTRUCTOR_DEFAULT);
++  NS::Error* error = nullptr;
++  auto lib = device->newLibrary(data, &error);
++  dispatch_release(data);
++  if (!lib) {
++    throw std::runtime_error(
++        fmt::format(
++            "Can not load metallib from the bytes given ({} bytes): {}.",
++            size,
++            error ? error->localizedDescription()->utf8String()
++                  : "no error reported"));
++  }
++  return lib;
+ }
+ 
++MTL::Library* load_default_library_from_files(MTL::Device* device);
++
+ MTL::Library* load_default_library(MTL::Device* device) {
++  if (auto lib = load_library_from_data(device)) {
++    set_metallib_origin("data");
++    return lib;
++  }
++  return load_default_library_from_files(device);
++}
++
++MTL::Library* load_default_library_from_files(MTL::Device* device) {
+   // Check override path before automatic lookup
+   if (!get_metallib_path().empty()) {
+     auto [lib, error] =
+@@ -220,6 +263,7 @@
+               get_metallib_path(),
+               error->localizedDescription()->utf8String()));
+     }
++    set_metallib_origin(get_metallib_path());
+     return lib;
+   }
+ 
+@@ -255,6 +299,7 @@
+   // Then try default.metallib in a SwiftPM bundle if we have one
+   std::tie(lib, error[2]) = load_swiftpm_library(device, "default");
+   if (lib) {
++    set_metallib_origin("swiftpm bundle");
+     return lib;
+   }
+ 
+@@ -277,6 +322,7 @@
+     }
+     throw std::runtime_error(msg.str());
+   }
++  set_metallib_origin(default_mtllib_path);
+   return lib;
+ }
+ 
+--- a/mlx/backend/metal/metal.cpp
++++ b/mlx/backend/metal/metal.cpp
+@@ -10,6 +10,9 @@
+ namespace {
+ 
+ std::string g_metallib_path;
++const void* g_metallib_data = nullptr;
++size_t g_metallib_size = 0;
++std::string g_metallib_origin;
+ 
+ } // namespace
+ 
+@@ -60,4 +63,21 @@
+   return g_metallib_path;
+ }
+ 
++void set_metallib_data(const void* data, size_t size) {
++  g_metallib_data = data;
++  g_metallib_size = size;
++}
++
++std::pair<const void*, size_t> get_metallib_data() {
++  return {g_metallib_data, g_metallib_size};
++}
++
++void set_metallib_origin(const std::string& origin) {
++  g_metallib_origin = origin;
++}
++
++const std::string& get_metallib_origin() {
++  return g_metallib_origin;
++}
++
+ } // namespace mlx::core::metal
+--- a/mlx/backend/metal/metal.h
++++ b/mlx/backend/metal/metal.h
+@@ -30,4 +30,16 @@
+ MLX_API void set_metallib_path(const std::string& path);
+ MLX_API const std::string& get_metallib_path();
+ 
++/* Give MLX the bytes of mlx.metallib, so that no file is needed at run time.
++ * The bytes are loaded with newLibraryWithData:error: before any path is
++ * tried, the path set above included. They must stay valid until the library
++ * is loaded (the first MLX operation on the GPU). Must be called before any
++ * MLX operation. */
++MLX_API void set_metallib_data(const void* data, size_t size);
++
++/* Where the default library was loaded from: "data" for the bytes given to
++ * set_metallib_data, otherwise the path of the file. Empty until it is
++ * loaded. */
++MLX_API const std::string& get_metallib_origin();
++
+ } // namespace mlx::core::metal
+--- a/mlx/backend/metal/no_metal.cpp
++++ b/mlx/backend/metal/no_metal.cpp
+@@ -32,6 +32,13 @@
+       "[metal::get_metallib_path] Cannot get metallib path without metal backend");
+ }
+ 
++void set_metallib_data(const void* data, size_t size) {}
++
++const std::string& get_metallib_origin() {
++  throw std::runtime_error(
++      "[metal::get_metallib_origin] Cannot get metallib origin without metal backend");
++}
++
+ } // namespace metal
+ 
+ } // namespace mlx::core

@@ -92,11 +92,15 @@ unsafe extern "C" fn record(message: *const c_char, _data: *mut c_void) {
     LAST.with(|slot| *slot.borrow_mut() = Some(text));
 }
 
-/// Replaces mlx-c's default handler (print and `exit`) with one that records the message.
+/// Replaces mlx-c's default handler (print and `exit`) with one that records the message, and
+/// gives MLX the embedded shader library (`embed-metallib`).
 /// mlx-c calls the handler on the thread that made the failing call.
 pub(crate) fn install_handler() {
-    INSTALL.call_once(|| unsafe {
-        mlx_rt_sys::mlx_set_error_handler(Some(record), std::ptr::null_mut(), None);
+    INSTALL.call_once(|| {
+        unsafe { mlx_rt_sys::mlx_set_error_handler(Some(record), std::ptr::null_mut(), None) };
+        // before MLX's first use of the GPU, which loads the shader library
+        #[cfg(feature = "embed-metallib")]
+        crate::metal::register_embedded();
     });
 }
 

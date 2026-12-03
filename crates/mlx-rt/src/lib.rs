@@ -77,6 +77,7 @@ mod io;
 mod kernel;
 mod layers;
 pub mod memory;
+pub mod metal;
 pub mod moe;
 #[cfg(feature = "coreai")]
 pub mod neural;

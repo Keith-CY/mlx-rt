@@ -8,7 +8,7 @@ license.workspace = true
 repository.workspace = true
 
 [features]
-default = ["coreml"]
+default = ["coreml", "embed-metallib"]
 # `mlx_rt::coreml`: Core ML models whose inputs and outputs are MLX arrays, for the Neural Engine.
 # Links the Core ML, CoreVideo and IOSurface frameworks. Turn it off with
 # `default-features = false`.
@@ -17,6 +17,10 @@ coreml = ["mlx-rt-sys/coreml"]
 # it is available and Core ML elsewhere. Off by default: it needs the macOS 27 SDK (Xcode 27) to
 # build. A binary built with it runs on macOS 14 and later.
 coreai = ["coreml", "mlx-rt-sys/coreai"]
+# MLX's shader library inside the program, given to MLX from memory at first use, so that the
+# program needs no mlx.metallib beside it. Without it MLX looks for the file: beside the
+# executable, in a `Resources` directory beside it, then where the build left it.
+embed-metallib = ["mlx-rt-sys/embed-metallib"]
 
 [dependencies]
 mlx-rt-sys = { path = "../mlx-rt-sys", version = "0.0.1", default-features = false }
