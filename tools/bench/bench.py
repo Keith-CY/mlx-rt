@@ -445,6 +445,19 @@ def workload_4(port, prompts, runs, notes):
     return {"turn4_ttft_s": summary(warm), "cold_ttft_s": summary(cold), "ratio": summary(ratio)}
 
 
+def workload_smoke(port, prompts, runs, notes):
+    """A few seconds at 4 clients (CI, on the small model): short prompts, 16 tokens out."""
+    seed = iter(range(5_000_000, 6_000_000))
+    rates, tpots, ttfts = [], [], []
+    for _ in range(max(2, runs)):
+        streams, wall = together(port, [prompts.make(64, next(seed)) for _ in range(4)], 16)
+        check_lengths(streams, 16, notes)
+        rates.append(sum(s.completion_tokens or 0 for s in streams) / wall)
+        tpots += [s.tpot for s in streams]
+        ttfts += [s.ttft for s in streams]
+    return {"tok_s": summary(rates), "tpot_s": summary(tpots), "ttft_s": summary(ttfts)}
+
+
 def version_of(server, command):
     if server == "mlx-lm":
         try:
@@ -493,6 +506,8 @@ def run(args):
                 value = workload_3(server.port, prompts, args.runs, notes, footprint)
             elif w == "4":
                 value = workload_4(server.port, prompts, args.runs, notes)
+            elif w == "smoke":
+                value = workload_smoke(server.port, prompts, args.runs, notes)
             else:
                 raise SystemExit(f"no workload {w}")
             value["seconds"] = time.perf_counter() - started
@@ -592,6 +607,7 @@ def table(args):
     row("4. turn 4 TTFT, ms (median)", lambda r: fmt(w(r, "4")["turn4_ttft_s"]["median"], 1e3, 0))
     row("4. same prompt cold, ms (median)", lambda r: fmt(w(r, "4")["cold_ttft_s"]["median"], 1e3, 0))
     row("4. turn 4 / cold (median)", lambda r: fmt(w(r, "4")["ratio"]["median"], digits=2))
+    row("smoke: 4 clients, tok/s (median)", lambda r: fmt(w(r, "smoke")["tok_s"]["median"]))
     row("start-up to /v1/models, s", lambda r: fmt(r["startup"]["models_s"], digits=2))
     row("start-up to first token, s", lambda r: fmt(r["startup"]["first_token_s"], digits=2))
     print()
