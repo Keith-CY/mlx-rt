@@ -23,31 +23,46 @@ import sys
 
 TOLERANCE = 0.05
 
-# objects of libmlxc.a that are the runtime layer's (runtime/src), not mlx-c's
-RUNTIME_OBJECTS = {"array.cpp.o", "metal.cpp.o", "coreml.mm.o"}
-
-
-def classify(path):
-    """The part of the program an object file of the map belongs to."""
-    archive = re.match(r"(.*)\[\s*\d+\]\((.*)\)$", path) or re.match(r"(.*)\((.*)\)$", path)
+def split(path):
+    """(library file name, member) for `lib.a(member.o)` or `lib.a[3](member.o)`; (name, "")."""
+    archive = re.match(r"(.*?)(?:\[\s*\d+\])?\((.*)\)$", path)
     if archive:
-        library, member = os.path.basename(archive.group(1)), archive.group(2)
-    else:
-        library, member = os.path.basename(path), ""
-    if library == "libmlx.a":
-        return "MLX"
-    if library == "libmlxc.a":
-        return "runtime layer" if member in RUNTIME_OBJECTS else "mlx-c"
-    if library.startswith("libmlxrt_"):
+        return os.path.basename(archive.group(1)), archive.group(2)
+    return os.path.basename(path), ""
+
+
+def by_symbols(names):
+    """MLX, mlx-c or the runtime layer, for an object of theirs, by the symbols it defines: the
+    runtime layer's are `mlx_rt_*` and `mlx_rt::`, mlx-c's are C functions `mlx_*`, MLX's are in
+    `mlx::core`. Their file names alone do not tell (array.cpp.o is in all three)."""
+    if any(n.startswith("_mlx_rt_") or n.startswith("__ZN6mlx_rt") for n in names):
         return "runtime layer"
-    if path == "linker synthesized" or library.endswith(".tbd") or library.endswith(".dylib"):
+    if any(n.startswith("_mlx_") for n in names):
+        return "mlx-c"
+    return "MLX"
+
+
+def classify(path, names):
+    """The part of the program an object file of the map belongs to."""
+    if path == "linker synthesized":
         return "linker and system stubs"
+    library, member = split(path)
+    if library.endswith(".tbd") or library.endswith(".dylib"):
+        return "linker and system stubs"
+    if library.startswith("libclang_rt"):
+        return "compiler runtime"
+    if library in ("libmlx.a", "libmlxc.a") or library.startswith("libmlxrt_"):
+        return by_symbols(names)
+    if library.endswith(".rlib") and member and not member.endswith(".rcgu.o"):
+        # native code bundled into a crate's rlib (fat LTO): the core in mlx-rt-sys's
+        crate = re.sub(r"^lib|-[0-9a-f]+\.rlib$", "", library)
+        return by_symbols(names) if crate == "mlx_rt_sys" else f"other native code ({crate})"
     return "Rust"
 
 
 def read_map(path):
     files = {}
-    sizes = {}
+    symbols = {}
     part = None
     pattern_file = re.compile(r"^\[\s*(\d+)\]\s+(.*)$")
     pattern_symbol = re.compile(r"^0x([0-9A-Fa-f]+)\s+0x([0-9A-Fa-f]+)\s+\[\s*(\d+)\]\s+(.*)$")
@@ -60,20 +75,23 @@ def read_map(path):
                     part = "files"
                 elif heading.startswith("Symbols"):
                     part = "symbols"
-                elif heading.startswith("Dead Stripped"):
-                    part = None
-                elif heading.startswith("Sections"):
+                elif heading.startswith("Dead Stripped") or heading.startswith("Sections"):
                     part = None
                 continue
             if part == "files":
                 match = pattern_file.match(line)
                 if match:
-                    files[int(match.group(1))] = classify(match.group(2).strip())
+                    files[int(match.group(1))] = match.group(2).strip()
             elif part == "symbols":
                 match = pattern_symbol.match(line)
                 if match:
-                    owner = files.get(int(match.group(3)), "Rust")
-                    sizes[owner] = sizes.get(owner, 0) + int(match.group(2), 16)
+                    entry = symbols.setdefault(int(match.group(3)), [0, []])
+                    entry[0] += int(match.group(2), 16)
+                    entry[1].append(match.group(4).strip())
+    sizes = {}
+    for index, (size, names) in symbols.items():
+        owner = classify(files.get(index, ""), names)
+        sizes[owner] = sizes.get(owner, 0) + size
     return sizes
 
 
@@ -127,7 +145,15 @@ def main():
     print("|---|---:|---|")
     for name, size in rows:
         print(f"| {name} | {size:,} | {mib(size)} |")
-    order = ["MLX", "mlx-c", "runtime layer", "shader library (embedded)", "Rust", "linker and system stubs"]
+    order = [
+        "MLX",
+        "mlx-c",
+        "runtime layer",
+        "shader library (embedded)",
+        "Rust",
+        "compiler runtime",
+        "linker and system stubs",
+    ]
     for name in order + sorted(set(parts) - set(order)):
         if name in parts:
             share = 100 * parts[name] / mapped if mapped else 0
