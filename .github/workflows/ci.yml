@@ -209,9 +209,15 @@ jobs:
           bytes=$(sed -n 's/.*(\([0-9]*\) bytes embedded).*/\1/p' "$RUNNER_TEMP/run.txt" | head -1)
           echo "METALLIB_BYTES=$bytes" >> "$GITHUB_ENV"
 
+      # The library without MLX's CPU backend, as examples/serve is built: a model's weights read
+      # from a file and computed with on the GPU
+      - name: Without the CPU backend
+        run: cargo test -p mlx-rt --no-default-features --features embed-metallib --test no_cpu
+
       # The reference engine of milestone 11 (examples/serve), built the same way: system
       # libraries only, runs alone, and the benchmark harness drives it at 4 clients for a few
-      # seconds on the small model and writes a well-formed report
+      # seconds on the small model and writes a well-formed report. It is built without MLX's
+      # CPU backend (see its Cargo.toml).
       - name: Reference engine
         run: |
           cargo build --profile size -p serve

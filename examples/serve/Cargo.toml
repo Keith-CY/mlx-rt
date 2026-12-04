@@ -12,9 +12,15 @@ publish = false
 name = "mlx-rt-serve"
 path = "src/main.rs"
 
+[features]
+# MLX's CPU backend, off: the server needs none of what MLX runs only on the CPU
+cpu = ["mlx-rt/cpu", "qwen35/cpu"]
+
 [dependencies]
-mlx-rt = { path = "../../crates/mlx-rt" }
-qwen35 = { path = "../qwen35" }
+# everything runs on the GPU: MLX's CPU backend is left out (about 10 MB of the executable), and
+# Core ML, which the server does not use
+mlx-rt = { path = "../../crates/mlx-rt", default-features = false, features = ["embed-metallib"] }
+qwen35 = { path = "../qwen35", default-features = false }
 serde_json = "1"
 # tokenizer.json; onig for the look-ahead in Qwen's pre-tokenizer pattern
 tokenizers = { version = "0.22", default-features = false, features = ["onig"] }

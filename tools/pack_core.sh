@@ -11,8 +11,8 @@ set -euo pipefail
 out=${1:?output directory}
 features=${2:-coreml}
 case "$features" in
-  coreml) flags=(--features coreml) ;;
-  nocoreml) flags=(--features embed-metallib) ;;
+  coreml) flags=(--features coreml,cpu) ;;
+  nocoreml) flags=(--features embed-metallib,cpu) ;;
   *) echo "the second argument is coreml or nocoreml" >&2; exit 2 ;;
 esac
 

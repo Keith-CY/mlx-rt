@@ -45,6 +45,16 @@
 //! states are views over MLX's own Metal buffers, and `neural` runs one model through Core AI
 //! where the system has it and Core ML elsewhere.
 //!
+//! MLX's CPU backend is the `cpu` feature, on by default. Every operation of this library runs on
+//! the GPU, so a program that does nothing else can leave the backend out and is about 10 MB
+//! smaller. Without it: [`load_safetensors`] still works (MLX reads a file on a CPU stream without
+//! a kernel; the library makes one such stream per thread, and the arrays are to be evaluated on
+//! the thread that read them, as with the backend); the Core ML bridge's conversion of an input to
+//! float64 (an input declared Float64 given as another type, or a float64 array that is not
+//! row-contiguous) is an error instead of a copy; and MLX has no CPU kernels, so an operation on a
+//! CPU stream through `mlx-rt-sys` is an error. What MLX computes only on the CPU (float64
+//! arithmetic, SVD) is an error in this library with the backend too.
+//!
 //! And for loading a model: [`Params`] is a checkpoint's arrays as a tree that a model's loader
 //! takes from, with an account at the end of what was left; [`Linear`] and [`Embedding`] read a
 //! layer plain or quantized, whichever the checkpoint has, packed as its [`QuantizationConfig`]

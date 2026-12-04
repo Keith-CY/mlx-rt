@@ -229,8 +229,32 @@ impl Stream {
     }
 
     /// The default CPU stream of the calling thread, for the operations MLX has only there.
+    #[cfg(feature = "cpu")]
     pub(crate) fn default_cpu() -> Self {
         Stream { raw: unsafe { sys::mlx_default_cpu_stream_new() } }
+    }
+
+    /// Without MLX's CPU backend MLX counts no CPU device and has no default CPU stream, but a
+    /// CPU stream can still be made, and reading a file on it needs no CPU kernel. One per
+    /// thread, made at its first use and kept, as MLX keeps its default streams: MLX's CPU
+    /// streams belong to the thread that made them.
+    #[cfg(not(feature = "cpu"))]
+    pub(crate) fn default_cpu() -> Self {
+        thread_local! {
+            static CPU: Stream = Stream {
+                raw: unsafe {
+                    let device = sys::mlx_device_new_type(sys::mlx_device_type::MLX_CPU, 0);
+                    let stream = sys::mlx_stream_new_device(device);
+                    sys::mlx_device_free(device);
+                    stream
+                },
+            };
+        }
+        CPU.with(|cpu| {
+            let mut copy = unsafe { sys::mlx_stream_new() };
+            unsafe { sys::mlx_stream_set(&mut copy, cpu.raw) };
+            Stream { raw: copy }
+        })
     }
 }
 

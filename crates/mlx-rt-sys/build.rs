@@ -14,6 +14,9 @@
 //! call is behind `#available(macOS 27, *)`, its symbols are imported weakly, and so is the
 //! framework, so that one binary runs on older systems and reports Core AI unavailable there.
 //!
+//! Without the `cpu` feature MLX is built without its CPU backend (`MLX_BUILD_CPU=OFF`): about 10 MB
+//! less in a program; an operation on a CPU stream is an error, except reading a safetensors file.
+//!
 //! MLX_METAL_JIT is on: MLX compiles its templated Metal kernels the first time each is used and the
 //! system caches them, so the shader library built here stays small.
 //!
@@ -43,6 +46,7 @@ fn main() {
     println!("cargo:rerun-if-changed={}", root.join("runtime").display());
     let coreml = env::var_os("CARGO_FEATURE_COREML").is_some();
     let coreai = env::var_os("CARGO_FEATURE_COREAI").is_some();
+    let cpu = env::var_os("CARGO_FEATURE_CPU").is_some();
     // before MLX is built, so that a missing SDK stops the build at once
     if coreai {
         require_sdk(27);
@@ -74,6 +78,7 @@ fn main() {
         version: env::var("CARGO_PKG_VERSION").unwrap(),
         mlx_commit: table.mlx_commit.clone(),
         coreml,
+        cpu,
         digest: prebuilt::core_digest(&root),
         deployment: deployment.clone(),
     };
@@ -100,6 +105,7 @@ fn main() {
                 .define("MLX_BUILD_METAL", "ON")
                 .define("MLX_METAL_JIT", if jit { "ON" } else { "OFF" })
                 .define("MLX_BUILD_GGUF", "OFF")
+                .define("MLX_BUILD_CPU", if cpu { "ON" } else { "OFF" })
                 .define("MLX_BUILD_PYTHON_STUBS", "OFF")
                 .define("MLX_USE_CCACHE", "OFF")
                 .define("CMAKE_OSX_DEPLOYMENT_TARGET", &deployment)

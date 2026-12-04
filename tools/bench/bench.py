@@ -606,8 +606,9 @@ def gate(args):
     out = pathlib.Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     answers = {}
+    commands = dict(c.split("=", 1) for c in args.command)
     for name in args.server:
-        server = Server(SERVERS[name], out / f"gate-{name}.log")
+        server = Server(commands.get(name) or SERVERS[name], out / f"gate-{name}.log")
         try:
             server.start(args.model)
             answers[name] = []
@@ -695,6 +696,7 @@ def main():
     g.add_argument("--server", action="append", required=True)
     g.add_argument("--model", required=True)
     g.add_argument("--out", required=True)
+    g.add_argument("--command", action="append", default=[], help="name=command: a server's command, if not its default")
     t = sub.add_parser("table")
     t.add_argument("dir")
     args = parser.parse_args()
