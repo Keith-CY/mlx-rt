@@ -656,6 +656,25 @@ impl Layer {
         let h = x.add(&mixed)?;
         h.add(&self.mlp.forward(&rms_norm(&h, Some(&self.post_norm), self.eps)?)?)
     }
+
+    /// [`Layer::forward`] for the flat tokens of a batch, `x` `[tokens, hidden]` at `positions`,
+    /// with the batch's paged cache; `index` is the layer's place in the stack.
+    pub fn forward_batch(
+        &self,
+        x: &Array,
+        positions: &Array,
+        batch: &Batch,
+        cache: &mut CacheView<'_>,
+        index: usize,
+    ) -> Result<Array> {
+        let normed = rms_norm(x, Some(&self.input_norm), self.eps)?;
+        let mixed = match &self.mixer {
+            Mixer::Attention(attention) => attention.forward_batch(&normed, positions, cache, index)?,
+            Mixer::Delta(delta) => delta.forward_batch(&normed, batch, cache, index)?,
+        };
+        let mid = x.add(&mixed)?;
+        mid.add(&self.mlp.forward(&rms_norm(&mid, Some(&self.post_norm), self.eps)?)?)
+    }
 }
 
 impl Parameters for Layer {
@@ -829,13 +848,7 @@ impl Model {
         let yields = batch.has_prompt();
         let last = self.layers.len().saturating_sub(1);
         for (index, layer) in self.layers.iter().enumerate() {
-            let normed = rms_norm(&h, Some(&layer.input_norm), layer.eps)?;
-            let mixed = match &layer.mixer {
-                Mixer::Attention(attention) => attention.forward_batch(&normed, positions, cache, index)?,
-                Mixer::Delta(delta) => delta.forward_batch(&normed, batch, cache, index)?,
-            };
-            let mid = h.add(&mixed)?;
-            h = mid.add(&layer.mlp.forward(&rms_norm(&mid, Some(&layer.post_norm), layer.eps)?)?)?;
+            h = layer.forward_batch(&h, positions, batch, cache, index)?;
             if yields && index < last {
                 let mut built = cache.layer_arrays(index);
                 built.push(&h);
@@ -843,7 +856,13 @@ impl Model {
             }
         }
         let rows = h.take(batch.sample_rows()?, 0)?;
-        self.logits(&rms_norm(&rows, Some(&self.norm), self.config.norm_eps)?)
+        self.final_logits(&rows)
+    }
+
+    /// The scores of the next token for hidden states as the last layer leaves them, of any shape
+    /// `[..., hidden]`: normalized, then the head.
+    pub fn final_logits(&self, hidden: &Array) -> Result<Array> {
+        self.logits(&rms_norm(hidden, Some(&self.norm), self.config.norm_eps)?)
     }
 
     /// The scores of every token of the vocabulary to come next, for hidden states of any shape
