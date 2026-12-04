@@ -4,7 +4,7 @@
 //! request at a time.
 //!
 //! prefill_parts <model directory> [--tokens 2048,8192] [--chunks 2048,512,256] [--runs 3]
-//!               [--only whole|layers|batcher]
+//!               [--only whole|layers|batcher] [--mlx-cache <GiB>]
 //!
 //! - `whole`: the prompt read in chunks of each size, `--runs` times, the ways below in turn
 //!   (after one untimed read of each):
@@ -19,6 +19,9 @@
 //!   - batched, sent at every layer: every layer sent to the GPU once it is built (`async_eval`)
 //!     and the one before it waited for, so that the GPU has the next layer before it has ended
 //!     one, and a yield point still comes after every layer.
+//!   - some of them with MLX's cache of free buffers kept from one chunk to the next instead of
+//!     cleared: the next chunk then reuses buffers instead of allocating new ones. `--mlx-cache`
+//!     limits that cache as serve's option of that name does (by default MLX's own limit).
 //! - `layers`: the prompt's last chunk, after the chunks before it have been read, with every
 //!   mixer and every MLP evaluated on its own, engine and batched: the time of each kind of
 //!   layer. And the gated delta recurrence alone, 24 times at the chunk's length.
@@ -49,6 +52,8 @@ struct Args {
     chunks: Vec<usize>,
     runs: usize,
     only: Option<String>,
+    /// MLX's limit on its cache of free buffers, bytes, as serve's `--mlx-cache` sets it
+    mlx_cache: Option<usize>,
 }
 
 fn list(text: &str) -> Vec<usize> {
@@ -58,7 +63,8 @@ fn list(text: &str) -> Vec<usize> {
 fn args() -> Args {
     let mut argv = std::env::args().skip(1);
     let dir = PathBuf::from(argv.next().expect("usage: prefill_parts <model directory> [--tokens N,..] [--chunks N,..]"));
-    let mut args = Args { dir, tokens: vec![2048, 8192], chunks: vec![2048, 512, 256], runs: 3, only: None };
+    let mut args =
+        Args { dir, tokens: vec![2048, 8192], chunks: vec![2048, 512, 256], runs: 3, only: None, mlx_cache: None };
     while let Some(flag) = argv.next() {
         let mut value = || argv.next().unwrap_or_else(|| panic!("{flag} needs a value"));
         match flag.as_str() {
@@ -66,6 +72,10 @@ fn args() -> Args {
             "--chunks" => args.chunks = list(&value()),
             "--runs" => args.runs = value().parse().expect("--runs N"),
             "--only" => args.only = Some(value()),
+            "--mlx-cache" => {
+                let gib: f64 = value().parse().expect("--mlx-cache <GiB>");
+                args.mlx_cache = Some((gib * (1u64 << 30) as f64) as usize);
+            }
             other => panic!("unknown argument {other}"),
         }
     }
@@ -90,7 +100,7 @@ fn spread(values: &[f64]) -> String {
 }
 
 /// Reads the prompt with the example's engine in chunks of `chunk`: mlx-lm's prompt loop.
-fn engine_read(model: &Model, tokens: &[u32], chunk: usize) -> Result<u32> {
+fn engine_read(model: &Model, tokens: &[u32], chunk: usize, clear: bool) -> Result<u32> {
     let ids: Vec<i32> = tokens.iter().map(|&t| t as i32).collect();
     let mut cache = Cache::new(&model.config);
     let pieces: Vec<&[i32]> = ids.chunks(chunk).collect();
@@ -107,7 +117,9 @@ fn engine_read(model: &Model, tokens: &[u32], chunk: usize) -> Result<u32> {
             eval_all(&held)?;
             token = choice.to_vec::<u32>()?[0];
         }
-        memory::clear_cache()?;
+        if clear {
+            memory::clear_cache()?;
+        }
     }
     Ok(token)
 }
@@ -171,7 +183,7 @@ fn batched_chunk(model: &Model, cx: &mut Cx<'_>, batch: &Batch, cache: &mut Page
 
 /// Reads the prompt through the batched pass in chunks of `chunk`, ending every chunk as the
 /// batcher ends a step.
-fn batched_read(model: &Model, cx: &mut Cx<'_>, tokens: &[u32], chunk: usize, way: Way) -> Result<u32> {
+fn batched_read(model: &Model, cx: &mut Cx<'_>, tokens: &[u32], chunk: usize, way: Way, clear: bool) -> Result<u32> {
     let (mut cache, table) = paged(model, tokens.len())?;
     let mut token = 0;
     let mut position = 0;
@@ -189,7 +201,9 @@ fn batched_read(model: &Model, cx: &mut Cx<'_>, tokens: &[u32], chunk: usize, wa
         if let Some(picked) = picked {
             token = picked.to_vec::<u32>()?[0];
         }
-        memory::clear_cache()?;
+        if clear {
+            memory::clear_cache()?;
+        }
         position += piece.len();
     }
     Ok(token)
@@ -199,11 +213,15 @@ fn whole(model: &Model, cx: &mut Cx<'_>, args: &Args) -> Result<()> {
     println!("## The prompt read whole\n");
     println!("| tokens | chunk | way | tok/s (median) | runs | token |");
     println!("|---:|---:|---|---:|---|---:|");
-    let ways: [(&str, Option<Way>); 4] = [
-        ("engine", None),
-        ("batched, evaluated at every layer", Some(Way::EveryLayer)),
-        ("batched, evaluated once", Some(Way::Once)),
-        ("batched, sent at every layer", Some(Way::Sent)),
+    // (what, the batched way or the engine, MLX's cache cleared after every chunk)
+    let ways: [(&str, Option<Way>, bool); 7] = [
+        ("engine", None, true),
+        ("engine, MLX's cache kept", None, false),
+        ("batched, evaluated at every layer", Some(Way::EveryLayer), true),
+        ("batched, evaluated at every layer, MLX's cache kept", Some(Way::EveryLayer), false),
+        ("batched, evaluated once", Some(Way::Once), true),
+        ("batched, sent at every layer", Some(Way::Sent), true),
+        ("batched, sent at every layer, MLX's cache kept", Some(Way::Sent), false),
     ];
     for &n in &args.tokens {
         let tokens = prompt(n, 1);
@@ -211,11 +229,11 @@ fn whole(model: &Model, cx: &mut Cx<'_>, args: &Args) -> Result<()> {
             let mut rates: Vec<Vec<f64>> = vec![Vec::new(); ways.len()];
             let mut picked = vec![0u32; ways.len()];
             for run in 0..=args.runs {
-                for (i, (_, way)) in ways.iter().enumerate() {
+                for (i, (_, way, clear)) in ways.iter().enumerate() {
                     let start = Instant::now();
                     let token = match way {
-                        None => engine_read(model, &tokens, chunk)?,
-                        Some(way) => batched_read(model, cx, &tokens, chunk, *way)?,
+                        None => engine_read(model, &tokens, chunk, *clear)?,
+                        Some(way) => batched_read(model, cx, &tokens, chunk, *way, *clear)?,
                     };
                     let seconds = start.elapsed().as_secs_f64();
                     // the first run of each is a warm-up: new shapes are slower the first time
@@ -225,7 +243,7 @@ fn whole(model: &Model, cx: &mut Cx<'_>, args: &Args) -> Result<()> {
                     picked[i] = token;
                 }
             }
-            for (i, (what, _)) in ways.iter().enumerate() {
+            for (i, (what, ..)) in ways.iter().enumerate() {
                 println!(
                     "| {n} | {chunk} | {what} | {:.0} | {} | {} |",
                     median(&rates[i]),
@@ -459,6 +477,9 @@ fn batcher(args: &Args) -> Result<()> {
 
 fn main() -> Result<()> {
     let args = args();
+    if let Some(limit) = args.mlx_cache {
+        memory::set_cache_limit(limit)?;
+    }
     let only = args.only.clone();
     let wants = |what: &str| only.as_deref().is_none_or(|o| o == what);
     if wants("whole") || wants("layers") {
@@ -472,6 +493,7 @@ fn main() -> Result<()> {
             chunks: args.chunks.clone(),
             runs: args.runs,
             only: None,
+            mlx_cache: args.mlx_cache,
         });
         worker
             .spawn_task(Priority::Normal, move |cx| {
