@@ -1619,7 +1619,9 @@ by 10's upgrade job).
     snapshot at the end of each block of a decoding sequence's generated tokens, replacing the one
     before it, so the next turn resumes after the answer: 100 tokens in one pass. Turn 4 133.4 ms
     against mlx-lm's 159.7 in one session, 0.84 times, and 0.06 times its cold time, met (main
-    178.8 ms, 1.12 times); a pass of 132 tokens took 143 ms where one of 128 took 121.
+    178.8 ms, 1.12 times); a pass of 132 tokens took 143 ms where one of 128 took 121. The cost:
+    each decoding sequence holds one snapshot of its state, and the peak at 8 clients is 7.54 GiB
+    against 7.04 (throughput unchanged), 1.26 times the Swift server's.
   - Not done: the Gemma 4 model with vision (workload 5) and its gate; the second machine (Max
     or Ultra).
 
