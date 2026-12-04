@@ -1,7 +1,8 @@
 //! The text model against mlx-lm's Python implementation, on a model small enough to keep in the
 //! repository: four layers (three with a sliding window of 8 positions, one that sees every
-//! position with its keys as values), a mixture of 8 experts beside every MLP, random weights,
-//! quantized like the real checkpoint.
+//! position with its keys as values), a mixture of 8 experts beside every MLP (2 per token in
+//! float32, all 8 in bfloat16, where a near tie would go either way on different hardware), random
+//! weights, quantized like the real checkpoint. The references were computed on the CPU.
 //!
 //! `tools/tiny_reference.py` wrote the weights and the scores of a prompt of 12 tokens and of the
 //! greedy continuation after it. Here the model runs in the library's batcher, as `examples/serve`
@@ -88,9 +89,10 @@ fn float32_matches_mlx_lm() {
     check("text_f32.safetensors", 1e-4, ChunkSize::default());
 }
 
+/// Two bfloat16 steps at the scores' size (16 to 32), as `gemma4 --check` allows.
 #[test]
 fn bfloat16_matches_mlx_lm() {
-    check("text_bf16.safetensors", 0.125, ChunkSize::default());
+    check("text_bf16.safetensors", 0.25, ChunkSize::default());
 }
 
 /// The prompt in pieces of 5 tokens: the window of the sliding layers spans two pieces.
