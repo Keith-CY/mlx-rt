@@ -453,6 +453,115 @@ decode_parts <dir> --pool 256    # cargo build --profile size -p qwen35 --bin de
 serve_bench <dir> throughput
 ```
 
+## Decode step: fewer GPU operations a step
+
+After the change above serve decoded at 0.99 × the Swift server's speed on the Apple M6 32 GB, and
+at 0.94 × on an Apple M3 Ultra 256 GB (110.5 against 117.3 tok/s; macOS 26.4.1, the same model,
+harness and build settings). The faster the GPU, the more of a decoding step is the fixed cost of
+each of its operations, and the batched step had more of them than it needed.
+
+What a step is made of, on the M6 (`decode_parts --whole`, one sequence at 576 positions, 100
+steps; [`decode-step/m6/`](bench/decode-step/m6/)):
+
+- The batched step is 1237 MLX operations where the engine's is 1115
+  ([`census.txt`](bench/decode-step/m6/census.txt), counted from MLX's printed graph with a
+  temporary patch that is not in the repository). The difference is the pooled state: two casts in
+  every gated delta layer for a convolution state kept in float32, the reshapes and scatters of the
+  paged cache, and the attention kernel in two parts.
+- Sent ahead, as the batcher decodes, the batched step took 32.12 ms against the engine's 31.60.
+  With the gated delta layers on the engine's state it took 31.54 ms; with the attention layers
+  on the engine's cache 32.13 ms. On this machine the whole difference is in the gated delta
+  layers ([`whole-1.txt`](bench/decode-step/m6/whole-1.txt)).
+- The host is not the limit: with a step as one command buffer (`--split`), building takes
+  0.4 ms and encoding 1.1 ms of a 33.6 ms step, as for the engine (0.3 and 1.0 ms) and for
+  mlx-lm (0.5 and 1.0 ms; `tools/bench/mlxlm_step.py`).
+- mlx-lm's own step at the same position: 31.84 ms sent ahead for one sequence, 45.32 ms for
+  eight, where the batched step took 45.14 ms.
+
+Three changes, each computing bit for bit what was computed before:
+
+- **One kernel for a decoding step of the gated delta layers' convolution**
+  (`examples/qwen35/src/conv_step.rs`). A step concatenated the kept inputs with the new one,
+  convolved, applied SiLU, sliced and copied what to keep, and in the batched path cast the state
+  from float32 and back: seven operations a layer, 24 layers. One Metal kernel now does the same
+  arithmetic in the same order and element types (the products summed in float32 from the oldest
+  position, as MLX's depthwise convolution does; the sigmoid as MLX's) and writes the next state
+  in the type it found. A test compares its bits with the operations'.
+- **Fewer query heads per threadgroup in the paged attention when few sequences decode**
+  (`crates/mlx-rt/src/serve/paged.rs`). The kernel served all the query heads of one key head from
+  one threadgroup, reading each key once: for one sequence of this model, 4 threadgroups a
+  partition. It now narrows the groups until there are 64 threadgroups, and passes no array of
+  zeros for sinks it does not have. The partitions are counted as before, so the result has the
+  same bits whatever the grouping, which the tests check.
+- **Two multiplications folded away** (`examples/qwen35/src/model.rs`): the scales of the gated
+  delta layers' normalized queries and keys are the normalization's weight, and the attention's
+  output times the sigmoid of its gate is one compiled kernel. 56 operations fewer a step.
+
+One sequence, sent ahead as the batcher sends it, each build twice in alternation
+([`variants.txt`](bench/decode-step/m6/variants.txt)):
+
+| Apple M6 32 GB, ms a step | before | the convolution kernel alone | the attention grouping alone | both | all three |
+|---|---:|---:|---:|---:|---:|
+| batched, one sequence | 31.98, 31.82 | 31.44, 31.37 | 31.69, 31.70 | 31.32, 31.44 | 31.30, 31.48 (before, in that session: 31.86, 32.00) |
+| the engine, sent ahead | 31.76, 31.64 | 31.45, 31.45 | 31.50, 31.52 | 31.40, 31.43 | 31.42, 31.43 (31.60, 31.55) |
+| batched, eight sequences | 43.70 | – | – | 43.09 | 43.47 (44.26) |
+
+Workload 1, serve before (eb7c1cc: the change above with the measuring tool) and after, and the
+Swift server, alternated in one session on each machine, the second round in reverse order, 5
+runs each:
+
+| 1. decode, tok/s (median) | before, round 1 | round 2 | after, round 1 | round 2 | swift, round 1 | round 2 |
+|---|---:|---:|---:|---:|---:|---:|
+| Apple M3 Ultra 256 GB | 110.5 | 99.4 (runs 110.3, 111.1, 99.4, 83.2, 82.6: disturbed) | 117.5 | 117.8 | 117.3 | 117.5 |
+| against swift's run of the same round | 0.94 × | – | 1.00 × | 1.00 × | – | – |
+| Apple M6 32 GB | 31.47 | 31.38 | 31.72 | 31.71 | 31.77 | 31.77 |
+| against swift's run of the same round | 0.99 × | 0.99 × | 1.00 × | 1.00 × | – | – |
+
+The runs of one build are within 0.3 tok/s of each other on the M3 Ultra (but for the disturbed
+round) and within 0.2 on the M6. Prefill did not move (M3 Ultra 1042 and 1042 before, 1043 and
+1048 after; M6 1102 and 1060 before, 1126 and 1083 after).
+
+Workloads 3 and 4 on the M3 Ultra, two rounds each, alternated:
+
+| Apple M3 Ultra 256 GB | before, round 1 | round 2 | after, round 1 | round 2 |
+|---|---:|---:|---:|---:|
+| 3. 4 clients, output tok/s (median) | 132.1 | 132.4 | 134.0 | 133.6 |
+| 3. 4 clients, time per output token, ms (p95) | 23.1 | 23.0 | 22.6 | 22.7 |
+| 3. 8 clients, output tok/s (median) | 165.9 | 166.0 | 167.2 | 167.1 |
+| 3. 8 clients, time per output token, ms (p95) | 39.9 | 40.0 | 39.7 | 39.7 |
+| 4. turn 4, time to first token, ms (median) | 179 | 178 | 169 | 169 |
+| 4. the same prompt cold, ms (median) | 2358 | 2357 | 2357 | 2356 |
+
+On the M6 workloads 3 and 4 ran while the machine was in Low Power Mode, which slows it by about
+1.6 ×: their absolute numbers are not results. Before and after in that one session, two rounds
+each, alternated: output at 4 clients 1.00 × and 0.99 ×, at 8 clients 1.00 × and 1.00 ×, turn 4's
+time to first token 1.00 × and 1.03 ×: not worse within the rounds' spread.
+
+Correctness gate: on each machine the same answers as serve before the change on that machine
+([`m6/gate.json`](bench/decode-step/m6/gate.json),
+[`m3-ultra/gate.json`](bench/decode-step/m3-ultra/gate.json)); the same one of three differs
+from mlx-lm's at its 10th token, where mlx-lm's two best scores are one bfloat16 step apart. On
+the M6 serve reads "A" and mlx-lm "To"; on the M3 Ultra the other way round.
+
+Tried and not kept here: joining the projections that read the same input (the attention's
+query, key and value; the gated delta layers' four; the MLP's gate and up) into one quantized
+matrix product each at load time, about 120 operations fewer a step. On the M3 Ultra it adds to the
+three changes: decode 119.2 and 118.8 tok/s (1.02 × and 1.01 × the Swift server's), 4 clients
+136.7 and 136.8 tok/s, 8 clients 171.5 and 171.8, turn 4 164 ms, the cold prompt 2301 ms; on the
+M6 decode 31.90 and 31.90 tok/s. But it does not compute the same bits: on the M3 Ultra the gate's
+second answer follows mlx-lm's past the 10th token and leaves it near the end ("and takes" for
+"from day"). Whether that is another tie has not been read from the scores, so it is left out.
+
+Not measured: the M3 Ultra's step by its parts (the table above is the M6's; on the M3 Ultra
+only serve was run), and the gate's scores where the joined projections' answer leaves mlx-lm's.
+
+Files: [`decode-step/`](bench/decode-step/).
+
+```sh
+decode_parts <dir> --whole --pool 256 [--sequences 8] [--split]
+py/bin/python tools/bench/mlxlm_step.py <dir> [--sequences 8]
+```
+
 ## Open questions
 
 - The time per output token at 8 clients: shorter prompt steps do not lower it (see above);
