@@ -536,11 +536,14 @@ fn parts(config: &Config, args: &Args, deltas: usize, attentions: usize) -> Resu
         let tables = Array::from_i32(&table, &[1, table.len() as i32])?;
         let lengths = Array::from_i32(&[p], &[1])?;
         eval_all(&[&keys, &values, &q])?;
-        for partitions in [None, Some(1)] {
-            let options = PagedOptions { scale, window: None, soft_cap: None, sinks: None, partitions };
-            let label = match partitions {
-                None => "paged kernel".to_string(),
-                Some(n) => format!("paged kernel, {n} partition"),
+        for (partitions, query_group) in [(None, None), (Some(1), None), (None, Some(1)), (None, Some(2)), (None, Some(4))]
+        {
+            let options =
+                PagedOptions { scale, window: None, soft_cap: None, sinks: None, partitions, query_group };
+            let label = match (partitions, query_group) {
+                (Some(n), _) => format!("paged kernel, {n} partition"),
+                (None, Some(g)) => format!("paged kernel, {g} query head(s) per threadgroup"),
+                (None, None) => "paged kernel".to_string(),
             };
             row(
                 &format!("attention x{attentions}, batched: {label}"),
