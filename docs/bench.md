@@ -535,6 +535,60 @@ decode_parts <dir> --pool 256    # cargo build --profile size -p qwen35 --bin de
 serve_bench <dir> throughput
 ```
 
+### The same copies on Gemma 4
+
+serve decoded Gemma 4 after an image at 50.0 tok/s where mlx-vlm's server read 58.8 and the Swift
+server 56.2 ([Vision](#vision-gemma-4-with-an-image-workload-5)): 0.85 ×, a larger gap than on
+Qwen3.5. Measured apart on the same machine, with a probe that is not in the repository (the
+batcher on the checkpoint with switches for parts of the step, and the same parts of mlx-vlm's
+model in Python), one sequence after the prompt with the image:
+
+| A decoding step, ms a token | mlx-vlm 0.8.3 | serve's model in the batcher |
+|---|---:|---:|
+| whole, sent ahead | 17.27 | 20.16 |
+| whole, waited for | 18.18 | – |
+| without attention (the queries only: no keys, values or cache) | 15.22 | 15.32 |
+| without the layers (embedding, final norm, the scores) | 2.83 | 2.83 |
+
+Everything but attention costs the two the same; attention costs 2.1 ms in mlx-vlm and 4.8 ms
+here. The kernel is not it: the 30 layers' paged attention at 470 positions takes 1.03 ms in
+all, MLX's own kernel on contiguous keys 1.05 ms. The rest is the cache: every step writes one
+token's keys and values into 60 pools (the keys and the values of 30 layers), and a step sent
+ahead found them held by the step before and copied each whole, as above.
+
+The parts of the batcher's step with the writes and the kernel switched off, in a later session
+in which the machine was in Low Power Mode (every server about 1.6 times slower than in the
+tables above, so these compare with each other only):
+
+| The batcher's step on Gemma 4, ms a token | sent ahead (as serve does) | waited for |
+|---|---:|---:|
+| whole | 31.76 (again 31.23) | 28.54 |
+| without the cache's writes | 27.36 | 26.43 |
+| without the attention kernel | 27.10 | – |
+| without both | 24.87 | – |
+| without attention | 24.90 | – |
+
+Sent ahead, the writes cost 4.4 ms of the step; waited for, 2.1 ms, and the whole step is 3.2 ms
+shorter than sent ahead: the copies. With the pools left out of the evaluation of a step sent
+ahead (the change above; nothing in the Gemma 4 example changes), workload 5 in that session,
+serve before (2152a11) and with the change, the Swift server and mlx-vlm alternated, two rounds
+of 5 runs:
+
+| Measure | serve before, round 1 | round 2 | with the change, round 1 | round 2 | swift | | mlx-vlm | |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 5. decode after the image, tok/s (median) | 31.8 | 31.8 | 35.7 | 35.6 | 34.4 | 34.5 | 35.8 | 35.8 |
+| against mlx-vlm's run of the same round | 0.89 × | 0.89 × | 1.00 × | 0.99 × | 0.96 × | 0.96 × | – | – |
+| 5. time to first token, ms (median) | 1337 | 1345 | 1347 | 1339 | 1207 | 1200 | 1315 | 1304 |
+
+Decode after an image is level with mlx-vlm's (0.997 and 0.995 ×) and ahead of the Swift
+server's; time to first token does not move (no step is sent ahead before the first token). The
+image gate gives the same three answers as before the change
+([`decode/gemma4/gate.json`](bench/decode/gemma4/gate.json)). The absolute numbers are those of
+Low Power Mode and are not the table of the Vision section; the ratio before the change (0.89 ×)
+is also not the 0.85 × measured at full power, so the session is to be repeated at full power.
+
+Files: [`decode/gemma4/`](bench/decode/gemma4/).
+
 ## Open questions
 
 - The time per output token at 8 clients: shorter prompt steps do not lower it (see above);

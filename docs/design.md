@@ -1594,7 +1594,10 @@ by 10's upgrade job).
     now evaluated by its tokens and the recurrent state only. Decode 31.3 and 31.2 tok/s against
     the Swift server's 31.6 and 31.4 in one session, 0.99 times, met (main 0.96 and 0.97 times in
     the same session); the correctness gate gives the same answers. Compiling each layer's
-    decoding step was tried and not kept (at most 0.1 ms a step).
+    decoding step was tried and not kept (at most 0.1 ms a step). On Gemma 4 the same copies
+    were 3.2 ms of a 31.8 ms step (60 pools): decode after an image 35.7 and 35.6 tok/s against
+    mlx-vlm's 35.8 and 35.8 in one session (the machine in Low Power Mode), 1.00 and 0.99 times,
+    from 0.89 times before in that session (0.85 at full power, 50.0 against 58.8).
   - Gemma 4, workload 5 and its gate: `examples/gemma4`, written from mlx-lm 0.32.2 and mlx-vlm
     0.8.3. The text model is a `BatchModel` on the paged cache (sliding-window and full layers, the
     full ones with keys that are also the values and a partial rotation, 128 experts with 8 per
