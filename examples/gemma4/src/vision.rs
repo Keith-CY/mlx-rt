@@ -7,9 +7,9 @@
 //! zeros to a width it knows MLX has a kernel for and passes a mask of zeros; here the heads go to
 //! MLX's attention as they are, with no mask, and MLX picks the kernel. On GPUs with neural
 //! accelerators (Apple M5 and later) that is its kernel for them, with the heads padded to 96
-//! inside, which it uses for long attention without a mask only: about 2.5 times as fast for a
-//! picture of 2,394 patches. The scores are the same sums in another order, so the embeddings
-//! differ from mlx-vlm's by rounding.
+//! inside, which it uses for long attention without a mask only (`docs/bench.md` has what that
+//! is worth for a picture of 2,394 patches). The scores are the same sums in another order, so
+//! the embeddings differ from mlx-vlm's by rounding.
 //!
 //! The image, cut into patches of 16 by 16 pixels, goes through a linear projection with a learned
 //! embedding of each patch's column and row, then a stack of transformer layers in which every
