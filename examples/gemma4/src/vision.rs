@@ -3,7 +3,13 @@
 //!
 //! Written from mlx-vlm 0.8.3 (MIT license, https://github.com/Blaizzy/mlx-vlm):
 //! `mlx_vlm/models/gemma4/vision.py` and `gemma4.py` (`MultimodalEmbedder`), the same operations
-//! in the same order and element types, so that the embeddings are the same numbers.
+//! in the same order and element types, but for one: the attention. mlx-vlm pads the heads with
+//! zeros to a width it knows MLX has a kernel for and passes a mask of zeros; here the heads go to
+//! MLX's attention as they are, with no mask, and MLX picks the kernel. On GPUs with neural
+//! accelerators (Apple M5 and later) that is its kernel for them, with the heads padded to 96
+//! inside, which it uses for long attention without a mask only: about 2.5 times as fast for a
+//! picture of 2,394 patches. The scores are the same sums in another order, so the embeddings
+//! differ from mlx-vlm's by rounding.
 //!
 //! The image, cut into patches of 16 by 16 pixels, goes through a linear projection with a learned
 //! embedding of each patch's column and row, then a stack of transformer layers in which every
@@ -181,7 +187,7 @@ impl VisionLayer {
         })
     }
 
-    fn forward(&self, x: &Array, rotation: &Rotation, mask: &Array, config: &VisionConfig) -> Result<Array> {
+    fn forward(&self, x: &Array, rotation: &Rotation, config: &VisionConfig) -> Result<Array> {
         let (eps, heads, head_dim) = (config.norm_eps, config.heads, config.head_dim);
         let patches = x.shape()[1];
         let normed = rms_norm(x, Some(&self.input_norm), eps)?;
@@ -192,20 +198,8 @@ impl VisionLayer {
         let q = rotation.apply(&q)?.transpose_axes(&[0, 2, 1, 3])?;
         let k = rotation.apply(&k)?.transpose_axes(&[0, 2, 1, 3])?;
         let v = v.transpose_axes(&[0, 2, 1, 3])?;
-        // heads padded with zeros to a width MLX's fused attention has a kernel for, as mlx-vlm
-        // does (`ensure_fused_sdpa`)
-        let padded = [64, 80, 128].into_iter().find(|&w| head_dim <= w).unwrap_or(head_dim);
-        let pad = |a: &Array| -> Result<Array> {
-            match padded == head_dim {
-                true => Ok(a.clone()),
-                false => {
-                    let dtype = a.dtype().ok_or_else(|| Error::new("attention inputs without an element type"))?;
-                    a.pad(&[(0, 0), (0, 0), (0, 0), (0, padded - head_dim)], &Array::scalar(0.0f32)?.astype(dtype)?)
-                }
-            }
-        };
-        let mixed = scaled_dot_product_attention(&pad(&q)?, &pad(&k)?, &pad(&v)?, 1.0, Mask::Array(mask))?
-            .slice_axis(-1, 0, head_dim, 1)?;
+        // every patch sees every other
+        let mixed = scaled_dot_product_attention(&q, &k, &v, 1.0, Mask::None)?;
         let mixed = mixed.transpose_axes(&[0, 2, 1, 3])?.reshape(&[1, patches, heads * head_dim])?;
         let attended = rms_norm(&self.o_proj.forward(&mixed)?, Some(&self.post_attention_norm), eps)?;
         let h = x.add(&attended)?;
@@ -332,10 +326,8 @@ impl Vision {
 
         let positions = concatenate(&[&xs.expand_dims(-1)?, &ys.expand_dims(-1)?], -1)?.expand_dims(0)?;
         let rotation = Rotation::new(&positions, c.head_dim, c.rope_base, self.dtype)?;
-        // every patch sees every other: an additive mask of zeros, as mlx-vlm passes it
-        let mask = Array::zeros(&[1, 1, patches, patches], self.dtype)?;
         for layer in &self.layers {
-            h = layer.forward(&h, &rotation, &mask, c)?;
+            h = layer.forward(&h, &rotation, c)?;
         }
 
         // averages over squares of k by k patches, with weights of 1 / k^2 in float32
