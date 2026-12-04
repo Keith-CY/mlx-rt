@@ -5,7 +5,8 @@
 //! mlx-rt-serve --model <directory> [--host 127.0.0.1] [--port 8080] [--name <model id>]
 //!              [--max-sequences 16] [--block-size 32]
 //!              [--memory-budget <GiB>] [--prefix-cache <GiB>] [--mlx-cache <GiB>]
-//!              [--snapshot-every 16] [--step-ms 300] [--prompt-share even]
+//!              [--snapshot-every 16] [--snapshot-cache <GiB>] [--step-ms 300] [--prompt-share even]
+//!              [--kv-bits 8] [--kv-group-size 64]
 //! ```
 //!
 //! The model directory is a Qwen3.5 checkpoint in MLX's format (`mlx-community/Qwen3.5-9B-4bit`
@@ -22,9 +23,19 @@
 //! state, the least recently used given back first; `off` keeps them until the budget needs
 //! them. `--snapshot-every` is the batcher's [`BatcherOptions::snapshot_every`]: the blocks
 //! between two snapshots of the state inside a prompt, `off` for snapshots at prompt ends only.
+//! `--snapshot-cache` bounds the snapshots alone, those of running requests' prompts included
+//! ([`BatcherOptions::snapshot_limit`]); `off`, the default, leaves them to `--prefix-cache`.
 //!
 //! MLX keeps the buffers of finished computations for the next ones, outside the budget: at most
-//! `--mlx-cache` GiB of them (by default a 32nd of the budget), `off` for MLX's own limit.
+//! `--mlx-cache` GiB of them (by default a 32nd of the budget), `off` for MLX's own limit, `steps`
+//! for the most one of the batcher's steps has needed ([`BatcherOptions::fit_mlx_cache`]).
+//! `--fit-steps off` lets a step read its full share of prompt tokens even when the budget has
+//! less room left than it needs ([`BatcherOptions::fit_steps`], on by default).
+//!
+//! `--kv-bits 8` keeps the keys and values packed in 8 bits, in groups of `--kv-group-size` (64)
+//! with a scale and a bias each, as mlx-lm's `--kv-bits` does: about half the bytes of the KV
+//! cache, and answers that are no longer those of the model's own element type
+//! ([`BatcherOptions::kv_quantization`]). Off by default.
 //!
 //! `--step-ms` is the time a step that reads prompts aims at (the batcher's
 //! [`ChunkSize::Target`]): what a decoding sequence waits for its next token while prompts are
@@ -33,8 +44,10 @@
 //! (the shortest rest first).
 //!
 //! Endpoints: `GET /v1/models`, `POST /v1/completions`, `POST /v1/chat/completions`, `GET
-//! /health`, and `GET /v1/stats` with the batcher's counters (blocks, bytes of the pools). Both generation endpoints stream with `"stream": true` (server-sent events, ended by
-//! `data: [DONE]`); every response, streamed or not, has `usage`. What a request may set:
+//! /health`, `GET /v1/stats` with the batcher's counters (blocks, bytes of the pools) and MLX's
+//! (active, cache, peak), and `POST /v1/stats/reset-peak`, which starts MLX's peak again. Both
+//! generation endpoints stream with `"stream": true` (server-sent events, ended by `data:
+//! [DONE]`); every response, streamed or not, has `usage`. What a request may set:
 //! `max_tokens` (or `max_completion_tokens`), `temperature`, `top_p`, `top_k`, `min_p`, `seed`,
 //! `presence_penalty`, `repetition_penalty`, `stop` (strings), `ignore_eos`, and for chat
 //! `chat_template_kwargs` (for Qwen3.5, `{"enable_thinking": false}`). A prompt of
@@ -53,7 +66,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use mlx_rt::serve::{
     BatchHandle, Batcher, BatcherOptions, Finish, MemoryBudget, PromptShare, Request as Generate, Sampling,
 };
-use mlx_rt::{load_safetensors, memory, ChunkSize, Error, Parameters, Params, Priority, QuantizationConfig, Worker};
+use mlx_rt::{
+    load_safetensors, memory, ChunkSize, Error, Parameters, Params, Priority, Quantization, QuantizationConfig, Worker,
+};
 use qwen35::model::{Config, Model};
 use qwen35::served::Served;
 use serde_json::{json, Value};
@@ -75,10 +90,18 @@ struct Options {
     prefix_cache: Option<usize>,
     /// Bytes of MLX's cache of free buffers; `None` for MLX's default (its memory limit)
     mlx_cache: Option<usize>,
+    /// MLX's cache bounded by what the batcher's steps need (`--mlx-cache steps`)
+    mlx_cache_steps: bool,
+    /// Prompt steps cut to what the budget has left
+    fit_steps: bool,
     /// Blocks between snapshots of the state inside a prompt; `None` for prompt ends only
     snapshot_every: Option<i32>,
+    /// Bytes of snapshots of the state; `None` for no limit of their own
+    snapshot_cache: Option<usize>,
     step: ChunkSize,
     prompt_share: PromptShare,
+    /// Keys and values packed in 8 bits
+    kv_quantization: Option<Quantization>,
 }
 
 const GIB: f64 = (1u64 << 30) as f64;
@@ -109,10 +132,15 @@ fn options() -> Result<Options, Failure> {
         memory_budget: None,
         prefix_cache: None,
         mlx_cache: None,
+        mlx_cache_steps: false,
+        fit_steps: true,
         snapshot_every: BatcherOptions::default().snapshot_every,
+        snapshot_cache: None,
         step: ChunkSize::default(),
         prompt_share: PromptShare::default(),
+        kv_quantization: None,
     };
+    let (mut kv_bits, mut kv_group_size) = (None, 64);
     let (mut budget, mut prefix, mut mlx_cache) = (None, None, None);
     let mut args = std::env::args().skip(1);
     while let Some(flag) = args.next() {
@@ -127,7 +155,21 @@ fn options() -> Result<Options, Failure> {
             "--block-size" => parsed.block_size = value()?.parse()?,
             "--memory-budget" => budget = Some(gib(&flag, &value()?)?),
             "--prefix-cache" => prefix = Some(gib(&flag, &value()?)?),
-            "--mlx-cache" => mlx_cache = Some(gib(&flag, &value()?)?),
+            "--mlx-cache" => match value()?.as_str() {
+                "steps" => {
+                    parsed.mlx_cache_steps = true;
+                    mlx_cache = Some(None);
+                }
+                given => mlx_cache = Some(gib(&flag, given)?),
+            },
+            "--fit-steps" => {
+                parsed.fit_steps = match value()?.as_str() {
+                    "on" => true,
+                    "off" => false,
+                    _ => return Err("--fit-steps is on or off".into()),
+                }
+            }
+            "--snapshot-cache" => parsed.snapshot_cache = gib(&flag, &value()?)?,
             "--snapshot-every" => {
                 parsed.snapshot_every = match value()?.as_str() {
                     "off" => None,
@@ -152,12 +194,25 @@ fn options() -> Result<Options, Failure> {
                     _ => return Err("--prompt-share is even or shortest".into()),
                 }
             }
+            "--kv-bits" => match value()?.as_str() {
+                "8" => kv_bits = Some(8),
+                "off" => kv_bits = None,
+                _ => return Err("--kv-bits is 8, or off".into()),
+            },
+            "--kv-group-size" => {
+                kv_group_size = value()?
+                    .parse::<i32>()
+                    .ok()
+                    .filter(|g| [32, 64, 128].contains(g))
+                    .ok_or("--kv-group-size is 32, 64 or 128")?
+            }
             other => return Err(format!("unknown argument {other}; see the top of src/main.rs").into()),
         }
     }
     if parsed.model.as_os_str().is_empty() {
         return Err("--model <directory> is needed".into());
     }
+    parsed.kv_quantization = kv_bits.map(|bits| Quantization::Affine { group_size: kv_group_size, bits });
     parsed.memory_budget = match budget {
         Some(given) => given,
         // no budget on a device that recommends none
@@ -235,8 +290,12 @@ fn run() -> Result<(), Failure> {
             budget: budget.clone(),
             cache_limit: options.prefix_cache,
             snapshot_every: options.snapshot_every,
+            snapshot_limit: options.snapshot_cache,
             step: options.step,
             prompt_share: options.prompt_share,
+            kv_quantization: options.kv_quantization,
+            fit_mlx_cache: options.mlx_cache_steps,
+            fit_steps: options.fit_steps,
             ..Default::default()
         },
     )?;
@@ -254,7 +313,7 @@ fn run() -> Result<(), Failure> {
         options.port,
         shown(options.memory_budget),
         shown(options.prefix_cache),
-        shown(options.mlx_cache)
+        if options.mlx_cache_steps { "what a step needs".to_string() } else { shown(options.mlx_cache) }
     );
     for request in server.incoming_requests() {
         let state = state.clone();
@@ -297,9 +356,22 @@ fn handle(state: &State, mut request: Request) {
                     "budget_bytes": state.budget.as_ref().map(MemoryBudget::limit),
                     "budget_held_bytes": state.budget.as_ref().map(MemoryBudget::held),
                     "mlx_active_bytes": memory::active().ok(), "mlx_cache_bytes": memory::cache().ok(),
+                    // the batcher starts MLX's peak again at every step it measures, and keeps
+                    // the largest
+                    "mlx_peak_bytes": memory::peak().ok().map(|peak| peak.max(stats.mlx_peak)),
+                    "step_bytes": stats.step_bytes, "prompt_token_bytes": stats.prompt_token_bytes,
+                    "fitted_steps": stats.fitted,
                 }),
             )
         }
+        // MLX's peak of active memory starts again from what is active now (not an OpenAI endpoint)
+        (Method::Post, "/v1/stats/reset-peak") => match memory::reset_peak() {
+            Ok(()) => {
+                state.batcher.reset_peak();
+                reply(request, 200, json!({"status": "ok"}))
+            }
+            Err(e) => reply(request, 500, error_body(&e.to_string(), "server_error")),
+        },
         (Method::Get, "/v1/models") => reply(
             request,
             200,

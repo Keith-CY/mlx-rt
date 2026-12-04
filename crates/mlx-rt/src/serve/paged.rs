@@ -65,13 +65,7 @@ const SOURCE: &str = r#"
     auto table = tables + size_t(row) * table_width;
     for (int j = k0 + group; j < k1; j += BN) {
         const int block = table[j / BS];
-        const size_t at = ((size_t(block) * kv_heads + kvh) * BS + (j % BS)) * HD + lane * VPT;
-        float k[VPT];
-        float v[VPT];
-        for (int i = 0; i < VPT; i++) {
-            k[i] = float(keys[at + i]);
-            v[i] = float(values[at + i]);
-        }
+LOAD_KV
         for (int g = 0; g < QG; g++) {
             float score = 0.0f;
             for (int i = 0; i < VPT; i++) {
@@ -132,6 +126,40 @@ const SOURCE: &str = r#"
     }
 "#;
 
+/// A key and a value of the lane's features, in the element type of the pools.
+const LOAD_PLAIN: &str = r#"
+        const size_t at = ((size_t(block) * kv_heads + kvh) * BS + (j % BS)) * HD + lane * VPT;
+        float k[VPT];
+        float v[VPT];
+        for (int i = 0; i < VPT; i++) {
+            k[i] = float(keys[at + i]);
+            v[i] = float(values[at + i]);
+        }
+"#;
+
+/// A key and a value of the lane's features, packed in 8 bits, four to a word with the first in
+/// the lowest bits, with a scale and a bias per group of `GS` features: `scale * q + bias`, as
+/// MLX's affine quantization packs them. A lane's features are in one group.
+const LOAD_PACKED: &str = r#"
+        const size_t row_at = (size_t(block) * kv_heads + kvh) * BS + (j % BS);
+        const size_t word_at = row_at * (HD / 4) + lane * (VPT / 4);
+        const size_t group_at = row_at * (HD / GS) + (lane * VPT) / GS;
+        const float ks = float(key_scales[group_at]);
+        const float kb = float(key_biases[group_at]);
+        const float vs = float(value_scales[group_at]);
+        const float vb = float(value_biases[group_at]);
+        float k[VPT];
+        float v[VPT];
+        for (int w = 0; w < VPT / 4; w++) {
+            const uint kw = keys[word_at + w];
+            const uint vw = values[word_at + w];
+            for (int b = 0; b < 4; b++) {
+                k[w * 4 + b] = ks * float((kw >> (8 * b)) & 0xffu) + kb;
+                v[w * 4 + b] = vs * float((vw >> (8 * b)) & 0xffu) + vb;
+            }
+        }
+"#;
+
 /// The partitions of a head combined, each weighed by its share of the softmax's sum, with the sink
 /// of the head taking part when there is one.
 const COMBINE: &str = r#"
@@ -173,17 +201,87 @@ fn combine_kernel() -> Result<&'static MetalKernel> {
     made.as_ref().map_err(Clone::clone)
 }
 
-fn kernel() -> Result<&'static MetalKernel> {
-    static KERNEL: OnceLock<std::result::Result<MetalKernel, Error>> = OnceLock::new();
-    let made = KERNEL.get_or_init(|| {
-        MetalKernel::new(&KernelSource::new(
-            "mlx_rt_paged_decode",
-            &["queries", "keys", "values", "tables", "lengths", "params", "fparams"],
-            &["out", "maxs", "sums"],
-            SOURCE,
-        ))
-    });
+fn kernel(packed: bool) -> Result<&'static MetalKernel> {
+    static PLAIN: OnceLock<std::result::Result<MetalKernel, Error>> = OnceLock::new();
+    static PACKED: OnceLock<std::result::Result<MetalKernel, Error>> = OnceLock::new();
+    let made = match packed {
+        false => PLAIN.get_or_init(|| {
+            MetalKernel::new(&KernelSource::new(
+                "mlx_rt_paged_decode",
+                &["queries", "keys", "values", "tables", "lengths", "params", "fparams"],
+                &["out", "maxs", "sums"],
+                &SOURCE.replace("LOAD_KV", LOAD_PLAIN),
+            ))
+        }),
+        true => PACKED.get_or_init(|| {
+            MetalKernel::new(&KernelSource::new(
+                "mlx_rt_paged_decode_q8",
+                &[
+                    "queries",
+                    "keys",
+                    "values",
+                    "key_scales",
+                    "key_biases",
+                    "value_scales",
+                    "value_biases",
+                    "tables",
+                    "lengths",
+                    "params",
+                    "fparams",
+                ],
+                &["out", "maxs", "sums"],
+                &SOURCE.replace("LOAD_KV", LOAD_PACKED),
+            ))
+        }),
+    };
     made.as_ref().map_err(Clone::clone)
+}
+
+/// Keys or values of one attention layer as [`paged_attention_kv`] reads them.
+#[derive(Clone, Copy, Debug)]
+pub enum PagedKv<'a> {
+    /// `[blocks, kv_heads, block_size, head_dim]` in a floating-point type
+    Plain(&'a Array),
+    /// Packed in 8 bits with MLX's affine quantization along the head's features ([`quantize`](crate::quantize)
+    /// with `Quantization::Affine { group_size, bits: 8 }`): `packed` `[blocks, kv_heads,
+    /// block_size, head_dim / 4]` uint32, `scales` and `biases` `[blocks, kv_heads, block_size,
+    /// head_dim / group_size]` in a floating-point type, which is the type of the result
+    Packed { packed: &'a Array, scales: &'a Array, biases: &'a Array, group_size: i32 },
+}
+
+impl PagedKv<'_> {
+    /// The shape of the plain pool this stands for.
+    pub(crate) fn shape(&self) -> Vec<i32> {
+        match self {
+            PagedKv::Plain(pool) => pool.shape(),
+            PagedKv::Packed { packed, .. } => {
+                let mut shape = packed.shape();
+                if let Some(last) = shape.last_mut() {
+                    *last *= 4;
+                }
+                shape
+            }
+        }
+    }
+
+    fn dtype(&self) -> Option<Dtype> {
+        match self {
+            PagedKv::Plain(pool) => pool.dtype(),
+            PagedKv::Packed { scales, .. } => scales.dtype(),
+        }
+    }
+}
+
+/// Whether [`paged_attention_kv`] reads keys and values packed in 8 bits with groups of
+/// `group_size` for a head of this size: a multiple of 128, which the group size divides, with
+/// the group size a multiple of the features a lane reads (`head_dim / 32`).
+pub fn supports_packed(head_dim: i32, group_size: i32) -> bool {
+    let per_lane = head_dim / 32;
+    supports(head_dim)
+        && head_dim % 128 == 0
+        && group_size > 0
+        && head_dim % group_size == 0
+        && group_size % per_lane == 0
 }
 
 /// The options of [`paged_attention`].
@@ -236,6 +334,21 @@ pub fn paged_attention(
     longest: i32,
     options: &PagedOptions<'_>,
 ) -> Result<Array> {
+    paged_attention_kv(queries, PagedKv::Plain(keys), PagedKv::Plain(values), tables, lengths, longest, options)
+}
+
+/// [`paged_attention`] over keys and values kept plain or packed in 8 bits ([`PagedKv`]). Packed,
+/// each key and value is unpacked as it is read, in float32, and the result has the element type
+/// of the scales. Keys and values are both plain or both packed with one group size.
+pub fn paged_attention_kv(
+    queries: &Array,
+    keys: PagedKv<'_>,
+    values: PagedKv<'_>,
+    tables: &Array,
+    lengths: &Array,
+    longest: i32,
+    options: &PagedOptions<'_>,
+) -> Result<Array> {
     let (q, pool) = (queries.shape(), keys.shape());
     if q.len() != 3 || pool.len() != 4 || q[2] != pool[3] || q[1] % pool[1] != 0 {
         return Err(Error::new(format!("paged attention: queries {q:?} against a pool {pool:?}")));
@@ -244,6 +357,18 @@ pub fn paged_attention(
     let (kv_heads, block_size) = (pool[1], pool[2]);
     if !supports(head_dim) {
         return Err(Error::new(format!("paged attention: a head of {head_dim} features is not a multiple of 32")));
+    }
+    let group_size = match (keys, values) {
+        (PagedKv::Plain(_), PagedKv::Plain(_)) => None,
+        (PagedKv::Packed { group_size: a, .. }, PagedKv::Packed { group_size: b, .. }) if a == b => Some(a),
+        _ => return Err(Error::new("paged attention: keys and values kept in different ways")),
+    };
+    if let Some(group_size) = group_size {
+        if !supports_packed(head_dim, group_size) {
+            return Err(Error::new(format!(
+                "paged attention: keys of {head_dim} features packed in groups of {group_size}"
+            )));
+        }
     }
     let dtype = keys.dtype().ok_or_else(|| Error::new("paged attention: a pool without an element type"))?;
     let queries = queries.astype(dtype)?;
@@ -260,6 +385,17 @@ pub fn paged_attention(
     let table_width = tables.shape().get(1).copied().unwrap_or(0);
     let params = Array::from_i32(&[heads, kv_heads, table_width, options.window.unwrap_or(0)], &[4])?;
     let fparams = Array::from_f32(&[options.scale, options.soft_cap.unwrap_or(0.0)], &[2])?;
+    let mut template = vec![
+        ("T", TemplateArg::Dtype(dtype)),
+        ("HD", TemplateArg::Int(head_dim)),
+        ("BS", TemplateArg::Int(block_size)),
+        ("QG", TemplateArg::Int(qg)),
+        ("BN", TemplateArg::Int(simdgroups)),
+        ("OT", TemplateArg::Dtype(if direct { dtype } else { Dtype::Float32 })),
+    ];
+    if let Some(group_size) = group_size {
+        template.push(("GS", TemplateArg::Int(group_size)));
+    }
     let launch = Launch {
         grid: [32 * simdgroups, threadgroups, parts],
         threadgroup: [32 * simdgroups, 1, 1],
@@ -268,20 +404,37 @@ pub fn paged_attention(
             (&[rows, heads, parts], Dtype::Float32),
             (&[rows, heads, parts], Dtype::Float32),
         ],
-        template: &[
-            ("T", TemplateArg::Dtype(dtype)),
-            ("HD", TemplateArg::Int(head_dim)),
-            ("BS", TemplateArg::Int(block_size)),
-            ("QG", TemplateArg::Int(qg)),
-            ("BN", TemplateArg::Int(simdgroups)),
-            ("OT", TemplateArg::Dtype(if direct { dtype } else { Dtype::Float32 })),
-        ],
+        template: &template,
         init_value: None,
     };
     let tables = tables.astype(Dtype::Int32)?;
     let lengths = lengths.astype(Dtype::Int32)?;
-    let mut outputs =
-        kernel()?.call(&[&queries, keys, values, &tables, &lengths, &params, &fparams], &launch)?.into_iter();
+    let outputs = match (keys, values) {
+        (PagedKv::Plain(keys), PagedKv::Plain(values)) => {
+            kernel(false)?.call(&[&queries, keys, values, &tables, &lengths, &params, &fparams], &launch)?
+        }
+        (
+            PagedKv::Packed { packed: keys, scales: key_scales, biases: key_biases, .. },
+            PagedKv::Packed { packed: values, scales: value_scales, biases: value_biases, .. },
+        ) => kernel(true)?.call(
+            &[
+                &queries,
+                keys,
+                values,
+                key_scales,
+                key_biases,
+                value_scales,
+                value_biases,
+                &tables,
+                &lengths,
+                &params,
+                &fparams,
+            ],
+            &launch,
+        )?,
+        _ => return Err(Error::new("paged attention: keys and values kept in different ways")),
+    };
+    let mut outputs = outputs.into_iter();
     let (out, maxs, sums) = match (outputs.next(), outputs.next(), outputs.next()) {
         (Some(out), Some(maxs), Some(sums)) => (out, maxs, sums),
         _ => return Err(Error::new("paged attention: the kernel returned fewer than three outputs")),

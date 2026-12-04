@@ -274,7 +274,8 @@ class Footprint:
 
 class Stats:
     """The server's own counters (`GET /v1/stats`, examples/serve only), sampled: the bytes of its
-    KV pools against the bytes the tokens it holds need."""
+    KV pools against the bytes the tokens it holds need, and MLX's peak of active memory since the
+    sampling started (`POST /v1/stats/reset-peak` at the start)."""
 
     def __init__(self, port):
         self.port = port
@@ -293,6 +294,13 @@ class Stats:
             time.sleep(0.05)
 
     def __enter__(self):
+        try:
+            conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=2)
+            conn.request("POST", "/v1/stats/reset-peak", b"")
+            conn.getresponse().read()
+            conn.close()
+        except OSError:
+            pass
         self.running = True
         self.thread = threading.Thread(target=self.sample, daemon=True)
         self.thread.start()
@@ -321,7 +329,13 @@ class Stats:
             # the largest of each, where the server reports them
             **{
                 f"max_{key}": max(s.get(key) or 0 for s in self.samples)
-                for key in ("snapshot_bytes", "budget_held_bytes", "mlx_active_bytes", "mlx_cache_bytes")
+                for key in (
+                    "snapshot_bytes",
+                    "budget_held_bytes",
+                    "mlx_active_bytes",
+                    "mlx_cache_bytes",
+                    "mlx_peak_bytes",
+                )
                 if any(key in s for s in self.samples)
             },
         }
