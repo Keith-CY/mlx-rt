@@ -502,11 +502,19 @@ struct Sequence {
     tried_disk: bool,
     /// When its request was submitted
     submitted: Instant,
+    /// The block its last snapshot of generated tokens ends, replaced by the next
+    generated_snapshot: Option<BlockName>,
 }
 
 impl Sequence {
     fn decoding(&self) -> bool {
         self.tokens.len() - self.cached == 1
+    }
+
+    /// Whether the decoding step that reads its next token ends a block: models with state keep
+    /// a snapshot there
+    fn ends_block(&self, shift: usize, size: usize) -> bool {
+        (self.cached + shift + 1) % size == 0
     }
 
     fn send(&self, event: Event) {
@@ -591,6 +599,8 @@ struct Loading {
 struct Ahead {
     ids: Vec<u64>,
     tokens: Array,
+    /// Snapshots of the state of the sequences whose token ends a block: id, position, state
+    snapshots: Vec<(u64, usize, Vec<Array>)>,
 }
 
 /// What the budget asked the batcher to give back, and what it could: read by the budget on any
@@ -813,6 +823,7 @@ impl Engine {
                 passed_over: 0,
                 tried_disk: false,
                 submitted,
+                generated_snapshot: None,
             };
             if bad_media {
                 sequence.send(Event::Failed(Error::new("media beyond the end of the prompt")));
@@ -1073,7 +1084,13 @@ impl Engine {
         while i < self.running.len() {
             if self.running[i].decoding() {
                 match self.reserve(i, 1)? {
-                    Reserved::Yes => pieces.push(Piece { sequence: i, tokens: 1 }),
+                    Reserved::Yes => {
+                        let s = &mut self.running[i];
+                        if self.has_state && s.ends_block(0, self.block_size as usize) {
+                            s.snapshot_at = Some(s.cached + 1);
+                        }
+                        pieces.push(Piece { sequence: i, tokens: 1 })
+                    }
                     Reserved::No => {}
                     Reserved::Preempted(index) => {
                         pieces.retain(|p| p.sequence != index);
@@ -1375,17 +1392,29 @@ impl Engine {
         arrays.extend(snapshots.iter().flat_map(|(_, _, state)| state.iter()));
         eval_all(&arrays)?;
         for (index, at, state) in snapshots {
-            let block = at / self.block_size as usize;
-            let sequence = &self.running[index];
-            // the name of the block that ends at `at`: named in `finish_step`, computed here
-            if let Some(name) = self.block_name(sequence, block - 1) {
-                self.snapshots.insert(name, state);
-            }
+            self.keep_snapshot(index, at, state);
         }
         match sampled {
             Some(tokens) => tokens.to_vec::<u32>(),
             None => Ok(Vec::new()),
         }
+    }
+
+    /// Keeps a snapshot of running sequence `index`'s state at `at`, the end of a block, under
+    /// the name of that block (named in `finish_step`, computed here). One in its generated
+    /// tokens replaces the one it kept before there: the next turn of a conversation resumes after
+    /// the answer it continues, and only the last is of use for it.
+    fn keep_snapshot(&mut self, index: usize, at: usize, state: Vec<Array>) {
+        let sequence = &self.running[index];
+        let Some(name) = self.block_name(sequence, at / self.block_size as usize - 1) else { return };
+        if at > sequence.tokens.len() - sequence.generated {
+            if let Some(before) = self.running[index].generated_snapshot.replace(name) {
+                if before != name {
+                    self.snapshots.remove(&before);
+                }
+            }
+        }
+        self.snapshots.insert(name, state);
     }
 
     /// The name of block `block` of the sequence, from the names before it.
@@ -1507,15 +1536,23 @@ impl Engine {
             })
             .collect();
         let tokens = sample(&logits, &rows)?;
+        let mut snapshots = Vec::new();
+        for piece in pieces {
+            let s = &self.running[piece.sequence];
+            if let (true, Some(slot)) = (self.has_state && s.ends_block(shift, self.block_size as usize), s.slot) {
+                snapshots.push((s.id, s.cached + shift + 1, self.cache.read_state(slot)?));
+            }
+        }
         // not the attention pools: held by this evaluation while the next step is built, each
         // would be copied by it instead of written in place
         let mut arrays = self.cache.state_arrays();
         arrays.push(&tokens);
+        arrays.extend(snapshots.iter().flat_map(|(_, _, state)| state.iter()));
         async_eval(&arrays)?;
         for piece in pieces {
             self.running[piece.sequence].fresh = false;
         }
-        Ok(Ahead { ids: pieces.iter().map(|p| self.running[p.sequence].id).collect(), tokens })
+        Ok(Ahead { ids: pieces.iter().map(|p| self.running[p.sequence].id).collect(), tokens, snapshots })
     }
 
     /// The next decoding step on the tokens `ahead` is computing, if the running set is still
@@ -1573,6 +1610,14 @@ impl Engine {
             }
             pieces.push(Piece { sequence: index, tokens: 1 });
             tokens.push(token);
+        }
+        // the token that ends the block is the one this step read: known since the step before
+        for (id, at, state) in ahead.snapshots {
+            let Some(index) = self.running.iter().position(|s| s.id == id) else { continue };
+            let s = &self.running[index];
+            if s.decoding() && s.cached + 1 == at {
+                self.keep_snapshot(index, at, state);
+            }
         }
         self.finish_step(&pieces, &tokens)
     }

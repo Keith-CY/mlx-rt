@@ -688,7 +688,7 @@ impl BatchModel for Running {
     }
 
     fn fingerprint(&self) -> [u8; 16] {
-        [9; 16]
+        [10; 16]
     }
 
     fn keeps_state_inside(&self) -> bool {
@@ -753,6 +753,36 @@ fn snapshots_kept_inside_a_piece_resume_their_prefixes() {
             assert_eq!(got, expected(&tokens, 3, None), "inside: {inside}, resumed at {cached}");
             assert_eq!(generation.cached(), Some(cached), "inside: {inside}");
         }
+        drop(handle);
+        drop(worker);
+    }
+}
+
+#[test]
+fn the_next_turn_resumes_after_the_answer_it_continues() {
+    // with steps sent ahead of their tokens, and without (a hook needs every token first)
+    for ahead in [true, false] {
+        let worker = Worker::spawn("batcher").unwrap();
+        let passes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let model = worker.own(move || Ok(Running { inside: true, prompt_passes: passes })).unwrap();
+        let hook: Option<Box<dyn LogitsHook>> = match ahead {
+            true => None,
+            false => Some(Box::new(FirstSample { steps: 0, seen: Arc::new(Mutex::new(Vec::new())) })),
+        };
+        let options = BatcherOptions { step: ChunkSize::Fixed(64), hook, ..small() };
+        let handle = Batcher::spawn(&worker, model, options).unwrap();
+        // a prompt of 20 tokens and 13 out: decoding reads positions 20 to 31, through the ends
+        // of the blocks at 24 and 32
+        let first = prompt(20, 3);
+        let answer: Vec<u32> = handle.submit(Request::new(first.clone(), 13)).unwrap().map(|t| t.unwrap()).collect();
+        assert_eq!(answer, expected(&first, 13, None), "ahead: {ahead}");
+        // the next turn, the prompt and the answer and more, resumes at the end of the answer's
+        // last full block (at the prompt's own snapshot, 16, without it)
+        let next = [&first[..], &answer[..], &prompt(6, 7)[..]].concat();
+        let mut generation = handle.submit(Request::new(next.clone(), 3)).unwrap();
+        let got: Vec<u32> = generation.by_ref().map(|t| t.unwrap()).collect();
+        assert_eq!(got, expected(&next, 3, None), "ahead: {ahead}");
+        assert_eq!(generation.cached(), Some(32), "ahead: {ahead}");
         drop(handle);
         drop(worker);
     }
