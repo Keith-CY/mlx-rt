@@ -176,14 +176,13 @@ pub struct BatcherOptions {
     /// snapshot's bytes none are taken. `None` (the default): only
     /// [`BatcherOptions::cache_limit`] bounds them.
     pub snapshot_limit: Option<usize>,
-    /// MLX's cache of free buffers bounded by what a decoding step needs: the batcher sets MLX's
-    /// cache limit ([`memory::set_cache_limit`]) to the most memory a step that read no prompt
-    /// has taken ([`BatchStats::step_bytes`]), once it has run one. Such a step reuses the
-    /// buffers of the step before it of the same shape; a step that reads prompts gives MLX's
-    /// cache back when it ends ([`memory::clear_cache`]), and reuses within itself only the
-    /// buffers of the layer before. What the cache holds beyond that is buffers of shapes no
-    /// longer run, such as the state of a batch before a sequence finished. Off by default: the
-    /// cache limit is the program's.
+    /// MLX's cache of free buffers bounded by what the batcher's steps need: the batcher sets
+    /// MLX's cache limit ([`memory::set_cache_limit`]) to the most memory one of its steps has
+    /// taken ([`BatchStats::step_bytes`]). A decoding step reuses the buffers of the step before
+    /// it of the same shape; a step that reads prompts, evaluated layer by layer, those of the
+    /// layer before, and gives MLX's cache back when it ends ([`memory::clear_cache`]). What the
+    /// cache holds beyond that is buffers of shapes no longer run, such as the state of a batch
+    /// before a sequence finished. Off by default: the cache limit is the program's.
     pub fit_mlx_cache: bool,
     /// With a budget: a step that reads prompts reads no more tokens than the memory left under
     /// the budget's limit holds, at the bytes per token of the largest prompt step measured so
@@ -373,9 +372,9 @@ pub struct BatchStats {
     pub snapshot_bytes: usize,
     /// When the batcher measures its steps ([`BatcherOptions::fit_mlx_cache`], or
     /// [`BatcherOptions::fit_steps`] with a budget), by MLX's peak, which it starts again at every
-    /// step ([`memory::reset_peak`]): the most memory a step that read no prompt took beyond what
-    /// was active when it started or when it ended, whichever was more (so that a pool grown by
-    /// the step does not count); that per prompt token of the step that read the most prompt
+    /// step ([`memory::reset_peak`]): the most memory a step took beyond what was active when it
+    /// started or when it ended, whichever was more (so that a pool grown by the step, or the
+    /// snapshots it keeps, do not count); that per prompt token of the step that read the most prompt
     /// tokens (the largest of those, among steps of as many), whose share of what does not grow
     /// with the tokens is the smallest;
     /// and the most MLX had active at once, since the start or [`BatchHandle::reset_peak`] (what
@@ -782,6 +781,7 @@ impl Engine {
         let (peak, after) = (memory::peak()?, memory::active()?);
         self.stats.mlx_peak = self.stats.mlx_peak.max(peak);
         let need = peak.saturating_sub(before.max(after));
+        self.stats.step_bytes = self.stats.step_bytes.max(need);
         match need.checked_div(self.prompt_tokens) {
             Some(per_token) if self.prompt_tokens > self.prompt_tokens_measured => {
                 self.prompt_tokens_measured = self.prompt_tokens;
@@ -790,8 +790,7 @@ impl Engine {
             Some(per_token) if self.prompt_tokens == self.prompt_tokens_measured => {
                 self.stats.prompt_token_bytes = self.stats.prompt_token_bytes.max(per_token);
             }
-            Some(_) => {}
-            None => self.stats.step_bytes = self.stats.step_bytes.max(need),
+            _ => {}
         }
         // in steps of 16 MiB, so that it is set a few times only
         let limit = self.stats.step_bytes.div_ceil(16 << 20) * (16 << 20);
