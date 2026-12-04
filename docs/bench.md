@@ -91,6 +91,9 @@ The gate passes under milestone 4's rule; it does not pass bit for bit with the 
 | start-up to the first token, s | 1.83 | 0.65 | 0.85 |
 | size of what is shipped, MB | 398.3 | 11.9 | 31.0 |
 
+Since this run, decoding steps no longer copy the KV pools: serve decodes at 31.3 and 31.2 tok/s
+against the Swift server's 31.6 and 31.4 in one session, 0.99 × ([Decode](#decode-a-step-sent-ahead-copied-the-kv-pools)).
+
 serve's single-stream lines vary from run to run on this machine more than the 2 % of the
 threshold: its first run after the memory changes read 30.8 tok/s and 1154 tok/s, and the run of
 6bdd975 30.7 and 1155 (the changes do not touch the single-stream path). In every serve run of
@@ -198,7 +201,7 @@ Each line against the better of the other two servers, as the design defines win
 
 | Measure | Threshold | Measured | |
 |---|---|---|---|
-| Single-stream decode | ≥ 0.98 × | 30.3 against 31.7 (swift): 0.95 × (second run the same; earlier runs 0.95 × and 0.97 ×) | missed |
+| Single-stream decode | ≥ 0.98 × | 31.3 and 31.2 against 31.6 and 31.4 (swift) in one session: 0.99 × in both rounds, with the change of [Decode](#decode-a-step-sent-ahead-copied-the-kv-pools) (main in the same session 0.96 × and 0.97 ×; the run in the table above 30.3 against 31.7, 0.95 ×) | met |
 | Single-stream prefill | ≥ 0.98 × | 1098 against 1098 (swift): 1.00 × (second run 1087: 0.99 ×; earlier runs 1049 and 1154: 0.96 × and 1.05 ×) | met in both runs of this session |
 | Time to first token under concurrency, p95 | ≤ 0.5 × and under 1 s | 872 ms against 24489 ms (mlx-lm): 0.04 × | met |
 | Throughput at 4 clients | ≥ 1.0 × | 71.3 against 68.3 (mlx-lm): 1.04 × | met |
@@ -214,9 +217,10 @@ the base-chip results; the other machine is still to be run.
 
 What the misses come from, as far as measured:
 
-- **Decode against swift** (0.95 ×): both run MLX's kernels; the Swift server ran one request at a
-  time with nothing else to schedule, while serve's decode step goes through the batcher (paged
-  attention, a step plan per token). mlx-lm and serve are about equal (30.5 and 30.3 to 30.8).
+- **Decode against swift** (0.95 × in the run above; met since): the batcher sent each decoding
+  step ahead with the KV pools among what it evaluated, so the next step copied the pools instead
+  of writing into them, 0.8 ms of every token with serve's pools. See
+  [Decode](#decode-a-step-sent-ahead-copied-the-kv-pools).
 - **8 clients**: serve reads new prompts in the same forward pass as the decoding sequences, with
   chunks sized for 300 ms. The eight prompts of a run arrive together; the first one read starts
   decoding while the other seven are read beside it, and its time per output token counts all of
@@ -459,6 +463,76 @@ MACOSX_DEPLOYMENT_TARGET=26.2 cargo build --profile size -p serve --features cpu
 py/bin/python tools/bench/bench.py gate --model <dir> --out res-gate \
    --server cpu --command 'cpu=<with> --model {model} --port {port}' \
    --server nocpu --command 'nocpu=<without> --model {model} --port {port}'
+```
+
+## Decode: a step sent ahead copied the KV pools
+
+serve decoded at 0.95 to 0.97 × the Swift server's speed in the runs above. Where the time of a
+token went, measured on the same machine:
+
+- Not in the forward pass. `decode_parts` (one decoding step of one sequence at 576 positions,
+  built, evaluated and waited for, 100 times): the example's engine 31.8 ms a step, the batched
+  pass over a paged cache 32.0 ms; the host builds either in 0.2 ms.
+- In the batcher. `serve_bench` without HTTP: one request through the batcher decoded at
+  30.0 tok/s, the example's engine at 31.5 tok/s. HTTP added nothing: serve read
+  30.3 to 30.7 tok/s.
+
+The batcher decodes one step ahead: it sends step n + 1 to the GPU, built on the tokens step n is
+still computing, before it reads those tokens. It handed the attention pools to that evaluation
+with the tokens. An evaluation in MLX ends with one operation that takes everything it was given
+as its inputs, and a command buffer keeps the buffers of its operations' inputs until it has run:
+the pools stayed held until step n had run to its end. Step n + 1 is built and sent meanwhile
+(MLX lets ten command buffers wait for the GPU, so most of a step is sent while the last one
+runs), and it writes its keys and values into each pool with a scatter, which writes in place
+only into an array that nothing else holds. It found the pools held and copied each one whole.
+The copy grows with the pools, not with what is in them, and serve starts with pools of 256
+blocks.
+
+`decode_parts --pool <blocks>` now measures steps sent ahead the way the batcher sends them:
+
+| Pool, blocks | engine, waited for | engine, sent ahead | batched, waited for | batched, sent ahead with the pools (before) | without them (after) |
+|---|---:|---:|---:|---:|---:|
+| 33 (what the steps need) | 31.76 ms | 31.31 ms | 31.98 ms | 31.75 ms | 31.66 ms |
+| 256 (serve's pools at the start) | 31.80 ms | 31.35 ms | 31.97 ms | 32.63 ms | 31.69 ms |
+| 1024 | 32.13 ms | 31.42 ms | 32.24 ms | 35.48 ms | 32.04 ms |
+| 256, the build of this change, in the session below | 31.79 ms | 31.56 ms | 31.95 ms | 32.79 ms | 31.77 ms |
+
+The first three rows are from an earlier build of the same day with the same code on these paths
+([`decode/decode_parts-earlier-build.txt`](bench/decode/decode_parts-earlier-build.txt); its
+rows of compiled layers are the experiment below). Waited for, the step does not depend on the
+pools' size; sent ahead with the pools, it takes 0.8 ms more at 256 blocks and 3.2 ms more at
+1024; sent ahead without them, it is within 0.1 ms of the small pools at 256 blocks.
+
+What changed: a step sent ahead is evaluated by its tokens and the recurrent state only
+(`PagedCache::state_arrays`). The pools are computed with the tokens anyway: every attention layer
+reads the pool it has just written.
+
+Workload 1 in one session, serve at main (2051f2e) and with the change, and the Swift server,
+alternated, two runs each:
+
+| Measure | main, run 1 | run 2 | with the change, run 1 | run 2 | swift, run 1 | run 2 |
+|---|---:|---:|---:|---:|---:|---:|
+| 1. decode, tok/s (median) | 30.4 | 30.3 | 31.3 | 31.2 | 31.6 | 31.4 |
+| 1. decode, against swift's run of the same round | 0.96 × | 0.97 × | 0.99 × | 0.99 × | – | – |
+| 1. prefill of 4096 tokens, tok/s (median) | 1154 | 1074 | 1122 | 1069 | 1092 | 1056 |
+
+Decode is 0.99 × the Swift server's (main 0.96 and 0.97 × in the same session): met. Prefill
+moves with the round, for all three servers alike (the change is in decoding steps only). The
+correctness gate gives the same answers as main's, and the same one of three differs from
+mlx-lm's at the token whose two best scores are one bfloat16 step apart
+([`decode/gate.json`](bench/decode/gate.json)).
+
+Tried and not kept: compiling each layer's decoding step with MLX's compile (as mlx-swift-lm does
+for its Qwen3.5 layers), the paged attention left outside. At most 0.1 ms a step (31.86 against
+31.98 ms waited for, 31.65 against 31.66 sent ahead) and the same decode speed in serve (31.27
+and 31.21 tok/s against 31.25 and 31.27 without it, in an earlier session of the same day): not
+worth its code.
+
+Files: [`decode/`](bench/decode/).
+
+```sh
+decode_parts <dir> --pool 256    # cargo build --profile size -p qwen35 --bin decode_parts
+serve_bench <dir> throughput
 ```
 
 ## Open questions

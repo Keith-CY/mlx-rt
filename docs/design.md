@@ -1587,6 +1587,14 @@ by 10's upgrade job).
     same answers as with it and gives the same greedy answers elsewhere; its benchmark lines are
     within the run-to-run spread but throughput at 8 clients, 1.2 % lower on average (101.4 and
     101.7 tok/s in its two runs against 102.4 to 103.1 in four with the backend), cause not found.
+  - Decode: the batcher sent every decoding step to the GPU before reading the last one's tokens,
+    with the KV pools among what it evaluated. An evaluation holds what it is given until it has
+    run, so the next step, built meanwhile, copied each pool it wrote into instead of writing in
+    place: 0.8 ms of a 32 ms step with serve's 256 blocks, 3.2 ms with 1024. A step sent ahead is
+    now evaluated by its tokens and the recurrent state only. Decode 31.3 and 31.2 tok/s against
+    the Swift server's 31.6 and 31.4 in one session, 0.99 times, met (main 0.96 and 0.97 times in
+    the same session); the correctness gate gives the same answers. Compiling each layer's
+    decoding step was tried and not kept (at most 0.1 ms a step).
   - Gemma 4, workload 5 and its gate: `examples/gemma4`, written from mlx-lm 0.32.2 and mlx-vlm
     0.8.3. The text model is a `BatchModel` on the paged cache (sliding-window and full layers, the
     full ones with keys that are also the values and a partial rotation, 128 experts with 8 per

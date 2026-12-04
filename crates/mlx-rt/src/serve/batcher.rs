@@ -1397,7 +1397,9 @@ impl Engine {
             })
             .collect();
         let tokens = sample(&logits, &rows)?;
-        let mut arrays = self.cache.arrays();
+        // not the attention pools: held by this evaluation while the next step is built, each
+        // would be copied by it instead of written in place
+        let mut arrays = self.cache.state_arrays();
         arrays.push(&tokens);
         async_eval(&arrays)?;
         for piece in pieces {
