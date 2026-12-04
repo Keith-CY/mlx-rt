@@ -2,15 +2,17 @@
 //! quantized like the real checkpoint; three gated delta layers and one attention layer): every
 //! request gets the tokens it gets alone, greedy, with the prompt read at once and one token per
 //! step, while others join and leave, with prompts read in chunks between other sequences' decode
-//! steps, and with prefixes found in the cache. Scores match within the rounding of products whose
-//! kernel depends on the number of rows (see tests/prefill.rs); the tokens are the same.
+//! steps, and with prefixes found in the cache, at snapshots of the state kept at the end of a
+//! chunk or inside it. Scores match within the rounding of products whose kernel depends on the
+//! number of rows (see tests/prefill.rs); the tokens are the same.
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use mlx_rt::serve::{BatchHandle, Batcher, BatcherOptions, DiskTier, HookRow, LogitsHook, Request};
 use mlx_rt::{
-    eval_all, load_safetensors, Array, ChunkSize, Dtype, Error, Parameters, Params, QuantizationConfig, Result, Worker,
+    eval_all, load_safetensors, Array, ChunkSize, Dtype, Error, Parameters, Params, Priority, QuantizationConfig,
+    Result, Step, Worker,
 };
 use qwen35::model::{token_ids, Cache, Config, Model};
 use qwen35::served::Served;
@@ -144,6 +146,40 @@ fn prompts_read_in_chunks_between_decode_steps() {
     // and in two forward passes per step, decoding apart from prompts
     let options = BatcherOptions { step: ChunkSize::Fixed(16), mixed: false, ..BatcherOptions::default() };
     check("tiny_f32.safetensors", 1e-4, options);
+}
+
+#[test]
+fn snapshots_kept_inside_a_chunk_resume_prompts() {
+    // prompts read in one chunk, with a snapshot every block: the gated delta layers keep their
+    // state at 32, 64, 96 and 128 in the pass that reads 130 tokens
+    let options = BatcherOptions { step: ChunkSize::Fixed(512), snapshot_every: Some(1), ..BatcherOptions::default() };
+    let (worker, handle, _) = serve("tiny_f32.safetensors", options);
+    let model = load("tiny_f32.safetensors").unwrap();
+    let (first, second) = (prompt(130, 8), prompt(130, 10));
+    // two read in the same step, as one batch: hold the worker until both are there
+    let gate = Arc::new(std::sync::Barrier::new(2));
+    let held = gate.clone();
+    let blocker = worker.spawn_task(Priority::Interactive, move |_| {
+        held.wait();
+        std::thread::sleep(Duration::from_millis(50));
+        Ok(Step::Done(()))
+    });
+    gate.wait();
+    let together: Vec<_> =
+        [&first, &second].iter().map(|tokens| handle.submit(Request::new(tokens.to_vec(), 9)).unwrap()).collect();
+    blocker.wait().unwrap();
+    for (tokens, generation) in [&first, &second].into_iter().zip(together) {
+        let got: Vec<u32> = generation.map(|t| t.unwrap()).collect();
+        assert_eq!(got, alone(&model, tokens, 9).unwrap().0);
+    }
+    // a prompt that shares the first 100 tokens resumes at 96, the two again at 128
+    let shared = [&first[..100], &prompt(40, 9)[..]].concat();
+    for (tokens, cached) in [(&shared, 96), (&first, 128), (&second, 128)] {
+        let mut generation = handle.submit(Request::new(tokens.clone(), 9)).unwrap();
+        let got: Vec<u32> = generation.by_ref().map(|t| t.unwrap()).collect();
+        assert_eq!(got, alone(&model, tokens, 9).unwrap().0, "resumed at {cached}");
+        assert_eq!(generation.cached(), Some(cached));
+    }
 }
 
 #[test]

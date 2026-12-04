@@ -48,6 +48,14 @@ pub trait BatchModel: 'static {
     fn weight_bytes(&self) -> usize {
         0
     }
+
+    /// Whether [`BatchModel::forward`] hands every state layer's state at each of a span's
+    /// [`Span::keep`](super::Span::keep) to [`CacheView::keep_state`]. Then a prompt is read past
+    /// the points where a snapshot of its state is kept, in one piece; otherwise a piece ends at
+    /// each, and the rest of the prompt takes a forward pass of its own. False by default.
+    fn keeps_state_inside(&self) -> bool {
+        false
+    }
 }
 
 /// Embeddings that an encoder made (of an image, a sound) for a run of placeholder tokens of a
@@ -486,6 +494,8 @@ struct Sequence {
     admitted: bool,
     /// Where the current chunk ends, if a snapshot of the state is to be kept there
     snapshot_at: Option<usize>,
+    /// Positions inside the current chunk where a snapshot of the state is to be kept
+    keep_at: Vec<usize>,
     /// Steps in a row in which a prompt of the same priority that came later was read first
     passed_over: u32,
     /// Its prefix was looked for on the disk once already
@@ -540,6 +550,8 @@ struct Engine {
     hook: Option<Box<dyn LogitsHook>>,
     fingerprint: [u8; 16],
     has_state: bool,
+    /// The model keeps the state inside a piece ([`BatchModel::keeps_state_inside`])
+    keeps_inside: bool,
     chunker: Chunker,
     running: Vec<Sequence>,
     waiting: Vec<Sequence>,
@@ -661,6 +673,7 @@ impl Engine {
             hook: options.hook,
             fingerprint: model.fingerprint(),
             has_state,
+            keeps_inside: model.keeps_state_inside(),
             chunker,
             running: Vec::new(),
             waiting: Vec::new(),
@@ -796,6 +809,7 @@ impl Engine {
                 fresh: false,
                 admitted: false,
                 snapshot_at: None,
+                keep_at: Vec::new(),
                 passed_over: 0,
                 tried_disk: false,
                 submitted,
@@ -1153,18 +1167,22 @@ impl Engine {
             if let Some(span_end) = sequence.media_end(end) {
                 n = span_end - sequence.cached;
             }
-            let mut snapshot_at = None;
+            let (mut snapshot_at, mut keep_at) = (None, Vec::new());
             if self.has_state {
-                if let Some(at) = self.snapshot_point(sequence) {
-                    if at > sequence.cached && at <= sequence.cached + n {
-                        n = at - sequence.cached;
-                        snapshot_at = Some(at);
-                    }
+                let points = self.snapshot_points(sequence);
+                if self.keeps_inside {
+                    // in the same pass: the model keeps the state at the points inside the piece
+                    keep_at = points.iter().copied().take_while(|&at| at < sequence.cached + n).collect();
+                    snapshot_at = points.get(keep_at.len()).copied().filter(|&at| at == sequence.cached + n);
+                } else if let Some(&at) = points.first().filter(|&&at| at <= sequence.cached + n) {
+                    n = at - sequence.cached;
+                    snapshot_at = Some(at);
                 }
             }
             match self.reserve(i, n)? {
                 Reserved::Yes => {
                     self.running[i].snapshot_at = snapshot_at;
+                    self.running[i].keep_at = keep_at;
                     pieces.push(Piece { sequence: i, tokens: n });
                     budget = budget.saturating_sub(n);
                     served.push(order[k]);
@@ -1192,20 +1210,21 @@ impl Engine {
         Ok(pieces)
     }
 
-    /// The next position of the sequence's prompt at which a snapshot of its state is kept: the
-    /// end of the prompt's last full block, and every `snapshot_every` blocks.
-    fn snapshot_point(&self, sequence: &Sequence) -> Option<usize> {
+    /// The positions of the sequence's prompt after its cached ones at which a snapshot of its
+    /// state is kept, in order: every `snapshot_every` blocks, and the end of the prompt's last
+    /// full block.
+    fn snapshot_points(&self, sequence: &Sequence) -> Vec<usize> {
         let size = self.block_size as usize;
         let last = (sequence.tokens.len() - 1) / size * size;
-        let mut point = (last > sequence.cached).then_some(last);
+        let mut points = Vec::new();
         if let Some(every) = self.snapshot_every {
             let every = every as usize * size;
-            let next = (sequence.cached / every + 1) * every;
-            if next < last {
-                point = Some(point.map_or(next, |p| p.min(next)));
-            }
+            points.extend((sequence.cached / every + 1..).map(|k| k * every).take_while(|&at| at < last));
         }
-        point
+        if last > sequence.cached {
+            points.push(last);
+        }
+        points
     }
 
     /// Blocks for `tokens` more positions of running sequence `index`. When none are left and the
@@ -1312,8 +1331,15 @@ impl Engine {
             .filter(|p| self.running[p.sequence].cached + p.tokens == self.running[p.sequence].tokens.len())
             .map(|p| p.sequence)
             .collect();
-        // snapshots of state taken in the same evaluation as the step that makes them
+        // snapshots of state taken in the same evaluation as the step that makes them: those the
+        // model kept inside the pieces, and those at the end of a piece
         let mut snapshots = Vec::new();
+        for (slot, at, state) in self.cache.take_kept()? {
+            let index = pieces.iter().map(|p| p.sequence).find(|&i| self.running[i].slot == Some(slot));
+            if let Some(index) = index.filter(|&i| self.running[i].keep_at.contains(&at)) {
+                snapshots.push((index, at, state));
+            }
+        }
         for piece in pieces {
             let sequence = &self.running[piece.sequence];
             if let (Some(at), Some(slot)) = (sequence.snapshot_at, sequence.slot) {
@@ -1411,6 +1437,10 @@ impl Engine {
                 sample: range.end == s.tokens.len(),
                 bidirectional: &bidirectional,
             })?;
+            if !s.keep_at.is_empty() {
+                let after: Vec<usize> = s.keep_at.iter().map(|&at| at - s.cached).collect();
+                batch.keep_state(batch.spans().len() - 1, &after)?;
+            }
             for (at, rows) in embeddings {
                 batch.add_embeddings(batch.spans().len() - 1, at, rows)?;
             }
@@ -1561,6 +1591,7 @@ impl Engine {
                 s.cached += piece.tokens;
                 s.fresh = false;
                 s.snapshot_at = None;
+                s.keep_at.clear();
             }
             // name the blocks that are full now
             loop {

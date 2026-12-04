@@ -11,7 +11,7 @@ use mlx_rt::serve::{
     Attend, Batch, BatchHandle, BatchModel, Batcher, BatcherOptions, CacheView, DiskTier, Finish, Grant, HookRow,
     LayerCache, Level, LogitsHook, MemoryBudget, Pressure, PromptShare, Request, Sampling,
 };
-use mlx_rt::{Array, ChunkSize, Cx, Dtype, Priority, Result, Step, Worker};
+use mlx_rt::{concatenate, Array, ChunkSize, Cx, Dtype, Priority, Result, Step, Worker};
 
 const VOCABULARY: i32 = 61;
 const DIM: i32 = 32;
@@ -669,4 +669,91 @@ fn snapshots_go_with_the_blocks_that_are_taken() {
     let mut again = handle.submit(Request::new(tokens.clone(), 2)).unwrap();
     assert_eq!(again.by_ref().map(|t| t.unwrap()).collect::<Vec<_>>(), expected(&tokens, 2, None));
     assert!(again.cached().unwrap() >= 32, "{:?}", again.cached());
+}
+
+/// A model whose state is the sum of its sequence's tokens so far, and whose next token is that
+/// sum modulo the vocabulary: a snapshot gives the right tokens only if it was kept at its own
+/// position. With `inside`, it keeps the state inside a piece ([`BatchModel::keeps_state_inside`]).
+/// Counts its passes over prompts.
+struct Running {
+    inside: bool,
+    prompt_passes: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl BatchModel for Running {
+    fn layers(&self) -> Vec<LayerCache> {
+        let mut layers = Summing { peaked: true }.layers();
+        layers.push(LayerCache::State { shapes: vec![vec![1]], dtype: Dtype::Float32 });
+        layers
+    }
+
+    fn fingerprint(&self) -> [u8; 16] {
+        [9; 16]
+    }
+
+    fn keeps_state_inside(&self) -> bool {
+        self.inside
+    }
+
+    fn forward(&self, cx: &mut Cx<'_>, batch: &Batch, cache: &mut CacheView<'_>) -> Result<Array> {
+        if batch.has_prompt() {
+            self.prompt_passes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        // the keys and values written as by the other models, their logits not used
+        Summing { peaked: true }.forward(cx, batch, cache)?;
+        let [state]: [Array; 1] = cache.state(1)?.try_into().unwrap();
+        // the array, not the ids on the host: a step sent ahead reads a token not known there yet
+        let ids = batch.tokens()?.astype(Dtype::Float32)?;
+        let (mut sums, mut samples) = (Vec::new(), Vec::new());
+        for (i, span) in batch.spans().iter().enumerate() {
+            let row = state.range(0, i as i32..i as i32 + 1)?;
+            let start = span.start as i32;
+            let sum = |n: usize| -> Result<Array> {
+                ids.range(0, start..start + n as i32)?.sum(None, false)?.reshape(&[1, 1])
+            };
+            for &after in &span.keep {
+                cache.keep_state(1, i, after, vec![row.add(&sum(after)?)?])?;
+            }
+            sums.push(row.add(&sum(span.len)?)?);
+            if span.sample {
+                samples.push(i as i32);
+            }
+        }
+        let sums = concatenate(&sums.iter().collect::<Vec<_>>(), 0)?;
+        cache.set_state(1, vec![sums.clone()])?;
+        let next = sums.take(&Array::from_i32(&samples, &[samples.len() as i32])?, 0)?.reshape(&[-1, 1])?;
+        let next = next.sub(&next.div(&Array::scalar(VOCABULARY as f32)?)?.floor()?.mul_scalar(VOCABULARY as f32)?)?;
+        let ids = Array::arange(0.0, VOCABULARY as f64, 1.0, Dtype::Float32)?.reshape(&[1, VOCABULARY])?;
+        ids.eq(&next)?.astype(Dtype::Float32)?.mul_scalar(30.0)
+    }
+}
+
+#[test]
+fn snapshots_kept_inside_a_piece_resume_their_prefixes() {
+    for inside in [false, true] {
+        let worker = Worker::spawn("batcher").unwrap();
+        let passes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = passes.clone();
+        let model = worker.own(move || Ok(Running { inside, prompt_passes: counted })).unwrap();
+        // pieces of up to 64 tokens, snapshots every two blocks of 8 and at a prompt's last full block
+        let options = BatcherOptions { step: ChunkSize::Fixed(64), snapshot_every: Some(2), ..small() };
+        let handle = Batcher::spawn(&worker, model, options).unwrap();
+        let first = prompt(40, 1);
+        let got: Vec<u32> = handle.submit(Request::new(first.clone(), 3)).unwrap().map(|t| t.unwrap()).collect();
+        assert_eq!(got, expected(&first, 3, None), "inside: {inside}");
+        // snapshots at 16 and 32: in the one pass of the prompt, or at the ends of passes of 16, 16 and 8
+        let read = passes.load(std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(read, if inside { 1 } else { 3 }, "inside: {inside}");
+        // a prompt that shares the first 20 tokens resumes at 16, one that adds to the first at 32
+        let shared = [&first[..20], &prompt(9, 5)[..]].concat();
+        let longer = [&first[..], &prompt(5, 6)[..]].concat();
+        for (tokens, cached) in [(shared, 16), (longer, 32)] {
+            let mut generation = handle.submit(Request::new(tokens.clone(), 3)).unwrap();
+            let got: Vec<u32> = generation.by_ref().map(|t| t.unwrap()).collect();
+            assert_eq!(got, expected(&tokens, 3, None), "inside: {inside}, resumed at {cached}");
+            assert_eq!(generation.cached(), Some(cached), "inside: {inside}");
+        }
+        drop(handle);
+        drop(worker);
+    }
 }
