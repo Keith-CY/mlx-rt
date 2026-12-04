@@ -641,15 +641,16 @@ before the pacing), both changes on that base, and mlx-lm:
 change on main), 202.1 (the first change) and 186.7 (both). † The build that prints the times.
 
 At 8 clients the snapshots of generated tokens cost memory, not time. Workload 3 later in the
-same session, the first change alone and both changes in turn, two runs each:
+same session, the first change alone and both changes in turn (a third run of the first change at
+the end):
 
 | Measure | first change | both |
 |---|---:|---:|
-| 3. 8 clients, output tok/s (median) | 103.3, 106.2 | 108.0, 106.0 |
-| 3. 8 clients, time per output token, ms (p95) | 54.0, 52.7 | 50.4, 53.1 |
-| 3. 4 clients, output tok/s (median) | 72.2, 74.2 | 74.1, 73.6 |
-| 3. peak footprint at 8 clients, GiB | 7.04, 7.04 | 7.54, 7.53 |
-| 3. largest bytes of snapshots, GiB | 0.79, 0.79 | 1.18, 1.18 |
+| 3. 8 clients, output tok/s (median) | 103.3, 106.2, 102.3 | 108.0, 106.0 |
+| 3. 8 clients, time per output token, ms (p95) | 54.0, 52.7, 51.5 | 50.4, 53.1 |
+| 3. 4 clients, output tok/s (median) | 72.2, 74.2, 70.7 | 74.1, 73.6 |
+| 3. peak footprint at 8 clients, GiB | 7.04, 7.04, 7.04 | 7.54, 7.53 |
+| 3. largest bytes of snapshots, GiB | 0.79, 0.79, 0.79 | 1.18, 1.18 |
 
 Every decoding sequence holds one snapshot of its state (50 MiB with this model), at the end of
 its last block of generated tokens: at 8 clients 0.39 GiB more of snapshots, and a peak 0.50 GiB
