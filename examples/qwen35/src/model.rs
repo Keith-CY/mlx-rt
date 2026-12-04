@@ -26,6 +26,7 @@ use mlx_rt::serve::{Attend, Batch, CacheView, LayerCache as ServedLayer};
 use mlx_rt::{concatenate, conv1d, Array, Compiled, Cx, Dtype, Embedding, Error, Linear, Parameters, Params, Result};
 use serde_json::Value;
 
+use crate::conv_step::conv_step;
 pub use crate::delta_kernel::Recurrence;
 
 /// The numbers of `config.json` the text model depends on.
@@ -162,7 +163,9 @@ fn fused(function: &Compiled, inputs: &[&Array]) -> Result<Array> {
 /// What a gated delta layer carries from one call to the next.
 #[derive(Default)]
 pub struct DeltaState {
-    /// The last `kernel - 1` inputs of the convolution, `[1, kernel - 1, channels]`
+    /// The last `kernel - 1` inputs of the convolution, `[1, kernel - 1, channels]`, in the
+    /// element type of the hidden states or in one that holds their values exactly; a call keeps
+    /// the type it finds
     conv: Option<Array>,
     /// The memory of the recurrence, `[1, value_heads, value_dim, key_dim]`, float32
     memory: Option<Array>,
@@ -478,15 +481,23 @@ impl GatedDelta {
         let b = self.in_proj_b.forward(x)?;
 
         // The convolution looks back over `kernel - 1` earlier positions: those of the previous
-        // call, or zeros at the start of the text.
+        // call, or zeros at the start of the text. One new position after earlier ones is one
+        // kernel, which computes the same as the operations below.
         let keep = self.kernel - 1;
-        let conv_input = match &cache.conv {
-            Some(earlier) => concatenate(&[earlier, &qkv], 1)?,
-            None => concatenate(&[&Array::zeros(&[batch, keep, channels], dtype)?, &qkv], 1)?,
+        let (mixed, kept) = match &cache.conv {
+            Some(earlier) if length == 1 => conv_step(earlier, &qkv, &self.conv)?,
+            earlier => {
+                let kept_type = earlier.as_ref().and_then(Array::dtype).unwrap_or(dtype);
+                let conv_input = match earlier {
+                    Some(earlier) => concatenate(&[&earlier.astype(dtype)?, &qkv], 1)?,
+                    None => concatenate(&[&Array::zeros(&[batch, keep, channels], dtype)?, &qkv], 1)?,
+                };
+                // a copy, so the cache does not keep the whole prompt's projection alive
+                let kept = conv_input.slice_axis(1, -keep, keep + length, 1)?.contiguous()?.astype(kept_type)?;
+                (fused(&self.fused.silu, &[&conv1d(&conv_input, &self.conv, 1, 0, 1, channels)?])?, kept)
+            }
         };
-        // a copy, so the cache does not keep the whole prompt's projection alive
-        cache.conv = Some(conv_input.slice_axis(1, -keep, keep + length, 1)?.contiguous()?);
-        let mixed = fused(&self.fused.silu, &[&conv1d(&conv_input, &self.conv, 1, 0, 1, channels)?])?;
+        cache.conv = Some(kept);
 
         let parts = mixed.split_at(&[keys_width, 2 * keys_width], -1)?;
         let [q, k, v]: [Array; 3] =
@@ -526,7 +537,6 @@ impl GatedDelta {
     /// state of every sequence in the batch's cache. The decoding sequences (the leading spans of
     /// one token) run as one batch of length one; every other span on its own.
     pub fn forward_batch(&self, x: &Array, batch: &Batch, cache: &mut CacheView<'_>, layer: usize) -> Result<Array> {
-        let dtype = x.dtype().ok_or_else(|| Error::new("the hidden states have no usable element type"))?;
         let hidden = x.shape()[1];
         let [conv, memory]: [Array; 2] =
             cache.state(layer)?.try_into().map_err(|_| Error::new("a gated delta layer keeps two arrays"))?;
@@ -536,13 +546,12 @@ impl GatedDelta {
         let (mut convs, mut memories) = (Vec::new(), Vec::new());
         let mut run = |x: &Array, rows: std::ops::Range<i32>, length: i32| -> Result<()> {
             let count = rows.end - rows.start;
-            let mut state = DeltaState {
-                conv: Some(conv.range(0, rows.clone())?.astype(dtype)?),
-                memory: Some(memory.range(0, rows)?),
-            };
+            // the convolution's inputs as kept, in float32, which holds the values of the stream's type
+            let mut state =
+                DeltaState { conv: Some(conv.range(0, rows.clone())?), memory: Some(memory.range(0, rows)?) };
             let out = self.forward(&x.reshape(&[count, length, hidden])?, &mut state)?;
             outputs.push(out.reshape(&[count * length, hidden])?);
-            convs.push(state.conv.ok_or_else(|| Error::new("no convolution state"))?.astype(Dtype::Float32)?);
+            convs.push(state.conv.ok_or_else(|| Error::new("no convolution state"))?);
             memories.push(state.memory.ok_or_else(|| Error::new("no memory"))?);
             Ok(())
         };
