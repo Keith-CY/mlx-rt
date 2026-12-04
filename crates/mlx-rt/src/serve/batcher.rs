@@ -48,6 +48,14 @@ pub trait BatchModel: 'static {
     fn weight_bytes(&self) -> usize {
         0
     }
+
+    /// Whether the layers with state give it at the marks of a batch as well
+    /// ([`Batch::marks`], [`CacheView::set_state_at`]). The batcher then takes the snapshots of
+    /// [`BatcherOptions::snapshot_every`] inside the pieces of a prompt; without it (the default)
+    /// a piece ends at every snapshot.
+    fn state_at_marks(&self) -> bool {
+        false
+    }
 }
 
 /// Embeddings that an encoder made (of an image, a sound) for a run of placeholder tokens of a
@@ -121,6 +129,12 @@ pub struct BatcherOptions {
     pub max_sequences: usize,
     /// How many tokens a step reads: [`ChunkSize::default`], a target of 300 ms
     pub step: ChunkSize,
+    /// How many tokens a step reads while one request is all the batcher has, and it is reading
+    /// its prompt: nobody decodes beside it, so the length of a step is only what a request that
+    /// comes during it waits before its own prompt is looked at. `None` (the default) for `step`
+    /// there too. Where longer pieces are read faster it buys the prompt's rate with that wait:
+    /// see docs/bench.md.
+    pub alone: Option<ChunkSize>,
     /// Blocks made at the start; when they are all held the pools grow by a quarter (at least
     /// what the step needs), up to `max_blocks`, and shrink back when the batcher is idle
     pub blocks: u32,
@@ -129,6 +143,8 @@ pub struct BatcherOptions {
     /// this many blocks of a prompt, as well as at the end of every prompt, so that a later
     /// request that shares only the start of a prompt can resume there: a prefix of such a model
     /// is found only up to a snapshot. 16 by default (every 512 positions with blocks of 32).
+    /// A piece of a prompt ends at every snapshot, unless the model gives its state inside a piece
+    /// ([`BatchModel::state_at_marks`]).
     ///
     /// Memory: a snapshot is the whole state of one sequence, every recurrent layer's (for
     /// Qwen3.5-9B, 50 MiB), kept with the named block it ends, counted in the [`MemoryBudget`]
@@ -172,6 +188,7 @@ impl Default for BatcherOptions {
             block_size: 32,
             max_sequences: 16,
             step: ChunkSize::default(),
+            alone: None,
             blocks: 256,
             max_blocks: 16384,
             snapshot_every: Some(16),
@@ -430,7 +447,7 @@ impl Batcher {
         if options.block_size <= 0 || options.max_sequences == 0 || options.blocks == 0 {
             return Err(Error::new("a batcher with blocks of no positions, no sequences or no blocks"));
         }
-        let mut chunker = Some(Chunker::new(options.step)?);
+        let mut chunker = Some((Chunker::new(options.step)?, options.alone.map(Chunker::new).transpose()?));
         let inbox = Arc::new(Inbox {
             state: Mutex::new(InboxState { incoming: Vec::new(), waker: None, handles: 1 }),
             next_id: AtomicU64::new(0),
@@ -485,7 +502,7 @@ struct Sequence {
     fresh: bool,
     admitted: bool,
     /// Where the current chunk ends, if a snapshot of the state is to be kept there
-    snapshot_at: Option<usize>,
+    snapshots: Vec<usize>,
     /// Steps in a row in which a prompt of the same priority that came later was read first
     passed_over: u32,
     /// Its prefix was looked for on the disk once already
@@ -540,6 +557,12 @@ struct Engine {
     hook: Option<Box<dyn LogitsHook>>,
     fingerprint: [u8; 16],
     has_state: bool,
+    /// The model gives its state inside a piece: snapshots do not end pieces
+    marks: bool,
+    /// The sizes of the steps of a prompt read with nothing beside it, and whether the step
+    /// planned last was one
+    alone: Option<Chunker>,
+    lone_step: bool,
     chunker: Chunker,
     running: Vec<Sequence>,
     waiting: Vec<Sequence>,
@@ -630,7 +653,12 @@ struct Piece {
 }
 
 impl Engine {
-    fn new<M: BatchModel>(model: &M, options: BatcherOptions, chunker: Chunker, inbox: Weak<Inbox>) -> Result<Engine> {
+    fn new<M: BatchModel>(
+        model: &M,
+        options: BatcherOptions,
+        (chunker, alone): (Chunker, Option<Chunker>),
+        inbox: Weak<Inbox>,
+    ) -> Result<Engine> {
         let asked = Arc::new(Asked {
             request: Mutex::new(None),
             cached: AtomicUsize::new(0),
@@ -661,7 +689,10 @@ impl Engine {
             hook: options.hook,
             fingerprint: model.fingerprint(),
             has_state,
+            marks: has_state && model.state_at_marks(),
             chunker,
+            alone,
+            lone_step: false,
             running: Vec::new(),
             waiting: Vec::new(),
             free_slots: (0..slots).rev().collect(),
@@ -760,7 +791,11 @@ impl Engine {
         }
         if prompt {
             let total = pieces.iter().map(|p| p.tokens).sum();
-            self.chunker.took(total, start.elapsed().saturating_sub(cx.yielded()));
+            let chunker = match (self.lone_step, self.alone.as_mut()) {
+                (true, Some(alone)) => alone,
+                _ => &mut self.chunker,
+            };
+            chunker.took(total, start.elapsed().saturating_sub(cx.yielded()));
             memory::clear_cache()?;
         }
         self.stats.steps += 1;
@@ -795,7 +830,7 @@ impl Engine {
                 slot: None,
                 fresh: false,
                 admitted: false,
-                snapshot_at: None,
+                snapshots: Vec::new(),
                 passed_over: 0,
                 tried_disk: false,
                 submitted,
@@ -1079,7 +1114,17 @@ impl Engine {
             i += 1;
         }
         let decoding = pieces.len();
-        let mut budget = self.chunker.size().saturating_sub(decoding);
+        // one request, reading its prompt, and nothing else: nobody waits for the step's end
+        self.lone_step = self.alone.is_some()
+            && decoding == 0
+            && self.running.len() == 1
+            && self.waiting.is_empty()
+            && self.loading.is_empty();
+        let size = match (self.lone_step, &self.alone) {
+            (true, Some(alone)) => alone.size(),
+            _ => self.chunker.size(),
+        };
+        let mut budget = size.saturating_sub(decoding);
         if decoding == 0 {
             budget = budget.max(1);
         }
@@ -1153,18 +1198,25 @@ impl Engine {
             if let Some(span_end) = sequence.media_end(end) {
                 n = span_end - sequence.cached;
             }
-            let mut snapshot_at = None;
+            let mut snapshots = Vec::new();
             if self.has_state {
-                if let Some(at) = self.snapshot_point(sequence) {
-                    if at > sequence.cached && at <= sequence.cached + n {
+                let mut from = sequence.cached;
+                while let Some(at) = self.snapshot_point(sequence, from) {
+                    if at > sequence.cached + n {
+                        break;
+                    }
+                    snapshots.push(at);
+                    from = at;
+                    if !self.marks {
+                        // the state is read at the end of a piece only: the piece ends here
                         n = at - sequence.cached;
-                        snapshot_at = Some(at);
+                        break;
                     }
                 }
             }
             match self.reserve(i, n)? {
                 Reserved::Yes => {
-                    self.running[i].snapshot_at = snapshot_at;
+                    self.running[i].snapshots = snapshots;
                     pieces.push(Piece { sequence: i, tokens: n });
                     budget = budget.saturating_sub(n);
                     served.push(order[k]);
@@ -1192,15 +1244,15 @@ impl Engine {
         Ok(pieces)
     }
 
-    /// The next position of the sequence's prompt at which a snapshot of its state is kept: the
-    /// end of the prompt's last full block, and every `snapshot_every` blocks.
-    fn snapshot_point(&self, sequence: &Sequence) -> Option<usize> {
+    /// The next position after `from` of the sequence's prompt at which a snapshot of its state
+    /// is kept: the end of the prompt's last full block, and every `snapshot_every` blocks.
+    fn snapshot_point(&self, sequence: &Sequence, from: usize) -> Option<usize> {
         let size = self.block_size as usize;
         let last = (sequence.tokens.len() - 1) / size * size;
-        let mut point = (last > sequence.cached).then_some(last);
+        let mut point = (last > from).then_some(last);
         if let Some(every) = self.snapshot_every {
             let every = every as usize * size;
-            let next = (sequence.cached / every + 1) * every;
+            let next = (from / every + 1) * every;
             if next < last {
                 point = Some(point.map_or(next, |p| p.min(next)));
             }
@@ -1294,10 +1346,19 @@ impl Engine {
             false => vec![&pieces[..decoding], &pieces[decoding..]],
         };
         let mut logits = Vec::new();
+        // snapshots of state taken in the same evaluation as the step that makes them
+        let mut snapshots = Vec::new();
         for group in groups {
             let batch = self.batch(cx, group)?;
             let mut view = self.cache.view(&batch)?;
             let out = model.forward(cx, &batch, &mut view)?;
+            // those inside a piece: the state the model gave at the batch's marks
+            for (span, piece) in group.iter().enumerate() {
+                let sequence = &self.running[piece.sequence];
+                for &mark in batch.marks(span) {
+                    snapshots.push((piece.sequence, sequence.cached + mark, view.state_at(span, mark)?));
+                }
+            }
             if out.shape().first() != Some(&(batch.samples() as i32)) {
                 return Err(Error::new(format!(
                     "the model gave logits of shape {:?} for {} sampling sequences",
@@ -1312,11 +1373,10 @@ impl Engine {
             .filter(|p| self.running[p.sequence].cached + p.tokens == self.running[p.sequence].tokens.len())
             .map(|p| p.sequence)
             .collect();
-        // snapshots of state taken in the same evaluation as the step that makes them
-        let mut snapshots = Vec::new();
+        // those at the end of a piece: the state the step leaves
         for piece in pieces {
             let sequence = &self.running[piece.sequence];
-            if let (Some(at), Some(slot)) = (sequence.snapshot_at, sequence.slot) {
+            if let (Some(&at), Some(slot)) = (sequence.snapshots.last(), sequence.slot) {
                 if at == sequence.cached + piece.tokens {
                     snapshots.push((piece.sequence, at, self.cache.read_state(slot)?));
                 }
@@ -1413,6 +1473,12 @@ impl Engine {
             })?;
             for (at, rows) in embeddings {
                 batch.add_embeddings(batch.spans().len() - 1, at, rows)?;
+            }
+            // the snapshots inside the piece
+            let marks: Vec<usize> =
+                s.snapshots.iter().filter(|&&at| at < range.end).map(|&at| at - range.start).collect();
+            if !marks.is_empty() {
+                batch.set_marks(batch.spans().len() - 1, &marks)?;
             }
         }
         Ok(batch)
@@ -1560,7 +1626,7 @@ impl Engine {
                 let s = &mut self.running[index];
                 s.cached += piece.tokens;
                 s.fresh = false;
-                s.snapshot_at = None;
+                s.snapshots.clear();
             }
             // name the blocks that are full now
             loop {

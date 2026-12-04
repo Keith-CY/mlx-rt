@@ -73,4 +73,9 @@ impl BatchModel for Served {
     fn forward(&self, cx: &mut Cx<'_>, batch: &Batch, cache: &mut CacheView<'_>) -> Result<Array> {
         self.model.forward_batch(cx, batch, cache)
     }
+
+    /// The gated delta layers give their state at a batch's marks.
+    fn state_at_marks(&self) -> bool {
+        true
+    }
 }

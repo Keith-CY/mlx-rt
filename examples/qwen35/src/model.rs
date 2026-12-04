@@ -467,6 +467,20 @@ impl GatedDelta {
 
     /// `x` is `[1, length, hidden]`, the positions that follow those already in `cache`.
     pub fn forward(&self, x: &Array, cache: &mut DeltaState) -> Result<Array> {
+        self.forward_with_marks(x, cache, &[], &mut Vec::new())
+    }
+
+    /// [`GatedDelta::forward`], which also gives the state as it is after each of `marks` of the
+    /// positions of `x` (ascending, above 0 and below the length), in `marked`: the state that
+    /// reading `x` up to there alone would leave. Only the recurrence runs in parts, from one mark
+    /// to the next; everything else is computed over the whole length.
+    pub fn forward_with_marks(
+        &self,
+        x: &Array,
+        cache: &mut DeltaState,
+        marks: &[i32],
+        marked: &mut Vec<DeltaState>,
+    ) -> Result<Array> {
         let (batch, length) = (x.shape()[0], x.shape()[1]);
         let dtype = x.dtype().ok_or_else(|| Error::new("the hidden states have no usable element type"))?;
         let keys_width = self.key_heads * self.key_dim;
@@ -504,8 +518,42 @@ impl GatedDelta {
         let step = b.sigmoid()?;
 
         // the recurrence over the positions of this call, from the memory the last call left
-        let (read, memory) = self.recurrence.run(&q, &k, &v, &stay, &step, cache.memory.as_ref(), None)?;
-        cache.memory = Some(memory);
+        let read = match marks.is_empty() {
+            true => {
+                let (read, memory) = self.recurrence.run(&q, &k, &v, &stay, &step, cache.memory.as_ref(), None)?;
+                cache.memory = Some(memory);
+                read
+            }
+            false => {
+                // from one mark to the next, the memory and the convolution's inputs kept at each
+                let mut reads = Vec::with_capacity(marks.len() + 1);
+                let mut memory = cache.memory.take();
+                let mut from = 0;
+                for &to in marks.iter().chain(std::iter::once(&length)) {
+                    let part = |array: &Array| array.slice_axis(1, from, to, 1);
+                    let (read, after) = self.recurrence.run(
+                        &part(&q)?,
+                        &part(&k)?,
+                        &part(&v)?,
+                        &part(&stay)?,
+                        &part(&step)?,
+                        memory.as_ref(),
+                        None,
+                    )?;
+                    reads.push(read);
+                    if to < length {
+                        marked.push(DeltaState {
+                            conv: Some(conv_input.slice_axis(1, to, to + keep, 1)?.contiguous()?),
+                            memory: Some(after.clone()),
+                        });
+                    }
+                    memory = Some(after);
+                    from = to;
+                }
+                cache.memory = memory;
+                concatenate(&reads.iter().collect::<Vec<_>>(), 1)?
+            }
+        };
 
         // normalized per head, and gated by the fourth projection in float32
         let normed = rms_norm(&read, Some(&self.norm), self.eps)?;
@@ -535,13 +583,20 @@ impl GatedDelta {
         let decoding = spans.iter().take_while(|span| span.len == 1).count() as i32;
         let mut outputs = Vec::new();
         let (mut convs, mut memories) = (Vec::new(), Vec::new());
+        let mut marked: Vec<(usize, usize, DeltaState)> = Vec::new();
         let mut run = |x: &Array, rows: std::ops::Range<i32>, length: i32| -> Result<()> {
             let count = rows.end - rows.start;
             let mut state = DeltaState {
                 conv: Some(conv.range(0, rows.clone())?.astype(dtype)?),
-                memory: Some(memory.range(0, rows)?),
+                memory: Some(memory.range(0, rows.clone())?),
             };
-            let out = self.forward(&x.reshape(&[count, length, hidden])?, &mut state)?;
+            // a span with marks runs alone (see below): its state at each of them
+            let span = rows.start as usize;
+            let marks: Vec<i32> = batch.marks(span).iter().map(|&mark| mark as i32).collect();
+            let mut at_marks = Vec::new();
+            let out =
+                self.forward_with_marks(&x.reshape(&[count, length, hidden])?, &mut state, &marks, &mut at_marks)?;
+            marked.extend(batch.marks(span).iter().zip(at_marks).map(|(&mark, state)| (span, mark, state)));
             outputs.push(out.reshape(&[count * length, hidden])?);
             convs.push(state.conv.ok_or_else(|| Error::new("no convolution state"))?.astype(Dtype::Float32)?);
             memories.push(state.memory.ok_or_else(|| Error::new("no memory"))?);
@@ -551,11 +606,15 @@ impl GatedDelta {
             run(&x.range(0, ..decoding)?, 0..decoding, 1)?;
         }
         // the other spans, those of one length next to each other as one batch: prompts read
-        // together get equal pieces of a step
+        // together get equal pieces of a step. A span with marks is a batch of its own
         let mut i = decoding as usize;
         while i < spans.len() {
             let length = spans[i].len;
-            let count = spans[i..].iter().take_while(|span| span.len == length).count();
+            let plain = |j: usize| spans[j].len == length && batch.marks(j).is_empty();
+            let count = match batch.marks(i).is_empty() {
+                true => (i..spans.len()).take_while(|&j| plain(j)).count(),
+                false => 1,
+            };
             let start = spans[i].start as i32;
             let (rows, length) = (i as i32..(i + count) as i32, length as i32);
             run(&x.range(0, start..start + count as i32 * length)?, rows, length)?;
@@ -568,6 +627,11 @@ impl GatedDelta {
             }
         };
         cache.set_state(layer, vec![join(&convs)?, join(&memories)?])?;
+        for (span, mark, state) in marked {
+            let conv = state.conv.ok_or_else(|| Error::new("no convolution state"))?.astype(Dtype::Float32)?;
+            let memory = state.memory.ok_or_else(|| Error::new("no memory"))?;
+            cache.set_state_at(layer, span, mark, vec![conv, memory])?;
+        }
         join(&outputs)
     }
 }

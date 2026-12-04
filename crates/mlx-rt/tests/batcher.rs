@@ -670,3 +670,85 @@ fn snapshots_go_with_the_blocks_that_are_taken() {
     assert_eq!(again.by_ref().map(|t| t.unwrap()).collect::<Vec<_>>(), expected(&tokens, 2, None));
     assert!(again.cached().unwrap() >= 32, "{:?}", again.cached());
 }
+
+/// The batcher's counters once the step that sent the last token has ended.
+fn settled(handle: &BatchHandle) -> mlx_rt::serve::BatchStats {
+    let start = Instant::now();
+    loop {
+        let stats = handle.stats();
+        if (stats.running == 0 && stats.steps > 0) || start.elapsed() > Duration::from_secs(10) {
+            return stats;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn a_prompt_alone_is_read_in_steps_of_its_own_size() {
+    // steps of 8 tokens, of 64 for a prompt with nothing beside it
+    let options = BatcherOptions { step: ChunkSize::Fixed(8), alone: Some(ChunkSize::Fixed(64)), ..small() };
+    let (_worker, handle) = start(options);
+    let tokens = prompt(100, 1);
+    let got: Vec<u32> = handle.submit(Request::new(tokens.clone(), 1)).unwrap().map(|t| t.unwrap()).collect();
+    assert_eq!(got, expected(&tokens, 1, None));
+    // 64 and 36 tokens; in steps of 8 it would be 13
+    let before = settled(&handle).steps;
+    assert!(before <= 3, "{:?}", handle.stats());
+    // two prompts together are read in steps of 8 again
+    run_together(&handle, &[(prompt(100, 2), 1), (prompt(100, 3), 1)]);
+    assert!(settled(&handle).steps - before >= 13, "{:?}", handle.stats());
+}
+
+/// [`Counting`] whose state counts the tokens a sequence has read, and which gives it at the
+/// marks of a batch.
+struct Marking;
+
+impl BatchModel for Marking {
+    fn layers(&self) -> Vec<LayerCache> {
+        Counting.layers()
+    }
+
+    fn fingerprint(&self) -> [u8; 16] {
+        [9; 16]
+    }
+
+    fn forward(&self, cx: &mut Cx<'_>, batch: &Batch, cache: &mut CacheView<'_>) -> Result<Array> {
+        let before = cache.state(1)?.remove(0);
+        let lengths: Vec<f32> = batch.spans().iter().map(|span| span.len as f32).collect();
+        let read = Array::from_f32(&lengths, &[lengths.len() as i32, 1])?;
+        cache.set_state(1, vec![before.add(&read)?])?;
+        for span in 0..batch.spans().len() {
+            for &mark in batch.marks(span) {
+                let row = before.range(0, span as i32..span as i32 + 1)?;
+                cache.set_state_at(1, span, mark, vec![row.add_scalar(mark as f32)?])?;
+            }
+        }
+        Summing { peaked: true }.forward(cx, batch, cache)
+    }
+
+    fn state_at_marks(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn snapshots_are_taken_inside_a_piece_when_the_model_gives_its_state_there() {
+    let worker = Worker::spawn("batcher").unwrap();
+    let model = worker.own(|| Ok(Marking)).unwrap();
+    // blocks of 8, a snapshot at every block, steps of 64 tokens
+    let options = BatcherOptions { snapshot_every: Some(1), step: ChunkSize::Fixed(64), ..small() };
+    let handle = Batcher::spawn(&worker, model, options).unwrap();
+    let tokens = prompt(100, 1);
+    let got: Vec<u32> = handle.submit(Request::new(tokens.clone(), 1)).unwrap().map(|t| t.unwrap()).collect();
+    assert_eq!(got, expected(&tokens, 1, None));
+    // two pieces, where a piece that ends at every snapshot would make thirteen; and a snapshot
+    // at the end of each of the twelve blocks before the last token
+    let stats = settled(&handle);
+    assert!(stats.steps <= 3 && stats.snapshots == 12, "{stats:?}");
+    // a prompt that shares 20 tokens resumes at the snapshot inside the first piece
+    let mut shared = tokens[..20].to_vec();
+    shared.extend(prompt(30, 2));
+    let mut again = handle.submit(Request::new(shared.clone(), 1)).unwrap();
+    assert_eq!(again.by_ref().map(|t| t.unwrap()).collect::<Vec<_>>(), expected(&shared, 1, None));
+    assert_eq!(again.cached(), Some(16));
+}

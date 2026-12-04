@@ -219,3 +219,50 @@ fn tokens_are_the_same_when_decoding_steps_go_ahead() {
     }
     assert!(handle.stats().ahead > 0, "{:?}", handle.stats());
 }
+
+/// The batcher's counters once the step that sent the last token has ended.
+fn settled(handle: &BatchHandle) -> mlx_rt::serve::BatchStats {
+    let start = Instant::now();
+    loop {
+        let stats = handle.stats();
+        if (stats.running == 0 && stats.steps > 0) || start.elapsed() > Duration::from_secs(10) {
+            return stats;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn snapshots_inside_a_piece_resume_like_those_at_its_end() {
+    // a prompt of 200 tokens read in one piece, with a snapshot every block of 16: twelve of
+    // them, at 16 to 192, all inside the piece
+    let options = BatcherOptions {
+        block_size: 16,
+        snapshot_every: Some(1),
+        step: ChunkSize::Fixed(4096),
+        ..BatcherOptions::default()
+    };
+    let (_worker, handle, scores) = serve("tiny_f32.safetensors", options);
+    let model = load("tiny_f32.safetensors").unwrap();
+    let first = prompt(200, 1);
+    let got: Vec<u32> = handle.submit(Request::new(first.clone(), 4)).unwrap().map(|t| t.unwrap()).collect();
+    assert_eq!(got, alone(&model, &first, 4).unwrap().0);
+    let stats = settled(&handle);
+    assert_eq!(stats.snapshots, 12, "{stats:?}");
+    // every prefix of it that ends at a block resumes there, with the state the snapshot kept
+    for shared in [16, 100, 192] {
+        let mut tokens = first[..shared].to_vec();
+        tokens.extend(prompt(60, 9 + shared as u32));
+        let (want, rows) = alone(&model, &tokens, 4).unwrap();
+        let mut generation = handle.submit(Request::new(tokens, 4)).unwrap();
+        let id = generation.id();
+        let got: Vec<u32> = generation.by_ref().map(|t| t.unwrap()).collect();
+        assert_eq!(got, want, "{shared} tokens shared");
+        assert_eq!(generation.cached(), Some(shared / 16 * 16), "{shared} tokens shared");
+        let seen = scores.lock().unwrap();
+        for (n, row) in rows.iter().enumerate() {
+            let error = row.iter().zip(&seen[&(id, n)]).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+            assert!(error <= 1e-4, "{shared} tokens shared: scores off by {error}");
+        }
+    }
+}

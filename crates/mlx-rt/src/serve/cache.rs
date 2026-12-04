@@ -101,6 +101,8 @@ pub struct Batch {
     fresh: Vec<bool>,
     bidirectional: Vec<Vec<Range<i32>>>,
     embeddings: Vec<(usize, Array)>,
+    /// Per span, after how many of its tokens the state is wanted as well: see [`Batch::set_marks`]
+    marks: Vec<Vec<usize>>,
     /// The token ids as an array not yet evaluated, in place of `tokens`
     token_array: Option<Array>,
     arrays: OnceCell<BatchArrays>,
@@ -125,6 +127,7 @@ impl Batch {
             fresh: Vec::new(),
             bidirectional: Vec::new(),
             embeddings: Vec::new(),
+            marks: Vec::new(),
             token_array: None,
             arrays: OnceCell::new(),
         }
@@ -155,7 +158,30 @@ impl Batch {
         self.tables.push(table[..needed].to_vec());
         self.fresh.push(fresh);
         self.bidirectional.push(bidirectional.to_vec());
+        self.marks.push(Vec::new());
         Ok(())
+    }
+
+    /// Asks for the state of span `span` as it is after each of `marks` of its tokens, besides
+    /// the state after all of them: a layer that keeps a state per sequence gives each to
+    /// [`CacheView::set_state_at`], and the caller reads them with [`CacheView::state_at`]. This
+    /// is how a snapshot of the state is taken inside a piece of a prompt, where the piece would
+    /// otherwise end at the snapshot. `marks` are ascending, above 0 and below the span's length.
+    pub fn set_marks(&mut self, span: usize, marks: &[usize]) -> Result<()> {
+        let Some(s) = self.spans.get(span) else {
+            return Err(Error::new(format!("span {span} of a batch of {}", self.spans.len())));
+        };
+        let ascending = marks.windows(2).all(|pair| pair[0] < pair[1]);
+        if !ascending || marks.first().is_some_and(|&m| m == 0) || marks.last().is_some_and(|&m| m >= s.len) {
+            return Err(Error::new(format!("marks {marks:?} in a span of {}", s.len)));
+        }
+        self.marks[span] = marks.to_vec();
+        Ok(())
+    }
+
+    /// The marks of span `span` ([`Batch::set_marks`]); none for most spans.
+    pub fn marks(&self, span: usize) -> &[usize] {
+        self.marks.get(span).map_or(&[], Vec::as_slice)
     }
 
     /// Gives the tokens of span `span` from its `at`th on the input embeddings `rows`,
@@ -719,7 +745,7 @@ impl PagedCache {
         if let Some(span) = batch.spans.iter().find(|span| span.slot >= self.slots) {
             return Err(Error::new(format!("slot {} of a cache of {} slots", span.slot, self.slots)));
         }
-        Ok(CacheView { cache: self, batch, step: OnceCell::new() })
+        Ok(CacheView { cache: self, batch, step: OnceCell::new(), marked: Vec::new() })
     }
 }
 
@@ -759,6 +785,8 @@ pub struct CacheView<'a> {
     cache: &'a mut PagedCache,
     batch: &'a Batch,
     step: OnceCell<StepArrays>,
+    /// The states given for marks: layer, span, mark, the layer's arrays
+    marked: Vec<(usize, usize, usize, Vec<Array>)>,
 }
 
 impl CacheView<'_> {
@@ -984,6 +1012,49 @@ impl CacheView<'_> {
             pool.slots[span.slot as usize] = Some(Row { arrays: arrays.clone(), row: i as i32 });
         }
         pool.compact()
+    }
+
+    /// Gives the state of layer `layer` for span `span` as it is after `mark` of the span's
+    /// tokens, for a mark of [`Batch::marks`]: one array per entry of the layer's shapes,
+    /// `[1, ...shape]`, as a row of what [`CacheView::set_state`] takes. A layer with state gives
+    /// one for every mark of every span.
+    pub fn set_state_at(&mut self, layer: usize, span: usize, mark: usize, states: Vec<Array>) -> Result<()> {
+        let Some(Pool::State(pool)) = self.cache.pools.get(layer) else {
+            return Err(Error::new(format!("layer {layer} has no state")));
+        };
+        if !self.batch.marks(span).contains(&mark) {
+            return Err(Error::new(format!("span {span} has no mark at {mark}")));
+        }
+        if states.len() != pool.shapes.len() {
+            return Err(Error::new(format!("{} state arrays for a layer of {}", states.len(), pool.shapes.len())));
+        }
+        let mut arrays = Vec::with_capacity(states.len());
+        for (state, shape) in states.iter().zip(&pool.shapes) {
+            if state.shape().first() != Some(&1) || state.shape()[1..] != shape[..] {
+                return Err(Error::new(format!("a state of shape {:?} for one span, of {shape:?}", state.shape())));
+            }
+            arrays.push(state.astype(pool.dtype)?.reshape(shape)?);
+        }
+        self.marked.retain(|(l, s, m, _)| (*l, *s, *m) != (layer, span, mark));
+        self.marked.push((layer, span, mark, arrays));
+        Ok(())
+    }
+
+    /// The state of span `span` after `mark` of its tokens, in every state layer, an array per
+    /// entry, as [`PagedCache::read_state`] gives a slot's: what the model gave with
+    /// [`CacheView::set_state_at`] during the pass. An error when a state layer gave none.
+    pub fn state_at(&self, span: usize, mark: usize) -> Result<Vec<Array>> {
+        let mut arrays = Vec::new();
+        for (layer, pool) in self.cache.pools.iter().enumerate() {
+            if let Pool::State(_) = pool {
+                let given = self.marked.iter().find(|(l, s, m, _)| (*l, *s, *m) == (layer, span, mark));
+                let Some((.., states)) = given else {
+                    return Err(Error::new(format!("layer {layer} gave no state for mark {mark} of span {span}")));
+                };
+                arrays.extend(states.iter().cloned());
+            }
+        }
+        Ok(arrays)
     }
 }
 
