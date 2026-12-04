@@ -75,11 +75,33 @@ given to MLX from memory, so a program built on this library needs no file besid
 executable can be copied alone. It links only system libraries and frameworks.
 
 The `coreml` feature, on by default, adds `mlx_rt::coreml` and links the Core ML, CoreVideo and IOSurface
-frameworks. Without it:
+frameworks. A program without Core ML, the shader library still inside it:
 
 ```toml
-mlx-rt = { version = "0.0.1", default-features = false }
+mlx-rt = { version = "0.0.1", default-features = false, features = ["cpu", "embed-metallib"] }
 ```
+
+The `cpu` feature, on by default, is MLX's CPU backend. Every operation of this library runs on
+the GPU, so an engine that does nothing else can leave it out, and its executable is about 10 MB
+smaller (`examples/serve` does: 11.9 MB against 22.7). Without it:
+
+- MLX has no CPU kernels and no default CPU stream: an operation on a CPU stream, which only a
+  program calling `mlx-rt-sys` directly can ask for, is an error;
+- the Core ML bridge cannot convert an input to float64 (a model input declared Float64 given as
+  another type, or a float64 array that is not row-contiguous): an error instead of a copy;
+- reading safetensors files still works: MLX reads them on a CPU stream without a kernel, and this
+  library makes one per thread for it. Arrays read on one thread are evaluated on that thread,
+  as with the backend: MLX's CPU streams belong to the thread that made them.
+
+What MLX computes only on the CPU (float64 arithmetic, SVD and the other decompositions) is an
+error in this library either way, since it computes on the GPU. A program on the GPU alone,
+without Core ML:
+
+```toml
+mlx-rt = { version = "0.0.1", default-features = false, features = ["embed-metallib"] }
+```
+
+The prebuilt core of a release has the CPU backend; a build without it builds MLX from source.
 
 ## Core ML and the Neural Engine
 

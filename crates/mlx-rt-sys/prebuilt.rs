@@ -28,17 +28,22 @@ pub struct Key {
     pub version: String,
     pub mlx_commit: String,
     pub coreml: bool,
+    /// Built with MLX's CPU backend (the `cpu` feature)
+    pub cpu: bool,
     pub digest: String,
     /// The macOS the core is built for, such as `14.0`
     pub deployment: String,
 }
 
 impl Key {
+    /// The features of the archive's name and `MANIFEST`. The release publishes the core with
+    /// the CPU backend only (`coreml`, `nocoreml`): a build without it comes from source.
     pub fn features(&self) -> &'static str {
-        if self.coreml {
-            "coreml"
-        } else {
-            "nocoreml"
+        match (self.coreml, self.cpu) {
+            (true, true) => "coreml",
+            (false, true) => "nocoreml",
+            (true, false) => "coreml-nocpu",
+            (false, false) => "nocoreml-nocpu",
         }
     }
 

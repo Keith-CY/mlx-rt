@@ -1,0 +1,18 @@
+{
+ "answers": {
+  "cpu": [
+   "The sky appears blue primarily due to a phenomenon called **Rayleigh scattering**.\n\nHere is how it works:\n\n1.  **Sunlight Composition**: Sun",
+   "The tide rolls in with silver grace,\nA shifting mask upon the face\nOf endless blue and shifting gray,\nThat steals the breath and takes the day",
+   "To calculate $17 \\times 23$, we can use the **distributive property** of multiplication. This method breaks down one of the numbers"
+  ],
+  "nocpu": [
+   "The sky appears blue primarily due to a phenomenon called **Rayleigh scattering**.\n\nHere is how it works:\n\n1.  **Sunlight Composition**: Sun",
+   "The tide rolls in with silver grace,\nA shifting mask upon the face\nOf endless blue and shifting gray,\nThat steals the breath and takes the day",
+   "To calculate $17 \\times 23$, we can use the **distributive property** of multiplication. This method breaks down one of the numbers"
+  ]
+ },
+ "equal": {
+  "cpu": true,
+  "nocpu": true
+ }
+}

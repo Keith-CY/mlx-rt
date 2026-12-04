@@ -86,7 +86,7 @@ The gate passes under milestone 4's rule; it does not pass bit for bit with the 
 | 4. turn 4 / cold (median) | 0.06 | 0.08 | 1.00 |
 | start-up to `/v1/models`, s | 0.60 | 0.60 | 0.37 |
 | start-up to the first token, s | 1.83 | 0.66 | 0.85 |
-| size of what is shipped, MB | 398.3 | 23.0 | 31.0 |
+| size of what is shipped, MB | 398.3 | 11.9 | 31.0 |
 
 serve's single-stream lines vary from run to run on this machine more than the 2 % of the
 threshold: its first run after the memory changes read 30.8 tok/s and 1154 tok/s, and the run of
@@ -99,12 +99,14 @@ mlx-lm's server reset or broke some connections during workload 3 (`BrokenPipeEr
 `ConnectionResetError`, `OSError 22`, recorded in its JSON file); its throughput there counts the
 tokens that arrived.
 
-Size: serve is the executable built with the `size` profile of 6bdd975 (22,997,376 bytes; the
-memory changes add a few kilobytes; it needs no other
-file and links only system libraries); swift is the `swift-server` executable (26,270,672 bytes)
-plus the resource bundles beside it (4,741,266 bytes, mostly MLX's shader library); mlx-lm is the
-Python environment it was installed into (398,256,009 bytes in its files, Python itself not
-counted).
+Size: serve is the executable built with the `size` profile and without MLX's CPU backend, as
+`examples/serve` is built now (11,932,944 bytes with Xcode 26.5 and Rust 1.97.1; it needs no other
+file and links only system libraries). Built with the library's default features, the CPU backend
+in, the same source is 22,700,928 bytes with that toolchain, and the first run's build (6bdd975,
+Xcode 27.2) was 22,997,376: see [Size](#size-without-mlxs-cpu-backend). swift is the
+`swift-server` executable (26,270,672 bytes) plus the resource bundles beside it (4,741,266
+bytes, mostly MLX's shader library); mlx-lm is the Python environment it was installed into
+(398,256,009 bytes in its files, Python itself not counted).
 
 ## Against the thresholds
 
@@ -116,11 +118,11 @@ Each line against the better of the other two servers, as the design defines win
 | Single-stream prefill | ≥ 0.98 × | 1049 against 1098 (swift): 0.96 × (first run after the changes 1154: 1.05 ×) | met in one run of two |
 | Time to first token under concurrency, p95 | ≤ 0.5 × and under 1 s | 895 ms against 24489 ms (mlx-lm): 0.04 × | met |
 | Throughput at 4 clients | ≥ 1.0 × | 70.2 against 68.3 (mlx-lm): 1.03 × | met |
-| Throughput at 8 clients | ≥ 1.15 ×, time per output token ≤ 1.0 × | 103.1 against 91.5: 1.13 × (against mlx-lm's 94.6 of the same session: 1.09 ×); 67.6 ms against 45.7 ms: 1.48 × (47.2 ms: 1.43 ×) | missed |
+| Throughput at 8 clients | ≥ 1.15 ×, time per output token ≤ 1.0 × | 103.1 against 91.5: 1.13 × (against mlx-lm's 94.6 of the same session: 1.09 ×); 67.6 ms against 45.7 ms: 1.48 × (47.2 ms: 1.43 ×). Built without MLX's CPU backend, as serve is now, 1.4 % less (see [Size](#size-without-mlxs-cpu-backend)) | missed |
 | Prefix reuse | turn 4 ≤ 0.2 × its cold time, and no slower than the others | 0.08 ×; 175 ms against 158 ms (mlx-lm) | half met: the ratio, not the absolute time |
 | Vision (Gemma 4) | time to first token ≤ 1.0 × | not measured | missed |
 | Peak memory | ≤ 1.0 ×, and the KV cache within 10 % of the bytes of its tokens | 10.41 GiB against 12.16 (mlx-lm; 12.44 in the same session): 0.86 ×, met; against 5.96 (swift, one request at a time): 1.75 ×, missed. Pool: 1.00 × the blocks holding tokens, 2.5 × the bytes of the run's tokens | missed against swift and in the KV clause |
-| Size | ≤ 0.5 × the Swift server's, ≤ 0.1 × mlx-lm's environment | 0.74 × and 0.058 × | half met |
+| Size | ≤ 0.5 × the Swift server's, ≤ 0.1 × mlx-lm's environment | without MLX's CPU backend, as serve is built: 11.9 MB, 0.38 × and 0.030 ×; with it (the library's default features): 22.7 MB, 0.73 × and 0.057 × (the first run's build 0.74 × and 0.058 ×) | met without the CPU backend; with it, half met |
 | Start-up to first token | ≤ 0.5 × mlx-lm's, ≤ 1.0 × the Swift server's | 0.36 × and 0.78 × | met |
 
 And on one machine only: the design asks for a base or Pro chip and a Max or Ultra chip. These are
@@ -144,8 +146,6 @@ What the misses come from, as far as measured:
   bytes: it is exactly the blocks in use (held or cached), but 480 of its 800 blocks are cached
   prefixes of earlier requests, kept within the prefix cache's 3.1 GiB. With nothing cached from
   earlier workloads (workload 3 alone) it was 1.00 ×.
-- **Size**: MLX's code and shader library alone are about 16.5 MB (milestone 10); half the Swift
-  server's 31 MB is 15.5 MB.
 - **Vision**: the Gemma 4 model of the design (mixture of experts with a vision encoder) is not
   implemented yet, so workload 5 was not run.
 
@@ -224,6 +224,81 @@ prompt at 1155 tok/s. Decoding, limited by memory bandwidth, did not change (30.
 | 3. 8 clients, time per output token, ms (p95) | 139.7 | 67.4 |
 | 4. the same prompt cold, ms | 7944 | 2130 |
 
+## Size: without MLX's CPU backend
+
+The first run's serve was 22,997,376 bytes, 0.74 × the Swift server's 31,011,938. Its linker map
+shows that most of the bytes are MLX's CPU backend, which serve never computes with: every
+operation of the model runs on the GPU, and MLX reads a safetensors file on a CPU stream without
+a kernel. The backend's kernels for every element type are the largest objects (`binary.cpp.o`
+4.28 MB, `indexing.cpp.o` 3.32 MB, `copy.cpp.o` 1.07 MB).
+
+`mlx-rt-sys` and `mlx-rt` have a `cpu` feature now, on by default, so the library's default build
+keeps the backend; without it MLX is built with `MLX_BUILD_CPU=OFF`. `examples/serve` is built
+without it (`--features cpu` puts it back). The same source and toolchain (Xcode 26.5, Rust
+1.97.1, the `size` profile), with the backend and without, from their linker maps
+(`cargo rustc --profile size -p serve [--features cpu] --bin mlx-rt-serve -- -C
+link-arg=-Wl,-map,<file>`):
+
+| Part of the executable, bytes | with the CPU backend | without |
+|---|---:|---:|
+| C++ of the core (MLX, mlx-c, the runtime layer) | 14,268,690 | 3,661,582 |
+| MLX's shader library, embedded | 3,802,792 | 3,802,792 |
+| Rust (serve, mlx-rt, tokenizers, minijinja, the HTTP server) | 3,709,162 | 3,709,474 |
+| Oniguruma (the tokenizer's regular expressions) | 472,280 | 472,280 |
+| system stubs, load commands, alignment | 448,004 | 286,816 |
+| **executable** | **22,700,928** | **11,932,944** |
+| against the Swift server's 31,011,938 | 0.73 × | 0.38 × |
+| against mlx-lm's environment, 398,256,009 | 0.057 × | 0.030 × |
+
+The build with the library's default features (the Core ML bridge in as well, as serve was built
+before, at 5fd7fe6) is 22,700,928 bytes too: serve does not call the bridge, so the linker leaves
+it out.
+
+What the build without the backend gives up, in general (the crate documentation of `mlx-rt` has
+the list): MLX has no CPU kernels and no default CPU stream, so an operation on a CPU stream,
+which only a program calling `mlx-rt-sys` directly can ask for, is an error; and the Core ML
+bridge cannot convert an input to float64 (an input declared Float64 given as another type, or a
+float64 array that is not row-contiguous). Reading safetensors files still works, on a CPU stream
+the library makes per thread. What MLX computes only on the CPU (float64 arithmetic, SVD) is an
+error in `mlx-rt` with the backend too, since it computes on the GPU. serve uses none of what is
+lost:
+
+- the correctness gate (`bench.py gate`, 32 greedy tokens of chat answers to three prompts) gives
+  the same answers with and without the backend, and the same as serve's in the first run
+  ([`bench/size/gate.json`](bench/size/gate.json)): one of three differs from mlx-lm's at the
+  token whose two best scores are one bfloat16 step apart, as before;
+- 96 greedy tokens to four other prompts, and the first again from the prefix cache, are the same
+  bytes with and without it;
+- the benchmark on the same machine (Apple M6 32 GB), in one session, both built with the `size`
+  profile: three runs with the backend (5fd7fe6) and two without
+  ([`bench/size/`](bench/size/)).
+
+| Measure (serve) | with, run 1 | run 2 | run 3 | without, run 1 | run 2 |
+|---|---:|---:|---:|---:|---:|
+| 1. decode, tok/s (median) | 30.8 | 30.3 | 30.3 | 30.5 | 30.3 |
+| 1. prefill of 4096 tokens, tok/s (median) | 1152 | 1095 | 1094 | 1153 | 1100 |
+| 2. time to first token of the short request, ms (p95) | 798 | 910 | 926 | 767 | 917 |
+| 3. 4 clients, output tok/s (median) | 70.3 | 69.3 | 69.2 | 69.6 | 69.0 |
+| 3. 8 clients, output tok/s (median) | 103.1 | 103.1 | 102.7 | 101.4 | 101.7 |
+| 3. 8 clients, time per output token, ms (p95) | 67.6 | 67.6 | 67.9 | 68.6 | 68.7 |
+| 3. peak footprint at 8 clients, GiB | 10.42 | 10.42 | 10.42 | 10.42 | 10.42 |
+| 4. turn 4 time to first token, ms (median) | 176 | 176 | 176 | 176 | 176 |
+| 4. turn 4 / cold (median) | 0.08 | 0.08 | 0.08 | 0.08 | 0.08 |
+| start-up to the first token, s | 0.62 | 0.68 | 0.67 | 0.65 | 0.65 |
+
+Every line is within the spread of the runs but the two at 8 clients: there the build without
+the backend read 101.4 and 101.7 tok/s against 102.7 to 103.1 (1.4 % less), and 68.6 and 68.7 ms
+of time per output token against 67.6 to 67.9. What causes it is not found: the model computes the
+same, on the GPU, in both builds. It is what the size costs, as measured.
+
+```sh
+MACOSX_DEPLOYMENT_TARGET=26.2 cargo build --profile size -p serve                  # without MLX's CPU backend
+MACOSX_DEPLOYMENT_TARGET=26.2 cargo build --profile size -p serve --features cpu   # with it
+py/bin/python tools/bench/bench.py gate --model <dir> --out res-gate \
+   --server cpu --command 'cpu=<with> --model {model} --port {port}' \
+   --server nocpu --command 'nocpu=<without> --model {model} --port {port}'
+```
+
 ## Open questions
 
 - The time per output token at 8 clients: shorter prompt steps do not lower it (see above);
@@ -231,4 +306,6 @@ prompt at 1155 tok/s. Decoding, limited by memory bandwidth, did not change (30.
   their time to first token, which workload 2 measures.
 - The prefix cache's default share (an eighth of the budget): what it costs workload 4 when
   smaller, and whether to count the snapshots of a hybrid model apart from its blocks.
+- Why serve without MLX's CPU backend reads 1.4 % less at 8 clients (above), when nothing it
+  computes moves between the CPU and the GPU.
 - The Max or Ultra machine, and the Gemma 4 workload.

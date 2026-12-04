@@ -1534,14 +1534,14 @@ by 10's upgrade job).
   - First machine, Apple M6 32 GB, results in `docs/bench.md`. Met: prefill (1.05 times), time to
     first token under concurrency (809 ms at the 95th percentile against 24.5 s), throughput at
     4 clients (1.03 times), start-up to the first token (0.34 times mlx-lm's, 0.73 times the
-    Swift server's). Missed and published: decode (0.97 times the Swift server's), throughput at
-    8 clients (1.12 times, with time per output token 1.47 times), prefix reuse in absolute time
-    (176 ms against 158 ms; the ratio, 0.08, is met), peak memory (23.1 GiB against 12.2 GiB:
-    no memory budget was set, and the snapshots of cached blocks taken by allocations stayed; see
-    below), size against the Swift server (0.74 times; against mlx-lm's environment 0.058 times,
-    met). The
-    correctness gate passes under milestone 4's rule; one of three answers differs at a token
-    whose two best scores are one bfloat16 step apart.
+    Swift server's), size against mlx-lm's environment (0.058 times). Missed and published: decode
+    (0.97 times the Swift server's), throughput at 8 clients (1.12 times, with time per output
+    token 1.47 times), prefix reuse in absolute time (176 ms against 158 ms; the ratio, 0.08, is
+    met), peak memory (23.1 GiB against 12.2 GiB: no memory budget was set, and the snapshots of
+    cached blocks taken by allocations stayed; see below), size against the Swift server (0.74
+    times; met since without MLX's CPU backend, see below). The correctness gate passes under
+    milestone 4's rule; one of three answers differs at a token whose two best scores are one
+    bfloat16 step apart.
   - What the first run found: `mlx-rt-sys` fixed MLX's deployment target at macOS 14.0, and MLX
     builds its kernels for the GPU's neural accelerators (M5 and later) only for 26.2 or later.
     Prefill was 304 tok/s against mlx-lm's 950 until the build honored
@@ -1561,6 +1561,18 @@ by 10's upgrade job).
     session, time per output token 1.43 times): a decoding sequence pays for the other prompts
     read beside it however they are cut, and steps of 150 ms instead of 300 lowered throughput
     (96.1 tok/s) without lowering the 95th percentile of time per output token (70.0 ms).
+  - Size, after the first run: most of the executable was MLX's CPU backend (its binary, indexing
+    and copy kernels for every element type), which serve never computes with. `mlx-rt-sys` and
+    `mlx-rt` have a `cpu` feature, on by default, so the library's default build keeps the
+    backend; without it MLX is built with `MLX_BUILD_CPU=OFF`: no CPU kernels and no default CPU
+    stream, so an operation on a CPU stream is an error, and so is the Core ML bridge's conversion
+    of an input to float64; safetensors files are still read, on a CPU stream the library makes per
+    thread. `examples/serve` is built without it: 11,932,944 bytes against 22,700,928 with it (same
+    source and toolchain), 0.38 times the Swift server's and 0.030 times mlx-lm's environment, met;
+    with the backend, 0.73 and 0.057 times. Without it serve passes the correctness gate with the
+    same answers as with it and gives the same greedy answers elsewhere; its benchmark lines are
+    within the run-to-run spread but throughput at 8 clients, 1.4 % lower in both of its runs
+    (101.4 and 101.7 tok/s against 102.7 to 103.1), cause not found.
   - Not done: the Gemma 4 model with vision (workload 5) and its gate; the second machine (Max
     or Ultra).
 
