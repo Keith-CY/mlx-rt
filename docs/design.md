@@ -1561,6 +1561,19 @@ by 10's upgrade job).
     session, time per output token 1.43 times): a decoding sequence pays for the other prompts
     read beside it however they are cut, and steps of 150 ms instead of 300 lowered throughput
     (96.1 tok/s) without lowering the 95th percentile of time per output token (70.0 ms).
+  - Peak memory, second pass: at 10.42 GiB the peak was the weights, 2.16 GiB of snapshots and
+    480 blocks kept from earlier requests (within the 3.1 GiB prefix cache), and 2.64 GiB of
+    MLX's cache of free buffers, which no budget counted. `examples/serve` limits MLX's cache to a
+    32nd of the budget (`--mlx-cache`, 0.78 GiB on the first machine) and keeps a 32nd for later
+    requests (`--prefix-cache`, was an eighth); `--snapshot-every` sets the batcher's spacing of
+    snapshots (16 blocks, unchanged, measured best of those tried). Peak footprint at 8 clients
+    7.16 and 7.14 GiB in two runs, from 10.42: 0.59 times mlx-lm's, met; the KV pool is the
+    running requests' blocks, 1.00 times the bytes of the run's tokens, so the KV clause is met;
+    throughput at 8 clients 104.0 and 103.2 tok/s (as with MLX's CPU backend; see the next item),
+    time per output token and turn 4 of workload 4 unchanged. Still missed against the
+    Swift server (5.96 GiB, one request at a time; 1.20 times): eight sequences' KV and state
+    alone are 1.0 GiB over the weights; the lowest measured (MLX's cache and the prefix cache at
+    0.39 GiB each, snapshots at prompt ends only) was 6.48 GiB, 1.09 times.
   - Size, after the first run: most of the executable was MLX's CPU backend (its binary, indexing
     and copy kernels for every element type), which serve never computes with. `mlx-rt-sys` and
     `mlx-rt` have a `cpu` feature, on by default, so the library's default build keeps the

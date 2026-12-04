@@ -4,7 +4,8 @@
 //! ```text
 //! mlx-rt-serve --model <directory> [--host 127.0.0.1] [--port 8080] [--name <model id>]
 //!              [--max-sequences 16] [--block-size 32]
-//!              [--memory-budget <GiB>] [--prefix-cache <GiB>] [--step-ms 300]
+//!              [--memory-budget <GiB>] [--prefix-cache <GiB>] [--mlx-cache <GiB>]
+//!              [--snapshot-every 16] [--step-ms 300]
 //! ```
 //!
 //! The model directory is a Qwen3.5 checkpoint in MLX's format (`mlx-community/Qwen3.5-9B-4bit`
@@ -16,10 +17,14 @@
 //! Memory: the weights, the KV pools, the cached prefixes and the snapshots of state are counted
 //! in a [`MemoryBudget`] of `--memory-budget` GiB, by default the working set the GPU recommends
 //! (about two thirds to three quarters of the machine's memory), which follows the system's
-//! memory pressure; `off` sets none. Of it, at most `--prefix-cache` GiB (by default an eighth of
+//! memory pressure; `off` sets none. Of it, at most `--prefix-cache` GiB (by default a 32nd of
 //! the budget) is kept for later requests: blocks of finished requests and snapshots of the
 //! state, the least recently used given back first; `off` keeps them until the budget needs
-//! them.
+//! them. `--snapshot-every` is the batcher's [`BatcherOptions::snapshot_every`]: the blocks
+//! between two snapshots of the state inside a prompt, `off` for snapshots at prompt ends only.
+//!
+//! MLX keeps the buffers of finished computations for the next ones, outside the budget: at most
+//! `--mlx-cache` GiB of them (by default a 32nd of the budget), `off` for MLX's own limit.
 //!
 //! `--step-ms` is the time a step that reads prompts aims at (the batcher's
 //! [`ChunkSize::Target`]): what a decoding sequence waits for its next token while prompts are
@@ -41,7 +46,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use mlx_rt::serve::{BatchHandle, Batcher, BatcherOptions, Finish, MemoryBudget, Request as Generate, Sampling};
 use mlx_rt::{load_safetensors, memory, ChunkSize, Error, Parameters, Params, Priority, QuantizationConfig, Worker};
@@ -64,10 +69,17 @@ struct Options {
     memory_budget: Option<usize>,
     /// Bytes; `None` for no limit of its own
     prefix_cache: Option<usize>,
+    /// Bytes of MLX's cache of free buffers; `None` for MLX's default (its memory limit)
+    mlx_cache: Option<usize>,
+    /// Blocks between snapshots of the state inside a prompt; `None` for prompt ends only
+    snapshot_every: Option<i32>,
     step: ChunkSize,
 }
 
 const GIB: f64 = (1u64 << 30) as f64;
+/// The defaults of `--prefix-cache` and `--mlx-cache`, as shares of the memory budget
+const PREFIX_CACHE_SHARE: usize = 32;
+const MLX_CACHE_SHARE: usize = 32;
 
 /// A size in GiB, or `off`.
 fn gib(flag: &str, value: &str) -> Result<Option<usize>, Failure> {
@@ -91,9 +103,11 @@ fn options() -> Result<Options, Failure> {
         block_size: BatcherOptions::default().block_size,
         memory_budget: None,
         prefix_cache: None,
+        mlx_cache: None,
+        snapshot_every: BatcherOptions::default().snapshot_every,
         step: ChunkSize::default(),
     };
-    let (mut budget, mut prefix) = (None, None);
+    let (mut budget, mut prefix, mut mlx_cache) = (None, None, None);
     let mut args = std::env::args().skip(1);
     while let Some(flag) = args.next() {
         let mut value = || args.next().ok_or(format!("{flag} needs a value"));
@@ -107,10 +121,22 @@ fn options() -> Result<Options, Failure> {
             "--block-size" => parsed.block_size = value()?.parse()?,
             "--memory-budget" => budget = Some(gib(&flag, &value()?)?),
             "--prefix-cache" => prefix = Some(gib(&flag, &value()?)?),
+            "--mlx-cache" => mlx_cache = Some(gib(&flag, &value()?)?),
+            "--snapshot-every" => {
+                parsed.snapshot_every = match value()?.as_str() {
+                    "off" => None,
+                    n => Some(
+                        n.parse::<i32>()
+                            .ok()
+                            .filter(|&n| n > 0)
+                            .ok_or("--snapshot-every is a number of blocks above 0, or off")?,
+                    ),
+                }
+            }
             "--step-ms" => {
                 let ms: u64 = value()?.parse()?;
                 // the default's chunks of 128 to 2048 tokens, with another time
-                let step = std::time::Duration::from_millis(ms.max(1));
+                let step = Duration::from_millis(ms.max(1));
                 parsed.step = ChunkSize::Target { step, min: 128, max: 2048 };
             }
             other => return Err(format!("unknown argument {other}; see the top of src/main.rs").into()),
@@ -126,7 +152,11 @@ fn options() -> Result<Options, Failure> {
     };
     parsed.prefix_cache = match prefix {
         Some(given) => given,
-        None => parsed.memory_budget.map(|budget| budget / 8),
+        None => parsed.memory_budget.map(|budget| budget / PREFIX_CACHE_SHARE),
+    };
+    parsed.mlx_cache = match mlx_cache {
+        Some(given) => given,
+        None => parsed.memory_budget.map(|budget| budget / MLX_CACHE_SHARE),
     };
     Ok(parsed)
 }
@@ -174,6 +204,9 @@ fn run() -> Result<(), Failure> {
     let options = options()?;
     let text_dir = options.tokenizer.clone().unwrap_or_else(|| options.model.clone());
     let text = Text::from_dir(&text_dir)?;
+    if let Some(bytes) = options.mlx_cache {
+        memory::set_cache_limit(bytes)?;
+    }
     let worker = Worker::spawn("serve")?;
     let path = options.model.clone();
     let model = worker.own(move || Served::new(load(&path)?))?;
@@ -188,6 +221,7 @@ fn run() -> Result<(), Failure> {
             block_size: options.block_size,
             budget: budget.clone(),
             cache_limit: options.prefix_cache,
+            snapshot_every: options.snapshot_every,
             step: options.step,
             ..Default::default()
         },
@@ -200,12 +234,13 @@ fn run() -> Result<(), Failure> {
     let server = Server::http((options.host.as_str(), options.port)).map_err(|e| format!("listening: {e}"))?;
     let shown = |bytes: Option<usize>| bytes.map_or("off".to_string(), |b| format!("{:.1} GiB", b as f64 / GIB));
     eprintln!(
-        "mlx-rt-serve: {} on http://{}:{} (memory budget {}, prefix cache {})",
+        "mlx-rt-serve: {} on http://{}:{} (memory budget {}, prefix cache {}, MLX's cache {})",
         state.name,
         options.host,
         options.port,
         shown(options.memory_budget),
-        shown(options.prefix_cache)
+        shown(options.prefix_cache),
+        shown(options.mlx_cache)
     );
     for request in server.incoming_requests() {
         let state = state.clone();
