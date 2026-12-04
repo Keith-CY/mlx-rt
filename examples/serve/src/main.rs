@@ -4,7 +4,7 @@
 //! ```text
 //! mlx-rt-serve --model <directory> [--host 127.0.0.1] [--port 8080] [--name <model id>]
 //!              [--max-sequences 16] [--block-size 32]
-//!              [--memory-budget <GiB>] [--prefix-cache <GiB>] [--mlx-cache <GiB>]
+//!              [--memory-budget <GiB>] [--prefix-cache <GiB>] [--mlx-cache steps]
 //!              [--snapshot-every 16] [--snapshot-cache <GiB>] [--step-ms 300] [--prompt-share even]
 //!              [--together-ms 20] [--kv-bits 8] [--kv-group-size 64]
 //! ```
@@ -27,9 +27,10 @@
 //! ([`BatcherOptions::snapshot_limit`]; a snapshot of Qwen3.5-9B is 50 MiB, and under one, `0`
 //! for instance, none are taken); `off`, the default, leaves them to `--prefix-cache`.
 //!
-//! MLX keeps the buffers of finished computations for the next ones, outside the budget: at most
-//! `--mlx-cache` GiB of them (by default a 32nd of the budget), `off` for MLX's own limit, `steps`
-//! for the most one of the batcher's steps has needed ([`BatcherOptions::fit_mlx_cache`]).
+//! MLX keeps the buffers of finished computations for the next ones, outside the budget: by
+//! default (`--mlx-cache steps`) at most what one of the batcher's steps has needed
+//! ([`BatcherOptions::fit_mlx_cache`]; a 32nd of the budget until a step has run), `--mlx-cache`
+//! GiB of them for a fixed limit, `off` for MLX's own limit.
 //! `--fit-steps off` lets a step read its full share of prompt tokens even when the budget has
 //! less room left than it needs ([`BatcherOptions::fit_steps`], on by default).
 //!
@@ -92,7 +93,7 @@ struct Options {
     prefix_cache: Option<usize>,
     /// Bytes of MLX's cache of free buffers; `None` for MLX's default (its memory limit)
     mlx_cache: Option<usize>,
-    /// MLX's cache bounded by what the batcher's steps need (`--mlx-cache steps`)
+    /// MLX's cache bounded by what the batcher's steps need (`--mlx-cache steps`, the default)
     mlx_cache_steps: bool,
     /// Prompt steps cut to what the budget has left
     fit_steps: bool,
@@ -108,7 +109,8 @@ struct Options {
 }
 
 const GIB: f64 = (1u64 << 30) as f64;
-/// The defaults of `--prefix-cache` and `--mlx-cache`, as shares of the memory budget
+/// The default of `--prefix-cache`, and of MLX's cache until a step has been measured, as shares of
+/// the memory budget
 const PREFIX_CACHE_SHARE: usize = 32;
 const MLX_CACHE_SHARE: usize = 32;
 
@@ -135,7 +137,7 @@ fn options() -> Result<Options, Failure> {
         memory_budget: None,
         prefix_cache: None,
         mlx_cache: None,
-        mlx_cache_steps: false,
+        mlx_cache_steps: true,
         fit_steps: true,
         snapshot_every: BatcherOptions::default().snapshot_every,
         snapshot_cache: None,
@@ -160,9 +162,12 @@ fn options() -> Result<Options, Failure> {
             "--memory-budget" => budget = Some(gib(&flag, &value()?)?),
             "--prefix-cache" => prefix = Some(gib(&flag, &value()?)?),
             "--mlx-cache" => match value()?.as_str() {
-                // the default until a step has been measured
+                // a 32nd of the budget until a step has been measured
                 "steps" => parsed.mlx_cache_steps = true,
-                given => mlx_cache = Some(gib(&flag, given)?),
+                given => {
+                    parsed.mlx_cache_steps = false;
+                    mlx_cache = Some(gib(&flag, given)?);
+                }
             },
             "--fit-steps" => {
                 parsed.fit_steps = match value()?.as_str() {
