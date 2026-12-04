@@ -24,7 +24,8 @@
 //! them. `--snapshot-every` is the batcher's [`BatcherOptions::snapshot_every`]: the blocks
 //! between two snapshots of the state inside a prompt, `off` for snapshots at prompt ends only.
 //! `--snapshot-cache` bounds the snapshots alone, those of running requests' prompts included
-//! ([`BatcherOptions::snapshot_limit`]); `off`, the default, leaves them to `--prefix-cache`.
+//! ([`BatcherOptions::snapshot_limit`]; a snapshot of Qwen3.5-9B is 50 MiB, and under one, `0`
+//! for instance, none are taken); `off`, the default, leaves them to `--prefix-cache`.
 //!
 //! MLX keeps the buffers of finished computations for the next ones, outside the budget: at most
 //! `--mlx-cache` GiB of them (by default a 32nd of the budget), `off` for MLX's own limit, `steps`
@@ -170,7 +171,12 @@ fn options() -> Result<Options, Failure> {
                     _ => return Err("--fit-steps is on or off".into()),
                 }
             }
-            "--snapshot-cache" => parsed.snapshot_cache = gib(&flag, &value()?)?,
+            "--snapshot-cache" => {
+                parsed.snapshot_cache = match value()?.as_str() {
+                    "0" => Some(0),
+                    given => gib(&flag, given)?,
+                }
+            }
             "--snapshot-every" => {
                 parsed.snapshot_every = match value()?.as_str() {
                     "off" => None,
@@ -316,7 +322,10 @@ fn run() -> Result<(), Failure> {
         options.port,
         shown(options.memory_budget),
         shown(options.prefix_cache),
-        if options.mlx_cache_steps { "what a step needs".to_string() } else { shown(options.mlx_cache) }
+        match options.mlx_cache_steps {
+            true => format!("{} until fitted to the decoding steps", shown(options.mlx_cache)),
+            false => shown(options.mlx_cache),
+        }
     );
     for request in server.incoming_requests() {
         let state = state.clone();

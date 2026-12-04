@@ -172,7 +172,9 @@ pub struct BatcherOptions {
     pub kv_quantization: Option<Quantization>,
     /// For models with per-sequence state: the most bytes of snapshots kept, those of blocks that
     /// running sequences hold included; beyond it the least recently used snapshots go (their
-    /// blocks stay). `None` (the default): only [`BatcherOptions::cache_limit`] bounds them.
+    /// blocks stay). A step takes no more snapshots than the limit holds, and under one
+    /// snapshot's bytes none are taken. `None` (the default): only
+    /// [`BatcherOptions::cache_limit`] bounds them.
     pub snapshot_limit: Option<usize>,
     /// MLX's cache of free buffers bounded by what a decoding step needs: the batcher sets MLX's
     /// cache limit ([`memory::set_cache_limit`]) to the most memory a step that read no prompt
@@ -1290,7 +1292,9 @@ impl Engine {
                 n = span_end - sequence.cached;
             }
             let mut snapshot_at = None;
-            if self.has_state {
+            // no snapshots under a limit smaller than one
+            let snapshots = self.snapshot_limit.is_none_or(|limit| limit >= self.cache.bytes_per_slot());
+            if self.has_state && snapshots {
                 if let Some(at) = self.snapshot_point(sequence) {
                     if at > sequence.cached && at <= sequence.cached + n {
                         n = at - sequence.cached;
@@ -1448,12 +1452,17 @@ impl Engine {
             .filter(|p| self.running[p.sequence].cached + p.tokens == self.running[p.sequence].tokens.len())
             .map(|p| p.sequence)
             .collect();
-        // snapshots of state taken in the same evaluation as the step that makes them
+        // snapshots of state taken in the same evaluation as the step that makes them; no more
+        // than the snapshot limit holds, which would be given back at the end of the step
+        let most = match (self.snapshot_limit, self.cache.bytes_per_slot()) {
+            (Some(limit), per) if per > 0 => limit / per,
+            _ => usize::MAX,
+        };
         let mut snapshots = Vec::new();
         for piece in pieces {
             let sequence = &self.running[piece.sequence];
             if let (Some(at), Some(slot)) = (sequence.snapshot_at, sequence.slot) {
-                if at == sequence.cached + piece.tokens {
+                if at == sequence.cached + piece.tokens && snapshots.len() < most {
                     snapshots.push((piece.sequence, at, self.cache.read_state(slot)?));
                 }
             }
