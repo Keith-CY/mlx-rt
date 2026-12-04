@@ -154,7 +154,9 @@ fn the_paged_kernel_matches_attention_over_contiguous_keys() {
         let tolerance = if dtype == Dtype::Float32 { 2e-5 } else { 2e-2 };
         let mut grouped: Option<Vec<f32>> = None;
         let groupings = [(Some(1), None), (Some(3), None), (None, None), (None, Some(1)), (None, Some(2))];
-        for (partitions, query_group) in groupings.into_iter().filter(|(_, g)| g.is_none_or(|g| heads / kv_heads % g == 0)) {
+        for (partitions, query_group) in
+            groupings.into_iter().filter(|(_, g)| g.is_none_or(|g| heads / kv_heads % g == 0))
+        {
             let paged = PagedOptions {
                 scale,
                 window: options.window,

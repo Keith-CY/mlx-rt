@@ -266,8 +266,7 @@ pub fn paged_attention(
     let widest = (1..=per_key.min(most)).rev().find(|g| per_key % g == 0).unwrap_or(1);
     // The partitions are counted as for the widest groups whatever the grouping, so that the
     // grouping changes nothing computed: a head's result does not depend on the heads beside it.
-    let parts =
-        options.partitions.unwrap_or_else(|| partitions(rows * kv_heads * (per_key / widest), longest)).max(1);
+    let parts = options.partitions.unwrap_or_else(|| partitions(rows * kv_heads * (per_key / widest), longest)).max(1);
     let qg = match options.query_group {
         Some(qg) if qg > 0 && per_key % qg == 0 && qg <= most => qg,
         Some(qg) => return Err(Error::new(format!("paged attention: {qg} query heads per threadgroup"))),
