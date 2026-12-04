@@ -13,6 +13,15 @@ bfloat16, the type the real checkpoint is in.
 
 The calls: a prompt of 12 tokens (longer than the window) in one pass, then the greedy
 continuation one token at a time, 4 tokens.
+
+In bfloat16 every token goes to all 8 experts (`top_k_experts` 8): a near tie between a token's
+second and third expert goes either way on different hardware, and moves the scores by whole
+units. The float32 files and the real checkpoint test the choice of 2.
+
+The models run on the CPU. On a GPU with neural accelerators (Apple M5 and later) MLX's matrix
+products round differently from older GPUs and from the CPU: on this model the float32 scores move
+by 0.03 and the bfloat16 ones by up to 3, more than the tests allow. The CPU's results are the ones
+older GPUs, CI's among them, reproduce.
 """
 import copy
 import json
@@ -61,14 +70,16 @@ QUANTIZATION = {"group_size": 64, "bits": 4, "mode": "affine"}
 for i in range(LAYERS):
     QUANTIZATION[f"language_model.model.layers.{i}.router.proj"] = {"group_size": 64, "bits": 8}
 CONFIG = {"model_type": "gemma4", "quantization": QUANTIZATION, "text_config": TEXT, "vocab_size": 256}
+# the text model of the bfloat16 files: every expert for every token
+EVERY_EXPERT = {**TEXT, "top_k_experts": TEXT["num_experts"]}
 
 PROMPT = [2, 105, 2364, 107, 141, 59, 26, 53, 58, 97, 93, 23]
 STEPS = 4
 
 
-def build(dtype, seed):
+def build(dtype, seed, config):
     mx.random.seed(seed)
-    model = gemma4.Model(gemma4.ModelArgs.from_dict(copy.deepcopy(CONFIG)))
+    model = gemma4.Model(gemma4.ModelArgs.from_dict(copy.deepcopy(config)))
     # norm weights and scalars start at one; move every weight so that each one matters
     moved = []
     for name, value in tree_flatten(model.parameters()):
@@ -101,7 +112,8 @@ def build(dtype, seed):
 
 def main():
     for label, dtype in (("f32", mx.float32), ("bf16", mx.bfloat16)):
-        model = build(dtype, seed=11)
+        config = CONFIG if dtype == mx.float32 else {**CONFIG, "text_config": EVERY_EXPERT}
+        model = build(dtype, 11, config)
         out = dict(tree_flatten(model.parameters()))
         cache = model.make_cache()
         logits = model(mx.array(PROMPT)[None], cache=cache)[0, -1]
@@ -114,11 +126,12 @@ def main():
         out["ref.prompt"] = mx.array(PROMPT, dtype=mx.int32)
         out["ref.tokens"] = mx.array(tokens, dtype=mx.int32)
         mx.eval(out)
-        metadata = {"config": json.dumps(CONFIG), "mlx_version": mx.__version__}
+        metadata = {"config": json.dumps(config), "mlx_version": mx.__version__}
         mx.save_safetensors(str(OUT / f"text_{label}.safetensors"), out, metadata=metadata)
         print(label, tokens, "largest score", mx.abs(out["ref.logits.0"]).max().item())
 
 
 if __name__ == "__main__":
+    mx.set_default_device(mx.cpu)
     OUT.mkdir(parents=True, exist_ok=True)
     main()

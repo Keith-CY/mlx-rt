@@ -21,6 +21,9 @@ of 61 by 45 pixels as PNG files in four modes (RGB, RGBA, grey, palette) and as 
 with an EXIF orientation), the pixels mlx-vlm's `load_image` reads from each, bicubic resizes of
 the RGB pixels to a few sizes, what the processor makes of the image for the small model's budget
 of 16 soft tokens, and the sizes it picks for a list of image sizes at the real budget of 280.
+
+The models run on the CPU, and the bfloat16 one sends every token to every expert, as in
+tiny_reference.py.
 """
 import copy
 import io
@@ -38,7 +41,7 @@ from mlx_vlm.utils import load_image
 from PIL import Image
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from tiny_reference import QUANTIZATION, TEXT  # noqa: E402
+from tiny_reference import EVERY_EXPERT, QUANTIZATION, TEXT  # noqa: E402
 
 OUT = pathlib.Path(__file__).resolve().parent.parent / "tests/reference"
 
@@ -82,10 +85,10 @@ PROMPT = [2, 105, 10, 11, BEGIN] + [IMAGE] * TOKENS + [END, 33, 44, 106, 107]
 STEPS = 4
 
 
-def build(dtype, seed):
+def build(dtype, seed, text):
     mx.random.seed(seed)
-    config = gemma4.ModelConfig.from_dict(copy.deepcopy(CONFIG))
-    config.text_config = gemma4.TextConfig.from_dict(copy.deepcopy(TEXT))
+    config = gemma4.ModelConfig.from_dict(copy.deepcopy({**CONFIG, "text_config": text}))
+    config.text_config = gemma4.TextConfig.from_dict(copy.deepcopy(text))
     config.vision_config = gemma4.VisionConfig.from_dict(copy.deepcopy(VISION))
     config.audio_config = None
     model = gemma4.Model(config)
@@ -124,7 +127,8 @@ def model_files():
     rng = np.random.default_rng(7)
     pixels = mx.array(rng.random((3, HEIGHT, WIDTH), dtype=np.float32))
     for label, dtype in (("f32", mx.float32), ("bf16", mx.bfloat16)):
-        model = build(dtype, seed=13)
+        text = TEXT if dtype == mx.float32 else EVERY_EXPERT
+        model = build(dtype, 13, text)
         out = dict(tree_flatten(model.parameters()))
         out["ref.pixels"] = pixels
         out["ref.embeddings"] = model.encode_image(pixels[None])[0]
@@ -141,7 +145,7 @@ def model_files():
         out["ref.prompt"] = mx.array(PROMPT, dtype=mx.int32)
         out["ref.tokens"] = mx.array(tokens, dtype=mx.int32)
         mx.eval(out)
-        metadata = {"config": json.dumps(CONFIG), "mlx_version": mx.__version__}
+        metadata = {"config": json.dumps({**CONFIG, "text_config": text}), "mlx_version": mx.__version__}
         mx.save_safetensors(str(OUT / f"vision_{label}.safetensors"), out, metadata=metadata)
         print(label, tokens, "embeddings", out["ref.embeddings"].shape)
 
@@ -195,6 +199,7 @@ def image_file():
 
 
 if __name__ == "__main__":
+    mx.set_default_device(mx.cpu)
     OUT.mkdir(parents=True, exist_ok=True)
     model_files()
     image_file()
