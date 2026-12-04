@@ -335,6 +335,9 @@ class Stats:
                     "mlx_active_bytes",
                     "mlx_cache_bytes",
                     "mlx_peak_bytes",
+                    "step_bytes",
+                    "prompt_token_bytes",
+                    "fitted_steps",
                 )
                 if any(key in s for s in self.samples)
             },
