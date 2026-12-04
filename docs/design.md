@@ -1088,9 +1088,10 @@ the gated delta recurrence. This milestone has four parts.
   - Cubic interpolation is written as a composition of operations, as in Python and Swift. It
     resizes position embeddings once per image size, so a custom kernel would not pay for
     itself; the composition is also what makes the results equal Python's.
-  - Not done here: the vision tower of milestone 11's model against mlx-vlm (with milestone 11),
-    and RoPE scaling variants as functions building `Frequencies::Periods` (Llama 3's, YaRN's),
-    which a model can write from its configuration until a second model needs the same one.
+  - The vision tower of milestone 11's model against mlx-vlm: done with milestone 11
+    (`examples/gemma4`: its embeddings against mlx-vlm's in the tests, its answers in the gate).
+  - Not done here: RoPE scaling variants as functions building `Frequencies::Periods` (Llama 3's,
+    YaRN's), which a model can write from its configuration until a second model needs the same one.
 
 **8d. The gap list.**
 
@@ -1524,13 +1525,13 @@ by 10's upgrade job).
   against it at 4 clients for a few seconds and writes a well-formed report. Real Mac: everything
   measured above, by hand, with the public weights. Size: L.
 - Partly done. `examples/serve` (binary `mlx-rt-serve`): the OpenAI-compatible server on the
-  batcher, with Qwen3.5 text only; chat templates through minijinja with its Python-compatible
-  methods, tokenizers from the `tokenizers` crate, streaming as server-sent events in chunked
-  transfer encoding. `tools/bench`: the harness (`bench.py`) and the Swift server
-  (`swift-server`, on mlx-swift-lm 3.33.0, which has no batched generation, so it runs one request
-  at a time). CI builds the server in the size profile, copies it alone into an empty directory,
-  runs every endpoint and a client that disconnects mid-stream against the small model, and runs
-  the harness's smoke workload against it.
+  batcher, with Qwen3.5 and Gemma 4 (images in chat messages, below); chat templates through
+  minijinja with its Python-compatible methods, tokenizers from the `tokenizers` crate, streaming as
+  server-sent events in chunked transfer encoding. `tools/bench`: the harness (`bench.py`) and the
+  Swift server (`swift-server`, on mlx-swift-lm 3.33.0, which has no batched generation, so it runs
+  one request at a time). CI builds the server in the size profile, copies it alone into an empty
+  directory, runs every endpoint and a client that disconnects mid-stream against the small model,
+  and runs the harness's smoke workload against it.
   - First machine, Apple M6 32 GB, results in `docs/bench.md`. Met: prefill (1.05 times), time to
     first token under concurrency (809 ms at the 95th percentile against 24.5 s), throughput at
     4 clients (1.03 times), start-up to the first token (0.34 times mlx-lm's, 0.73 times the
@@ -1586,8 +1587,26 @@ by 10's upgrade job).
     same answers as with it and gives the same greedy answers elsewhere; its benchmark lines are
     within the run-to-run spread but throughput at 8 clients, 1.2 % lower on average (101.4 and
     101.7 tok/s in its two runs against 102.4 to 103.1 in four with the backend), cause not found.
-  - Not done: the Gemma 4 model with vision (workload 5) and its gate; the second machine (Max
-    or Ultra).
+  - Gemma 4, workload 5 and its gate: `examples/gemma4`, written from mlx-lm 0.32.2 and mlx-vlm
+    0.8.3. The text model is a `BatchModel` on the paged cache (sliding-window and full layers, the
+    full ones with keys that are also the values and a partial rotation, 128 experts with 8 per
+    token through 8b's `moe` beside a dense MLP, the final soft cap, attention both ways over an
+    image's tokens); the vision tower uses 8c's operations (patch embedding with position tables, 2D
+    rotation, 3×3 pooling, the projection into the text model). Pictures are read in Rust (PNG,
+    JPEG, EXIF orientation) and resized with Pillow's bicubic filter in fixed point, so the tower
+    sees the numbers mlx-vlm gives it. serve picks the model by `model_type`, takes `image_url`
+    parts with `data:` URLs, makes each image's embeddings on the batcher's worker and gives them to
+    the request as media (blocks named by a hash of the pixels, so a repeated image reuses its
+    cache). CI: the text model, the tower, a prompt with an image through the batcher, and the image
+    reading against Python on small random models, and images through the server. First machine,
+    checkpoint `mlx-community/gemma-4-26b-a4b-it-4bit` (15.3 GB, fits the 32 GB machine): the text
+    model against mlx-lm: all three prompts pass, scores within 0.125, two of the continuations
+    parting at ties. The gate against mlx-vlm: passes under milestone 4's rule, two answers equal
+    and the third parting at a tie (mlx-vlm's scores of the two tokens equal). Workload 5: time to
+    first token 825 ms against 807 (mlx-vlm) and 710 (the Swift server with `MLXVLM`): 1.16 times,
+    missed; decode after the image 50.0 tok/s against 58.8 and 56.2.
+  - Not done: the second machine (Max or Ultra); where serve loses time on Gemma 4 (the vision
+    line and its decode), not analysed yet.
 
 The order is the order of dependence: 9's paged kernel is written with 8a and its batched RoPE is
 8c's; 11 needs 8b and 8c for its second model, 9 for every concurrent workload and 10 for its

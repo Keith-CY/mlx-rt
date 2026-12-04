@@ -3,7 +3,7 @@
 
     bench.py run --server serve --model <dir> --out <dir> [--workloads 1,2,3,4] [--runs 5]
                  [--command '<how to start the server; {model} {port} filled in>']
-    bench.py gate --model <dir> --out <dir> --server serve --server mlx-lm [...]
+    bench.py gate --model <dir> --out <dir> --server serve --server mlx-lm [...] [--images]
     bench.py table <dir>            # Markdown tables of every run in <dir>
 
 `run` starts the server with its documented settings (see SERVERS), measures start-up, runs the
@@ -25,6 +25,14 @@ and 95th percentiles over --runs runs):
    footprint is taken at 8 clients.
 4. Prefix reuse: a 2048-token system text and a conversation of four turns (64 tokens of user
    text and 32 out each); the time to first token of turn 4, against the same prompt sent cold.
+5. Vision (a model with a vision tower; `--workloads 5`): one image of 640 by 480 pixels and a
+   64-token question in a chat message, 128 tokens out, thinking off: time to first token and
+   decode tokens per second. Every run has an image and a question of its own, so that no cache
+   of image features or prefixes serves it.
+
+`gate --images` asks about images instead of text (the vision models' gate): three pictures of
+shapes, a question each, 32 greedy tokens, compared with the first server's answers and prompt
+token counts.
 
 Prompts are made of a word list, not of a dataset: text of a set length that ends asking the
 model to count, which keeps a model going for as long as `max_tokens`. Every prompt starts with
@@ -59,6 +67,8 @@ SERVERS = {
     "mlx-lm": "{python} -m mlx_lm server --model {model} --port {port} "
     "--decode-concurrency 32 --prompt-concurrency 8",
     "swift": "{root}/tools/bench/swift-server/.build/release/swift-server --model {model} --port {port}",
+    # the vision workload's Python server, at its defaults
+    "mlx-vlm": "{python} -m mlx_vlm.server --model {model} --port {port}",
 }
 
 WORDS = (
@@ -115,6 +125,56 @@ class Prompts:
 
 
 # ---------------------------------------------------------------------------------------------
+# images
+
+
+def png(width, height, seed):
+    """A PNG file of a picture: a gradient with a few rectangles and discs of plain colours."""
+    import struct
+    import zlib
+
+    rng = random.Random(seed)
+    colours = [(220, 40, 40), (40, 160, 60), (40, 80, 220), (240, 200, 30), (250, 250, 250), (20, 20, 20)]
+    shapes = []
+    for _ in range(rng.randint(2, 5)):
+        kind = rng.choice(("rectangle", "disc"))
+        x, y = rng.randrange(width), rng.randrange(height)
+        size = rng.randint(min(width, height) // 10, min(width, height) // 3)
+        shapes.append((kind, x, y, size, rng.choice(colours)))
+    top, bottom = [rng.randrange(256) for _ in range(3)], [rng.randrange(256) for _ in range(3)]
+    rows = []
+    for y in range(height):
+        t = y / max(1, height - 1)
+        background = bytes(int(a + (b - a) * t) for a, b in zip(top, bottom))
+        row = bytearray(background * width)
+        for kind, cx, cy, size, colour in shapes:
+            if abs(y - cy) > size:
+                continue
+            if kind == "rectangle":
+                span = (max(0, cx - size), min(width, cx + size))
+            else:
+                half = int((size * size - (y - cy) ** 2) ** 0.5)
+                span = (max(0, cx - half), min(width, cx + half))
+            if span[1] > span[0]:
+                row[3 * span[0] : 3 * span[1]] = bytes(colour) * (span[1] - span[0])
+        rows.append(b"\x00" + bytes(row))
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(b"".join(rows))) + chunk(b"IEND", b"")
+
+
+def image_part(seed, width=640, height=480):
+    """An OpenAI `image_url` content part with the picture of `seed` as a data URL."""
+    import base64
+
+    data = base64.b64encode(png(width, height, seed)).decode()
+    return {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{data}"}}
+
+
+# ---------------------------------------------------------------------------------------------
 # the client
 
 
@@ -132,20 +192,23 @@ class Stream:
         self.text = ""
         self.error = None
 
+    path = "/v1/completions"
+
+    def body(self):
+        return {
+            "prompt": self.prompt,
+            "max_tokens": self.max_tokens,
+            "temperature": 0,
+            "stream": True,
+            "stream_options": {"include_usage": True},
+        }
+
     def run(self):
-        body = json.dumps(
-            {
-                "prompt": self.prompt,
-                "max_tokens": self.max_tokens,
-                "temperature": 0,
-                "stream": True,
-                "stream_options": {"include_usage": True},
-            }
-        )
+        body = json.dumps(self.body())
         self.start = time.perf_counter()
         try:
             conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=self.timeout)
-            conn.request("POST", "/v1/completions", body, {"Content-Type": "application/json"})
+            conn.request("POST", self.path, body, {"Content-Type": "application/json"})
             response = conn.getresponse()
             if response.status != 200:
                 self.error = f"HTTP {response.status}: {response.read()[:300]!r}"
@@ -201,6 +264,27 @@ class Stream:
         if n < 2 or not self.times:
             return None
         return (self.times[-1] - self.times[0]) / (n - 1)
+
+
+class Chat(Stream):
+    """A streamed chat completion of `messages`, thinking off. mlx-vlm's server wants the
+    model named in each request: `model` is set to the path the server was started with."""
+
+    path = "/v1/chat/completions"
+    model = None
+
+    def __init__(self, port, messages, max_tokens, timeout=600):
+        super().__init__(port, None, max_tokens, timeout)
+        self.messages = messages
+
+    def body(self):
+        body = super().body()
+        del body["prompt"]
+        body["messages"] = self.messages
+        body["chat_template_kwargs"] = {"enable_thinking": False}
+        if self.model:
+            body["model"] = self.model
+        return body
 
 
 def together(port, prompts, max_tokens):
@@ -369,7 +453,15 @@ class Server:
             time.sleep(0.02)
         if ready is None:
             raise RuntimeError("the server did not answer /v1/models in 600 s")
-        first = Stream(self.port, "Hello", 1).run()
+        # the first token: by /v1/completions, or by chat where there is none (mlx-vlm's server);
+        # a server that is still loading its model (503) is asked again
+        while True:
+            first = Stream(self.port, "Hello", 1).run()
+            if first.error and "HTTP 404" in first.error:
+                first = Chat(self.port, [{"role": "user", "content": "Hello"}], 1).run()
+            if not (first.error and "HTTP 503" in first.error) or time.perf_counter() - launched > 600:
+                break
+            time.sleep(0.02)
         return {"models_s": ready, "first_token_s": (first.times[0] if first.times else time.perf_counter()) - launched}
 
     def stop(self):
@@ -519,6 +611,26 @@ def workload_smoke(port, prompts, runs, notes):
     return {"tok_s": summary(rates), "tpot_s": summary(tpots), "ttft_s": summary(ttfts)}
 
 
+def workload_5(port, prompts, runs, notes):
+    """One image and a 64-token question, 128 tokens out: time to first token and decode speed."""
+    seed = iter(range(6_000_000, 7_000_000))
+
+    def ask(max_tokens):
+        n = next(seed)
+        content = [image_part(n), {"type": "text", "text": prompts.make(64, n)}]
+        return Chat(port, [{"role": "user", "content": content}], max_tokens).run()
+
+    ask(16)  # warm-up
+    ttft, decode, prompt_tokens = [], [], []
+    for _ in range(runs):
+        s = ask(128)
+        check_lengths([s], 128, notes)
+        ttft.append(s.ttft)
+        decode.append((s.completion_tokens - 1) / (s.times[-1] - s.times[0]) if s.times and s.completion_tokens else None)
+        prompt_tokens.append(s.prompt_tokens)
+    return {"ttft_s": summary(ttft), "decode_tok_s": summary(decode), "prompt_tokens": prompt_tokens}
+
+
 def version_of(server, command):
     if server == "mlx-lm":
         try:
@@ -528,6 +640,14 @@ def version_of(server, command):
             return f"mlx-lm {mlx_lm.__version__}, mlx {mx.__version__}"
         except ImportError:
             return "mlx-lm (version unknown)"
+    if server == "mlx-vlm":
+        try:
+            import mlx.core as mx
+            import mlx_vlm
+
+            return f"mlx-vlm {mlx_vlm.__version__}, mlx {mx.__version__}"
+        except ImportError:
+            return "mlx-vlm (version unknown)"
     if server == "serve":
         try:
             sha = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip()
@@ -542,6 +662,7 @@ def run(args):
     out.mkdir(parents=True, exist_ok=True)
     command = args.command or SERVERS[args.server]
     prompts = Prompts(args.tokenizer or args.model)
+    Chat.model = args.model
     server = Server(command, out / f"{args.server}.log")
     result = {
         "server": args.server,
@@ -567,6 +688,8 @@ def run(args):
                 value = workload_3(server.port, prompts, args.runs, notes, footprint)
             elif w == "4":
                 value = workload_4(server.port, prompts, args.runs, notes)
+            elif w == "5":
+                value = workload_5(server.port, prompts, args.runs, notes)
             elif w == "smoke":
                 value = workload_smoke(server.port, prompts, args.runs, notes)
             else:
@@ -600,37 +723,90 @@ GATE_PROMPTS = [
     "What is 17 times 23? Explain step by step.",
 ]
 
+# a picture (by seed) and a question about it
+GATE_IMAGES = [
+    (11, "Describe this image in one sentence."),
+    (12, "What shapes and colours are in this picture?"),
+    (13, "How many discs are in this image, and where are they?"),
+]
+
+
+def parted(reference, answer, logprobs):
+    """Where `answer` leaves the reference's answer, from the reference's log probabilities: the
+    token it picked there, and the candidate the other answer goes on with, if it is among them.
+    The difference of two log probabilities is the difference of the two scores."""
+    text = ""
+    for at, step in enumerate((logprobs or {}).get("content") or []):
+        if not answer.startswith(text + step["token"]):
+            rest = answer[len(text) :]
+            other = next((c for c in step.get("top_logprobs") or [] if c["token"] and rest.startswith(c["token"])), None)
+            return {
+                "token": at,
+                "reference": [step["token"], step["logprob"]],
+                "other": other and [other["token"], other["logprob"]],
+                "difference": other and step["logprob"] - other["logprob"],
+                "candidates": [[c["token"], c["logprob"]] for c in step.get("top_logprobs") or []],
+            }
+        text += step["token"]
+    return None
+
 
 def gate(args):
-    """Greedy chat answers of 32 tokens from each server, compared with the first's."""
+    """Greedy chat answers of 32 tokens from each server, compared with the first's (with their
+    prompts' token counts). The first server is asked for its log probabilities too (the 5 highest
+    at every token): where another's answer parts from its own, the report shows how far apart the
+    first server's scores of the two tokens were, to tell a tie from a difference."""
     out = pathlib.Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    answers = {}
+    answers, prompt_tokens, logprobs = {}, {}, []
     commands = dict(c.split("=", 1) for c in args.command)
     for name in args.server:
         server = Server(commands.get(name) or SERVERS[name], out / f"gate-{name}.log")
         try:
             server.start(args.model)
             answers[name] = []
-            for prompt in GATE_PROMPTS:
-                body = json.dumps(
-                    {
-                        "messages": [{"role": "user", "content": prompt}],
-                        "max_tokens": 32,
-                        "temperature": 0,
-                        "chat_template_kwargs": {"enable_thinking": False},
-                    }
-                )
+            asks = (
+                [[image_part(seed), {"type": "text", "text": question}] for seed, question in GATE_IMAGES]
+                if args.images
+                else GATE_PROMPTS
+            )
+            for content in asks:
+                request = {
+                    "model": args.model,
+                    "messages": [{"role": "user", "content": content}],
+                    "max_tokens": 32,
+                    "temperature": 0,
+                    "chat_template_kwargs": {"enable_thinking": False},
+                }
+                if name == args.server[0]:
+                    request.update(logprobs=True, top_logprobs=5)
+                body = json.dumps(request)
                 conn = http.client.HTTPConnection("127.0.0.1", server.port, timeout=600)
                 conn.request("POST", "/v1/chat/completions", body, {"Content-Type": "application/json"})
                 reply = json.loads(conn.getresponse().read())
-                answers[name].append(reply["choices"][0]["message"]["content"])
+                prompt_tokens.setdefault(name, []).append((reply.get("usage") or {}).get("prompt_tokens"))
+                answers[name].append(reply["choices"][0]["message"]["content"] if "choices" in reply else reply)
+                if name == args.server[0]:
+                    logprobs.append(reply["choices"][0].get("logprobs") if "choices" in reply else None)
         finally:
             server.stop()
     first = args.server[0]
-    report = {"answers": answers, "equal": {n: answers[n] == answers[first] for n in answers}}
+    report = {
+        "answers": answers,
+        "prompt_tokens": prompt_tokens,
+        "equal": {n: answers[n] == answers[first] for n in answers},
+        "parted": {
+            n: [
+                parted(theirs, ours, lp) if ours != theirs and isinstance(ours, str) and isinstance(theirs, str) else None
+                for ours, theirs, lp in zip(answers[n], answers[first], logprobs)
+            ]
+            for n in answers
+            if n != first
+        },
+    }
     (out / "gate.json").write_text(json.dumps(report, indent=1, ensure_ascii=False))
     print(json.dumps(report["equal"]))
+    print(json.dumps(report["parted"], ensure_ascii=False))
 
 
 # ---------------------------------------------------------------------------------------------
@@ -671,6 +847,9 @@ def table(args):
     row("4. turn 4 TTFT, ms (median)", lambda r: fmt(w(r, "4")["turn4_ttft_s"]["median"], 1e3, 0))
     row("4. same prompt cold, ms (median)", lambda r: fmt(w(r, "4")["cold_ttft_s"]["median"], 1e3, 0))
     row("4. turn 4 / cold (median)", lambda r: fmt(w(r, "4")["ratio"]["median"], digits=2))
+    row("5. image and question, TTFT, ms (median)", lambda r: fmt(w(r, "5")["ttft_s"]["median"], 1e3, 0))
+    row("5. image and question, TTFT, ms (p95)", lambda r: fmt(w(r, "5")["ttft_s"]["p95"], 1e3, 0))
+    row("5. decode after an image, tok/s (median)", lambda r: fmt(w(r, "5")["decode_tok_s"]["median"]))
     row("smoke: 4 clients, tok/s (median)", lambda r: fmt(w(r, "smoke")["tok_s"]["median"]))
     row("start-up to /v1/models, s", lambda r: fmt(r["startup"]["models_s"], digits=2))
     row("start-up to first token, s", lambda r: fmt(r["startup"]["first_token_s"], digits=2))
@@ -697,6 +876,7 @@ def main():
     g.add_argument("--model", required=True)
     g.add_argument("--out", required=True)
     g.add_argument("--command", action="append", default=[], help="name=command: a server's command, if not its default")
+    g.add_argument("--images", action="store_true", help="questions about images, for vision models")
     t = sub.add_parser("table")
     t.add_argument("dir")
     args = parser.parse_args()
