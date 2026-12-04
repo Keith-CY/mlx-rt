@@ -184,9 +184,9 @@ pub struct BatcherOptions {
     /// cache limit is the program's.
     pub fit_mlx_cache: bool,
     /// With a budget: a step that reads prompts reads no more tokens than the memory left under
-    /// the budget's limit holds, at the most bytes per token a prompt step has taken so far
-    /// ([`BatchStats::prompt_token_bytes`]); at least 16. On by default; while the budget has room
-    /// for the largest step it changes nothing.
+    /// the budget's limit holds, at the bytes per token of the largest prompt step measured so
+    /// far ([`BatchStats::prompt_token_bytes`]); at least 16. On by default; while the budget has
+    /// room for the largest step it changes nothing.
     pub fit_steps: bool,
 }
 
@@ -373,7 +373,9 @@ pub struct BatchStats {
     /// [`BatcherOptions::fit_steps`] with a budget), by MLX's peak, which it starts again at every
     /// step ([`memory::reset_peak`]): the most memory a step that read no prompt took beyond what
     /// was active when it started or when it ended, whichever was more (so that a pool grown by
-    /// the step does not count); the most of that per prompt token of a step that read prompts;
+    /// the step does not count); that per prompt token of the step that read the most prompt
+    /// tokens (the largest of those, among steps of as many), whose share of what does not grow
+    /// with the tokens is the smallest;
     /// and the most MLX had active at once, since the start or [`BatchHandle::reset_peak`] (what
     /// [`memory::peak`] would have said). 0 when it does not measure.
     pub step_bytes: usize,
@@ -621,8 +623,9 @@ struct Engine {
     budget: Option<MemoryBudget>,
     fit_mlx_cache: bool,
     fit_steps: bool,
-    /// Prompt tokens of the step being run, for its measurement
+    /// Prompt tokens of the step being run, for its measurement, and the most of a measured step
     prompt_tokens: usize,
+    prompt_tokens_measured: usize,
     /// MLX's cache limit as last set
     mlx_cache_limit: usize,
 }
@@ -753,6 +756,7 @@ impl Engine {
             fit_mlx_cache: options.fit_mlx_cache,
             fit_steps: options.fit_steps,
             prompt_tokens: 0,
+            prompt_tokens_measured: 0,
             mlx_cache_limit: 0,
         })
     }
@@ -777,7 +781,14 @@ impl Engine {
         self.stats.mlx_peak = self.stats.mlx_peak.max(peak);
         let need = peak.saturating_sub(before.max(after));
         match need.checked_div(self.prompt_tokens) {
-            Some(per_token) => self.stats.prompt_token_bytes = self.stats.prompt_token_bytes.max(per_token),
+            Some(per_token) if self.prompt_tokens > self.prompt_tokens_measured => {
+                self.prompt_tokens_measured = self.prompt_tokens;
+                self.stats.prompt_token_bytes = per_token;
+            }
+            Some(per_token) if self.prompt_tokens == self.prompt_tokens_measured => {
+                self.stats.prompt_token_bytes = self.stats.prompt_token_bytes.max(per_token);
+            }
+            Some(_) => {}
             None => self.stats.step_bytes = self.stats.step_bytes.max(need),
         }
         // in steps of 16 MiB, so that it is set a few times only
