@@ -174,12 +174,14 @@ pub struct BatcherOptions {
     /// running sequences hold included; beyond it the least recently used snapshots go (their
     /// blocks stay). `None` (the default): only [`BatcherOptions::cache_limit`] bounds them.
     pub snapshot_limit: Option<usize>,
-    /// MLX's cache of free buffers bounded by what a step needs: the batcher sets MLX's cache
-    /// limit ([`memory::set_cache_limit`]) to the most memory one of its steps has taken beyond
-    /// what was active when it started (see [`BatchStats::step_bytes`]). A step reuses the
-    /// buffers of the step before it of the same shape, and a prompt step, evaluated layer by
-    /// layer, those of the layer before; more is never reused. Off by default: the cache limit is
-    /// the program's.
+    /// MLX's cache of free buffers bounded by what a decoding step needs: the batcher sets MLX's
+    /// cache limit ([`memory::set_cache_limit`]) to the most memory a step that read no prompt
+    /// has taken ([`BatchStats::step_bytes`]), once it has run one. Such a step reuses the
+    /// buffers of the step before it of the same shape; a step that reads prompts gives MLX's
+    /// cache back when it ends ([`memory::clear_cache`]), and reuses within itself only the
+    /// buffers of the layer before. What the cache holds beyond that is buffers of shapes no
+    /// longer run, such as the state of a batch before a sequence finished. Off by default: the
+    /// cache limit is the program's.
     pub fit_mlx_cache: bool,
     /// With a budget: a step that reads prompts reads no more tokens than the memory left under
     /// the budget's limit holds, at the most bytes per token a prompt step has taken so far
@@ -368,9 +370,10 @@ pub struct BatchStats {
     pub snapshots: usize,
     pub snapshot_bytes: usize,
     /// When the batcher measures its steps ([`BatcherOptions::fit_mlx_cache`], or
-    /// [`BatcherOptions::fit_steps`] with a budget): the most memory one step took beyond what
-    /// was active when it started, with MLX's peak, which it starts again at every step
-    /// ([`memory::reset_peak`]); the most of that per prompt token of a step that read prompts;
+    /// [`BatcherOptions::fit_steps`] with a budget), by MLX's peak, which it starts again at every
+    /// step ([`memory::reset_peak`]): the most memory a step that read no prompt took beyond what
+    /// was active when it started or when it ended, whichever was more (so that a pool grown by
+    /// the step does not count); the most of that per prompt token of a step that read prompts;
     /// and the most MLX had active at once, since the start or [`BatchHandle::reset_peak`] (what
     /// [`memory::peak`] would have said). 0 when it does not measure.
     pub step_bytes: usize,
@@ -770,16 +773,16 @@ impl Engine {
         memory::reset_peak()?;
         self.prompt_tokens = 0;
         let out = self.step_inner(model, cx, inbox);
-        let peak = memory::peak()?;
+        let (peak, after) = (memory::peak()?, memory::active()?);
         self.stats.mlx_peak = self.stats.mlx_peak.max(peak);
-        let need = peak.saturating_sub(before);
-        self.stats.step_bytes = self.stats.step_bytes.max(need);
-        if let Some(per_token) = need.checked_div(self.prompt_tokens) {
-            self.stats.prompt_token_bytes = self.stats.prompt_token_bytes.max(per_token);
+        let need = peak.saturating_sub(before.max(after));
+        match need.checked_div(self.prompt_tokens) {
+            Some(per_token) => self.stats.prompt_token_bytes = self.stats.prompt_token_bytes.max(per_token),
+            None => self.stats.step_bytes = self.stats.step_bytes.max(need),
         }
-        if self.fit_mlx_cache && self.stats.step_bytes > self.mlx_cache_limit {
-            // in steps of 16 MiB, so that it is set a few times only
-            let limit = self.stats.step_bytes.div_ceil(16 << 20) * (16 << 20);
+        // in steps of 16 MiB, so that it is set a few times only
+        let limit = self.stats.step_bytes.div_ceil(16 << 20) * (16 << 20);
+        if self.fit_mlx_cache && limit > 0 && limit != self.mlx_cache_limit {
             memory::set_cache_limit(limit)?;
             self.mlx_cache_limit = limit;
         }

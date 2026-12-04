@@ -28,7 +28,7 @@
 //!
 //! MLX keeps the buffers of finished computations for the next ones, outside the budget: at most
 //! `--mlx-cache` GiB of them (by default a 32nd of the budget), `off` for MLX's own limit, `steps`
-//! for the most one of the batcher's steps has needed ([`BatcherOptions::fit_mlx_cache`]).
+//! for the most a decoding step of the batcher has needed ([`BatcherOptions::fit_mlx_cache`]).
 //! `--fit-steps off` lets a step read its full share of prompt tokens even when the budget has
 //! less room left than it needs ([`BatcherOptions::fit_steps`], on by default).
 //!
@@ -159,10 +159,8 @@ fn options() -> Result<Options, Failure> {
             "--memory-budget" => budget = Some(gib(&flag, &value()?)?),
             "--prefix-cache" => prefix = Some(gib(&flag, &value()?)?),
             "--mlx-cache" => match value()?.as_str() {
-                "steps" => {
-                    parsed.mlx_cache_steps = true;
-                    mlx_cache = Some(None);
-                }
+                // the default until a decoding step has been measured
+                "steps" => parsed.mlx_cache_steps = true,
                 given => mlx_cache = Some(gib(&flag, given)?),
             },
             "--fit-steps" => {
