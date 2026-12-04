@@ -11,8 +11,7 @@ the 20 highest scores, the first 32 tokens of the greedy continuation (fewer whe
 its turn before that), and for each of those tokens the 5 highest scores it was picked from, to
 tell a tie from a difference. It also records the reference's own spread: how far the 20 highest
 scores move when mlx-lm reads the same prompt in other shapes (a token at a time, 4 at a time, in a
-batch of two), the most it lets the check allow. In bfloat16 a mixture of experts moves by more
-than a rounding step: a token whose rounding changes which experts it goes to scores differently.
+batch of two), which the check prints for comparison.
 
 The prompt goes through the model in one pass and the continuation one token at a time, as the
 batcher reads a short prompt.

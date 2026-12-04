@@ -7,9 +7,7 @@
 //! The model directory is a local copy of the checkpoint the reference file names
 //! (`mlx-community/gemma-4-26b-a4b-it-4bit`). Every prompt of the file goes through the library's
 //! batcher alone, greedy, as `examples/serve` runs it: the scores after the prompt are compared
-//! with the reference's 20 highest (within two bfloat16 steps, or within the reference's own
-//! spread when Python reads the same prompt in other shapes, whichever is wider), and the
-//! continuation token by token. Where the two
+//! with the reference's 20 highest, and the continuation token by token. Where the two
 //! continuations part, the token each picked must have had scores at most one bfloat16 step apart
 //! in the reference (milestone 4's rule for ties); after that the two texts go their own ways and
 //! are not compared.
@@ -31,10 +29,9 @@ type Failure = Box<dyn std::error::Error + Send + Sync>;
 ///
 /// The model runs in bfloat16, where the capped scores of the likely tokens (below 30) are at
 /// most 1/8 apart. The two read the cache differently (the batcher's paged attention against a
-/// contiguous cache) and round some sums differently; two steps are allowed. A mixture of experts
-/// can move further: a rounding that changes which experts a token goes to changes its scores by
-/// more than a step. The reference records how far its own scores move when mlx-lm reads the same
-/// prompt in other shapes (`spread`), and that much is allowed where it is more.
+/// contiguous cache) and round some sums differently; two steps are allowed. The reference also
+/// records how far its own scores move when mlx-lm reads the same prompt in other shapes
+/// (`spread`), printed beside for comparison; on this model it is more than a step.
 const LOGIT_TOLERANCE: f32 = 0.25;
 
 /// The scores of every row, by request and by the number of tokens generated before it.
@@ -141,7 +138,6 @@ fn run() -> Result<bool, Failure> {
             worst = worst.max((first[id as usize] - expected).abs());
         }
         let spread = prompt["spread"].as_f64().unwrap_or(0.0) as f32;
-        let tolerance = LOGIT_TOLERANCE.max(spread);
         let argmax = first.iter().enumerate().fold(0, |best, (i, &s)| if s > first[best] { i } else { best }) as u64;
         let continuation = ids(&prompt["continuation"]);
         let agree = out.iter().zip(&continuation).take_while(|(a, b)| a == b).count();
@@ -156,11 +152,11 @@ fn run() -> Result<bool, Failure> {
                 recorded.get(&(request_id, agree)),
             ),
         };
-        let ok = argmax == prompt["argmax"].as_u64().unwrap_or(u64::MAX) && worst <= tolerance && (same || tied);
+        let ok = argmax == prompt["argmax"].as_u64().unwrap_or(u64::MAX) && worst <= LOGIT_TOLERANCE && (same || tied);
         passed &= ok;
         println!(
             "{name}: {} prompt tokens; first token {argmax} (reference {}); 20 highest scores within {worst:.4} \
-             (allowed {tolerance:.4}, the reference's own spread {spread:.4}); \
+             (the reference's own spread {spread:.4}); \
              {agree} of {} tokens agree{}; {:.2} s; {}",
             tokens.len(),
             prompt["argmax"],
