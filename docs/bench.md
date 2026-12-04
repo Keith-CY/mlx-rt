@@ -160,9 +160,11 @@ step apart: 24.625 and 24.5, 27.5 and 27.375).
 | size of what is shipped, MB | 793.1 | 12.5 | 58.9 |
 
 The raw results are in [`bench/vision/`](bench/vision/). Time to first token: 825 ms against the
-Swift server's 710, 1.16 times: missed (1.02 times mlx-vlm's). Where the 115 ms go is not measured
-yet: the tower and the prompt run through the batcher's worker as two steps (the image's
-embeddings first, then the prompt with them as media), and serve's decode is also behind on this
+Swift server's 710, 1.16 times: missed (1.02 times mlx-vlm's). Where the 115 ms go is measured in
+part: the work on the CPU (decoding the PNG, resizing, rescaling and hashing the pixels) takes
+18 ms a picture, 38 ms the first time (measured apart, on an M3 Ultra 256 GB). The rest, the tower
+and the prompt, runs through the batcher's worker as two steps (the image's embeddings first, then
+the prompt with them as media) and is not split yet; serve's decode is also behind on this
 model (50.0 tok/s against 58.8 and 56.2, where on Qwen3.5 it is within 5 %), which points at the
 cost of the model's steps rather than at the picture alone. mlx-vlm's server answers `/v1/models`
 while it is still loading the model (with 503 for completions); serve loads first and then
