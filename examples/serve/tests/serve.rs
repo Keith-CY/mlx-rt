@@ -1,6 +1,6 @@
-//! The server on the small model of the repository (random weights: the outputs are checked for
-//! shape, counts and determinism, not sense): every endpoint, streamed and not, and a client that
-//! goes away in the middle of a stream.
+//! The server on the small models of the repository (random weights: the outputs are checked for
+//! shape, counts and determinism, not sense): every endpoint, streamed and not, a client that
+//! goes away in the middle of a stream, and images given to the small Gemma 4 model.
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::process::{Child, Command, Stdio};
@@ -10,6 +10,8 @@ use serde_json::{json, Value};
 
 const MODEL: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../qwen35/tests/reference/tiny_bf16.safetensors");
 const TEXT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/tiny");
+const GEMMA: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../gemma4/tests/reference/vision_bf16.safetensors");
+const GEMMA_TEXT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/tiny-gemma4");
 
 struct Server {
     child: Child,
@@ -24,9 +26,13 @@ impl Drop for Server {
 }
 
 fn start(extra: &[&str]) -> Server {
+    start_model(MODEL, TEXT, extra)
+}
+
+fn start_model(model: &str, text: &str, extra: &[&str]) -> Server {
     let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let child = Command::new(env!("CARGO_BIN_EXE_mlx-rt-serve"))
-        .args(["--model", MODEL, "--tokenizer", TEXT, "--name", "tiny", "--port", &port.to_string()])
+        .args(["--model", model, "--tokenizer", text, "--name", "tiny", "--port", &port.to_string()])
         .args(extra)
         .stdout(Stdio::null())
         .spawn()
@@ -198,4 +204,71 @@ fn a_client_that_goes_away_ends_its_request() {
     assert_eq!(status, 200, "{answer}");
     assert_eq!(answer["usage"]["completion_tokens"], 4);
     assert!(start.elapsed() < Duration::from_secs(20), "the next request waited {:?}", start.elapsed());
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let n = chunk.iter().enumerate().fold(0u32, |n, (i, &b)| n | (b as u32) << (16 - 8 * i));
+        for i in 0..4 {
+            match i <= chunk.len() {
+                true => out.push(ALPHABET[(n >> (18 - 6 * i) & 63) as usize] as char),
+                false => out.push('='),
+            }
+        }
+    }
+    out
+}
+
+fn image_url(file: &str) -> Value {
+    let bytes = std::fs::read(format!("{GEMMA_TEXT}/{file}")).unwrap();
+    json!({"type": "image_url", "image_url": {"url": format!("data:image/png;base64,{}", base64(&bytes))}})
+}
+
+#[test]
+fn images_go_to_the_vision_tower() {
+    // blocks of 8 tokens, so that the short prompts fill some
+    let server = start_model(GEMMA, GEMMA_TEXT, &["--block-size", "8"]);
+    let ask = |content: Value| json!({"messages": [{"role": "user", "content": content}], "max_tokens": 6, "temperature": 0, "ignore_eos": true});
+    let question = json!({"type": "text", "text": "what is in this picture ?"});
+
+    // the image of 61 by 45 pixels is resized to 48 by 36 for the budget of 16 soft tokens: 12 of
+    // them between the begin and end tokens, where the template put one placeholder
+    let (status, plain) = post(&server, "/v1/chat/completions", ask(json!([question])));
+    assert_eq!(status, 200, "{plain}");
+    let (status, first) = post(&server, "/v1/chat/completions", ask(json!([image_url("picture.png"), question])));
+    assert_eq!(status, 200, "{first}");
+    let added = first["usage"]["prompt_tokens"].as_u64().unwrap() - plain["usage"]["prompt_tokens"].as_u64().unwrap();
+    assert_eq!(added, 14);
+    assert_eq!(first["usage"]["completion_tokens"], 6);
+    // the same answer again (greedy), from the cached blocks of the image's tokens this time
+    let (_, second) = post(&server, "/v1/chat/completions", ask(json!([image_url("picture.png"), question])));
+    assert_eq!(first["choices"][0]["message"], second["choices"][0]["message"]);
+    assert!(second["usage"]["prompt_tokens_details"]["cached_tokens"].as_u64().unwrap() > 0, "{second}");
+
+    // another image: its own blocks, and streamed
+    let events = events(
+        &server,
+        "/v1/chat/completions",
+        json!({"messages": [{"role": "user", "content": [image_url("small.png"), question]}], "max_tokens": 4,
+               "temperature": 0, "ignore_eos": true, "stream": true}),
+    );
+    assert_eq!(events.last(), Some(&Value::Null));
+
+    // what is refused: an image by URL, a part of another type
+    let by_url = json!({"type": "image_url", "image_url": {"url": "https://example.com/a.png"}});
+    let (status, _) = post(&server, "/v1/chat/completions", ask(json!([by_url, question])));
+    assert_eq!(status, 400);
+    let (status, _) = post(&server, "/v1/chat/completions", ask(json!([{"type": "input_audio"}, question])));
+    assert_eq!(status, 400);
+}
+
+#[test]
+fn a_text_model_refuses_images() {
+    let server = start(&[]);
+    let body = json!({"messages": [{"role": "user", "content": [image_url("small.png"), {"type": "text", "text": "hi"}]}],
+                      "max_tokens": 2});
+    let (status, reply) = post(&server, "/v1/chat/completions", body);
+    assert_eq!(status, 400, "{reply}");
 }
