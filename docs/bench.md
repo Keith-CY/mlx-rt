@@ -747,7 +747,12 @@ model; files in [`m3-ultra/`](bench/m3-ultra/)):
   2048 / 170.6 = 12.0 s against 11.6, of which decoding is 255 × 16.1 ms = 4.1 s against 4.8: the
   rest, 7.9 s against 6.8, is the 8,192 prompt tokens, 1037 tok/s against 1205, the two servers'
   prefill rates (1036 and 1178 in workload 1). See **Prefill**.
-- **Prefix reuse** (167 ms against 126): PREFIX
+- **Prefix reuse** (167 ms against 126): as on the first machine, turn 4 resumes before the answer
+  and reads 132 tokens in two passes. With the first change of
+  [Prefix reuse](#prefix-reuse-where-the-next-turn-resumes) alone, one pass of 132 tokens, it was
+  slower here: 186.6 and 187.2 ms against main's 180.1 and 175.0 in one session (mlx-lm 125.7).
+  The passes were not timed on this machine, and both changes, which read 100 tokens in one
+  pass, are still to be measured here.
 - **Peak memory and the KV clause** (1.75 × the Swift server's; the pool 2.50 × the run's tokens):
   serve's defaults are shares of the memory budget, and a 32nd of 222.7 GiB is 7.0 GiB for the
   prefix cache and as much for MLX's cache. At the peak the budget held 8.42 GiB: the weights, a
