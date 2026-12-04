@@ -163,8 +163,11 @@ fn options() -> Result<Options, Failure> {
             }
             "--alone-step-ms" => {
                 let millis: u64 = value()?.parse()?;
-                parsed.alone = (millis > 0)
-                    .then(|| ChunkSize::Target { step: Duration::from_millis(millis), min: 128, max: 2048 });
+                parsed.alone = (millis > 0).then(|| ChunkSize::Target {
+                    step: Duration::from_millis(millis),
+                    min: 128,
+                    max: 2048,
+                });
             }
             "--together-ms" => parsed.together = Duration::from_millis(value()?.parse()?),
             other => return Err(format!("unknown argument {other}; see the top of src/main.rs").into()),

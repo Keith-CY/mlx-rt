@@ -62,7 +62,8 @@ fn list(text: &str) -> Vec<usize> {
 
 fn args() -> Args {
     let mut argv = std::env::args().skip(1);
-    let dir = PathBuf::from(argv.next().expect("usage: prefill_parts <model directory> [--tokens N,..] [--chunks N,..]"));
+    let dir =
+        PathBuf::from(argv.next().expect("usage: prefill_parts <model directory> [--tokens N,..] [--chunks N,..]"));
     let mut args =
         Args { dir, tokens: vec![2048, 8192], chunks: vec![2048, 512, 256], runs: 3, only: None, mlx_cache: None };
     while let Some(flag) = argv.next() {
@@ -434,7 +435,11 @@ fn batcher(args: &Args) -> Result<()> {
     let configs: Vec<(String, ChunkSize, Option<i32>)> = vec![
         ("target 300 ms, snapshots every 16 blocks (the default)".into(), target, Some(16)),
         ("target 300 ms, snapshots at the end only".into(), target, None),
-        ("target 1000 ms, snapshots at the end only".into(), ChunkSize::Target { step: Duration::from_millis(1000), min: 128, max: 2048 }, None),
+        (
+            "target 1000 ms, snapshots at the end only".into(),
+            ChunkSize::Target { step: Duration::from_millis(1000), min: 128, max: 2048 },
+            None,
+        ),
         ("fixed 2048, snapshots at the end only".into(), ChunkSize::Fixed(2048), None),
         ("fixed 2048, snapshots every 16 blocks".into(), ChunkSize::Fixed(2048), Some(16)),
     ];
