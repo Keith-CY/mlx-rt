@@ -135,6 +135,8 @@ struct Fused {
     /// `exp(fade * softplus(a + dt_bias))` for the inputs `a, dt_bias, zero, fade`: how much of a
     /// gated delta layer's memory stays
     stay: Compiled,
+    /// `x * sigmoid(gate)` for the inputs `x, gate`: the attention's gated output
+    gated: Compiled,
 }
 
 impl Fused {
@@ -151,6 +153,7 @@ impl Fused {
                 let (a, dt_bias, zero, fade) = (&inputs[0], &inputs[1], &inputs[2], &inputs[3]);
                 Ok(vec![fade.mul(&a.add(dt_bias)?.logaddexp(zero)?)?.exp()?])
             })?,
+            gated: Compiled::shapeless(|inputs| Ok(vec![inputs[0].mul(&inputs[1].sigmoid()?)?]))?,
         })
     }
 }
@@ -295,10 +298,11 @@ pub struct Attention {
     rope_dims: i32,
     rope_base: f32,
     eps: f32,
+    fused: Fused,
 }
 
 impl Attention {
-    fn load(params: &Params, config: &Config) -> Result<Attention> {
+    fn load(params: &Params, config: &Config, fused: &Fused) -> Result<Attention> {
         Ok(Attention {
             q_proj: Linear::load(&params.sub("q_proj"))?,
             k_proj: Linear::load(&params.sub("k_proj"))?,
@@ -312,6 +316,7 @@ impl Attention {
             rope_dims: config.rope_dims,
             rope_base: config.rope_base,
             eps: config.norm_eps,
+            fused: fused.clone(),
         })
     }
 
@@ -340,7 +345,7 @@ impl Attention {
         let mixed = scaled_dot_product_attention(&queries, &keys, &values, self.scale, mask)?;
 
         let mixed = mixed.transpose_axes(&[0, 2, 1, 3])?.reshape(&[batch, length, -1])?;
-        self.o_proj.forward(&mixed.mul(&gate.sigmoid()?)?)
+        self.o_proj.forward(&fused(&self.fused.gated, &[&mixed, &gate])?)
     }
 }
 
@@ -379,7 +384,7 @@ impl Attention {
         let queries = turn(&queries, self.heads)?;
         let keys = turn(&keys, self.kv_heads)?;
         let mixed = cache.attend(layer, &queries, &keys, &values, &Attend::new(self.scale))?;
-        self.o_proj.forward(&mixed.reshape(&[tokens, -1])?.mul(&gate.sigmoid()?)?)
+        self.o_proj.forward(&fused(&self.fused.gated, &[&mixed.reshape(&[tokens, -1])?, &gate])?)
     }
 }
 
@@ -412,9 +417,12 @@ pub struct GatedDelta {
     /// `-exp(A_log)`, float32: how fast each value head forgets
     fade: Array,
     dt_bias: Array,
-    /// Zero and the two scales of the normalization, as arrays of the model's element type: made
-    /// once, where making them in every step would be three small GPU operations per layer
+    /// Zero, as an array of the model's element type: made once, where making it in every step
+    /// would be a small GPU operation per layer
     zero: Array,
+    /// The scales of the queries and keys after their normalization, as its weights: vectors of
+    /// one value in the model's element type. The normalization multiplies by its weight in that
+    /// type, as a multiplication after it would, in the same kernel.
     q_scale: Array,
     k_scale: Array,
     norm: Array,
@@ -443,6 +451,7 @@ impl GatedDelta {
         // the root of the dimension is put back, and the scale of the read-out goes into the query.
         let inv_scale = (config.delta_key_dim as f64).powf(-0.5);
         let constant = |value: f64| Array::scalar(value as f32)?.astype(dtype);
+        let scale = |value: f64| Array::full(&[config.delta_key_dim], value as f32)?.astype(dtype);
         Ok(GatedDelta {
             in_proj_qkv: Linear::load(&params.sub("in_proj_qkv"))?,
             in_proj_z: Linear::load(&params.sub("in_proj_z"))?,
@@ -453,8 +462,8 @@ impl GatedDelta {
             fade: params.take("A_log")?.astype(Dtype::Float32)?.exp()?.neg()?,
             dt_bias,
             zero: constant(0.0)?,
-            q_scale: constant(inv_scale * inv_scale)?,
-            k_scale: constant(inv_scale)?,
+            q_scale: scale(inv_scale * inv_scale)?,
+            k_scale: scale(inv_scale)?,
             norm_eps: (1e-6 * inv_scale * inv_scale) as f32,
             norm: params.take("norm.weight")?,
             key_heads: config.delta_key_heads,
@@ -506,8 +515,8 @@ impl GatedDelta {
         let k = k.reshape(&[batch, length, self.key_heads, self.key_dim])?;
         let v = v.reshape(&[batch, length, self.value_heads, self.value_dim])?;
 
-        let q = rms_norm(&q, None, self.norm_eps)?.mul(&self.q_scale)?;
-        let k = rms_norm(&k, None, self.norm_eps)?.mul(&self.k_scale)?;
+        let q = rms_norm(&q, Some(&self.q_scale), self.norm_eps)?;
+        let k = rms_norm(&k, Some(&self.k_scale), self.norm_eps)?;
 
         // how much of the memory stays, in (0, 1): exp(-exp(A_log) * softplus(a + dt_bias))
         let stay = fused(&self.fused.stay, &[&a, &self.dt_bias, &self.zero, &self.fade])?;
@@ -644,7 +653,7 @@ impl Layer {
     fn load(params: &Params, index: i32, config: &Config, fused: &Fused) -> Result<Layer> {
         let mixer = match config.is_delta(index) {
             true => Mixer::Delta(GatedDelta::load(&params.sub("linear_attn"), config, fused)?),
-            false => Mixer::Attention(Attention::load(&params.sub("self_attn"), config)?),
+            false => Mixer::Attention(Attention::load(&params.sub("self_attn"), config, fused)?),
         };
         Ok(Layer {
             mixer,
