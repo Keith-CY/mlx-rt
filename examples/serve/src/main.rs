@@ -6,7 +6,7 @@
 //!              [--max-sequences 16] [--block-size 32]
 //!              [--memory-budget <GiB>] [--prefix-cache <GiB>] [--mlx-cache <GiB>]
 //!              [--snapshot-every 16] [--snapshot-cache <GiB>] [--step-ms 300] [--prompt-share even]
-//!              [--kv-bits 8] [--kv-group-size 64]
+//!              [--together-ms 20] [--kv-bits 8] [--kv-group-size 64]
 //! ```
 //!
 //! The model directory is a Qwen3.5 checkpoint in MLX's format (`mlx-community/Qwen3.5-9B-4bit`
@@ -41,7 +41,8 @@
 //! [`ChunkSize::Target`]): what a decoding sequence waits for its next token while prompts are
 //! read beside it. `--prompt-share` is how the prompt tokens of a step are shared among the
 //! prompts waiting together ([`BatcherOptions::prompt_share`]): `even` (the default) or `shortest`
-//! (the shortest rest first).
+//! (the shortest rest first). `--together-ms` is how close in time prompts submitted together are,
+//! to finish together ([`BatcherOptions::together`]; 0 for none).
 //!
 //! Endpoints: `GET /v1/models`, `POST /v1/completions`, `POST /v1/chat/completions`, `GET
 //! /health`, `GET /v1/stats` with the batcher's counters (blocks, bytes of the pools) and MLX's
@@ -102,6 +103,7 @@ struct Options {
     prompt_share: PromptShare,
     /// Keys and values packed in 8 bits
     kv_quantization: Option<Quantization>,
+    together: Duration,
 }
 
 const GIB: f64 = (1u64 << 30) as f64;
@@ -139,6 +141,7 @@ fn options() -> Result<Options, Failure> {
         step: ChunkSize::default(),
         prompt_share: PromptShare::default(),
         kv_quantization: None,
+        together: BatcherOptions::default().together,
     };
     let (mut kv_bits, mut kv_group_size) = (None, 64);
     let (mut budget, mut prefix, mut mlx_cache) = (None, None, None);
@@ -206,6 +209,7 @@ fn options() -> Result<Options, Failure> {
                     .filter(|g| [32, 64, 128].contains(g))
                     .ok_or("--kv-group-size is 32, 64 or 128")?
             }
+            "--together-ms" => parsed.together = Duration::from_millis(value()?.parse()?),
             other => return Err(format!("unknown argument {other}; see the top of src/main.rs").into()),
         }
     }
@@ -296,6 +300,7 @@ fn run() -> Result<(), Failure> {
             kv_quantization: options.kv_quantization,
             fit_mlx_cache: options.mlx_cache_steps,
             fit_steps: options.fit_steps,
+            together: options.together,
             ..Default::default()
         },
     )?;

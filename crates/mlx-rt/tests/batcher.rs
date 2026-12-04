@@ -312,6 +312,63 @@ fn prompts_that_arrive_together_are_read_together() {
     }
 }
 
+/// [`Summing`] whose first step waits until the test lets it go: requests submitted meanwhile
+/// come after the first request's first piece was read.
+struct Held {
+    first: Mutex<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
+}
+
+impl BatchModel for Held {
+    fn layers(&self) -> Vec<LayerCache> {
+        Summing { peaked: true }.layers()
+    }
+
+    fn fingerprint(&self) -> [u8; 16] {
+        [9; 16]
+    }
+
+    fn forward(&self, cx: &mut Cx<'_>, batch: &Batch, cache: &mut CacheView<'_>) -> Result<Array> {
+        if let Some((started, go)) = self.first.lock().unwrap().take() {
+            started.send(()).unwrap();
+            go.recv().unwrap();
+        }
+        Summing { peaked: true }.forward(cx, batch, cache)
+    }
+}
+
+#[test]
+fn prompts_submitted_together_finish_together() {
+    for together in [Duration::from_secs(60), Duration::ZERO] {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let hook = FirstSample { steps: 0, seen: seen.clone() };
+        let (started, on_start) = std::sync::mpsc::channel();
+        let (go, on_go) = std::sync::mpsc::channel();
+        let worker = Worker::spawn("batcher").unwrap();
+        let model = worker.own(move || Ok(Held { first: Mutex::new(Some((started, on_go))) })).unwrap();
+        let options = BatcherOptions { step: ChunkSize::Fixed(64), together, hook: Some(Box::new(hook)), ..small() };
+        let handle = Batcher::spawn(&worker, model, options).unwrap();
+        // the first request's first piece is read before the other three come
+        let prompts: Vec<Vec<u32>> = (0..4).map(|i| prompt(256, 30 + i)).collect();
+        let mut generations = vec![handle.submit(Request::new(prompts[0].clone(), 3)).unwrap()];
+        on_start.recv().unwrap();
+        generations.extend(prompts[1..].iter().map(|p| handle.submit(Request::new(p.clone(), 3)).unwrap()));
+        go.send(()).unwrap();
+        let ids: Vec<u64> = generations.iter().map(|g| g.id()).collect();
+        for (tokens, generation) in prompts.iter().zip(generations) {
+            assert_eq!(generation.map(|t| t.unwrap()).collect::<Vec<_>>(), expected(tokens, 3, None));
+        }
+        let seen = seen.lock().unwrap().clone();
+        let steps: Vec<u64> = ids.iter().map(|id| seen.iter().find(|(r, _)| r == id).unwrap().1).collect();
+        if together > Duration::ZERO {
+            // read at one pace from the second step on: all four sample first in the same step
+            assert!(steps.iter().all(|&s| s == steps[0]), "{steps:?}");
+        } else {
+            // a piece ahead of the others, the first samples first and decodes while they are read
+            assert!(steps[1..].iter().all(|&s| s > steps[0]), "{steps:?}");
+        }
+    }
+}
+
 #[test]
 fn the_batcher_takes_the_priority_of_its_most_urgent_request() {
     let (worker, handle) = start(small());

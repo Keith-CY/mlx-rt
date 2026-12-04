@@ -127,7 +127,7 @@ Each line against the better of the other two servers, as the design defines win
 | Single-stream prefill | ≥ 0.98 × | 1098 against 1098 (swift): 1.00 × (second run 1087: 0.99 ×; earlier runs 1049 and 1154: 0.96 × and 1.05 ×) | met in both runs of this session |
 | Time to first token under concurrency, p95 | ≤ 0.5 × and under 1 s | 872 ms against 24489 ms (mlx-lm): 0.04 × | met |
 | Throughput at 4 clients | ≥ 1.0 × | 71.3 against 68.3 (mlx-lm): 1.04 × | met |
-| Throughput at 8 clients | ≥ 1.15 ×, time per output token ≤ 1.0 × | 107.5 against 93.0 (mlx-lm) in one session: 1.16 ×, with [prompts read together](#8-clients-prompts-that-arrive-together-read-together) (main in the same session 104.6: 1.12 ×; the run in the table above 104.0 against 91.5: 1.14 ×); 51.2 ms against 47.2 ms: 1.08 × (main 66.5 ms: 1.41 ×; the run above 67.1 against 45.7 ms: 1.47 ×) | tokens per second met, time per output token missed |
+| Throughput at 8 clients | ≥ 1.15 ×, time per output token ≤ 1.0 × | Time per output token at the 95th percentile: 46.9 and 46.8 ms against 47.9 ms (mlx-lm) in one session, 0.98 ×, with [prompts submitted together read at one pace](#8-clients-prompts-that-arrive-together-read-together) (51.6 ms without it, 1.08 ×; main 66.5 ms in an earlier session, 1.41 ×; the run in the table above 67.1 against 45.7 ms, 1.47 ×). Tokens per second: 107.5 against 93.0 in one session, 1.16 ×, with prompts read together; in the later session 103.5 and 100.5 against 92.8, 1.12 × and 1.08 × (104.0 and 103.6 without the pacing, 1.12 ×; main in the first session 104.6, 1.12 ×; the run above 104.0 against 91.5, 1.14 ×) | time per output token met; tokens per second met in one session, missed in the next |
 | Prefix reuse | turn 4 ≤ 0.2 × its cold time, and no slower than the others | 0.08 ×; 178 ms against 158 ms (mlx-lm) | half met: the ratio, not the absolute time |
 | Vision (Gemma 4) | time to first token ≤ 1.0 × | not measured | missed |
 | Peak memory | ≤ 1.0 ×, and the KV cache within 10 % of the bytes of its tokens | 7.16 GiB (second run 7.14) against 12.16 (mlx-lm; 12.44 in its second session): 0.59 ×, met; against 5.96 (swift, one request at a time): 1.20 ×, missed. Pool: 1.00 × the bytes of the run's tokens, all of its blocks held by the running requests, met | missed against swift only |
@@ -143,15 +143,18 @@ What the misses come from, as far as measured:
   step ahead with the KV pools among what it evaluated, so the next step copied the pools instead
   of writing into them, 0.8 ms of every token with serve's pools. See
   [Decode](#decode-a-step-sent-ahead-copied-the-kv-pools).
-- **8 clients** (time per output token 1.47 × in the run above; 1.08 × since, and tokens per
-  second met): serve read the prompts of a step shortest rest first, so of the eight prompts of a
-  run, which arrive together, the first one read decoded while the other seven were read beside
-  it, and its time per output token counted all of that reading, however it was cut (with steps
-  of 150 ms the 95th percentile was 70.0 ms, 67.6 at 300 ms:
+- **8 clients** (time per output token 1.47 × in the run above, 0.98 × since; tokens per second
+  1.14 × in the run above, 1.16 × in one session since and 1.08 × to 1.12 × in the next): serve
+  read the prompts of a step shortest rest first, so of the eight prompts of a run, which arrive
+  together, the first one read decoded while the other seven were read beside it, and its time
+  per output token counted all of that reading, however it was cut (with steps of 150 ms the
+  95th percentile was 70.0 ms, 67.6 at 300 ms:
   [`bench/memory/serve-step-150ms.json`](bench/memory/serve-step-150ms.json)). They are now
-  shared evenly and read together, the pieces of one length batched in the gated delta layers.
-  What is left is the request that comes first, whose first piece is read before the others
-  arrive. See [8 clients](#8-clients-prompts-that-arrive-together-read-together).
+  shared evenly and read together, the pieces of one length batched in the gated delta layers,
+  and prompts submitted within 20 ms of each other are read at one pace, so that the first of
+  them finishes reading with the others. What is left is tokens per second, which the same code
+  met in one session and missed in the next, cause not found. See
+  [8 clients](#8-clients-prompts-that-arrive-together-read-together).
 - **Peak memory against swift** (1.20 ×): the Swift server holds one request at a time, and its
   5.96 GiB are the weights and one sequence. At 8 clients serve holds the weights (4.7 GiB), the KV
   of the eight sequences (0.63 GiB for their 10,240 tokens) and their state slots (0.39 GiB), the
@@ -518,6 +521,43 @@ first piece is read before the other seven arrive; it stays a piece ahead, finis
 step or two before them and decodes in the steps that finish theirs. At 4 clients the time per
 output token is 1.00 × mlx-lm's (41.6 against 41.4 ms).
 
+**The request that comes first.** Waiting a moment for the requests that arrive with the first
+would cost that moment to every request that comes alone (workload 4's turns, workload 2's short
+request). Instead, prompts at one priority submitted within 20 ms of each other
+(`BatcherOptions::together`, `--together-ms`), and at most two steps' tokens apart, are read at
+one pace: in every step each takes the same part of its rest, the number of steps set from their
+rests and their part of the step's budget, so they finish reading in the same step and start
+decoding together. The first request still has its first piece read alone; it is then read more
+slowly than the others until they finish together. A request that comes alone is read as before.
+
+A later session, the same machine, workload 3 five runs each: the same build with
+`--together-ms 20` (the default) and `--together-ms 0` (as before) in turn, and mlx-lm:
+
+| Measure | at one pace, two runs | as before, two runs | mlx-lm |
+|---|---:|---:|---:|
+| 3. 4 clients, output tok/s (median) | 73.1, 70.6 | 70.5, 54.1 \* | 65.3 |
+| 3. 4 clients, time per output token, ms (p95) | 40.6, 42.3 | 44.8, 62.7 \* | 43.0 |
+| 3. 8 clients, output tok/s (median) | 103.5, 100.5 | 104.0, 103.6 | 92.8 |
+| 3. 8 clients, time per output token, ms (median) | 46.2, 46.6 | 46.5, 46.7 | 47.8 |
+| 3. 8 clients, time per output token, ms (p95) | 46.9, 46.8 | 51.6, 70.2 \* | 47.9 |
+| 3. 8 clients, the slowest stream of a run, ms | 46.1 to 46.9 | 49.3 to 52.2 \* | 47.8 to 47.9 |
+| 3. peak footprint at 8 clients, GiB | 6.78, 7.04 | 7.04, 7.13 | 12.43 |
+
+\* The second run as before was slowed by a file copy to the machine during its last three runs
+at 4 clients (48.7 to 54.1 tok/s, the first two 73.2 and 71.3) and its first run at 8 clients
+(70.1 tok/s, every stream above 69 ms); its other runs at 8 clients read as the first run's.
+
+With the pacing every stream of a run takes the same time per output token, to 0.1 ms: the
+95th percentile is 46.9 and 46.8 ms against mlx-lm's 47.9, 0.98 ×, met (as before 51.6 ms,
+1.08 ×, the slowest stream of each run 49.3 to 52.2 ms). Workload 2's short request, which comes
+alone, is read at once: 538 ms at the median and 796 ms at the 95th percentile in a run with the
+pacing.
+
+Tokens per second at 8 clients is short of 1.15 × in this session with either setting: 1.12 ×
+and 1.08 × at one pace, 1.12 × as before. The same code as before read 107.5 tok/s in the
+session above and 104.0 and 103.6 in this one, with mlx-lm at 93.0 and 92.8: the threshold lies
+between the two sessions, and what moved serve's rate between them is not found.
+
 Without HTTP (`serve_bench`, the same kind of prompts through the batcher alone):
 
 | Requests | main | decode change | even share | even share, batched |
@@ -542,14 +582,14 @@ Files: [`clients-8/`](bench/clients-8/).
 ```sh
 mlx-rt-serve --model <dir> --port <port>                          # the even share (the default)
 mlx-rt-serve --model <dir> --port <port> --prompt-share shortest  # the shortest rest first
+mlx-rt-serve --model <dir> --port <port> --together-ms 0          # prompts submitted together not paced
 serve_bench <dir> throughput    # cargo build --profile size -p qwen35 --bin serve_bench
 ```
 
 ## Open questions
 
-- The time per output token at 8 clients, the request that comes first: a step that waits a
-  moment for the requests that arrive with it would let all of them start together, at the cost
-  of that moment for a request that comes alone.
+- Tokens per second at 8 clients between sessions: the same code read 107.5 tok/s in one session
+  and 104.0 in another, mlx-lm 93.0 and 92.8; the threshold, 1.15 ×, lies between them.
 - The prefix cache's default share (a 32nd of the budget now): workload 4 does not see the
   difference from an eighth; what it costs a server with many conversations open is not measured.
   And whether to count the snapshots of a hybrid model apart from its blocks.

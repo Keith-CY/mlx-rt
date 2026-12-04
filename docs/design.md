@@ -1604,6 +1604,13 @@ by 10's upgrade job).
     1.12 times), and 51.2 ms at the 95th percentile of time per output token, 1.08 times (main
     1.41 times), still missed: 35 of 40 streams are below mlx-lm's, and one per run, the request
     that reached the batcher first, decodes in the steps that finish the others' prompts.
+    Prompts at one priority submitted within 20 ms of each other (`BatcherOptions::together`,
+    `--together-ms`) are now read at one pace, the same part of each one's rest in every step, so
+    that the first of them finishes reading with the others. In a later session every stream of a
+    run took the same time per output token: 46.9 and 46.8 ms at the 95th percentile against
+    mlx-lm's 47.9, 0.98 times, met (51.6 ms without the pacing, 1.08 times); tokens per second
+    1.12 and 1.08 times (1.12 times without the pacing), short of 1.15 in that session though the
+    same code met it in the first, cause not found.
   - Not done: the Gemma 4 model with vision (workload 5) and its gate; the second machine (Max
     or Ultra).
 
