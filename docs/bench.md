@@ -118,7 +118,7 @@ Each line against the better of the other two servers, as the design defines win
 | Single-stream prefill | ≥ 0.98 × | 1049 against 1098 (swift): 0.96 × (first run after the changes 1154: 1.05 ×) | met in one run of two |
 | Time to first token under concurrency, p95 | ≤ 0.5 × and under 1 s | 895 ms against 24489 ms (mlx-lm): 0.04 × | met |
 | Throughput at 4 clients | ≥ 1.0 × | 70.2 against 68.3 (mlx-lm): 1.03 × | met |
-| Throughput at 8 clients | ≥ 1.15 ×, time per output token ≤ 1.0 × | 103.1 against 91.5: 1.13 × (against mlx-lm's 94.6 of the same session: 1.09 ×); 67.6 ms against 45.7 ms: 1.48 × (47.2 ms: 1.43 ×). Built without MLX's CPU backend, as serve is now, 1.4 % less (see [Size](#size-without-mlxs-cpu-backend)) | missed |
+| Throughput at 8 clients | ≥ 1.15 ×, time per output token ≤ 1.0 × | 103.1 against 91.5: 1.13 × (against mlx-lm's 94.6 of the same session: 1.09 ×); 67.6 ms against 45.7 ms: 1.48 × (47.2 ms: 1.43 ×). Built without MLX's CPU backend, as serve is now, 1.2 % less (see [Size](#size-without-mlxs-cpu-backend)) | missed |
 | Prefix reuse | turn 4 ≤ 0.2 × its cold time, and no slower than the others | 0.08 ×; 175 ms against 158 ms (mlx-lm) | half met: the ratio, not the absolute time |
 | Vision (Gemma 4) | time to first token ≤ 1.0 × | not measured | missed |
 | Peak memory | ≤ 1.0 ×, and the KV cache within 10 % of the bytes of its tokens | 10.41 GiB against 12.16 (mlx-lm; 12.44 in the same session): 0.86 ×, met; against 5.96 (swift, one request at a time): 1.75 ×, missed. Pool: 1.00 × the blocks holding tokens, 2.5 × the bytes of the run's tokens | missed against swift and in the KV clause |
@@ -189,7 +189,7 @@ two full runs), and mlx-lm 0.32.2 for workloads 3 and 4 between them.
 | 3. 8 clients, time per output token, ms (p95) | 68.2 | 67.6 | 67.6 | 47.2 |
 | 3. 4 clients, output tok/s (median) | 69.0 | 70.3 | 70.2 | 67.6 |
 | 4. turn 4 time to first token, ms (median) | 177 | 176 | 175 | 159 |
-| 4. turn 4 / cold (median) | 0.08 | 0.08 | 0.08 | 0.06 |
+| 4. turn 4 / cold (median) | 0.08 | 0.08 | 0.08 | 0.08 | 0.06 |
 | 1. decode, tok/s (median) | 30.4 | 30.8 | 30.2 | – |
 | 1. prefill of 4096 tokens, tok/s (median) | 1100 | 1154 | 1049 | – |
 | 2. time to first token of the short request, ms (p95) | 894 | 798 | 895 | – |
@@ -270,25 +270,25 @@ lost:
 - 96 greedy tokens to four other prompts, and the first again from the prefix cache, are the same
   bytes with and without it;
 - the benchmark on the same machine (Apple M6 32 GB), in one session, both built with the `size`
-  profile: three runs with the backend (5fd7fe6) and two without
+  profile: four runs with the backend (5fd7fe6) and two without
   ([`bench/size/`](bench/size/)).
 
-| Measure (serve) | with, run 1 | run 2 | run 3 | without, run 1 | run 2 |
-|---|---:|---:|---:|---:|---:|
-| 1. decode, tok/s (median) | 30.8 | 30.3 | 30.3 | 30.5 | 30.3 |
-| 1. prefill of 4096 tokens, tok/s (median) | 1152 | 1095 | 1094 | 1153 | 1100 |
-| 2. time to first token of the short request, ms (p95) | 798 | 910 | 926 | 767 | 917 |
-| 3. 4 clients, output tok/s (median) | 70.3 | 69.3 | 69.2 | 69.6 | 69.0 |
-| 3. 8 clients, output tok/s (median) | 103.1 | 103.1 | 102.7 | 101.4 | 101.7 |
-| 3. 8 clients, time per output token, ms (p95) | 67.6 | 67.6 | 67.9 | 68.6 | 68.7 |
-| 3. peak footprint at 8 clients, GiB | 10.42 | 10.42 | 10.42 | 10.42 | 10.42 |
-| 4. turn 4 time to first token, ms (median) | 176 | 176 | 176 | 176 | 176 |
-| 4. turn 4 / cold (median) | 0.08 | 0.08 | 0.08 | 0.08 | 0.08 |
-| start-up to the first token, s | 0.62 | 0.68 | 0.67 | 0.65 | 0.65 |
+| Measure (serve) | with, run 1 | run 2 | run 3 | run 4 | without, run 1 | run 2 |
+|---|---:|---:|---:|---:|---:|---:|
+| 1. decode, tok/s (median) | 30.8 | 30.3 | 30.3 | 30.3 | 30.5 | 30.3 |
+| 1. prefill of 4096 tokens, tok/s (median) | 1152 | 1095 | 1094 | 1093 | 1153 | 1100 |
+| 2. time to first token of the short request, ms (p95) | 798 | 910 | 926 | 929 | 767 | 917 |
+| 3. 4 clients, output tok/s (median) | 70.3 | 69.3 | 69.2 | 69.2 | 69.6 | 69.0 |
+| 3. 8 clients, output tok/s (median) | 103.1 | 103.1 | 102.7 | 102.4 | 101.4 | 101.7 |
+| 3. 8 clients, time per output token, ms (p95) | 67.6 | 67.6 | 67.9 | 68.2 | 68.6 | 68.7 |
+| 3. peak footprint at 8 clients, GiB | 10.42 | 10.42 | 10.42 | 10.41 | 10.42 | 10.42 |
+| 4. turn 4 time to first token, ms (median) | 176 | 176 | 176 | 176 | 176 | 176 |
+| 4. turn 4 / cold (median) | 0.08 | 0.08 | 0.08 | 0.08 | 0.08 | 0.08 |
+| start-up to the first token, s | 0.62 | 0.68 | 0.67 | 0.66 | 0.65 | 0.65 |
 
 Every line is within the spread of the runs but the two at 8 clients: there the build without
-the backend read 101.4 and 101.7 tok/s against 102.7 to 103.1 (1.4 % less), and 68.6 and 68.7 ms
-of time per output token against 67.6 to 67.9. What causes it is not found: the model computes the
+the backend read 101.4 and 101.7 tok/s against 102.4 to 103.1 (1.2 % less on average), and 68.6
+and 68.7 ms of time per output token against 67.6 to 68.2. What causes it is not found: the model computes the
 same, on the GPU, in both builds. It is what the size costs, as measured.
 
 ```sh
@@ -306,6 +306,6 @@ py/bin/python tools/bench/bench.py gate --model <dir> --out res-gate \
   their time to first token, which workload 2 measures.
 - The prefix cache's default share (an eighth of the budget): what it costs workload 4 when
   smaller, and whether to count the snapshots of a hybrid model apart from its blocks.
-- Why serve without MLX's CPU backend reads 1.4 % less at 8 clients (above), when nothing it
+- Why serve without MLX's CPU backend reads 1.2 % less at 8 clients (above), when nothing it
   computes moves between the CPU and the GPU.
 - The Max or Ultra machine, and the Gemma 4 workload.

@@ -1571,8 +1571,8 @@ by 10's upgrade job).
     source and toolchain), 0.38 times the Swift server's and 0.030 times mlx-lm's environment, met;
     with the backend, 0.73 and 0.057 times. Without it serve passes the correctness gate with the
     same answers as with it and gives the same greedy answers elsewhere; its benchmark lines are
-    within the run-to-run spread but throughput at 8 clients, 1.4 % lower in both of its runs
-    (101.4 and 101.7 tok/s against 102.7 to 103.1), cause not found.
+    within the run-to-run spread but throughput at 8 clients, 1.2 % lower on average (101.4 and
+    101.7 tok/s in its two runs against 102.4 to 103.1 in four with the backend), cause not found.
   - Not done: the Gemma 4 model with vision (workload 5) and its gate; the second machine (Max
     or Ultra).
 
