@@ -228,8 +228,10 @@ fn image_url(file: &str) -> Value {
 
 #[test]
 fn images_go_to_the_vision_tower() {
-    // blocks of 8 tokens, so that the short prompts fill some
-    let server = start_model(GEMMA, GEMMA_TEXT, &["--block-size", "8"]);
+    // blocks of 16 tokens: the first holds the text before the image (4 tokens: the begin, the
+    // turn, the role and the image's begin token) and the image's 12, so it ends where the image's
+    // span ends and can be taken again by a later request (a block ending inside the span could not)
+    let server = start_model(GEMMA, GEMMA_TEXT, &["--block-size", "16"]);
     let ask = |content: Value| json!({"messages": [{"role": "user", "content": content}], "max_tokens": 6, "temperature": 0, "ignore_eos": true});
     let question = json!({"type": "text", "text": "what is in this picture ?"});
 
@@ -242,10 +244,10 @@ fn images_go_to_the_vision_tower() {
     let added = first["usage"]["prompt_tokens"].as_u64().unwrap() - plain["usage"]["prompt_tokens"].as_u64().unwrap();
     assert_eq!(added, 14);
     assert_eq!(first["usage"]["completion_tokens"], 6);
-    // the same answer again (greedy), from the cached blocks of the image's tokens this time
+    // the same answer again (greedy), from the cached block of the image's tokens this time
     let (_, second) = post(&server, "/v1/chat/completions", ask(json!([image_url("picture.png"), question])));
     assert_eq!(first["choices"][0]["message"], second["choices"][0]["message"]);
-    assert!(second["usage"]["prompt_tokens_details"]["cached_tokens"].as_u64().unwrap() > 0, "{second}");
+    assert_eq!(second["usage"]["prompt_tokens_details"]["cached_tokens"], 16, "{second}");
 
     // another image: its own blocks, and streamed
     let events = events(
