@@ -5,7 +5,7 @@
 //! mlx-rt-serve --model <directory> [--host 127.0.0.1] [--port 8080] [--name <model id>]
 //!              [--max-sequences 16] [--block-size 32]
 //!              [--memory-budget <GiB>] [--prefix-cache <GiB>] [--mlx-cache <GiB>]
-//!              [--snapshot-every 16] [--step-ms 300]
+//!              [--snapshot-every 16] [--step-ms 300] [--prompt-share even]
 //! ```
 //!
 //! The model directory is a Qwen3.5 checkpoint in MLX's format (`mlx-community/Qwen3.5-9B-4bit`
@@ -28,7 +28,9 @@
 //!
 //! `--step-ms` is the time a step that reads prompts aims at (the batcher's
 //! [`ChunkSize::Target`]): what a decoding sequence waits for its next token while prompts are
-//! read beside it.
+//! read beside it. `--prompt-share` is how the prompt tokens of a step are shared among the
+//! prompts waiting together ([`BatcherOptions::prompt_share`]): `even` (the default) or `shortest`
+//! (the shortest rest first).
 //!
 //! Endpoints: `GET /v1/models`, `POST /v1/completions`, `POST /v1/chat/completions`, `GET
 //! /health`, and `GET /v1/stats` with the batcher's counters (blocks, bytes of the pools). Both generation endpoints stream with `"stream": true` (server-sent events, ended by
@@ -48,7 +50,9 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use mlx_rt::serve::{BatchHandle, Batcher, BatcherOptions, Finish, MemoryBudget, Request as Generate, Sampling};
+use mlx_rt::serve::{
+    BatchHandle, Batcher, BatcherOptions, Finish, MemoryBudget, PromptShare, Request as Generate, Sampling,
+};
 use mlx_rt::{load_safetensors, memory, ChunkSize, Error, Parameters, Params, Priority, QuantizationConfig, Worker};
 use qwen35::model::{Config, Model};
 use qwen35::served::Served;
@@ -74,6 +78,7 @@ struct Options {
     /// Blocks between snapshots of the state inside a prompt; `None` for prompt ends only
     snapshot_every: Option<i32>,
     step: ChunkSize,
+    prompt_share: PromptShare,
 }
 
 const GIB: f64 = (1u64 << 30) as f64;
@@ -106,6 +111,7 @@ fn options() -> Result<Options, Failure> {
         mlx_cache: None,
         snapshot_every: BatcherOptions::default().snapshot_every,
         step: ChunkSize::default(),
+        prompt_share: PromptShare::default(),
     };
     let (mut budget, mut prefix, mut mlx_cache) = (None, None, None);
     let mut args = std::env::args().skip(1);
@@ -138,6 +144,13 @@ fn options() -> Result<Options, Failure> {
                 // the default's chunks of 128 to 2048 tokens, with another time
                 let step = Duration::from_millis(ms.max(1));
                 parsed.step = ChunkSize::Target { step, min: 128, max: 2048 };
+            }
+            "--prompt-share" => {
+                parsed.prompt_share = match value()?.as_str() {
+                    "even" => PromptShare::Even,
+                    "shortest" => PromptShare::ShortestFirst,
+                    _ => return Err("--prompt-share is even or shortest".into()),
+                }
             }
             other => return Err(format!("unknown argument {other}; see the top of src/main.rs").into()),
         }
@@ -223,6 +236,7 @@ fn run() -> Result<(), Failure> {
             cache_limit: options.prefix_cache,
             snapshot_every: options.snapshot_every,
             step: options.step,
+            prompt_share: options.prompt_share,
             ..Default::default()
         },
     )?;

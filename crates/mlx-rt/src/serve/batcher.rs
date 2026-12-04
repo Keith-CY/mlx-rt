@@ -139,6 +139,9 @@ pub struct BatcherOptions {
     /// Whether decoding sequences and prompt chunks go through one forward pass (the default) or
     /// two
     pub mixed: bool,
+    /// How a step's prompt tokens are shared among the prompts waiting at one priority:
+    /// [`PromptShare::Even`] by default
+    pub prompt_share: PromptShare,
     pub hook: Option<Box<dyn LogitsHook>>,
     /// The budget the pools, the cached prefixes and the weights are counted in. With one, the
     /// pools grow only as far as it grants, the batcher gives cached blocks back (and preempts, when
@@ -167,12 +170,29 @@ impl Default for BatcherOptions {
             max_blocks: 16384,
             snapshot_every: Some(16),
             mixed: true,
+            prompt_share: PromptShare::default(),
             hook: None,
             budget: None,
             cache_limit: None,
             disk: None,
         }
     }
+}
+
+/// How the prompt tokens of a step ([`BatcherOptions::step`]) are shared among the prompts that
+/// wait at one priority. Prompts of a more urgent priority are served first either way.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PromptShare {
+    /// Evenly: each gets an equal share, and what a short prompt does not need goes to the
+    /// others. A prompt whose rest is at most twice its share is read to its end at once, so a
+    /// short request is not held behind long ones. Prompts that arrive together are read
+    /// together, finish together and decode together: none of them decodes for long in steps
+    /// that read the others' prompts, which is what makes its time per output token long.
+    #[default]
+    Even,
+    /// The shortest rest first, with all the tokens it can take: the first prompts finish
+    /// sooner, and then decode in steps that also read the prompts behind them.
+    ShortestFirst,
 }
 
 /// How a generation ended.
@@ -499,6 +519,7 @@ struct Engine {
     max_blocks: u32,
     snapshot_every: Option<i32>,
     mixed: bool,
+    prompt_share: PromptShare,
     hook: Option<Box<dyn LogitsHook>>,
     fingerprint: [u8; 16],
     has_state: bool,
@@ -618,6 +639,7 @@ impl Engine {
             max_blocks: options.max_blocks.max(options.blocks),
             snapshot_every: options.snapshot_every.filter(|&n| n > 0),
             mixed: options.mixed,
+            prompt_share: options.prompt_share,
             hook: options.hook,
             fingerprint: model.fingerprint(),
             has_state,
@@ -1044,7 +1066,9 @@ impl Engine {
         }
         // Prompts by priority; within one, the shortest remainder first, so that a short prompt is
         // not held behind a long one of the same priority; but a prompt passed over `MAX_YIELDS`
-        // steps in a row goes first among its priority.
+        // steps in a row goes first among its priority. With `PromptShare::Even` the shortest
+        // first is also the order in which an even share is handed out: what one does not take
+        // is shared by those after it.
         let mut order: Vec<((usize, bool, usize, u64), u64)> = self
             .running
             .iter()
@@ -1067,7 +1091,18 @@ impl Engine {
                 continue;
             }
             let rest = sequence.tokens.len() - sequence.cached;
-            let mut n = rest.min(budget);
+            let mut n = match self.prompt_share {
+                PromptShare::ShortestFirst => rest.min(budget),
+                PromptShare::Even => {
+                    // this one and those after it at its priority
+                    let sharing = order[k..].iter().filter(|(line, _)| *line == order[k].0).count();
+                    let share = budget.div_ceil(sharing.max(1));
+                    match rest <= 2 * share {
+                        true => rest.min(budget),
+                        false => share,
+                    }
+                }
+            };
             let end = sequence.cached + n;
             // a media span is read in one piece
             if let Some(span_end) = sequence.media_end(end) {

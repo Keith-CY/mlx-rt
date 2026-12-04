@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use mlx_rt::serve::{
     Attend, Batch, BatchHandle, BatchModel, Batcher, BatcherOptions, CacheView, DiskTier, Finish, Grant, HookRow,
-    LayerCache, Level, LogitsHook, MemoryBudget, Pressure, Request, Sampling,
+    LayerCache, Level, LogitsHook, MemoryBudget, Pressure, PromptShare, Request, Sampling,
 };
 use mlx_rt::{Array, ChunkSize, Cx, Dtype, Priority, Result, Step, Worker};
 
@@ -275,6 +275,44 @@ fn prompts_are_read_most_urgent_first() {
 }
 
 #[test]
+fn prompts_that_arrive_together_are_read_together() {
+    for share in [PromptShare::Even, PromptShare::ShortestFirst] {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let hook = FirstSample { steps: 0, seen: seen.clone() };
+        let worker = Worker::spawn("batcher").unwrap();
+        let model = worker.own(|| Ok(Summing { peaked: true })).unwrap();
+        // hold the worker so that every request is there at the batcher's first step
+        let gate = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let held = gate.clone();
+        let blocker = worker.spawn_task(Priority::Interactive, move |_| {
+            held.wait();
+            std::thread::sleep(Duration::from_millis(50));
+            Ok(Step::Done(()))
+        });
+        gate.wait();
+        let options =
+            BatcherOptions { step: ChunkSize::Fixed(16), prompt_share: share, hook: Some(Box::new(hook)), ..small() };
+        let handle = Batcher::spawn(&worker, model, options).unwrap();
+        let prompts: Vec<Vec<u32>> = (0..4).map(|i| prompt(64, 20 + i)).collect();
+        let generations: Vec<_> = prompts.iter().map(|p| handle.submit(Request::new(p.clone(), 3)).unwrap()).collect();
+        let ids: Vec<u64> = generations.iter().map(|g| g.id()).collect();
+        for (tokens, generation) in prompts.iter().zip(generations) {
+            assert_eq!(generation.map(|t| t.unwrap()).collect::<Vec<_>>(), expected(tokens, 3, None));
+        }
+        blocker.wait().unwrap();
+        let seen = seen.lock().unwrap().clone();
+        let steps: Vec<u64> = ids.iter().map(|id| seen.iter().find(|(r, _)| r == id).unwrap().1).collect();
+        match share {
+            // four prompts of 64 tokens in steps of 16, a quarter of each step each: all four
+            // sample first in the same step
+            PromptShare::Even => assert!(steps.iter().all(|&s| s == steps[0]), "{steps:?}"),
+            // one after the other, each decoding while the next is read
+            PromptShare::ShortestFirst => assert!(steps.windows(2).all(|w| w[0] < w[1]), "{steps:?}"),
+        }
+    }
+}
+
+#[test]
 fn the_batcher_takes_the_priority_of_its_most_urgent_request() {
     let (worker, handle) = start(small());
     // Background: a task of Normal priority runs all its steps before the batcher's next one
@@ -481,7 +519,12 @@ fn a_short_prompt_goes_before_a_long_one_of_the_same_priority() {
 
 #[test]
 fn a_long_prompt_is_not_starved_by_short_ones() {
-    let options = BatcherOptions { step: ChunkSize::Fixed(16), max_blocks: 4096, ..small() };
+    let options = BatcherOptions {
+        step: ChunkSize::Fixed(16),
+        max_blocks: 4096,
+        prompt_share: PromptShare::ShortestFirst,
+        ..small()
+    };
     let (_worker, handle, seen) = recorded(options);
     let long_tokens = prompt(400, 1);
     let long = handle.submit(Request::new(long_tokens.clone(), 2)).unwrap();
