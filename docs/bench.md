@@ -476,3 +476,9 @@ py/bin/python tools/bench/bench.py gate --model <dir> --out res-gate \
 - Where serve loses time on Gemma 4: 115 ms of time to first token against the Swift server and
   15 % of decode speed against mlx-vlm's, on a model whose steps are many small operations
   (128 experts, a dense MLP beside them and eleven RMS norms in each of 30 layers).
+- Reusing a prompt with an image: a prefix hit never ends inside an image's tokens (it would
+  split the span that attends both ways), and the batcher names no block after the first one that
+  ends inside them. So a conversation about an image reads the image, and everything after it,
+  again at every turn, unless the image ends exactly at a block's end. Naming the blocks after the
+  span, with hits allowed to end only outside it, would keep them; not measured, since workload 5
+  sends a new image every time.
