@@ -128,7 +128,7 @@ Each line against the better of the other two servers, as the design defines win
 | Time to first token under concurrency, p95 | ≤ 0.5 × and under 1 s | 872 ms against 24489 ms (mlx-lm): 0.04 × | met |
 | Throughput at 4 clients | ≥ 1.0 × | 71.3 against 68.3 (mlx-lm): 1.04 × | met |
 | Throughput at 8 clients | ≥ 1.15 ×, time per output token ≤ 1.0 × | Time per output token at the 95th percentile: 46.9 and 46.8 ms against 47.9 ms (mlx-lm) in one session, 0.98 ×, with [prompts submitted together read at one pace](#8-clients-prompts-that-arrive-together-read-together) (51.6 ms without it, 1.08 ×; main 66.5 ms in an earlier session, 1.41 ×; the run in the table above 67.1 against 45.7 ms, 1.47 ×). Tokens per second: 107.5 against 93.0 in one session, 1.16 ×, with prompts read together; in the later session 103.5 and 100.5 against 92.8, 1.12 × and 1.08 × (104.0 and 103.6 without the pacing, 1.12 ×; main in the first session 104.6, 1.12 ×; the run above 104.0 against 91.5, 1.14 ×) | time per output token met; tokens per second met in one session, missed in the next |
-| Prefix reuse | turn 4 ≤ 0.2 × its cold time, and no slower than the others | 0.08 ×; 178 ms against 158 ms (mlx-lm) | half met: the ratio, not the absolute time |
+| Prefix reuse | turn 4 ≤ 0.2 × its cold time, and no slower than the others | 0.06 × and 133.4 ms against 159.7 ms (mlx-lm) in one session, 0.84 ×, with [the next turn resumed after the answer](#prefix-reuse-where-the-next-turn-resumes) (main in the same session 0.08 × and 178.8 ms, 1.12 ×; the run in the table above 0.08 × and 178 against 158 ms) | met |
 | Vision (Gemma 4) | time to first token ≤ 1.0 × | not measured | missed |
 | Peak memory | ≤ 1.0 ×, and the KV cache within 10 % of the bytes of its tokens | 7.16 GiB (second run 7.14) against 12.16 (mlx-lm; 12.44 in its second session): 0.59 ×, met; against 5.96 (swift, one request at a time): 1.20 ×, missed. Pool: 1.00 × the bytes of the run's tokens, all of its blocks held by the running requests, met | missed against swift only |
 | Size | ≤ 0.5 × the Swift server's, ≤ 0.1 × mlx-lm's environment | without MLX's CPU backend, as serve is built: 11.9 MB, 0.38 × and 0.030 ×; with it (the library's default features): 22.7 MB, 0.73 × and 0.057 × (the first run's build 0.74 × and 0.058 ×) | met without the CPU backend; with it, half met |
@@ -155,6 +155,12 @@ What the misses come from, as far as measured:
   them finishes reading with the others. What is left is tokens per second, which the same code
   met in one session and missed in the next, cause not found. See
   [8 clients](#8-clients-prompts-that-arrive-together-read-together).
+- **Prefix reuse in absolute time** (178 against 158 ms in the run above; met since): the fourth
+  turn resumed at the third prompt's last snapshot of the state, before the answer, and read the
+  rest in two passes, the batcher ending a piece at the snapshot it keeps inside it. A snapshot is
+  now kept inside a piece, and at the end of each block of generated tokens, so the turn resumes
+  after the answer and reads 100 tokens in one pass. See
+  [Prefix reuse](#prefix-reuse-where-the-next-turn-resumes).
 - **Peak memory against swift** (1.20 ×): the Swift server holds one request at a time, and its
   5.96 GiB are the weights and one sequence. At 8 clients serve holds the weights (4.7 GiB), the KV
   of the eight sequences (0.63 GiB for their 10,240 tokens) and their state slots (0.39 GiB), the
@@ -585,6 +591,65 @@ mlx-rt-serve --model <dir> --port <port> --prompt-share shortest  # the shortest
 mlx-rt-serve --model <dir> --port <port> --together-ms 0          # prompts submitted together not paced
 serve_bench <dir> throughput    # cargo build --profile size -p qwen35 --bin serve_bench
 ```
+
+## Prefix reuse: where the next turn resumes
+
+Workload 4 is one conversation of four turns; the fourth prompt, 2436 tokens, is the third turn's
+prompt, its answer (32 tokens) and a new user turn. Its line: turn 4's first token within 0.2 × of
+its cold time, and no later than the others' (mlx-lm 158 to 160 ms on this machine; the Swift
+server keeps no prefix).
+
+A model with state (Qwen3.5's gated delta layers) can resume a prefix only where the batcher kept
+a snapshot of that state: every 16 blocks of a prompt and at its last full block. Timed inside
+serve (a build that prints the times, one run of workload 4): at main turn 4 resumed at 2304, the
+end of the third prompt's last full block, and read the other 132 tokens in two passes, 128 and 4,
+because the batcher ended a piece at every point where it keeps a snapshot (here 2432, the end of
+the fourth prompt's last full block); the passes took 116 and 42 ms, and its first token came
+166 ms after the request.
+
+Two changes:
+
+- **A snapshot inside a piece** (`BatchModel::keeps_state_inside`, `Span::keep`,
+  `CacheView::keep_state`, `PagedCache::take_kept`): a model that can keep its state at positions
+  inside a piece is given them, and the batcher no longer ends a piece there. The Qwen3.5 example
+  runs the gated delta recurrence in parts at those positions and keeps its state and the
+  convolution's window at each. Turn 4 is read in one pass of 132 tokens; its first token comes
+  153 ms after the request. A pass costs about 42 ms however short (one of 4 tokens near that
+  position took 42 ms, one of 27 took 53), and its time rises in steps at multiples of 32
+  tokens: passes of 114, 123 and 128 tokens there took 117, 119 and 121 ms, one of 132 took 143.
+  One pass saves the second one's 42 ms, of which the 4 tokens past 128 take back 22.
+- **Snapshots of generated tokens**: where a decoding sequence's next token ends a block, the
+  batcher keeps a snapshot of its state there (in a step sent ahead too, read with its tokens),
+  in place of the one the sequence kept before in its generated tokens. Turn 4 resumes at 2336,
+  after the answer's last full block, and reads 100 tokens in one pass of 113 ms; its first token
+  comes 122 ms after the request.
+
+One session, the same machine, workloads 1 and 4, five runs each; main (2051f2e), the first change
+alone on main, the first change alone on the base of this one ([8 clients](#8-clients-prompts-that-arrive-together-read-together)
+before the pacing), both changes on that base, and mlx-lm:
+
+| Measure | main | first change, on main | first change | both | mlx-lm |
+|---|---:|---:|---:|---:|---:|
+| 4. turn 4 time to first token, ms (median) | 178.8, 178.7 | 164.7 \* | 165.4 \* | 133.4, 133.7 † \* | 159.7 |
+| 4. turn 4 / cold (median) | 0.080, 0.081 | 0.077 | 0.075 | 0.062, 0.061 | 0.062 |
+| 4. where turn 4 resumes; the passes that read the rest | 2304; 128, 4 | 2304; 132 | 2304; 132 | 2336; 100 | |
+| 1. decode, tok/s (median) | 30.0, 30.4 | 30.4 | 31.3 | 31.4 | |
+| 1. prefill of 4096 tokens, tok/s (median) | 1040, 1065 | 1090 | 1088 | 1096 | |
+
+\* A second run of each was slowed by a file copy to the machine: turn 4 279.6 ms (the first
+change on main), 202.1 (the first change) and 186.7 (both). † The build that prints the times.
+
+Turn 4 now comes 0.84 × as soon as mlx-lm's (133.4 against 159.7 ms) and at 0.06 × its cold time:
+the line is met on this machine. What is left of turn 4 is the pass of 100 tokens; the template
+and the new user turn are not known before the request.
+
+The correctness gate sends one request at a time, which resumes no prefix: the same answers as
+before. The batcher's tests check that a prefix resumes at a snapshot kept inside a piece, with
+steps sent ahead and without, and that the next turn resumes after the answer it continues; the
+Qwen3.5 example's batched tests check that prompts read with snapshots kept inside a chunk give
+the tokens they give alone, and that prefixes resume at those snapshots with the same tokens.
+
+Files: [`prefix/`](bench/prefix/).
 
 ## Open questions
 

@@ -1611,6 +1611,15 @@ by 10's upgrade job).
     mlx-lm's 47.9, 0.98 times, met (51.6 ms without the pacing, 1.08 times); tokens per second
     1.12 and 1.08 times (1.12 times without the pacing), short of 1.15 in that session though the
     same code met it in the first, cause not found.
+  - Prefix reuse: a model with state resumes only where the batcher kept a snapshot of it, and the
+    fourth turn of workload 4 resumed at the third prompt's last one, before the answer, and read
+    the other 132 tokens in two passes, the batcher ending a piece at the snapshot it kept inside
+    it. A model can now keep its state at positions inside a piece (`BatchModel::keeps_state_inside`,
+    `Span::keep`, `CacheView::keep_state`; the Qwen3.5 example does), and the batcher keeps a
+    snapshot at the end of each block of a decoding sequence's generated tokens, replacing the one
+    before it, so the next turn resumes after the answer: 100 tokens in one pass. Turn 4 133.4 ms
+    against mlx-lm's 159.7 in one session, 0.84 times, and 0.06 times its cold time, met (main
+    178.8 ms, 1.12 times); a pass of 132 tokens took 143 ms where one of 128 took 121.
   - Not done: the Gemma 4 model with vision (workload 5) and its gate; the second machine (Max
     or Ultra).
 
