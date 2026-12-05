@@ -1574,7 +1574,9 @@ by 10's upgrade job).
     time per output token and turn 4 of workload 4 unchanged. Still missed against the
     Swift server (5.96 GiB, one request at a time; 1.20 times): eight sequences' KV and state
     alone are 1.0 GiB over the weights; the lowest measured (MLX's cache and the prefix cache at
-    0.39 GiB each, snapshots at prompt ends only) was 6.48 GiB, 1.09 times.
+    0.39 GiB each, snapshots at prompt ends only) was 6.48 GiB, 1.09 times. One request at a time
+    (`--max-sequences 1`), as the Swift server reads them, serve peaks at 5.82 GiB, 0.98 times:
+    what is over it at 8 clients is the eight sequences read at once.
   - Size, after the first run: most of the executable was MLX's CPU backend (its binary, indexing
     and copy kernels for every element type), which serve never computes with. `mlx-rt-sys` and
     `mlx-rt` have a `cpu` feature, on by default, so the library's default build keeps the
@@ -1586,7 +1588,10 @@ by 10's upgrade job).
     with the backend, 0.73 and 0.057 times. Without it serve passes the correctness gate with the
     same answers as with it and gives the same greedy answers elsewhere; its benchmark lines are
     within the run-to-run spread but throughput at 8 clients, 1.2 % lower on average (101.4 and
-    101.7 tok/s in its two runs against 102.4 to 103.1 in four with the backend), cause not found.
+    101.7 tok/s in its two runs against 102.4 to 103.1 in four with the backend). Measured again
+    with the two builds alternating run by run, they read the same at 8 clients (100.1 to 101.4
+    tok/s without the backend, 98.0 to 101.4 with it, MLX's cache limited and not): the gap was
+    the order of the runs.
   - Decode: the batcher sent every decoding step to the GPU before reading the last one's tokens,
     with the KV pools among what it evaluated. An evaluation holds what it is given until it has
     run, so the next step, built meanwhile, copied each pool it wrote into instead of writing in
@@ -1599,6 +1604,49 @@ by 10's upgrade job).
     mlx-vlm's 35.8 and 35.8 in one session (the machine in Low Power Mode), 1.00 and 0.99 times,
     from 0.89 times before in that session (0.85 at full power, 50.0 against 58.8). At full
     power: 57.8 and 57.0 tok/s against 58.2 and 57.9, 0.99 and 0.98 times, from 0.85 and 0.86.
+  - 8 clients: the batcher read the prompts of a step shortest rest first, so of prompts that
+    arrive together the first decoded while the others were read beside it, and its time per
+    output token counted that reading. A step's prompt tokens are now shared evenly among the
+    prompts waiting at one priority (`PromptShare::Even`, the default; a prompt whose rest is at
+    most twice its share is read at once), and the Qwen3.5 example runs the prompt pieces of one
+    length as one batch in its gated delta layers (the even share alone cost 5 % of the rate).
+    In one session against mlx-lm's 93.0 tok/s and 47.2 ms: 107.5 tok/s, 1.16 times, met (main
+    1.12 times), and 51.2 ms at the 95th percentile of time per output token, 1.08 times (main
+    1.41 times), still missed: 35 of 40 streams are below mlx-lm's, and one per run, the request
+    that reached the batcher first, decodes in the steps that finish the others' prompts.
+    Prompts at one priority submitted within 20 ms of each other (`BatcherOptions::together`,
+    `--together-ms`) are now read at one pace, the same part of each one's rest in every step, so
+    that the first of them finishes reading with the others. In a later session every stream of a
+    run took the same time per output token: 46.9 and 46.8 ms at the 95th percentile against
+    mlx-lm's 47.9, 0.98 times, met (51.6 ms without the pacing, 1.08 times); tokens per second
+    1.12 and 1.08 times (1.12 times without the pacing), short of 1.15 in that session though the
+    same code met it in the first, cause not found.
+  - Prefix reuse: a model with state resumes only where the batcher kept a snapshot of it, and the
+    fourth turn of workload 4 resumed at the third prompt's last one, before the answer, and read
+    the other 132 tokens in two passes, the batcher ending a piece at the snapshot it kept inside
+    it. A model can now keep its state at positions inside a piece (`BatchModel::keeps_state_inside`,
+    `Span::keep`, `CacheView::keep_state`; the Qwen3.5 example does), and the batcher keeps a
+    snapshot at the end of each block of a decoding sequence's generated tokens, replacing the one
+    before it, so the next turn resumes after the answer: 100 tokens in one pass. Turn 4 133.4 ms
+    against mlx-lm's 159.7 in one session, 0.84 times, and 0.06 times its cold time, met (main
+    178.8 ms, 1.12 times); a pass of 132 tokens took 143 ms where one of 128 took 121. The cost:
+    each decoding sequence holds one snapshot of its state, and the peak at 8 clients is 7.54 GiB
+    against 7.04 (throughput unchanged), 1.26 times the Swift server's.
+  - Second machine, Apple M3 Ultra 256 GB, results in `docs/bench.md`. Met: time to first token
+    under concurrency (791 ms at the 95th percentile against 19.8 s), start-up to the first token
+    (0.45 times mlx-lm's, 0.20 times the Swift server's), the prefix reuse ratio (0.07), size (the
+    same executable). Missed and published: decode (0.94 times the Swift server's with the decode
+    change: the batched step's paged attention and state pool, 9.56 against 7.72 ms a step for
+    the single-sequence path), prefill (0.88 times mlx-lm's, not analysed), 4 and 8 clients (0.98
+    and 0.93 times, time per output token 2.09 times; with the even share 1.00 times at 4
+    clients and 0.98 times in time per output token, met, and 0.97 times at 8 clients, what is
+    left being the prefill rate; with the pacing the time per output token is 0.83 times, at 3 %
+    fewer tokens per second in one comparison, 0.96 and 0.94 times at 4 and 8 clients), prefix
+    reuse in absolute time (167 against 126 ms; 157 against 126 ms with both prefix changes, one
+    pass of 100 tokens taking 152 to 155 ms there), peak memory
+    against the Swift server (1.75 times) and the KV clause (the pool 2.50 times the run's tokens:
+    a 32nd of a 222.7 GiB budget keeps earlier requests' blocks). The correctness gate: two of three
+    answers equal to mlx-lm's, the third differing at the same token as on the first machine.
   - Gemma 4, workload 5 and its gate: `examples/gemma4`, written from mlx-lm 0.32.2 and mlx-vlm
     0.8.3. The text model is a `BatchModel` on the paged cache (sliding-window and full layers, the
     full ones with keys that are also the values and a partial rotation, 128 experts with 8 per
@@ -1632,7 +1680,7 @@ by 10's upgrade job).
     server's 498.3, 1.05 times, missed (1.07 before; MLX's kernel for the neural accelerators is
     not used on that GPU); decode after the image 110.7 tok/s against 116.9, 0.95 times, from
     0.87.
-  - Not done: the other workloads on the second machine (Max or Ultra).
+  - Not done: Gemma 4's gate on the second machine.
 
 The order is the order of dependence: 9's paged kernel is written with 8a and its batched RoPE is
 8c's; 11 needs 8b and 8c for its second model, 9 for every concurrent workload and 10 for its

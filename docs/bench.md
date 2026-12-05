@@ -93,6 +93,9 @@ The gate passes under milestone 4's rule; it does not pass bit for bit with the 
 
 Since this run, decoding steps no longer copy the KV pools: serve decodes at 31.3 and 31.2 tok/s
 against the Swift server's 31.6 and 31.4 in one session, 0.99 × ([Decode](#decode-a-step-sent-ahead-copied-the-kv-pools)).
+And prompts that arrive together are read together: at 8 clients serve reads 107.5 tok/s against
+mlx-lm's 93.0 in one session, with a time per output token of 51.2 ms against 47.2 at the 95th
+percentile ([8 clients](#8-clients-prompts-that-arrive-together-read-together)).
 
 serve's single-stream lines vary from run to run on this machine more than the 2 % of the
 threshold: its first run after the memory changes read 30.8 tok/s and 1154 tok/s, and the run of
@@ -362,15 +365,15 @@ Each line against the better of the other two servers, as the design defines win
 | Single-stream prefill | ≥ 0.98 × | 1098 against 1098 (swift): 1.00 × (second run 1087: 0.99 ×; earlier runs 1049 and 1154: 0.96 × and 1.05 ×) | met in both runs of this session |
 | Time to first token under concurrency, p95 | ≤ 0.5 × and under 1 s | 872 ms against 24489 ms (mlx-lm): 0.04 × | met |
 | Throughput at 4 clients | ≥ 1.0 × | 71.3 against 68.3 (mlx-lm): 1.04 × | met |
-| Throughput at 8 clients | ≥ 1.15 ×, time per output token ≤ 1.0 × | 104.0 against 91.5: 1.14 × (second run 103.2: 1.13 ×; against mlx-lm's 94.6 of the second session: 1.10 ×); 67.1 ms against 45.7 ms: 1.47 × (47.2 ms: 1.42 ×) | missed |
-| Prefix reuse | turn 4 ≤ 0.2 × its cold time, and no slower than the others | 0.08 ×; 178 ms against 158 ms (mlx-lm) | half met: the ratio, not the absolute time |
+| Throughput at 8 clients | ≥ 1.15 ×, time per output token ≤ 1.0 × | Time per output token at the 95th percentile: 46.9 and 46.8 ms against 47.9 ms (mlx-lm) in one session, 0.98 ×, with [prompts submitted together read at one pace](#8-clients-prompts-that-arrive-together-read-together) (51.6 ms without it, 1.08 ×; main 66.5 ms in an earlier session, 1.41 ×; the run in the table above 67.1 against 45.7 ms, 1.47 ×). Tokens per second: 107.5 against 93.0 in one session, 1.16 ×, with prompts read together; in the later session 103.5 and 100.5 against 92.8, 1.12 × and 1.08 × (104.0 and 103.6 without the pacing, 1.12 ×; main in the first session 104.6, 1.12 ×; the run above 104.0 against 91.5, 1.14 ×) | time per output token met; tokens per second met in one session, missed in the next |
+| Prefix reuse | turn 4 ≤ 0.2 × its cold time, and no slower than the others | 0.06 × and 133.4 ms against 159.7 ms (mlx-lm) in one session, 0.84 ×, with [the next turn resumed after the answer](#prefix-reuse-where-the-next-turn-resumes) (main in the same session 0.08 × and 178.8 ms, 1.12 ×; the run in the table above 0.08 × and 178 against 158 ms) | met |
 | Vision (Gemma 4) | time to first token ≤ 1.0 × | 825 ms against 710 ms (swift): 1.16 × (1.02 × mlx-vlm's 807). With the tower's attention on MLX's kernel for the neural accelerators, in a later session with the machine in Low Power Mode: 1185 ms against 1207 (swift) and 1187 against 1200, 0.98 × and 0.99 × (before the change in that session 1.11 × and 1.12 ×). At full power with that and the decode change: 701.5 ms against 704.2 (swift) and 706.3 against 705.8, 0.996 × and 1.001 × (before the changes in that session 1.17 ×). On the Apple M3 Ultra 256 GB, with the tower's change: 523.9 ms against 498.3, 1.05 × | level at full power: met in one round by 2.7 ms, missed in the other by 0.5 ms; missed on the second machine |
-| Peak memory | ≤ 1.0 ×, and the KV cache within 10 % of the bytes of its tokens | 7.16 GiB (second run 7.14) against 12.16 (mlx-lm; 12.44 in its second session): 0.59 ×, met; against 5.96 (swift, one request at a time): 1.20 ×, missed. Pool: 1.00 × the bytes of the run's tokens, all of its blocks held by the running requests, met | missed against swift only |
+| Peak memory | ≤ 1.0 ×, and the KV cache within 10 % of the bytes of its tokens | 7.16 GiB (second run 7.14) against 12.16 (mlx-lm; 12.44 in its second session): 0.59 ×, met; against 5.96 (swift, one request at a time): 1.20 ×, missed. Pool: 1.00 × the bytes of the run's tokens, all of its blocks held by the running requests, met. With the snapshots of generated tokens of [Prefix reuse](#prefix-reuse-where-the-next-turn-resumes): 7.54 GiB, 0.61 × and 1.26 × | missed against swift only |
 | Size | ≤ 0.5 × the Swift server's, ≤ 0.1 × mlx-lm's environment | without MLX's CPU backend, as serve is built: 11.9 MB, 0.38 × and 0.030 ×; with it (the library's default features): 22.7 MB, 0.73 × and 0.057 × (the first run's build 0.74 × and 0.058 ×) | met without the CPU backend; with it, half met |
 | Start-up to first token | ≤ 0.5 × mlx-lm's, ≤ 1.0 × the Swift server's | 0.35 × and 0.77 × | met |
 
-And on one machine only: the design asks for a base or Pro chip and a Max or Ultra chip. These are
-the base-chip results; the other machine is still to be run.
+The design asks for a base or Pro chip and a Max or Ultra chip. These are the base chip's results;
+the Max or Ultra chip's are in [Second machine](#second-machine-apple-m3-ultra-256-gb).
 
 What the misses come from, as far as measured:
 
@@ -378,14 +381,25 @@ What the misses come from, as far as measured:
   step ahead with the KV pools among what it evaluated, so the next step copied the pools instead
   of writing into them, 0.8 ms of every token with serve's pools. See
   [Decode](#decode-a-step-sent-ahead-copied-the-kv-pools).
-- **8 clients**: serve reads new prompts in the same forward pass as the decoding sequences, with
-  chunks sized for 300 ms. The eight prompts of a run arrive together; the first one read starts
-  decoding while the other seven are read beside it, and its time per output token counts all of
-  that reading, however it is cut: with steps of 150 ms the 95th percentile was 70.0 ms (67.6 at
-  300 ms) and the throughput fell to 96.1 tok/s
-  ([`bench/memory/serve-step-150ms.json`](bench/memory/serve-step-150ms.json), workload 3 alone).
-  mlx-lm reads the eight prompts as one batch before any of them decodes, so its time per output
-  token is decoding alone and its time to first token carries the reading.
+- **8 clients** (time per output token 1.47 × in the run above, 0.98 × since; tokens per second
+  1.14 × in the run above, 1.16 × in one session since and 1.08 × to 1.12 × in the next): serve
+  read the prompts of a step shortest rest first, so of the eight prompts of a run, which arrive
+  together, the first one read decoded while the other seven were read beside it, and its time
+  per output token counted all of that reading, however it was cut (with steps of 150 ms the
+  95th percentile was 70.0 ms, 67.6 at 300 ms:
+  [`bench/memory/serve-step-150ms.json`](bench/memory/serve-step-150ms.json)). They are now
+  shared evenly and read together, the pieces of one length batched in the gated delta layers,
+  and prompts submitted within 20 ms of each other are read at one pace, so that the first of
+  them finishes reading with the others. What is left is tokens per second, which the same code
+  met in one session and missed in the next, cause not found. See
+  [8 clients](#8-clients-prompts-that-arrive-together-read-together).
+- **Prefix reuse in absolute time** (178 against 158 ms in the run above; met since): the fourth
+  turn resumed at the third prompt's last snapshot of the state, before the answer, and read the
+  rest in two passes, the batcher ending a piece at the snapshot it keeps inside it. A snapshot is
+  now kept inside a piece, and at the end of each block of generated tokens, so the turn resumes
+  after the answer and reads 100 tokens in one pass, at the cost of one snapshot of the state per
+  decoding sequence (0.50 GiB more at the peak at 8 clients). See
+  [Prefix reuse](#prefix-reuse-where-the-next-turn-resumes).
 - **Peak memory against swift** (1.20 ×): the Swift server holds one request at a time, and its
   5.96 GiB are the weights and one sequence. At 8 clients serve holds the weights (4.7 GiB), the KV
   of the eight sequences (0.63 GiB for their 10,240 tokens) and their state slots (0.39 GiB), the
@@ -393,7 +407,8 @@ What the misses come from, as far as measured:
   arrays, plus up to 0.78 GiB of MLX's cache of free buffers. The lowest measured, with MLX's
   cache and the prefix cache at 0.39 GiB each and snapshots at the end of prompts only, was 6.48
   GiB (1.09 ×) with throughput unchanged: below 1.0 × needs eight requests in what the Swift
-  server needs for one.
+  server needs for one. One request at a time, as the Swift server reads them, serve peaks at
+  5.82 GiB, 0.98 × ([one request at a time](#peak-memory-against-the-swift-server-one-request-at-a-time)).
 - **Vision** (1.16 ×): the tower's attention ran on the slower of MLX's two kernels for it,
   because of a mask of zeros; see
   [where the time to first token goes](#where-the-time-to-first-token-goes-the-towers-attention).
@@ -613,8 +628,9 @@ lost:
 
 Every line is within the spread of the runs but the two at 8 clients: there the build without
 the backend read 101.4 and 101.7 tok/s against 102.4 to 103.1 (1.2 % less on average), and 68.6
-and 68.7 ms of time per output token against 67.6 to 68.2. What causes it is not found: the model computes the
-same, on the GPU, in both builds. It is what the size costs, as measured.
+and 68.7 ms of time per output token against 67.6 to 68.2. Measured again with the builds
+alternating run by run, they read the same: the gap was the order of the runs
+([Without MLX's CPU backend, again](#without-mlxs-cpu-backend-again-no-gap-when-the-builds-alternate)).
 
 ```sh
 MACOSX_DEPLOYMENT_TARGET=26.2 cargo build --profile size -p serve                  # without MLX's CPU backend
@@ -753,18 +769,598 @@ times, from 0.87; mlx-vlm was not measured there.
 
 Files: [`decode/gemma4/`](bench/decode/gemma4/).
 
+## Decode step: fewer GPU operations a step
+
+After the change above serve decoded at 0.99 × the Swift server's speed on the Apple M6 32 GB, and
+at 0.94 × on an Apple M3 Ultra 256 GB (110.5 against 117.3 tok/s; macOS 26.4.1, the same model,
+harness and build settings). The faster the GPU, the more of a decoding step is the fixed cost of
+each of its operations, and the batched step had more of them than it needed.
+
+What a step is made of, on the M6 (`decode_parts --whole`, one sequence at 576 positions, 100
+steps; [`decode-step/m6/`](bench/decode-step/m6/)):
+
+- The batched step is 1237 MLX operations where the engine's is 1115
+  ([`census.txt`](bench/decode-step/m6/census.txt), counted from MLX's printed graph with a
+  temporary patch that is not in the repository). The difference is the pooled state: two casts in
+  every gated delta layer for a convolution state kept in float32, the reshapes and scatters of the
+  paged cache, and the attention kernel in two parts.
+- Sent ahead, as the batcher decodes, the batched step took 32.12 ms against the engine's 31.60.
+  With the gated delta layers on the engine's state it took 31.54 ms; with the attention layers
+  on the engine's cache 32.13 ms. On this machine the whole difference is in the gated delta
+  layers ([`whole-1.txt`](bench/decode-step/m6/whole-1.txt)).
+- The host is not the limit: with a step as one command buffer (`--split`), building takes
+  0.4 ms and encoding 1.1 ms of a 33.6 ms step, as for the engine (0.3 and 1.0 ms) and for
+  mlx-lm (0.5 and 1.0 ms; `tools/bench/mlxlm_step.py`).
+- mlx-lm's own step at the same position: 31.84 ms sent ahead for one sequence, 45.32 ms for
+  eight, where the batched step took 45.14 ms.
+
+The same on the M3 Ultra ([`decode-step/m3-ultra/`](bench/decode-step/m3-ultra/)), where the
+operations are the same 1237 and 1115 and a step is a quarter as long:
+
+- Sent ahead, the batched step took 9.12 ms against the engine's 7.83. With the gated delta layers
+  on the engine's state it took 7.79 ms; with the attention layers on the engine's cache 8.85 ms
+  ([`whole-1.txt`](bench/decode-step/m3-ultra/whole-1.txt)). The difference is again the gated
+  delta layers', and it is 1.3 ms of 9.1 where the M6's was 0.5 of 32.1.
+- With a step as one command buffer, building takes 0.5 ms and encoding 1.8 ms of a 12.0 ms step,
+  as for the engine (0.4 and 1.6 ms) and for mlx-lm (0.7 and 1.6 ms).
+- mlx-lm's own step: 8.16 ms sent ahead for one sequence, 13.41 ms for eight, where the batched
+  step took 15.47 ms.
+
+Three changes, each computing bit for bit what was computed before:
+
+- **One kernel for a decoding step of the gated delta layers' convolution**
+  (`examples/qwen35/src/conv_step.rs`). A step concatenated the kept inputs with the new one,
+  convolved, applied SiLU, sliced and copied what to keep, and in the batched path cast the state
+  from float32 and back: seven operations a layer, 24 layers. One Metal kernel now does the same
+  arithmetic in the same order and element types (the products summed in float32 from the oldest
+  position, as MLX's depthwise convolution does; the sigmoid as MLX's) and writes the next state
+  in the type it found. A test compares its bits with the operations'.
+- **Fewer query heads per threadgroup in the paged attention when few sequences decode**
+  (`crates/mlx-rt/src/serve/paged.rs`). The kernel served all the query heads of one key head from
+  one threadgroup, reading each key once: for one sequence of this model, 4 threadgroups a
+  partition. It now narrows the groups until there are 64 threadgroups, and passes no array of
+  zeros for sinks it does not have. The partitions are counted as before, so the result has the
+  same bits whatever the grouping, which the tests check.
+- **Two multiplications folded away** (`examples/qwen35/src/model.rs`): the scales of the gated
+  delta layers' normalized queries and keys are the normalization's weight, and the attention's
+  output times the sigmoid of its gate is one compiled kernel. 56 operations fewer a step.
+
+One sequence, sent ahead as the batcher sends it, each build twice in alternation
+([`variants.txt`](bench/decode-step/m6/variants.txt)):
+
+| Apple M6 32 GB, ms a step | before | the convolution kernel alone | the attention grouping alone | both | all three |
+|---|---:|---:|---:|---:|---:|
+| batched, one sequence | 31.98, 31.82 | 31.44, 31.37 | 31.69, 31.70 | 31.32, 31.44 | 31.30, 31.48 (before, in that session: 31.86, 32.00) |
+| the engine, sent ahead | 31.76, 31.64 | 31.45, 31.45 | 31.50, 31.52 | 31.40, 31.43 | 31.42, 31.43 (31.60, 31.55) |
+| batched, eight sequences | 43.70 | – | – | 43.09 | 43.47 (44.26) |
+
+| Apple M3 Ultra 256 GB, ms a step | before | the convolution kernel alone | the attention grouping alone | both | all three |
+|---|---:|---:|---:|---:|---:|
+| batched, one sequence | 9.12, 9.08 | 7.75, 7.92 | 8.86, 8.80 | 7.50, 7.60 | 7.67, 7.46 |
+| the engine, sent ahead | 7.81, 7.73 | 7.39, 7.47 | 7.83, 7.81 | 7.34, 7.35 | 7.33, 7.28 |
+| batched, eight sequences | 16.51, 15.48 | – | – | – | 12.83, 12.88 |
+
+On the M3 Ultra ([`variants.txt`](bench/decode-step/m3-ultra/variants.txt): six builds in one
+session, the second round in reverse order) the batched step of one sequence goes from 9.1 ms to
+7.5 to 7.7 ms, 0.2 to 0.3 ms from the engine's, which the convolution kernel takes from 7.8 to
+7.4 ms; mlx-lm's is 8.16 ms. Eight sequences go from 15.5 to 16.5 ms to 12.8 to 12.9 ms; mlx-lm's
+step is 13.41 ms. The convolution kernel is most of it. The folded multiplications do not show at
+this level: all three and the first two are within the 0.2 ms the two runs of one build differ
+by. The machine is shared, and single rows of single runs in these files are off by more: the two
+hybrid steps in the first run of the build with the projections joined, the engine's rows in
+[`parts-after.txt`](bench/decode-step/m3-ultra/parts-after.txt), and the first run of eight
+sequences before (21.29 ms sent with the pools, and probably the 16.51 ms of the table).
+
+The M6 was at full power for its step profile, the table above, workload 1 and the gate below, and
+in Low Power Mode for workloads 3 and 4, as said there.
+
+Workload 1, serve before (eb7c1cc: the change above with the measuring tool) and after, and the
+Swift server, alternated in one session on each machine, the second round in reverse order, 5
+runs each:
+
+| 1. decode, tok/s (median) | before, round 1 | round 2 | after, round 1 | round 2 | swift, round 1 | round 2 |
+|---|---:|---:|---:|---:|---:|---:|
+| Apple M3 Ultra 256 GB | 110.5 | 99.4 (runs 110.3, 111.1, 99.4, 83.2, 82.6: disturbed) | 117.5 | 117.8 | 117.3 | 117.5 |
+| against swift's run of the same round | 0.94 × | – | 1.00 × | 1.00 × | – | – |
+| Apple M6 32 GB | 31.47 | 31.38 | 31.72 | 31.71 | 31.77 | 31.77 |
+| against swift's run of the same round | 0.99 × | 0.99 × | 1.00 × | 1.00 × | – | – |
+
+The runs of one build are within 0.3 tok/s of each other on the M3 Ultra (but for the disturbed
+round) and within 0.2 on the M6. Prefill did not move (M3 Ultra 1042 and 1042 before, 1043 and
+1048 after; M6 1102 and 1060 before, 1126 and 1083 after).
+
+Workloads 3 and 4 on the M3 Ultra, two rounds each, alternated:
+
+| Apple M3 Ultra 256 GB | before, round 1 | round 2 | after, round 1 | round 2 |
+|---|---:|---:|---:|---:|
+| 3. 4 clients, output tok/s (median) | 132.1 | 132.4 | 134.0 | 133.6 |
+| 3. 4 clients, time per output token, ms (p95) | 23.1 | 23.0 | 22.6 | 22.7 |
+| 3. 8 clients, output tok/s (median) | 165.9 | 166.0 | 167.2 | 167.1 |
+| 3. 8 clients, time per output token, ms (p95) | 39.9 | 40.0 | 39.7 | 39.7 |
+| 4. turn 4, time to first token, ms (median) | 179 | 178 | 169 | 169 |
+| 4. the same prompt cold, ms (median) | 2358 | 2357 | 2357 | 2356 |
+
+On the M6 workloads 3 and 4 ran while the machine was in Low Power Mode, which slows it by about
+1.6 ×: their absolute numbers are not results. Before and after in that one session, two rounds
+each, alternated: output at 4 clients 1.00 × and 0.99 ×, at 8 clients 1.00 × and 1.00 ×, turn 4's
+time to first token 1.00 × and 1.03 ×: not worse within the rounds' spread.
+
+Correctness gate ([`m6/gate.json`](bench/decode-step/m6/gate.json),
+[`m3-ultra/gate.json`](bench/decode-step/m3-ultra/gate.json)): on the M6 the same answers as
+serve before the change. On the M3 Ultra the scores themselves were compared on the model, before
+and after: 12 greedy steps after each of five prompts of 1 to 700 tokens hash to the same bits,
+the engine's scores and the batcher's
+([`m3-ultra/bits.txt`](bench/decode-step/m3-ultra/bits.txt)). On both machines one answer of
+three differs from mlx-lm's server at its 10th token, where mlx-lm's two best scores are one
+bfloat16 step apart: read on the M3 Ultra, "To" at 22.75 and "A" at 22.625
+([`m3-ultra/tie.txt`](bench/decode-step/m3-ultra/tie.txt)). On the M6 serve reads "A" and
+mlx-lm's server "To"; on the M3 Ultra the other way round, and mlx-lm run step by step there
+reads "To" as serve does, and the same 32 tokens for each of the three prompts.
+
+Tests on the M3 Ultra at this change: the paged cache's 7, the convolution kernel's, the batch's
+5 and the layers' 10 pass.
+
+Tried and not kept here: joining the projections that read the same input (the attention's
+query, key and value; the gated delta layers' four; the MLP's gate and up) into one quantized
+matrix product each at load time, about 120 operations fewer a step. On the M3 Ultra it adds to the
+three changes: decode 119.2 and 118.8 tok/s (1.02 × and 1.01 × the Swift server's), 4 clients
+136.7 and 136.8 tok/s, 8 clients 171.5 and 171.8, turn 4 164 ms, the cold prompt 2301 ms; on the
+M6 decode 31.90 and 31.90 tok/s (at full power); a step on the M3 Ultra 7.33 and 7.28 ms for one
+sequence, 12.44 and 12.45 ms for eight. But it does not compute the same bits (the hashes in
+`bits.txt` differ): on the M3 Ultra the gate's second answer takes "A" at the 10th token, the
+other side of the tie above, follows mlx-lm's server from there and leaves it near the end ("and
+takes" for "from day"), which is the answer serve gives on the M6 with and without this change.
+Whether that later token is another tie has not been read from the scores: mlx-lm run step by
+step takes "To" at the 10th token on this machine and does not reach it. So it is left out.
+
+Not measured: mlx-lm's scores at that later token (its step run along the server's tokens would
+give them), and workloads 3 and 4 on the M6 at full power.
+
+Files: [`decode-step/`](bench/decode-step/).
+
+```sh
+decode_parts <dir> --whole --pool 256 [--sequences 8] [--split]
+py/bin/python tools/bench/mlxlm_step.py <dir> [--sequences 8]
+```
+
+## 8 clients: prompts that arrive together, read together
+
+Workload 3 sends eight prompts of 1024 tokens at once and asks each for 256 tokens. Its line has
+two clauses, measured apart below: tokens per second against mlx-lm (≥ 1.15 ×), and the 95th
+percentile of the time per output token (≤ 1.0 ×).
+
+**Time per output token.** serve read the prompts of a step shortest rest first, each with all
+the tokens it could take. Of eight prompts that arrive together, the first was read whole in
+the first steps and decoded while the other seven were read beside it, in steps of about 300 ms;
+the second likewise, and so on. A request's time per output token counted the reading of every
+prompt behind it. In the runs at main below, the 40 streams at 8 clients spread from 45.4 ms
+(the last prompt read, which decodes with nothing else to read) to 67.0 ms (the first), eight
+levels, one per place in the order. mlx-lm reads the eight as one batch before any of them
+decodes: 45.6 to 47.3 ms.
+
+The change: a step's prompt tokens are shared evenly among the prompts waiting at one priority
+(`PromptShare::Even`, now the default; `--prompt-share shortest` for the former order). A prompt
+whose rest is at most twice its share is read to its end at once, and what it does not take goes
+to the others, so a short request is not held behind long ones (workload 2's probe). Prompts that
+arrive together are read together, finish together and decode together.
+
+**Tokens per second.** Read evenly, eight prompts are eight short pieces in every step, and the
+gated delta layers ran each piece on its own: eight calls of the layer's convolution and
+recurrence where one batch does. With the even share alone, the 8 clients' rate fell from 106.7
+to 101.3 tok/s: the decoding that went along with the reading is gone, and the reading took
+longer. The Qwen3.5 example now runs the prompt pieces of one length that follow each other in a
+step as one batch in those layers. With both, the eight prompts are read sooner than shortest
+first read its last one, and the rate rises.
+
+One session, the same machine, workloads 2 to 4, five runs each; main (2051f2e), main with the
+change of [Decode](#decode-a-step-sent-ahead-copied-the-kv-pools) (the base of this one), the even
+share alone, the even share with the pieces batched (this change), and mlx-lm:
+
+| Measure | main | decode change | even share | even share, batched | mlx-lm |
+|---|---:|---:|---:|---:|---:|
+| 2. time to first token of the short request, ms (median) | 788 | 713 | 753 | 806 | 712 |
+| 2. time to first token of the short request, ms (p95) | 900 | 827 | 847 | 888 | 25033 |
+| 3. 4 clients, output tok/s (median) | 70.6 | 73.3 | 73.1 | 73.1 | 67.3 |
+| 3. 4 clients, time per output token, ms (p95) | 50.1 | 47.7 | 41.3 | 41.6 | 41.4 |
+| 3. 8 clients, output tok/s (median) | 104.6 | 106.7 | 101.3 | 107.5 | 93.0 |
+| 3. 8 clients, time per output token, ms (median) | 56.3 | 55.0 | 45.4 | 45.4 | 46.7 |
+| 3. 8 clients, time per output token, ms (p95) | 66.5 | 65.3 | 51.3 | 51.2 | 47.2 |
+| 3. peak footprint at 8 clients, GiB | 7.13 | 7.15 | 7.06 | 7.04 | 12.44 |
+| 4. turn 4 time to first token, ms (median) | 177 | 177 | 177 | 177 | 160 |
+
+Each clause against mlx-lm in the same session:
+
+| Clause | main | decode change | this change |
+|---|---:|---:|---:|
+| 8 clients, tok/s (≥ 1.15 ×) | 1.12 × | 1.15 × (1.147) | 1.16 × (1.156) |
+| 8 clients, time per output token, p95 (≤ 1.0 ×) | 1.41 × | 1.38 × | 1.08 × |
+
+Tokens per second at 8 clients is met with this change, by a small margin (the five runs read
+105.7 to 108.1 tok/s). The time per output token is down from 65.3 to 51.2 ms at the 95th
+percentile and is still missed: 35 of the 40 streams took 45.4 to 46.2 ms, below mlx-lm's 45.6
+to 47.3, and one stream of each run took 47.8 to 51.9 ms. That one is the request that reached
+the batcher first: the batcher starts a step as soon as a request comes, so the first request's
+first piece is read before the other seven arrive; it stays a piece ahead, finishes reading a
+step or two before them and decodes in the steps that finish theirs. At 4 clients the time per
+output token is 1.00 × mlx-lm's (41.6 against 41.4 ms).
+
+**The request that comes first.** Waiting a moment for the requests that arrive with the first
+would cost that moment to every request that comes alone (workload 4's turns, workload 2's short
+request). Instead, prompts at one priority submitted within 20 ms of each other
+(`BatcherOptions::together`, `--together-ms`), and at most two steps' tokens apart, are read at
+one pace: in every step each takes the same part of its rest, the number of steps set from their
+rests and their part of the step's budget, so they finish reading in the same step and start
+decoding together. The first request still has its first piece read alone; it is then read more
+slowly than the others until they finish together. A request that comes alone is read as before.
+
+A later session, the same machine, workload 3 five runs each: the same build with
+`--together-ms 20` (the default) and `--together-ms 0` (as before) in turn, and mlx-lm:
+
+| Measure | at one pace, two runs | as before, two runs | mlx-lm |
+|---|---:|---:|---:|
+| 3. 4 clients, output tok/s (median) | 73.1, 70.6 | 70.5, 54.1 \* | 65.3 |
+| 3. 4 clients, time per output token, ms (p95) | 40.6, 42.3 | 44.8, 62.7 \* | 43.0 |
+| 3. 8 clients, output tok/s (median) | 103.5, 100.5 | 104.0, 103.6 | 92.8 |
+| 3. 8 clients, time per output token, ms (median) | 46.2, 46.6 | 46.5, 46.7 | 47.8 |
+| 3. 8 clients, time per output token, ms (p95) | 46.9, 46.8 | 51.6, 70.2 \* | 47.9 |
+| 3. 8 clients, the slowest stream of a run, ms | 46.1 to 46.9 | 49.3 to 52.2 \* | 47.8 to 47.9 |
+| 3. peak footprint at 8 clients, GiB | 6.78, 7.04 | 7.04, 7.13 | 12.43 |
+
+\* The second run as before was slowed by a file copy to the machine during its last three runs
+at 4 clients (48.7 to 54.1 tok/s, the first two 73.2 and 71.3) and its first run at 8 clients
+(70.1 tok/s, every stream above 69 ms); its other runs at 8 clients read as the first run's.
+
+With the pacing every stream of a run takes the same time per output token, to 0.1 ms: the
+95th percentile is 46.9 and 46.8 ms against mlx-lm's 47.9, 0.98 ×, met (as before 51.6 ms,
+1.08 ×, the slowest stream of each run 49.3 to 52.2 ms). Workload 2's short request, which comes
+alone, is read at once: 538 ms at the median and 796 ms at the 95th percentile in a run with the
+pacing.
+
+Tokens per second at 8 clients is short of 1.15 × in this session with either setting: 1.12 ×
+and 1.08 × at one pace, 1.12 × as before. The same code as before read 107.5 tok/s in the
+session above and 104.0 and 103.6 in this one, with mlx-lm at 93.0 and 92.8: the threshold lies
+between the two sessions, and what moved serve's rate between them is not found.
+
+**The pacing on a second machine.** Apple M3 Ultra 256 GB (macOS 26.4.1; the same binary, model
+files, harness and mlx-lm 0.32.2), one session with no other GPU work on the machine, workload 3,
+five runs each, in this order: `--together-ms 20`, `--together-ms 0`, mlx-lm; one run of each
+setting, not alternated:
+
+| Measure | at one pace | as before | mlx-lm |
+|---|---:|---:|---:|
+| 3. 4 clients, output tok/s (median) | 127.7 | 131.5 | 133.6 |
+| 3. 4 clients, time per output token, ms (p95) | 14.6 | 16.5 | 16.9 |
+| 3. 8 clients, output tok/s (median) | 165.5 | 170.7 | 175.3 |
+| 3. 8 clients, time per output token, ms (median) | 16.0 | 16.1 | 18.8 |
+| 3. 8 clients, time per output token, ms (p95) | 16.1 | 19.9 | 19.4 |
+| 3. 8 clients, the slowest stream of a run, ms | 16.0 to 16.1 | 19.6 to 24.0 | 18.7 to 19.4 |
+| 3. peak footprint at 8 clients, GiB | 7.57 | 7.89 | 13.94 |
+
+There too every stream of a run takes the same time per output token with the pacing, to 0.1 ms:
+16.1 ms at the 95th percentile against mlx-lm's 19.4, 0.83 ×, met; as
+before one stream of each run took 19.6 to 24.0 ms, and the 95th percentile was 19.9 ms, 1.03 ×.
+The pacing cost tokens per second in this session: 165.5 against 170.7 tok/s at 8 clients (0.94 ×
+and 0.97 × mlx-lm's) and 127.7 against 131.5 at 4 clients (0.96 × and 0.98 ×), 3 % each; on the
+first machine the two settings read the same within their runs. The two settings ran once each,
+one after the other, so the 3 % is one comparison, and where it goes is not measured. Both
+throughput clauses are missed on this machine with either setting.
+
+Without HTTP (`serve_bench`, the same kind of prompts through the batcher alone):
+
+| Requests | main | decode change | even share | even share, batched |
+|---|---|---|---|---|
+| 8: first token (median, largest) | 2651, 3928 ms | 2668, 3951 ms | 4458, 4458 ms | 3571, 3571 ms |
+| 8: generated tok/s | 105.7 | 107.2 | 100.0 | 110.4 |
+| 16: first token (median, largest) | 5010, 8688 ms | 5031, 8718 ms | 10280, 10374 ms | 7556, 7648 ms |
+| 16: generated tok/s | 132.7 | 134.0 | 120.2 | 143.1 |
+
+What the even share costs: of prompts that arrive together, the median first token comes later
+(each comes when the last one's does), 2.7 against 3.6 s at 8 requests and 5.0 against 7.6 s at
+16; the largest comes sooner. Workload 2's short request is still read at once (888 ms at the 95th
+percentile, 827 to 900 ms in the other runs of serve).
+
+The correctness gate sends one request at a time, which this change does not touch. The batcher's
+tests check the even share and the order it replaces, and the Qwen3.5 example's batched tests
+check that every request gets the tokens it gets alone, with prompts read together in pieces of
+one length.
+
+Files: [`clients-8/`](bench/clients-8/); the second machine's in [`m3-ultra/`](bench/m3-ultra/)
+(`pacing-20.json`, `pacing-0.json`, `pacing-mlx-lm.json`).
+
+```sh
+mlx-rt-serve --model <dir> --port <port>                          # the even share (the default)
+mlx-rt-serve --model <dir> --port <port> --prompt-share shortest  # the shortest rest first
+mlx-rt-serve --model <dir> --port <port> --together-ms 0          # prompts submitted together not paced
+serve_bench <dir> throughput    # cargo build --profile size -p qwen35 --bin serve_bench
+```
+
+## Prefix reuse: where the next turn resumes
+
+Workload 4 is one conversation of four turns; the fourth prompt, 2436 tokens, is the third turn's
+prompt, its answer (32 tokens) and a new user turn. Its line: turn 4's first token within 0.2 × of
+its cold time, and no later than the others' (mlx-lm 158 to 160 ms on this machine; the Swift
+server keeps no prefix).
+
+A model with state (Qwen3.5's gated delta layers) can resume a prefix only where the batcher kept
+a snapshot of that state: every 16 blocks of a prompt and at its last full block. Timed inside
+serve (a build that prints the times, one run of workload 4): at main turn 4 resumed at 2304, the
+end of the third prompt's last full block, and read the other 132 tokens in two passes, 128 and 4,
+because the batcher ended a piece at every point where it keeps a snapshot (here 2432, the end of
+the fourth prompt's last full block); the passes took 116 and 42 ms, and its first token came
+166 ms after the request.
+
+Two changes:
+
+- **A snapshot inside a piece** (`BatchModel::keeps_state_inside`, `Span::keep`,
+  `CacheView::keep_state`, `PagedCache::take_kept`): a model that can keep its state at positions
+  inside a piece is given them, and the batcher no longer ends a piece there. The Qwen3.5 example
+  runs the gated delta recurrence in parts at those positions and keeps its state and the
+  convolution's window at each. Turn 4 is read in one pass of 132 tokens; its first token comes
+  153 ms after the request. A pass costs about 42 ms however short (one of 4 tokens near that
+  position took 42 ms, one of 27 took 53), and its time rises in steps at multiples of 32
+  tokens: passes of 114, 123 and 128 tokens there took 117, 119 and 121 ms, one of 132 took 143.
+  One pass saves the second one's 42 ms, of which the 4 tokens past 128 take back 22.
+- **Snapshots of generated tokens**: where a decoding sequence's next token ends a block, the
+  batcher keeps a snapshot of its state there (in a step sent ahead too, read with its tokens),
+  in place of the one the sequence kept before in its generated tokens. Turn 4 resumes at 2336,
+  after the answer's last full block, and reads 100 tokens in one pass of 113 ms; its first token
+  comes 122 ms after the request.
+
+One session, the same machine, workloads 1 and 4, five runs each; main (2051f2e), the first change
+alone on main, the first change alone on the base of this one ([8 clients](#8-clients-prompts-that-arrive-together-read-together)
+before the pacing), both changes on that base, and mlx-lm:
+
+| Measure | main | first change, on main | first change | both | mlx-lm |
+|---|---:|---:|---:|---:|---:|
+| 4. turn 4 time to first token, ms (median) | 178.8, 178.7 | 164.7 \* | 165.4 \* | 133.4, 133.7 † \* | 159.7 |
+| 4. turn 4 / cold (median) | 0.080, 0.081 | 0.077 | 0.075 | 0.062, 0.061 | 0.062 |
+| 4. where turn 4 resumes; the passes that read the rest | 2304; 128, 4 | 2304; 132 | 2304; 132 | 2336; 100 | |
+| 1. decode, tok/s (median) | 30.0, 30.4 | 30.4 | 31.3 | 31.4 | |
+| 1. prefill of 4096 tokens, tok/s (median) | 1040, 1065 | 1090 | 1088 | 1096 | |
+
+\* A second run of each was slowed by a file copy to the machine: turn 4 279.6 ms (the first
+change on main), 202.1 (the first change) and 186.7 (both). † The build that prints the times.
+
+At 8 clients the snapshots of generated tokens cost memory, not time. Workload 3 later in the
+same session, the first change alone and both changes in turn (a third run of the first change at
+the end):
+
+| Measure | first change | both |
+|---|---:|---:|
+| 3. 8 clients, output tok/s (median) | 103.3, 106.2, 102.3 | 108.0, 106.0 |
+| 3. 8 clients, time per output token, ms (p95) | 54.0, 52.7, 51.5 | 50.4, 53.1 |
+| 3. 4 clients, output tok/s (median) | 72.2, 74.2, 70.7 | 74.1, 73.6 |
+| 3. peak footprint at 8 clients, GiB | 7.04, 7.04, 7.04 | 7.54, 7.53 |
+| 3. largest bytes of snapshots, GiB | 0.79, 0.79, 0.79 | 1.18, 1.18 |
+
+Every decoding sequence holds one snapshot of its state (50 MiB with this model), at the end of
+its last block of generated tokens: at 8 clients 0.39 GiB more of snapshots, and a peak 0.50 GiB
+higher, 7.54 GiB (0.61 × mlx-lm's 12.43 GiB in that session; 1.26 × the Swift server's 5.96, which
+reads one request at a time). These builds have the even share but not the pacing of
+[8 clients](#8-clients-prompts-that-arrive-together-read-together), hence the time per output
+token.
+
+Turn 4 now comes 0.84 × as soon as mlx-lm's (133.4 against 159.7 ms) and at 0.06 × its cold time:
+the line is met on this machine. What is left of turn 4 is the pass of 100 tokens; the template
+and the new user turn are not known before the request.
+
+**On a second machine.** Apple M3 Ultra 256 GB (macOS 26.4.1; the same binaries, model files,
+harness and mlx-lm 0.32.2), one session with no other GPU work on the machine, five runs each:
+mlx-lm's workload 4, then workloads 1 and 4 of main (2051f2e) and of both changes in turn, twice:
+
+| Measure | main | both | mlx-lm |
+|---|---:|---:|---:|
+| 4. turn 4 time to first token, ms (median) | 179.3, 178.6 | 156.8, 157.3 | 125.9 |
+| 4. the same prompt cold, ms (median) | 2356, 2358 | 2264, 2261 | 2092 |
+| 4. turn 4 / cold (median) | 0.076, 0.076 | 0.069, 0.070 | 0.060 |
+| 1. decode, tok/s (median) | 106.9, 107.0 | 110.6, 110.4 | |
+| 1. prefill of 4096 tokens, tok/s (median) | 1043, 1043 | 1088, 1089 | |
+
+Turn 4 comes 0.88 × as soon as main's there (157 against 179 ms) and at 0.07 × its cold time, and
+is still 1.25 × mlx-lm's: the ratio is met on that machine, "no slower than the others" is not.
+The first change alone had been slower than main there (186.6 and 187.2 ms against 180.1 and
+175.0 in an earlier session). Timed inside serve (the build that prints the times, five
+conversations; turn 4 157.2 ms at the median from the client): turn 4 resumes at 2336 and reads
+100 tokens in one pass of 152 to 155 ms; turns 2 and 3 resume after their answers too and read 82
+and 91 tokens in one pass of 117 to 125 and 120 to 123 ms. A pass of 100 tokens took 113 ms on the
+first machine, which decodes 3.5 times more slowly: a short pass is slower on the second machine,
+and the pass of 100 tokens takes about 32 ms longer there than the one of 91, across a multiple
+of 32 as on the first machine. What a pass's time is
+made of on that machine is not measured. The build with both changes has the base's
+[decode change](#decode-a-step-sent-ahead-copied-the-kv-pools), hence its decode rate. The
+correctness gate with both changes gives the same answers as main's on that machine: two of three
+equal to mlx-lm's, the third differing at its 10th token, as main's does there.
+
+The correctness gate sends one request at a time, which resumes no prefix: with both changes it
+gives the same answers as main ([`prefix/gate.json`](bench/prefix/gate.json)). The batcher's
+tests check that a prefix resumes at a snapshot kept inside a piece, with steps sent ahead and
+without, and that the next turn resumes after the answer it continues; the Qwen3.5 example's
+batched tests check that prompts read with snapshots kept inside a chunk give the tokens they
+give alone, and that prefixes resume at those snapshots with the same tokens.
+
+Files: [`prefix/`](bench/prefix/); the second machine's in [`m3-ultra/`](bench/m3-ultra/)
+(`prefix-main-*.json`, `prefix-both-*.json`, `prefix-both-timed.json`, `prefix-gate.json`, and
+mlx-lm's workload 4 in `pacing-mlx-lm.json`).
+
+## Second machine: Apple M3 Ultra 256 GB
+
+The design asks for a base or Pro chip and a Max or Ultra chip. The second machine: Apple M3
+Ultra 256 GB (no neural accelerators in its GPU), macOS 26.4.1, Xcode 26.5, Rust 1.97.1; the same
+model files, the same harness and versions as on the first machine (mlx-lm 0.32.2 with mlx 0.32.5,
+Python 3.12; the Swift server built with Xcode 26.5); serve at main (2051f2e), the `size` profile
+without MLX's CPU backend, built there with `MACOSX_DEPLOYMENT_TARGET=26.2`. No other GPU work
+ran on the machine during the runs. serve's defaults scale with the machine: a memory budget of
+222.7 GiB, and a 32nd of it, 7.0 GiB, for the prefix cache and for MLX's cache each.
+
+Correctness gate ([`m3-ultra/gate.json`](bench/m3-ultra/gate.json)): two of three answers equal
+to mlx-lm's; in the third, serve's 10th token is "To" where mlx-lm's is "A", the token and the
+two candidates of the first machine, where mlx-lm's scores for them are one bfloat16 step apart.
+The scores were not read again on this machine.
+
+| Measure | mlx-lm | serve | swift |
+|---|---:|---:|---:|
+| 1. decode, tok/s (median) | 98.2 | 107.1 | 117.9 |
+| 1. prefill of 4096 tokens, tok/s (median) | 1178 | 1036 | 1149 |
+| 2. time to first token of the short request, ms (median) | 9467 | 652 | 15697 |
+| 2. time to first token of the short request, ms (p95) | 19844 | 791 | 22725 |
+| 3. 4 clients, output tok/s (median) | 131.7 | 129.5 | 82.6 |
+| 3. 4 clients, time per output token, ms (p95) | 17.2 | 23.6 | 12.1 |
+| 3. 8 clients, output tok/s (median) | 176.5 | 164.9 | 83.1 |
+| 3. 8 clients, time per output token, ms (median) | 19.1 | 29.2 | 8.5 |
+| 3. 8 clients, time per output token, ms (p95) | 19.2 | 40.2 | 9.5 |
+| 3. peak footprint at 8 clients, GiB | 14.04 | 10.83 | 6.21 |
+| 4. turn 4 time to first token, ms (median) | 126 | 167 | 2213 |
+| 4. turn 4 / cold (median) | 0.06 | 0.07 | 1.00 |
+| start-up to the first token, s | 1.58 | 0.72 | 3.54 |
+
+Against the thresholds, each line against the better of the other two (time per output token
+against mlx-lm's, which batches, as on the first machine); size is the same executable:
+
+| Measure | Threshold | Measured | |
+|---|---|---|---|
+| Single-stream decode | ≥ 0.98 × | 107.1 against 117.9 (swift): 0.91 ×; with the [decode change](#decode-a-step-sent-ahead-copied-the-kv-pools) 110.7: 0.94 × | missed |
+| Single-stream prefill | ≥ 0.98 × | 1036 against 1178 (mlx-lm): 0.88 × | missed |
+| Time to first token under concurrency, p95 | ≤ 0.5 × and under 1 s | 791 ms against 19844 ms (mlx-lm): 0.04 × | met |
+| Throughput at 4 clients | ≥ 1.0 × | 129.5 against 131.7 (mlx-lm): 0.98 × | missed |
+| Throughput at 8 clients | ≥ 1.15 ×, time per output token ≤ 1.0 × | 164.9 against 176.5: 0.93 ×; 40.2 ms against 19.2 ms: 2.09 × | missed |
+| Prefix reuse | turn 4 ≤ 0.2 × its cold time, and no slower than the others | 0.07 ×; 167 ms against 126 ms (mlx-lm) | half met: the ratio, not the absolute time |
+| Peak memory | ≤ 1.0 ×, and the KV cache within 10 % of the bytes of its tokens | 10.83 GiB against 14.04 (mlx-lm): 0.77 ×; against 6.21 (swift, one request at a time): 1.75 ×. Pool: 2.50 × the bytes of the run's tokens (800 blocks, 320 held by the running requests) | missed against swift, and the KV clause |
+| Start-up to first token | ≤ 0.5 × mlx-lm's, ≤ 1.0 × the Swift server's | 0.45 × and 0.20 × | met |
+
+What each miss comes from, measured on this machine (runs after the table's, the same machine and
+model; files in [`m3-ultra/`](bench/m3-ultra/)):
+
+- **Decode** (0.94 × with the decode change): the step's GPU time. `decode_parts` (the Qwen3.5
+  example's tool, a context of 576 positions, 100 steps each) on this machine: a step of one
+  sequence through the batcher, sent ahead, took 9.56 ms; the model's own single-sequence path
+  (contiguous keys and values, its state in plain arrays, as the Swift server runs it), sent ahead,
+  7.72 ms. serve decoded at 9.03 ms a token, the Swift server at 8.48. The difference is in the
+  batched path's kernels: the 8 attention mixers 2.90 against 1.83 ms (the paged attention kernel
+  0.80 against MLX's fused attention 0.39 over the same keys), the 24 recurrent mixers 6.26
+  against 5.63 ms (the state read from and written to a pool slot: 0.90 against 0.78 ms). On the
+  first machine the same step is about three times longer and these kernels a smaller part of
+  it. Not changed here
+  ([`m3-ultra/decode_parts.txt`](bench/m3-ultra/decode_parts.txt)).
+- **Prefill** (0.88 ×): not analysed in this pass. On the first machine serve's prefill is
+  1.00 × the Swift server's and 1.05 × mlx-lm's; on this one 0.90 × the Swift server's and
+  0.88 × mlx-lm's.
+- **4 and 8 clients** (0.98 × and 0.93 ×, time per output token 2.09 ×): as on the first machine,
+  the eight streams of a run took eight levels of time per output token, 16.4 ms (the last prompt
+  read, decoding with nothing else to read) to 40.2 ms (the first). With the
+  [even share](#8-clients-prompts-that-arrive-together-read-together) (on the build with the
+  first change of [Prefix reuse](#prefix-reuse-where-the-next-turn-resumes) on top; mlx-lm in the
+  same session): 4 clients 133.8 against 133.4 tok/s, 1.00 ×, met; 8 clients 20.3 against 20.7 ms at
+  the 95th percentile of time per output token, 0.98 ×, met; 8 clients 170.6 against 176.2 tok/s,
+  0.97 ×, still missed. What is left at 8 clients is reading the prompts: serve decodes the eight
+  faster than mlx-lm (16.1 ms a token at the median against 18.8), and a round of eight takes
+  2048 / 170.6 = 12.0 s against 11.6, of which decoding is 255 × 16.1 ms = 4.1 s against 4.8: the
+  rest, 7.9 s against 6.8, is the 8,192 prompt tokens, 1037 tok/s against 1205, the two servers'
+  prefill rates (1036 and 1178 in workload 1). See **Prefill**. With the
+  [pacing](#8-clients-prompts-that-arrive-together-read-together) in a later session every stream
+  of a run takes the same time per output token, 16.1 ms at the 95th percentile against mlx-lm's
+  19.4, 0.83 ×, met (19.9 ms, 1.03 ×, with the even share alone in that session), at 3 % fewer
+  tokens per second in the one comparison made: 127.7 against 131.5 tok/s at 4 clients (0.96 ×
+  and 0.98 × mlx-lm's 133.6) and 165.5 against 170.7 at 8 (0.94 × and 0.97 × mlx-lm's 175.3).
+- **Prefix reuse** (167 ms against 126): as on the first machine, turn 4 resumes before the answer
+  and reads 132 tokens in two passes. With the first change of
+  [Prefix reuse](#prefix-reuse-where-the-next-turn-resumes) alone, one pass of 132 tokens, it was
+  slower here: 186.6 and 187.2 ms against main's 180.1 and 175.0 in one session (mlx-lm 125.7).
+  With both changes, in a later session: 156.8 and 157.3 ms against main's 179.3 and 178.6,
+  0.88 ×, and mlx-lm's 125.9, 1.25 ×, still missed in absolute time (0.07 × its cold time). Timed
+  inside serve, turn 4 resumes after the answer and reads 100 tokens in one pass of 152 to 155 ms
+  (113 ms on the first machine); the passes of 82 and 91 tokens of turns 2 and 3 took 117 to 125
+  and 120 to 123 ms. What is left is the time of one short pass, not analysed on this machine.
+- **Peak memory and the KV clause** (1.75 × the Swift server's; the pool 2.50 × the run's tokens):
+  serve's defaults are shares of the memory budget, and a 32nd of 222.7 GiB is 7.0 GiB for the
+  prefix cache and as much for MLX's cache. At the peak the budget held 8.42 GiB: the weights, a
+  pool of 800 blocks of which the running requests held 320 (the other 480 kept from earlier
+  workloads), and 2.16 GiB of snapshots; MLX's cache reached 2.79 GiB. The first machine's
+  second memory pass found the same with an eighth of 25 GiB, and a 32nd brought its pool to the
+  running requests' blocks. With the even share the peak is 9.26 GiB (MLX's cache 1.23 GiB, the
+  rest the same). Not changed here.
+
+Files: [`m3-ultra/`](bench/m3-ultra/): the table's runs (`mlx-lm.json`, `serve.json`,
+`swift.json`, `serve-decode.json`, `gate.json`), the clients and prefix runs after them,
+`decode_parts.txt`, and the later session's pacing and prefix runs (`pacing-*.json`,
+`prefix-*.json`).
+
+## Peak memory against the Swift server: one request at a time
+
+The Swift server reads one request at a time, and at 8 clients its peak (5.96 GiB) is the weights
+and one sequence. serve with the [decode change](#decode-a-step-sent-ahead-copied-the-kv-pools),
+one session on the same machine, workload 3, five runs each, the largest of each part over the
+run as serve counts them:
+
+| Settings | peak, GiB | held in the budget, GiB | the KV and state pool, GiB | snapshots, GiB | MLX's arrays, GiB | MLX's cache, GiB | 8 clients, tok/s | time per output token, ms (p95) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| the defaults | 7.14 | 6.58 | 1.10 | 0.79 | 6.34 | 0.79 | 100.7 | 68.9 |
+| MLX's cache 0.39 GiB | 6.86 | 6.58 | 1.10 | 0.79 | 6.34 | 0.39 | 101.2 | 68.4 |
+| MLX's cache 0.2 GiB | 6.67 | 6.58 | 1.10 | 0.79 | 6.34 | 0.21 | 102.1 | 67.7 |
+| MLX's cache 0.39 GiB, prefix cache 0.2 GiB, snapshots at the end of prompts only | 6.47 | 6.18 | 1.10 | 0.39 | 5.95 | 0.39 | 101.0 | 69.6 |
+| one request at a time (`--max-sequences 1`) | 5.82 | 5.58 | 0.30 | 0.59 | 5.60 | 0.12 | 27.4 | 33.2 |
+
+One request at a time, as the Swift server reads them, serve peaks at 5.82 GiB, 0.98 × the Swift
+server's: what is over it at 8 clients is the eight sequences read at once, their keys, values and
+state (a pool of 1.10 GiB against 0.30 for one), the snapshots of the prompts being read, the
+step's buffers for eight, and MLX's cache of the buffers they free. Limiting what is kept takes
+the peak to 6.47 GiB, 1.09 ×, at the same rate; below that the pool and the step for eight
+sequences are left. Not done here: keys and values in fewer bits, MLX's cache limited to what
+the largest step frees, smaller prompt pieces at 8 clients. A first run of the last setting was
+slowed by a file copy to the machine (74.4 tok/s; its peak 6.46 GiB) and is left out.
+
+Files: [`memory/third/`](bench/memory/third/).
+
+## Without MLX's CPU backend, again: no gap when the builds alternate
+
+[Size](#size-without-mlxs-cpu-backend) measured the build without MLX's CPU backend 1.2 % slower
+at 8 clients: 101.4 and 101.7 tok/s against 102.4 to 103.1, with MLX's cache not limited, in four
+runs with the backend followed by two without. Measured again at main (2051f2e), the two builds of
+the same source and toolchain alternating run by run in one session on the same machine, workload
+3 alone, five runs each, in the order of the table:
+
+| MLX's cache | Build | 8 clients, tok/s (median) | time per output token, ms (p95) | 4 clients, tok/s (median) | peak, GiB |
+|---|---|---:|---:|---:|---:|
+| 0.78 GiB (the default) | with the backend | 101.4 | 68.6 | 70.6 | 7.13 |
+| 0.78 GiB | without | 100.9 | 68.7 | 70.2 | 7.13 |
+| 0.78 GiB | with | 98.0 | 71.3 | 68.0 | 7.13 |
+| 0.78 GiB | without | 101.4 | 68.6 | 70.4 | 7.12 |
+| 0.78 GiB | with | 100.8 | 68.7 | 70.1 | 7.13 |
+| 0.78 GiB | without | 100.4 | 69.1 | 70.1 | 7.12 |
+| not limited (`--mlx-cache off`) | with | 100.9 | 68.7 | 69.7 | 8.50 |
+| not limited | without | 101.2 | 68.5 | 70.5 | 8.49 |
+| not limited | with | 98.6 | 70.4 | 67.6 | 8.50 |
+| not limited | without, slowed \* | 71.4 | 98.7 | 48.6 | 8.50 |
+| not limited | without, again | 100.7 | 68.9 | 69.6 | 8.50 |
+| not limited | with, slowed \* | 82.9 | 85.1 | 65.1 | 8.50 |
+| not limited | without | 100.1 | 69.3 | 70.1 | 8.50 |
+
+\* Slowed by a file copy to the machine during the run: their streams took up to 101 and 87 ms
+per token, the others' at most 73. Left out below.
+
+At the default limit of MLX's cache the builds read the same: without the backend 100.9, 101.4 and
+100.4 tok/s, with it 101.4, 98.0 and 100.8. With MLX's cache not limited, as when the gap was
+seen: without the backend 101.2, 100.7 and 100.1, with it 100.9 and 98.6. The runs of one build
+differ by more than the gap that was reported (98.0 to 101.4 with the backend), and the earlier
+runs took the builds in blocks, one after the other: the difference was the order of the runs,
+not the backend. Leaving the CPU backend out costs nothing measured.
+
+Files: [`cpu-backend/`](bench/cpu-backend/).
+
+```sh
+MACOSX_DEPLOYMENT_TARGET=26.2 cargo build --profile size -p serve                  # without
+MACOSX_DEPLOYMENT_TARGET=26.2 cargo build --profile size -p serve --features cpu   # with
+```
+
 ## Open questions
 
-- The time per output token at 8 clients: shorter prompt steps do not lower it (see above);
-  reading prompts that arrive together as one batch before they decode would, at the cost of
-  their time to first token, which workload 2 measures.
+- Tokens per second at 8 clients between sessions: the same code read 107.5 tok/s in one session
+  and 104.0 in another, mlx-lm 93.0 and 92.8; the threshold, 1.15 ×, lies between them.
 - The prefix cache's default share (a 32nd of the budget now): workload 4 does not see the
   difference from an eighth; what it costs a server with many conversations open is not measured.
-  And whether to count the snapshots of a hybrid model apart from its blocks.
-- Why serve without MLX's CPU backend reads 1.2 % less at 8 clients with MLX's cache not limited
-  (above; with the limit of the second memory pass it reads as with the backend), when nothing it
-  computes moves between the CPU and the GPU.
-- The Max or Ultra machine.
+  And whether to count the snapshots of a hybrid model apart from its blocks, and whether a share
+  of the budget suits a large one (on the second machine a 32nd is 7.0 GiB, and the pool held
+  2.5 × the run's tokens).
+- Prefill on the second machine (0.88 × mlx-lm's).
 - Gemma 4's time to first token is level with the Swift server's at full power (0.996 and 1.001
   times), with no margin, and 1.05 times on the Apple M3 Ultra 256 GB, where MLX's kernel for
   the neural accelerators is not used. What is left to look at: the 15 ms by which serve is
@@ -772,6 +1368,10 @@ Files: [`decode/gemma4/`](bench/decode/gemma4/).
   and the tower's attention on the ordinary kernel.
 - Workload 5 on the second machine without mlx-vlm and without the image gate (its server did
   not start in that machine's Python environment), and without the build that has both changes.
+  Gemma 4's toy text tests (`float32_matches_mlx_lm`, `bfloat16_matches_mlx_lm` and
+  `a_prompt_in_pieces_matches_mlx_lm` in `examples/gemma4/tests/text.rs`) fail on that machine
+  in some runs and pass on CI, so its numbers for Gemma 4 are unexplained until that is
+  understood.
 - Reusing a prompt with an image: a prefix hit never ends inside an image's tokens (it would
   split the span that attends both ways), and the batcher names no block after the first one that
   ends inside them. So a conversation about an image reads the image, and everything after it,

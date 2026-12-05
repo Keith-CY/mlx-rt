@@ -1,0 +1,9 @@
+context of 576 positions, 100 steps each
+
+| what | per step | building it on the host |
+|---|---|---|
+| whole step, engine | 9.45 ms | 0.32 ms |
+| whole step, engine, sent ahead | 8.07 ms | 8.02 ms |
+| whole step, batched, 8 sequences | 17.76 ms | 1.20 ms |
+| whole step, batched, 8 sequences, sent ahead with the pools | 15.70 ms | 15.63 ms |
+| whole step, batched, 8 sequences, sent ahead without the pools | 15.47 ms | 15.39 ms |
