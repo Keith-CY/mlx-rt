@@ -139,6 +139,15 @@ pub struct BatcherOptions {
     /// Whether decoding sequences and prompt chunks go through one forward pass (the default) or
     /// two
     pub mixed: bool,
+    /// How a step's prompt tokens are shared among the prompts waiting at one priority:
+    /// [`PromptShare::Even`] by default
+    pub prompt_share: PromptShare,
+    /// With [`PromptShare::Even`], prompts submitted within this long of each other (and at most
+    /// two steps' tokens apart) are read at one pace, the same part of each one's rest in every
+    /// step, so that they finish together: the first of them, whose first piece was read before
+    /// the others came, does not decode in the steps that finish theirs. 20 ms by default; zero
+    /// for none.
+    pub together: Duration,
     pub hook: Option<Box<dyn LogitsHook>>,
     /// The budget the pools, the cached prefixes and the weights are counted in. With one, the
     /// pools grow only as far as it grants, the batcher gives cached blocks back (and preempts, when
@@ -167,12 +176,30 @@ impl Default for BatcherOptions {
             max_blocks: 16384,
             snapshot_every: Some(16),
             mixed: true,
+            prompt_share: PromptShare::default(),
+            together: Duration::from_millis(20),
             hook: None,
             budget: None,
             cache_limit: None,
             disk: None,
         }
     }
+}
+
+/// How the prompt tokens of a step ([`BatcherOptions::step`]) are shared among the prompts that
+/// wait at one priority. Prompts of a more urgent priority are served first either way.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PromptShare {
+    /// Evenly: each gets an equal share, and what a short prompt does not need goes to the
+    /// others. A prompt whose rest is at most twice its share is read to its end at once, so a
+    /// short request is not held behind long ones. Prompts that arrive together are read
+    /// together, finish together and decode together: none of them decodes for long in steps
+    /// that read the others' prompts, which is what makes its time per output token long.
+    #[default]
+    Even,
+    /// The shortest rest first, with all the tokens it can take: the first prompts finish
+    /// sooner, and then decode in steps that also read the prompts behind them.
+    ShortestFirst,
 }
 
 /// How a generation ended.
@@ -272,6 +299,7 @@ struct InboxState {
 
 struct Incoming {
     id: u64,
+    submitted: Instant,
     request: Request,
     events: Sender<Event>,
     cancel: Arc<AtomicBool>,
@@ -342,7 +370,13 @@ impl BatchHandle {
         let id = self.inbox.next_id.fetch_add(1, Ordering::Relaxed);
         let (events, received) = channel();
         let cancel = Arc::new(AtomicBool::new(false));
-        self.inbox.lock().incoming.push(Incoming { id, request, events, cancel: cancel.clone() });
+        self.inbox.lock().incoming.push(Incoming {
+            id,
+            submitted: Instant::now(),
+            request,
+            events,
+            cancel: cancel.clone(),
+        });
         self.inbox.wake();
         Ok(Generation {
             id,
@@ -456,6 +490,8 @@ struct Sequence {
     passed_over: u32,
     /// Its prefix was looked for on the disk once already
     tried_disk: bool,
+    /// When its request was submitted
+    submitted: Instant,
 }
 
 impl Sequence {
@@ -499,6 +535,8 @@ struct Engine {
     max_blocks: u32,
     snapshot_every: Option<i32>,
     mixed: bool,
+    prompt_share: PromptShare,
+    together: Duration,
     hook: Option<Box<dyn LogitsHook>>,
     fingerprint: [u8; 16],
     has_state: bool,
@@ -618,6 +656,8 @@ impl Engine {
             max_blocks: options.max_blocks.max(options.blocks),
             snapshot_every: options.snapshot_every.filter(|&n| n > 0),
             mixed: options.mixed,
+            prompt_share: options.prompt_share,
+            together: options.together,
             hook: options.hook,
             fingerprint: model.fingerprint(),
             has_state,
@@ -734,7 +774,7 @@ impl Engine {
             let mut state = inbox.lock();
             (std::mem::take(&mut state.incoming), state.handles)
         };
-        for Incoming { id, request, events, cancel } in incoming {
+        for Incoming { id, submitted, request, events, cancel } in incoming {
             let Request { tokens, max_tokens, stop, sampling, priority, cache_salt, media } = request;
             let bad_media = media.iter().any(|m| m.start as usize + m.len as usize > tokens.len());
             let sequence = Sequence {
@@ -758,6 +798,7 @@ impl Engine {
                 snapshot_at: None,
                 passed_over: 0,
                 tried_disk: false,
+                submitted,
             };
             if bad_media {
                 sequence.send(Event::Failed(Error::new("media beyond the end of the prompt")));
@@ -1044,7 +1085,9 @@ impl Engine {
         }
         // Prompts by priority; within one, the shortest remainder first, so that a short prompt is
         // not held behind a long one of the same priority; but a prompt passed over `MAX_YIELDS`
-        // steps in a row goes first among its priority.
+        // steps in a row goes first among its priority. With `PromptShare::Even` the shortest
+        // first is also the order in which an even share is handed out: what one does not take
+        // is shared by those after it.
         let mut order: Vec<((usize, bool, usize, u64), u64)> = self
             .running
             .iter()
@@ -1055,6 +1098,8 @@ impl Engine {
         order.sort();
         let order: Vec<(usize, u64)> = order.into_iter().map(|((line, ..), id)| (line, id)).collect();
         let mut served: Vec<(usize, u64)> = Vec::new();
+        let whole = budget;
+        let mut paced: Vec<(u64, usize)> = Vec::new();
         let mut k = 0;
         while k < order.len() && budget > 0 {
             let Some(i) = self.running.iter().position(|s| s.id == order[k].1) else {
@@ -1067,7 +1112,42 @@ impl Engine {
                 continue;
             }
             let rest = sequence.tokens.len() - sequence.cached;
-            let mut n = rest.min(budget);
+            let mut n = match self.prompt_share {
+                PromptShare::ShortestFirst => rest.min(budget),
+                PromptShare::Even => {
+                    // this one and those after it at its priority
+                    let sharing = order[k..].iter().filter(|(line, _)| *line == order[k].0).count();
+                    let share = budget.div_ceil(sharing.max(1));
+                    // those of them submitted with it, at most two steps' tokens behind it, are
+                    // read at one pace: each a part of its rest in every step, so that they
+                    // finish together (and the first does not decode in the steps that finish
+                    // the others). The pace is set once a step, by the first of them read
+                    if self.together > Duration::ZERO && !paced.iter().any(|&(id, _)| id == sequence.id) {
+                        let with: Vec<(u64, usize)> = order[k..]
+                            .iter()
+                            .filter(|(line, _)| *line == order[k].0)
+                            .filter_map(|(_, id)| self.running.iter().find(|s| s.id == *id))
+                            .filter(|s| {
+                                s.submitted.max(sequence.submitted) - s.submitted.min(sequence.submitted)
+                                    <= self.together
+                            })
+                            .map(|s| (s.id, s.tokens.len() - s.cached))
+                            .filter(|&(_, r)| r <= rest + 2 * whole)
+                            .collect();
+                        if with.len() > 1 {
+                            // the steps they take at their part of the budget
+                            let part = (budget * with.len() / sharing.max(1)).max(1);
+                            let steps = with.iter().map(|&(_, r)| r).sum::<usize>().div_ceil(part);
+                            paced.extend(with.iter().map(|&(id, _)| (id, steps)));
+                        }
+                    }
+                    match paced.iter().find(|&&(id, _)| id == sequence.id) {
+                        Some(&(_, steps)) => rest.div_ceil(steps).min(budget),
+                        None if rest <= 2 * share => rest.min(budget),
+                        None => share,
+                    }
+                }
+            };
             let end = sequence.cached + n;
             // a media span is read in one piece
             if let Some(span_end) = sequence.media_end(end) {

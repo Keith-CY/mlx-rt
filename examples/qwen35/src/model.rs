@@ -524,7 +524,8 @@ impl GatedDelta {
 
     /// [`GatedDelta::forward`] for the flat tokens of a batch, `x` `[tokens, hidden]`, with the
     /// state of every sequence in the batch's cache. The decoding sequences (the leading spans of
-    /// one token) run as one batch of length one; every other span on its own.
+    /// one token) run as one batch of length one; the other spans as batches of the spans of one
+    /// length that follow each other.
     pub fn forward_batch(&self, x: &Array, batch: &Batch, cache: &mut CacheView<'_>, layer: usize) -> Result<Array> {
         let dtype = x.dtype().ok_or_else(|| Error::new("the hidden states have no usable element type"))?;
         let hidden = x.shape()[1];
@@ -549,9 +550,16 @@ impl GatedDelta {
         if decoding > 0 {
             run(&x.range(0, ..decoding)?, 0..decoding, 1)?;
         }
-        for (i, span) in spans.iter().enumerate().skip(decoding as usize) {
-            let (start, length) = (span.start as i32, span.len as i32);
-            run(&x.range(0, start..start + length)?, i as i32..i as i32 + 1, length)?;
+        // the other spans, those of one length next to each other as one batch: prompts read
+        // together get equal pieces of a step
+        let mut i = decoding as usize;
+        while i < spans.len() {
+            let length = spans[i].len;
+            let count = spans[i..].iter().take_while(|span| span.len == length).count();
+            let start = spans[i].start as i32;
+            let (rows, length) = (i as i32..(i + count) as i32, length as i32);
+            run(&x.range(0, start..start + count as i32 * length)?, rows, length)?;
+            i += count;
         }
         let join = |arrays: &[Array]| -> Result<Array> {
             match arrays.len() {

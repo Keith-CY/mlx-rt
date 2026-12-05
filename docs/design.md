@@ -1594,6 +1594,23 @@ by 10's upgrade job).
     the Swift server's 31.6 and 31.4 in one session, 0.99 times, met (main 0.96 and 0.97 times in
     the same session); the correctness gate gives the same answers. Compiling each layer's
     decoding step was tried and not kept (at most 0.1 ms a step).
+  - 8 clients: the batcher read the prompts of a step shortest rest first, so of prompts that
+    arrive together the first decoded while the others were read beside it, and its time per
+    output token counted that reading. A step's prompt tokens are now shared evenly among the
+    prompts waiting at one priority (`PromptShare::Even`, the default; a prompt whose rest is at
+    most twice its share is read at once), and the Qwen3.5 example runs the prompt pieces of one
+    length as one batch in its gated delta layers (the even share alone cost 5 % of the rate).
+    In one session against mlx-lm's 93.0 tok/s and 47.2 ms: 107.5 tok/s, 1.16 times, met (main
+    1.12 times), and 51.2 ms at the 95th percentile of time per output token, 1.08 times (main
+    1.41 times), still missed: 35 of 40 streams are below mlx-lm's, and one per run, the request
+    that reached the batcher first, decodes in the steps that finish the others' prompts.
+    Prompts at one priority submitted within 20 ms of each other (`BatcherOptions::together`,
+    `--together-ms`) are now read at one pace, the same part of each one's rest in every step, so
+    that the first of them finishes reading with the others. In a later session every stream of a
+    run took the same time per output token: 46.9 and 46.8 ms at the 95th percentile against
+    mlx-lm's 47.9, 0.98 times, met (51.6 ms without the pacing, 1.08 times); tokens per second
+    1.12 and 1.08 times (1.12 times without the pacing), short of 1.15 in that session though the
+    same code met it in the first, cause not found.
   - Not done: the Gemma 4 model with vision (workload 5) and its gate; the second machine (Max
     or Ultra).
 
