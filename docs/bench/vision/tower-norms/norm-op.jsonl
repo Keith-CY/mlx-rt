@@ -1,0 +1,6 @@
+{"mlx": "0.32.5", "device": "Apple M6", "arch": "applegpu_g18g"}
+{"group": "norm:tower q/k/v norm [1,2394,16,72] bf16", "arm": "element-wise in float32", "ms": 0.8208, "min": 0.8024, "max": 0.8392}
+{"group": "norm:tower q/k/v norm [1,2394,16,72] bf16", "arm": "rms_norm kernel in float32", "ms": 0.4226, "min": 0.382, "max": 0.4536}
+{"group": "norm:tower q/k/v norm [1,2394,16,72] bf16", "arm": "rms_norm kernel in bfloat16", "ms": 0.2136, "min": 0.2054, "max": 0.2191}
+{"group": "norm:difference from element-wise", "arm": "rms_norm kernel in float32", "elements": 2757888, "differing": 5, "max_abs": 0.015625, "max_rel": 0.007092198356986046}
+{"group": "norm:difference from element-wise", "arm": "rms_norm kernel in bfloat16", "elements": 2757888, "differing": 721591, "max_abs": 0.0625, "max_rel": 0.0078125}

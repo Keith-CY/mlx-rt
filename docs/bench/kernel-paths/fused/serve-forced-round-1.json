@@ -1,0 +1,42 @@
+{
+ "server": "serve",
+ "command": "target/size/mlx-rt-serve --model {model} --port {port}",
+ "version": "mlx-rt 2051f2e with force_fused for 128 to 511 queries of heads of 256",
+ "model": "Qwen3.5-9B-4bit",
+ "machine": "Apple M6 32 GB, macOS 27.0.1",
+ "runs": 5,
+ "workloads": {
+  "1": {
+   "decode_tok_s": {
+    "median": 30.26953387880466,
+    "p95": 30.32060366861644,
+    "n": 5,
+    "values": [
+     30.175042167624056,
+     30.26953387880466,
+     30.32520091530416,
+     30.25082725373911,
+     30.302214681865554
+    ]
+   },
+   "prefill_tok_s": {
+    "median": 1074.75873931449,
+    "p95": 1141.2753957738555,
+    "n": 5,
+    "values": [
+     1152.2323459635409,
+     1097.4475950151136,
+     1074.75873931449,
+     1066.4597046167717,
+     1059.799565675923
+    ]
+   },
+   "seconds": 64.97308254102245
+  }
+ },
+ "notes": [],
+ "startup": {
+  "models_s": 1.705776832997799,
+  "first_token_s": 1.7683375419583172
+ }
+}

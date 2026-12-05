@@ -1,0 +1,57 @@
+{"mlx": "0.32.5", "device": "Apple M6", "arch": "applegpu_g18g"}
+{"group": "split:4-bit 4096->4096", "arm": "rows 100", "ms": 0.4012, "min": 0.3939, "max": 0.4953}
+{"group": "split:4-bit 4096->4096", "arm": "rows 100 as 96 and 4", "ms": 0.4157, "min": 0.4123, "max": 0.5003}
+{"group": "split:4-bit 4096->4096", "arm": "rows 96", "ms": 0.3639, "min": 0.3609, "max": 0.4298}
+{"group": "split:4-bit 4096->4096", "arm": "rows 132", "ms": 0.438, "min": 0.4347, "max": 0.5165}
+{"group": "split:4-bit 4096->4096", "arm": "rows 132 as 128 and 4", "ms": 0.4693, "min": 0.4514, "max": 0.5338}
+{"group": "split:4-bit 4096->4096", "arm": "rows 128", "ms": 0.4127, "min": 0.4072, "max": 0.467}
+{"group": "split:4-bit 4096->4096", "arm": "rows 68", "ms": 0.3481, "min": 0.3436, "max": 0.3856}
+{"group": "split:4-bit 4096->4096", "arm": "rows 68 as 64 and 4", "ms": 0.3369, "min": 0.328, "max": 0.3759}
+{"group": "split:4-bit 4096->4096", "arm": "rows 64", "ms": 0.2838, "min": 0.2768, "max": 0.3105}
+{"group": "split:4-bit 4096->4096", "arm": "rows 36", "ms": 0.2488, "min": 0.2475, "max": 0.2677}
+{"group": "split:4-bit 4096->4096", "arm": "rows 36 as 32 and 4", "ms": 0.2781, "min": 0.2753, "max": 0.2919}
+{"group": "split:4-bit 4096->4096", "arm": "rows 32", "ms": 0.2316, "min": 0.2288, "max": 0.2384}
+{"group": "split:4-bit 4096->4096", "arm": "rows 140", "ms": 0.4392, "min": 0.4319, "max": 0.465}
+{"group": "split:4-bit 4096->4096", "arm": "rows 140 as 128 and 12", "ms": 0.4738, "min": 0.4664, "max": 0.4886}
+{"group": "split:4-bit 4096->8192", "arm": "rows 100", "ms": 0.6165, "min": 0.613, "max": 0.6225}
+{"group": "split:4-bit 4096->8192", "arm": "rows 100 as 96 and 4", "ms": 0.7443, "min": 0.7247, "max": 0.7555}
+{"group": "split:4-bit 4096->8192", "arm": "rows 96", "ms": 0.5249, "min": 0.5177, "max": 0.5285}
+{"group": "split:4-bit 4096->8192", "arm": "rows 132", "ms": 0.7467, "min": 0.7419, "max": 0.7547}
+{"group": "split:4-bit 4096->8192", "arm": "rows 132 as 128 and 4", "ms": 0.8147, "min": 0.8029, "max": 0.819}
+{"group": "split:4-bit 4096->8192", "arm": "rows 128", "ms": 0.6414, "min": 0.6368, "max": 0.6552}
+{"group": "split:4-bit 4096->8192", "arm": "rows 68", "ms": 0.5015, "min": 0.5009, "max": 0.5099}
+{"group": "split:4-bit 4096->8192", "arm": "rows 68 as 64 and 4", "ms": 0.5654, "min": 0.54, "max": 0.5755}
+{"group": "split:4-bit 4096->8192", "arm": "rows 64", "ms": 0.3846, "min": 0.3827, "max": 0.3986}
+{"group": "split:4-bit 4096->8192", "arm": "rows 36", "ms": 0.3604, "min": 0.3489, "max": 0.3628}
+{"group": "split:4-bit 4096->8192", "arm": "rows 36 as 32 and 4", "ms": 0.5038, "min": 0.4983, "max": 0.5142}
+{"group": "split:4-bit 4096->8192", "arm": "rows 32", "ms": 0.3569, "min": 0.344, "max": 0.3722}
+{"group": "split:4-bit 4096->8192", "arm": "rows 140", "ms": 0.7324, "min": 0.7013, "max": 0.7523}
+{"group": "split:4-bit 4096->8192", "arm": "rows 140 as 128 and 12", "ms": 0.8029, "min": 0.7851, "max": 0.818}
+{"group": "split:4-bit 4096->12288", "arm": "rows 100", "ms": 0.8032, "min": 0.7983, "max": 0.8221}
+{"group": "split:4-bit 4096->12288", "arm": "rows 100 as 96 and 4", "ms": 1.0072, "min": 1.0021, "max": 1.0121}
+{"group": "split:4-bit 4096->12288", "arm": "rows 96", "ms": 0.7474, "min": 0.6983, "max": 0.7517}
+{"group": "split:4-bit 4096->12288", "arm": "rows 132", "ms": 1.0125, "min": 1.0058, "max": 1.0199}
+{"group": "split:4-bit 4096->12288", "arm": "rows 132 as 128 and 4", "ms": 1.1198, "min": 1.1129, "max": 1.1221}
+{"group": "split:4-bit 4096->12288", "arm": "rows 128", "ms": 0.8563, "min": 0.8539, "max": 0.8619}
+{"group": "split:4-bit 4096->12288", "arm": "rows 68", "ms": 0.6951, "min": 0.6856, "max": 0.7049}
+{"group": "split:4-bit 4096->12288", "arm": "rows 68 as 64 and 4", "ms": 0.7805, "min": 0.7374, "max": 0.7896}
+{"group": "split:4-bit 4096->12288", "arm": "rows 64", "ms": 0.4964, "min": 0.4944, "max": 0.5164}
+{"group": "split:4-bit 4096->12288", "arm": "rows 36", "ms": 0.4599, "min": 0.4494, "max": 0.4828}
+{"group": "split:4-bit 4096->12288", "arm": "rows 36 as 32 and 4", "ms": 0.7508, "min": 0.7083, "max": 0.7704}
+{"group": "split:4-bit 4096->12288", "arm": "rows 32", "ms": 0.4484, "min": 0.4349, "max": 0.4659}
+{"group": "split:4-bit 4096->12288", "arm": "rows 140", "ms": 1.0136, "min": 1.0059, "max": 1.0185}
+{"group": "split:4-bit 4096->12288", "arm": "rows 140 as 128 and 12", "ms": 1.1172, "min": 1.1113, "max": 1.1252}
+{"group": "split:4-bit 12288->4096", "arm": "rows 100", "ms": 0.8453, "min": 0.8359, "max": 0.8546}
+{"group": "split:4-bit 12288->4096", "arm": "rows 100 as 96 and 4", "ms": 1.0646, "min": 1.0519, "max": 1.0671}
+{"group": "split:4-bit 12288->4096", "arm": "rows 96", "ms": 0.7887, "min": 0.7718, "max": 0.8105}
+{"group": "split:4-bit 12288->4096", "arm": "rows 132", "ms": 1.0882, "min": 1.0841, "max": 1.0986}
+{"group": "split:4-bit 12288->4096", "arm": "rows 132 as 128 and 4", "ms": 1.1553, "min": 1.1316, "max": 1.1677}
+{"group": "split:4-bit 12288->4096", "arm": "rows 128", "ms": 0.907, "min": 0.8894, "max": 0.9131}
+{"group": "split:4-bit 12288->4096", "arm": "rows 68", "ms": 0.7428, "min": 0.7116, "max": 0.7466}
+{"group": "split:4-bit 12288->4096", "arm": "rows 68 as 64 and 4", "ms": 0.8376, "min": 0.816, "max": 0.8579}
+{"group": "split:4-bit 12288->4096", "arm": "rows 64", "ms": 0.5285, "min": 0.524, "max": 0.5378}
+{"group": "split:4-bit 12288->4096", "arm": "rows 36", "ms": 0.4731, "min": 0.4703, "max": 0.4883}
+{"group": "split:4-bit 12288->4096", "arm": "rows 36 as 32 and 4", "ms": 0.7311, "min": 0.7015, "max": 0.7563}
+{"group": "split:4-bit 12288->4096", "arm": "rows 32", "ms": 0.4437, "min": 0.4373, "max": 0.4613}
+{"group": "split:4-bit 12288->4096", "arm": "rows 140", "ms": 1.076, "min": 1.0568, "max": 1.0909}
+{"group": "split:4-bit 12288->4096", "arm": "rows 140 as 128 and 12", "ms": 1.1525, "min": 1.1164, "max": 1.1723}

@@ -1,0 +1,32 @@
+context of 576 positions, 100 steps each
+
+| what | per step | building it on the host |
+|---|---|---|
+| whole step, engine | 31.99 ms | 0.19 ms |
+| whole step, engine, sent ahead | 31.64 ms | 31.48 ms |
+| whole step, batched, 1 sequence | 32.03 ms | 0.22 ms |
+| whole step, batched, 1 sequence, sent ahead with the pools | 31.49 ms | 31.33 ms |
+| whole step, batched, 1 sequence, sent ahead without the pools | 31.31 ms | 31.17 ms |
+| whole step, batched, attention layers on the engine's cache, sent ahead | 31.50 ms | 31.34 ms |
+| whole step, batched, recurrent layers on the engine's state, sent ahead | 31.29 ms | 31.15 ms |
+| 24 recurrent mixers, engine | 7.23 ms | 0.12 ms |
+| 24 recurrent mixers, batched, 1 slot(s) | 7.27 ms | 0.14 ms |
+| 24 recurrent mixers, batched, 16 slot(s) | 7.26 ms | 0.13 ms |
+| 8 attention mixers, engine | 2.19 ms | 0.03 ms |
+| 8 attention mixers, batched | 2.24 ms | 0.08 ms |
+| recurrent state x24, engine: kept as an array | 0.92 ms | 0.03 ms |
+| recurrent state x24, pool of 1: slice, slice update | 0.92 ms | 0.05 ms |
+| recurrent state x24, pool of 1: take, scatter | 2.64 ms | 0.02 ms |
+| recurrent state x24, pool of 16: slice, slice update | 12.36 ms | 0.05 ms |
+| recurrent state x24, pool of 16: take, scatter | 13.03 ms | 0.02 ms |
+| keys and values x8, engine: slice update | 0.19 ms | 0.00 ms |
+| keys and values x8, batched: scatter by block and offset | 0.14 ms | 0.00 ms |
+| attention x8, engine: fused attention | 0.27 ms | 0.00 ms |
+| attention x8, batched: paged kernel | 0.30 ms | 0.04 ms |
+| attention x8, batched: paged kernel, 1 partition | 0.32 ms | 0.03 ms |
+| attention x8, batched: paged kernel, 1 query head(s) per threadgroup | 0.31 ms | 0.04 ms |
+| attention x8, batched: paged kernel, 2 query head(s) per threadgroup | 0.27 ms | 0.04 ms |
+| attention x8, batched: paged kernel, 4 query head(s) per threadgroup | 0.34 ms | 0.04 ms |
+| rotary x8, engine: offset | 0.18 ms | 0.00 ms |
+| rotary x8, batched: positions array | 0.15 ms | 0.00 ms |
+| one attention layer with the step's host arrays, batched | 0.15 ms | 0.01 ms |
