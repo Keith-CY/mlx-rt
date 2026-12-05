@@ -564,6 +564,30 @@ and 1.08 × at one pace, 1.12 × as before. The same code as before read 107.5 t
 session above and 104.0 and 103.6 in this one, with mlx-lm at 93.0 and 92.8: the threshold lies
 between the two sessions, and what moved serve's rate between them is not found.
 
+**The pacing on a second machine.** Apple M3 Ultra 256 GB (macOS 26.4.1; the same binary, model
+files, harness and mlx-lm 0.32.2), one session with no other GPU work on the machine, workload 3,
+five runs each, in this order: `--together-ms 20`, `--together-ms 0`, mlx-lm; one run of each
+setting, not alternated:
+
+| Measure | at one pace | as before | mlx-lm |
+|---|---:|---:|---:|
+| 3. 4 clients, output tok/s (median) | 127.7 | 131.5 | 133.6 |
+| 3. 4 clients, time per output token, ms (p95) | 14.6 | 16.5 | 16.9 |
+| 3. 8 clients, output tok/s (median) | 165.5 | 170.7 | 175.3 |
+| 3. 8 clients, time per output token, ms (median) | 16.0 | 16.1 | 18.8 |
+| 3. 8 clients, time per output token, ms (p95) | 16.1 | 19.9 | 19.4 |
+| 3. 8 clients, the slowest stream of a run, ms | 16.0 to 16.1 | 19.6 to 24.0 | 18.7 to 19.4 |
+| 3. peak footprint at 8 clients, GiB | 7.57 | 7.89 | 13.94 |
+
+There too every stream of a run takes the same time per output token with the pacing, to 0.1 ms:
+16.1 ms at the 95th percentile against mlx-lm's 19.4, 0.83 ×, met; as
+before one stream of each run took 19.6 to 24.0 ms, and the 95th percentile was 19.9 ms, 1.03 ×.
+The pacing cost tokens per second in this session: 165.5 against 170.7 tok/s at 8 clients (0.94 ×
+and 0.97 × mlx-lm's) and 127.7 against 131.5 at 4 clients (0.96 × and 0.98 ×), 3 % each; on the
+first machine the two settings read the same within their runs. The two settings ran once each,
+one after the other, so the 3 % is one comparison, and where it goes is not measured. Both
+throughput clauses are missed on this machine with either setting.
+
 Without HTTP (`serve_bench`, the same kind of prompts through the batcher alone):
 
 | Requests | main | decode change | even share | even share, batched |
@@ -583,7 +607,8 @@ tests check the even share and the order it replaces, and the Qwen3.5 example's 
 check that every request gets the tokens it gets alone, with prompts read together in pieces of
 one length.
 
-Files: [`clients-8/`](bench/clients-8/).
+Files: [`clients-8/`](bench/clients-8/); the second machine's in [`m3-ultra/`](bench/m3-ultra/)
+(`pacing-20.json`, `pacing-0.json`, `pacing-mlx-lm.json`).
 
 ```sh
 mlx-rt-serve --model <dir> --port <port>                          # the even share (the default)
