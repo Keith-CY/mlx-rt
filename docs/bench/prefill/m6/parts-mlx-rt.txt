@@ -1,0 +1,76 @@
+## The prompt read whole
+
+| tokens | chunk | way | tok/s (median) | runs | token |
+|---:|---:|---|---:|---|---:|
+| 2048 | 2048 | engine | 1004 | 1002–1019 | 356 |
+| 2048 | 2048 | engine, MLX's cache kept | 1004 | 1003–1016 | 356 |
+| 2048 | 2048 | batched, evaluated at every layer | 1003 | 1000–1015 | 356 |
+| 2048 | 2048 | batched, evaluated at every layer, MLX's cache kept | 1000 | 996–1007 | 356 |
+| 2048 | 2048 | batched, evaluated once | 1002 | 994–1008 | 356 |
+| 2048 | 2048 | batched, sent at every layer | 1008 | 1002–1009 | 356 |
+| 2048 | 2048 | batched, sent at every layer, MLX's cache kept | 1006 | 1004–1006 | 356 |
+| 2048 | 1024 | engine | 1088 | 1074–1101 | 356 |
+| 2048 | 1024 | engine, MLX's cache kept | 1095 | 1076–1103 | 356 |
+| 2048 | 1024 | batched, evaluated at every layer | 1086 | 1071–1098 | 356 |
+| 2048 | 1024 | batched, evaluated at every layer, MLX's cache kept | 1092 | 1079–1095 | 356 |
+| 2048 | 1024 | batched, evaluated once | 1095 | 1082–1107 | 356 |
+| 2048 | 1024 | batched, sent at every layer | 1096 | 1087–1100 | 356 |
+| 2048 | 1024 | batched, sent at every layer, MLX's cache kept | 1097 | 1086–1103 | 356 |
+| 2048 | 512 | engine | 1152 | 1144–1155 | 356 |
+| 2048 | 512 | engine, MLX's cache kept | 1156 | 1154–1157 | 356 |
+| 2048 | 512 | batched, evaluated at every layer | 1133 | 1133–1141 | 356 |
+| 2048 | 512 | batched, evaluated at every layer, MLX's cache kept | 1139 | 1136–1145 | 356 |
+| 2048 | 512 | batched, evaluated once | 1151 | 1146–1153 | 356 |
+| 2048 | 512 | batched, sent at every layer | 1154 | 1148–1155 | 356 |
+| 2048 | 512 | batched, sent at every layer, MLX's cache kept | 1156 | 1151–1158 | 356 |
+| 2048 | 256 | engine | 1149 | 1146–1151 | 356 |
+| 2048 | 256 | engine, MLX's cache kept | 1152 | 1152–1157 | 356 |
+| 2048 | 256 | batched, evaluated at every layer | 1121 | 1120–1123 | 356 |
+| 2048 | 256 | batched, evaluated at every layer, MLX's cache kept | 1125 | 1125–1129 | 356 |
+| 2048 | 256 | batched, evaluated once | 1146 | 1144–1148 | 356 |
+| 2048 | 256 | batched, sent at every layer | 1150 | 1148–1153 | 356 |
+| 2048 | 256 | batched, sent at every layer, MLX's cache kept | 1150 | 1117–1153 | 356 |
+| 8192 | 2048 | engine | 1065 | 1058–1068 | 220 |
+| 8192 | 2048 | engine, MLX's cache kept | 1063 | 1060–1075 | 220 |
+| 8192 | 2048 | batched, evaluated at every layer | 1076 | 1073–1078 | 220 |
+| 8192 | 2048 | batched, evaluated at every layer, MLX's cache kept | 1080 | 1065–1082 | 220 |
+| 8192 | 2048 | batched, evaluated once | 1070 | 1044–1075 | 220 |
+| 8192 | 2048 | batched, sent at every layer | 1076 | 1074–1081 | 220 |
+| 8192 | 2048 | batched, sent at every layer, MLX's cache kept | 1082 | 1076–1083 | 220 |
+| 8192 | 1024 | engine | 1121 | 1119–1123 | 220 |
+| 8192 | 1024 | engine, MLX's cache kept | 1125 | 1121–1126 | 220 |
+| 8192 | 1024 | batched, evaluated at every layer | 1112 | 1110–1116 | 220 |
+| 8192 | 1024 | batched, evaluated at every layer, MLX's cache kept | 1113 | 1108–1113 | 220 |
+
+## The last chunk, layer by layer (milliseconds, median of 3 runs)
+
+| tokens | chunk | way | 24 recurrent mixers | 8 attention mixers | 32 MLPs | sum | recurrence alone x24 |
+|---:|---:|---|---:|---:|---:|---:|---:|
+| 2048 | 2048 | engine | 529.7 | 142.7 | 1280.5 | 1952.9 | 63.5 |
+| 2048 | 2048 | batched | 536.5 | 144.3 | 1261.4 | 1942.1 | 63.5 |
+| 2048 | 512 | engine | 127.8 | 42.8 | 286.0 | 456.5 | 16.0 |
+| 2048 | 512 | batched | 126.6 | 42.9 | 283.4 | 452.9 | 16.0 |
+| 2048 | 256 | engine | 66.9 | 27.1 | 144.7 | 238.7 | 8.2 |
+| 2048 | 256 | batched | 66.8 | 27.5 | 145.1 | 239.3 | 8.2 |
+| 8192 | 2048 | engine | 540.2 | 278.3 | 1247.3 | 2065.7 | 63.4 |
+| 8192 | 2048 | batched | 538.2 | 279.6 | 1246.2 | 2064.0 | 63.4 |
+| 8192 | 512 | engine | 126.6 | 79.9 | 283.1 | 489.6 | 15.8 |
+| 8192 | 512 | batched | 126.2 | 81.9 | 283.5 | 491.5 | 15.8 |
+| 8192 | 256 | engine | 65.5 | 59.2 | 142.7 | 267.4 | 8.0 |
+| 8192 | 256 | batched | 65.7 | 61.3 | 140.9 | 268.0 | 8.0 |
+
+## One request through the batcher: time to its first token
+
+| tokens | chunking | ms (median) | tok/s | runs, ms | steps |
+|---:|---|---:|---:|---|---:|
+| 2048 | target 300 ms, snapshots every 16 blocks (the default) | 1826 | 1122 | 1821–1829 | 10 |
+| 8192 | target 300 ms, snapshots every 16 blocks (the default) | 7595 | 1079 | 7579–7597 | 34 |
+| 2048 | target 300 ms, snapshots at the end only | 1785 | 1148 | 1767–1788 | 8 |
+| 8192 | target 300 ms, snapshots at the end only | 7390 | 1108 | 7385–7400 | 24 |
+| 2048 | target 1000 ms, snapshots at the end only | 1799 | 1138 | 1781–1800 | 6 |
+| 8192 | target 1000 ms, snapshots at the end only | 7340 | 1116 | 7335–7353 | 11 |
+| 2048 | fixed 2048, snapshots at the end only | 2014 | 1017 | 2010–2014 | 2 |
+| 8192 | fixed 2048, snapshots at the end only | 7923 | 1034 | 7898–7948 | 5 |
+| 2048 | fixed 2048, snapshots every 16 blocks | 1781 | 1150 | 1773–1787 | 5 |
+| 8192 | fixed 2048, snapshots every 16 blocks | 7280 | 1125 | 7276–7288 | 17 |
+
