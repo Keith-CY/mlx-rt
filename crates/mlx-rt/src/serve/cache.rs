@@ -362,7 +362,8 @@ impl States {
 /// Writing a step's keys replaces each pool by the result of a scatter into it; when nothing else
 /// holds the pool, MLX writes into its buffer instead of copying it, so a step costs what it
 /// writes. Holding a pool's array elsewhere between steps (`arrays()` returns references, not
-/// clones) would make every step copy it.
+/// clones) would make every step copy it, and so would handing it to an evaluation that is still
+/// running when the next step is built ([`PagedCache::state_arrays`]).
 pub struct PagedCache {
     block_size: i32,
     layers: Vec<LayerCache>,
@@ -592,6 +593,23 @@ impl PagedCache {
                 Pool::Attention { keys, values } => arrays.extend([keys, values]),
                 Pool::State(states) => arrays.extend(states.arrays()),
                 Pool::None => {}
+            }
+        }
+        arrays
+    }
+
+    /// The arrays of the state layers only, without the attention pools: what to evaluate with
+    /// the tokens of a step that is sent to the GPU while the step before it still runs.
+    ///
+    /// An evaluation holds what it was given until all of it is done. A pool held so when the
+    /// next step is built is not written in place by that step but copied whole, every step
+    /// (with 256 blocks, 0.8 ms of a decoding step of Qwen3.5 9B). A step's pools are computed
+    /// with its tokens anyway: every attention layer reads the pool it has just written.
+    pub fn state_arrays(&self) -> Vec<&Array> {
+        let mut arrays = Vec::new();
+        for pool in &self.pools {
+            if let Pool::State(states) = pool {
+                arrays.extend(states.arrays());
             }
         }
         arrays
