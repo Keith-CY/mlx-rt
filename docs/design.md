@@ -1602,7 +1602,8 @@ by 10's upgrade job).
     decoding step was tried and not kept (at most 0.1 ms a step). On Gemma 4 the same copies
     were 3.2 ms of a 31.8 ms step (60 pools): decode after an image 35.7 and 35.6 tok/s against
     mlx-vlm's 35.8 and 35.8 in one session (the machine in Low Power Mode), 1.00 and 0.99 times,
-    from 0.89 times before in that session (0.85 at full power, 50.0 against 58.8).
+    from 0.89 times before in that session (0.85 at full power, 50.0 against 58.8). At full
+    power: 57.8 and 57.0 tok/s against 58.2 and 57.9, 0.99 and 0.98 times, from 0.85 and 0.86.
   - 8 clients: the batcher read the prompts of a step shortest rest first, so of prompts that
     arrive together the first decoded while the others were read beside it, and its time per
     output token counted that reading. A step's prompt tokens are now shared evenly among the
@@ -1689,15 +1690,22 @@ by 10's upgrade job).
     accelerators there only without a mask. Without the mask and the padding, in one session
     with the Swift server (the machine in Low Power Mode, every server 1.6 times slower): 1185
     and 1187 ms against 1207 and 1200, 0.98 and 0.99 times, from 1.11 and 1.12 times before the
-    change in that session; met there, to be repeated at full power. The tower's embeddings
-    differ from mlx-vlm's by rounding since, and all three answers of the gate part from
-    mlx-vlm's at ties (two before): it passes under milestone 4's rule.
+    change in that session; met there. At full power, with the decode change as well: 701.5 and
+    706.3 ms against 704.2 and 705.8, 0.996 and 1.001 times, from 1.17 times before in that
+    session: level with the Swift server, met in one round by 2.7 ms and missed in the other by
+    0.5 ms. The tower's embeddings differ from mlx-vlm's by rounding since, and all three answers
+    of the gate part from mlx-vlm's at ties (two before): it passes under milestone 4's rule.
+    Workload 5 on the Apple M3 Ultra 256 GB (no mlx-vlm there, and no image gate: its server did
+    not start in that machine's environment): time to first token 523.9 ms against the Swift
+    server's 498.3, 1.05 times, missed (1.07 before; MLX's kernel for the neural accelerators is
+    not used on that GPU); decode after the image 110.7 tok/s against 116.9, 0.95 times, from
+    0.87.
   - Gemma 4, the tower's norms of queries, keys and values (81 a picture) through MLX's RMS norm
     kernel on their float32 cast instead of element-wise operations: workload 5's time to first
     token at full power 672.3 and 671.1 ms against the Swift server's 703.6 and 704.9, 0.956 and
     0.952 times, from 700.6 and 699.6 ms (0.996 and 0.992 times) before in that session. The gate
     passes under milestone 4's rule, two answers equal and the first parting at a tie.
-  - Not done: Gemma 4 (workload 5 and its gate) on the second machine.
+  - Not done: Gemma 4's gate on the second machine.
 
 The order is the order of dependence: 9's paged kernel is written with 8a and its batched RoPE is
 8c's; 11 needs 8b and 8c for its second model, 9 for every concurrent workload and 10 for its
