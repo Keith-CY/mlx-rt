@@ -1,0 +1,7 @@
+| run | requests | first token (median) | first token (largest) | generated per second | decoding per second |
+|---|---|---|---|---|---|
+| batcher | 1 | 492 ms | 492 ms | 27.7 tok/s | 30.8 tok/s |
+| batcher | 2 | 959 ms | 959 ms | 49.4 tok/s | 59.9 tok/s |
+| batcher | 4 | 1900 ms | 1971 ms | 71.5 tok/s | 97.2 tok/s |
+| batcher | 8 | 4458 ms | 4458 ms | 100.0 tok/s | 175.6 tok/s |
+| batcher | 16 | 10280 ms | 10374 ms | 120.2 tok/s | 302.7 tok/s |

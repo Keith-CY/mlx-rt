@@ -84,6 +84,10 @@ pub struct Span {
     pub slot: u32,
     /// Whether it has a row in [`Batch::sample_rows`]
     pub sample: bool,
+    /// Where the state of its sequence is kept inside the span, for a snapshot: after this many of
+    /// its tokens, in order, each between 1 and `len - 1` ([`Batch::keep_state`]). The model
+    /// hands the state there to [`CacheView::keep_state`].
+    pub keep: Vec<usize>,
 }
 
 /// The tokens of one step, of several sequences, flattened into one list.
@@ -148,13 +152,27 @@ impl Batch {
         if self.arrays.get().is_some() {
             return Err(Error::new("a sequence added to a batch whose arrays were made already"));
         }
-        self.spans.push(Span { start: self.tokens.len(), len: tokens.len(), position, slot, sample });
+        self.spans.push(Span { start: self.tokens.len(), len: tokens.len(), position, slot, sample, keep: Vec::new() });
         self.tokens.extend_from_slice(tokens);
         self.positions.extend(position..end);
         let needed = ((end + self.block_size - 1) / self.block_size) as usize;
         self.tables.push(table[..needed].to_vec());
         self.fresh.push(fresh);
         self.bidirectional.push(bidirectional.to_vec());
+        Ok(())
+    }
+
+    /// Asks the model for the state of span `span`'s sequence after `after` of the span's tokens,
+    /// each between 1 and the span's length less one, in order: snapshots inside a prompt's chunk,
+    /// read in the same pass as the rest of it ([`Span::keep`]).
+    pub fn keep_state(&mut self, span: usize, after: &[usize]) -> Result<()> {
+        let Some(s) = self.spans.get_mut(span) else {
+            return Err(Error::new(format!("span {span} of a batch of {}", self.spans.len())));
+        };
+        if after.windows(2).any(|pair| pair[0] >= pair[1]) || after.iter().any(|&n| n == 0 || n >= s.len) {
+            return Err(Error::new(format!("states kept after {after:?} of a span of {} tokens", s.len)));
+        }
+        s.keep = after.to_vec();
         Ok(())
     }
 
@@ -370,6 +388,19 @@ pub struct PagedCache {
     pools: Vec<Pool>,
     blocks: Blocks,
     slots: u32,
+    /// States the model kept inside spans ([`CacheView::keep_state`]), until
+    /// [`PagedCache::take_kept`]
+    kept: Vec<Kept>,
+}
+
+/// The state of one state layer for one sequence, kept inside a span.
+struct Kept {
+    slot: u32,
+    /// The position after the tokens it has seen
+    at: usize,
+    layer: usize,
+    /// One array per entry of the layer's shapes, `[1, ...shape]`
+    arrays: Vec<Array>,
 }
 
 impl PagedCache {
@@ -381,7 +412,7 @@ impl PagedCache {
         }
         let pools: Result<Vec<Pool>> =
             layers.iter().map(|layer| make_pool(layer, block_size, blocks as i32, slots as i32)).collect();
-        Ok(PagedCache { block_size, layers, pools: pools?, blocks: Blocks::new(blocks), slots })
+        Ok(PagedCache { block_size, layers, pools: pools?, blocks: Blocks::new(blocks), slots, kept: Vec::new() })
     }
 
     pub fn block_size(&self) -> i32 {
@@ -676,6 +707,32 @@ impl PagedCache {
         Ok(arrays)
     }
 
+    /// The states the model kept inside the spans of the steps since the last call, as
+    /// [`PagedCache::read_state`] gives a slot's: per slot and position, ordered by them. An error
+    /// when the model kept the state of some of the state layers only.
+    pub fn take_kept(&mut self) -> Result<Vec<(u32, usize, Vec<Array>)>> {
+        let mut kept = std::mem::take(&mut self.kept);
+        kept.sort_by_key(|k| (k.slot, k.at, k.layer));
+        let first = Array::from_i32(&[0], &[1])?;
+        let mut states = Vec::new();
+        for group in kept.chunk_by(|a, b| (a.slot, a.at) == (b.slot, b.at)) {
+            let mut arrays = Vec::new();
+            let mut held = group.iter();
+            for (layer, pool) in self.pools.iter().enumerate() {
+                let Pool::State(pool) = pool else { continue };
+                let Some(k) = held.next().filter(|k| k.layer == layer) else {
+                    return Err(Error::new(format!("a state kept without the one of layer {layer}")));
+                };
+                for (array, shape) in k.arrays.iter().zip(&pool.shapes) {
+                    // a gather: a buffer of its own, not a view that keeps the step's array
+                    arrays.push(array.take(&first, 0)?.reshape(shape)?);
+                }
+            }
+            states.push((group[0].slot, group[0].at, arrays));
+        }
+        Ok(states)
+    }
+
     /// Writes into one slot what [`PagedCache::read_state`] gave.
     pub fn write_state(&mut self, slot: u32, arrays: &[Array]) -> Result<()> {
         if slot >= self.slots {
@@ -960,6 +1017,32 @@ impl CacheView<'_> {
                 }
             })
             .collect()
+    }
+
+    /// Keeps the state of layer `layer` for span `span` after `after` of its tokens, one of the
+    /// span's [`Span::keep`]: one array per entry of the layer's shapes, `[1, ...shape]`, as a row
+    /// of what [`CacheView::set_state`] takes. The batcher takes it as a snapshot of the sequence
+    /// there ([`PagedCache::take_kept`]).
+    pub fn keep_state(&mut self, layer: usize, span: usize, after: usize, states: Vec<Array>) -> Result<()> {
+        let Some(Pool::State(pool)) = self.cache.pools.get(layer) else {
+            return Err(Error::new(format!("layer {layer} has no state")));
+        };
+        let Some(s) = self.batch.spans.get(span).filter(|s| s.keep.contains(&after)) else {
+            return Err(Error::new(format!("a state kept after {after} tokens of span {span}, not asked for")));
+        };
+        if states.len() != pool.shapes.len() {
+            return Err(Error::new(format!("{} state arrays for a layer of {}", states.len(), pool.shapes.len())));
+        }
+        let mut arrays = Vec::with_capacity(states.len());
+        for (state, shape) in states.iter().zip(&pool.shapes) {
+            if state.shape().first() != Some(&1) || state.shape()[1..] != shape[..] {
+                return Err(Error::new(format!("a kept state of shape {:?} for a layer of {shape:?}", state.shape())));
+            }
+            arrays.push(state.astype(pool.dtype)?);
+        }
+        let at = s.position as usize + after;
+        self.cache.kept.push(Kept { slot: s.slot, at, layer, arrays });
+        Ok(())
     }
 
     /// Writes the state of layer `layer` for the step's spans, in the form [`CacheView::state`]

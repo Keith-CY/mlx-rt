@@ -44,6 +44,13 @@ impl BatchModel for Served {
             Served::Gemma(m) => m.forward(cx, batch, cache),
         }
     }
+
+    fn keeps_state_inside(&self) -> bool {
+        match self {
+            Served::Qwen(m) => m.keeps_state_inside(),
+            Served::Gemma(m) => m.keeps_state_inside(),
+        }
+    }
 }
 
 /// What reads images, when the model has a vision tower.
