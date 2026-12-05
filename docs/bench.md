@@ -478,6 +478,18 @@ steps; [`decode-step/m6/`](bench/decode-step/m6/)):
 - mlx-lm's own step at the same position: 31.84 ms sent ahead for one sequence, 45.32 ms for
   eight, where the batched step took 45.14 ms.
 
+The same on the M3 Ultra ([`decode-step/m3-ultra/`](bench/decode-step/m3-ultra/)), where the
+operations are the same 1237 and 1115 and a step is a quarter as long:
+
+- Sent ahead, the batched step took 9.12 ms against the engine's 7.83. With the gated delta layers
+  on the engine's state it took 7.79 ms; with the attention layers on the engine's cache 8.85 ms
+  ([`whole-1.txt`](bench/decode-step/m3-ultra/whole-1.txt)). The difference is again the gated
+  delta layers', and it is 1.3 ms of 9.1 where the M6's was 0.5 of 32.1.
+- With a step as one command buffer, building takes 0.5 ms and encoding 1.8 ms of a 12.0 ms step,
+  as for the engine (0.4 and 1.6 ms) and for mlx-lm (0.7 and 1.6 ms).
+- mlx-lm's own step: 8.16 ms sent ahead for one sequence, 13.41 ms for eight, where the batched
+  step took 15.47 ms.
+
 Three changes, each computing bit for bit what was computed before:
 
 - **One kernel for a decoding step of the gated delta layers' convolution**
@@ -505,6 +517,26 @@ One sequence, sent ahead as the batcher sends it, each build twice in alternatio
 | batched, one sequence | 31.98, 31.82 | 31.44, 31.37 | 31.69, 31.70 | 31.32, 31.44 | 31.30, 31.48 (before, in that session: 31.86, 32.00) |
 | the engine, sent ahead | 31.76, 31.64 | 31.45, 31.45 | 31.50, 31.52 | 31.40, 31.43 | 31.42, 31.43 (31.60, 31.55) |
 | batched, eight sequences | 43.70 | – | – | 43.09 | 43.47 (44.26) |
+
+| Apple M3 Ultra 256 GB, ms a step | before | the convolution kernel alone | the attention grouping alone | both | all three |
+|---|---:|---:|---:|---:|---:|
+| batched, one sequence | 9.12, 9.08 | 7.75, 7.92 | 8.86, 8.80 | 7.50, 7.60 | 7.67, 7.46 |
+| the engine, sent ahead | 7.81, 7.73 | 7.39, 7.47 | 7.83, 7.81 | 7.34, 7.35 | 7.33, 7.28 |
+| batched, eight sequences | 16.51, 15.48 | – | – | – | 12.83, 12.88 |
+
+On the M3 Ultra ([`variants.txt`](bench/decode-step/m3-ultra/variants.txt): six builds in one
+session, the second round in reverse order) the batched step of one sequence goes from 9.1 ms to
+7.5 to 7.7 ms, 0.2 to 0.3 ms from the engine's, which the convolution kernel takes from 7.8 to
+7.4 ms; mlx-lm's is 8.16 ms. Eight sequences go from 15.5 to 16.5 ms to 12.8 to 12.9 ms; mlx-lm's
+step is 13.41 ms. The convolution kernel is most of it. The folded multiplications do not show at
+this level: all three and the first two are within the 0.2 ms the two runs of one build differ
+by. The machine is shared, and single rows of single runs in these files are off by more: the two
+hybrid steps in the first run of the build with the projections joined, the engine's rows in
+[`parts-after.txt`](bench/decode-step/m3-ultra/parts-after.txt), and the first run of eight
+sequences before (21.29 ms sent with the pools, and probably the 16.51 ms of the table).
+
+The M6 was at full power for its step profile, the table above, workload 1 and the gate below, and
+in Low Power Mode for workloads 3 and 4, as said there.
 
 Workload 1, serve before (eb7c1cc: the change above with the measuring tool) and after, and the
 Swift server, alternated in one session on each machine, the second round in reverse order, 5
@@ -537,23 +569,36 @@ On the M6 workloads 3 and 4 ran while the machine was in Low Power Mode, which s
 each, alternated: output at 4 clients 1.00 × and 0.99 ×, at 8 clients 1.00 × and 1.00 ×, turn 4's
 time to first token 1.00 × and 1.03 ×: not worse within the rounds' spread.
 
-Correctness gate: on each machine the same answers as serve before the change on that machine
-([`m6/gate.json`](bench/decode-step/m6/gate.json),
-[`m3-ultra/gate.json`](bench/decode-step/m3-ultra/gate.json)); the same one of three differs
-from mlx-lm's at its 10th token, where mlx-lm's two best scores are one bfloat16 step apart. On
-the M6 serve reads "A" and mlx-lm "To"; on the M3 Ultra the other way round.
+Correctness gate ([`m6/gate.json`](bench/decode-step/m6/gate.json),
+[`m3-ultra/gate.json`](bench/decode-step/m3-ultra/gate.json)): on the M6 the same answers as
+serve before the change. On the M3 Ultra the scores themselves were compared on the model, before
+and after: 12 greedy steps after each of five prompts of 1 to 700 tokens hash to the same bits,
+the engine's scores and the batcher's
+([`m3-ultra/bits.txt`](bench/decode-step/m3-ultra/bits.txt)). On both machines one answer of
+three differs from mlx-lm's server at its 10th token, where mlx-lm's two best scores are one
+bfloat16 step apart: read on the M3 Ultra, "To" at 22.75 and "A" at 22.625
+([`m3-ultra/tie.txt`](bench/decode-step/m3-ultra/tie.txt)). On the M6 serve reads "A" and
+mlx-lm's server "To"; on the M3 Ultra the other way round, and mlx-lm run step by step there
+reads "To" as serve does, and the same 32 tokens for each of the three prompts.
+
+Tests on the M3 Ultra at this change: the paged cache's 7, the convolution kernel's, the batch's
+5 and the layers' 10 pass.
 
 Tried and not kept here: joining the projections that read the same input (the attention's
 query, key and value; the gated delta layers' four; the MLP's gate and up) into one quantized
 matrix product each at load time, about 120 operations fewer a step. On the M3 Ultra it adds to the
 three changes: decode 119.2 and 118.8 tok/s (1.02 × and 1.01 × the Swift server's), 4 clients
 136.7 and 136.8 tok/s, 8 clients 171.5 and 171.8, turn 4 164 ms, the cold prompt 2301 ms; on the
-M6 decode 31.90 and 31.90 tok/s. But it does not compute the same bits: on the M3 Ultra the gate's
-second answer follows mlx-lm's past the 10th token and leaves it near the end ("and takes" for
-"from day"). Whether that is another tie has not been read from the scores, so it is left out.
+M6 decode 31.90 and 31.90 tok/s (at full power); a step on the M3 Ultra 7.33 and 7.28 ms for one
+sequence, 12.44 and 12.45 ms for eight. But it does not compute the same bits (the hashes in
+`bits.txt` differ): on the M3 Ultra the gate's second answer takes "A" at the 10th token, the
+other side of the tie above, follows mlx-lm's server from there and leaves it near the end ("and
+takes" for "from day"), which is the answer serve gives on the M6 with and without this change.
+Whether that later token is another tie has not been read from the scores: mlx-lm run step by
+step takes "To" at the 10th token on this machine and does not reach it. So it is left out.
 
-Not measured: the M3 Ultra's step by its parts (the table above is the M6's; on the M3 Ultra
-only serve was run), and the gate's scores where the joined projections' answer leaves mlx-lm's.
+Not measured: mlx-lm's scores at that later token (its step run along the server's tokens would
+give them), and workloads 3 and 4 on the M6 at full power.
 
 Files: [`decode-step/`](bench/decode-step/).
 

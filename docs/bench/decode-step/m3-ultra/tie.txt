@@ -1,0 +1,12 @@
+mlx-lm run step by step on the gate's prompts, against the answers of gate.json; where an answer
+leaves it, mlx-lm's scores there.
+
+prompt 1: mlx-lm here equals its server's answer: True
+  serve: the same 32 tokens
+  serve, projections joined: the same 32 tokens
+prompt 2: mlx-lm here equals its server's answer: False
+  serve: the same 32 tokens
+  serve, projections joined: leaves mlx-lm at token 10: mlx-lm 'To' 22.75 against serve's 'A' 22.625 (dtype mlx.core.bfloat16); mlx-lm's top three [('To', 22.75), ('A', 22.625), ('Across', 20.125)]
+prompt 3: mlx-lm here equals its server's answer: True
+  serve: the same 32 tokens
+  serve, projections joined: the same 32 tokens
