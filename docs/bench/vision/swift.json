@@ -1,0 +1,52 @@
+{
+ "server": "swift",
+ "command": "<dd>/Build/Products/Release/swift-server --model {model} --port {port}",
+ "version": "mlx-swift-lm 3.33.0 (MLXVLM), mlx-swift 0.33.0",
+ "model": "gemma-4-26b-a4b-it-4bit",
+ "machine": "Apple M6 32 GB, macOS 27.0.1",
+ "runs": 5,
+ "workloads": {
+  "5": {
+   "ttft_s": {
+    "median": 0.7101976670091972,
+    "p95": 0.7138017495628446,
+    "n": 5,
+    "values": [
+     0.714604040957056,
+     0.7090057090390474,
+     0.7101976670091972,
+     0.7105925839859992,
+     0.709796917042695
+    ]
+   },
+   "decode_tok_s": {
+    "median": 56.15285066882974,
+    "p95": 56.623358702732034,
+    "n": 5,
+    "values": [
+     56.65223675162235,
+     56.50784650717078,
+     56.15285066882974,
+     55.937263565847566,
+     55.57596771636911
+    ]
+   },
+   "prompt_tokens": [
+    344,
+    344,
+    344,
+    344,
+    344
+   ],
+   "seconds": 12.358645958011039
+  }
+ },
+ "notes": [
+  "workload 5: 44 tokens out where 128 were asked for",
+  "workload 5: 46 tokens out where 128 were asked for"
+ ],
+ "startup": {
+  "models_s": 2.833177416003309,
+  "first_token_s": 4.791546332999133
+ }
+}

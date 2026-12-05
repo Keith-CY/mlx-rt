@@ -74,8 +74,8 @@ impl BatchModel for Served {
         self.model.forward_batch(cx, batch, cache)
     }
 
-    /// The gated delta layers give their state at a batch's marks.
-    fn state_at_marks(&self) -> bool {
+    /// The gated delta layers run a prompt's span in parts that end where the state is kept.
+    fn keeps_state_inside(&self) -> bool {
         true
     }
 }

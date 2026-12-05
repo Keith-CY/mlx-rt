@@ -23,11 +23,18 @@ fn writing_into_an_array_nobody_else_holds_does_not_copy_it() {
     assert!(before >= ROWS as usize * MIB, "{before} bytes active with a 64 MiB array");
     memory::reset_peak().unwrap();
 
-    // One row per step, the array replaced by the result every time. A copy per step would put
+    // One row per step, the array replaced by the result every time. A copy in any step would put
     // a second 64 MiB next to the first while it is made.
+    //
+    // Each step waits for the GPU work of its evaluation to let go before the next one writes.
+    // The evaluation holds the buffer of its result until Metal has reported the command buffer
+    // as complete, on a thread of Metal's own, a moment after `eval` has returned; a write that
+    // gets there first finds the buffer referred to twice, and MLX copies it. That copy is
+    // MLX's to make, and not what this test is about.
     for step in 1..ROWS {
         buffer = buffer.with_range(0, step..step + 1, &row(step as f32 + 1.0)).unwrap();
         buffer.eval().unwrap();
+        synchronize().unwrap();
     }
     let peak = memory::peak().unwrap();
     synchronize().unwrap();

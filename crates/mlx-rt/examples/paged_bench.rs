@@ -81,7 +81,14 @@ fn main() -> Result<()> {
                     let tables = Array::from_i32(&table, &[rows, per])?;
                     let lengths = Array::from_i32(&vec![length; rows as usize], &[rows])?;
                     eval_all(&[&key_pool, &value_pool, &tables, &lengths])?;
-                    let options = PagedOptions { scale, window: None, soft_cap: None, sinks: None, partitions: None };
+                    let options = PagedOptions {
+                        scale,
+                        window: None,
+                        soft_cap: None,
+                        sinks: None,
+                        partitions: None,
+                        query_group: None,
+                    };
                     paged.push(time(20, &|| {
                         paged_attention(&queries, &key_pool, &value_pool, &tables, &lengths, length, &options)
                     })?);

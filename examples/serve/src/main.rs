@@ -9,11 +9,13 @@
 //!              [--together-ms 20]
 //! ```
 //!
-//! The model directory is a Qwen3.5 checkpoint in MLX's format (`mlx-community/Qwen3.5-9B-4bit`
-//! and its siblings): `config.json`, the `.safetensors` files, `tokenizer.json` and
-//! `tokenizer_config.json`. `--model` may instead be one `.safetensors` file whose metadata has
-//! the configuration (the small test model of `examples/qwen35/tests/reference`), with
-//! `--tokenizer <directory>` for the text files.
+//! The model directory is a checkpoint in MLX's format: `config.json`, the `.safetensors` files,
+//! `tokenizer.json` and `tokenizer_config.json`. Its `model_type` picks the model: Qwen3.5
+//! (`mlx-community/Qwen3.5-9B-4bit` and its siblings), or Gemma 4 (`gemma4`, such as
+//! `mlx-community/gemma-4-26b-a4b-it-4bit`, with its vision tower; `processor_config.json` says
+//! how images are prepared). `--model` may instead be one `.safetensors` file whose metadata has
+//! the configuration (the small test models of `examples/qwen35/tests/reference` and
+//! `examples/gemma4/tests/reference`), with `--tokenizer <directory>` for the text files.
 //!
 //! Memory: the weights, the KV pools, the cached prefixes and the snapshots of state are counted
 //! in a [`MemoryBudget`] of `--memory-budget` GiB, by default the working set the GPU recommends
@@ -45,25 +47,35 @@
 //! `chat_template_kwargs` (for Qwen3.5, `{"enable_thinking": false}`). A prompt of
 //! `/v1/completions` is a string or a list of token ids. A client that goes away ends its request.
 //!
+//! Images, for a model with a vision tower: a chat message's `content` may be a list of parts,
+//! `{"type": "text", "text": ...}` and `{"type": "image_url", "image_url": {"url": ...}}` with a
+//! `data:` URL of a PNG or JPEG file, in the order the template is to show them. Each image is
+//! read and resized as mlx-vlm does it ([`gemma4::image`]), its placeholder in the prompt becomes
+//! the image's soft tokens between the begin and end tokens, and its embeddings, made on the
+//! batcher's worker, go with the request: the image's tokens see each other, and its blocks are
+//! named by a hash of its pixels.
+//!
 //! What is not here: tool calls and structured output beyond passing `tools` to the template;
-//! `n` > 1; log probabilities; images (the model is text-only).
+//! `n` > 1; log probabilities; images by `http` URL or file path; audio and video.
+mod models;
 mod text;
 
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use gemma4::image::{ImageOptions, Prepared};
+use gemma4::vision::VisionConfig;
 use mlx_rt::serve::{
-    BatchHandle, Batcher, BatcherOptions, Finish, MemoryBudget, PromptShare, Request as Generate, Sampling,
+    BatchHandle, Batcher, BatcherOptions, Finish, Media, MemoryBudget, PromptShare, Request as Generate, Sampling,
 };
-use mlx_rt::{load_safetensors, memory, ChunkSize, Error, Parameters, Params, Priority, QuantizationConfig, Worker};
-use qwen35::model::{Config, Model};
-use qwen35::served::Served;
+use mlx_rt::{memory, ChunkSize, Error, Owned, Priority, Step, Worker};
 use serde_json::{json, Value};
 use tiny_http::{Header, Method, Request, Response, Server};
 
+use crate::models::Eyes;
 use crate::text::{Detokenizer, Failure, Text};
 
 struct Options {
@@ -192,20 +204,11 @@ fn options() -> Result<Options, Failure> {
     Ok(parsed)
 }
 
-/// A model from a directory, or from one `.safetensors` file with its configuration in the
-/// metadata (arrays named `ref.*`, the test file's references, are left out).
-fn load(path: &Path) -> mlx_rt::Result<Model> {
-    if path.is_dir() {
-        return Model::from_dir(path);
-    }
-    let (mut arrays, mut metadata) = load_safetensors(path)?;
-    arrays.retain(|name, _| !name.starts_with("ref."));
-    let config = metadata.remove("config").ok_or_else(|| Error::new("the file has no configuration"))?;
-    let params = Params::new(arrays).with_quantization(QuantizationConfig::from_config_json(&config)?);
-    let model = Model::new(&Config::from_json(&config)?, &params)?;
-    params.finish()?;
-    model.eval()?;
-    Ok(model)
+/// The vision tower on the worker, and what is needed of it elsewhere.
+struct Vision {
+    eyes: Owned<Eyes>,
+    config: VisionConfig,
+    options: ImageOptions,
 }
 
 struct State {
@@ -215,6 +218,8 @@ struct State {
     name: String,
     created: u64,
     budget: Option<MemoryBudget>,
+    worker: Worker,
+    vision: Option<Vision>,
 }
 
 fn now() -> u64 {
@@ -240,7 +245,16 @@ fn run() -> Result<(), Failure> {
     }
     let worker = Worker::spawn("serve")?;
     let path = options.model.clone();
-    let model = worker.own(move || Served::new(load(&path)?))?;
+    let (model, vision) = worker
+        .spawn_task(Priority::Normal, move |cx| {
+            let (served, eyes) = models::load(&path)?;
+            let vision = eyes.map(|eyes| {
+                let (config, options) = (eyes.vision.config.clone(), eyes.options.clone());
+                Vision { eyes: cx.own(eyes), config, options }
+            });
+            Ok(Step::Done((cx.own(served), vision)))
+        })
+        .wait()?;
     let budget = options.memory_budget.map(MemoryBudget::new);
     // the budget follows the system's memory pressure for as long as the server runs
     let _pressure = budget.as_ref().map(MemoryBudget::watch_system_pressure).transpose()?;
@@ -264,7 +278,8 @@ fn run() -> Result<(), Failure> {
         let model = options.model.canonicalize().unwrap_or(options.model.clone());
         model.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "model".into())
     });
-    let state = Arc::new(State { batcher, block_size: options.block_size, text, name, created: now(), budget });
+    let state =
+        Arc::new(State { batcher, block_size: options.block_size, text, name, created: now(), budget, worker, vision });
     let server = Server::http((options.host.as_str(), options.port)).map_err(|e| format!("listening: {e}"))?;
     let shown = |bytes: Option<usize>| bytes.map_or("off".to_string(), |b| format!("{:.1} GiB", b as f64 / GIB));
     eprintln!(
@@ -280,7 +295,6 @@ fn run() -> Result<(), Failure> {
         let state = state.clone();
         std::thread::spawn(move || handle(&state, request));
     }
-    drop(worker);
     Ok(())
 }
 
@@ -350,6 +364,9 @@ fn handle(state: &State, mut request: Request) {
     }
 }
 
+/// Images, each with the index in the prompt of its first soft token.
+type Placed = Vec<(usize, Prepared)>;
+
 /// A request read and checked, ready to be submitted.
 struct Job {
     chat: bool,
@@ -359,13 +376,117 @@ struct Job {
     stops: Vec<String>,
     sampling: Sampling,
     stop_ids: Vec<u32>,
+    images: Placed,
+}
+
+/// The messages with every `image_url` part made an `image` part, as chat templates take them,
+/// and the URLs of the images in order.
+fn image_parts(messages: &Value) -> Result<(Value, Vec<String>), Failure> {
+    let mut urls = Vec::new();
+    let mut messages = messages.clone();
+    for message in messages.as_array_mut().ok_or("`messages` is a list")? {
+        let Some(parts) = message.get_mut("content").and_then(Value::as_array_mut) else { continue };
+        for part in parts {
+            match part.get("type").and_then(Value::as_str) {
+                Some("text") | Some("image") => {}
+                Some("image_url") => {
+                    let url = match &part["image_url"] {
+                        Value::String(url) => url.clone(),
+                        entry => entry["url"].as_str().ok_or("an `image_url` part without a URL")?.to_string(),
+                    };
+                    urls.push(url);
+                    *part = json!({"type": "image"});
+                }
+                other => return Err(format!("a content part of type {other:?}: text and image_url are read").into()),
+            }
+        }
+    }
+    Ok((messages, urls))
+}
+
+/// The bytes of a `data:` URL.
+fn data_url(url: &str) -> Result<Vec<u8>, Failure> {
+    let rest = url.strip_prefix("data:").ok_or("images are read from data: URLs only")?;
+    let (kind, data) = rest.split_once(',').ok_or("a data: URL without a comma")?;
+    if !kind.ends_with(";base64") {
+        return Err("a data: URL that is not base64".into());
+    }
+    base64(data).ok_or_else(|| "a data: URL that is not valid base64".into())
+}
+
+/// Standard base64, padded or not, spaces and line breaks ignored.
+fn base64(text: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(text.len() * 3 / 4);
+    let (mut bits, mut count) = (0u32, 0);
+    for byte in text.bytes() {
+        let value = match byte {
+            b'A'..=b'Z' => byte - b'A',
+            b'a'..=b'z' => byte - b'a' + 26,
+            b'0'..=b'9' => byte - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            b'=' | b' ' | b'\n' | b'\r' | b'\t' => continue,
+            _ => return None,
+        };
+        bits = (bits << 6) | value as u32;
+        count += 6;
+        if count >= 8 {
+            count -= 8;
+            out.push((bits >> count) as u8);
+        }
+    }
+    Some(out)
+}
+
+/// The prompt with each image's placeholder replaced by its soft tokens between the begin and end
+/// tokens, and each image with the index of its first soft token.
+fn expand_images(
+    prompt: Vec<u32>,
+    images: Vec<Prepared>,
+    config: &VisionConfig,
+) -> Result<(Vec<u32>, Placed), Failure> {
+    let placeholders = prompt.iter().filter(|&&id| id == config.image_token).count();
+    if placeholders != images.len() {
+        return Err(format!("{} images and {placeholders} places for them in the prompt", images.len()).into());
+    }
+    let mut images = images.into_iter();
+    let mut expanded = Vec::with_capacity(prompt.len());
+    let mut placed = Vec::new();
+    for id in prompt {
+        if id != config.image_token {
+            expanded.push(id);
+            continue;
+        }
+        let image = images.next().ok_or("more places than images")?;
+        expanded.push(config.begin_image_token);
+        let soft_tokens = image.soft_tokens;
+        placed.push((expanded.len(), image));
+        expanded.extend(std::iter::repeat_n(config.image_token, soft_tokens));
+        expanded.push(config.end_image_token);
+    }
+    Ok((expanded, placed))
 }
 
 fn prepare(state: &State, body: &Value, chat: bool) -> Result<Job, Failure> {
+    let mut images = Vec::new();
     let prompt = if chat {
         let messages = body.get("messages").ok_or("`messages` is needed")?;
-        let prompt = state.text.chat_prompt(messages, body.get("tools"), body.get("chat_template_kwargs"))?;
-        state.text.encode(&prompt)?
+        let (messages, urls) = image_parts(messages)?;
+        let prompt = state.text.chat_prompt(&messages, body.get("tools"), body.get("chat_template_kwargs"))?;
+        let prompt = state.text.encode(&prompt)?;
+        if urls.is_empty() {
+            prompt
+        } else {
+            let vision = state.vision.as_ref().ok_or("the model reads no images")?;
+            let mut read = Vec::with_capacity(urls.len());
+            for url in &urls {
+                let image = gemma4::image::decode(&data_url(url)?)?;
+                read.push(gemma4::image::prepare(&image, &vision.options)?);
+            }
+            let (prompt, placed) = expand_images(prompt, read, &vision.config)?;
+            images = placed;
+            prompt
+        }
     } else {
         match body.get("prompt") {
             Some(Value::String(prompt)) => state.text.encode(prompt)?,
@@ -415,6 +536,7 @@ fn prepare(state: &State, body: &Value, chat: bool) -> Result<Job, Failure> {
         stops,
         sampling,
         stop_ids,
+        images,
     })
 }
 
@@ -458,12 +580,41 @@ fn shaped(
     value
 }
 
-fn generate(state: &State, request: Request, job: Job) {
+/// The embeddings of an image, made on the batcher's worker and kept there, as a request's media.
+fn media(state: &State, start: usize, image: Prepared) -> mlx_rt::Result<Media> {
+    let vision = state.vision.as_ref().ok_or_else(|| Error::new("the model reads no images"))?;
+    let hash = models::image_hash(&image);
+    let len = image.soft_tokens as u32;
+    let eyes = vision.eyes.clone();
+    let mut image = Some(image);
+    let embeddings = state
+        .worker
+        .spawn_task(Priority::Normal, move |cx| {
+            let eyes = cx.borrow(&eyes)?;
+            let image = image.take().ok_or_else(|| Error::new("an image encoded twice"))?;
+            let embeddings = models::encode(&eyes, &image)?;
+            drop(eyes);
+            Ok(Step::Done(cx.own(embeddings)))
+        })
+        .wait()?;
+    Ok(Media { hash, start: start as u32, len, embeddings, bidirectional: true })
+}
+
+fn generate(state: &State, request: Request, mut job: Job) {
     let prompt_tokens = job.prompt.len();
     let mut submit = Generate::new(job.prompt.clone(), job.max_tokens);
     submit.sampling = job.sampling.clone();
     submit.stop = job.stop_ids.iter().map(|&id| vec![id]).collect();
     submit.priority = Priority::Normal;
+    for (start, image) in std::mem::take(&mut job.images) {
+        match media(state, start, image) {
+            Ok(media) => submit.media.push(media),
+            Err(e) => {
+                let _ = request.respond(json_response(500, &error_body(&e.to_string(), "server_error")));
+                return;
+            }
+        }
+    }
     let mut generation = match state.batcher.submit(submit) {
         Ok(g) => g,
         Err(e) => {

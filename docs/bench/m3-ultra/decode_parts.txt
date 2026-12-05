@@ -1,0 +1,28 @@
+context of 576 positions, 100 steps each
+
+| what | per step | building it on the host |
+|---|---|---|
+| whole step, engine | 9.52 ms | 0.36 ms |
+| whole step, engine, sent ahead | 7.72 ms | 7.67 ms |
+| whole step, batched, 1 slot(s) | 9.94 ms | 0.44 ms |
+| whole step, batched, 16 slot(s) | 10.27 ms | 0.58 ms |
+| whole step, batched, 1 slot(s), sent ahead with the pools | 9.56 ms | 9.51 ms |
+| whole step, batched, 1 slot(s), sent ahead without the pools | 12.02 ms | 11.92 ms |
+| 24 recurrent mixers, engine | 5.63 ms | 0.74 ms |
+| 24 recurrent mixers, batched, 1 slot(s) | 6.26 ms | 0.92 ms |
+| 24 recurrent mixers, batched, 16 slot(s) | 5.50 ms | 0.74 ms |
+| 8 attention mixers, engine | 1.83 ms | 0.44 ms |
+| 8 attention mixers, batched | 2.90 ms | 1.24 ms |
+| recurrent state x24, engine: kept as an array | 0.78 ms | 0.17 ms |
+| recurrent state x24, pool of 1: slice, slice update | 0.90 ms | 0.29 ms |
+| recurrent state x24, pool of 1: take, scatter | 1.71 ms | 0.23 ms |
+| recurrent state x24, pool of 16: slice, slice update | 3.48 ms | 0.11 ms |
+| recurrent state x24, pool of 16: take, scatter | 3.40 ms | 0.15 ms |
+| keys and values x8, engine: slice update | 0.38 ms | 0.02 ms |
+| keys and values x8, batched: scatter by block and offset | 0.42 ms | 0.04 ms |
+| attention x8, engine: fused attention | 0.39 ms | 0.01 ms |
+| attention x8, batched: paged kernel | 0.80 ms | 0.23 ms |
+| attention x8, batched: paged kernel, 1 partition | 0.86 ms | 0.30 ms |
+| rotary x8, engine: offset | 0.70 ms | 0.25 ms |
+| rotary x8, batched: positions array | 0.47 ms | 0.02 ms |
+| one attention layer with the step's host arrays, batched | 0.69 ms | 0.23 ms |
