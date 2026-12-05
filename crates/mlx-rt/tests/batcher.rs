@@ -338,14 +338,21 @@ impl BatchModel for Held {
 
 #[test]
 fn prompts_submitted_together_finish_together() {
-    for together in [Duration::from_secs(60), Duration::ZERO] {
+    // with longer steps for a prompt read alone as well: the first request's first piece is a
+    // step's all the same, or it would have read its prompt before the others came
+    for (together, alone) in [
+        (Duration::from_secs(60), None),
+        (Duration::ZERO, None),
+        (Duration::from_secs(60), Some(ChunkSize::Fixed(256))),
+    ] {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let hook = FirstSample { steps: 0, seen: seen.clone() };
         let (started, on_start) = std::sync::mpsc::channel();
         let (go, on_go) = std::sync::mpsc::channel();
         let worker = Worker::spawn("batcher").unwrap();
         let model = worker.own(move || Ok(Held { first: Mutex::new(Some((started, on_go))) })).unwrap();
-        let options = BatcherOptions { step: ChunkSize::Fixed(64), together, hook: Some(Box::new(hook)), ..small() };
+        let options =
+            BatcherOptions { step: ChunkSize::Fixed(64), alone, together, hook: Some(Box::new(hook)), ..small() };
         let handle = Batcher::spawn(&worker, model, options).unwrap();
         // the first request's first piece is read before the other three come
         let prompts: Vec<Vec<u32>> = (0..4).map(|i| prompt(256, 30 + i)).collect();
@@ -691,12 +698,17 @@ fn a_prompt_alone_is_read_in_steps_of_its_own_size() {
     let tokens = prompt(100, 1);
     let got: Vec<u32> = handle.submit(Request::new(tokens.clone(), 1)).unwrap().map(|t| t.unwrap()).collect();
     assert_eq!(got, expected(&tokens, 1, None));
-    // 64 and 36 tokens; in steps of 8 it would be 13
+    // 8 tokens (a first piece is a step's), then 64 and 28; in steps of 8 it would be 13
     let before = settled(&handle).steps;
     assert!(before <= 3, "{:?}", handle.stats());
-    // two prompts together are read in steps of 8 again
-    run_together(&handle, &[(prompt(100, 2), 1), (prompt(100, 3), 1)]);
-    assert!(settled(&handle).steps - before >= 13, "{:?}", handle.stats());
+    // beside a request that decodes, a prompt is read in steps of 8 again: 7 of its tokens a step
+    let mut beside = handle.submit(Request::new(prompt(5, 2), 400)).unwrap();
+    beside.next().unwrap().unwrap();
+    let before = handle.stats().steps;
+    let tokens = prompt(100, 3);
+    let got: Vec<u32> = handle.submit(Request::new(tokens.clone(), 1)).unwrap().map(|t| t.unwrap()).collect();
+    assert_eq!(got, expected(&tokens, 1, None));
+    assert!(handle.stats().steps - before >= 13, "{:?}", handle.stats());
 }
 
 /// [`Counting`] whose state counts the tokens a sequence has read, and which gives it at the

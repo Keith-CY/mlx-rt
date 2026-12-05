@@ -133,7 +133,9 @@ pub struct BatcherOptions {
     /// its prompt: nobody decodes beside it, so the length of a step is only what a request that
     /// comes during it waits before its own prompt is looked at. `None` (the default) for `step`
     /// there too. Where longer pieces are read faster it buys the prompt's rate with that wait:
-    /// see docs/bench.md.
+    /// see docs/bench.md. A request's first piece is of `step`'s size always: of requests that
+    /// arrive together the first is alone for a moment, and with a long first piece it would be
+    /// too far ahead of the others to be read at their pace ([`BatcherOptions::together`]).
     pub alone: Option<ChunkSize>,
     /// Blocks made at the start; when they are all held the pools grow by a quarter (at least
     /// what the step needs), up to `max_blocks`, and shrink back when the batcher is idle
@@ -503,6 +505,8 @@ struct Sequence {
     admitted: bool,
     /// Where the current chunk ends, if a snapshot of the state is to be kept there
     snapshots: Vec<usize>,
+    /// A piece of its prompt was read since it was submitted
+    read: bool,
     /// Steps in a row in which a prompt of the same priority that came later was read first
     passed_over: u32,
     /// Its prefix was looked for on the disk once already
@@ -831,6 +835,7 @@ impl Engine {
                 fresh: false,
                 admitted: false,
                 snapshots: Vec::new(),
+                read: false,
                 passed_over: 0,
                 tried_disk: false,
                 submitted,
@@ -1114,10 +1119,12 @@ impl Engine {
             i += 1;
         }
         let decoding = pieces.len();
-        // one request, reading its prompt, and nothing else: nobody waits for the step's end
+        // one request, reading its prompt, and nothing else: nobody waits for the step's end.
+        // Not for its first piece: those that arrive with it are not here yet
         self.lone_step = self.alone.is_some()
             && decoding == 0
             && self.running.len() == 1
+            && self.running[0].read
             && self.waiting.is_empty()
             && self.loading.is_empty();
         let size = match (self.lone_step, &self.alone) {
@@ -1626,6 +1633,7 @@ impl Engine {
                 let s = &mut self.running[index];
                 s.cached += piece.tokens;
                 s.fresh = false;
+                s.read = true;
                 s.snapshots.clear();
             }
             // name the blocks that are full now
