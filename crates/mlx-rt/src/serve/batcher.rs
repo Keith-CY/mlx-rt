@@ -48,6 +48,14 @@ pub trait BatchModel: 'static {
     fn weight_bytes(&self) -> usize {
         0
     }
+
+    /// Whether [`BatchModel::forward`] hands every state layer's state at each of a span's
+    /// [`Span::keep`](super::Span::keep) to [`CacheView::keep_state`]. Then a prompt is read past
+    /// the points where a snapshot of its state is kept, in one piece; otherwise a piece ends at
+    /// each, and the rest of the prompt takes a forward pass of its own. False by default.
+    fn keeps_state_inside(&self) -> bool {
+        false
+    }
 }
 
 /// Embeddings that an encoder made (of an image, a sound) for a run of placeholder tokens of a
@@ -486,17 +494,27 @@ struct Sequence {
     admitted: bool,
     /// Where the current chunk ends, if a snapshot of the state is to be kept there
     snapshot_at: Option<usize>,
+    /// Positions inside the current chunk where a snapshot of the state is to be kept
+    keep_at: Vec<usize>,
     /// Steps in a row in which a prompt of the same priority that came later was read first
     passed_over: u32,
     /// Its prefix was looked for on the disk once already
     tried_disk: bool,
     /// When its request was submitted
     submitted: Instant,
+    /// The block its last snapshot of generated tokens ends, replaced by the next
+    generated_snapshot: Option<BlockName>,
 }
 
 impl Sequence {
     fn decoding(&self) -> bool {
         self.tokens.len() - self.cached == 1
+    }
+
+    /// Whether the decoding step that reads its next token ends a block: models with state keep
+    /// a snapshot there
+    fn ends_block(&self, shift: usize, size: usize) -> bool {
+        (self.cached + shift + 1) % size == 0
     }
 
     fn send(&self, event: Event) {
@@ -540,6 +558,8 @@ struct Engine {
     hook: Option<Box<dyn LogitsHook>>,
     fingerprint: [u8; 16],
     has_state: bool,
+    /// The model keeps the state inside a piece ([`BatchModel::keeps_state_inside`])
+    keeps_inside: bool,
     chunker: Chunker,
     running: Vec<Sequence>,
     waiting: Vec<Sequence>,
@@ -579,6 +599,8 @@ struct Loading {
 struct Ahead {
     ids: Vec<u64>,
     tokens: Array,
+    /// Snapshots of the state of the sequences whose token ends a block: id, position, state
+    snapshots: Vec<(u64, usize, Vec<Array>)>,
 }
 
 /// What the budget asked the batcher to give back, and what it could: read by the budget on any
@@ -661,6 +683,7 @@ impl Engine {
             hook: options.hook,
             fingerprint: model.fingerprint(),
             has_state,
+            keeps_inside: model.keeps_state_inside(),
             chunker,
             running: Vec::new(),
             waiting: Vec::new(),
@@ -796,9 +819,11 @@ impl Engine {
                 fresh: false,
                 admitted: false,
                 snapshot_at: None,
+                keep_at: Vec::new(),
                 passed_over: 0,
                 tried_disk: false,
                 submitted,
+                generated_snapshot: None,
             };
             if bad_media {
                 sequence.send(Event::Failed(Error::new("media beyond the end of the prompt")));
@@ -1059,7 +1084,13 @@ impl Engine {
         while i < self.running.len() {
             if self.running[i].decoding() {
                 match self.reserve(i, 1)? {
-                    Reserved::Yes => pieces.push(Piece { sequence: i, tokens: 1 }),
+                    Reserved::Yes => {
+                        let s = &mut self.running[i];
+                        if self.has_state && s.ends_block(0, self.block_size as usize) {
+                            s.snapshot_at = Some(s.cached + 1);
+                        }
+                        pieces.push(Piece { sequence: i, tokens: 1 })
+                    }
                     Reserved::No => {}
                     Reserved::Preempted(index) => {
                         pieces.retain(|p| p.sequence != index);
@@ -1153,18 +1184,22 @@ impl Engine {
             if let Some(span_end) = sequence.media_end(end) {
                 n = span_end - sequence.cached;
             }
-            let mut snapshot_at = None;
+            let (mut snapshot_at, mut keep_at) = (None, Vec::new());
             if self.has_state {
-                if let Some(at) = self.snapshot_point(sequence) {
-                    if at > sequence.cached && at <= sequence.cached + n {
-                        n = at - sequence.cached;
-                        snapshot_at = Some(at);
-                    }
+                let points = self.snapshot_points(sequence);
+                if self.keeps_inside {
+                    // in the same pass: the model keeps the state at the points inside the piece
+                    keep_at = points.iter().copied().take_while(|&at| at < sequence.cached + n).collect();
+                    snapshot_at = points.get(keep_at.len()).copied().filter(|&at| at == sequence.cached + n);
+                } else if let Some(&at) = points.first().filter(|&&at| at <= sequence.cached + n) {
+                    n = at - sequence.cached;
+                    snapshot_at = Some(at);
                 }
             }
             match self.reserve(i, n)? {
                 Reserved::Yes => {
                     self.running[i].snapshot_at = snapshot_at;
+                    self.running[i].keep_at = keep_at;
                     pieces.push(Piece { sequence: i, tokens: n });
                     budget = budget.saturating_sub(n);
                     served.push(order[k]);
@@ -1192,20 +1227,21 @@ impl Engine {
         Ok(pieces)
     }
 
-    /// The next position of the sequence's prompt at which a snapshot of its state is kept: the
-    /// end of the prompt's last full block, and every `snapshot_every` blocks.
-    fn snapshot_point(&self, sequence: &Sequence) -> Option<usize> {
+    /// The positions of the sequence's prompt after its cached ones at which a snapshot of its
+    /// state is kept, in order: every `snapshot_every` blocks, and the end of the prompt's last
+    /// full block.
+    fn snapshot_points(&self, sequence: &Sequence) -> Vec<usize> {
         let size = self.block_size as usize;
         let last = (sequence.tokens.len() - 1) / size * size;
-        let mut point = (last > sequence.cached).then_some(last);
+        let mut points = Vec::new();
         if let Some(every) = self.snapshot_every {
             let every = every as usize * size;
-            let next = (sequence.cached / every + 1) * every;
-            if next < last {
-                point = Some(point.map_or(next, |p| p.min(next)));
-            }
+            points.extend((sequence.cached / every + 1..).map(|k| k * every).take_while(|&at| at < last));
         }
-        point
+        if last > sequence.cached {
+            points.push(last);
+        }
+        points
     }
 
     /// Blocks for `tokens` more positions of running sequence `index`. When none are left and the
@@ -1312,8 +1348,15 @@ impl Engine {
             .filter(|p| self.running[p.sequence].cached + p.tokens == self.running[p.sequence].tokens.len())
             .map(|p| p.sequence)
             .collect();
-        // snapshots of state taken in the same evaluation as the step that makes them
+        // snapshots of state taken in the same evaluation as the step that makes them: those the
+        // model kept inside the pieces, and those at the end of a piece
         let mut snapshots = Vec::new();
+        for (slot, at, state) in self.cache.take_kept()? {
+            let index = pieces.iter().map(|p| p.sequence).find(|&i| self.running[i].slot == Some(slot));
+            if let Some(index) = index.filter(|&i| self.running[i].keep_at.contains(&at)) {
+                snapshots.push((index, at, state));
+            }
+        }
         for piece in pieces {
             let sequence = &self.running[piece.sequence];
             if let (Some(at), Some(slot)) = (sequence.snapshot_at, sequence.slot) {
@@ -1349,17 +1392,29 @@ impl Engine {
         arrays.extend(snapshots.iter().flat_map(|(_, _, state)| state.iter()));
         eval_all(&arrays)?;
         for (index, at, state) in snapshots {
-            let block = at / self.block_size as usize;
-            let sequence = &self.running[index];
-            // the name of the block that ends at `at`: named in `finish_step`, computed here
-            if let Some(name) = self.block_name(sequence, block - 1) {
-                self.snapshots.insert(name, state);
-            }
+            self.keep_snapshot(index, at, state);
         }
         match sampled {
             Some(tokens) => tokens.to_vec::<u32>(),
             None => Ok(Vec::new()),
         }
+    }
+
+    /// Keeps a snapshot of running sequence `index`'s state at `at`, the end of a block, under
+    /// the name of that block (named in `finish_step`, computed here). One in its generated
+    /// tokens replaces the one it kept before there: the next turn of a conversation resumes after
+    /// the answer it continues, and only the last is of use for it.
+    fn keep_snapshot(&mut self, index: usize, at: usize, state: Vec<Array>) {
+        let sequence = &self.running[index];
+        let Some(name) = self.block_name(sequence, at / self.block_size as usize - 1) else { return };
+        if at > sequence.tokens.len() - sequence.generated {
+            if let Some(before) = self.running[index].generated_snapshot.replace(name) {
+                if before != name {
+                    self.snapshots.remove(&before);
+                }
+            }
+        }
+        self.snapshots.insert(name, state);
     }
 
     /// The name of block `block` of the sequence, from the names before it.
@@ -1411,6 +1466,10 @@ impl Engine {
                 sample: range.end == s.tokens.len(),
                 bidirectional: &bidirectional,
             })?;
+            if !s.keep_at.is_empty() {
+                let after: Vec<usize> = s.keep_at.iter().map(|&at| at - s.cached).collect();
+                batch.keep_state(batch.spans().len() - 1, &after)?;
+            }
             for (at, rows) in embeddings {
                 batch.add_embeddings(batch.spans().len() - 1, at, rows)?;
             }
@@ -1477,15 +1536,23 @@ impl Engine {
             })
             .collect();
         let tokens = sample(&logits, &rows)?;
+        let mut snapshots = Vec::new();
+        for piece in pieces {
+            let s = &self.running[piece.sequence];
+            if let (true, Some(slot)) = (self.has_state && s.ends_block(shift, self.block_size as usize), s.slot) {
+                snapshots.push((s.id, s.cached + shift + 1, self.cache.read_state(slot)?));
+            }
+        }
         // not the attention pools: held by this evaluation while the next step is built, each
         // would be copied by it instead of written in place
         let mut arrays = self.cache.state_arrays();
         arrays.push(&tokens);
+        arrays.extend(snapshots.iter().flat_map(|(_, _, state)| state.iter()));
         async_eval(&arrays)?;
         for piece in pieces {
             self.running[piece.sequence].fresh = false;
         }
-        Ok(Ahead { ids: pieces.iter().map(|p| self.running[p.sequence].id).collect(), tokens })
+        Ok(Ahead { ids: pieces.iter().map(|p| self.running[p.sequence].id).collect(), tokens, snapshots })
     }
 
     /// The next decoding step on the tokens `ahead` is computing, if the running set is still
@@ -1544,6 +1611,14 @@ impl Engine {
             pieces.push(Piece { sequence: index, tokens: 1 });
             tokens.push(token);
         }
+        // the token that ends the block is the one this step read: known since the step before
+        for (id, at, state) in ahead.snapshots {
+            let Some(index) = self.running.iter().position(|s| s.id == id) else { continue };
+            let s = &self.running[index];
+            if s.decoding() && s.cached + 1 == at {
+                self.keep_snapshot(index, at, state);
+            }
+        }
         self.finish_step(&pieces, &tokens)
     }
 
@@ -1561,6 +1636,7 @@ impl Engine {
                 s.cached += piece.tokens;
                 s.fresh = false;
                 s.snapshot_at = None;
+                s.keep_at.clear();
             }
             // name the blocks that are full now
             loop {
