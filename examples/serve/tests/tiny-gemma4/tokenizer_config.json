@@ -1,0 +1,5 @@
+{
+ "bos_token": "<bos>",
+ "eos_token": "<turn|>",
+ "chat_template": "{{ bos_token }}{% for message in messages %}<|turn>{{ message['role'] }}\n{% if message['content'] is string %}{{ message['content'] }}{% else %}{% for item in message['content'] %}{% if item['type'] == 'image' %}<|image|>{% elif item['type'] == 'text' %}{{ item['text'] }}{% endif %}{% endfor %}{% endif %}<turn|>\n{% endfor %}{% if add_generation_prompt %}<|turn>model\n{% endif %}"
+}
