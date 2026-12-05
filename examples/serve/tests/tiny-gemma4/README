@@ -1,0 +1,4 @@
+A word-level tokenizer of 256 tokens whose special tokens have the ids of the small Gemma 4 model of
+examples/gemma4/tests/reference (beginning 2, turns 105 and 106, image 249 to 251), a chat
+template that shows image parts as <|image|>, and two PNG files of random pixels, for
+tests/serve.rs.

@@ -73,4 +73,9 @@ impl BatchModel for Served {
     fn forward(&self, cx: &mut Cx<'_>, batch: &Batch, cache: &mut CacheView<'_>) -> Result<Array> {
         self.model.forward_batch(cx, batch, cache)
     }
+
+    /// The gated delta layers run a prompt's span in parts that end where the state is kept.
+    fn keeps_state_inside(&self) -> bool {
+        true
+    }
 }

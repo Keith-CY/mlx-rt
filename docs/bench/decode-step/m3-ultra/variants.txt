@@ -1,0 +1,221 @@
+== before (eb7c1cc), in the order run
+context of 576 positions, 100 steps each
+
+| what | per step | building it on the host |
+|---|---|---|
+| whole step, engine | 9.50 ms | 0.32 ms |
+| whole step, engine, sent ahead | 7.81 ms | 7.77 ms |
+| whole step, batched, 1 sequence | 9.97 ms | 0.45 ms |
+| whole step, batched, 1 sequence, sent ahead with the pools | 9.37 ms | 9.32 ms |
+| whole step, batched, 1 sequence, sent ahead without the pools | 9.12 ms | 9.07 ms |
+| whole step, batched, attention layers on the engine's cache, sent ahead | 8.84 ms | 8.79 ms |
+| whole step, batched, recurrent layers on the engine's state, sent ahead | 7.74 ms | 7.69 ms |
+
+== the convolution kernel alone, in the order run
+context of 576 positions, 100 steps each
+
+| what | per step | building it on the host |
+|---|---|---|
+| whole step, engine | 9.32 ms | 0.33 ms |
+| whole step, engine, sent ahead | 7.39 ms | 7.35 ms |
+| whole step, batched, 1 sequence | 9.67 ms | 0.39 ms |
+| whole step, batched, 1 sequence, sent ahead with the pools | 7.93 ms | 7.88 ms |
+| whole step, batched, 1 sequence, sent ahead without the pools | 7.75 ms | 7.70 ms |
+| whole step, batched, attention layers on the engine's cache, sent ahead | 7.57 ms | 7.51 ms |
+| whole step, batched, recurrent layers on the engine's state, sent ahead | 7.64 ms | 7.59 ms |
+
+== the attention grouping alone, in the order run
+context of 576 positions, 100 steps each
+
+| what | per step | building it on the host |
+|---|---|---|
+| whole step, engine | 9.49 ms | 0.32 ms |
+| whole step, engine, sent ahead | 7.83 ms | 7.78 ms |
+| whole step, batched, 1 sequence | 9.66 ms | 0.38 ms |
+| whole step, batched, 1 sequence, sent ahead with the pools | 9.09 ms | 9.04 ms |
+| whole step, batched, 1 sequence, sent ahead without the pools | 8.86 ms | 8.81 ms |
+| whole step, batched, attention layers on the engine's cache, sent ahead | 8.81 ms | 8.75 ms |
+| whole step, batched, recurrent layers on the engine's state, sent ahead | 7.73 ms | 7.69 ms |
+
+== both (6945859), in the order run
+context of 576 positions, 100 steps each
+
+| what | per step | building it on the host |
+|---|---|---|
+| whole step, engine | 9.36 ms | 0.35 ms |
+| whole step, engine, sent ahead | 7.34 ms | 7.29 ms |
+| whole step, batched, 1 sequence | 9.49 ms | 0.43 ms |
+| whole step, batched, 1 sequence, sent ahead with the pools | 7.73 ms | 7.69 ms |
+| whole step, batched, 1 sequence, sent ahead without the pools | 7.50 ms | 7.45 ms |
+| whole step, batched, attention layers on the engine's cache, sent ahead | 7.53 ms | 7.48 ms |
+| whole step, batched, recurrent layers on the engine's state, sent ahead | 7.49 ms | 7.44 ms |
+
+== all three (67ec00f), in the order run
+context of 576 positions, 100 steps each
+
+| what | per step | building it on the host |
+|---|---|---|
+| whole step, engine | 9.15 ms | 0.32 ms |
+| whole step, engine, sent ahead | 7.33 ms | 7.29 ms |
+| whole step, batched, 1 sequence | 9.32 ms | 0.40 ms |
+| whole step, batched, 1 sequence, sent ahead with the pools | 7.98 ms | 7.93 ms |
+| whole step, batched, 1 sequence, sent ahead without the pools | 7.67 ms | 7.62 ms |
+| whole step, batched, attention layers on the engine's cache, sent ahead | 7.32 ms | 7.28 ms |
+| whole step, batched, recurrent layers on the engine's state, sent ahead | 7.40 ms | 7.35 ms |
+
+== all three and the projections joined (not in this change), in the order run
+context of 576 positions, 100 steps each
+
+| what | per step | building it on the host |
+|---|---|---|
+| whole step, engine | 9.00 ms | 0.33 ms |
+| whole step, engine, sent ahead | 7.11 ms | 7.06 ms |
+| whole step, batched, 1 sequence | 9.14 ms | 0.38 ms |
+| whole step, batched, 1 sequence, sent ahead with the pools | 7.61 ms | 7.57 ms |
+| whole step, batched, 1 sequence, sent ahead without the pools | 7.33 ms | 7.29 ms |
+| whole step, batched, attention layers on the engine's cache, sent ahead | 10.61 ms | 10.54 ms |
+| whole step, batched, recurrent layers on the engine's state, sent ahead | 9.53 ms | 9.48 ms |
+
+== all three and the projections joined (not in this change), in the order run
+context of 576 positions, 100 steps each
+
+| what | per step | building it on the host |
+|---|---|---|
+| whole step, engine | 10.47 ms | 0.39 ms |
+| whole step, engine, sent ahead | 7.06 ms | 7.01 ms |
+| whole step, batched, 1 sequence | 9.20 ms | 0.39 ms |
+| whole step, batched, 1 sequence, sent ahead with the pools | 7.61 ms | 7.57 ms |
+| whole step, batched, 1 sequence, sent ahead without the pools | 7.28 ms | 7.23 ms |
+| whole step, batched, attention layers on the engine's cache, sent ahead | 7.17 ms | 7.12 ms |
+| whole step, batched, recurrent layers on the engine's state, sent ahead | 7.27 ms | 7.23 ms |
+
+== all three (67ec00f), in the order run
+context of 576 positions, 100 steps each
+
+| what | per step | building it on the host |
+|---|---|---|
+| whole step, engine | 9.16 ms | 0.33 ms |
+| whole step, engine, sent ahead | 7.28 ms | 7.23 ms |
+| whole step, batched, 1 sequence | 9.33 ms | 0.37 ms |
+| whole step, batched, 1 sequence, sent ahead with the pools | 7.69 ms | 7.65 ms |
+| whole step, batched, 1 sequence, sent ahead without the pools | 7.46 ms | 7.42 ms |
+| whole step, batched, attention layers on the engine's cache, sent ahead | 7.34 ms | 7.29 ms |
+| whole step, batched, recurrent layers on the engine's state, sent ahead | 7.41 ms | 7.36 ms |
+
+== both (6945859), in the order run
+context of 576 positions, 100 steps each
+
+| what | per step | building it on the host |
+|---|---|---|
+| whole step, engine | 9.39 ms | 0.34 ms |
+| whole step, engine, sent ahead | 7.35 ms | 7.30 ms |
+| whole step, batched, 1 sequence | 9.49 ms | 0.40 ms |
+| whole step, batched, 1 sequence, sent ahead with the pools | 7.74 ms | 7.69 ms |
+| whole step, batched, 1 sequence, sent ahead without the pools | 7.60 ms | 7.56 ms |
+| whole step, batched, attention layers on the engine's cache, sent ahead | 7.60 ms | 7.55 ms |
+| whole step, batched, recurrent layers on the engine's state, sent ahead | 7.55 ms | 7.51 ms |
+
+== the attention grouping alone, in the order run
+context of 576 positions, 100 steps each
+
+| what | per step | building it on the host |
+|---|---|---|
+| whole step, engine | 9.47 ms | 0.31 ms |
+| whole step, engine, sent ahead | 7.81 ms | 7.76 ms |
+| whole step, batched, 1 sequence | 10.00 ms | 0.60 ms |
+| whole step, batched, 1 sequence, sent ahead with the pools | 9.13 ms | 9.09 ms |
+| whole step, batched, 1 sequence, sent ahead without the pools | 8.80 ms | 8.76 ms |
+| whole step, batched, attention layers on the engine's cache, sent ahead | 8.85 ms | 8.80 ms |
+| whole step, batched, recurrent layers on the engine's state, sent ahead | 7.66 ms | 7.61 ms |
+
+== the convolution kernel alone, in the order run
+context of 576 positions, 100 steps each
+
+| what | per step | building it on the host |
+|---|---|---|
+| whole step, engine | 9.35 ms | 0.35 ms |
+| whole step, engine, sent ahead | 7.47 ms | 7.42 ms |
+| whole step, batched, 1 sequence | 10.15 ms | 0.63 ms |
+| whole step, batched, 1 sequence, sent ahead with the pools | 8.17 ms | 8.12 ms |
+| whole step, batched, 1 sequence, sent ahead without the pools | 7.92 ms | 7.87 ms |
+| whole step, batched, attention layers on the engine's cache, sent ahead | 7.54 ms | 7.49 ms |
+| whole step, batched, recurrent layers on the engine's state, sent ahead | 7.63 ms | 7.59 ms |
+
+== before (eb7c1cc), in the order run
+context of 576 positions, 100 steps each
+
+| what | per step | building it on the host |
+|---|---|---|
+| whole step, engine | 9.55 ms | 0.34 ms |
+| whole step, engine, sent ahead | 7.73 ms | 7.68 ms |
+| whole step, batched, 1 sequence | 10.11 ms | 0.53 ms |
+| whole step, batched, 1 sequence, sent ahead with the pools | 9.40 ms | 9.36 ms |
+| whole step, batched, 1 sequence, sent ahead without the pools | 9.08 ms | 9.03 ms |
+| whole step, batched, attention layers on the engine's cache, sent ahead | 8.84 ms | 8.79 ms |
+| whole step, batched, recurrent layers on the engine's state, sent ahead | 7.82 ms | 7.77 ms |
+
+== before (eb7c1cc), in the order run
+context of 576 positions, 100 steps each
+
+| what | per step | building it on the host |
+|---|---|---|
+| whole step, engine | 9.49 ms | 0.32 ms |
+| whole step, engine, sent ahead | 7.96 ms | 7.91 ms |
+| whole step, batched, 8 sequences | 17.83 ms | 1.26 ms |
+| whole step, batched, 8 sequences, sent ahead with the pools | 21.29 ms | 21.19 ms |
+| whole step, batched, 8 sequences, sent ahead without the pools | 16.51 ms | 16.42 ms |
+
+== all three (67ec00f), in the order run
+context of 576 positions, 100 steps each
+
+| what | per step | building it on the host |
+|---|---|---|
+| whole step, engine | 9.18 ms | 0.31 ms |
+| whole step, engine, sent ahead | 7.28 ms | 7.23 ms |
+| whole step, batched, 8 sequences | 16.02 ms | 0.40 ms |
+| whole step, batched, 8 sequences, sent ahead with the pools | 13.33 ms | 13.26 ms |
+| whole step, batched, 8 sequences, sent ahead without the pools | 12.83 ms | 12.76 ms |
+
+== all three and the projections joined (not in this change), in the order run
+context of 576 positions, 100 steps each
+
+| what | per step | building it on the host |
+|---|---|---|
+| whole step, engine | 9.03 ms | 0.34 ms |
+| whole step, engine, sent ahead | 7.14 ms | 7.09 ms |
+| whole step, batched, 8 sequences | 15.26 ms | 0.40 ms |
+| whole step, batched, 8 sequences, sent ahead with the pools | 12.77 ms | 12.70 ms |
+| whole step, batched, 8 sequences, sent ahead without the pools | 12.44 ms | 12.38 ms |
+
+== all three and the projections joined (not in this change), in the order run
+context of 576 positions, 100 steps each
+
+| what | per step | building it on the host |
+|---|---|---|
+| whole step, engine | 9.03 ms | 0.33 ms |
+| whole step, engine, sent ahead | 7.12 ms | 7.07 ms |
+| whole step, batched, 8 sequences | 15.29 ms | 0.39 ms |
+| whole step, batched, 8 sequences, sent ahead with the pools | 12.70 ms | 12.63 ms |
+| whole step, batched, 8 sequences, sent ahead without the pools | 12.45 ms | 12.39 ms |
+
+== all three (67ec00f), in the order run
+context of 576 positions, 100 steps each
+
+| what | per step | building it on the host |
+|---|---|---|
+| whole step, engine | 9.19 ms | 0.33 ms |
+| whole step, engine, sent ahead | 7.34 ms | 7.29 ms |
+| whole step, batched, 8 sequences | 16.00 ms | 0.39 ms |
+| whole step, batched, 8 sequences, sent ahead with the pools | 13.31 ms | 13.23 ms |
+| whole step, batched, 8 sequences, sent ahead without the pools | 12.88 ms | 12.81 ms |
+
+== before (eb7c1cc), in the order run
+context of 576 positions, 100 steps each
+
+| what | per step | building it on the host |
+|---|---|---|
+| whole step, engine | 9.55 ms | 0.32 ms |
+| whole step, engine, sent ahead | 7.78 ms | 7.73 ms |
+| whole step, batched, 8 sequences | 17.74 ms | 1.22 ms |
+| whole step, batched, 8 sequences, sent ahead with the pools | 15.69 ms | 15.60 ms |
+| whole step, batched, 8 sequences, sent ahead without the pools | 15.48 ms | 15.40 ms |

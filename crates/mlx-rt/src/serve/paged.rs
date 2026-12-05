@@ -296,6 +296,9 @@ pub struct PagedOptions<'a> {
     pub sinks: Option<&'a Array>,
     /// Threadgroups per query head; `None` picks
     pub partitions: Option<i32>,
+    /// Query heads of one key head served by one threadgroup, a divisor of the query heads per
+    /// key head; `None` picks. It changes how fast, not what is computed.
+    pub query_group: Option<i32>,
 }
 
 /// Whether [`paged_attention`] takes a head of this size.
@@ -310,6 +313,15 @@ fn partitions(threadgroups: i32, longest: i32) -> i32 {
     let wanted = (target + threadgroups - 1) / threadgroups.max(1);
     let most = (longest + keys - 1) / keys;
     wanted.min(most).clamp(1, 1024)
+}
+
+/// Query heads per threadgroup: the widest grouping that still gives the GPU `ENOUGH`
+/// threadgroups, where `threadgroups` is how many one query head per threadgroup would give
+/// divided by the query heads per key head; with few sequences, narrower groups put more of the
+/// GPU to work on them at the cost of reading each key once per group.
+fn grouping(threadgroups: i32, per_key: i32, widest: i32) -> i32 {
+    const ENOUGH: i32 = 64;
+    (1..=widest).rev().find(|g| per_key % g == 0 && threadgroups * (per_key / g) >= ENOUGH).unwrap_or(1)
 }
 
 /// Attention of one query per sequence over keys and values in blocks, read through each
@@ -372,12 +384,20 @@ pub fn paged_attention_kv(
     }
     let dtype = keys.dtype().ok_or_else(|| Error::new("paged attention: a pool without an element type"))?;
     let queries = queries.astype(dtype)?;
-    // query heads per threadgroup: as many of one key head's as keep their accumulators in registers
+    // query heads per threadgroup: at most as many of one key head's as keep their accumulators
+    // in registers, which reads each key once for all of them
     let per_key = heads / kv_heads;
     let most = (32 / (head_dim / 32)).max(1);
-    let qg = (1..=per_key.min(most)).rev().find(|g| per_key % g == 0).unwrap_or(1);
+    let widest = (1..=per_key.min(most)).rev().find(|g| per_key % g == 0).unwrap_or(1);
+    // The partitions are counted as for the widest groups whatever the grouping, so that the
+    // grouping changes nothing computed: a head's result does not depend on the heads beside it.
+    let parts = options.partitions.unwrap_or_else(|| partitions(rows * kv_heads * (per_key / widest), longest)).max(1);
+    let qg = match options.query_group {
+        Some(qg) if qg > 0 && per_key % qg == 0 && qg <= most => qg,
+        Some(qg) => return Err(Error::new(format!("paged attention: {qg} query heads per threadgroup"))),
+        None => grouping(rows * kv_heads * parts, per_key, widest),
+    };
     let threadgroups = rows * kv_heads * (per_key / qg);
-    let parts = options.partitions.unwrap_or_else(|| partitions(threadgroups, longest)).max(1);
     // one partition and no sink: the kernel's output is the result
     let direct = parts == 1 && options.sinks.is_none();
     // 8 simdgroups: measured against 4 and 16 on an Apple M6 (`paged_bench`)
@@ -442,9 +462,11 @@ pub fn paged_attention_kv(
     if direct {
         return out.reshape(&[rows, heads, head_dim]);
     }
+    // without sinks the combining kernel reads none: any array of float32 stands in, where zeros
+    // would be one more operation
     let sinks = match options.sinks {
         Some(sinks) => sinks.astype(Dtype::Float32)?,
-        None => Array::zeros(&[heads], Dtype::Float32)?,
+        None => sums.clone(),
     };
     let params = Array::from_i32(&[parts, heads], &[2])?;
     let launch = Launch {

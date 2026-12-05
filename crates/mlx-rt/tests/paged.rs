@@ -154,13 +154,18 @@ fn the_paged_kernel_matches_attention_over_contiguous_keys() {
         let longest = *lengths.iter().max().unwrap();
         let lengths_array = Array::from_i32(lengths, &[rows]).unwrap();
         let tolerance = if dtype == Dtype::Float32 { 2e-5 } else { 2e-2 };
-        for partitions in [Some(1), Some(3), None] {
+        let mut grouped: Option<Vec<f32>> = None;
+        let groupings = [(Some(1), None), (Some(3), None), (None, None), (None, Some(1)), (None, Some(2))];
+        for (partitions, query_group) in
+            groupings.into_iter().filter(|(_, g)| g.is_none_or(|g| heads / kv_heads % g == 0))
+        {
             let paged = PagedOptions {
                 scale,
                 window: options.window,
                 soft_cap: options.cap,
                 sinks: options.sinks.then_some(&sinks),
                 partitions,
+                query_group,
             };
             let got = paged_attention(
                 &queries,
@@ -191,6 +196,17 @@ fn the_paged_kernel_matches_attention_over_contiguous_keys() {
                     "case {case} ({dtype:?}, blocks of {block}, {options:?}), row {row} of {n} positions, \
                      {partitions:?} partitions: off by {error}"
                 );
+            }
+            // the grouping of query heads changes nothing computed
+            if partitions.is_none() {
+                let values = got.astype(Dtype::Float32).unwrap().to_vec_f32().unwrap();
+                match &grouped {
+                    None => grouped = Some(values),
+                    Some(first) => assert!(
+                        first.iter().zip(&values).all(|(a, b)| a.to_bits() == b.to_bits()),
+                        "case {case}: {query_group:?} query heads per threadgroup computed something else"
+                    ),
+                }
             }
         }
     }
@@ -374,7 +390,7 @@ fn the_paged_kernel_reads_keys_packed_in_8_bits() {
     let unpacked_k = dequantize(&kq, &ks, Some(&kb), scheme).unwrap();
     let unpacked_v = dequantize(&vq, &vs, Some(&vb), scheme).unwrap();
     for partitions in [Some(1), Some(3), None] {
-        let options = PagedOptions { scale, window: None, soft_cap: None, sinks: None, partitions };
+        let options = PagedOptions { scale, window: None, soft_cap: None, sinks: None, partitions, query_group: None };
         let got = paged_attention_kv(
             &queries,
             PagedKv::Packed { packed: &kq, scales: &ks, biases: &kb, group_size: 64 },
