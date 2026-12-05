@@ -1615,9 +1615,16 @@ by 10's upgrade job).
     parting at ties. The gate against mlx-vlm: passes under milestone 4's rule, two answers equal
     and the third parting at a tie (mlx-vlm's scores of the two tokens equal). Workload 5: time to
     first token 825 ms against 807 (mlx-vlm) and 710 (the Swift server with `MLXVLM`): 1.16 times,
-    missed; decode after the image 50.0 tok/s against 58.8 and 56.2.
-  - Not done: the second machine (Max or Ultra); where serve loses time on Gemma 4 (the vision
-    line and its decode), not analysed yet.
+    missed; decode after the image 50.0 tok/s against 58.8 and 56.2. Where the time went: the
+    tower's attention, 190 of its 490 ms, ran on MLX's ordinary kernel because the tower passed a
+    mask of zeros and padded heads as mlx-vlm does; MLX uses its kernel for the neural
+    accelerators there only without a mask. Without the mask and the padding, in one session
+    with the Swift server (the machine in Low Power Mode, every server 1.6 times slower): 1185
+    and 1187 ms against 1207 and 1200, 0.98 and 0.99 times, from 1.11 and 1.12 times before the
+    change in that session; met there, to be repeated at full power. The tower's embeddings
+    differ from mlx-vlm's by rounding since, and all three answers of the gate part from
+    mlx-vlm's at ties (two before): it passes under milestone 4's rule.
+  - Not done: the second machine (Max or Ultra).
 
 The order is the order of dependence: 9's paged kernel is written with 8a and its batched RoPE is
 8c's; 11 needs 8b and 8c for its second model, 9 for every concurrent workload and 10 for its
