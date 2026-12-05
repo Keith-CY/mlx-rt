@@ -1,0 +1,185 @@
+{
+ "answers": {
+  "mlx-vlm": [
+   "This image is an abstract composition of geometric shapes in green, yellow, white, and black set against a dark purple and blue gradient background.",
+   "The picture contains the following shapes and colors:\n\n**Shapes:**\n*   **Rectangles/Squares:** A large green rectangle on the left and a blue",
+   "There is 1 disc in this image, located at {\"point\": [458, 71]}."
+  ],
+  "serve before": [
+   "This image features a collection of colorful geometric shapes, including a green square, a yellow square, a white circle, and a black rectangle, set against a dark",
+   "The picture contains the following shapes and colors:\n\n**Shapes:**\n*   **Rectangles/Squares:** A large green rectangle on the left and a blue",
+   "There is 1 disc in this image, located at {\"point\": [458, 71]}."
+  ],
+  "serve": [
+   "This image features a collection of colorful geometric shapes, including a green square, a yellow square, a white circle, and a black rectangle, set against a dark",
+   "The picture contains several geometric shapes in different colors:\n\n*   **Green shapes:** A large rectangle on the left and a circle on the bottom right.\n",
+   "There is 1 disc in this image, located at {\"point\": [456, 71]}."
+  ]
+ },
+ "prompt_tokens": {
+  "mlx-vlm": [
+   288,
+   290,
+   294
+  ],
+  "serve before": [
+   288,
+   290,
+   294
+  ],
+  "serve": [
+   288,
+   290,
+   294
+  ]
+ },
+ "equal": {
+  "mlx-vlm": true,
+  "serve before": false,
+  "serve": false
+ },
+ "parted": {
+  "serve before": [
+   {
+    "token": 2,
+    "reference": [
+     " is",
+     -0.75
+    ],
+    "other": [
+     " features",
+     -0.75
+    ],
+    "difference": 0.0,
+    "candidates": [
+     [
+      " features",
+      -0.75
+     ],
+     [
+      " is",
+      -0.75
+     ],
+     [
+      " consists",
+      -3.375
+     ],
+     [
+      " depicts",
+      -4.75
+     ],
+     [
+      " displays",
+      -4.75
+     ]
+    ]
+   },
+   null,
+   null
+  ],
+  "serve": [
+   {
+    "token": 2,
+    "reference": [
+     " is",
+     -0.75
+    ],
+    "other": [
+     " features",
+     -0.75
+    ],
+    "difference": 0.0,
+    "candidates": [
+     [
+      " features",
+      -0.75
+     ],
+     [
+      " is",
+      -0.75
+     ],
+     [
+      " consists",
+      -3.375
+     ],
+     [
+      " depicts",
+      -4.75
+     ],
+     [
+      " displays",
+      -4.75
+     ]
+    ]
+   },
+   {
+    "token": 3,
+    "reference": [
+     " the",
+     -0.75
+    ],
+    "other": [
+     " several",
+     -0.75
+    ],
+    "difference": 0.0,
+    "candidates": [
+     [
+      " several",
+      -0.75
+     ],
+     [
+      " the",
+      -0.75
+     ],
+     [
+      " various",
+      -2.625
+     ],
+     [
+      ":",
+      -4.375
+     ],
+     [
+      " a",
+      -4.5
+     ]
+    ]
+   },
+   {
+    "token": 17,
+    "reference": [
+     "8",
+     -1.5
+    ],
+    "other": [
+     "6",
+     -1.625
+    ],
+    "difference": 0.125,
+    "candidates": [
+     [
+      "8",
+      -1.5
+     ],
+     [
+      "7",
+      -1.625
+     ],
+     [
+      "6",
+      -1.625
+     ],
+     [
+      "5",
+      -2.0
+     ],
+     [
+      "4",
+      -2.375
+     ]
+    ]
+   }
+  ]
+ }
+}

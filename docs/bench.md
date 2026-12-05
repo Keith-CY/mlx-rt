@@ -117,6 +117,168 @@ Xcode 27.2) was 22,997,376: see [Size](#size-without-mlxs-cpu-backend). swift is
 bytes, mostly MLX's shader library); mlx-lm is the Python environment it was installed into
 (398,256,009 bytes in its files, Python itself not counted).
 
+## Vision: Gemma 4 with an image (workload 5)
+
+- Model: `mlx-community/gemma-4-26b-a4b-it-4bit` at revision
+  `0d77464eeb233a2da68ebf9d7dc4edaac7db956d` (public): Gemma 4 26B-A4B, in each of its 30 layers a
+  mixture of 128 experts (8 per token) beside a dense MLP, 4-bit affine with group size 64 (the
+  routers 8-bit), and its vision tower in bfloat16. 15.3 GB of weights, so it fits the 32 GB
+  machine with room for the cache; no smaller checkpoint was needed. The same directory for all
+  three servers.
+- Servers: serve as above (with the Gemma 4 model of `examples/gemma4`); mlx-vlm's server
+  (mlx-vlm 0.8.3, mlx 0.32.5, `python -m mlx_vlm.server --model <dir> --port <port>`); the Swift
+  server with mlx-swift-lm 3.33.0's `MLXVLM`, which it uses when the model's configuration has a
+  vision part (one request at a time, as before).
+- Workload 5: one PNG of 640×480 drawn by `bench.py` (a gradient with rectangles and discs, a
+  seed per run) and a 64-token question from the word list, 128 tokens asked for, greedy, thinking
+  off (`chat_template_kwargs`). The processor resizes the picture to 672×912: 266 soft tokens,
+  344 prompt tokens in all, the same count in all three servers. One warm-up, 5 runs.
+- The model ends its answer before 128 tokens in every server (41 to 48 tokens): it answers the
+  word-list question in a few sentences. Decode speed is over the tokens that came, from the
+  second to the last.
+
+Correctness gate: greedy chat answers of 32 tokens to three image prompts (`GATE_IMAGES` in
+`bench.py`), against mlx-vlm's server ([`bench/vision/gate.json`](bench/vision/gate.json)).
+Two of the three answers are equal. The first parts at its third token (" features" where
+mlx-vlm has " is"), where mlx-vlm's own log probabilities for the two are both −0.75: equal
+scores, a tie within milestone 4's rule for bfloat16 rounding. The prompts have the same token
+counts in both (288, 290 and 294). The gate passes under milestone 4's rule; it does not pass bit
+for bit. To tell a tie from a difference the gate asks the first server for its five best tokens
+at every step (mlx-vlm's server returns them when started with `--top-logprobs-k 5`).
+
+The text model alone is checked against mlx-lm 0.32.2 on the same checkpoint
+(`gemma4 --model <dir> --check examples/gemma4/reference/gemma4-26b-a4b-it-4bit.json`, three chat
+prompts, thinking on as mlx-lm renders them): all three pass. Prompt ids and first tokens equal;
+the 20 highest scores within 0.125, 0.039 and 0.016 (two bfloat16 steps are allowed; mlx-lm's own scores move by up to
+1.47, 1.82 and 0.70 when it reads the same prompts a token at a time, 4 at a time or in a batch of
+two); the English
+continuation equal for 32 tokens, the other two equal until a tie (the Chinese one at its third
+token, the list at its eighth, where the reference's scores for the two tokens are one bfloat16
+step apart: 24.625 and 24.5, 27.5 and 27.375).
+
+| Measure | mlx-vlm | serve | swift |
+|---|---:|---:|---:|
+| 5. time to first token, ms (median) | 807 | 825 | 710 |
+| 5. time to first token, ms (p95) | 808 | 830 | 714 |
+| 5. decode after the image, tok/s (median) | 58.8 | 50.0 | 56.2 |
+| start-up to `/v1/models`, s | 0.77 | 3.90 | 2.83 |
+| start-up to the first token, s | 4.06 | 4.09 | 4.79 |
+| size of what is shipped, MB | 793.1 | 12.5 | 58.9 |
+
+The raw results are in [`bench/vision/`](bench/vision/). Time to first token: 825 ms against the
+Swift server's 710, 1.16 times: missed (1.02 times mlx-vlm's); where the time goes, and what
+changed, is the next section. serve's decode is also behind on this model (50.0 tok/s against
+58.8 and 56.2, where on Qwen3.5 it is within 5 %). mlx-vlm's server answers `/v1/models` while it
+is still loading the model (with 503 for completions); serve loads first and then listens.
+
+### Where the time to first token goes: the tower's attention
+
+The parts, measured on the same machine with probes that are not in the repository (serve's
+model and tower on the batcher's worker; mlx-vlm's model in Python), medians, the first run left
+out:
+
+| Part, ms | mlx-vlm | serve |
+|---|---:|---:|
+| the picture on the CPU (decoding, resizing, the processor's arithmetic) | 4.8 | 9.2 |
+| the tower alone, evaluated | 512 | 493 |
+| the prompt with the image's embeddings ready | 300 | 261 |
+| the tower and the prompt in one evaluation, as both servers do it | 797 | 758 |
+
+And through the three servers, a request with the picture and the 64-token question against a
+text prompt of the same 344 tokens (7 requests each, the first left out):
+
+| Time to first token, ms | mlx-vlm | serve | swift |
+|---|---:|---:|---:|
+| picture and question | 808 | 774 | 703 |
+| text of the same length | 277 | 303 | 288 |
+| the difference: what the picture costs | 531 | 471 | 415 |
+
+The picture costs serve 56 ms more than it costs the Swift server, and text of the same length
+15 ms more; the CPU's part is small in all. The tower is 27 layers over 2,394 patches (672×912
+in patches of 16) with 16 heads of 72. Its stages in serve, each evaluated on its own and summed
+over the layers, in ms a picture: attention 190; the MLP's gate, up and GELU 118, its down, norm
+and add 46; the norms of queries, keys and values 66; the 2D rotation 42; the input norm with
+the three projections 35; the output projection, norm and add 20; transposing and padding 14
+(530 in all; 490 as one evaluation).
+
+Attention is the largest stage, and it ran on the slower of MLX's two kernels for it. mlx-vlm
+pads the heads from 72 to 80 with zeros and passes an additive mask of zeros, and serve's tower
+did the same to give the same numbers. MLX 0.32.5 has a full-attention kernel for GPUs with
+neural accelerators (Apple M5 and later); heads of 72 or 80 reach it, padded to 96 inside MLX,
+only when the attention has no mask, is not causal and has at least 512 queries and keys. A
+mask, even of zeros, keeps it on the ordinary kernel. serve's tower now gives the heads to MLX
+as they are, with no mask: every patch sees every other, which is what the mask of zeros said.
+
+That the kernel is the cause, and how much of it: MLX reads `MLX_SDPA_PAD_HEAD_DIM` at every
+call (1 pads heads of 72 and 80 to 96 for that kernel whatever the mask, 0 never does). Workload
+5's time to first token in one session, 5 runs each, medians (the machine in Low Power Mode, see
+below):
+
+| serve | `MLX_SDPA_PAD_HEAD_DIM` | ms |
+|---|---|---:|
+| before: heads padded to 80, a mask of zeros | not set (MLX's choice: the ordinary kernel) | 1336 |
+| before | 1 (the kernel for the neural accelerators) | 1234 |
+| with the change: heads of 72, no mask | 0 (the ordinary kernel) | 1295 |
+| with the change | not set (MLX's choice: the kernel for the neural accelerators) | 1182, 1187 |
+
+Of the 152 ms the change saves, about 110 are the kernel and 40 the mask and the padding themselves
+(the ordinary kernel adds the mask to every score, and three arrays are padded in each layer).
+
+Workload 5 in one session, serve before the change (2152a11) and with it (6d1c9ff), the Swift
+server and mlx-vlm alternated, two rounds of 5 runs. The machine was in Low Power Mode in this
+session: every server is about 1.6 times slower than in the table above, so these numbers
+compare with each other and not with that table.
+
+| Measure | serve before, round 1 | round 2 | with the change, round 1 | round 2 | swift | | mlx-vlm | |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 5. time to first token, ms (median) | 1337 | 1345 | 1185 | 1187 | 1207 | 1200 | 1315 | 1304 |
+| 5. time to first token, ms (p95) | 1344 | 1351 | 1229 | 1191 | 1213 | 1216 | 1365 | 1309 |
+| against swift's run of the same round | 1.11 × | 1.12 × | 0.98 × | 0.99 × | – | – | 1.09 × | 1.09 × |
+| 5. decode after the image, tok/s (median) | 31.8 | 31.8 | 31.7 | 31.8 | 34.4 | 34.5 | 35.8 | 35.8 |
+
+Time to first token is 0.98 and 0.99 times the Swift server's where it was 1.11 and 1.12 times
+in the same session: 152 and 159 ms less. The line is met in this session, by a small margin
+and in Low Power Mode; at full power the same session is still to be run (before the change the
+ratio was 1.16 there, 1.11 here). Decode does not move.
+
+The gate with the change ([`bench/vision/tower/gate.json`](bench/vision/tower/gate.json)): the
+tower's embeddings are now the same sums in another kernel's order, and all three answers part
+from mlx-vlm's, each at a tie. The first as before (third token, both −0.75); the second at its
+fourth token (" several" where mlx-vlm has " the", both −0.75 in mlx-vlm's own log
+probabilities); the third at its 18th token, a digit of a coordinate ("6" where mlx-vlm has
+"8"), where mlx-vlm's log probabilities are −1.5 and −1.625, one bfloat16 step apart. The gate
+passes under milestone 4's rule, with no answer equal to the end where two were before; the
+prompts' token counts are equal as before.
+
+Tried on the tower and not kept (the tower alone, 487 to 491 ms as it was): MLX's compiled
+function around the RMS norms, 468 to 471 ms but its output differs from the plain one by up to
+1.84 in the embeddings; around the rotation, 483 ms. What the exact arithmetic costs, for
+reference: the rotation 38 ms, the norms computed in float32 as mlx-vlm computes them 51 ms.
+
+Files: [`bench/vision/tower/`](bench/vision/tower/).
+
+Size: serve with Gemma 4 added is 12,496,384 bytes (the `size` profile without MLX's CPU
+backend, from 11,932,944 with Qwen3.5 alone). The Swift server with `MLXVLM` linked is
+54,130,016 bytes plus its resource bundles (4,720,637 bytes); mlx-vlm's is the Python
+environment it was installed into (793,133,290 bytes in its files, with transformers, SciPy and
+OpenCV, which it requires). Against the thresholds of the size line: 0.21 times the Swift
+server's, 0.016 times mlx-vlm's environment.
+
+Commands, with the servers built as above:
+
+```sh
+python -m venv py && py/bin/pip install mlx-vlm==0.8.3 tokenizers
+py/bin/python tools/bench/bench.py gate --images --model <dir> --out res-gate --server mlx-vlm --server serve \
+   --command 'mlx-vlm={python} -m mlx_vlm.server --model {model} --port {port} --top-logprobs-k 5' \
+   --command 'serve=target/size/mlx-rt-serve --model {model} --port {port}'
+py/bin/python tools/bench/bench.py run --server serve --model <dir> --out res5 --workloads 5 --runs 5 \
+   --command 'target/size/mlx-rt-serve --model {model} --port {port}'
+py/bin/python tools/bench/bench.py run --server mlx-vlm --model <dir> --out res5 --workloads 5 --runs 5
+py/bin/python tools/bench/bench.py run --server swift --model <dir> --out res5 --workloads 5 --runs 5 \
+   --command '<dd>/Build/Products/Release/swift-server --model {model} --port {port}'
+py/bin/python tools/bench/bench.py table res5
+```
+
 ## Against the thresholds
 
 Each line against the better of the other two servers, as the design defines winning.
@@ -129,7 +291,7 @@ Each line against the better of the other two servers, as the design defines win
 | Throughput at 4 clients | ≥ 1.0 × | 71.3 against 68.3 (mlx-lm): 1.04 × | met |
 | Throughput at 8 clients | ≥ 1.15 ×, time per output token ≤ 1.0 × | Time per output token at the 95th percentile: 46.9 and 46.8 ms against 47.9 ms (mlx-lm) in one session, 0.98 ×, with [prompts submitted together read at one pace](#8-clients-prompts-that-arrive-together-read-together) (51.6 ms without it, 1.08 ×; main 66.5 ms in an earlier session, 1.41 ×; the run in the table above 67.1 against 45.7 ms, 1.47 ×). Tokens per second: 107.5 against 93.0 in one session, 1.16 ×, with prompts read together; in the later session 103.5 and 100.5 against 92.8, 1.12 × and 1.08 × (104.0 and 103.6 without the pacing, 1.12 ×; main in the first session 104.6, 1.12 ×; the run above 104.0 against 91.5, 1.14 ×) | time per output token met; tokens per second met in one session, missed in the next |
 | Prefix reuse | turn 4 ≤ 0.2 × its cold time, and no slower than the others | 0.06 × and 133.4 ms against 159.7 ms (mlx-lm) in one session, 0.84 ×, with [the next turn resumed after the answer](#prefix-reuse-where-the-next-turn-resumes) (main in the same session 0.08 × and 178.8 ms, 1.12 ×; the run in the table above 0.08 × and 178 against 158 ms) | met |
-| Vision (Gemma 4) | time to first token ≤ 1.0 × | not measured | missed |
+| Vision (Gemma 4) | time to first token ≤ 1.0 × | 825 ms against 710 ms (swift): 1.16 × (1.02 × mlx-vlm's 807). With the tower's attention on MLX's kernel for the neural accelerators, in a later session with the machine in Low Power Mode: 1185 ms against 1207 (swift) and 1187 against 1200, 0.98 × and 0.99 × (before the change in that session 1.11 × and 1.12 ×) | missed in the first session; met in the later one, to be repeated at full power |
 | Peak memory | ≤ 1.0 ×, and the KV cache within 10 % of the bytes of its tokens | 7.16 GiB (second run 7.14) against 12.16 (mlx-lm; 12.44 in its second session): 0.59 ×, met; against 5.96 (swift, one request at a time): 1.20 ×, missed. Pool: 1.00 × the bytes of the run's tokens, all of its blocks held by the running requests, met. With the snapshots of generated tokens of [Prefix reuse](#prefix-reuse-where-the-next-turn-resumes): 7.54 GiB, 0.61 × and 1.26 × | missed against swift only |
 | Size | ≤ 0.5 × the Swift server's, ≤ 0.1 × mlx-lm's environment | without MLX's CPU backend, as serve is built: 11.9 MB, 0.38 × and 0.030 ×; with it (the library's default features): 22.7 MB, 0.73 × and 0.057 × (the first run's build 0.74 × and 0.058 ×) | met without the CPU backend; with it, half met |
 | Start-up to first token | ≤ 0.5 × mlx-lm's, ≤ 1.0 × the Swift server's | 0.35 × and 0.77 × | met |
@@ -171,8 +333,11 @@ What the misses come from, as far as measured:
   GiB (1.09 ×) with throughput unchanged: below 1.0 × needs eight requests in what the Swift
   server needs for one. One request at a time, as the Swift server reads them, serve peaks at
   5.82 GiB, 0.98 × ([one request at a time](#peak-memory-against-the-swift-server-one-request-at-a-time)).
-- **Vision**: the Gemma 4 model of the design (mixture of experts with a vision encoder) is not
-  implemented yet, so workload 5 was not run.
+- **Vision** (1.16 ×): the tower's attention ran on the slower of MLX's two kernels for it,
+  because of a mask of zeros; see
+  [where the time to first token goes](#where-the-time-to-first-token-goes-the-towers-attention).
+  serve's decode on the same model is also behind (0.85 × mlx-vlm's), which is the cost of its
+  decoding step and not the picture's.
 
 ## Peak memory: a budget and a limit on what is kept
 
@@ -468,6 +633,60 @@ Files: [`decode/`](bench/decode/).
 decode_parts <dir> --pool 256    # cargo build --profile size -p qwen35 --bin decode_parts
 serve_bench <dir> throughput
 ```
+
+### The same copies on Gemma 4
+
+serve decoded Gemma 4 after an image at 50.0 tok/s where mlx-vlm's server read 58.8 and the Swift
+server 56.2 ([Vision](#vision-gemma-4-with-an-image-workload-5)): 0.85 ×, a larger gap than on
+Qwen3.5. Measured apart on the same machine, with a probe that is not in the repository (the
+batcher on the checkpoint with switches for parts of the step, and the same parts of mlx-vlm's
+model in Python), one sequence after the prompt with the image:
+
+| A decoding step, ms a token | mlx-vlm 0.8.3 | serve's model in the batcher |
+|---|---:|---:|
+| whole, sent ahead | 17.27 | 20.16 |
+| whole, waited for | 18.18 | – |
+| without attention (the queries only: no keys, values or cache) | 15.22 | 15.32 |
+| without the layers (embedding, final norm, the scores) | 2.83 | 2.83 |
+
+Everything but attention costs the two the same; attention costs 2.1 ms in mlx-vlm and 4.8 ms
+here. The kernel is not it: the 30 layers' paged attention at 470 positions takes 1.03 ms in
+all, MLX's own kernel on contiguous keys 1.05 ms. The rest is the cache: every step writes one
+token's keys and values into 60 pools (the keys and the values of 30 layers), and a step sent
+ahead found them held by the step before and copied each whole, as above.
+
+The parts of the batcher's step with the writes and the kernel switched off, in a later session
+in which the machine was in Low Power Mode (every server about 1.6 times slower than in the
+tables above, so these compare with each other only):
+
+| The batcher's step on Gemma 4, ms a token | sent ahead (as serve does) | waited for |
+|---|---:|---:|
+| whole | 31.76 (again 31.23) | 28.54 |
+| without the cache's writes | 27.36 | 26.43 |
+| without the attention kernel | 27.10 | – |
+| without both | 24.87 | – |
+| without attention | 24.90 | – |
+
+Sent ahead, the writes cost 4.4 ms of the step; waited for, 2.1 ms, and the whole step is 3.2 ms
+shorter than sent ahead: the copies. With the pools left out of the evaluation of a step sent
+ahead (the change above; nothing in the Gemma 4 example changes), workload 5 in that session,
+serve before (2152a11) and with the change, the Swift server and mlx-vlm alternated, two rounds
+of 5 runs:
+
+| Measure | serve before, round 1 | round 2 | with the change, round 1 | round 2 | swift | | mlx-vlm | |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 5. decode after the image, tok/s (median) | 31.8 | 31.8 | 35.7 | 35.6 | 34.4 | 34.5 | 35.8 | 35.8 |
+| against mlx-vlm's run of the same round | 0.89 × | 0.89 × | 1.00 × | 0.99 × | 0.96 × | 0.96 × | – | – |
+| 5. time to first token, ms (median) | 1337 | 1345 | 1347 | 1339 | 1207 | 1200 | 1315 | 1304 |
+
+Decode after an image is level with mlx-vlm's (0.997 and 0.995 ×) and ahead of the Swift
+server's; time to first token does not move (no step is sent ahead before the first token). The
+image gate gives the same three answers as before the change
+([`decode/gemma4/gate.json`](bench/decode/gemma4/gate.json)). The absolute numbers are those of
+Low Power Mode and are not the table of the Vision section; the ratio before the change (0.89 ×)
+is also not the 0.85 × measured at full power, so the session is to be repeated at full power.
+
+Files: [`decode/gemma4/`](bench/decode/gemma4/).
 
 ## Decode step: fewer GPU operations a step
 
@@ -1060,4 +1279,13 @@ MACOSX_DEPLOYMENT_TARGET=26.2 cargo build --profile size -p serve --features cpu
   And whether to count the snapshots of a hybrid model apart from its blocks, and whether a share
   of the budget suits a large one (on the second machine a 32nd is 7.0 GiB, and the pool held
   2.5 × the run's tokens).
-- Prefill on the second machine (0.88 × mlx-lm's), and the Gemma 4 workload.
+- Prefill on the second machine (0.88 × mlx-lm's), and Gemma 4 (workload 5 and its gate) there.
+- Gemma 4's time to first token at full power: the session that measured the tower's change ran
+  in Low Power Mode. And the 15 ms by which serve is behind the Swift server on a text prompt of
+  the same length, which the tower does not explain.
+- Reusing a prompt with an image: a prefix hit never ends inside an image's tokens (it would
+  split the span that attends both ways), and the batcher names no block after the first one that
+  ends inside them. So a conversation about an image reads the image, and everything after it,
+  again at every turn, unless the image ends exactly at a block's end. Naming the blocks after the
+  span, with hits allowed to end only outside it, would keep them; not measured, since workload 5
+  sends a new image every time.

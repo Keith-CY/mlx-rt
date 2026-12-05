@@ -1,0 +1,42 @@
+Probes of a decoding step on mlx-community/gemma-4-26b-a4b-it-4bit, Apple M6 32 GB. The probes
+are not in the repository: the batcher on the checkpoint with switches for parts of the step, and
+the same parts of mlx-vlm 0.8.3's model in Python. One sequence after the prompt with the image,
+129 tokens, the second of two runs.
+
+== at full power
+
+mlx-vlm
+decode whole step, pipelined: 17.27 ms a token; building a step 0.62 ms
+decode whole step, lockstep: 18.18 ms a token; building a step 0.59 ms; GPU about 17.59 ms
+decode without attention (q only), pipelined: 15.22 ms a token; building a step 0.44 ms
+decode without attention (q only), lockstep: 15.87 ms a token; building a step 0.42 ms; GPU about 15.45 ms
+decode without the experts, pipelined: 10.95 ms a token; building a step 0.70 ms
+decode without the experts, lockstep: 11.88 ms a token; building a step 0.69 ms; GPU about 11.20 ms
+decode without the dense MLP, pipelined: 15.02 ms a token; building a step 0.66 ms
+decode without the dense MLP, lockstep: 15.93 ms a token; building a step 0.63 ms; GPU about 15.30 ms
+decode without the layers, pipelined: 2.83 ms a token; building a step 0.02 ms
+decode without the layers, lockstep: 2.97 ms a token; building a step 0.02 ms; GPU about 2.95 ms
+decode whole step again, pipelined: 17.42 ms a token; building a step 0.63 ms
+decode whole step again, lockstep: 18.34 ms a token; building a step 0.61 ms; GPU about 17.72 ms
+
+serve's model in the batcher (2152a11)
+decode whole step: 20.16 ms a token (runs 20.12, 20.16)
+decode without attention (q only): 15.32 ms a token (runs 15.41, 15.32)
+decode without the experts: 16.87 ms a token (runs 16.87, 16.87)
+decode without the dense MLP: 17.76 ms a token (runs 17.75, 17.76)
+decode without the layers: 2.83 ms a token (runs 2.83, 2.83)
+decode whole step again: 20.10 ms a token (runs 20.12, 20.10)
+30 layers' attention at 470 positions: paged kernel 1.031 ms (with the sliding window 1.033), MLX's kernel on contiguous keys 1.048 ms, 30 additions alone 0.198 ms
+30 layers' attention at 1500 positions: paged kernel 2.563 ms (with the sliding window 1.927), MLX's kernel on contiguous keys 4.454 ms, 30 additions alone 0.185 ms
+
+== in Low Power Mode (a later session; compare these with each other only)
+
+serve's model in the batcher (2152a11)
+decode whole step: 31.76 ms a token
+decode without the cache writes: 27.36 ms a token
+decode without the attention kernel: 27.10 ms a token
+decode without both: 24.87 ms a token
+decode without attention (q only): 24.90 ms a token
+decode whole step again: 31.23 ms a token
+decode, every step waited for: 28.54 ms a token
+decode, every step waited for, without the cache writes: 26.43 ms a token

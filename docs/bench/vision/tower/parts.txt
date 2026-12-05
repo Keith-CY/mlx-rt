@@ -1,0 +1,51 @@
+Parts of workload 5's time to first token on mlx-community/gemma-4-26b-a4b-it-4bit, Apple M6
+32 GB. The probes are not in the repository: serve's model and tower on the batcher's worker
+(2152a11), mlx-vlm 0.8.3's model in Python, and requests through the three servers. One picture of
+640x480 (672x912 after the processor, 266 soft tokens).
+
+== at full power
+
+mlx-vlm
+inputs: {'attention_mask': (1, 365), 'input_ids': (1, 365), 'mm_token_type_ids': (1, 365), 'pixel_values': (1, 3, 672, 912)} tokens 365
+CPU side (load_image, template, processor): 4.8 ms
+tower alone (encode_image, evaluated): 511.6 ms
+tower + embedding merge (evaluated): 510.8 ms
+prompt pass with the embeddings ready (365 tokens): 299.7 ms
+tower + prompt pass in one call (as generate does): 796.8 ms
+text-only prompt pass of 365 tokens: 285.2 ms
+
+serve's model, the batcher's default steps
+CPU side (decode, resize, rescale, hash): 9.2 ms median; 912x672 -> 266 soft tokens
+tower alone (evaluated): 493.4 ms median
+prompt pass with the image's embeddings ready (341 tokens): 260.8 ms
+tower + prompt pass, lazy as serve does: 757.7 ms
+text-only prompt pass of 341 tokens: 315.6 ms
+
+serve's model, the prompt in one piece
+CPU side (decode, resize, rescale, hash): 7.8 ms median; 912x672 -> 266 soft tokens
+tower alone (evaluated): 493.8 ms median
+prompt pass with the image's embeddings ready (341 tokens): 258.8 ms
+tower + prompt pass, lazy as serve does: 754.4 ms
+text-only prompt pass of 341 tokens: 261.3 ms
+
+first token through the servers: image + question against text of the same length
+serve: image + question 774 ms (344 tokens); text alone 303 ms (344 tokens); difference 471 ms
+mlx-vlm: image + question 808 ms (344 tokens); text alone 277 ms (344 tokens); difference 531 ms
+swift: image + question 703 ms (344 tokens); text alone 288 ms (344 tokens); difference 415 ms
+
+serve's tower by variant (6 runs each, median; the difference is in the embeddings)
+tower, as committed: 491.2 ms median; largest difference from the plain output 0
+tower, compiled norms: 470.9 ms median; largest difference from the plain output 1.84375
+tower, compiled rotation: 483.3 ms median; largest difference from the plain output 0
+tower, (no rotation: its cost): 453.2 ms median; largest difference from the plain output 33.625
+tower, (fast norms: the precise norms' cost): 440.3 ms median; largest difference from the plain output 9.1484375
+tower stages, ms per image summed over the layers (each stage evaluated): norm + q, k, v 34.7, q, k, v norms 65.8, rotation 41.5, transpose + pad 13.8, attention 189.9, o + norm + add 20.0, norm + gate, up + gelu 118.1, down + norm + add 45.6; total 529.5
+
+== in Low Power Mode (a later session; compare these with each other only)
+
+workload 5, time to first token, 5 runs each, by MLX_SDPA_PAD_HEAD_DIM
+serve with the change (6d1c9ff), not set: 1175, 1182, 1181, 1191, 1190 ms; median 1182.1
+serve with the change, 0: 1295, 1303, 1295, 1295, 1284 ms; median 1295.1
+serve before (2152a11), not set: 1328, 1337, 1336, 1351, 1326 ms; median 1336.3
+serve before, 1: 1225, 1240, 1235, 1227, 1234 ms; median 1233.8
+serve with the change, not set, again: 1180, 1188, 1187, 1195, 1181 ms; median 1187.3
