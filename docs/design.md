@@ -1611,6 +1611,24 @@ by 10's upgrade job).
     mlx-lm's 47.9, 0.98 times, met (51.6 ms without the pacing, 1.08 times); tokens per second
     1.12 and 1.08 times (1.12 times without the pacing), short of 1.15 in that session though the
     same code met it in the first, cause not found.
+  - Peak memory, third pass: with prompts read together the peak was 6.55 to 7.04 GiB in five runs
+    (1.10 to 1.18 times the Swift server's): the weights, the pools (the budget counted the state
+    of all 16 slots), two snapshots of the state for each of the eight prompts (0.79 GiB) and MLX's
+    cache, which filled to its limit (0.78 GiB) with buffers of batch shapes no step ran again when
+    the requests finished. MLX's cache is now sized by what the batcher's steps take
+    (`BatcherOptions::fit_mlx_cache`, `--mlx-cache steps`, the default: 0.20 to 0.25 GiB on the
+    first machine); the pools count the state slots in use; snapshots of running requests count
+    against the prefix cache's limit and the budget, and `--snapshot-cache` bounds them alone;
+    a prompt step reads no more than the budget's room holds (`fit_steps`; where it acted it cost
+    nothing measured, and what it saves is not shown); keys and values can be kept in 8 bits
+    (`--kv-bits 8`, off by default; answers change). With the defaults the peak is 6.49 to
+    6.56 GiB in four runs, 1.09 to 1.10 times, still missed, with rates inside the spread of the
+    base's runs. With two snapshots kept (`--snapshot-cache 0.1`) it is 5.85 to 5.93 GiB, 0.98 to
+    0.99 times, and with keys and values in 8 bits as well 5.71 GiB, 0.96 times: under the Swift
+    server's by an option, not by default, since fewer conversations then resume from where they
+    stopped. The gate with the defaults gives the same answers as before; with 8 bits, against
+    mlx-lm with the same quantization, three of three answers are equal on the first machine and
+    two of three on the second (the third at the token of the bfloat16 tie, its scores not read).
   - Not done: the Gemma 4 model with vision (workload 5) and its gate; the second machine (Max
     or Ultra).
 
