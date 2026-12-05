@@ -688,6 +688,33 @@ Turn 4 now comes 0.84 × as soon as mlx-lm's (133.4 against 159.7 ms) and at 0.0
 the line is met on this machine. What is left of turn 4 is the pass of 100 tokens; the template
 and the new user turn are not known before the request.
 
+**On a second machine.** Apple M3 Ultra 256 GB (macOS 26.4.1; the same binaries, model files,
+harness and mlx-lm 0.32.2), one session with no other GPU work on the machine, five runs each:
+mlx-lm's workload 4, then workloads 1 and 4 of main (2051f2e) and of both changes in turn, twice:
+
+| Measure | main | both | mlx-lm |
+|---|---:|---:|---:|
+| 4. turn 4 time to first token, ms (median) | 179.3, 178.6 | 156.8, 157.3 | 125.9 |
+| 4. the same prompt cold, ms (median) | 2356, 2358 | 2264, 2261 | 2092 |
+| 4. turn 4 / cold (median) | 0.076, 0.076 | 0.069, 0.070 | 0.060 |
+| 1. decode, tok/s (median) | 106.9, 107.0 | 110.6, 110.4 | |
+| 1. prefill of 4096 tokens, tok/s (median) | 1043, 1043 | 1088, 1089 | |
+
+Turn 4 comes 0.88 × as soon as main's there (157 against 179 ms) and at 0.07 × its cold time, and
+is still 1.25 × mlx-lm's: the ratio is met on that machine, "no slower than the others" is not.
+The first change alone had been slower than main there (186.6 and 187.2 ms against 180.1 and
+175.0 in an earlier session). Timed inside serve (the build that prints the times, five
+conversations; turn 4 157.2 ms at the median from the client): turn 4 resumes at 2336 and reads
+100 tokens in one pass of 152 to 155 ms; turns 2 and 3 resume after their answers too and read 82
+and 91 tokens in one pass of 117 to 125 and 120 to 123 ms. A pass of 100 tokens took 113 ms on the
+first machine, which decodes 3.5 times more slowly: a short pass is slower on the second machine,
+and the pass of 100 tokens takes about 32 ms longer there than the one of 91, across a multiple
+of 32 as on the first machine. What a pass's time is
+made of on that machine is not measured. The build with both changes has the base's
+[decode change](#decode-a-step-sent-ahead-copied-the-kv-pools), hence its decode rate. The
+correctness gate with both changes gives the same answers as main's on that machine: two of three
+equal to mlx-lm's, the third differing at its 10th token, as main's does there.
+
 The correctness gate sends one request at a time, which resumes no prefix: with both changes it
 gives the same answers as main ([`prefix/gate.json`](bench/prefix/gate.json)). The batcher's
 tests check that a prefix resumes at a snapshot kept inside a piece, with steps sent ahead and
@@ -695,7 +722,9 @@ without, and that the next turn resumes after the answer it continues; the Qwen3
 batched tests check that prompts read with snapshots kept inside a chunk give the tokens they
 give alone, and that prefixes resume at those snapshots with the same tokens.
 
-Files: [`prefix/`](bench/prefix/).
+Files: [`prefix/`](bench/prefix/); the second machine's in [`m3-ultra/`](bench/m3-ultra/)
+(`prefix-main-*.json`, `prefix-both-*.json`, `prefix-both-timed.json`, `prefix-gate.json`, and
+mlx-lm's workload 4 in `pacing-mlx-lm.json`).
 
 ## Open questions
 
