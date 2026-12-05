@@ -142,6 +142,13 @@ impl Array {
     /// buffer = buffer.slice_update(&column, &[0, 1], &[2, 2], &[1, 1]).unwrap();
     /// assert_eq!(buffer.to_vec_i32().unwrap(), vec![0, 7, 0, 0, 0, 8, 0, 0]);
     /// ```
+    ///
+    /// GPU work that has only just finished refers to the buffers it read and to the results it
+    /// was evaluated for, until a moment after the evaluation has returned: see
+    /// [`synchronize`](crate::synchronize). A write computed within that moment copies the
+    /// buffer. The result is the same; a caller that must not have the copy, because the buffer
+    /// is large or because it measures memory, calls `synchronize` between the evaluation of the
+    /// array and the write.
     pub fn slice_update(&self, update: &Array, start: &[i32], stop: &[i32], step: &[i32]) -> Result<Array> {
         Array::build(|res, s| unsafe {
             sys::mlx_slice_update(
