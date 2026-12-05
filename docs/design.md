@@ -1635,7 +1635,10 @@ by 10's upgrade job).
     the single-sequence path), prefill (0.88 times mlx-lm's, not analysed), 4 and 8 clients (0.98
     and 0.93 times, time per output token 2.09 times; with the even share 1.00 times at 4
     clients and 0.98 times in time per output token, met, and 0.97 times at 8 clients, what is
-    left being the prefill rate), prefix reuse in absolute time (167 against 126 ms), peak memory
+    left being the prefill rate; with the pacing the time per output token is 0.83 times, at 3 %
+    fewer tokens per second in one comparison, 0.96 and 0.94 times at 4 and 8 clients), prefix
+    reuse in absolute time (167 against 126 ms; 157 against 126 ms with both prefix changes, one
+    pass of 100 tokens taking 152 to 155 ms there), peak memory
     against the Swift server (1.75 times) and the KV clause (the pool 2.50 times the run's tokens:
     a 32nd of a 222.7 GiB budget keeps earlier requests' blocks). The correctness gate: two of three
     answers equal to mlx-lm's, the third differing at the same token as on the first machine.

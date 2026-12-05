@@ -801,13 +801,21 @@ model; files in [`m3-ultra/`](bench/m3-ultra/)):
   faster than mlx-lm (16.1 ms a token at the median against 18.8), and a round of eight takes
   2048 / 170.6 = 12.0 s against 11.6, of which decoding is 255 × 16.1 ms = 4.1 s against 4.8: the
   rest, 7.9 s against 6.8, is the 8,192 prompt tokens, 1037 tok/s against 1205, the two servers'
-  prefill rates (1036 and 1178 in workload 1). See **Prefill**.
+  prefill rates (1036 and 1178 in workload 1). See **Prefill**. With the
+  [pacing](#8-clients-prompts-that-arrive-together-read-together) in a later session every stream
+  of a run takes the same time per output token, 16.1 ms at the 95th percentile against mlx-lm's
+  19.4, 0.83 ×, met (19.9 ms, 1.03 ×, with the even share alone in that session), at 3 % fewer
+  tokens per second in the one comparison made: 127.7 against 131.5 tok/s at 4 clients (0.96 ×
+  and 0.98 × mlx-lm's 133.6) and 165.5 against 170.7 at 8 (0.94 × and 0.97 × mlx-lm's 175.3).
 - **Prefix reuse** (167 ms against 126): as on the first machine, turn 4 resumes before the answer
   and reads 132 tokens in two passes. With the first change of
   [Prefix reuse](#prefix-reuse-where-the-next-turn-resumes) alone, one pass of 132 tokens, it was
   slower here: 186.6 and 187.2 ms against main's 180.1 and 175.0 in one session (mlx-lm 125.7).
-  The passes were not timed on this machine, and both changes, which read 100 tokens in one
-  pass, are still to be measured here.
+  With both changes, in a later session: 156.8 and 157.3 ms against main's 179.3 and 178.6,
+  0.88 ×, and mlx-lm's 125.9, 1.25 ×, still missed in absolute time (0.07 × its cold time). Timed
+  inside serve, turn 4 resumes after the answer and reads 100 tokens in one pass of 152 to 155 ms
+  (113 ms on the first machine); the passes of 82 and 91 tokens of turns 2 and 3 took 117 to 125
+  and 120 to 123 ms. What is left is the time of one short pass, not analysed on this machine.
 - **Peak memory and the KV clause** (1.75 × the Swift server's; the pool 2.50 × the run's tokens):
   serve's defaults are shares of the memory budget, and a 32nd of 222.7 GiB is 7.0 GiB for the
   prefix cache and as much for MLX's cache. At the peak the budget held 8.42 GiB: the weights, a
@@ -818,8 +826,9 @@ model; files in [`m3-ultra/`](bench/m3-ultra/)):
   rest the same). Not changed here.
 
 Files: [`m3-ultra/`](bench/m3-ultra/): the table's runs (`mlx-lm.json`, `serve.json`,
-`swift.json`, `serve-decode.json`, `gate.json`), the clients and prefix runs after them, and
-`decode_parts.txt`.
+`swift.json`, `serve-decode.json`, `gate.json`), the clients and prefix runs after them,
+`decode_parts.txt`, and the later session's pacing and prefix runs (`pacing-*.json`,
+`prefix-*.json`).
 
 ## Peak memory against the Swift server: one request at a time
 
