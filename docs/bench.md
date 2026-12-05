@@ -798,10 +798,14 @@ of three, the same position). The option stays off by default.
 The library's tests cover the packed blocks (read and written whole, the paged kernel over
 packed keys against attention over contiguous ones, attention over packed keys and values) and
 the snapshots of running requests under both limits; they pass on the Apple M3 Ultra. On the
-Apple M6 the tests of `paged` and `batcher` that compare float32 attention with a reference
-fail at the base already (4 and 7 of them, off by about 0.002, in three runs each); the head
-fails the same ones and, for the same difference, the new test of attention over packed keys
-and values.
+Apple M6 4 tests of `paged` and 7 of `batcher` fail at the base already, in three runs each (the
+`paged` ones are float32 attention off by about 0.002 from its reference; the `batcher` ones
+get other tokens from the toy model); the head fails the same ones and, by the same
+difference, the new test of attention over packed keys and values.
+
+Size: serve's executable is 12,032,240 bytes at the final build, from 11,932,976 at the base
+with the same toolchain (the packed kernel and the options): 0.39 × the Swift server's, from
+0.38 ×.
 
 Whether 1.0 × the Swift server's is reachable at 8 clients: with the defaults, no: 6.49 to
 6.56 GiB, 1.09 to 1.10 ×, from 1.10 to 1.18 ×. The weights, eight sequences' keys, values and
