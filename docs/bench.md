@@ -276,6 +276,51 @@ py/bin/python tools/bench/bench.py run --server swift --model <dir> --out res5 -
 py/bin/python tools/bench/bench.py table res5
 ```
 
+### The tower's norms of queries, keys and values
+
+In each of the tower's 27 layers the queries, keys and values are normalized head by head
+(`[1, 2394, 16, 72]` for the picture of workload 5): 81 norms a picture, the 66 ms of the stages
+above. mlx-vlm computes them in float32 from element-wise operations (a cast, a square, a mean,
+an addition, a reciprocal root, one or two products and a cast back), and serve's tower did the
+same: 8 or 9 kernels a norm. MLX's RMS norm kernel sums in float32 too; given the float32 cast of
+its input it does the same arithmetic in one kernel, with the squares summed in another order.
+One norm on the Apple M6 32 GB at full power (MLX's Python package 0.32.5, the median of 5
+rounds of 12 calls, the arms in turns; [`norm-op.jsonl`](bench/vision/tower-norms/norm-op.jsonl)):
+
+| The norm of `[1, 2394, 16, 72]` in bfloat16 | ms | elements that differ from the first |
+|---|---:|---|
+| element-wise in float32, as before | 0.82 | – |
+| MLX's kernel on the float32 cast, cast back: the change | 0.42 | 5 of 2,757,888, by one bfloat16 step |
+| MLX's kernel on the bfloat16 input (not taken) | 0.21 | 721,591 of 2,757,888, by one step |
+
+The tower now takes the second line. Workload 5 in one session at full power (`pmset`:
+`lowpowermode 0`), serve before the change (05f6d98) and with it and the Swift server in turns,
+the second round in the reverse order, 5 runs each:
+
+| Measure | serve before, round 1 | round 2 | with the change, round 1 | round 2 | swift | |
+|---|---:|---:|---:|---:|---:|---:|
+| 5. time to first token, ms (median) | 700.6 | 699.6 | 672.3 | 671.1 | 703.6 | 704.9 |
+| 5. time to first token, ms (p95) | 703.1 | 701.6 | 674.0 | 672.1 | 704.9 | 708.9 |
+| against swift's run of the same round | 0.996 × | 0.992 × | 0.956 × | 0.952 × | – | – |
+| 5. decode after the image, tok/s (median) | 57.96 | 57.96 | 57.95 | 57.97 | 56.78 | 56.59 |
+
+28 ms less in both rounds (4.0 %), where 81 norms at 0.40 ms less each would be 32. Time to first
+token is 0.956 and 0.952 times the Swift server's in this session, from 0.996 and 0.992: the line
+is met by 32 ms where it was met by 3 to 5. Decode does not move. mlx-vlm was not run in this
+session, and the Apple M3 Ultra 256 GB was not measured (the change is the same there: fewer
+kernels for the same arithmetic).
+
+The gate in the same session ([`bench/vision/tower-norms/gate.json`](bench/vision/tower-norms/gate.json)),
+serve before the change and with it against mlx-vlm: before, all three answers part from
+mlx-vlm's at the ties described above. With the change the second and the third answer are equal
+to mlx-vlm's to the end again, and the first parts at its third token (" features" where mlx-vlm
+has " is", both −0.75 in mlx-vlm's own log probabilities), as it did before the attention changed.
+The embeddings still differ from mlx-vlm's by rounding (the attention's kernel, and now the order
+of the norms' sums), so which side of a tie an answer takes is not a property to rely on. The gate
+passes under milestone 4's rule; the prompts' token counts are equal (288, 290 and 294).
+
+Files: [`bench/vision/tower-norms/`](bench/vision/tower-norms/).
+
 ## Against the thresholds
 
 Each line against the better of the other two servers, as the design defines winning.
