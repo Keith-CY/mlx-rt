@@ -48,6 +48,14 @@ pub trait BatchModel: 'static {
     fn weight_bytes(&self) -> usize {
         0
     }
+
+    /// Whether [`BatchModel::forward`] hands every state layer's state at each of a span's
+    /// [`Span::keep`](super::Span::keep) to [`CacheView::keep_state`]. Then a prompt is read past
+    /// the points where a snapshot of its state is kept, in one piece; otherwise a piece ends at
+    /// each, and the rest of the prompt takes a forward pass of its own. False by default.
+    fn keeps_state_inside(&self) -> bool {
+        false
+    }
 }
 
 /// Embeddings that an encoder made (of an image, a sound) for a run of placeholder tokens of a
@@ -139,6 +147,15 @@ pub struct BatcherOptions {
     /// Whether decoding sequences and prompt chunks go through one forward pass (the default) or
     /// two
     pub mixed: bool,
+    /// How a step's prompt tokens are shared among the prompts waiting at one priority:
+    /// [`PromptShare::Even`] by default
+    pub prompt_share: PromptShare,
+    /// With [`PromptShare::Even`], prompts submitted within this long of each other (and at most
+    /// two steps' tokens apart) are read at one pace, the same part of each one's rest in every
+    /// step, so that they finish together: the first of them, whose first piece was read before
+    /// the others came, does not decode in the steps that finish theirs. 20 ms by default; zero
+    /// for none.
+    pub together: Duration,
     pub hook: Option<Box<dyn LogitsHook>>,
     /// The budget the pools, the cached prefixes and the weights are counted in. With one, the
     /// pools grow only as far as it grants, the batcher gives cached blocks back (and preempts, when
@@ -167,12 +184,30 @@ impl Default for BatcherOptions {
             max_blocks: 16384,
             snapshot_every: Some(16),
             mixed: true,
+            prompt_share: PromptShare::default(),
+            together: Duration::from_millis(20),
             hook: None,
             budget: None,
             cache_limit: None,
             disk: None,
         }
     }
+}
+
+/// How the prompt tokens of a step ([`BatcherOptions::step`]) are shared among the prompts that
+/// wait at one priority. Prompts of a more urgent priority are served first either way.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PromptShare {
+    /// Evenly: each gets an equal share, and what a short prompt does not need goes to the
+    /// others. A prompt whose rest is at most twice its share is read to its end at once, so a
+    /// short request is not held behind long ones. Prompts that arrive together are read
+    /// together, finish together and decode together: none of them decodes for long in steps
+    /// that read the others' prompts, which is what makes its time per output token long.
+    #[default]
+    Even,
+    /// The shortest rest first, with all the tokens it can take: the first prompts finish
+    /// sooner, and then decode in steps that also read the prompts behind them.
+    ShortestFirst,
 }
 
 /// How a generation ended.
@@ -272,6 +307,7 @@ struct InboxState {
 
 struct Incoming {
     id: u64,
+    submitted: Instant,
     request: Request,
     events: Sender<Event>,
     cancel: Arc<AtomicBool>,
@@ -342,7 +378,13 @@ impl BatchHandle {
         let id = self.inbox.next_id.fetch_add(1, Ordering::Relaxed);
         let (events, received) = channel();
         let cancel = Arc::new(AtomicBool::new(false));
-        self.inbox.lock().incoming.push(Incoming { id, request, events, cancel: cancel.clone() });
+        self.inbox.lock().incoming.push(Incoming {
+            id,
+            submitted: Instant::now(),
+            request,
+            events,
+            cancel: cancel.clone(),
+        });
         self.inbox.wake();
         Ok(Generation {
             id,
@@ -452,15 +494,27 @@ struct Sequence {
     admitted: bool,
     /// Where the current chunk ends, if a snapshot of the state is to be kept there
     snapshot_at: Option<usize>,
+    /// Positions inside the current chunk where a snapshot of the state is to be kept
+    keep_at: Vec<usize>,
     /// Steps in a row in which a prompt of the same priority that came later was read first
     passed_over: u32,
     /// Its prefix was looked for on the disk once already
     tried_disk: bool,
+    /// When its request was submitted
+    submitted: Instant,
+    /// The block its last snapshot of generated tokens ends, replaced by the next
+    generated_snapshot: Option<BlockName>,
 }
 
 impl Sequence {
     fn decoding(&self) -> bool {
         self.tokens.len() - self.cached == 1
+    }
+
+    /// Whether the decoding step that reads its next token ends a block: models with state keep
+    /// a snapshot there
+    fn ends_block(&self, shift: usize, size: usize) -> bool {
+        (self.cached + shift + 1) % size == 0
     }
 
     fn send(&self, event: Event) {
@@ -499,9 +553,13 @@ struct Engine {
     max_blocks: u32,
     snapshot_every: Option<i32>,
     mixed: bool,
+    prompt_share: PromptShare,
+    together: Duration,
     hook: Option<Box<dyn LogitsHook>>,
     fingerprint: [u8; 16],
     has_state: bool,
+    /// The model keeps the state inside a piece ([`BatchModel::keeps_state_inside`])
+    keeps_inside: bool,
     chunker: Chunker,
     running: Vec<Sequence>,
     waiting: Vec<Sequence>,
@@ -541,6 +599,8 @@ struct Loading {
 struct Ahead {
     ids: Vec<u64>,
     tokens: Array,
+    /// Snapshots of the state of the sequences whose token ends a block: id, position, state
+    snapshots: Vec<(u64, usize, Vec<Array>)>,
 }
 
 /// What the budget asked the batcher to give back, and what it could: read by the budget on any
@@ -618,9 +678,12 @@ impl Engine {
             max_blocks: options.max_blocks.max(options.blocks),
             snapshot_every: options.snapshot_every.filter(|&n| n > 0),
             mixed: options.mixed,
+            prompt_share: options.prompt_share,
+            together: options.together,
             hook: options.hook,
             fingerprint: model.fingerprint(),
             has_state,
+            keeps_inside: model.keeps_state_inside(),
             chunker,
             running: Vec::new(),
             waiting: Vec::new(),
@@ -734,7 +797,7 @@ impl Engine {
             let mut state = inbox.lock();
             (std::mem::take(&mut state.incoming), state.handles)
         };
-        for Incoming { id, request, events, cancel } in incoming {
+        for Incoming { id, submitted, request, events, cancel } in incoming {
             let Request { tokens, max_tokens, stop, sampling, priority, cache_salt, media } = request;
             let bad_media = media.iter().any(|m| m.start as usize + m.len as usize > tokens.len());
             let sequence = Sequence {
@@ -756,8 +819,11 @@ impl Engine {
                 fresh: false,
                 admitted: false,
                 snapshot_at: None,
+                keep_at: Vec::new(),
                 passed_over: 0,
                 tried_disk: false,
+                submitted,
+                generated_snapshot: None,
             };
             if bad_media {
                 sequence.send(Event::Failed(Error::new("media beyond the end of the prompt")));
@@ -1018,7 +1084,13 @@ impl Engine {
         while i < self.running.len() {
             if self.running[i].decoding() {
                 match self.reserve(i, 1)? {
-                    Reserved::Yes => pieces.push(Piece { sequence: i, tokens: 1 }),
+                    Reserved::Yes => {
+                        let s = &mut self.running[i];
+                        if self.has_state && s.ends_block(0, self.block_size as usize) {
+                            s.snapshot_at = Some(s.cached + 1);
+                        }
+                        pieces.push(Piece { sequence: i, tokens: 1 })
+                    }
                     Reserved::No => {}
                     Reserved::Preempted(index) => {
                         pieces.retain(|p| p.sequence != index);
@@ -1044,7 +1116,9 @@ impl Engine {
         }
         // Prompts by priority; within one, the shortest remainder first, so that a short prompt is
         // not held behind a long one of the same priority; but a prompt passed over `MAX_YIELDS`
-        // steps in a row goes first among its priority.
+        // steps in a row goes first among its priority. With `PromptShare::Even` the shortest
+        // first is also the order in which an even share is handed out: what one does not take
+        // is shared by those after it.
         let mut order: Vec<((usize, bool, usize, u64), u64)> = self
             .running
             .iter()
@@ -1055,6 +1129,8 @@ impl Engine {
         order.sort();
         let order: Vec<(usize, u64)> = order.into_iter().map(|((line, ..), id)| (line, id)).collect();
         let mut served: Vec<(usize, u64)> = Vec::new();
+        let whole = budget;
+        let mut paced: Vec<(u64, usize)> = Vec::new();
         let mut k = 0;
         while k < order.len() && budget > 0 {
             let Some(i) = self.running.iter().position(|s| s.id == order[k].1) else {
@@ -1067,24 +1143,63 @@ impl Engine {
                 continue;
             }
             let rest = sequence.tokens.len() - sequence.cached;
-            let mut n = rest.min(budget);
+            let mut n = match self.prompt_share {
+                PromptShare::ShortestFirst => rest.min(budget),
+                PromptShare::Even => {
+                    // this one and those after it at its priority
+                    let sharing = order[k..].iter().filter(|(line, _)| *line == order[k].0).count();
+                    let share = budget.div_ceil(sharing.max(1));
+                    // those of them submitted with it, at most two steps' tokens behind it, are
+                    // read at one pace: each a part of its rest in every step, so that they
+                    // finish together (and the first does not decode in the steps that finish
+                    // the others). The pace is set once a step, by the first of them read
+                    if self.together > Duration::ZERO && !paced.iter().any(|&(id, _)| id == sequence.id) {
+                        let with: Vec<(u64, usize)> = order[k..]
+                            .iter()
+                            .filter(|(line, _)| *line == order[k].0)
+                            .filter_map(|(_, id)| self.running.iter().find(|s| s.id == *id))
+                            .filter(|s| {
+                                s.submitted.max(sequence.submitted) - s.submitted.min(sequence.submitted)
+                                    <= self.together
+                            })
+                            .map(|s| (s.id, s.tokens.len() - s.cached))
+                            .filter(|&(_, r)| r <= rest + 2 * whole)
+                            .collect();
+                        if with.len() > 1 {
+                            // the steps they take at their part of the budget
+                            let part = (budget * with.len() / sharing.max(1)).max(1);
+                            let steps = with.iter().map(|&(_, r)| r).sum::<usize>().div_ceil(part);
+                            paced.extend(with.iter().map(|&(id, _)| (id, steps)));
+                        }
+                    }
+                    match paced.iter().find(|&&(id, _)| id == sequence.id) {
+                        Some(&(_, steps)) => rest.div_ceil(steps).min(budget),
+                        None if rest <= 2 * share => rest.min(budget),
+                        None => share,
+                    }
+                }
+            };
             let end = sequence.cached + n;
             // a media span is read in one piece
             if let Some(span_end) = sequence.media_end(end) {
                 n = span_end - sequence.cached;
             }
-            let mut snapshot_at = None;
+            let (mut snapshot_at, mut keep_at) = (None, Vec::new());
             if self.has_state {
-                if let Some(at) = self.snapshot_point(sequence) {
-                    if at > sequence.cached && at <= sequence.cached + n {
-                        n = at - sequence.cached;
-                        snapshot_at = Some(at);
-                    }
+                let points = self.snapshot_points(sequence);
+                if self.keeps_inside {
+                    // in the same pass: the model keeps the state at the points inside the piece
+                    keep_at = points.iter().copied().take_while(|&at| at < sequence.cached + n).collect();
+                    snapshot_at = points.get(keep_at.len()).copied().filter(|&at| at == sequence.cached + n);
+                } else if let Some(&at) = points.first().filter(|&&at| at <= sequence.cached + n) {
+                    n = at - sequence.cached;
+                    snapshot_at = Some(at);
                 }
             }
             match self.reserve(i, n)? {
                 Reserved::Yes => {
                     self.running[i].snapshot_at = snapshot_at;
+                    self.running[i].keep_at = keep_at;
                     pieces.push(Piece { sequence: i, tokens: n });
                     budget = budget.saturating_sub(n);
                     served.push(order[k]);
@@ -1112,20 +1227,21 @@ impl Engine {
         Ok(pieces)
     }
 
-    /// The next position of the sequence's prompt at which a snapshot of its state is kept: the
-    /// end of the prompt's last full block, and every `snapshot_every` blocks.
-    fn snapshot_point(&self, sequence: &Sequence) -> Option<usize> {
+    /// The positions of the sequence's prompt after its cached ones at which a snapshot of its
+    /// state is kept, in order: every `snapshot_every` blocks, and the end of the prompt's last
+    /// full block.
+    fn snapshot_points(&self, sequence: &Sequence) -> Vec<usize> {
         let size = self.block_size as usize;
         let last = (sequence.tokens.len() - 1) / size * size;
-        let mut point = (last > sequence.cached).then_some(last);
+        let mut points = Vec::new();
         if let Some(every) = self.snapshot_every {
             let every = every as usize * size;
-            let next = (sequence.cached / every + 1) * every;
-            if next < last {
-                point = Some(point.map_or(next, |p| p.min(next)));
-            }
+            points.extend((sequence.cached / every + 1..).map(|k| k * every).take_while(|&at| at < last));
         }
-        point
+        if last > sequence.cached {
+            points.push(last);
+        }
+        points
     }
 
     /// Blocks for `tokens` more positions of running sequence `index`. When none are left and the
@@ -1232,8 +1348,15 @@ impl Engine {
             .filter(|p| self.running[p.sequence].cached + p.tokens == self.running[p.sequence].tokens.len())
             .map(|p| p.sequence)
             .collect();
-        // snapshots of state taken in the same evaluation as the step that makes them
+        // snapshots of state taken in the same evaluation as the step that makes them: those the
+        // model kept inside the pieces, and those at the end of a piece
         let mut snapshots = Vec::new();
+        for (slot, at, state) in self.cache.take_kept()? {
+            let index = pieces.iter().map(|p| p.sequence).find(|&i| self.running[i].slot == Some(slot));
+            if let Some(index) = index.filter(|&i| self.running[i].keep_at.contains(&at)) {
+                snapshots.push((index, at, state));
+            }
+        }
         for piece in pieces {
             let sequence = &self.running[piece.sequence];
             if let (Some(at), Some(slot)) = (sequence.snapshot_at, sequence.slot) {
@@ -1269,17 +1392,29 @@ impl Engine {
         arrays.extend(snapshots.iter().flat_map(|(_, _, state)| state.iter()));
         eval_all(&arrays)?;
         for (index, at, state) in snapshots {
-            let block = at / self.block_size as usize;
-            let sequence = &self.running[index];
-            // the name of the block that ends at `at`: named in `finish_step`, computed here
-            if let Some(name) = self.block_name(sequence, block - 1) {
-                self.snapshots.insert(name, state);
-            }
+            self.keep_snapshot(index, at, state);
         }
         match sampled {
             Some(tokens) => tokens.to_vec::<u32>(),
             None => Ok(Vec::new()),
         }
+    }
+
+    /// Keeps a snapshot of running sequence `index`'s state at `at`, the end of a block, under
+    /// the name of that block (named in `finish_step`, computed here). One in its generated
+    /// tokens replaces the one it kept before there: the next turn of a conversation resumes after
+    /// the answer it continues, and only the last is of use for it.
+    fn keep_snapshot(&mut self, index: usize, at: usize, state: Vec<Array>) {
+        let sequence = &self.running[index];
+        let Some(name) = self.block_name(sequence, at / self.block_size as usize - 1) else { return };
+        if at > sequence.tokens.len() - sequence.generated {
+            if let Some(before) = self.running[index].generated_snapshot.replace(name) {
+                if before != name {
+                    self.snapshots.remove(&before);
+                }
+            }
+        }
+        self.snapshots.insert(name, state);
     }
 
     /// The name of block `block` of the sequence, from the names before it.
@@ -1331,6 +1466,10 @@ impl Engine {
                 sample: range.end == s.tokens.len(),
                 bidirectional: &bidirectional,
             })?;
+            if !s.keep_at.is_empty() {
+                let after: Vec<usize> = s.keep_at.iter().map(|&at| at - s.cached).collect();
+                batch.keep_state(batch.spans().len() - 1, &after)?;
+            }
             for (at, rows) in embeddings {
                 batch.add_embeddings(batch.spans().len() - 1, at, rows)?;
             }
@@ -1397,15 +1536,23 @@ impl Engine {
             })
             .collect();
         let tokens = sample(&logits, &rows)?;
+        let mut snapshots = Vec::new();
+        for piece in pieces {
+            let s = &self.running[piece.sequence];
+            if let (true, Some(slot)) = (self.has_state && s.ends_block(shift, self.block_size as usize), s.slot) {
+                snapshots.push((s.id, s.cached + shift + 1, self.cache.read_state(slot)?));
+            }
+        }
         // not the attention pools: held by this evaluation while the next step is built, each
         // would be copied by it instead of written in place
         let mut arrays = self.cache.state_arrays();
         arrays.push(&tokens);
+        arrays.extend(snapshots.iter().flat_map(|(_, _, state)| state.iter()));
         async_eval(&arrays)?;
         for piece in pieces {
             self.running[piece.sequence].fresh = false;
         }
-        Ok(Ahead { ids: pieces.iter().map(|p| self.running[p.sequence].id).collect(), tokens })
+        Ok(Ahead { ids: pieces.iter().map(|p| self.running[p.sequence].id).collect(), tokens, snapshots })
     }
 
     /// The next decoding step on the tokens `ahead` is computing, if the running set is still
@@ -1464,6 +1611,14 @@ impl Engine {
             pieces.push(Piece { sequence: index, tokens: 1 });
             tokens.push(token);
         }
+        // the token that ends the block is the one this step read: known since the step before
+        for (id, at, state) in ahead.snapshots {
+            let Some(index) = self.running.iter().position(|s| s.id == id) else { continue };
+            let s = &self.running[index];
+            if s.decoding() && s.cached + 1 == at {
+                self.keep_snapshot(index, at, state);
+            }
+        }
         self.finish_step(&pieces, &tokens)
     }
 
@@ -1481,6 +1636,7 @@ impl Engine {
                 s.cached += piece.tokens;
                 s.fresh = false;
                 s.snapshot_at = None;
+                s.keep_at.clear();
             }
             // name the blocks that are full now
             loop {
