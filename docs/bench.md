@@ -306,7 +306,7 @@ the second round in the reverse order, 5 runs each:
 
 28 ms less in both rounds (4.0 %), where 81 norms at 0.40 ms less each would be 32. Time to first
 token is 0.956 and 0.952 times the Swift server's in this session, from 0.996 and 0.992: the line
-is met by 32 ms where it was met by 3 to 5. Decode does not move. mlx-vlm was not run in this
+is met by 31 and 34 ms where it was met by 3 and 5. Decode does not move. mlx-vlm was not run in this
 session, and the Apple M3 Ultra 256 GB was not measured (the change is the same there: fewer
 kernels for the same arithmetic).
 
