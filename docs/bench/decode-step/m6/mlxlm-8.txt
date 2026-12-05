@@ -1,0 +1,4 @@
+mlx-lm, 8 sequence(s), context 576
+| waited for | 45.53 ms |
+| sent ahead | 45.32 ms |
+| one at a time: built / sent / waited | 0.40 / 29.37 / 16.37 ms | 46.14 ms |

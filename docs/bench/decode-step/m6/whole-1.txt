@@ -1,0 +1,11 @@
+context of 576 positions, 100 steps each
+
+| what | per step | building it on the host |
+|---|---|---|
+| whole step, engine | 32.01 ms | 0.19 ms |
+| whole step, engine, sent ahead | 31.60 ms | 31.45 ms |
+| whole step, batched, 1 sequence | 32.32 ms | 0.23 ms |
+| whole step, batched, 1 sequence, sent ahead with the pools | 32.86 ms | 32.73 ms |
+| whole step, batched, 1 sequence, sent ahead without the pools | 32.12 ms | 31.99 ms |
+| whole step, batched, attention layers on the engine's cache, sent ahead | 32.13 ms | 31.98 ms |
+| whole step, batched, recurrent layers on the engine's state, sent ahead | 31.54 ms | 31.41 ms |
