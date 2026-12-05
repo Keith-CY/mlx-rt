@@ -1,0 +1,6 @@
+Hashes of the scores of 12 greedy steps after each of five prompts (1, 5, 33, 130 and 700 tokens),
+the engine's and the batcher's, Qwen3.5 9B 4-bit; a scratch test that is not in the repository.
+
+before (eb7c1cc): engine 573a7c870b4fe05e batched dce703c3ce057423 tokens-equal true
+all three (67ec00f): engine 573a7c870b4fe05e batched dce703c3ce057423 tokens-equal true
+all three and the projections joined (not in this change): engine b4b60d8eff0d8783 batched 40dbcd5d076bb4f2 tokens-equal true

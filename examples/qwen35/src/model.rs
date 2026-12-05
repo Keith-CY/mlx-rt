@@ -26,6 +26,7 @@ use mlx_rt::serve::{Attend, Batch, CacheView, LayerCache as ServedLayer};
 use mlx_rt::{concatenate, conv1d, Array, Compiled, Cx, Dtype, Embedding, Error, Linear, Parameters, Params, Result};
 use serde_json::Value;
 
+use crate::conv_step::conv_step;
 pub use crate::delta_kernel::Recurrence;
 
 /// The numbers of `config.json` the text model depends on.
@@ -134,6 +135,8 @@ struct Fused {
     /// `exp(fade * softplus(a + dt_bias))` for the inputs `a, dt_bias, zero, fade`: how much of a
     /// gated delta layer's memory stays
     stay: Compiled,
+    /// `x * sigmoid(gate)` for the inputs `x, gate`: the attention's gated output
+    gated: Compiled,
 }
 
 impl Fused {
@@ -150,6 +153,7 @@ impl Fused {
                 let (a, dt_bias, zero, fade) = (&inputs[0], &inputs[1], &inputs[2], &inputs[3]);
                 Ok(vec![fade.mul(&a.add(dt_bias)?.logaddexp(zero)?)?.exp()?])
             })?,
+            gated: Compiled::shapeless(|inputs| Ok(vec![inputs[0].mul(&inputs[1].sigmoid()?)?]))?,
         })
     }
 }
@@ -162,7 +166,9 @@ fn fused(function: &Compiled, inputs: &[&Array]) -> Result<Array> {
 /// What a gated delta layer carries from one call to the next.
 #[derive(Default)]
 pub struct DeltaState {
-    /// The last `kernel - 1` inputs of the convolution, `[1, kernel - 1, channels]`
+    /// The last `kernel - 1` inputs of the convolution, `[1, kernel - 1, channels]`, in the
+    /// element type of the hidden states or in one that holds their values exactly; a call keeps
+    /// the type it finds
     conv: Option<Array>,
     /// The memory of the recurrence, `[1, value_heads, value_dim, key_dim]`, float32
     memory: Option<Array>,
@@ -292,10 +298,11 @@ pub struct Attention {
     rope_dims: i32,
     rope_base: f32,
     eps: f32,
+    fused: Fused,
 }
 
 impl Attention {
-    fn load(params: &Params, config: &Config) -> Result<Attention> {
+    fn load(params: &Params, config: &Config, fused: &Fused) -> Result<Attention> {
         Ok(Attention {
             q_proj: Linear::load(&params.sub("q_proj"))?,
             k_proj: Linear::load(&params.sub("k_proj"))?,
@@ -309,6 +316,7 @@ impl Attention {
             rope_dims: config.rope_dims,
             rope_base: config.rope_base,
             eps: config.norm_eps,
+            fused: fused.clone(),
         })
     }
 
@@ -337,7 +345,7 @@ impl Attention {
         let mixed = scaled_dot_product_attention(&queries, &keys, &values, self.scale, mask)?;
 
         let mixed = mixed.transpose_axes(&[0, 2, 1, 3])?.reshape(&[batch, length, -1])?;
-        self.o_proj.forward(&mixed.mul(&gate.sigmoid()?)?)
+        self.o_proj.forward(&fused(&self.fused.gated, &[&mixed, &gate])?)
     }
 }
 
@@ -376,7 +384,7 @@ impl Attention {
         let queries = turn(&queries, self.heads)?;
         let keys = turn(&keys, self.kv_heads)?;
         let mixed = cache.attend(layer, &queries, &keys, &values, &Attend::new(self.scale))?;
-        self.o_proj.forward(&mixed.reshape(&[tokens, -1])?.mul(&gate.sigmoid()?)?)
+        self.o_proj.forward(&fused(&self.fused.gated, &[&mixed.reshape(&[tokens, -1])?, &gate])?)
     }
 }
 
@@ -409,9 +417,12 @@ pub struct GatedDelta {
     /// `-exp(A_log)`, float32: how fast each value head forgets
     fade: Array,
     dt_bias: Array,
-    /// Zero and the two scales of the normalization, as arrays of the model's element type: made
-    /// once, where making them in every step would be three small GPU operations per layer
+    /// Zero, as an array of the model's element type: made once, where making it in every step
+    /// would be a small GPU operation per layer
     zero: Array,
+    /// The scales of the queries and keys after their normalization, as its weights: vectors of
+    /// one value in the model's element type. The normalization multiplies by its weight in that
+    /// type, as a multiplication after it would, in the same kernel.
     q_scale: Array,
     k_scale: Array,
     norm: Array,
@@ -440,6 +451,7 @@ impl GatedDelta {
         // the root of the dimension is put back, and the scale of the read-out goes into the query.
         let inv_scale = (config.delta_key_dim as f64).powf(-0.5);
         let constant = |value: f64| Array::scalar(value as f32)?.astype(dtype);
+        let scale = |value: f64| Array::full(&[config.delta_key_dim], value as f32)?.astype(dtype);
         Ok(GatedDelta {
             in_proj_qkv: Linear::load(&params.sub("in_proj_qkv"))?,
             in_proj_z: Linear::load(&params.sub("in_proj_z"))?,
@@ -450,8 +462,8 @@ impl GatedDelta {
             fade: params.take("A_log")?.astype(Dtype::Float32)?.exp()?.neg()?,
             dt_bias,
             zero: constant(0.0)?,
-            q_scale: constant(inv_scale * inv_scale)?,
-            k_scale: constant(inv_scale)?,
+            q_scale: scale(inv_scale * inv_scale)?,
+            k_scale: scale(inv_scale)?,
             norm_eps: (1e-6 * inv_scale * inv_scale) as f32,
             norm: params.take("norm.weight")?,
             key_heads: config.delta_key_heads,
@@ -490,15 +502,29 @@ impl GatedDelta {
         let b = self.in_proj_b.forward(x)?;
 
         // The convolution looks back over `kernel - 1` earlier positions: those of the previous
-        // call, or zeros at the start of the text.
+        // call, or zeros at the start of the text. One new position after earlier ones is one
+        // kernel, which computes the same as the operations below.
         let keep = self.kernel - 1;
-        let conv_input = match &cache.conv {
-            Some(earlier) => concatenate(&[earlier, &qkv], 1)?,
-            None => concatenate(&[&Array::zeros(&[batch, keep, channels], dtype)?, &qkv], 1)?,
+        // The state is kept in the type it was found in; `conv_input` is what the states kept
+        // inside the call are cut from (a call of one position keeps none).
+        let kept_type = cache.conv.as_ref().and_then(Array::dtype).unwrap_or(dtype);
+        let (mixed, last, conv_input) = match &cache.conv {
+            Some(earlier) if length == 1 => {
+                let (mixed, last) = conv_step(earlier, &qkv, &self.conv)?;
+                (mixed, last, None)
+            }
+            earlier => {
+                let conv_input = match earlier {
+                    Some(earlier) => concatenate(&[&earlier.astype(dtype)?, &qkv], 1)?,
+                    None => concatenate(&[&Array::zeros(&[batch, keep, channels], dtype)?, &qkv], 1)?,
+                };
+                // a copy, so the cache does not keep the whole prompt's projection alive
+                let last = conv_input.slice_axis(1, -keep, keep + length, 1)?.contiguous()?.astype(kept_type)?;
+                let mixed = fused(&self.fused.silu, &[&conv1d(&conv_input, &self.conv, 1, 0, 1, channels)?])?;
+                (mixed, last, Some(conv_input))
+            }
         };
-        // a copy, so the cache does not keep the whole prompt's projection alive
-        cache.conv = Some(conv_input.slice_axis(1, -keep, keep + length, 1)?.contiguous()?);
-        let mixed = fused(&self.fused.silu, &[&conv1d(&conv_input, &self.conv, 1, 0, 1, channels)?])?;
+        cache.conv = Some(last);
 
         let parts = mixed.split_at(&[keys_width, 2 * keys_width], -1)?;
         let [q, k, v]: [Array; 3] =
@@ -507,8 +533,8 @@ impl GatedDelta {
         let k = k.reshape(&[batch, length, self.key_heads, self.key_dim])?;
         let v = v.reshape(&[batch, length, self.value_heads, self.value_dim])?;
 
-        let q = rms_norm(&q, None, self.norm_eps)?.mul(&self.q_scale)?;
-        let k = rms_norm(&k, None, self.norm_eps)?.mul(&self.k_scale)?;
+        let q = rms_norm(&q, Some(&self.q_scale), self.norm_eps)?;
+        let k = rms_norm(&k, Some(&self.k_scale), self.norm_eps)?;
 
         // how much of the memory stays, in (0, 1): exp(-exp(A_log) * softplus(a + dt_bias))
         let stay = fused(&self.fused.stay, &[&a, &self.dt_bias, &self.zero, &self.fade])?;
@@ -527,7 +553,10 @@ impl GatedDelta {
                     let (read, after) = self.recurrence.run(&q, &k, &v, &stay, &step, memory.as_ref(), None)?;
                     if end < length {
                         // the convolution's inputs before `end`: rows `end` to `end + keep` of its input
-                        let conv = conv_input.slice_axis(1, end, end + keep, 1)?.contiguous()?;
+                        let conv_input = conv_input
+                            .as_ref()
+                            .ok_or_else(|| Error::new("a call of one position keeps no state inside it"))?;
+                        let conv = conv_input.slice_axis(1, end, end + keep, 1)?.contiguous()?.astype(kept_type)?;
                         kept.push(DeltaState { conv: Some(conv), memory: Some(after.clone()) });
                     }
                     reads.push(read);
@@ -561,7 +590,6 @@ impl GatedDelta {
     /// length that follow each other and keep the state at the same places, in parts that end where
     /// the batcher keeps the state ([`Span::keep`](mlx_rt::serve::Span::keep)).
     pub fn forward_batch(&self, x: &Array, batch: &Batch, cache: &mut CacheView<'_>, layer: usize) -> Result<Array> {
-        let dtype = x.dtype().ok_or_else(|| Error::new("the hidden states have no usable element type"))?;
         let hidden = x.shape()[1];
         let [conv, memory]: [Array; 2] =
             cache.state(layer)?.try_into().map_err(|_| Error::new("a gated delta layer keeps two arrays"))?;
@@ -571,14 +599,14 @@ impl GatedDelta {
         let (mut convs, mut memories) = (Vec::new(), Vec::new());
         let mut run = |x: &Array, rows: std::ops::Range<i32>, length: i32, keep: &[usize]| -> Result<Vec<Vec<Array>>> {
             let count = rows.end - rows.start;
-            let mut state = DeltaState {
-                conv: Some(conv.range(0, rows.clone())?.astype(dtype)?),
-                memory: Some(memory.range(0, rows)?),
-            };
+            // the convolution's inputs as kept, in float32, which holds the values of the stream's type
+            let mut state =
+                DeltaState { conv: Some(conv.range(0, rows.clone())?), memory: Some(memory.range(0, rows)?) };
             let (out, kept) = self.forward_keeping(&x.reshape(&[count, length, hidden])?, &mut state, keep)?;
             outputs.push(out.reshape(&[count * length, hidden])?);
+            // every state comes back with its convolution's inputs in the type they were given in
             let parts = |state: DeltaState| -> Result<Vec<Array>> {
-                let conv = state.conv.ok_or_else(|| Error::new("no convolution state"))?.astype(Dtype::Float32)?;
+                let conv = state.conv.ok_or_else(|| Error::new("no convolution state"))?;
                 Ok(vec![conv, state.memory.ok_or_else(|| Error::new("no memory"))?])
             };
             let [conv, memory]: [Array; 2] = parts(state)?.try_into().map_err(|_| Error::new("no state"))?;
@@ -689,7 +717,7 @@ impl Layer {
     fn load(params: &Params, index: i32, config: &Config, fused: &Fused) -> Result<Layer> {
         let mixer = match config.is_delta(index) {
             true => Mixer::Delta(GatedDelta::load(&params.sub("linear_attn"), config, fused)?),
-            false => Mixer::Attention(Attention::load(&params.sub("self_attn"), config)?),
+            false => Mixer::Attention(Attention::load(&params.sub("self_attn"), config, fused)?),
         };
         Ok(Layer {
             mixer,
@@ -709,6 +737,25 @@ impl Layer {
         };
         let h = x.add(&mixed)?;
         h.add(&self.mlp.forward(&rms_norm(&h, Some(&self.post_norm), self.eps)?)?)
+    }
+
+    /// [`Layer::forward`] for the flat tokens of a batch, `x` `[tokens, hidden]` at `positions`,
+    /// with the batch's paged cache; `index` is the layer's place in the stack.
+    pub fn forward_batch(
+        &self,
+        x: &Array,
+        positions: &Array,
+        batch: &Batch,
+        cache: &mut CacheView<'_>,
+        index: usize,
+    ) -> Result<Array> {
+        let normed = rms_norm(x, Some(&self.input_norm), self.eps)?;
+        let mixed = match &self.mixer {
+            Mixer::Attention(attention) => attention.forward_batch(&normed, positions, cache, index)?,
+            Mixer::Delta(delta) => delta.forward_batch(&normed, batch, cache, index)?,
+        };
+        let mid = x.add(&mixed)?;
+        mid.add(&self.mlp.forward(&rms_norm(&mid, Some(&self.post_norm), self.eps)?)?)
     }
 }
 
@@ -883,13 +930,7 @@ impl Model {
         let yields = batch.has_prompt();
         let last = self.layers.len().saturating_sub(1);
         for (index, layer) in self.layers.iter().enumerate() {
-            let normed = rms_norm(&h, Some(&layer.input_norm), layer.eps)?;
-            let mixed = match &layer.mixer {
-                Mixer::Attention(attention) => attention.forward_batch(&normed, positions, cache, index)?,
-                Mixer::Delta(delta) => delta.forward_batch(&normed, batch, cache, index)?,
-            };
-            let mid = h.add(&mixed)?;
-            h = mid.add(&layer.mlp.forward(&rms_norm(&mid, Some(&layer.post_norm), layer.eps)?)?)?;
+            h = layer.forward_batch(&h, positions, batch, cache, index)?;
             if yields && index < last {
                 let mut built = cache.layer_arrays(index);
                 built.push(&h);
@@ -897,7 +938,13 @@ impl Model {
             }
         }
         let rows = h.take(batch.sample_rows()?, 0)?;
-        self.logits(&rms_norm(&rows, Some(&self.norm), self.config.norm_eps)?)
+        self.final_logits(&rows)
+    }
+
+    /// The scores of the next token for hidden states as the last layer leaves them, of any shape
+    /// `[..., hidden]`: normalized, then the head.
+    pub fn final_logits(&self, hidden: &Array) -> Result<Array> {
+        self.logits(&rms_norm(hidden, Some(&self.norm), self.config.norm_eps)?)
     }
 
     /// The scores of every token of the vocabulary to come next, for hidden states of any shape

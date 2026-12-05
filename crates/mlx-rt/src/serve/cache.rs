@@ -941,8 +941,14 @@ impl CacheView<'_> {
                     let (Some(tables), Some(lengths)) = (&step.decode_tables, &step.decode_lengths) else {
                         return Err(Error::new("the decode tables are missing"));
                     };
-                    let options =
-                        PagedOptions { scale: o.scale, window, soft_cap: o.soft_cap, sinks: o.sinks, partitions: None };
+                    let options = PagedOptions {
+                        scale: o.scale,
+                        window,
+                        soft_cap: o.soft_cap,
+                        sinks: o.sinks,
+                        partitions: None,
+                        query_group: None,
+                    };
                     pieces.push(paged::paged_attention(
                         &decode_queries,
                         key_pool,
