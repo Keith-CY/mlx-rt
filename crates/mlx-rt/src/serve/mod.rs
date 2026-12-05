@@ -29,7 +29,7 @@ mod sample;
 
 pub use batcher::{
     BatchHandle, BatchModel, BatchStats, Batcher, BatcherOptions, Finish, Generation, HookRow, LogitsHook, Media,
-    Request,
+    PromptShare, Request,
 };
 pub use budget::{Account, Grant, Level, MemoryBudget, Pressure, PressureWatch, Reclaim};
 pub use cache::{Attend, Batch, BatchSequence, CacheView, LayerCache, PagedCache, Span};

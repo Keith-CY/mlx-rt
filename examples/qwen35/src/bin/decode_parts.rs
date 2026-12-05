@@ -1,16 +1,21 @@
 //! Where the time of one decoding step of one sequence goes: the example's engine against the
 //! batched forward pass over a paged cache, at the same position, whole and by part.
 //!
-//! decode_parts <model directory> [--position N] [--steps N] [--parts]
+//! decode_parts <model directory> [--position N] [--steps N] [--pool N] [--parts]
 //!
 //! Every measurement builds a step, evaluates it and waits, `--steps` times (100) after ten
 //! untimed, at a context of `--position` positions (576: a prompt of 512 and half of 128 generated
 //! tokens, the middle of serve_bench's decoding). The model's numbers are the real ones; what the
-//! caches hold before the position is zeros or random, which costs the same.
+//! caches hold before the position is zeros or random, which costs the same. The paged cache has
+//! as many blocks as the steps need, or `--pool` blocks if that is more (a server's pools are
+//! sized by its memory budget).
 //!
 //! - the whole step: the engine (`Model::next_logits` over its own cache) against
 //!   `Model::forward_batch` over a paged cache whose state pools have one slot or 16 (the
-//!   batcher's default `max_sequences`), each with greedy picking.
+//!   batcher's default `max_sequences`), each with greedy picking; and the engine and one slot
+//!   with every step sent to the GPU before the last is waited for, as the engine and the batcher
+//!   decode: for the batched step with the attention pools among what that evaluates, as the
+//!   batcher did, and without them, as it does.
 //! - the recurrent layers alone (their mixers, 24 of Qwen3.5's 32 layers), both ways.
 //! - the attention layers alone (8), both ways.
 //! - the parts of the batched path against the engine's, at the shapes of the model, as many as
@@ -22,7 +27,7 @@ use std::time::Instant;
 
 use mlx_rt::fast::{rope, rope_dynamic, scaled_dot_product_attention, Frequencies, Mask};
 use mlx_rt::serve::{paged_attention, Attend, Batch, BatchSequence, PagedCache, PagedOptions};
-use mlx_rt::{eval_all, random, Array, Cx, Dtype, Error, Parameters, Priority, Result, Step, Worker};
+use mlx_rt::{async_eval, eval_all, random, Array, Cx, Dtype, Error, Parameters, Priority, Result, Step, Worker};
 use qwen35::model::{token_ids, Cache, Config, Mixer, Model};
 
 const BLOCK: i32 = 32;
@@ -32,17 +37,20 @@ struct Args {
     position: i32,
     steps: usize,
     parts_only: bool,
+    /// Blocks in the paged cache's pools, at least what the steps need
+    pool: i32,
 }
 
 fn args() -> Args {
     let mut argv = std::env::args().skip(1);
     let dir = PathBuf::from(argv.next().expect("usage: decode_parts <model directory> [--position N] [--steps N]"));
-    let mut args = Args { dir, position: 576, steps: 100, parts_only: false };
+    let mut args = Args { dir, position: 576, steps: 100, parts_only: false, pool: 0 };
     while let Some(flag) = argv.next() {
         match flag.as_str() {
             "--position" => args.position = argv.next().and_then(|v| v.parse().ok()).expect("--position N"),
             "--steps" => args.steps = argv.next().and_then(|v| v.parse().ok()).expect("--steps N"),
             "--parts" => args.parts_only = true,
+            "--pool" => args.pool = argv.next().and_then(|v| v.parse().ok()).expect("--pool N"),
             other => panic!("unknown argument {other}"),
         }
     }
@@ -68,15 +76,44 @@ fn time(steps: usize, mut step: impl FnMut(i32) -> Result<Vec<Array>>) -> Result
     Ok((total * 1e3 / steps as f64, building * 1e3 / steps as f64))
 }
 
+/// [`time`] with every step sent to the GPU before the step before it is waited for, as the
+/// batcher and the engine decode, so that building a step overlaps the GPU's work on the last.
+/// What a step returns last is what is waited for; the rest is only sent. The second number is
+/// the host's time to build and send a step.
+fn ahead(steps: usize, mut step: impl FnMut(i32) -> Result<Vec<Array>>) -> Result<(f64, f64)> {
+    let mut send = |i: i32| -> Result<(Array, f64)> {
+        let start = Instant::now();
+        let mut out = step(i)?;
+        async_eval(&out.iter().collect::<Vec<_>>())?;
+        let sent = start.elapsed().as_secs_f64();
+        Ok((out.pop().ok_or_else(|| Error::new("a step returned nothing"))?, sent))
+    };
+    let (mut last, _) = send(0)?;
+    for i in 1..10 {
+        let (next, _) = send(i)?;
+        eval_all(&[&last])?;
+        last = next;
+    }
+    let (start, mut building) = (Instant::now(), 0.0);
+    for i in 0..steps {
+        let (next, sent) = send(10 + i as i32)?;
+        building += sent;
+        eval_all(&[&last])?;
+        last = next;
+    }
+    eval_all(&[&last])?;
+    Ok((start.elapsed().as_secs_f64() * 1e3 / steps as f64, building * 1e3 / steps as f64))
+}
+
 fn row(what: &str, (ms, build): (f64, f64)) {
     println!("| {what} | {ms:.2} ms | {build:.2} ms |");
 }
 
 /// A paged cache for the model with `slots` state slots and blocks for `positions` positions and
 /// some to spare, and the block table of the one sequence in it.
-fn paged(model: &Model, slots: u32, positions: i32) -> Result<(PagedCache, Vec<u32>)> {
+fn paged(model: &Model, slots: u32, positions: i32, pool: i32) -> Result<(PagedCache, Vec<u32>)> {
     let blocks = (positions + 256) / BLOCK + 1;
-    let cache = PagedCache::new(model.served_layers(Dtype::Bfloat16), BLOCK, blocks as u32, slots)?;
+    let cache = PagedCache::new(model.served_layers(Dtype::Bfloat16), BLOCK, blocks.max(pool) as u32, slots)?;
     Ok((cache, (0..blocks as u32).collect()))
 }
 
@@ -122,23 +159,38 @@ fn run(model: &Model, cx: &mut Cx<'_>, args: &Args) -> Result<()> {
                 Ok(out)
             })?,
         );
-    }
-    for slots in [1, 16] {
-        let (mut cache, table) = paged(model, slots, p + 2 * (steps as i32 + 10))?;
         row(
-            &format!("whole step, batched, {slots} slot(s)"),
-            time(steps, |i| {
-                let batch = decode_batch(&table, p + i, token)?;
-                let logits = {
-                    let mut view = cache.view(&batch)?;
-                    model.forward_batch(cx, &batch, &mut view)?
-                };
-                let choice = logits.argmax(Some(-1), false)?.astype(Dtype::Uint32)?;
+            "whole step, engine, sent ahead",
+            ahead(steps, |_| {
+                let choice = model.next_logits(&token_ids(&[token as i32])?, &mut cache)?.argmax(Some(-1), true)?;
                 let mut out: Vec<Array> = cache.arrays().into_iter().cloned().collect();
                 out.push(choice);
                 Ok(out)
             })?,
         );
+    }
+    // sent ahead: with the pools among what is evaluated, or the tokens and the state only
+    for (slots, sent_ahead) in [(1, None), (16, None), (1, Some(true)), (1, Some(false))] {
+        let (mut cache, table) = paged(model, slots, p + 2 * (steps as i32 + 10), args.pool)?;
+        let with_pools = sent_ahead != Some(false);
+        let mut step = |i: i32| -> Result<Vec<Array>> {
+            let batch = decode_batch(&table, p + i, token)?;
+            let logits = {
+                let mut view = cache.view(&batch)?;
+                model.forward_batch(cx, &batch, &mut view)?
+            };
+            let choice = logits.argmax(Some(-1), false)?.astype(Dtype::Uint32)?;
+            let held = if with_pools { cache.arrays() } else { cache.state_arrays() };
+            let mut out: Vec<Array> = held.into_iter().cloned().collect();
+            out.push(choice);
+            Ok(out)
+        };
+        let what = format!("whole step, batched, {slots} slot(s)");
+        match sent_ahead {
+            None => row(&what, time(steps, &mut step)?),
+            Some(true) => row(&format!("{what}, sent ahead with the pools"), ahead(steps, &mut step)?),
+            Some(false) => row(&format!("{what}, sent ahead without the pools"), ahead(steps, &mut step)?),
+        }
     }
 
     // the mixers alone
@@ -173,7 +225,7 @@ fn run(model: &Model, cx: &mut Cx<'_>, args: &Args) -> Result<()> {
         );
     }
     for slots in [1, 16] {
-        let (mut cache, table) = paged(model, slots, p + 2 * (steps as i32 + 10))?;
+        let (mut cache, table) = paged(model, slots, p + 2 * (steps as i32 + 10), args.pool)?;
         row(
             &format!("{} recurrent mixers, batched, {slots} slot(s)", deltas.len()),
             time(steps, |i| {
@@ -223,7 +275,7 @@ fn run(model: &Model, cx: &mut Cx<'_>, args: &Args) -> Result<()> {
         );
     }
     {
-        let (mut cache, table) = paged(model, 1, p + 2 * (steps as i32 + 10))?;
+        let (mut cache, table) = paged(model, 1, p + 2 * (steps as i32 + 10), args.pool)?;
         row(
             &format!("{} attention mixers, batched", attentions.len()),
             time(steps, |i| {

@@ -467,6 +467,18 @@ impl GatedDelta {
 
     /// `x` is `[1, length, hidden]`, the positions that follow those already in `cache`.
     pub fn forward(&self, x: &Array, cache: &mut DeltaState) -> Result<Array> {
+        Ok(self.forward_keeping(x, cache, &[])?.0)
+    }
+
+    /// [`GatedDelta::forward`], giving as well the state after the first `n` positions for each
+    /// `n` of `kept_at` (in order, each between 1 and the length less one): the recurrence runs in
+    /// parts that end there, the rest of the layer once over all the positions.
+    pub fn forward_keeping(
+        &self,
+        x: &Array,
+        cache: &mut DeltaState,
+        kept_at: &[usize],
+    ) -> Result<(Array, Vec<DeltaState>)> {
         let (batch, length) = (x.shape()[0], x.shape()[1]);
         let dtype = x.dtype().ok_or_else(|| Error::new("the hidden states have no usable element type"))?;
         let keys_width = self.key_heads * self.key_dim;
@@ -504,13 +516,34 @@ impl GatedDelta {
         let step = b.sigmoid()?;
 
         // the recurrence over the positions of this call, from the memory the last call left
-        let (read, memory) = self.recurrence.run(&q, &k, &v, &stay, &step, cache.memory.as_ref(), None)?;
+        let mut kept = Vec::with_capacity(kept_at.len());
+        let (read, memory) = match kept_at {
+            [] => self.recurrence.run(&q, &k, &v, &stay, &step, cache.memory.as_ref(), None)?,
+            _ => {
+                let (mut reads, mut memory, mut from) = (Vec::new(), cache.memory.clone(), 0);
+                for end in kept_at.iter().map(|&end| end as i32).chain(std::iter::once(length)) {
+                    let part = |a: &Array| a.slice_axis(1, from, end, 1);
+                    let (q, k, v, stay, step) = (part(&q)?, part(&k)?, part(&v)?, part(&stay)?, part(&step)?);
+                    let (read, after) = self.recurrence.run(&q, &k, &v, &stay, &step, memory.as_ref(), None)?;
+                    if end < length {
+                        // the convolution's inputs before `end`: rows `end` to `end + keep` of its input
+                        let conv = conv_input.slice_axis(1, end, end + keep, 1)?.contiguous()?;
+                        kept.push(DeltaState { conv: Some(conv), memory: Some(after.clone()) });
+                    }
+                    reads.push(read);
+                    memory = Some(after);
+                    from = end;
+                }
+                let memory = memory.ok_or_else(|| Error::new("no memory"))?;
+                (concatenate(&reads.iter().collect::<Vec<_>>(), 1)?, memory)
+            }
+        };
         cache.memory = Some(memory);
 
         // normalized per head, and gated by the fourth projection in float32
         let normed = rms_norm(&read, Some(&self.norm), self.eps)?;
         let gated = fused(&self.fused.precise_swiglu, &[&z, &normed])?;
-        self.out_proj.forward(&gated.reshape(&[batch, length, -1])?)
+        Ok((self.out_proj.forward(&gated.reshape(&[batch, length, -1])?)?, kept))
     }
 }
 
@@ -524,7 +557,9 @@ impl GatedDelta {
 
     /// [`GatedDelta::forward`] for the flat tokens of a batch, `x` `[tokens, hidden]`, with the
     /// state of every sequence in the batch's cache. The decoding sequences (the leading spans of
-    /// one token) run as one batch of length one; every other span on its own.
+    /// one token) run as one batch of length one; the other spans as batches of the spans of one
+    /// length that follow each other and keep the state at the same places, in parts that end where
+    /// the batcher keeps the state ([`Span::keep`](mlx_rt::serve::Span::keep)).
     pub fn forward_batch(&self, x: &Array, batch: &Batch, cache: &mut CacheView<'_>, layer: usize) -> Result<Array> {
         let dtype = x.dtype().ok_or_else(|| Error::new("the hidden states have no usable element type"))?;
         let hidden = x.shape()[1];
@@ -534,24 +569,43 @@ impl GatedDelta {
         let decoding = spans.iter().take_while(|span| span.len == 1).count() as i32;
         let mut outputs = Vec::new();
         let (mut convs, mut memories) = (Vec::new(), Vec::new());
-        let mut run = |x: &Array, rows: std::ops::Range<i32>, length: i32| -> Result<()> {
+        let mut run = |x: &Array, rows: std::ops::Range<i32>, length: i32, keep: &[usize]| -> Result<Vec<Vec<Array>>> {
             let count = rows.end - rows.start;
             let mut state = DeltaState {
                 conv: Some(conv.range(0, rows.clone())?.astype(dtype)?),
                 memory: Some(memory.range(0, rows)?),
             };
-            let out = self.forward(&x.reshape(&[count, length, hidden])?, &mut state)?;
+            let (out, kept) = self.forward_keeping(&x.reshape(&[count, length, hidden])?, &mut state, keep)?;
             outputs.push(out.reshape(&[count * length, hidden])?);
-            convs.push(state.conv.ok_or_else(|| Error::new("no convolution state"))?.astype(Dtype::Float32)?);
-            memories.push(state.memory.ok_or_else(|| Error::new("no memory"))?);
-            Ok(())
+            let parts = |state: DeltaState| -> Result<Vec<Array>> {
+                let conv = state.conv.ok_or_else(|| Error::new("no convolution state"))?.astype(Dtype::Float32)?;
+                Ok(vec![conv, state.memory.ok_or_else(|| Error::new("no memory"))?])
+            };
+            let [conv, memory]: [Array; 2] = parts(state)?.try_into().map_err(|_| Error::new("no state"))?;
+            convs.push(conv);
+            memories.push(memory);
+            kept.into_iter().map(parts).collect()
         };
         if decoding > 0 {
-            run(&x.range(0, ..decoding)?, 0..decoding, 1)?;
+            run(&x.range(0, ..decoding)?, 0..decoding, 1, &[])?;
         }
-        for (i, span) in spans.iter().enumerate().skip(decoding as usize) {
-            let (start, length) = (span.start as i32, span.len as i32);
-            run(&x.range(0, start..start + length)?, i as i32..i as i32 + 1, length)?;
+        // the other spans, those of one length and the same places to keep the state next to each
+        // other as one batch: prompts read together get equal pieces of a step
+        let mut i = decoding as usize;
+        while i < spans.len() {
+            let (length, keep) = (spans[i].len, &spans[i].keep);
+            let count = spans[i..].iter().take_while(|span| span.len == length && span.keep == *keep).count();
+            let start = spans[i].start as i32;
+            let (rows, length) = (i as i32..(i + count) as i32, length as i32);
+            let kept = run(&x.range(0, start..start + count as i32 * length)?, rows, length, keep)?;
+            for (&after, state) in keep.iter().zip(kept) {
+                for row in 0..count {
+                    let r = row as i32..row as i32 + 1;
+                    let state = state.iter().map(|array| array.range(0, r.clone())).collect::<Result<Vec<_>>>()?;
+                    cache.keep_state(layer, i + row, after, state)?;
+                }
+            }
+            i += count;
         }
         let join = |arrays: &[Array]| -> Result<Array> {
             match arrays.len() {
