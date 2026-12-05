@@ -1,0 +1,10 @@
+loaded in 2.7 s
+chinese: 24 prompt tokens; first token 100 (reference 100); 20 highest scores within 0.1250 (the reference's own spread 1.4688); 2 of 32 tokens agree, then a tie; 2.14 s; ok
+  token 2: the reference's scores for its 108 and our 107 are 24.6250 and 24.5000 (a step is 0.125); ours 24.7500 and 24.7500
+  ours:      [100, 45518, 107, 818, 8098, 12090, 529, 5818, 568, 237839, 238179, 769, 107, 19765, 23974, 568, 237589, 76911, 769, 107, 185453, 236786, 37016, 625, 236761, 108, 140, 236829, 139, 236829, 100368, 17141]
+  reference: [100, 45518, 108, 236829, 139, 47589, 236787, 669, 8098, 12090, 568, 237839, 238179, 769, 107, 236829, 139, 52240, 236787, 82983, 1806, 23974, 568, 237105, 237589, 76911, 33390, 769, 107, 236829, 139, 28040]
+english: 27 prompt tokens; first token 100 (reference 100); 20 highest scores within 0.0391 (the reference's own spread 1.8164); 32 of 32 tokens agree; 0.79 s; ok
+list: 31 prompt tokens; first token 100 (reference 100); 20 highest scores within 0.0156 (the reference's own spread 0.7031); 7 of 32 tokens agree, then a tie; 0.67 s; ok
+  token 7: the reference's scores for its 51730 and our 22749 are 27.5000 and 27.3750 (a step is 0.125); ours 27.5000 and 27.5000
+  ours:      [100, 45518, 107, 236829, 139, 47589, 236787, 22749, 8075, 600, 3892, 528, 506, 12461, 236761, 107, 140, 236829, 139, 11238, 236787, 4361, 529, 3493, 8075, 236761, 107, 140, 236829, 139, 52240, 236787]
+  reference: [100, 45518, 107, 236829, 139, 47589, 236787, 51730, 600, 3892, 528, 506, 12461, 236761, 107, 140, 236829, 139, 28235, 236787, 22749, 8075, 236761, 107, 140, 236829, 139, 11238, 236787, 7714, 607, 886]

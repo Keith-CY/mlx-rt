@@ -1638,8 +1638,14 @@ by 10's upgrade job).
     stopped. The gate with the defaults gives the same answers as before; with 8 bits, against
     mlx-lm with the same quantization, three of three answers are equal on the first machine and
     two of three on the second (the third at the token of the bfloat16 tie, its scores not read).
-    These were measured before the snapshots of generated tokens of the next item; the two
-    together are not measured yet.
+    These were measured before the snapshots of generated tokens of the next item. The two
+    together, as main is now, in a later session at full power with the Swift server run again
+    (5.98 and 5.96 GiB): 6.86 and 6.91 GiB with the defaults, 1.15 and 1.16 times, still missed
+    (main before this pass 7.33 and 7.30 GiB, 1.23 and 1.22 times); 6.24 and 6.31 GiB with
+    `--snapshot-cache 0.1`, 1.04 and 1.06 times, no longer under; 5.75 and 5.74 GiB with
+    `--snapshot-cache 0`, 0.96 times, and then no turn resumes a prefix (turn 4 of workload 4
+    takes its cold time, 2280 ms). The largest step measured is 0.60 GiB with the snapshots of
+    generated tokens, where it was 0.20 to 0.25, and MLX's cache follows it.
   - Prefix reuse: a model with state resumes only where the batcher kept a snapshot of it, and the
     fourth turn of workload 4 resumed at the third prompt's last one, before the answer, and read
     the other 132 tokens in two passes, the batcher ending a piece at the snapshot it kept inside
@@ -1651,6 +1657,18 @@ by 10's upgrade job).
     178.8 ms, 1.12 times); a pass of 132 tokens took 143 ms where one of 128 took 121. The cost:
     each decoding sequence holds one snapshot of its state, and the peak at 8 clients is 7.54 GiB
     against 7.04 (throughput unchanged), 1.26 times the Swift server's.
+  - Main measured again on the first machine at full power, one session (610a3d3, before the
+    third memory pass was merged; mlx-lm ran workload 1 only and the Swift server workload 3
+    only, so the lines against them are not decided again but for start-up): decode 31.9 tok/s, prefill
+    1194 tok/s (1113 and 1097 against mlx-lm's 944 and 940 in another hold, where every server's
+    rate fell from run to run), the short request's first token after 688 ms at the 95th
+    percentile, 75.0 tok/s at 4 clients, 107.2 tok/s at 8 clients (103.0 to 107.2 in five runs)
+    with 45.2 ms of time per output token at the 95th percentile, turn 4 after 133.4 ms, 0.065
+    times its cold time. Peak memory as in the third pass's item above, and main's own peak read
+    7.30 to 7.33 GiB in three runs and 7.54 and 7.55 in two with the same counters, cause not
+    found. Start-up to the first token: 0.62 and 0.66 s against mlx-lm's 1.27 and 1.28 s, 0.49
+    and 0.52 times, at the threshold; 0.64 and 0.66 s against the Swift server's 0.36 and 0.34 s,
+    1.75 and 1.96 times, missed, where the first session read 0.85 s for it and 0.73 times.
   - Second machine, Apple M3 Ultra 256 GB, results in `docs/bench.md`. Met: time to first token
     under concurrency (791 ms at the 95th percentile against 19.8 s), start-up to the first token
     (0.45 times mlx-lm's, 0.20 times the Swift server's), the prefix reuse ratio (0.07), size (the

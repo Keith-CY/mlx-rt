@@ -1,0 +1,73 @@
+# Arms of a build that is not on main ran in the gaps of holds h5, h6 and h7 and are left out. resume-*.json ran in hold h3, between the runs logged there.
+2026-12-05 19:56:46 hold h1 start: lowpowermode 0
+19:56:47 gate-main start
+19:56:57 main-workload-4 start
+19:57:44 main-workload-4 rc=0
+19:57:45 main-workloads-1-2-3 start
+20:02:39 main-workloads-1-2-3 rc=0
+2026-12-05 20:02:39 hold h1 end: lowpowermode 0
+2026-12-05 20:03:58 hold h2 start: lowpowermode 0
+20:03:58 memory-round-1-main start
+20:06:55 memory-round-1-main rc=0
+20:06:55 memory-round-1-third start
+20:10:00 memory-round-1-third rc=0
+20:10:00 memory-round-1-third-snapshot-0.1 start
+20:13:04 memory-round-1-third-snapshot-0.1 rc=0
+20:13:04 memory-round-1-third-snapshot-0 start
+20:16:10 memory-round-1-third-snapshot-0 rc=0
+2026-12-05 20:16:10 hold h2 end: lowpowermode 0
+2026-12-05 20:16:41 hold h3 start: lowpowermode 0
+20:16:41 memory-round-1-swift start
+20:18:45 memory-round-1-swift rc=0
+20:18:59 workload-4-third-snapshot-0.1 start
+20:19:49 workload-4-third-snapshot-0.1 rc=0
+20:20:03 workload-4-third-snapshot-0 start
+20:21:24 workload-4-third-snapshot-0 rc=0
+20:21:50 workload-4-third start
+20:22:40 workload-4-third rc=0
+20:22:53 gate-third start
+20:23:02 gate-third-kv8 start
+2026-12-05 20:23:11 hold h3 end: lowpowermode 0
+2026-12-05 20:23:27 hold h4 start: lowpowermode 0
+20:23:27 memory-round-2-third-snapshot-0 start
+20:26:31 memory-round-2-third-snapshot-0 rc=0
+20:26:31 memory-round-2-third-snapshot-0.1 start
+20:29:37 memory-round-2-third-snapshot-0.1 rc=0
+20:29:37 memory-round-2-third start
+20:32:43 memory-round-2-third rc=0
+20:32:43 memory-round-2-main start
+20:35:48 memory-round-2-main rc=0
+20:35:48 memory-round-2-swift start
+20:37:54 memory-round-2-swift rc=0
+2026-12-05 20:37:54 hold h4 end: lowpowermode 0
+2026-12-05 20:38:21 hold h5 start: lowpowermode 0
+20:38:21 workload-1-round-1-main start
+20:39:24 workload-1-round-1-main rc=0
+20:41:32 workload-1-round-1-mlx-lm start
+20:42:42 workload-1-round-1-mlx-lm rc=0
+20:42:42 workload-1-round-2-mlx-lm start
+20:43:52 workload-1-round-2-mlx-lm rc=0
+20:45:58 workload-1-round-2-main start
+20:47:02 workload-1-round-2-main rc=0
+2026-12-05 20:47:10 hold h5 end: lowpowermode 0
+2026-12-05 20:47:26 hold h6 start: lowpowermode 0
+20:47:26 workloads-3-4-round-1-main start
+20:51:19 workloads-3-4-round-1-main rc=0
+2026-12-05 20:59:04 hold h6 end: lowpowermode 0
+2026-12-05 20:59:23 hold h7 start: lowpowermode 0
+21:07:09 workloads-3-4-round-2-main start
+21:11:02 workloads-3-4-round-2-main rc=0
+2026-12-05 21:11:02 hold h7 end: lowpowermode 0
+2026-12-05 21:11:18 hold h8 start: lowpowermode 0
+21:11:18 gemma4-check start
+gemma4-check rc=0
+21:11:25 gemma4-gate start
+21:11:58 gemma4-round-1-main start
+21:12:11 gemma4-round-1-main rc=0
+21:12:11 gemma4-round-1-norms start
+21:12:23 gemma4-round-1-norms rc=0
+21:12:23 gemma4-round-2-norms start
+21:12:36 gemma4-round-2-norms rc=0
+21:12:36 gemma4-round-2-main start
+21:12:48 gemma4-round-2-main rc=0
+2026-12-05 21:12:48 hold h8 end: lowpowermode 0
