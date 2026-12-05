@@ -671,6 +671,43 @@ fn snapshots_go_with_the_blocks_that_are_taken() {
     assert!(again.cached().unwrap() >= 32, "{:?}", again.cached());
 }
 
+#[test]
+fn snapshots_of_running_requests_count_against_the_limits() {
+    // a snapshot of `Counting` is DIM float32s; a snapshot at every block, two kept at most,
+    // whether the snapshot limit or the prefix cache's says so
+    let snapshot = DIM as usize * 4;
+    let limits = [
+        BatcherOptions { snapshot_limit: Some(2 * snapshot), ..small() },
+        BatcherOptions { cache_limit: Some(2 * snapshot), ..small() },
+    ];
+    for (case, limit) in limits.into_iter().enumerate() {
+        let worker = Worker::spawn("batcher").unwrap();
+        let model = worker.own(|| Ok(Counting)).unwrap();
+        let handle = Batcher::spawn(&worker, model, BatcherOptions { snapshot_every: Some(1), ..limit }).unwrap();
+        // 40 tokens: snapshots at the ends of its first four blocks
+        let tokens = prompt(40, 5);
+        let mut generation = handle.submit(Request::new(tokens.clone(), 12)).unwrap();
+        let mut got = Vec::new();
+        for token in generation.by_ref() {
+            got.push(token.unwrap());
+            if got.len() == 4 {
+                // decoding: its blocks are held, and their snapshots bounded all the same
+                let stats = handle.stats();
+                assert!(stats.held > 0 && stats.snapshots <= 2, "case {case}: {stats:?}");
+            }
+        }
+        assert_eq!(got, expected(&tokens, 12, None));
+        if case == 1 {
+            // the prefix cache's limit is below one block: what the request leaves is not kept
+            continue;
+        }
+        // the most recent snapshots stay: the prefix is found up to the last of them
+        let mut again = handle.submit(Request::new(tokens.clone(), 2)).unwrap();
+        assert_eq!(again.by_ref().map(|t| t.unwrap()).collect::<Vec<_>>(), expected(&tokens, 2, None));
+        assert_eq!(again.cached(), Some(32), "case {case}");
+    }
+}
+
 /// A model whose state is the sum of its sequence's tokens so far, and whose next token is that
 /// sum modulo the vocabulary: a snapshot gives the right tokens only if it was kept at its own
 /// position. With `inside`, it keeps the state inside a piece ([`BatchModel::keeps_state_inside`]).
