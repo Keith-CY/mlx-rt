@@ -1,0 +1,37 @@
+{
+ "answers": {
+  "mlx-lm": [
+   "The sky appears blue primarily due to a phenomenon called **Rayleigh scattering**.\n\nHere is how it works:\n\n1.  **Sunlight Composition**: Sun",
+   "The tide rolls in with silver feet,\nTo kiss the shore and wake the heat.\nA deep blue breath, a endless song,\nWhere lost and",
+   "To calculate $17 \\times 23$ step by step, we can use the **distributive property** of multiplication. This method breaks down"
+  ],
+  "serve": [
+   "The sky appears blue primarily due to a phenomenon called **Rayleigh scattering**.\n\nHere is how it works:\n\n1.  **Sunlight Composition**: Sun",
+   "The tide rolls in with silver feet,\nTo kiss the shore and wake the heat.\nA deep blue breath, a endless song,\nWhere lost and",
+   "To calculate $17 \\times 23$ step by step, we can use the **distributive property** of multiplication. This method breaks down"
+  ]
+ },
+ "prompt_tokens": {
+  "mlx-lm": [
+   18,
+   20,
+   27
+  ],
+  "serve": [
+   18,
+   20,
+   27
+  ]
+ },
+ "equal": {
+  "mlx-lm": true,
+  "serve": true
+ },
+ "parted": {
+  "serve": [
+   null,
+   null,
+   null
+  ]
+ }
+}

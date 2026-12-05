@@ -1,0 +1,96 @@
+{
+ "command": "target/size/mlx-rt-serve --model {model} --port {port}",
+ "version": "mlx-rt 610a3d3",
+ "turns": [
+  {
+   "conversation": 0,
+   "turn": 1,
+   "prompt_tokens": 2121,
+   "cached_tokens": 0,
+   "completion_tokens": 32,
+   "ttft_ms": 1788.2,
+   "error": null
+  },
+  {
+   "conversation": 0,
+   "turn": 2,
+   "prompt_tokens": 2226,
+   "cached_tokens": 2144,
+   "completion_tokens": 32,
+   "ttft_ms": 120.5,
+   "error": null
+  },
+  {
+   "conversation": 0,
+   "turn": 3,
+   "prompt_tokens": 2331,
+   "cached_tokens": 2240,
+   "completion_tokens": 32,
+   "ttft_ms": 122.4,
+   "error": null
+  },
+  {
+   "conversation": 0,
+   "turn": 4,
+   "prompt_tokens": 2436,
+   "cached_tokens": 2336,
+   "completion_tokens": 32,
+   "ttft_ms": 133.6,
+   "error": null
+  },
+  {
+   "conversation": 1,
+   "turn": 1,
+   "prompt_tokens": 2121,
+   "cached_tokens": 0,
+   "completion_tokens": 32,
+   "ttft_ms": 1814.8,
+   "error": null
+  },
+  {
+   "conversation": 1,
+   "turn": 2,
+   "prompt_tokens": 2226,
+   "cached_tokens": 2144,
+   "completion_tokens": 32,
+   "ttft_ms": 119.4,
+   "error": null
+  },
+  {
+   "conversation": 1,
+   "turn": 3,
+   "prompt_tokens": 2331,
+   "cached_tokens": 2240,
+   "completion_tokens": 32,
+   "ttft_ms": 121.7,
+   "error": null
+  },
+  {
+   "conversation": 1,
+   "turn": 4,
+   "prompt_tokens": 2436,
+   "cached_tokens": 2336,
+   "completion_tokens": 32,
+   "ttft_ms": 133.9,
+   "error": null
+  }
+ ],
+ "stats": {
+  "block_size": 32,
+  "blocks": 256,
+  "budget_bytes": 26800603136,
+  "budget_held_bytes": 6834526768,
+  "cached_blocks": 108,
+  "cached_tokens": 13440,
+  "held_blocks": 0,
+  "mlx_active_bytes": 6062080508,
+  "mlx_cache_bytes": 112590364,
+  "pool_bytes": 1111490560,
+  "preempted": 0,
+  "running": 0,
+  "snapshot_bytes": 684982272,
+  "snapshots": 13,
+  "steps": 282,
+  "waiting": 0
+ }
+}
