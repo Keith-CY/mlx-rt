@@ -235,8 +235,8 @@ compare with each other and not with that table.
 
 Time to first token is 0.98 and 0.99 times the Swift server's where it was 1.11 and 1.12 times
 in the same session: 152 and 159 ms less. The line is met in this session, by a small margin
-and in Low Power Mode; at full power the same session is still to be run (before the change the
-ratio was 1.16 there, 1.11 here). Decode does not move.
+and in Low Power Mode; at full power the two are level
+([below](#workload-5-at-full-power-with-both-changes)). Decode does not move.
 
 The gate with the change ([`bench/vision/tower/gate.json`](bench/vision/tower/gate.json)): the
 tower's embeddings are now the same sums in another kernel's order, and all three answers part
@@ -276,6 +276,82 @@ py/bin/python tools/bench/bench.py run --server swift --model <dir> --out res5 -
 py/bin/python tools/bench/bench.py table res5
 ```
 
+### Workload 5 at full power, with both changes
+
+The session above again with the machine at full power: serve before either change (2152a11),
+with the tower's change alone (6d1c9ff), with the decode change alone
+([below](#the-same-copies-on-gemma-4)), with both (05f6d98), the Swift server and mlx-vlm, in
+that order, two rounds of 5 runs.
+
+| Measure | Round | serve before | the tower's change | the decode change | both | swift | mlx-vlm |
+|---|---|---:|---:|---:|---:|---:|---:|
+| 5. time to first token, ms (median) | 1 | 821.7 | 699.9 | 825.5 | 701.5 | 704.2 | 810.1 |
+| | 2 | 822.9 | 702.4 | 827.3 | 706.3 | 705.8 | 811.4 |
+| 5. time to first token, ms (p95) | 1 | 826.9 | 701.2 | 827.5 | 703.8 | 704.9 | 813.8 |
+| | 2 | 825.3 | 706.6 | 828.1 | 707.8 | 707.1 | 812.1 |
+| against swift's run of the same round | 1 | 1.167 × | 0.994 × | 1.172 × | 0.996 × | – | 1.150 × |
+| | 2 | 1.166 × | 0.995 × | 1.172 × | 1.001 × | – | 1.150 × |
+| 5. decode after the image, tok/s (median) | 1 | 49.6 | 49.7 | 57.8 | 57.9 | 56.1 | 58.2 |
+| | 2 | 49.6 | 49.5 | 57.0 | 57.0 | 55.9 | 57.9 |
+| against mlx-vlm's run of the same round | 1 | 0.851 × | 0.853 × | 0.992 × | 0.993 × | 0.963 × | – |
+| | 2 | 0.857 × | 0.854 × | 0.984 × | 0.985 × | 0.966 × | – |
+
+Time to first token with both changes is 701.5 ms against the Swift server's 704.2 and 706.3
+against 705.8: 0.996 and 1.001 times. The threshold is 1.0: met in the first round by 2.7 ms,
+missed in the second by 0.5 ms. At full power serve is level with the Swift server and not
+ahead of it: the ten runs of each lie in the same range (699.3 to 708.0 ms and 700.7 to 707.3). The 1 to 2 % of the Low Power Mode session is not there, and what is left is
+smaller than the 1.6 and 3.9 ms by which the two builds with the same tower differ in a round.
+The change does what it did: 120 ms less than before, from 1.17 times the Swift server's (1.16
+in the first session).
+
+Decode after the image with both changes is 57.9 and 57.0 tok/s against mlx-vlm's 58.2 and
+57.9: 0.99 and 0.98 times, from 0.85 and 0.86, and ahead of the Swift server's 56.1 and 55.9.
+
+The image gate in this session ([`bench/vision/full-power/gate.json`](bench/vision/full-power/gate.json))
+gives the answers of the sessions above: before the tower's change (with the decode change or
+without it) two answers equal mlx-vlm's and the first parts at its third token; with the
+tower's change (alone or with the decode change) all three part, at the same tokens and the
+same ties (−0.75 and −0.75 twice, −1.5 and −1.625). It passes under milestone 4's rule.
+
+Files: [`bench/vision/full-power/`](bench/vision/full-power/).
+
+### Workload 5 on a second machine
+
+Apple M3 Ultra 256 GB (macOS 26.4.1), the same binaries, checkpoint and harness: serve before
+either change, with the tower's change alone, with the decode change alone, and the Swift
+server, in that order, two rounds of 5 runs. Not measured there: the build with both changes,
+and mlx-vlm. mlx-vlm's server answered every request with an error in the Python environment
+made on that machine (fastapi 0.165.1 beside opentelemetry-api 1.46.0; the first machine's
+environment has 1.45.3), so there is no mlx-vlm column, and the image gate, which compares
+with mlx-vlm, was not run on this machine.
+
+| Measure | Round | serve before | the tower's change | the decode change | swift |
+|---|---|---:|---:|---:|---:|
+| 5. time to first token, ms (median) | 1 | 533.6 | 523.9 | 531.8 | 498.3 |
+| | 2 | 532.6 | 569.6 | 571.1 | 537.9 |
+| 5. time to first token, ms (p95) | 1 | 537.8 | 524.5 | 535.4 | 501.9 |
+| | 2 | 533.0 | 569.9 | 589.1 | 540.9 |
+| against swift's run of the same round | 1 | 1.071 × | 1.051 × | 1.067 × | – |
+| | 2 | – | 1.059 × | 1.062 × | – |
+| 5. decode after the image, tok/s (median) | 1 | 101.5 | 101.2 | 110.7 | 116.9 |
+| | 2 | 101.2 | 91.2 | 93.3 | 96.1 |
+| against swift's run of the same round | 1 | 0.868 × | 0.865 × | 0.947 × | – |
+| | 2 | – | 0.949 × | 0.971 × | – |
+
+Something else slowed the machine in the second round, from the second run of the build with
+the tower's change (523.2 ms, then 565 to 570) to the last run of the Swift server (537 to 541,
+then 510.4): every server in between is 7 to 9 % slower and its runs spread (decode 87 to 106
+tok/s). The first round, and the second round's first server, are the undisturbed numbers.
+
+Time to first token is 1.05 times the Swift server's with the tower's change (523.9 ms against
+498.3), from 1.07: missed on this machine. The M3 Ultra's GPU has no neural accelerators, so
+MLX's kernel for them is not used and the change saves only the mask and the padding, 10 ms;
+26 ms remain. Decode after the image with the decode change is 110.7 tok/s against the Swift
+server's 116.9, 0.95 times, from 0.87: behind the Swift server here, where on the first
+machine it is ahead.
+
+Files: [`bench/vision/second-machine/`](bench/vision/second-machine/).
+
 ## Against the thresholds
 
 Each line against the better of the other two servers, as the design defines winning.
@@ -288,7 +364,7 @@ Each line against the better of the other two servers, as the design defines win
 | Throughput at 4 clients | ≥ 1.0 × | 71.3 against 68.3 (mlx-lm): 1.04 × | met |
 | Throughput at 8 clients | ≥ 1.15 ×, time per output token ≤ 1.0 × | 104.0 against 91.5: 1.14 × (second run 103.2: 1.13 ×; against mlx-lm's 94.6 of the second session: 1.10 ×); 67.1 ms against 45.7 ms: 1.47 × (47.2 ms: 1.42 ×) | missed |
 | Prefix reuse | turn 4 ≤ 0.2 × its cold time, and no slower than the others | 0.08 ×; 178 ms against 158 ms (mlx-lm) | half met: the ratio, not the absolute time |
-| Vision (Gemma 4) | time to first token ≤ 1.0 × | 825 ms against 710 ms (swift): 1.16 × (1.02 × mlx-vlm's 807). With the tower's attention on MLX's kernel for the neural accelerators, in a later session with the machine in Low Power Mode: 1185 ms against 1207 (swift) and 1187 against 1200, 0.98 × and 0.99 × (before the change in that session 1.11 × and 1.12 ×) | missed in the first session; met in the later one, to be repeated at full power |
+| Vision (Gemma 4) | time to first token ≤ 1.0 × | 825 ms against 710 ms (swift): 1.16 × (1.02 × mlx-vlm's 807). With the tower's attention on MLX's kernel for the neural accelerators, in a later session with the machine in Low Power Mode: 1185 ms against 1207 (swift) and 1187 against 1200, 0.98 × and 0.99 × (before the change in that session 1.11 × and 1.12 ×). At full power with that and the decode change: 701.5 ms against 704.2 (swift) and 706.3 against 705.8, 0.996 × and 1.001 × (before the changes in that session 1.17 ×). On the Apple M3 Ultra 256 GB, with the tower's change: 523.9 ms against 498.3, 1.05 × | level at full power: met in one round by 2.7 ms, missed in the other by 0.5 ms; missed on the second machine |
 | Peak memory | ≤ 1.0 ×, and the KV cache within 10 % of the bytes of its tokens | 7.16 GiB (second run 7.14) against 12.16 (mlx-lm; 12.44 in its second session): 0.59 ×, met; against 5.96 (swift, one request at a time): 1.20 ×, missed. Pool: 1.00 × the bytes of the run's tokens, all of its blocks held by the running requests, met | missed against swift only |
 | Size | ≤ 0.5 × the Swift server's, ≤ 0.1 × mlx-lm's environment | without MLX's CPU backend, as serve is built: 11.9 MB, 0.38 × and 0.030 ×; with it (the library's default features): 22.7 MB, 0.73 × and 0.057 × (the first run's build 0.74 × and 0.058 ×) | met without the CPU backend; with it, half met |
 | Start-up to first token | ≤ 0.5 × mlx-lm's, ≤ 1.0 × the Swift server's | 0.35 × and 0.77 × | met |
@@ -667,8 +743,13 @@ Decode after an image is level with mlx-vlm's (0.997 and 0.995 ×) and ahead of 
 server's; time to first token does not move (no step is sent ahead before the first token). The
 image gate gives the same three answers as before the change
 ([`decode/gemma4/gate.json`](bench/decode/gemma4/gate.json)). The absolute numbers are those of
-Low Power Mode and are not the table of the Vision section; the ratio before the change (0.89 ×)
-is also not the 0.85 × measured at full power, so the session is to be repeated at full power.
+Low Power Mode and are not the table of the Vision section, and the ratio before the change
+(0.89 ×) is not the 0.85 × measured at full power. The session repeated at full power
+([above](#workload-5-at-full-power-with-both-changes)): 57.8 and 57.0 tok/s against mlx-vlm's
+58.2 and 57.9, 0.99 and 0.98 times, from 0.85 and 0.86 before the change in that session, and
+ahead of the Swift server's 56.1 and 55.9. On the Apple M3 Ultra 256 GB
+([above](#workload-5-on-a-second-machine)) 110.7 tok/s against the Swift server's 116.9, 0.95
+times, from 0.87; mlx-vlm was not measured there.
 
 Files: [`decode/gemma4/`](bench/decode/gemma4/).
 
@@ -684,9 +765,13 @@ Files: [`decode/gemma4/`](bench/decode/gemma4/).
   (above; with the limit of the second memory pass it reads as with the backend), when nothing it
   computes moves between the CPU and the GPU.
 - The Max or Ultra machine.
-- Gemma 4's time to first token at full power: the session that measured the tower's change ran
-  in Low Power Mode. And the 15 ms by which serve is behind the Swift server on a text prompt of
-  the same length, which the tower does not explain.
+- Gemma 4's time to first token is level with the Swift server's at full power (0.996 and 1.001
+  times), with no margin, and 1.05 times on the Apple M3 Ultra 256 GB, where MLX's kernel for
+  the neural accelerators is not used. What is left to look at: the 15 ms by which serve is
+  behind the Swift server on a text prompt of the same length, which the tower does not explain,
+  and the tower's attention on the ordinary kernel.
+- Workload 5 on the second machine without mlx-vlm and without the image gate (its server did
+  not start in that machine's Python environment), and without the build that has both changes.
 - Reusing a prompt with an image: a prefix hit never ends inside an image's tokens (it would
   split the span that attends both ways), and the batcher names no block after the first one that
   ends inside them. So a conversation about an image reads the image, and everything after it,

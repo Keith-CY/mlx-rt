@@ -1,0 +1,53 @@
+{
+ "server": "serve",
+ "command": "target/size/mlx-rt-serve --model {model} --port {port}",
+ "version": "mlx-rt 2152a11 with 'serve: send a decoding step ahead without holding the KV pools' merged",
+ "model": "gemma-4-26b-a4b-it-4bit",
+ "machine": "Apple M6 32 GB, macOS 27.0.1",
+ "runs": 5,
+ "workloads": {
+  "5": {
+   "ttft_s": {
+    "median": 0.8255338330054656,
+    "p95": 0.8274797915713862,
+    "n": 5,
+    "values": [
+     0.8255338330054656,
+     0.8232998750172555,
+     0.8275167499668896,
+     0.8273319579893723,
+     0.8255181671120226
+    ]
+   },
+   "decode_tok_s": {
+    "median": 57.785846188063715,
+    "p95": 58.00212634196622,
+    "n": 5,
+    "values": [
+     58.01968920136713,
+     57.93187490436257,
+     57.785846188063715,
+     57.34348963519391,
+     57.290259448544006
+    ]
+   },
+   "prompt_tokens": [
+    344,
+    344,
+    344,
+    344,
+    344
+   ],
+   "seconds": 9.285432500066236
+  }
+ },
+ "notes": [
+  "workload 5: 43 tokens out where 128 were asked for",
+  "workload 5: 45 tokens out where 128 were asked for",
+  "workload 5: 48 tokens out where 128 were asked for"
+ ],
+ "startup": {
+  "models_s": 3.5163374170660973,
+  "first_token_s": 3.602887292043306
+ }
+}

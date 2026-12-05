@@ -1,0 +1,53 @@
+{
+ "server": "serve",
+ "command": "target/size/mlx-rt-serve --model {model} --port {port}",
+ "version": "mlx-rt 2152a11",
+ "model": "gemma-4-26b-a4b-it-4bit",
+ "machine": "Apple M6 32 GB, macOS 27.0.1",
+ "runs": 5,
+ "workloads": {
+  "5": {
+   "ttft_s": {
+    "median": 0.8229162080679089,
+    "p95": 0.8252617921447382,
+    "n": 5,
+    "values": [
+     0.8221455829916522,
+     0.8197544169379398,
+     0.8255105839343742,
+     0.8242666249861941,
+     0.8229162080679089
+    ]
+   },
+   "decode_tok_s": {
+    "median": 49.61474006946908,
+    "p95": 49.98980486044069,
+    "n": 5,
+    "values": [
+     50.01988375507565,
+     49.86948928190088,
+     49.35586225701225,
+     49.564746390556564,
+     49.61474006946908
+    ]
+   },
+   "prompt_tokens": [
+    344,
+    344,
+    344,
+    344,
+    344
+   ],
+   "seconds": 9.963322833995335
+  }
+ },
+ "notes": [
+  "workload 5: 43 tokens out where 128 were asked for",
+  "workload 5: 45 tokens out where 128 were asked for",
+  "workload 5: 48 tokens out where 128 were asked for"
+ ],
+ "startup": {
+  "models_s": 2.8578835000516847,
+  "first_token_s": 2.939715333050117
+ }
+}
