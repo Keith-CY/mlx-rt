@@ -129,6 +129,14 @@ pub struct BatcherOptions {
     pub max_sequences: usize,
     /// How many tokens a step reads: [`ChunkSize::default`], a target of 300 ms
     pub step: ChunkSize,
+    /// How many tokens a step reads while one request is all the batcher has, and it is reading
+    /// its prompt: nobody decodes beside it, so the length of a step is only what a request that
+    /// comes during it waits before its own prompt is looked at. `None` (the default) for `step`
+    /// there too. Where longer pieces are read faster it buys the prompt's rate with that wait:
+    /// see docs/bench.md. A request's first piece is of `step`'s size always: of requests that
+    /// arrive together the first is alone for a moment, and with a long first piece it would be
+    /// too far ahead of the others to be read at their pace ([`BatcherOptions::together`]).
+    pub alone: Option<ChunkSize>,
     /// Blocks made at the start; when they are all held the pools grow by a quarter (at least
     /// what the step needs), up to `max_blocks`, and shrink back when the batcher is idle
     pub blocks: u32,
@@ -137,6 +145,8 @@ pub struct BatcherOptions {
     /// this many blocks of a prompt, as well as at the end of every prompt, so that a later
     /// request that shares only the start of a prompt can resume there: a prefix of such a model
     /// is found only up to a snapshot. 16 by default (every 512 positions with blocks of 32).
+    /// A piece of a prompt ends at every snapshot, unless the model keeps its state inside a piece
+    /// ([`BatchModel::keeps_state_inside`]).
     ///
     /// Memory: a snapshot is the whole state of one sequence, every recurrent layer's (for
     /// Qwen3.5-9B, 50 MiB), kept with the named block it ends, counted in the [`MemoryBudget`]
@@ -180,6 +190,7 @@ impl Default for BatcherOptions {
             block_size: 32,
             max_sequences: 16,
             step: ChunkSize::default(),
+            alone: None,
             blocks: 256,
             max_blocks: 16384,
             snapshot_every: Some(16),
@@ -438,7 +449,7 @@ impl Batcher {
         if options.block_size <= 0 || options.max_sequences == 0 || options.blocks == 0 {
             return Err(Error::new("a batcher with blocks of no positions, no sequences or no blocks"));
         }
-        let mut chunker = Some(Chunker::new(options.step)?);
+        let mut chunker = Some((Chunker::new(options.step)?, options.alone.map(Chunker::new).transpose()?));
         let inbox = Arc::new(Inbox {
             state: Mutex::new(InboxState { incoming: Vec::new(), waker: None, handles: 1 }),
             next_id: AtomicU64::new(0),
@@ -496,6 +507,8 @@ struct Sequence {
     snapshot_at: Option<usize>,
     /// Positions inside the current chunk where a snapshot of the state is to be kept
     keep_at: Vec<usize>,
+    /// A piece of its prompt was read since it was submitted
+    read: bool,
     /// Steps in a row in which a prompt of the same priority that came later was read first
     passed_over: u32,
     /// Its prefix was looked for on the disk once already
@@ -560,6 +573,10 @@ struct Engine {
     has_state: bool,
     /// The model keeps the state inside a piece ([`BatchModel::keeps_state_inside`])
     keeps_inside: bool,
+    /// The sizes of the steps of a prompt read with nothing beside it, and whether the step
+    /// planned last was one
+    alone: Option<Chunker>,
+    lone_step: bool,
     chunker: Chunker,
     running: Vec<Sequence>,
     waiting: Vec<Sequence>,
@@ -652,7 +669,12 @@ struct Piece {
 }
 
 impl Engine {
-    fn new<M: BatchModel>(model: &M, options: BatcherOptions, chunker: Chunker, inbox: Weak<Inbox>) -> Result<Engine> {
+    fn new<M: BatchModel>(
+        model: &M,
+        options: BatcherOptions,
+        (chunker, alone): (Chunker, Option<Chunker>),
+        inbox: Weak<Inbox>,
+    ) -> Result<Engine> {
         let asked = Arc::new(Asked {
             request: Mutex::new(None),
             cached: AtomicUsize::new(0),
@@ -685,6 +707,8 @@ impl Engine {
             has_state,
             keeps_inside: model.keeps_state_inside(),
             chunker,
+            alone,
+            lone_step: false,
             running: Vec::new(),
             waiting: Vec::new(),
             free_slots: (0..slots).rev().collect(),
@@ -783,7 +807,11 @@ impl Engine {
         }
         if prompt {
             let total = pieces.iter().map(|p| p.tokens).sum();
-            self.chunker.took(total, start.elapsed().saturating_sub(cx.yielded()));
+            let chunker = match (self.lone_step, self.alone.as_mut()) {
+                (true, Some(alone)) => alone,
+                _ => &mut self.chunker,
+            };
+            chunker.took(total, start.elapsed().saturating_sub(cx.yielded()));
             memory::clear_cache()?;
         }
         self.stats.steps += 1;
@@ -820,6 +848,7 @@ impl Engine {
                 admitted: false,
                 snapshot_at: None,
                 keep_at: Vec::new(),
+                read: false,
                 passed_over: 0,
                 tried_disk: false,
                 submitted,
@@ -1110,7 +1139,19 @@ impl Engine {
             i += 1;
         }
         let decoding = pieces.len();
-        let mut budget = self.chunker.size().saturating_sub(decoding);
+        // one request, reading its prompt, and nothing else: nobody waits for the step's end.
+        // Not for its first piece: those that arrive with it are not here yet
+        self.lone_step = self.alone.is_some()
+            && decoding == 0
+            && self.running.len() == 1
+            && self.running[0].read
+            && self.waiting.is_empty()
+            && self.loading.is_empty();
+        let size = match (self.lone_step, &self.alone) {
+            (true, Some(alone)) => alone.size(),
+            _ => self.chunker.size(),
+        };
+        let mut budget = size.saturating_sub(decoding);
         if decoding == 0 {
             budget = budget.max(1);
         }
@@ -1635,6 +1676,7 @@ impl Engine {
                 let s = &mut self.running[index];
                 s.cached += piece.tokens;
                 s.fresh = false;
+                s.read = true;
                 s.snapshot_at = None;
                 s.keep_at.clear();
             }

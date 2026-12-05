@@ -1,0 +1,42 @@
+{
+ "server": "mlx-lm",
+ "command": "{python} -m mlx_lm server --model {model} --port {port} --decode-concurrency 32 --prompt-concurrency 8",
+ "version": "mlx-lm 0.32.2, mlx 0.32.5",
+ "model": "Qwen3.5-9B-4bit",
+ "machine": "Apple M6 32 GB, macOS 27.0.1",
+ "runs": 5,
+ "workloads": {
+  "1": {
+   "decode_tok_s": {
+    "median": 30.644971649107678,
+    "p95": 30.6998709147243,
+    "n": 5,
+    "values": [
+     30.549521800600683,
+     30.60267696885279,
+     30.644971649107678,
+     30.690777180543755,
+     30.70214434826944
+    ]
+   },
+   "prefill_tok_s": {
+    "median": 961.8315189085639,
+    "p95": 969.4492351415075,
+    "n": 5,
+    "values": [
+     969.6014692207308,
+     968.8402988246143,
+     961.8315189085639,
+     951.0892871797276,
+     948.2428808967677
+    ]
+   },
+   "seconds": 66.9052330419654
+  }
+ },
+ "notes": [],
+ "startup": {
+  "models_s": 0.5218335840618238,
+  "first_token_s": 1.2618343750946224
+ }
+}

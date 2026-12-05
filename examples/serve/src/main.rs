@@ -5,7 +5,8 @@
 //! mlx-rt-serve --model <directory> [--host 127.0.0.1] [--port 8080] [--name <model id>]
 //!              [--max-sequences 16] [--block-size 32]
 //!              [--memory-budget <GiB>] [--prefix-cache <GiB>] [--mlx-cache <GiB>]
-//!              [--snapshot-every 16] [--step-ms 300] [--prompt-share even] [--together-ms 20]
+//!              [--snapshot-every 16] [--step-ms 300] [--alone-step-ms 1000] [--prompt-share even]
+//!              [--together-ms 20]
 //! ```
 //!
 //! The model directory is a checkpoint in MLX's format: `config.json`, the `.safetensors` files,
@@ -30,10 +31,13 @@
 //!
 //! `--step-ms` is the time a step that reads prompts aims at (the batcher's
 //! [`ChunkSize::Target`]): what a decoding sequence waits for its next token while prompts are
-//! read beside it. `--prompt-share` is how the prompt tokens of a step are shared among the
-//! prompts waiting together ([`BatcherOptions::prompt_share`]): `even` (the default) or `shortest`
-//! (the shortest rest first). `--together-ms` is how close in time prompts submitted together are,
-//! to finish together ([`BatcherOptions::together`]; 0 for none).
+//! read beside it. `--alone-step-ms` is the time a step aims at while one request is all there is
+//! and it is reading its prompt ([`BatcherOptions::alone`]): what a request that comes during it
+//! waits before its own prompt is looked at; 0 for `--step-ms` there too. `--prompt-share` is how
+//! the prompt tokens of a step are shared among the prompts waiting together
+//! ([`BatcherOptions::prompt_share`]): `even` (the default) or `shortest` (the shortest rest
+//! first). `--together-ms` is how close in time prompts submitted together are, to finish together
+//! ([`BatcherOptions::together`]; 0 for none).
 //!
 //! Endpoints: `GET /v1/models`, `POST /v1/completions`, `POST /v1/chat/completions`, `GET
 //! /health`, and `GET /v1/stats` with the batcher's counters (blocks, bytes of the pools). Both generation endpoints stream with `"stream": true` (server-sent events, ended by
@@ -91,6 +95,7 @@ struct Options {
     /// Blocks between snapshots of the state inside a prompt; `None` for prompt ends only
     snapshot_every: Option<i32>,
     step: ChunkSize,
+    alone: Option<ChunkSize>,
     prompt_share: PromptShare,
     together: Duration,
 }
@@ -125,6 +130,7 @@ fn options() -> Result<Options, Failure> {
         mlx_cache: None,
         snapshot_every: BatcherOptions::default().snapshot_every,
         step: ChunkSize::default(),
+        alone: Some(ChunkSize::Target { step: Duration::from_millis(1000), min: 128, max: 2048 }),
         prompt_share: PromptShare::default(),
         together: BatcherOptions::default().together,
     };
@@ -166,6 +172,14 @@ fn options() -> Result<Options, Failure> {
                     "shortest" => PromptShare::ShortestFirst,
                     _ => return Err("--prompt-share is even or shortest".into()),
                 }
+            }
+            "--alone-step-ms" => {
+                let millis: u64 = value()?.parse()?;
+                parsed.alone = (millis > 0).then(|| ChunkSize::Target {
+                    step: Duration::from_millis(millis),
+                    min: 128,
+                    max: 2048,
+                });
             }
             "--together-ms" => parsed.together = Duration::from_millis(value()?.parse()?),
             other => return Err(format!("unknown argument {other}; see the top of src/main.rs").into()),
@@ -254,6 +268,7 @@ fn run() -> Result<(), Failure> {
             cache_limit: options.prefix_cache,
             snapshot_every: options.snapshot_every,
             step: options.step,
+            alone: options.alone,
             prompt_share: options.prompt_share,
             together: options.together,
             ..Default::default()

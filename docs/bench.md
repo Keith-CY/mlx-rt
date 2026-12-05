@@ -993,6 +993,194 @@ mlx-rt-serve --model <dir> --port <port> --together-ms 0          # prompts subm
 serve_bench <dir> throughput    # cargo build --profile size -p qwen35 --bin serve_bench
 ```
 
+## Prefill: the size of the pieces a prompt is read in
+
+On the second machine (Apple M3 Ultra 256 GB, no neural accelerators in its GPU; macOS 26.4.1,
+the same model files, harness and versions as on the first) serve read workload 1's prompt of
+4096 tokens at 1043 tok/s where mlx-lm read 1179: 0.88 ×, against a threshold of 0.98 ×.
+
+**Where the time goes.** `prefill_parts` (the Qwen3.5 example) reads the same prompt along the
+example's own paths and times the layers; `prefill_parts.py` does the same in mlx-lm. On the M3
+Ultra, median of three runs ([`parts-mlx-rt.txt`](bench/prefill/m3-ultra/parts-mlx-rt.txt),
+[`parts-mlx-lm.txt`](bench/prefill/m3-ultra/parts-mlx-lm.txt)):
+
+| 8192 tokens read in pieces of | 2048 | 512 | 256 |
+|---|---:|---:|---:|
+| mlx-lm, tok/s | 1200 | 1156 | 1083 |
+| the example's engine (one sequence, no batcher), tok/s | 1194 | 1156 | 1085 |
+| the batched path, evaluated once per piece, tok/s | 1194 | 1155 | 1085 |
+| the batched path, evaluated at every layer (serve's yield points), tok/s | 1181 | 1122 | 1039 |
+| the batched path, sent to the GPU at every layer and not waited for, tok/s | 1194 | 1155 | 1099 |
+| the last piece, mlx-lm: 24 recurrent mixers + 8 attention mixers + 32 MLPs, ms | 434 + 268 + 1155 | 120 + 78 + 302 | 69 + 47 + 161 |
+| the last piece, the batched path, ms | 437 + 269 + 1149 | 124 + 76 + 304 | 70 + 42 + 161 |
+
+Piece for piece the two libraries read at the same rate, layer by layer: nothing in the gated
+delta layers, the attention or the MLPs is slower. What differs is the size of the pieces. mlx-lm
+reads 2048 tokens at a time. serve's batcher aims a step at 300 ms, about 330 tokens here, and
+ended a piece at every snapshot of the state (every 512 positions), and each layer boundary of a
+piece is a yield point that evaluated what was built. One request through the batcher alone, 8192
+tokens: 1002 tok/s with the defaults, 1157 with steps of 1000 ms and snapshots at the prompt's end
+only, 1185 in pieces of 2048. The same through serve, workload 1 in two rounds with mlx-lm in
+turn ([`settings-*.json`](bench/prefill/m3-ultra/)): 1043 and 1042 tok/s with the defaults, 1090
+and 1090 with `--snapshot-every off`, 1101 and 1100 with `--step-ms 1000`, 1162 and 1162 with
+both, mlx-lm 1178 and 1179.
+
+Shorter pieces are not slower everywhere. On the first machine (Apple M6 32 GB) both libraries
+read fastest in pieces of about 512 tokens: of 8192 tokens mlx-lm reads 1012 tok/s in pieces of
+2048 and 1095 in pieces of 512, the example's engine 1065 in pieces of 2048 and 1121 in pieces
+of 1024; of a 2048-token prompt the engine reads 1004 in one piece, 1088 in pieces of 1024, 1152
+in pieces of 512 and 1149 in pieces of 256
+([`m6/parts-mlx-rt.txt`](bench/prefill/m6/parts-mlx-rt.txt),
+[`m6/parts-mlx-lm.txt`](bench/prefill/m6/parts-mlx-lm.txt)). The whole-prompt rows of the first
+file are those read at full power with nothing else on the machine; its layer rows and the
+batcher's are from an earlier session, during whose first minutes another session copied a file
+to the machine over the network. There the 32 MLPs take 1246 ms for a piece of 2048 tokens and
+284 ms for one of 512, 10 % more per token; on the M3 Ultra 1149 and 304 ms, 5 % less.
+
+**What changed.**
+
+- *Snapshots inside a piece.* A model that keeps its state at positions inside a piece
+  (`BatchModel::keeps_state_inside`, `Span::keep`, `CacheView::keep_state`) is asked for it
+  there, and the batcher no longer ends a piece at a snapshot. The Qwen3.5 example runs the
+  gated delta recurrence in parts that end at those positions and keeps the memory and the
+  convolution's window at each; everything else is computed over the whole piece. This is the
+  first change of [Prefix reuse](#prefix-reuse-where-the-next-turn-resumes), and the code is
+  that one's. The builds measured below had it in a version of their own, the same recurrence
+  in parts, in which a span with snapshots inside it was read as a batch of its own; they have
+  not been measured again since.
+- *Longer steps for a prompt read alone* (`BatcherOptions::alone`, off by default in the
+  library; `--alone-step-ms`, 1000 by default in serve, 0 for none). While one request is all
+  the batcher has and it is reading its prompt, nobody decodes beside it, and the length of a
+  step is only what a request that comes during it waits before its own prompt is looked at. A
+  request's first piece is a step of the usual size all the same: of requests that arrive
+  together the first is alone for a moment, and a long first piece would put it too far ahead to
+  be read at the others' pace (see
+  [8 clients](#8-clients-prompts-that-arrive-together-read-together)).
+- *Yield points send ahead.* A yield point evaluated what the step had built up to it. It now
+  sends that to the GPU without waiting, and waits for what the yield point before it sent, so
+  the host builds the next layer while the GPU computes this one; when a more urgent task is
+  waiting it evaluates all of it before letting the task in, as before.
+
+**Second machine, measured.** Builds: the base (the head of the change of
+[8 clients](#8-clients-prompts-that-arrive-together-read-together)); snapshots inside a piece
+(`--alone-step-ms 0`); with lone steps of 1000 ms; with yield points sending ahead as well. None
+of them has the first-piece rule yet: see below. One session, workload 1, five runs, two rounds
+with the servers in turn ([`w1-*.json`](bench/prefill/m3-ultra/)):
+
+| Measure | base | snapshots inside | + lone steps | + sent ahead | mlx-lm |
+|---|---:|---:|---:|---:|---:|
+| 1. prefill of 4096 tokens, tok/s (median), two rounds | 1043, 1043 | 1090, 1090 | 1169, 1168 | 1195, 1195 | 1179, 1179 |
+| against mlx-lm | 0.88 × | 0.92 × | 0.99 × | 1.01 × | |
+| 1. decode, tok/s (median) | 110.6, 110.7 | 110.6, 110.5 | 110.6, 110.6 | 110.5, 110.6 | 98.0, 97.9 |
+
+The five runs of a round lie within 9 tok/s of their median for every serve build (mlx-lm 1171
+to 1184). Workloads 2 to 4 in the session before it, five runs, two rounds in turn
+([`w234-*.json`](bench/prefill/m3-ultra/), [`w3-mlx-lm-*.json`](bench/prefill/m3-ultra/)):
+
+| Measure | base | + lone steps | + sent ahead | mlx-lm |
+|---|---:|---:|---:|---:|
+| 2. time to first token of the short request, ms (median) | 797, 802 | 528, 528 | 509, 490 | |
+| 2. time to first token of the short request, ms (p95) | 945, 965 | 574, 572 | 522, 615 | |
+| 2. time to first token of the long requests, s (median) | 27.0, 26.9 | 26.1, 26.1 | 24.7, 24.6 | |
+| 3. 4 clients, output tok/s (median) | 128.0, 127.9 | 129.1, 129.2 | 132.3, 132.5 | 133.4, 133.5 |
+| 3. 4 clients, time per output token, ms (p95) | 14.8, 14.8 | **27.0, 27.0** | **26.3, 26.3** | 16.9, 16.9 |
+| 3. 8 clients, output tok/s (median) | 164.3, 165.9 | 163.1, 163.1 | 168.9, 168.9 | 175.8, 178.2 |
+| 3. 8 clients, time per output token, ms (median) | 16.0, 16.0 | 16.1, 16.0 | 16.0, 16.0 | 18.8, 18.7 |
+| 3. 8 clients, time per output token, ms (p95) | 16.0, 16.0 | **43.9, 43.9** | **42.3, 42.3** | 20.6, 18.7 |
+| 3. peak footprint at 8 clients, GiB | 9.27, 9.26 | 10.28, 10.28 | 9.92, 10.41 | 14.09, 12.84 |
+| 4. turn 4 time to first token, ms (median) | 167, 168 | 175, 175 | 161, 162 | |
+| 4. cold time to first token, ms (median) | 2354, 2348 | 2157, 2158 | 2089, 2088 | |
+
+The time per output token at the 95th percentile rose from 16.0 to 42.3 ms at 8 clients, with
+the median unchanged: one stream of each run. The first of the eight requests is alone when its
+first step is planned, so that step was a lone step and read its whole prompt of 1024 tokens;
+the others came too far behind to be read at its pace, and it decoded while they were read. That
+is what the first-piece rule above is for, added after these runs. The M3 Ultra has not run the
+build with the rule: its workloads 2 to 4 are to be repeated, and until then the bold figures
+stand for the build before it. MLX's cache of free buffers grew from 0.78 to 1.32 GiB with the
+longer pieces (its limit on this machine is 7.0 GiB), which is the rise of the peak.
+
+**First machine, measured.** Apple M6 32 GB at full power, each session one hold of the machine
+with nothing else on its GPU; the base there is the 8 clients change before its pacing commit,
+and "first piece" is this change with the rule. Workload 1, five runs, prefill of 4096 tokens,
+tok/s (median) ([`m6/w1-*.json`](bench/prefill/m6/)):
+
+| Round | base | snapshots inside | + lone steps | + sent ahead | first piece | lone steps of 500 ms | mlx-lm |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| a1 | 1155 | 1192 | 1152 | 1159 | | 1185 | 975 |
+| a2 | 1091 | 1110 | 1092 | 1113 | | 1129 | 962 |
+| b | 1154 | 1179 | | 1110 | 1104 | 1117 | |
+
+Snapshots inside a piece read 2 to 3 % more than the base in every round. Lone steps of 1000 ms,
+about 1100 tokens a piece here, give that back and more: level with the base in rounds a1 and
+a2, 4 % under it in round b, as the pieces of 1024 tokens of the profile are slower than those
+of 512. The column of 500 ms is the build with yield points sending ahead in rounds a1 and a2
+and the one with the rule in round b.
+
+The rounds are given apart and not averaged, because in many arms the five runs fall from the
+first to the last: in a2 every arm (the base 1153 to 1069), in b every arm but the base (the
+base 1155 to 1152, first piece 1180 to 1088), in a1 the two arms with yield points sending ahead
+(1173 to 1139, and 1236 to 1155 at 500 ms) while the other three are steady within 8 tok/s. The
+cause is not found. During round a1, after its base arm, another session copied about 2 MB to
+the machine over the network; the fall is there in the later rounds too, so it is not put down
+to the copy. The decode of one arm of a2 (lone steps) was disturbed, 24.3 tok/s; decode is 31.0
+to 31.7 tok/s in every other arm.
+
+Workloads 2 to 4, five runs, two rounds in turn, and workload 3 of the build before the rule
+once ([`m6/w234-*.json`](bench/prefill/m6/), [`m6/w3-sent.json`](bench/prefill/m6/w3-sent.json)):
+
+| Measure | base | first piece | before the rule |
+|---|---:|---:|---:|
+| 2. time to first token of the short request, ms (median) | 755, 764 | 289, 477 | |
+| 2. time to first token of the short request, ms (p95) | 892, 859 | 601, 570 | |
+| 2. time to first token of the long requests, s (median) | 27.3, 26.9 | 25.3, 25.5 | |
+| 3. 4 clients, output tok/s (median) | 73.6, 73.5 | 74.2, 74.1 | 72.9 |
+| 3. 4 clients, time per output token, ms (p95) | 41.2, 41.3 | 40.7, 40.8 | 50.3 |
+| 3. 8 clients, output tok/s (median) | 108.6, 107.9 | 108.7, 108.4 | 104.1 |
+| 3. 8 clients, time per output token, ms (p95) | 50.9, 51.0 | 45.4, 45.6 | 69.1 |
+| 3. peak footprint at 8 clients, GiB | 7.04, 7.04 | 7.04, 7.04 | 7.06 |
+| 4. turn 4 time to first token, ms (median) | 177, 178 | 154, 154 | |
+| 4. cold time to first token, ms (median) | 2102, 2108 | 2139, 2147 | |
+
+With the rule the eight streams take the same time per output token again (45.4 and 45.6 ms at
+the 95th percentile, as the pacing gives without lone steps; the base here has no pacing yet,
+which is its 51 ms); without it, 69.1 ms. Turn 4's first token comes after 154 ms against 177. The
+cold prompt of workload 4 is 2 % slower, the lone steps' cost on this machine.
+
+Earlier the same day the machine was in Low Power Mode (about 1.6 times slower; not comparable
+with anything else here), and workload 1 ran in two rounds in turn
+([`m6/low-power-w1-*.json`](bench/prefill/m6/)): base 578 and 576 tok/s, snapshots inside 579
+and 581, with lone steps 614 and 614, with yield points sending ahead 618 and 616. A step of
+300 ms is about 175 tokens there and one of 1000 ms about 600, near the size the machine reads
+fastest.
+
+**The default.** Lone steps of 1000 ms are worth 7 % on the M3 Ultra, where they bring prefill
+from 0.92 × to 1.01 × of mlx-lm's with the yield points, and cost 0 to 4 % against the base on
+the M6 at full power, where prefill stays 1.13 × to 1.19 × of mlx-lm's of the same rounds. serve
+keeps them on. A time is the wrong measure for the first machine, which wants pieces of about
+512 tokens whatever they take: see the open questions.
+
+**Correctness.** The gate gives the same answers as before on both machines: on the M3 Ultra two
+of three equal to mlx-lm's and the third differing at its 10th token, as the base's there, for
+the builds with lone steps and with yield points sending ahead
+([`m3-ultra/gate-lone.json`](bench/prefill/m3-ultra/gate-lone.json),
+[`gate-sent.json`](bench/prefill/m3-ultra/gate-sent.json)); on the M6 the same answers as
+[`bench/gate.json`](bench/gate.json) for the build with the first-piece rule
+([`m6/gate.json`](bench/prefill/m6/gate.json)). The batcher's tests check the snapshots inside a
+piece and that a prefix resumes at one, the lone steps, and that requests submitted together
+still finish together with lone steps on; the Qwen3.5 example's tests check that snapshots
+inside a piece resume like those at its end and that a prompt read with yield points gives the
+bits it gives without. All of them pass on the M3 Ultra. On the M6, nine of the batcher's twenty
+tests gave tokens off by one or two with the test model that sums in float32, among them tests
+this change does not reach; they were not run on the base there in this work.
+
+```sh
+mlx-rt-serve --model <dir> --port <port>                      # lone steps of 1000 ms (the default)
+mlx-rt-serve --model <dir> --port <port> --alone-step-ms 0    # a prompt alone read in steps of --step-ms
+prefill_parts <dir> --tokens 2048,8192 --chunks 2048,512,256 --runs 3   # cargo build --profile size -p qwen35 --bin prefill_parts
+python examples/qwen35/tools/prefill_parts.py <dir> --tokens 2048,8192 --chunks 2048,512,256 --runs 3
+```
+
 ## Prefix reuse: where the next turn resumes
 
 Workload 4 is one conversation of four turns; the fourth prompt, 2436 tokens, is the third turn's
@@ -1160,9 +1348,12 @@ model; files in [`m3-ultra/`](bench/m3-ultra/)):
   first machine the same step is about three times longer and these kernels a smaller part of
   it. Not changed here
   ([`m3-ultra/decode_parts.txt`](bench/m3-ultra/decode_parts.txt)).
-- **Prefill** (0.88 ×): not analysed in this pass. On the first machine serve's prefill is
-  1.00 × the Swift server's and 1.05 × mlx-lm's; on this one 0.90 × the Swift server's and
-  0.88 × mlx-lm's.
+- **Prefill** (0.88 ×): on the first machine serve's prefill is 1.00 × the Swift server's and
+  1.05 × mlx-lm's; on this one 0.90 × the Swift server's and 0.88 × mlx-lm's. Analysed in
+  [Prefill](#prefill-the-size-of-the-pieces-a-prompt-is-read-in): piece for piece the two read
+  at the same rate, and serve's pieces were shorter. With longer steps for a prompt read alone
+  and yield points that send ahead, 1195 against 1179 tok/s, 1.01 ×, in a build before the
+  first-piece rule; the build with the rule has not run on this machine.
 - **4 and 8 clients** (0.98 × and 0.93 ×, time per output token 2.09 ×): as on the first machine,
   the eight streams of a run took eight levels of time per output token, 16.4 ms (the last prompt
   read, decoding with nothing else to read) to 40.2 ms (the first). With the
@@ -1272,6 +1463,13 @@ MACOSX_DEPLOYMENT_TARGET=26.2 cargo build --profile size -p serve --features cpu
 
 ## Open questions
 
+- The size of a lone step by machine: the M3 Ultra reads fastest in pieces of 2048 tokens, the M6
+  in pieces of about 512, and a step of 1000 ms is 1100 tokens on both. A size found from the
+  rates the batcher measures, in place of a time, is not tried; nor are lone steps of 500 ms on
+  the M3 Ultra (on the M6 they read as with none). Why the M6 reads long pieces slower, in
+  mlx-lm too, is not looked into.
+- Workloads 2 to 4 on the M3 Ultra with the first-piece rule, and why workload 1's prefill
+  drifts within a round on the M6 in some rounds.
 - Tokens per second at 8 clients between sessions: the same code read 107.5 tok/s in one session
   and 104.0 in another, mlx-lm 93.0 and 92.8; the threshold, 1.15 ×, lies between them.
 - The prefix cache's default share (a 32nd of the budget now): workload 4 does not see the
@@ -1279,7 +1477,7 @@ MACOSX_DEPLOYMENT_TARGET=26.2 cargo build --profile size -p serve --features cpu
   And whether to count the snapshots of a hybrid model apart from its blocks, and whether a share
   of the budget suits a large one (on the second machine a 32nd is 7.0 GiB, and the pool held
   2.5 × the run's tokens).
-- Prefill on the second machine (0.88 × mlx-lm's), and Gemma 4 (workload 5 and its gate) there.
+- Gemma 4 (workload 5 and its gate) on the second machine.
 - Gemma 4's time to first token at full power: the session that measured the tower's change ran
   in Low Power Mode. And the 15 ms by which serve is behind the Swift server on a text prompt of
   the same length, which the tower does not explain.
