@@ -1,0 +1,42 @@
+pool 0
+| whole step, engine | 31.76 ms | 0.18 ms |
+| whole step, engine, sent ahead | 31.31 ms | 31.16 ms |
+| whole step, batched, 1 slot(s), operation by operation | 31.98 ms | 0.23 ms |
+| whole step, batched, 1 slot(s), compiled layers | 31.86 ms | 0.18 ms |
+| whole step, batched, 16 slot(s), operation by operation | 31.97 ms | 0.23 ms |
+| whole step, batched, 16 slot(s), compiled layers | 32.06 ms | 0.18 ms |
+| whole step, batched, 1 slot(s), operation by operation, sent ahead with the pools | 31.75 ms | 31.61 ms |
+| whole step, batched, 1 slot(s), compiled layers, sent ahead with the pools | 31.75 ms | 31.60 ms |
+| whole step, batched, 1 slot(s), operation by operation, sent ahead without the pools | 31.66 ms | 31.51 ms |
+| whole step, batched, 1 slot(s), compiled layers, sent ahead without the pools | 31.65 ms | 31.50 ms |
+| 24 recurrent mixers, engine | 7.22 ms | 0.12 ms |
+| 24 recurrent mixers, batched, 1 slot(s) | 7.30 ms | 0.14 ms |
+| 24 recurrent mixers, batched, 16 slot(s) | 7.30 ms | 0.14 ms |
+pool 256
+| whole step, engine | 31.80 ms | 0.18 ms |
+| whole step, engine, sent ahead | 31.35 ms | 31.20 ms |
+| whole step, batched, 1 slot(s), operation by operation | 31.97 ms | 0.23 ms |
+| whole step, batched, 1 slot(s), compiled layers | 31.97 ms | 0.18 ms |
+| whole step, batched, 16 slot(s), operation by operation | 31.97 ms | 0.22 ms |
+| whole step, batched, 16 slot(s), compiled layers | 31.92 ms | 0.18 ms |
+| whole step, batched, 1 slot(s), operation by operation, sent ahead with the pools | 32.63 ms | 32.50 ms |
+| whole step, batched, 1 slot(s), compiled layers, sent ahead with the pools | 32.60 ms | 32.48 ms |
+| whole step, batched, 1 slot(s), operation by operation, sent ahead without the pools | 31.69 ms | 31.56 ms |
+| whole step, batched, 1 slot(s), compiled layers, sent ahead without the pools | 31.70 ms | 31.57 ms |
+| 24 recurrent mixers, engine | 7.24 ms | 0.12 ms |
+| 24 recurrent mixers, batched, 1 slot(s) | 7.33 ms | 0.14 ms |
+| 24 recurrent mixers, batched, 16 slot(s) | 7.32 ms | 0.13 ms |
+pool 1024
+| whole step, engine | 32.13 ms | 0.19 ms |
+| whole step, engine, sent ahead | 31.42 ms | 31.28 ms |
+| whole step, batched, 1 slot(s), operation by operation | 32.24 ms | 0.23 ms |
+| whole step, batched, 1 slot(s), compiled layers | 32.19 ms | 0.18 ms |
+| whole step, batched, 16 slot(s), operation by operation | 32.21 ms | 0.23 ms |
+| whole step, batched, 16 slot(s), compiled layers | 32.21 ms | 0.18 ms |
+| whole step, batched, 1 slot(s), operation by operation, sent ahead with the pools | 35.48 ms | 35.37 ms |
+| whole step, batched, 1 slot(s), compiled layers, sent ahead with the pools | 35.42 ms | 35.32 ms |
+| whole step, batched, 1 slot(s), operation by operation, sent ahead without the pools | 32.04 ms | 31.94 ms |
+| whole step, batched, 1 slot(s), compiled layers, sent ahead without the pools | 32.06 ms | 31.96 ms |
+| 24 recurrent mixers, engine | 7.27 ms | 0.12 ms |
+| 24 recurrent mixers, batched, 1 slot(s) | 7.37 ms | 0.14 ms |
+| 24 recurrent mixers, batched, 16 slot(s) | 7.36 ms | 0.14 ms |
