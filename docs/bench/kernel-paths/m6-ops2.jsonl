@@ -1,0 +1,219 @@
+{"mlx": "0.32.5", "device": "Apple M6", "arch": "applegpu_g18g"}
+{"group": "sdpa:qwen d256 h16/4 causal q9 k2436", "arm": "default", "ms": 0.8416, "min": 0.5218, "max": 1.3279}
+{"group": "sdpa:qwen d256 h16/4 causal q9 k2436", "arm": "force_fused", "ms": 0.912, "min": 0.5194, "max": 1.2707}
+{"group": "sdpa:qwen d256 h16/4 causal q9 k2436", "arm": "difference", "elements": 36864, "differing": 23303, "max_abs": 0.0009765625}
+{"group": "sdpa:qwen d256 h16/4 causal q16 k2436", "arm": "default", "ms": 0.2978, "min": 0.271, "max": 0.329}
+{"group": "sdpa:qwen d256 h16/4 causal q16 k2436", "arm": "force_fused", "ms": 0.4451, "min": 0.4215, "max": 0.5006}
+{"group": "sdpa:qwen d256 h16/4 causal q16 k2436", "arm": "difference", "elements": 65536, "differing": 41670, "max_abs": 0.00146484375}
+{"group": "sdpa:qwen d256 h16/4 causal q32 k2436", "arm": "default", "ms": 0.2911, "min": 0.2902, "max": 0.295}
+{"group": "sdpa:qwen d256 h16/4 causal q32 k2436", "arm": "force_fused", "ms": 0.4224, "min": 0.4198, "max": 0.4263}
+{"group": "sdpa:qwen d256 h16/4 causal q32 k2436", "arm": "difference", "elements": 131072, "differing": 82956, "max_abs": 0.00146484375}
+{"group": "sdpa:qwen d256 h16/4 causal q64 k2436", "arm": "default", "ms": 0.4465, "min": 0.4388, "max": 1.0613}
+{"group": "sdpa:qwen d256 h16/4 causal q64 k2436", "arm": "force_fused", "ms": 0.4452, "min": 0.4421, "max": 0.4517}
+{"group": "sdpa:qwen d256 h16/4 causal q64 k2436", "arm": "difference", "elements": 262144, "differing": 166356, "max_abs": 0.00146484375}
+{"group": "sdpa:qwen d256 h16/4 causal q100 k2436", "arm": "default", "ms": 0.7406, "min": 0.7242, "max": 0.743}
+{"group": "sdpa:qwen d256 h16/4 causal q100 k2436", "arm": "force_fused", "ms": 0.6967, "min": 0.6926, "max": 0.6981}
+{"group": "sdpa:qwen d256 h16/4 causal q100 k2436", "arm": "difference", "elements": 409600, "differing": 260474, "max_abs": 0.00341796875}
+{"group": "sdpa:qwen d256 h16/4 causal q132 k2436", "arm": "default", "ms": 0.9306, "min": 0.929, "max": 0.9327}
+{"group": "sdpa:qwen d256 h16/4 causal q132 k2436", "arm": "force_fused", "ms": 0.7798, "min": 0.7428, "max": 0.784}
+{"group": "sdpa:qwen d256 h16/4 causal q132 k2436", "arm": "difference", "elements": 540672, "differing": 342535, "max_abs": 0.00146484375}
+{"group": "sdpa:qwen d256 h16/4 causal q448 k4096", "arm": "default", "ms": 3.9875, "min": 3.956, "max": 4.1431}
+{"group": "sdpa:qwen d256 h16/4 causal q448 k4096", "arm": "force_fused", "ms": 2.635, "min": 2.6168, "max": 2.6388}
+{"group": "sdpa:qwen d256 h16/4 causal q448 k4096", "arm": "difference", "elements": 1835008, "differing": 1159418, "max_abs": 0.001953125}
+{"group": "sdpa:qwen d256 h16/4 causal q511 k4096", "arm": "default", "ms": 4.3775, "min": 4.3688, "max": 4.4127}
+{"group": "sdpa:qwen d256 h16/4 causal q511 k4096", "arm": "force_fused", "ms": 2.598, "min": 2.5914, "max": 2.6021}
+{"group": "sdpa:qwen d256 h16/4 causal q511 k4096", "arm": "difference", "elements": 2093056, "differing": 1331461, "max_abs": 0.001953125}
+{"group": "sdpa:qwen d256 h16/4 causal q512 k4096", "arm": "default", "ms": 2.5926, "min": 2.5868, "max": 2.605}
+{"group": "sdpa:qwen d256 h16/4 causal q512 k4096", "arm": "force_fused", "ms": 2.5984, "min": 2.5943, "max": 2.6028}
+{"group": "sdpa:qwen d256 h16/4 causal q512 k4096", "arm": "difference", "elements": 2097152, "differing": 0, "max_abs": 0.0}
+{"group": "sdpa:qwen d256 h16/4 causal q256 k1024", "arm": "default", "ms": 0.6525, "min": 0.6248, "max": 0.6565}
+{"group": "sdpa:qwen d256 h16/4 causal q256 k1024", "arm": "force_fused", "ms": 0.4606, "min": 0.4408, "max": 0.4619}
+{"group": "sdpa:qwen d256 h16/4 causal q256 k1024", "arm": "difference", "elements": 1048576, "differing": 661558, "max_abs": 0.00390625}
+{"group": "sdpa:qwen d256 h16/4 causal q384 k2048", "arm": "default", "ms": 1.6882, "min": 1.6763, "max": 1.6935}
+{"group": "sdpa:qwen d256 h16/4 causal q384 k2048", "arm": "force_fused", "ms": 1.0709, "min": 1.0565, "max": 1.0742}
+{"group": "sdpa:qwen d256 h16/4 causal q384 k2048", "arm": "difference", "elements": 1572864, "differing": 992030, "max_abs": 0.001953125}
+{"group": "sdpa:gemma d256 h16/8 q344 k344 bool mask vs causal flag", "arm": "difference", "elements": 1409024, "differing": 0, "max_abs": 0.0}
+{"group": "sdpa:gemma d256 h16/8 q512 k512 bool mask vs causal flag", "arm": "difference", "elements": 2097152, "differing": 0, "max_abs": 0.0}
+{"group": "sdpa:gemma d256 h16/8 q1024 k1024 bool mask vs causal flag", "arm": "difference", "elements": 4194304, "differing": 0, "max_abs": 0.0}
+{"group": "qmm:4-bit 4096->248320", "arm": "rows 3", "ms": 4.2861, "min": 4.2712, "max": 4.3192}
+{"group": "qmm:4-bit 4096->248320", "arm": "rows 4", "ms": 4.4546, "min": 4.4402, "max": 4.465}
+{"group": "qmm:4-bit 4096->248320", "arm": "rows 4 padded to 16", "ms": 6.312, "min": 6.3046, "max": 6.3245}
+{"group": "qmm:4-bit 4096->248320", "arm": "rows 5", "ms": 5.3992, "min": 5.3944, "max": 5.4039}
+{"group": "qmm:4-bit 4096->248320", "arm": "rows 5 padded to 16", "ms": 6.3106, "min": 6.2868, "max": 6.353}
+{"group": "qmm:4-bit 4096->248320", "arm": "rows 6", "ms": 6.5373, "min": 6.5311, "max": 6.5399}
+{"group": "qmm:4-bit 4096->248320", "arm": "rows 6 padded to 16", "ms": 6.3142, "min": 6.2931, "max": 6.3338}
+{"group": "qmm:4-bit 4096->248320", "arm": "rows 7", "ms": 7.6411, "min": 7.6252, "max": 7.6538}
+{"group": "qmm:4-bit 4096->248320", "arm": "rows 7 padded to 16", "ms": 6.3051, "min": 6.2899, "max": 6.3455}
+{"group": "qmm:4-bit 4096->248320", "arm": "rows 8", "ms": 8.7595, "min": 8.7405, "max": 8.7664}
+{"group": "qmm:4-bit 4096->248320", "arm": "rows 8 padded to 16", "ms": 6.316, "min": 6.3114, "max": 6.3265}
+{"group": "qmm:4-bit 4096->248320", "arm": "rows 9", "ms": 11.3727, "min": 11.3535, "max": 11.3892}
+{"group": "qmm:4-bit 4096->248320", "arm": "rows 9 padded to 16", "ms": 6.3042, "min": 6.292, "max": 6.3336}
+{"group": "qmm:4-bit 4096->248320", "arm": "rows 10", "ms": 11.619, "min": 11.5962, "max": 11.6967}
+{"group": "qmm:4-bit 4096->248320", "arm": "rows 10 padded to 16", "ms": 6.3076, "min": 6.2984, "max": 6.3353}
+{"group": "qmm:4-bit 4096->248320", "arm": "rows 12", "ms": 14.3236, "min": 14.2477, "max": 14.367}
+{"group": "qmm:4-bit 4096->248320", "arm": "rows 12 padded to 16", "ms": 6.3074, "min": 6.2926, "max": 6.3532}
+{"group": "qmm:4-bit 4096->248320", "arm": "rows 14", "ms": 6.8664, "min": 6.854, "max": 6.8716}
+{"group": "qmm:4-bit 4096->248320", "arm": "rows 14 padded to 16", "ms": 6.3102, "min": 6.3013, "max": 6.3296}
+{"group": "qmm:4-bit 4096->248320", "arm": "rows 15", "ms": 6.9723, "min": 6.9628, "max": 6.9929}
+{"group": "qmm:4-bit 4096->248320", "arm": "rows 15 padded to 16", "ms": 6.3149, "min": 6.2935, "max": 6.3618}
+{"group": "qmm:4-bit 4096->248320", "arm": "rows 16", "ms": 6.311, "min": 6.2944, "max": 6.3484}
+{"group": "qmm:4-bit 4096->248320 rows 4 against padded to 16", "arm": "difference", "elements": 993280, "differing": 993245, "max_abs": 0.0024924278259277344}
+{"group": "qmm:4-bit 4096->248320 rows 8 against padded to 16", "arm": "difference", "elements": 1986560, "differing": 1986490, "max_abs": 0.0029382705688476562}
+{"group": "qmm:4-bit 4096->248320 rows 12 against padded to 16", "arm": "difference", "elements": 2979840, "differing": 2979735, "max_abs": 0.002859354019165039}
+{"group": "qmm:4-bit 4096->248320 rows 15 against padded to 16", "arm": "difference", "elements": 3724800, "differing": 0, "max_abs": 0.0}
+{"group": "qmm:4-bit 4096->12288", "arm": "rows 3", "ms": 0.3484, "min": 0.3432, "max": 0.358}
+{"group": "qmm:4-bit 4096->12288", "arm": "rows 4", "ms": 0.352, "min": 0.3489, "max": 0.355}
+{"group": "qmm:4-bit 4096->12288", "arm": "rows 4 padded to 16", "ms": 0.4923, "min": 0.4912, "max": 0.5107}
+{"group": "qmm:4-bit 4096->12288", "arm": "rows 5", "ms": 0.3729, "min": 0.3719, "max": 0.3754}
+{"group": "qmm:4-bit 4096->12288", "arm": "rows 5 padded to 16", "ms": 0.4928, "min": 0.4853, "max": 0.4997}
+{"group": "qmm:4-bit 4096->12288", "arm": "rows 6", "ms": 0.4172, "min": 0.4161, "max": 0.4196}
+{"group": "qmm:4-bit 4096->12288", "arm": "rows 6 padded to 16", "ms": 0.4903, "min": 0.4861, "max": 0.5055}
+{"group": "qmm:4-bit 4096->12288", "arm": "rows 7", "ms": 0.4623, "min": 0.4594, "max": 0.4632}
+{"group": "qmm:4-bit 4096->12288", "arm": "rows 7 padded to 16", "ms": 0.503, "min": 0.4929, "max": 0.5114}
+{"group": "qmm:4-bit 4096->12288", "arm": "rows 8", "ms": 0.5145, "min": 0.5133, "max": 0.5169}
+{"group": "qmm:4-bit 4096->12288", "arm": "rows 8 padded to 16", "ms": 0.4937, "min": 0.4881, "max": 0.4967}
+{"group": "qmm:4-bit 4096->12288", "arm": "rows 9", "ms": 0.6629, "min": 0.6559, "max": 0.6753}
+{"group": "qmm:4-bit 4096->12288", "arm": "rows 9 padded to 16", "ms": 0.4942, "min": 0.4858, "max": 0.5027}
+{"group": "qmm:4-bit 4096->12288", "arm": "rows 10", "ms": 0.6697, "min": 0.6507, "max": 0.6921}
+{"group": "qmm:4-bit 4096->12288", "arm": "rows 10 padded to 16", "ms": 0.4925, "min": 0.4885, "max": 0.4999}
+{"group": "qmm:4-bit 4096->12288", "arm": "rows 12", "ms": 0.7986, "min": 0.7524, "max": 0.804}
+{"group": "qmm:4-bit 4096->12288", "arm": "rows 12 padded to 16", "ms": 0.4965, "min": 0.4909, "max": 0.5045}
+{"group": "qmm:4-bit 4096->12288", "arm": "rows 14", "ms": 0.5137, "min": 0.5102, "max": 0.5215}
+{"group": "qmm:4-bit 4096->12288", "arm": "rows 14 padded to 16", "ms": 0.4949, "min": 0.4898, "max": 0.5092}
+{"group": "qmm:4-bit 4096->12288", "arm": "rows 15", "ms": 0.5156, "min": 0.5149, "max": 0.5165}
+{"group": "qmm:4-bit 4096->12288", "arm": "rows 15 padded to 16", "ms": 0.4922, "min": 0.4877, "max": 0.4965}
+{"group": "qmm:4-bit 4096->12288", "arm": "rows 16", "ms": 0.4941, "min": 0.4866, "max": 0.4976}
+{"group": "qmm:4-bit 4096->12288 rows 4 against padded to 16", "arm": "difference", "elements": 49152, "differing": 49152, "max_abs": 0.00232696533203125}
+{"group": "qmm:4-bit 4096->12288 rows 8 against padded to 16", "arm": "difference", "elements": 98304, "differing": 98300, "max_abs": 0.002288818359375}
+{"group": "qmm:4-bit 4096->12288 rows 12 against padded to 16", "arm": "difference", "elements": 147456, "differing": 147450, "max_abs": 0.0027785301208496094}
+{"group": "qmm:4-bit 4096->12288 rows 15 against padded to 16", "arm": "difference", "elements": 184320, "differing": 0, "max_abs": 0.0}
+{"group": "qmm:4-bit 4096->8192", "arm": "rows 3", "ms": 0.2799, "min": 0.2765, "max": 0.2815}
+{"group": "qmm:4-bit 4096->8192", "arm": "rows 4", "ms": 0.2837, "min": 0.2711, "max": 0.2866}
+{"group": "qmm:4-bit 4096->8192", "arm": "rows 4 padded to 16", "ms": 0.4064, "min": 0.3986, "max": 0.4367}
+{"group": "qmm:4-bit 4096->8192", "arm": "rows 5", "ms": 0.2982, "min": 0.2975, "max": 0.2988}
+{"group": "qmm:4-bit 4096->8192", "arm": "rows 5 padded to 16", "ms": 0.4013, "min": 0.3969, "max": 0.4243}
+{"group": "qmm:4-bit 4096->8192", "arm": "rows 6", "ms": 0.3242, "min": 0.3188, "max": 0.3258}
+{"group": "qmm:4-bit 4096->8192", "arm": "rows 6 padded to 16", "ms": 0.4031, "min": 0.3967, "max": 0.4181}
+{"group": "qmm:4-bit 4096->8192", "arm": "rows 7", "ms": 0.3546, "min": 0.3535, "max": 0.357}
+{"group": "qmm:4-bit 4096->8192", "arm": "rows 7 padded to 16", "ms": 0.4076, "min": 0.4014, "max": 0.4146}
+{"group": "qmm:4-bit 4096->8192", "arm": "rows 8", "ms": 0.4112, "min": 0.406, "max": 0.4489}
+{"group": "qmm:4-bit 4096->8192", "arm": "rows 8 padded to 16", "ms": 0.4127, "min": 0.4011, "max": 0.4493}
+{"group": "qmm:4-bit 4096->8192", "arm": "rows 9", "ms": 0.4134, "min": 0.4096, "max": 0.4535}
+{"group": "qmm:4-bit 4096->8192", "arm": "rows 9 padded to 16", "ms": 0.4089, "min": 0.3968, "max": 0.4151}
+{"group": "qmm:4-bit 4096->8192", "arm": "rows 10", "ms": 0.4142, "min": 0.4096, "max": 0.4411}
+{"group": "qmm:4-bit 4096->8192", "arm": "rows 10 padded to 16", "ms": 0.4066, "min": 0.393, "max": 0.4107}
+{"group": "qmm:4-bit 4096->8192", "arm": "rows 12", "ms": 0.4168, "min": 0.4131, "max": 0.4189}
+{"group": "qmm:4-bit 4096->8192", "arm": "rows 12 padded to 16", "ms": 0.4173, "min": 0.4042, "max": 0.4416}
+{"group": "qmm:4-bit 4096->8192", "arm": "rows 14", "ms": 0.4301, "min": 0.4191, "max": 0.4365}
+{"group": "qmm:4-bit 4096->8192", "arm": "rows 14 padded to 16", "ms": 0.4033, "min": 0.3988, "max": 0.4127}
+{"group": "qmm:4-bit 4096->8192", "arm": "rows 15", "ms": 0.423, "min": 0.3993, "max": 0.4495}
+{"group": "qmm:4-bit 4096->8192", "arm": "rows 15 padded to 16", "ms": 0.4046, "min": 0.3869, "max": 0.4425}
+{"group": "qmm:4-bit 4096->8192", "arm": "rows 16", "ms": 0.3975, "min": 0.3957, "max": 0.4133}
+{"group": "qmm:4-bit 4096->8192 rows 4 against padded to 16", "arm": "difference", "elements": 32768, "differing": 32764, "max_abs": 0.002254486083984375}
+{"group": "qmm:4-bit 4096->8192 rows 8 against padded to 16", "arm": "difference", "elements": 65536, "differing": 0, "max_abs": 0.0}
+{"group": "qmm:4-bit 4096->8192 rows 12 against padded to 16", "arm": "difference", "elements": 98304, "differing": 0, "max_abs": 0.0}
+{"group": "qmm:4-bit 4096->8192 rows 15 against padded to 16", "arm": "difference", "elements": 122880, "differing": 0, "max_abs": 0.0}
+{"group": "qmm:4-bit 12288->4096", "arm": "rows 3", "ms": 0.3992, "min": 0.3836, "max": 0.408}
+{"group": "qmm:4-bit 12288->4096", "arm": "rows 4", "ms": 0.3959, "min": 0.3943, "max": 0.4151}
+{"group": "qmm:4-bit 12288->4096", "arm": "rows 4 padded to 16", "ms": 0.4982, "min": 0.4931, "max": 0.5089}
+{"group": "qmm:4-bit 12288->4096", "arm": "rows 5", "ms": 0.4064, "min": 0.4046, "max": 0.4314}
+{"group": "qmm:4-bit 12288->4096", "arm": "rows 5 padded to 16", "ms": 0.4963, "min": 0.4924, "max": 0.5091}
+{"group": "qmm:4-bit 12288->4096", "arm": "rows 6", "ms": 0.4489, "min": 0.4411, "max": 0.4621}
+{"group": "qmm:4-bit 12288->4096", "arm": "rows 6 padded to 16", "ms": 0.4987, "min": 0.4945, "max": 0.5085}
+{"group": "qmm:4-bit 12288->4096", "arm": "rows 7", "ms": 0.4928, "min": 0.4902, "max": 0.4961}
+{"group": "qmm:4-bit 12288->4096", "arm": "rows 7 padded to 16", "ms": 0.4997, "min": 0.4946, "max": 0.5041}
+{"group": "qmm:4-bit 12288->4096", "arm": "rows 8", "ms": 0.4947, "min": 0.49, "max": 0.4994}
+{"group": "qmm:4-bit 12288->4096", "arm": "rows 8 padded to 16", "ms": 0.5051, "min": 0.4975, "max": 0.5141}
+{"group": "qmm:4-bit 12288->4096", "arm": "rows 9", "ms": 0.4987, "min": 0.4957, "max": 0.5081}
+{"group": "qmm:4-bit 12288->4096", "arm": "rows 9 padded to 16", "ms": 0.5004, "min": 0.498, "max": 0.5109}
+{"group": "qmm:4-bit 12288->4096", "arm": "rows 10", "ms": 0.4992, "min": 0.4989, "max": 0.5006}
+{"group": "qmm:4-bit 12288->4096", "arm": "rows 10 padded to 16", "ms": 0.5021, "min": 0.4933, "max": 0.5072}
+{"group": "qmm:4-bit 12288->4096", "arm": "rows 12", "ms": 0.5059, "min": 0.5027, "max": 0.5084}
+{"group": "qmm:4-bit 12288->4096", "arm": "rows 12 padded to 16", "ms": 0.495, "min": 0.494, "max": 0.5036}
+{"group": "qmm:4-bit 12288->4096", "arm": "rows 14", "ms": 0.5107, "min": 0.5105, "max": 0.5187}
+{"group": "qmm:4-bit 12288->4096", "arm": "rows 14 padded to 16", "ms": 0.4924, "min": 0.4901, "max": 0.4986}
+{"group": "qmm:4-bit 12288->4096", "arm": "rows 15", "ms": 0.5156, "min": 0.5139, "max": 0.5171}
+{"group": "qmm:4-bit 12288->4096", "arm": "rows 15 padded to 16", "ms": 0.4985, "min": 0.4916, "max": 0.5094}
+{"group": "qmm:4-bit 12288->4096", "arm": "rows 16", "ms": 0.5029, "min": 0.4887, "max": 0.5149}
+{"group": "qmm:4-bit 12288->4096 rows 4 against padded to 16", "arm": "difference", "elements": 16384, "differing": 16383, "max_abs": 0.0040569305419921875}
+{"group": "qmm:4-bit 12288->4096 rows 8 against padded to 16", "arm": "difference", "elements": 32768, "differing": 0, "max_abs": 0.0}
+{"group": "qmm:4-bit 12288->4096 rows 12 against padded to 16", "arm": "difference", "elements": 49152, "differing": 0, "max_abs": 0.0}
+{"group": "qmm:4-bit 12288->4096 rows 15 against padded to 16", "arm": "difference", "elements": 61440, "differing": 0, "max_abs": 0.0}
+{"group": "qmm:4-bit 4096->4096", "arm": "rows 3", "ms": 0.1931, "min": 0.1808, "max": 0.1959}
+{"group": "qmm:4-bit 4096->4096", "arm": "rows 4", "ms": 0.2061, "min": 0.1912, "max": 0.2073}
+{"group": "qmm:4-bit 4096->4096", "arm": "rows 4 padded to 16", "ms": 0.247, "min": 0.228, "max": 0.2485}
+{"group": "qmm:4-bit 4096->4096", "arm": "rows 5", "ms": 0.2174, "min": 0.1922, "max": 0.219}
+{"group": "qmm:4-bit 4096->4096", "arm": "rows 5 padded to 16", "ms": 0.2463, "min": 0.2202, "max": 0.2485}
+{"group": "qmm:4-bit 4096->4096", "arm": "rows 6", "ms": 0.2294, "min": 0.1996, "max": 0.2308}
+{"group": "qmm:4-bit 4096->4096", "arm": "rows 6 padded to 16", "ms": 0.2449, "min": 0.235, "max": 0.2475}
+{"group": "qmm:4-bit 4096->4096", "arm": "rows 7", "ms": 0.242, "min": 0.2239, "max": 0.2435}
+{"group": "qmm:4-bit 4096->4096", "arm": "rows 7 padded to 16", "ms": 0.2449, "min": 0.2311, "max": 0.2461}
+{"group": "qmm:4-bit 4096->4096", "arm": "rows 8", "ms": 0.2502, "min": 0.2279, "max": 0.2538}
+{"group": "qmm:4-bit 4096->4096", "arm": "rows 8 padded to 16", "ms": 0.2446, "min": 0.2258, "max": 0.2485}
+{"group": "qmm:4-bit 4096->4096", "arm": "rows 9", "ms": 0.2513, "min": 0.2315, "max": 0.2534}
+{"group": "qmm:4-bit 4096->4096", "arm": "rows 9 padded to 16", "ms": 0.2424, "min": 0.2294, "max": 0.249}
+{"group": "qmm:4-bit 4096->4096", "arm": "rows 10", "ms": 0.2511, "min": 0.2447, "max": 0.26}
+{"group": "qmm:4-bit 4096->4096", "arm": "rows 10 padded to 16", "ms": 0.2442, "min": 0.237, "max": 0.2482}
+{"group": "qmm:4-bit 4096->4096", "arm": "rows 12", "ms": 0.2524, "min": 0.2486, "max": 0.2595}
+{"group": "qmm:4-bit 4096->4096", "arm": "rows 12 padded to 16", "ms": 0.2444, "min": 0.2272, "max": 0.2498}
+{"group": "qmm:4-bit 4096->4096", "arm": "rows 14", "ms": 0.2583, "min": 0.2507, "max": 0.2651}
+{"group": "qmm:4-bit 4096->4096", "arm": "rows 14 padded to 16", "ms": 0.245, "min": 0.2331, "max": 0.25}
+{"group": "qmm:4-bit 4096->4096", "arm": "rows 15", "ms": 0.2559, "min": 0.2425, "max": 0.2602}
+{"group": "qmm:4-bit 4096->4096", "arm": "rows 15 padded to 16", "ms": 0.2413, "min": 0.2299, "max": 0.2475}
+{"group": "qmm:4-bit 4096->4096", "arm": "rows 16", "ms": 0.2435, "min": 0.2311, "max": 0.2464}
+{"group": "qmm:4-bit 4096->4096 rows 4 against padded to 16", "arm": "difference", "elements": 16384, "differing": 16383, "max_abs": 0.002009868621826172}
+{"group": "qmm:4-bit 4096->4096 rows 8 against padded to 16", "arm": "difference", "elements": 32768, "differing": 0, "max_abs": 0.0}
+{"group": "qmm:4-bit 4096->4096 rows 12 against padded to 16", "arm": "difference", "elements": 49152, "differing": 0, "max_abs": 0.0}
+{"group": "qmm:4-bit 4096->4096 rows 15 against padded to 16", "arm": "difference", "elements": 61440, "differing": 0, "max_abs": 0.0}
+{"group": "qmm:4-bit 2816->262144", "arm": "rows 3", "ms": 3.2571, "min": 3.2181, "max": 3.2696}
+{"group": "qmm:4-bit 2816->262144", "arm": "rows 4", "ms": 3.3413, "min": 3.287, "max": 3.351}
+{"group": "qmm:4-bit 2816->262144", "arm": "rows 4 padded to 16", "ms": 4.6632, "min": 4.6333, "max": 4.6976}
+{"group": "qmm:4-bit 2816->262144", "arm": "rows 5", "ms": 3.9574, "min": 3.8719, "max": 4.1055}
+{"group": "qmm:4-bit 2816->262144", "arm": "rows 5 padded to 16", "ms": 4.65, "min": 4.6162, "max": 4.6807}
+{"group": "qmm:4-bit 2816->262144", "arm": "rows 6", "ms": 4.9268, "min": 4.8774, "max": 4.9482}
+{"group": "qmm:4-bit 2816->262144", "arm": "rows 6 padded to 16", "ms": 4.6497, "min": 4.6215, "max": 4.6924}
+{"group": "qmm:4-bit 2816->262144", "arm": "rows 7", "ms": 5.9062, "min": 5.8832, "max": 5.9222}
+{"group": "qmm:4-bit 2816->262144", "arm": "rows 7 padded to 16", "ms": 4.6519, "min": 4.6301, "max": 4.6744}
+{"group": "qmm:4-bit 2816->262144", "arm": "rows 8", "ms": 6.876, "min": 6.8706, "max": 6.8818}
+{"group": "qmm:4-bit 2816->262144", "arm": "rows 8 padded to 16", "ms": 4.6686, "min": 4.6312, "max": 4.6839}
+{"group": "qmm:4-bit 2816->262144", "arm": "rows 9", "ms": 8.3684, "min": 8.3606, "max": 8.3873}
+{"group": "qmm:4-bit 2816->262144", "arm": "rows 9 padded to 16", "ms": 4.668, "min": 4.6308, "max": 4.675}
+{"group": "qmm:4-bit 2816->262144", "arm": "rows 10", "ms": 8.4972, "min": 8.4767, "max": 8.5199}
+{"group": "qmm:4-bit 2816->262144", "arm": "rows 10 padded to 16", "ms": 4.6504, "min": 4.6223, "max": 4.6725}
+{"group": "qmm:4-bit 2816->262144", "arm": "rows 12", "ms": 10.2663, "min": 10.2297, "max": 10.2794}
+{"group": "qmm:4-bit 2816->262144", "arm": "rows 12 padded to 16", "ms": 4.6698, "min": 4.6309, "max": 4.6878}
+{"group": "qmm:4-bit 2816->262144", "arm": "rows 14", "ms": 5.2705, "min": 5.2481, "max": 5.2745}
+{"group": "qmm:4-bit 2816->262144", "arm": "rows 14 padded to 16", "ms": 4.6656, "min": 4.6505, "max": 4.6842}
+{"group": "qmm:4-bit 2816->262144", "arm": "rows 15", "ms": 5.3533, "min": 5.3451, "max": 5.3551}
+{"group": "qmm:4-bit 2816->262144", "arm": "rows 15 padded to 16", "ms": 4.6672, "min": 4.6351, "max": 4.6727}
+{"group": "qmm:4-bit 2816->262144", "arm": "rows 16", "ms": 4.6506, "min": 4.6441, "max": 4.6883}
+{"group": "qmm:4-bit 2816->262144 rows 4 against padded to 16", "arm": "difference", "elements": 1048576, "differing": 1048527, "max_abs": 0.002192974090576172}
+{"group": "qmm:4-bit 2816->262144 rows 8 against padded to 16", "arm": "difference", "elements": 2097152, "differing": 2097065, "max_abs": 0.0022840499877929688}
+{"group": "qmm:4-bit 2816->262144 rows 12 against padded to 16", "arm": "difference", "elements": 3145728, "differing": 3145609, "max_abs": 0.002208232879638672}
+{"group": "qmm:4-bit 2816->262144 rows 15 against padded to 16", "arm": "difference", "elements": 3932160, "differing": 0, "max_abs": 0.0}
+{"group": "qmm:4-bit 2816->2112", "arm": "rows 3", "ms": 0.1622, "min": 0.1418, "max": 0.1666}
+{"group": "qmm:4-bit 2816->2112", "arm": "rows 4", "ms": 0.1561, "min": 0.1403, "max": 0.1853}
+{"group": "qmm:4-bit 2816->2112", "arm": "rows 4 padded to 16", "ms": 0.1878, "min": 0.1574, "max": 0.2042}
+{"group": "qmm:4-bit 2816->2112", "arm": "rows 5", "ms": 0.1664, "min": 0.1495, "max": 0.177}
+{"group": "qmm:4-bit 2816->2112", "arm": "rows 5 padded to 16", "ms": 0.1865, "min": 0.1567, "max": 0.1887}
+{"group": "qmm:4-bit 2816->2112", "arm": "rows 6", "ms": 0.172, "min": 0.1648, "max": 0.1844}
+{"group": "qmm:4-bit 2816->2112", "arm": "rows 6 padded to 16", "ms": 0.188, "min": 0.1782, "max": 0.1998}
+{"group": "qmm:4-bit 2816->2112", "arm": "rows 7", "ms": 0.1741, "min": 0.166, "max": 0.1875}
+{"group": "qmm:4-bit 2816->2112", "arm": "rows 7 padded to 16", "ms": 0.1877, "min": 0.1768, "max": 0.1897}
+{"group": "qmm:4-bit 2816->2112", "arm": "rows 8", "ms": 0.1887, "min": 0.1876, "max": 0.1968}
+{"group": "qmm:4-bit 2816->2112", "arm": "rows 8 padded to 16", "ms": 0.189, "min": 0.1812, "max": 0.1957}
+{"group": "qmm:4-bit 2816->2112", "arm": "rows 9", "ms": 0.1903, "min": 0.1891, "max": 0.2046}
+{"group": "qmm:4-bit 2816->2112", "arm": "rows 9 padded to 16", "ms": 0.195, "min": 0.1793, "max": 0.2011}
+{"group": "qmm:4-bit 2816->2112", "arm": "rows 10", "ms": 0.1915, "min": 0.1848, "max": 0.2068}
+{"group": "qmm:4-bit 2816->2112", "arm": "rows 10 padded to 16", "ms": 0.1883, "min": 0.1751, "max": 0.1908}
+{"group": "qmm:4-bit 2816->2112", "arm": "rows 12", "ms": 0.1914, "min": 0.1895, "max": 0.1925}
+{"group": "qmm:4-bit 2816->2112", "arm": "rows 12 padded to 16", "ms": 0.1876, "min": 0.182, "max": 0.1909}
+{"group": "qmm:4-bit 2816->2112", "arm": "rows 14", "ms": 0.1948, "min": 0.1872, "max": 0.1985}
+{"group": "qmm:4-bit 2816->2112", "arm": "rows 14 padded to 16", "ms": 0.1873, "min": 0.1864, "max": 0.1889}
+{"group": "qmm:4-bit 2816->2112", "arm": "rows 15", "ms": 0.1964, "min": 0.1938, "max": 0.2082}
+{"group": "qmm:4-bit 2816->2112", "arm": "rows 15 padded to 16", "ms": 0.1886, "min": 0.188, "max": 0.2008}
+{"group": "qmm:4-bit 2816->2112", "arm": "rows 16", "ms": 0.1856, "min": 0.1836, "max": 0.2002}
+{"group": "qmm:4-bit 2816->2112 rows 4 against padded to 16", "arm": "difference", "elements": 8448, "differing": 8448, "max_abs": 0.0018472671508789062}
+{"group": "qmm:4-bit 2816->2112 rows 8 against padded to 16", "arm": "difference", "elements": 16896, "differing": 0, "max_abs": 0.0}
+{"group": "qmm:4-bit 2816->2112 rows 12 against padded to 16", "arm": "difference", "elements": 25344, "differing": 0, "max_abs": 0.0}
+{"group": "qmm:4-bit 2816->2112 rows 15 against padded to 16", "arm": "difference", "elements": 31680, "differing": 0, "max_abs": 0.0}
