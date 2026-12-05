@@ -3,7 +3,9 @@
 //!
 //! Written from mlx-vlm 0.8.3 (MIT license, https://github.com/Blaizzy/mlx-vlm):
 //! `mlx_vlm/models/gemma4/vision.py` and `gemma4.py` (`MultimodalEmbedder`), the same operations
-//! in the same order and element types, but for one: the attention. mlx-vlm pads the heads with
+//! in the same order and element types, but for two. The norms of queries, keys and values, which
+//! mlx-vlm computes in float32 from element-wise operations, go through MLX's RMS norm kernel in
+//! float32. And the attention: mlx-vlm pads the heads with
 //! zeros to a width it knows MLX has a kernel for and passes a mask of zeros; here the heads go to
 //! MLX's attention as they are, with no mask, and MLX picks the kernel. On GPUs with neural
 //! accelerators (Apple M5 and later) that is its kernel for them, with the heads padded to 96
@@ -89,17 +91,14 @@ impl VisionConfig {
     }
 }
 
-/// RMS normalization computed in float32 from the element-wise operations, as mlx-vlm's
-/// `VisionRMSNorm` does it (not the fused kernel), with an optional weight.
+/// RMS normalization in float32 with an optional weight, back in the element type of `x`: what
+/// mlx-vlm's `VisionRMSNorm` computes from element-wise operations, here through MLX's kernel for
+/// it on the float32 input. The kernel sums the squares in another order, so an element in some
+/// hundreds of thousands lands one step of the element type away.
 fn precise_rms_norm(x: &Array, weight: Option<&Array>, eps: f32) -> Result<Array> {
     let dtype = x.dtype().ok_or_else(|| Error::new("a norm of an array without an element type"))?;
-    let x = x.astype(Dtype::Float32)?;
-    let variance = x.power(&Array::scalar(2.0f32)?)?.mean(Some(-1), true)?;
-    let mut normed = x.mul(&variance.add(&Array::scalar(eps)?)?.rsqrt()?)?;
-    if let Some(weight) = weight {
-        normed = normed.mul(&weight.astype(Dtype::Float32)?)?;
-    }
-    normed.astype(dtype)
+    let weight = weight.map(|weight| weight.astype(Dtype::Float32)).transpose()?;
+    rms_norm(&x.astype(Dtype::Float32)?, weight.as_ref(), eps)?.astype(dtype)
 }
 
 /// `[-x2, x1]` for the halves `x1, x2` of the last axis.

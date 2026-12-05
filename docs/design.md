@@ -1672,6 +1672,11 @@ by 10's upgrade job).
     change in that session; met there, to be repeated at full power. The tower's embeddings
     differ from mlx-vlm's by rounding since, and all three answers of the gate part from
     mlx-vlm's at ties (two before): it passes under milestone 4's rule.
+  - Gemma 4, the tower's norms of queries, keys and values (81 a picture) through MLX's RMS norm
+    kernel on their float32 cast instead of element-wise operations: workload 5's time to first
+    token at full power 672.3 and 671.1 ms against the Swift server's 703.6 and 704.9, 0.956 and
+    0.952 times, from 700.6 and 699.6 ms (0.996 and 0.992 times) before in that session. The gate
+    passes under milestone 4's rule, two answers equal and the first parting at a tie.
   - Not done: Gemma 4 (workload 5 and its gate) on the second machine.
 
 The order is the order of dependence: 9's paged kernel is written with 8a and its batched RoPE is
