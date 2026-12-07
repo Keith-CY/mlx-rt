@@ -1375,13 +1375,68 @@ is 1.15 ×. Turn 4's first token comes after 137 ms against main's 156 (mlx-lm 1
 or without lone steps; the cold prompt of workload 4 is read 8 % sooner with them and 4 %
 without. Workload 2 was not run in this session. Main's later changes (the third memory pass
 among them) were merged into this one after it; that head passes the batcher's, the paged
-cache's and serve's tests on this machine and has not been measured.
+cache's and serve's tests on this machine and was not measured on it again. It was measured on
+the first machine, [below](#the-head-after-mains-third-memory-pass-on-the-first-machine).
 
 The gate on this machine, for the build and for it with `--alone-step-ms 0`
 ([`rule-gate.json`](bench/prefill/m3-ultra/rule-gate.json),
 [`rule-gate-alone-0.json`](bench/prefill/m3-ultra/rule-gate-alone-0.json)): the three answers
 are, character for character, those main gave in the same session, two of them mlx-lm's and
 one parting from it at its 10th token as before.
+
+### The head after main's third memory pass, on the first machine
+
+This change with main at 65524c6 merged into it (e22ec58) against main at 65524c6, on the Apple
+M6 32 GB at full power: with the third memory pass MLX's cache is sized by the largest step, and
+a lone step is a larger step. Three holds of the machine in one session, five runs an arm, the
+two builds in turn and in the opposite order in the second round. In the first two holds each
+server ran workload 1, then workload 3, then workload 4, so that workload 3 came after a prompt
+read in lone steps; in the third it ran workload 3 only
+([`m6/merged-*.json`](bench/prefill/m6/)):
+
+| Measure | main | this change |
+|---|---:|---:|
+| 1. prefill of 4096 tokens, tok/s (median), two rounds | 1190, 1084 | 1117, 1118 |
+| 1. prefill, the first run and the fifth | 1190, 1192; 1163, 1069 | 1188, 1112; 1185, 1104 |
+| 1. decode, tok/s (median) | 31.8, 31.2 | 31.4, 31.4 |
+| 3 after 1. 8 clients, output tok/s (median) | 109.2, 102.9 | 105.7, 105.3 |
+| 3 after 1. 8 clients, time per output token, ms (p95) | 46.0, 46.6 | 46.1, 46.1 |
+| 3 after 1. peak footprint at 8 clients, GiB | 7.10, 6.86 | 7.12, 6.86 |
+| 3 after 1. the largest step, GiB | 0.69, 0.60 | 0.89, 0.89 |
+| 3 after 1. MLX's cache at the most, GiB | 0.70, 0.62 | 0.91, 0.90 |
+| 3 after 1. MLX's peak, GiB | 6.82, 6.69 | 6.75, 6.75 |
+| 3 alone. 8 clients, output tok/s (median) | 101.0, 103.2 | 103.1, 103.9 |
+| 3 alone. 8 clients, time per output token, ms (p95) | 47.7, 46.5 | 47.3, 46.8 |
+| 3 alone. peak footprint at 8 clients, GiB | 6.93, 6.89 | 6.99, 7.10 |
+| 3 alone. the largest step, GiB | 0.60, 0.60 | 0.72, 0.72 |
+| 3 alone. MLX's cache at the most, GiB | 0.62, 0.62 | 0.72, 0.72 |
+| 3 alone. MLX's peak, GiB | 6.69, 6.69 | 6.75, 6.75 |
+| 4. turn 4 time to first token, ms (median) | 132.7, 133.1 | 123.3, 123.1 |
+| 4. cold time to first token, ms (median) | 2081, 2187 | 2169, 2161 |
+
+The largest step is larger with this change: 0.89 GiB against 0.60 to 0.69 once a prompt has
+been read in lone steps, 0.72 against 0.60 in a server that ran workload 3 only, and MLX's
+cache, sized by it, holds 0.10 to 0.28 GiB more at the most. The peak footprint at 8 clients
+does not follow it after workload 1 (7.12 and 6.86 GiB against 7.10 and 6.86), and in the
+server with workload 3 only it read 0.06 and 0.21 GiB over main's (6.99 and 7.10 against 6.93
+and 6.89), inside the 6.86 to 7.10 GiB main itself read in its four arms of this session. The
+pools, the snapshots and what the budget held are the same in all eight arms. After workload
+4's conversation alone, two conversations a server
+([`merged-resume-*.json`](bench/prefill/m6/)), the largest step was 0.88 GiB against 0.38 and
+MLX's peak 6.56 GiB against 6.06: a server that reads long prompts one at a time takes about
+half a GiB more at the most with this change than without. How much of that is the lone
+steps and how much the yield points sending ahead (the step is larger in the server that ran
+workload 3 only, too) was not separated: `--alone-step-ms 0` was not run in this session.
+
+Tokens per second at 8 clients, 105.7, 105.3, 103.1 and 103.9 against main's 109.2, 102.9,
+101.0 and 103.2, and the time per output token at the 95th percentile, 46.1 to 47.3 ms against
+46.0 to 47.7, are inside main's spread. Workload 1's prefill fell from the first run to the
+fifth in both of this change's rounds and in main's second, as in the sessions above, and
+main's first round held 1190; the medians do not order the two builds. Turn 4's first token
+comes after 123 ms against 133, with 2336 of its 2436 tokens found cached by both. The gate's
+three answers are main's of the same session
+([`merged-gate.json`](bench/prefill/m6/merged-gate.json),
+[`merged-gate-main.json`](bench/prefill/m6/merged-gate-main.json)).
 
 ## Peak memory, third pass: MLX's cache sized by the steps, snapshots bounded, keys and values in 8 bits
 
@@ -2097,6 +2152,12 @@ vocabulary's spelling, which the harness does not find in the answer's text.
 - Workload 2 on the M3 Ultra with the first-piece rule (workloads 1, 3 and 4 and the gate are
   measured with it), and why workload 1's prefill drifts within a round on the M6 in some
   rounds.
+- The batcher's largest step is larger with lone steps and yield points sending ahead (0.89 GiB
+  against 0.60 to 0.69 on the M6), and MLX's cache is sized by it: about half a GiB more at
+  MLX's peak for a server that reads long prompts one at a time, not seen in the peak footprint
+  at 8 clients. Which of the two it is, whether to size the cache by the steps that are not
+  lone, and the same on the M3 Ultra, which has not run this change since main's third memory
+  pass was merged into it: not tried.
 - Tokens per second at 8 clients between sessions: the same code read 107.5 tok/s in one session
   and 104.0 in another, mlx-lm 93.0 and 92.8; the threshold, 1.15 ×, lies between them. Within
   one later session main read 107.2, 107.0, 104.3, 103.0 and 104.3 tok/s in five runs of workload
