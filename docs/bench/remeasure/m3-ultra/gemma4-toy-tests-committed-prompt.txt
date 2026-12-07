@@ -1,0 +1,94 @@
+test a_prompt_in_pieces_matches_mlx_lm ... FAILED
+test bfloat16_matches_mlx_lm ... FAILED
+test float32_matches_mlx_lm ... FAILED
+text_f32.safetensors: scores within 3.205256
+text_f32.safetensors: scores off by 3.205256 (allowed 0.0001)
+text_bf16.safetensors: scores within 4.3125
+text_bf16.safetensors: scores off by 4.3125 (allowed 0.5)
+text_f32.safetensors: scores within 3.072868
+text_f32.safetensors: scores off by 3.072868 (allowed 0.0001)
+test result: FAILED. 0 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.19s
+test a_prompt_in_pieces_matches_mlx_lm ... FAILED
+test bfloat16_matches_mlx_lm ... FAILED
+test float32_matches_mlx_lm ... FAILED
+text_f32.safetensors: scores within 3.384675
+text_f32.safetensors: scores off by 3.384675 (allowed 0.0001)
+text_bf16.safetensors: scores within 3.5546875
+text_bf16.safetensors: scores off by 3.5546875 (allowed 0.5)
+text_f32.safetensors: scores within 3.072868
+text_f32.safetensors: scores off by 3.072868 (allowed 0.0001)
+test result: FAILED. 0 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.19s
+test a_prompt_in_pieces_matches_mlx_lm ... FAILED
+test bfloat16_matches_mlx_lm ... FAILED
+test float32_matches_mlx_lm ... FAILED
+text_f32.safetensors: scores within 3.384675
+text_f32.safetensors: scores off by 3.384675 (allowed 0.0001)
+text_bf16.safetensors: scores within 3.5546875
+text_bf16.safetensors: scores off by 3.5546875 (allowed 0.5)
+text_f32.safetensors: scores within 3.072868
+text_f32.safetensors: scores off by 3.072868 (allowed 0.0001)
+test result: FAILED. 0 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.20s
+test a_prompt_in_pieces_matches_mlx_lm ... FAILED
+test bfloat16_matches_mlx_lm ... FAILED
+test float32_matches_mlx_lm ... FAILED
+text_f32.safetensors: scores within 3.205256
+text_f32.safetensors: scores off by 3.205256 (allowed 0.0001)
+text_bf16.safetensors: scores within 3.5546875
+text_bf16.safetensors: scores off by 3.5546875 (allowed 0.5)
+text_f32.safetensors: scores within 3.072868
+text_f32.safetensors: scores off by 3.072868 (allowed 0.0001)
+test result: FAILED. 0 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.19s
+test a_prompt_in_pieces_matches_mlx_lm ... FAILED
+test bfloat16_matches_mlx_lm ... FAILED
+test float32_matches_mlx_lm ... FAILED
+text_f32.safetensors: scores within 3.384675
+text_f32.safetensors: scores off by 3.384675 (allowed 0.0001)
+text_bf16.safetensors: scores within 3.5546875
+text_bf16.safetensors: scores off by 3.5546875 (allowed 0.5)
+text_f32.safetensors: scores within 3.072868
+text_f32.safetensors: scores off by 3.072868 (allowed 0.0001)
+test result: FAILED. 0 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.19s
+test a_prompt_in_pieces_matches_mlx_lm ... FAILED
+test bfloat16_matches_mlx_lm ... FAILED
+test float32_matches_mlx_lm ... FAILED
+text_f32.safetensors: scores within 3.3626375
+text_f32.safetensors: scores off by 3.3626375 (allowed 0.0001)
+text_bf16.safetensors: scores within 3.5546875
+text_bf16.safetensors: scores off by 3.5546875 (allowed 0.5)
+text_f32.safetensors: scores within 3.072868
+text_f32.safetensors: scores off by 3.072868 (allowed 0.0001)
+test result: FAILED. 0 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.19s
+test a_prompt_in_pieces_matches_mlx_lm ... FAILED
+test bfloat16_matches_mlx_lm ... FAILED
+test float32_matches_mlx_lm ... FAILED
+text_f32.safetensors: scores within 2.6480298
+text_f32.safetensors: scores off by 2.6480298 (allowed 0.0001)
+text_bf16.safetensors: scores within 3.5546875
+text_bf16.safetensors: scores off by 3.5546875 (allowed 0.5)
+text_f32.safetensors: scores within 3.072868
+text_f32.safetensors: scores off by 3.072868 (allowed 0.0001)
+test result: FAILED. 0 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.19s
+test a_prompt_in_pieces_matches_mlx_lm ... FAILED
+test bfloat16_matches_mlx_lm ... FAILED
+test float32_matches_mlx_lm ... ok
+text_f32.safetensors: scores within 3.384675
+text_f32.safetensors: scores off by 3.384675 (allowed 0.0001)
+text_bf16.safetensors: scores within 3.5546875
+text_bf16.safetensors: scores off by 3.5546875 (allowed 0.5)
+test result: FAILED. 1 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.19s
+test a_prompt_in_pieces_matches_mlx_lm ... FAILED
+test bfloat16_matches_mlx_lm ... FAILED
+test float32_matches_mlx_lm ... ok
+text_f32.safetensors: scores within 2.6480298
+text_f32.safetensors: scores off by 2.6480298 (allowed 0.0001)
+text_bf16.safetensors: scores within 3.5546875
+text_bf16.safetensors: scores off by 3.5546875 (allowed 0.5)
+test result: FAILED. 1 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.19s
+test a_prompt_in_pieces_matches_mlx_lm ... FAILED
+test bfloat16_matches_mlx_lm ... FAILED
+test float32_matches_mlx_lm ... ok
+text_f32.safetensors: scores within 3.384675
+text_f32.safetensors: scores off by 3.384675 (allowed 0.0001)
+text_bf16.safetensors: scores within 3.5546875
+text_bf16.safetensors: scores off by 3.5546875 (allowed 0.5)
+test result: FAILED. 1 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.19s

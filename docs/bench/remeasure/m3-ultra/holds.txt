@@ -1,0 +1,201 @@
+# Names with a directory are files of ../../prefill/m3-ultra/ and ../../kernel-paths/; the others are files here. The probes of the first hold (but the two of kernel-paths) and of holds h0b and h0c, toy models in MLX's Python package, are not published.
+# A load line is the machine's three load averages at that moment; other users' programs ran on it throughout.
+2026-12-06 18:09:18 hold h0 start
+  load: 4.22 5.07 5.22
+18:09:48 toy tests alone done
+18:10:28 toy tests beside our own load done
+18:10:35 sort-probe rc=0
+18:10:37 kernel-paths/m3-ultra-split rc=0
+18:10:51 kernel-paths/m3-ultra-ops rc=0
+  load: 4.15 4.92 5.15
+2026-12-06 18:10:51 hold h0 end
+2026-12-06 20:02:07 hold h0b start
+  load: 4.06 4.06 3.86
+20:02:13 sdpa probe rc=0
+  load: 4.14 4.08 3.87
+2026-12-06 20:02:13 hold h0b end
+2026-12-06 20:02:19 hold h1 start
+  load: 4.28 4.11 3.88
+20:02:19 gate-main start
+20:02:26 gate-main rc=0
+20:02:26 main-workloads-1-2-3 start
+20:05:51 main-workloads-1-2-3 rc=0
+  load: 3.67 3.86 3.81
+20:05:51 workload-1-round-1-mlx-lm start
+20:06:27 workload-1-round-1-mlx-lm rc=0
+  load: 3.43 3.78 3.78
+20:06:27 workload-4-round-1-main start
+20:06:59 workload-4-round-1-main rc=0
+  load: 3.24 3.70 3.75
+20:06:59 resume-main start
+20:07:08 resume-main rc=0
+20:07:08 workload-4-round-1-mlx-lm start
+20:07:41 workload-4-round-1-mlx-lm rc=0
+  load: 3.48 3.70 3.75
+20:07:41 workload-4-round-2-mlx-lm start
+20:08:14 workload-4-round-2-mlx-lm rc=0
+  load: 3.27 3.63 3.72
+20:08:14 workload-4-round-2-main start
+20:08:46 workload-4-round-2-main rc=0
+  load: 2.95 3.50 3.67
+20:08:46 workload-1-round-2-mlx-lm start
+20:09:22 workload-1-round-2-mlx-lm rc=0
+  load: 2.97 3.43 3.63
+20:09:22 workload-1-round-2-main start
+20:09:57 workload-1-round-2-main rc=0
+  load: 3.42 3.49 3.65
+  load: 3.42 3.49 3.65
+2026-12-06 20:09:57 hold h1 end
+2026-12-06 20:10:13 hold h0c start
+  load: 3.52 3.51 3.65
+20:10:14 operations-probe rc=0
+  load: 3.52 3.51 3.65
+2026-12-06 20:10:14 hold h0c end
+2026-12-06 20:10:20 hold h2 start
+  load: 3.36 3.48 3.64
+20:10:21 prefill/m3-ultra/rule-w1-main-1 start
+20:10:56 prefill/m3-ultra/rule-w1-main-1 rc=0
+  load: 3.53 3.50 3.64
+20:10:56 prefill/m3-ultra/rule-w1-first-piece-1 start
+20:11:30 prefill/m3-ultra/rule-w1-first-piece-1 rc=0
+  load: 3.86 3.59 3.67
+20:11:30 prefill/m3-ultra/rule-w1-alone-0-1 start
+20:12:04 prefill/m3-ultra/rule-w1-alone-0-1 rc=0
+  load: 3.81 3.59 3.66
+20:12:04 prefill/m3-ultra/rule-w1-mlx-lm-1 start
+20:12:42 prefill/m3-ultra/rule-w1-mlx-lm-1 rc=0
+  load: 3.74 3.60 3.66
+20:12:42 prefill/m3-ultra/rule-w1-mlx-lm-2 start
+20:13:20 prefill/m3-ultra/rule-w1-mlx-lm-2 rc=0
+  load: 5.35 4.02 3.81
+20:13:20 prefill/m3-ultra/rule-w1-alone-0-2 start
+20:13:54 prefill/m3-ultra/rule-w1-alone-0-2 rc=0
+  load: 4.77 4.02 3.82
+20:13:54 prefill/m3-ultra/rule-w1-first-piece-2 start
+20:14:27 prefill/m3-ultra/rule-w1-first-piece-2 rc=0
+  load: 4.49 4.03 3.83
+20:14:27 prefill/m3-ultra/rule-w1-main-2 start
+20:15:01 prefill/m3-ultra/rule-w1-main-2 rc=0
+  load: 3.70 3.89 3.79
+20:15:01 prefill/m3-ultra/rule-gate start
+20:15:06 prefill/m3-ultra/rule-gate rc=0
+20:15:06 prefill/m3-ultra/rule-gate-alone-0 start
+20:15:11 prefill/m3-ultra/rule-gate-alone-0 rc=0
+  load: 3.73 3.90 3.79
+2026-12-06 20:15:11 hold h2 end
+2026-12-06 20:15:45 hold h0d start
+  load: 3.43 3.82 3.77
+20:15:49 gemma4-toy-tests-in-range-prompt, gemma4-toy-tests-committed-prompt rc=0
+  load: 3.23 3.77 3.75
+2026-12-06 20:15:50 hold h0d end
+2026-12-06 20:16:15 hold h3 start
+  load: 2.87 3.65 3.71
+20:16:15 prefill/m3-ultra/rule-w34-main-1 start
+20:18:41 prefill/m3-ultra/rule-w34-main-1 rc=0
+  load: 3.11 3.49 3.63
+20:18:41 prefill/m3-ultra/rule-w34-first-piece-1 start
+20:21:00 prefill/m3-ultra/rule-w34-first-piece-1 rc=0
+  load: 3.27 3.48 3.61
+20:21:00 prefill/m3-ultra/rule-w34-alone-0-1 start
+20:23:19 prefill/m3-ultra/rule-w34-alone-0-1 rc=0
+  load: 3.30 3.38 3.54
+20:23:19 prefill/m3-ultra/rule-w34-mlx-lm-1 start
+20:25:39 prefill/m3-ultra/rule-w34-mlx-lm-1 rc=0
+  load: 3.01 3.22 3.45
+  load: 3.01 3.22 3.45
+2026-12-06 20:25:40 hold h3 end
+2026-12-06 20:26:05 hold h4 start
+  load: 3.61 3.34 3.49
+20:26:05 prefill/m3-ultra/rule-w34-mlx-lm-2 start
+20:28:26 prefill/m3-ultra/rule-w34-mlx-lm-2 rc=0
+  load: 3.25 3.40 3.50
+20:28:26 prefill/m3-ultra/rule-w34-alone-0-2 start
+20:30:45 prefill/m3-ultra/rule-w34-alone-0-2 rc=0
+  load: 2.61 3.09 3.35
+20:30:45 prefill/m3-ultra/rule-w34-first-piece-2 start
+20:33:03 prefill/m3-ultra/rule-w34-first-piece-2 rc=0
+  load: 2.94 3.11 3.32
+20:33:03 prefill/m3-ultra/rule-w34-main-2 start
+20:35:29 prefill/m3-ultra/rule-w34-main-2 rc=0
+  load: 2.72 3.01 3.25
+  load: 2.72 3.01 3.25
+2026-12-06 20:35:29 hold h4 end
+2026-12-06 20:35:55 hold h5 start
+  load: 2.48 2.93 3.22
+20:35:55 memory-round-1-before-third start
+20:37:51 memory-round-1-before-third rc=0
+  load: 3.71 3.24 3.30
+20:37:51 memory-round-1-main start
+20:39:46 memory-round-1-main rc=0
+  load: 3.62 3.37 3.34
+20:39:46 memory-round-1-main-snapshot-0.1 start
+20:41:41 memory-round-1-main-snapshot-0.1 rc=0
+  load: 3.16 3.24 3.29
+20:41:41 memory-round-1-main-snapshot-0 start
+20:43:37 memory-round-1-main-snapshot-0 rc=0
+  load: 4.33 3.49 3.37
+20:43:37 workload-4-before-third start
+20:44:09 workload-4-before-third rc=0
+  load: 3.70 3.41 3.34
+20:44:09 resume-before-third start
+20:44:17 resume-before-third rc=0
+20:44:17 workload-4-main-snapshot-0.1 start
+20:44:49 workload-4-main-snapshot-0.1 rc=0
+  load: 3.55 3.39 3.33
+20:44:49 resume-main-snapshot-0.1 start
+20:44:58 resume-main-snapshot-0.1 rc=0
+20:44:58 workload-4-main-snapshot-0 start
+20:45:59 workload-4-main-snapshot-0 rc=0
+  load: 2.71 3.17 3.25
+20:45:59 resume-main-snapshot-0 start
+20:46:19 resume-main-snapshot-0 rc=0
+20:46:19 workload-4-main start
+20:46:51 workload-4-main rc=0
+  load: 3.19 3.24 3.27
+  load: 3.19 3.24 3.27
+2026-12-06 20:46:51 hold h5 end
+2026-12-06 20:47:17 hold h6 start
+  load: 2.80 3.14 3.24
+20:47:17 memory-round-2-main-snapshot-0 start
+20:49:12 memory-round-2-main-snapshot-0 rc=0
+  load: 3.42 3.19 3.24
+20:49:12 memory-round-2-main-snapshot-0.1 start
+20:51:07 memory-round-2-main-snapshot-0.1 rc=0
+  load: 2.65 3.03 3.17
+20:51:07 memory-round-2-main start
+20:53:03 memory-round-2-main rc=0
+  load: 2.77 2.90 3.09
+20:53:03 memory-round-2-before-third start
+20:54:58 memory-round-2-before-third rc=0
+  load: 3.73 3.30 3.23
+  load: 3.73 3.30 3.23
+2026-12-06 20:54:58 hold h6 end
+2026-12-06 20:55:24 hold h7 start
+  load: 3.66 3.33 3.24
+20:55:24 gemma4-check start
+gemma4-check rc=1
+gemma4-check-before-norms rc=1
+20:55:31 gemma4-gate start
+20:55:48 gemma4-gate rc=0
+20:55:48 gemma4-round-1-main start
+20:55:56 gemma4-round-1-main rc=0
+  load: 3.54 3.33 3.24
+20:55:56 gemma4-round-1-before-norms start
+20:56:03 gemma4-round-1-before-norms rc=0
+  load: 3.65 3.35 3.25
+20:56:03 gemma4-round-2-before-norms start
+20:56:10 gemma4-round-2-before-norms rc=0
+  load: 3.68 3.37 3.26
+20:56:10 gemma4-round-2-main start
+20:56:17 gemma4-round-2-main rc=0
+  load: 3.57 3.35 3.25
+  load: 3.57 3.35 3.25
+2026-12-06 20:56:18 hold h7 end
+2026-12-06 20:57:27 hold h8 start
+  load: 3.08 3.23 3.21
+20:57:33 gemma4-reference-this-machine rc=0
+gemma4-check-own-reference rc=1
+gemma4-check-before-norms-own-reference rc=1
+gemma4-check-again rc=1
+  load: 3.55 3.33 3.24
+2026-12-06 20:57:40 hold h8 end

@@ -1,0 +1,6 @@
+DeviceType.cpu 0 row 2364 of a table of 256: sum of magnitudes 0.0 first [0.0, 0.0, 0.0, 0.0]
+DeviceType.cpu 1 row 2364 of a table of 256: sum of magnitudes 0.0 first [0.0, 0.0, 0.0, 0.0]
+DeviceType.cpu 2 row 2364 of a table of 256: sum of magnitudes 0.0 first [0.0, 0.0, 0.0, 0.0]
+DeviceType.gpu 0 row 2364 of a table of 256: sum of magnitudes 0.0 first [0.0, 0.0, 0.0, 0.0]
+DeviceType.gpu 1 row 2364 of a table of 256: sum of magnitudes 0.0 first [0.0, 0.0, 0.0, 0.0]
+DeviceType.gpu 2 row 2364 of a table of 256: sum of magnitudes 0.0 first [0.0, 0.0, 0.0, 0.0]

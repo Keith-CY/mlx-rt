@@ -1,0 +1,3 @@
+chinese 24 '<|channel>thought\n\n*   Topic: The Great Wall (长城).\n*   Constraint: Exactly three sentences (用三句话介绍).\n*   Language' {'a token at a time': 0.53125, '4 at a time': 0.4375, 'a batch of two': 0.65625}
+english 27 '<|channel>thought\n*   Question: "Why is the sky blue?"\n    *   Constraint: "Answer in one sentence."\n\n    *   The phenomenon' {'a token at a time': 0.625, '4 at a time': 0.515625, 'a batch of two': 1.25}
+list 31 '<|channel>thought\n*   Topic: Animals that live in the ocean.\n    *   Quantity: Five animals.\n    *   Format: Each with one' {'a token at a time': 0.375, '4 at a time': 0.671875, 'a batch of two': 0.546875}

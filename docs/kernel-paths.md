@@ -20,9 +20,9 @@ MLX is 0.32.5 (`vendor/mlx`, cfc675e); file names below are under `mlx/backend/m
 they say otherwise. The machines are an Apple M6 32 GB (GPU architecture `applegpu_g18g`:
 generation 18, the base class) and an Apple M3 Ultra 256 GB (`applegpu_g15d`: generation 15, the
 Ultra class). MLX reads the generation and the class from that string, and both take part in its
-choices. The paths on the M6 were checked by timing (section 3); those on the M3 Ultra are read
-from the source and were not timed: its GPU was taken while this was written (what is left to
-measure there is at the end of section 3).
+choices. The paths on the M6 were checked by timing (section 3). Those on the M3 Ultra were read
+from the source when this was written, its GPU being taken, and the operations were timed there
+afterwards, on 2026-12-06: what that found, and what it corrects, is at the end of section 3.
 
 ## 1. MLX's fast paths and their conditions
 
@@ -211,20 +211,24 @@ Gains are for the Apple M6 32 GB at full power (`pmset`: `lowpowermode 0`) unles
 otherwise. "Measured" is a timing of this audit; "estimated" is a measured time of the operation
 times the number of calls, not a timing of a whole request. A change that moves an operation to
 another kernel changes the rounding of its sums, so it needs the correctness gate under
-milestone 4's rule; "exact" means bit for bit the same numbers. Nothing was timed on the Apple
-M3 Ultra 256 GB: its column is read from the source, or says what serve was seen to do there.
+milestone 4's rule; "exact" means bit for bit the same numbers. The column of the Apple M3 Ultra
+256 GB was read from the source, or said what serve was seen to do there; where it says
+"measured", the operation was timed there afterwards
+([Measured on the Apple M3 Ultra 256 GB](#measured-on-the-apple-m3-ultra-256-gb)). Nothing of
+this audit was tried in serve on that machine but candidate 1.
 
 | # | Operation, and where | Path now | Faster path, and its condition | Gain, Apple M6 32 GB | Gain, Apple M3 Ultra 256 GB | Answers | Status |
 |---:|---|---|---|---|---|---|---|
-| 1 | The norms of queries, keys and values in Gemma 4's tower, 81 a picture (`precise_rms_norm`, `examples/gemma4/src/vision.rs`) | MLX's RMS norm kernel on the float32 cast, one kernel and two casts, since the change was merged (before: 8 or 9 element-wise kernels in float32) | taken | measured: 0.82 to 0.42 ms a norm; workload 5's time to first token 700.6 to 672.3 ms and 699.6 to 671.1 ms (28 ms, 4.0 %) | not measured; the same change (fewer kernels, no choice by GPU) | rounding: 5 of 2,757,888 elements of a norm, by one bfloat16 step. The image gate passes under milestone 4's rule (two answers equal, one parting at a tie) | merged (pull request #53). Main measured again at full power: 700.7 to 671.5 ms and 699.8 to 673.7 ms, the gate the same |
-| 2 | Attention over a piece of a prompt of 128 to 511 tokens, heads of 256: Qwen3.5's 8 attention layers, Gemma 4's 25 sliding-window layers (`fast::scaled_dot_product_attention`, from `gathered` in `serve/cache.rs`) | unfused below 512 queries (MLX's choice) | the fused kernel for the neural accelerators, asked for with `force_fused` | measured: the call 1.14 to 1.7 times faster (first table below). In serve, workload 1's prefill: +0.2, +1.2 and +0.9 % in three rounds whose own medians move by 2 % | none: that GPU has no such kernel | rounding (most elements, by at most 0.004); the gate's three answers were the same with and without | measured, not proposed: the gain in serve is within the spread, and the open change that reads a prompt in longer pieces (512 tokens and more) gets this kernel from MLX itself |
-| 3 | The same, heads of 512: Gemma 4's 5 global layers | unfused below about 2000 queries | the same kernel with `force_fused`, 128 to 1024 queries | measured: the call 1.2 to 1.8 times faster; estimated 1.4 ms of workload 5's prompt (5 layers at 344 tokens), 6 ms a piece of 1024 tokens | none | rounding | listed |
-| 4 | A pass of a number of tokens that is not a multiple of 32: the quantized products of every layer (`Linear::forward`) | MLX's matrix kernels work on tiles of 32 rows: 97 rows cost what 128 do | by the caller only: lengths that are multiples of 32. The batcher's pieces are (units of 128); what is left over is the last piece of a prompt and the pass of a resumed turn, whose length is given. Splitting the rows after the last full tile off to the few-row kernel does not pay: the extra call costs more than the tile on the M6 | measured: a pass of 96 tokens after 2340 takes 111.5 ms, of 97 121.1, of 128 130.4, of 129 158.0, of 132 157.7; all of the steps are in the layers' quantized products. A product of 100 rows as 96 and 4: 0.80 to 1.01 ms (4096 to 12288), slower | seen in serve: 117 to 125 ms for passes of 82 and 91 tokens, 152 to 155 ms for 100; the split was not measured there | exact for other lengths; rounding for a split | not a fault of the call: listed, with the split to measure on the M3 Ultra |
-| 5 | The mask of a sliding-window layer whose window does not bind: the context is shorter than the window (`gathered`: a bool array) | the fused kernel reads the mask as an array | the causal flag: no mask to read | measured: 0.53 to 0.36 ms a call at 512 queries and keys, 0.92 to 0.72 at 512 over 1024; none below 512 queries (unfused either way). Estimated 4 to 5 ms a piece of 512 tokens or more, for the pieces inside the first 1024 tokens | none (unfused either way) | exact: 0 elements differ at 344, 512 and 1024 tokens | listed |
+| 1 | The norms of queries, keys and values in Gemma 4's tower, 81 a picture (`precise_rms_norm`, `examples/gemma4/src/vision.rs`) | MLX's RMS norm kernel on the float32 cast, one kernel and two casts, since the change was merged (before: 8 or 9 element-wise kernels in float32) | taken | measured: 0.82 to 0.42 ms a norm; workload 5's time to first token 700.6 to 672.3 ms and 699.6 to 671.1 ms (28 ms, 4.0 %) | measured: 0.38 to 0.30 ms a norm, and no gain in the request: workload 5's time to first token 520.8 to 520.3 ms and 520.9 to 520.6 ms | rounding: 5 of 2,757,888 elements of a norm, by one bfloat16 step (13 on the M3 Ultra). The image gate passes under milestone 4's rule (two answers equal, one parting at a tie; on the M3 Ultra all three equal) | merged (pull request #53). Main measured again at full power: 700.7 to 671.5 ms and 699.8 to 673.7 ms, the gate the same |
+| 2 | Attention over a piece of a prompt of 128 to 511 tokens, heads of 256: Qwen3.5's 8 attention layers, Gemma 4's 25 sliding-window layers (`fast::scaled_dot_product_attention`, from `gathered` in `serve/cache.rs`) | unfused below 512 queries (MLX's choice) | the fused kernel for the neural accelerators, asked for with `force_fused` | measured: the call 1.14 to 1.7 times faster (first table below). In serve, workload 1's prefill: +0.2, +1.2 and +0.9 % in three rounds whose own medians move by 2 % | measured, the call only. That GPU has no kernel for neural accelerators, but `force_fused` gets MLX's ordinary full kernel there, which takes heads of 256. It is 1.12 to 1.36 times faster where the queries are the whole context (128 to 1024 tokens: the first piece of a prompt), 1.05 to 1.30 times slower for 128 to 1024 queries over 4096 keys (every piece after the first), and faster again for 2048 over 4096 (second table below). Not tried in serve | rounding (most elements, by at most 0.004); the gate's three answers were the same with and without | measured, not proposed: the gain in serve is within the spread, and the open change that reads a prompt in longer pieces (512 tokens and more) gets this kernel from MLX itself |
+| 3 | The same, heads of 512: Gemma 4's 5 global layers | unfused below about 2000 queries | the same kernel with `force_fused`, 128 to 1024 queries | measured: the call 1.2 to 1.8 times faster; estimated 1.4 ms of workload 5's prompt (5 layers at 344 tokens), 6 ms a piece of 1024 tokens | none, measured: MLX refuses `force_fused` there for heads of 512 (no fused kernel without neural accelerators) | rounding | listed |
+| 4 | A pass of a number of tokens that is not a multiple of 32: the quantized products of every layer (`Linear::forward`) | MLX's matrix kernels work on tiles of 32 rows: 97 rows cost what 128 do | by the caller only: lengths that are multiples of 32. The batcher's pieces are (units of 128); what is left over is the last piece of a prompt and the pass of a resumed turn, whose length is given. Splitting the rows after the last full tile off to the few-row kernel does not pay: the extra call costs more than the tile on the M6 | measured: a pass of 96 tokens after 2340 takes 111.5 ms, of 97 121.1, of 128 130.4, of 129 158.0, of 132 157.7; all of the steps are in the layers' quantized products. A product of 100 rows as 96 and 4: 0.80 to 1.01 ms (4096 to 12288), slower | seen in serve: 117 to 125 ms for passes of 82 and 91 tokens, 152 to 155 ms for 100. The products step at the same rows there (4096 to 12288: 0.89 ms at 96 rows, 1.08 at 97 and at 128, 1.25 at 129). The split, measured since, is faster there: candidate 10 | exact for other lengths; rounding for a split | not a fault of the call: listed |
+| 5 | The mask of a sliding-window layer whose window does not bind: the context is shorter than the window (`gathered`: a bool array) | the fused kernel reads the mask as an array | the causal flag: no mask to read | measured: 0.53 to 0.36 ms a call at 512 queries and keys, 0.92 to 0.72 at 512 over 1024; none below 512 queries (unfused either way). Estimated 4 to 5 ms a piece of 512 tokens or more, for the pieces inside the first 1024 tokens | none, measured: 0.60 and 0.61 ms at 512 queries and keys, 0.90 and 0.91 at 512 over 1024 (unfused either way) | exact: 0 elements differ at 344, 512 and 1024 tokens | listed |
 | 6 | The keys and values a piece of a prompt attends over (`gathered`: `take`, `transpose`, `reshape` of the pool's blocks) | two copies of the whole context for every attention layer of every piece | pools laid out so that a sequence's blocks are one array, head first: no copy | not measured; the copies grow with the context, as the attention itself does | the same | exact | listed: a change of the pool's layout |
 | 7 | The experts of a piece of fewer than 64 tokens (`SwitchLinear::forward`, sorted by expert from 8 tokens) | `gather_qmv`, a product a pair of token and expert | `gather_qmm_rhs` runs from 4 pairs an expert: 64 tokens of 8 experts among 128. Below that the unsorted call does the same work without the sort | not measured | not measured | exact | listed |
 | 8 | The tower's rotation in two dimensions, 54 a picture (`examples/gemma4/src/vision.rs`) | about 11 element-wise kernels a call (42 ms a picture in bench.md's stages) | none in MLX: its rotary kernel has no path for two position axes. A kernel of one's own (`MetalKernel`) would be one | not measured (MLX's compiled function around it was tried in bench.md: 483 ms against 487 to 491 for the tower) | the same | rounding | listed: a new kernel |
 | 9 | How much a command buffer takes before it is committed (`MLX_MAX_OPS_PER_BUFFER`, `MLX_MAX_MB_PER_BUFFER`: 40 and 40 on the M6, 50 and 50 on the M3 Ultra) | MLX's defaults | larger buffers commit less often in a decoding step of about 1,400 operations | not measured | not measured | exact | listed: an environment switch to try, no code |
+| 10 | On the M3 Ultra, the rows after the last full tile of 32 in a quantized product of Qwen3.5's sizes (`Linear::forward`): the pass of a resumed turn, the last piece of a prompt | one call of `qmm_t`: the 4 rows after 96 cost a whole tile | two calls joined: the full tiles to `qmm_t`, the 4 to 16 rows left to the few-row kernel (`qmv_mma` on that GPU, for products with `N` and `K` of 4096 and more) | none: slower for every shape (candidate 4) | measured, one product: 100 rows as 96 and 4 take 12 to 18 % less than 100 rows in one call (0.52 to 0.46 ms for 4096 to 4096, 1.16 to 0.95 for 12288 to 4096); 132 as 128 and 4, 6 to 10 % less; 140 as 128 and 12, 4 to 6 % less (third table below). Not tried in serve, where the pass of 100 tokens of a resumed turn takes 156 to 158 ms against 126 to 128 for 82 and 91 | rounding, not counted: the two kernels sum in different orders | listed: to try in serve on that GPU, with the correctness gate |
 
 ### Attention over a piece of a prompt (2, 3, 5)
 
@@ -362,9 +366,10 @@ go to the few-row kernel in a call of their own; on the M6 that is slower for ev
 | 132 | 0.44 | 0.75 | 1.01 | 1.09 |
 | 132 as 128 and 4 | 0.47 | 0.82 | 1.12 | 1.16 |
 
-A call of 4 rows costs 0.17 to 0.38 ms on the M6 and a tile 0.03 to 0.18. On the M3 Ultra a tile
-is about 1 ms a layer (32 ms a pass) and its few-row kernel (`qmv_mma`, 4 to 16 rows) was not
-timed: the split is worth measuring there, for the pass of a resumed turn. What the caller can
+A call of 4 rows costs 0.17 to 0.38 ms on the M6 and a tile 0.03 to 0.18. On the M3 Ultra it is
+the other way round: a tile costs 0.10 to 0.28 ms and 4 rows in a call of their own 0.04 to
+0.07, so the split is faster for every shape (candidate 10,
+[below](#measured-on-the-apple-m3-ultra-256-gb)). What the caller can
 do on both machines is choose lengths: a pass costs by `ceil(tokens / 32)`, so tokens up to the
 next multiple of 32 are free, and pieces cut at multiples of 32 waste nothing (the batcher's
 are).
@@ -398,24 +403,117 @@ are).
 - **The deployment target.** A build for macOS 14.0 has none of the kernels for the neural
   accelerators; bench.md has it ("The deployment target").
 
-### Left to measure on the Apple M3 Ultra 256 GB
+### Measured on the Apple M3 Ultra 256 GB
 
-Its GPU was taken by a long job while this was written. With MLX's Python package 0.32.5
-(`pip install mlx==0.32.5 mlx-lm==0.32.2`) and the two builds of candidate 1:
+The scripts of this audit, run there on 2026-12-06 with MLX's Python package 0.32.5 in two holds
+of its GPU (`ops2.py` and `rows.py` in one, `ops-guarded.py` and `split.py` in another):
+[`m3-ultra-ops.jsonl`](bench/kernel-paths/m3-ultra-ops.jsonl) (`ops-guarded.py`: `ops.py` with
+every arm tried once first, so that one MLX refuses is reported and left out),
+[`m3-ultra-ops2.jsonl`](bench/kernel-paths/m3-ultra-ops2.jsonl),
+[`m3-ultra-rows.jsonl`](bench/kernel-paths/m3-ultra-rows.jsonl) and
+[`m3-ultra-split.jsonl`](bench/kernel-paths/m3-ultra-split.jsonl). Candidate 1 in serve there is
+in bench.md ("Gemma 4 on the second machine").
 
-```sh
-# the operations of section 3: which kernel each shape lands on there, and the few-row paths
-python docs/bench/kernel-paths/ops.py > m3-ultra-ops.jsonl
-python docs/bench/kernel-paths/ops2.py > m3-ultra-ops2.jsonl
-python docs/bench/kernel-paths/rows.py > m3-ultra-rows.jsonl
-# candidate 4: a product of 100 rows whole, and as 96 and 4
-python docs/bench/kernel-paths/split.py > m3-ultra-split.jsonl
-# candidate 1: workload 5 before and with the change, the two in turns, twice
-python tools/bench/bench.py run --server serve --model <gemma dir> --out res5/before --workloads 5 --runs 5 \
-   --command '<build before>/mlx-rt-serve --model {model} --port {port}'
-python tools/bench/bench.py run --server serve --model <gemma dir> --out res5/after --workloads 5 --runs 5 \
-   --command '<build after>/mlx-rt-serve --model {model} --port {port}'
-```
+**Candidate 1.** One norm of `[1, 2394, 16, 72]` in bfloat16: 0.38 ms element-wise in float32,
+0.30 ms through MLX's kernel on the float32 cast (13 of 2,757,888 elements differ, by at most
+0.008), 0.25 ms on the bfloat16 input (717,151 differ). The change saves 0.07 ms a norm where it
+saves 0.40 on the M6, and workload 5's time to first token does not move there (520.8 to 520.3
+ms and 520.9 to 520.6 ms).
+
+**Candidates 2, 3 and 5.** The table above said of candidate 2 that this GPU has no such kernel.
+It has none for neural accelerators, but `force_fused` is not an error there for heads of 256:
+MLX's ordinary full kernel takes them when asked (unasked, only for 2048 queries and more over as
+many keys). Qwen3.5's shape, 16 heads of 256 on 4 key heads, the causal flag, bfloat16:
+
+| Queries over keys | MLX's choice, ms | `force_fused`, ms | |
+|---|---:|---:|---|
+| 128 over 128 | 0.27 | 0.25 | |
+| 256 over 256 | 0.35 | 0.29 | |
+| 384 over 384 | 0.49 | 0.38 | |
+| 512 over 512 | 0.61 | 0.47 | |
+| 1024 over 1024 | 1.55 | 1.13 | |
+| 2048 over 2048 | 3.00 | 3.00 | MLX picks the fused kernel |
+| 100 over 2436 | 0.84 | 1.01 | unfused is faster |
+| 132 over 2436 | 0.96 | 1.02 | unfused is faster |
+| 128 over 4096 | 1.11 | 1.44 | unfused is faster |
+| 256 over 4096 | 1.50 | 1.89 | unfused is faster |
+| 384 over 4096 | 2.28 | 2.43 | unfused is faster |
+| 512 over 4096 | 2.61 | 2.90 | unfused is faster |
+| 1024 over 4096 | 4.91 | 5.17 | unfused is faster |
+| 2048 over 4096 | 9.48 | 8.11 | |
+
+The fused kernel is the faster one where a piece is the whole context, which is the first piece
+of a prompt, and the slower one for a piece of up to 1024 tokens over a longer context, which is
+every piece after it; from 2048 queries it is faster over 4096 keys too. So on this GPU the
+candidate is the first piece (0.03 to 0.41 ms a layer) and pieces of 2048 tokens, not every
+piece of 128 to 511 tokens as on the M6; the two differ by rounding here as there (63 % of the
+elements, by at most 0.004). Not tried in serve.
+
+Gemma 4's sliding-window shape (16 heads of 256 on 8 key heads): unforced, the bool mask and the
+causal flag take the same time (0.60 and 0.61 ms at 512 queries and keys, 0.90 and 0.91 at 512
+over 1024) and give the same numbers bit for bit: candidate 5 gains nothing there, as read from
+the source. Forced, the causal flag is faster than MLX's choice (0.47 against 0.61 ms at 512
+over 512, 0.81 against 0.91 at 512 over 1024) and the bool mask slower (0.65 and 1.05). Its
+global layers' heads of 512 (candidate 3): MLX refuses `force_fused`; unforced 0.62 ms at 344
+queries and keys and 2.08 at 1024.
+
+**Candidates 4 and 10.** The products step at multiples of 32 rows, as read from the source
+(`qmm_t`, tiles of 32). 4-bit in groups of 64, bfloat16 rows and scales:
+
+| Rows | 4096 to 4096, ms | 4096 to 8192, ms | 4096 to 12288, ms | 12288 to 4096, ms |
+|---:|---:|---:|---:|---:|
+| 64 | 0.37 | 0.52 | 0.70 | 0.74 |
+| 65 | 0.43 | 0.72 | 0.88 | 0.93 |
+| 96 | 0.43 | 0.73 | 0.89 | 0.94 |
+| 97 | 0.52 | 0.83 | 1.08 | 1.22 |
+| 128 | 0.51 | 0.83 | 1.08 | 1.21 |
+| 129 | 0.58 | 0.95 | 1.25 | 1.37 |
+
+The rows after the last full tile in a call of their own, which is slower on the M6, is faster
+here for every shape and every count tried (`split.py`):
+
+| Rows | 4096 to 4096, ms | 4096 to 8192, ms | 4096 to 12288, ms | 12288 to 4096, ms |
+|---|---:|---:|---:|---:|
+| 32 | 0.28 | 0.37 | 0.43 | 0.45 |
+| 36 | 0.35 | 0.52 | 0.63 | 0.69 |
+| 36 as 32 and 4 | 0.31 | 0.42 | 0.52 | 0.51 |
+| 64 | 0.36 | 0.52 | 0.63 | 0.69 |
+| 68 | 0.42 | 0.63 | 0.83 | 0.89 |
+| 68 as 64 and 4 | 0.39 | 0.57 | 0.73 | 0.75 |
+| 96 | 0.42 | 0.63 | 0.83 | 0.88 |
+| 100 | 0.52 | 0.77 | 1.02 | 1.16 |
+| 100 as 96 and 4 | 0.46 | 0.68 | 0.90 | 0.95 |
+| 128 | 0.51 | 0.77 | 1.03 | 1.16 |
+| 132 | 0.57 | 0.89 | 1.19 | 1.32 |
+| 132 as 128 and 4 | 0.54 | 0.83 | 1.08 | 1.21 |
+| 140 | 0.57 | 0.89 | 1.19 | 1.33 |
+| 140 as 128 and 12 | 0.55 | 0.86 | 1.13 | 1.25 |
+
+100 rows as 96 and 4 take 12, 12, 12 and 18 % less than 100 rows in one call; 132 as 128 and 4,
+6 to 10 % less; 140 as 128 and 12, 4 to 6 %; 36 as 32 and 4, 12 to 26 %. The split still costs
+more than the full tiles alone (0.04 to 0.07 ms over 96 rows, where the tile costs 0.10 to 0.28),
+so lengths at multiples of 32 stay the best a caller can do. The probe does not count the
+elements that differ between the split and the whole; two kernels sum in different orders, so
+the split is a change of rounding. Not tried in serve: the pass it is for is the 100 tokens of a
+resumed turn, 156 to 158 ms on this machine against 126 to 128 ms for 82 and 91.
+
+**A few rows.** With the scales in bfloat16, 4096 to 12288 takes 0.20 ms for one row, 0.24 for
+4 to 8, 0.29 to 0.30 for 9 to 16 and 0.40 to 0.41 for 17 to 32; the scores of the vocabulary (4096 to
+248,320) 0.97, 1.28, 2.10 to 2.13 and 3.98 to 4.05. Section 2 has 4 to 16 rows on one kernel
+(`qmv_mma`) on this GPU; the step between 8 and 9 rows is not in the conditions of section 1 and
+was not looked into. Rows of zeros added up to 16 give the same numbers bit for bit for 4 rows
+and more, at the time of 16. With the scales in float32 the times take the same steps, up to
+13 % higher (but for 17 rows of 4096 to 4096, 0.49 ms against 0.28): they do not grow with the
+rows as the M6's right-hand columns do, where float32 scales lose the kernel for the neural
+accelerators.
+
+**The recurrence and picking the token.** mlx-lm's packed kernel against
+`fast::gated_delta_update`: 0.19 and 0.19 ms at one position, 0.28 against 0.35 at 128, 0.52
+against 0.80 at 512, 1.43 against 2.61 at 2048, as on the M6. `sort`, `argsort`, `argpartition`
+and `topk` of 248,320 scores take 0.38 ms each and `argmax` 0.27.
+
+Left to do there: candidates 2 and 10 in serve, with the gate; candidates 6 to 9, which are
+measured on neither machine.
 
 ## How it was measured
 
@@ -430,9 +528,14 @@ two arms should give the same numbers the scripts count the elements that differ
 The paths of section 2 on the M6 follow from the conditions of section 1 and were checked
 against these timings where a timing tells two paths apart (the fused and unfused attention at
 511 and 512 queries, the few-row kernel at 4 to 16 rows and its absence with float32 scales, the
-tiles of the matrix kernels). The paths on the M3 Ultra are read from the source alone.
+tiles of the matrix kernels). The paths on the M3 Ultra were read from the source; the same
+scripts were run there afterwards
+([Measured on the Apple M3 Ultra 256 GB](#measured-on-the-apple-m3-ultra-256-gb)), and section
+2's column for it was not gone through again against them.
 
 Whole requests were measured with `tools/bench/bench.py` against `serve` built with the `size`
 profile and `MACOSX_DEPLOYMENT_TARGET=26.2`, the builds compared in turns in one session, with
 the gate of bench.md in the same session. All of it on the Apple M6 32 GB (macOS 27.0.1) at full
-power: `pmset -g` showed `lowpowermode 0` before and after every session.
+power: `pmset -g` showed `lowpowermode 0` before and after every session. The later timings on
+the Apple M3 Ultra 256 GB (macOS 26.4.1) are the operations alone, in two holds of its GPU on
+2026-12-06, and candidate 1 in serve.

@@ -1687,7 +1687,20 @@ by 10's upgrade job).
     pass of 100 tokens taking 152 to 155 ms there), peak memory
     against the Swift server (1.75 times) and the KV clause (the pool 2.50 times the run's tokens:
     a 32nd of a 222.7 GiB budget keeps earlier requests' blocks). The correctness gate: two of three
-    answers equal to mlx-lm's, the third differing at the same token as on the first machine.
+    answers equal to mlx-lm's, the second differing at the same token as on the first machine.
+  - Second machine, main measured again in one session on 2026-12-06 beside mlx-lm (main at
+    65524c6, before the first-piece rule was merged; the Swift server did not run, so no line is
+    read against it there): decode 117.5 tok/s against 97.9 and 97.8, 1.20 times; prefill 0.93
+    times (1.00 times with the first-piece rule in that session); time to first token under
+    concurrency 595 ms at the 95th percentile (mlx-lm not run on it); 4 and 8 clients 0.98 and
+    0.95 times on main before the rule (1.04 and 1.00 times with it), time per output token at 8
+    clients 15.7 ms against 18.8, 0.83 times, met; turn 4 after 158.5 and 157.1 ms against 126.2
+    and 126.4, 1.26 and 1.24 times, missed in absolute time (0.070 times its cold time; 1.09
+    times with the rule's yield points); peak at 8 clients 7.72 GiB in a server that ran
+    workload 3 only, 0.60 times mlx-lm's, with the pool at 1.00 times the run's tokens, and 9.97
+    GiB with the pool at 2.50 times in a server that had run workloads 1 and 2 first; start-up
+    to the first token 0.48 to 0.50 times mlx-lm's. The gate as before. Main with the rule and
+    the third memory pass together is not measured on that machine.
   - Gemma 4, workload 5 and its gate: `examples/gemma4`, written from mlx-lm 0.32.2 and mlx-vlm
     0.8.3. The text model is a `BatchModel` on the paged cache (sliding-window and full layers, the
     full ones with keys that are also the values and a partial rotation, 128 experts with 8 per
@@ -1726,7 +1739,16 @@ by 10's upgrade job).
     token at full power 672.3 and 671.1 ms against the Swift server's 703.6 and 704.9, 0.956 and
     0.952 times, from 700.6 and 699.6 ms (0.996 and 0.992 times) before in that session. The gate
     passes under milestone 4's rule, two answers equal and the first parting at a tie.
-  - Not done: Gemma 4's gate on the second machine.
+  - Gemma 4 on the second machine, in the session of 2026-12-06 (no Swift server, and mlx-vlm
+    for the gate only): the image gate ran, main's three answers equal to mlx-vlm's. The tower's
+    norms gain nothing there: workload 5's time to first token 520.3 and 520.6 ms against 520.8
+    and 520.9 before them. The text model's `--check` fails there against the committed
+    reference (20 highest scores within 0.52 to 1.07 where 0.25 is allowed): the reference is
+    mlx-lm's scores on the machine it was made on, and they differ between the two machines by
+    up to 1.06. Against a reference made on that machine two prompts pass (0.04 and 0.03) and the
+    Chinese one is 0.53 off, not explained.
+  - Not done: workload 5 on the second machine against the Swift server with the tower's norms,
+    and against mlx-vlm; a check of the text model that holds on both machines.
 
 The order is the order of dependence: 9's paged kernel is written with 8a and its batched RoPE is
 8c's; 11 needs 8b and 8c for its second model, 9 for every concurrent workload and 10 for its
