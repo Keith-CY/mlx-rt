@@ -1,0 +1,55 @@
+{
+ "server": "mlx-vlm",
+ "command": "{python} -m mlx_vlm.server --model {model} --port {port}",
+ "version": "mlx-vlm 0.8.3, mlx 0.32.5",
+ "model": "gemma-4-26b-a4b-it-4bit",
+ "machine": "Apple M6 32 GB, macOS 27.0.1",
+ "runs": 5,
+ "workloads": {
+  "5": {
+   "ttft_s": {
+    "median": 0.8101396659621969,
+    "p95": 0.8137520582647995,
+    "n": 5,
+    "values": [
+     0.8141925000818446,
+     0.8098515840247273,
+     0.8119902909966186,
+     0.8101396659621969,
+     0.8090561669087037
+    ]
+   },
+   "decode_tok_s": {
+    "median": 58.235405339324814,
+    "p95": 58.663454264243995,
+    "n": 5,
+    "values": [
+     58.695352267701765,
+     58.53586225041292,
+     58.235405339324814,
+     58.14394485870572,
+     57.86550905016801
+    ]
+   },
+   "prompt_tokens": [
+    344,
+    344,
+    344,
+    344,
+    344
+   ],
+   "seconds": 9.000922290957533
+  }
+ },
+ "notes": [
+  "workload 5: 41 tokens out where 128 were asked for",
+  "workload 5: 43 tokens out where 128 were asked for",
+  "workload 5: 45 tokens out where 128 were asked for",
+  "workload 5: 46 tokens out where 128 were asked for",
+  "workload 5: 47 tokens out where 128 were asked for"
+ ],
+ "startup": {
+  "models_s": 0.8404853750253096,
+  "first_token_s": 4.50602362502832
+ }
+}

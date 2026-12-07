@@ -4,11 +4,14 @@ Milestone 11 of [design.md](design.md): `examples/serve` (an OpenAI-compatible l
 batcher of milestone 9) against the server of mlx-lm and a server over mlx-swift-lm, on the same
 model files, machine and prompts. The thresholds were fixed in the design before the first run.
 Every line is published, the missed ones too. The raw results are in [`bench/`](bench/), one JSON
-file per server, with every run's values. serve's column is its run as it is built and set up now:
+file per server, with every run's values. serve's column is its run as it was built and set up
+after the second memory pass:
 without MLX's CPU backend ([below](#size-without-mlxs-cpu-backend)) and with the memory defaults
 of the [second pass](#peak-memory-second-pass-what-is-kept-and-mlxs-cache), in a later session on
 the same machine as the other two; the runs of the memory sections are in
-[`bench/memory/`](bench/memory/).
+[`bench/memory/`](bench/memory/). That column is older than the changes of the sections after it;
+main with all of them, measured in one session at full power, is in
+[Main, measured again at full power](#main-measured-again-at-full-power).
 
 ## Setup
 
@@ -96,6 +99,19 @@ against the Swift server's 31.6 and 31.4 in one session, 0.99 × ([Decode](#deco
 And prompts that arrive together are read together: at 8 clients serve reads 107.5 tok/s against
 mlx-lm's 93.0 in one session, with a time per output token of 51.2 ms against 47.2 at the 95th
 percentile ([8 clients](#8-clients-prompts-that-arrive-together-read-together)).
+And MLX's cache of free buffers is limited to what the batcher's steps take instead of a 32nd of
+the budget: the peak at 8 clients is 6.49 to 6.56 GiB in four runs of workload 3
+([third memory pass](#peak-memory-third-pass-mlxs-cache-sized-by-the-steps-snapshots-bounded-keys-and-values-in-8-bits)).
+
+serve's column above is from before all of these. Main with them, in one later session at full
+power in which mlx-lm ran workload 1 only and the Swift server workload 3 only: decode 31.9 tok/s,
+prefill 1194 tok/s, the short request's first token after 447 ms at the median and 688 ms at the
+95th percentile, 75.0 tok/s at 4 clients, 107.2 tok/s at 8 clients with a time per output token of
+45.2 ms at the 95th percentile, turn 4 after 133.4 ms (0.065 × its cold time), and a peak at 8
+clients of 6.86 and 6.91 GiB with the third memory pass, against the Swift server's 5.98 and 5.96
+in that session. The other two columns were not measured again, so the table is left as it was
+and these figures are not set beside them: see
+[Main, measured again at full power](#main-measured-again-at-full-power).
 
 serve's single-stream lines vary from run to run on this machine more than the 2 % of the
 threshold: its first run after the memory changes read 30.8 tok/s and 1154 tok/s, and the run of
@@ -238,8 +254,8 @@ compare with each other and not with that table.
 
 Time to first token is 0.98 and 0.99 times the Swift server's where it was 1.11 and 1.12 times
 in the same session: 152 and 159 ms less. The line is met in this session, by a small margin
-and in Low Power Mode; at full power the same session is still to be run (before the change the
-ratio was 1.16 there, 1.11 here). Decode does not move.
+and in Low Power Mode; at full power the two are level
+([below](#workload-5-at-full-power-with-both-changes)). Decode does not move.
 
 The gate with the change ([`bench/vision/tower/gate.json`](bench/vision/tower/gate.json)): the
 tower's embeddings are now the same sums in another kernel's order, and all three answers part
@@ -279,22 +295,143 @@ py/bin/python tools/bench/bench.py run --server swift --model <dir> --out res5 -
 py/bin/python tools/bench/bench.py table res5
 ```
 
+### Workload 5 at full power, with both changes
+
+The session above again with the machine at full power: serve before either change (2152a11),
+with the tower's change alone (6d1c9ff), with the decode change alone
+([below](#the-same-copies-on-gemma-4)), with both (05f6d98), the Swift server and mlx-vlm, in
+that order, two rounds of 5 runs.
+
+| Measure | Round | serve before | the tower's change | the decode change | both | swift | mlx-vlm |
+|---|---|---:|---:|---:|---:|---:|---:|
+| 5. time to first token, ms (median) | 1 | 821.7 | 699.9 | 825.5 | 701.5 | 704.2 | 810.1 |
+| | 2 | 822.9 | 702.4 | 827.3 | 706.3 | 705.8 | 811.4 |
+| 5. time to first token, ms (p95) | 1 | 826.9 | 701.2 | 827.5 | 703.8 | 704.9 | 813.8 |
+| | 2 | 825.3 | 706.6 | 828.1 | 707.8 | 707.1 | 812.1 |
+| against swift's run of the same round | 1 | 1.167 × | 0.994 × | 1.172 × | 0.996 × | – | 1.150 × |
+| | 2 | 1.166 × | 0.995 × | 1.172 × | 1.001 × | – | 1.150 × |
+| 5. decode after the image, tok/s (median) | 1 | 49.6 | 49.7 | 57.8 | 57.9 | 56.1 | 58.2 |
+| | 2 | 49.6 | 49.5 | 57.0 | 57.0 | 55.9 | 57.9 |
+| against mlx-vlm's run of the same round | 1 | 0.851 × | 0.853 × | 0.992 × | 0.993 × | 0.963 × | – |
+| | 2 | 0.857 × | 0.854 × | 0.984 × | 0.985 × | 0.966 × | – |
+
+Time to first token with both changes is 701.5 ms against the Swift server's 704.2 and 706.3
+against 705.8: 0.996 and 1.001 times. The threshold is 1.0: met in the first round by 2.7 ms,
+missed in the second by 0.5 ms. At full power serve is level with the Swift server and not
+ahead of it: the ten runs of each lie in the same range (699.3 to 708.0 ms and 700.7 to 707.3). The 1 to 2 % of the Low Power Mode session is not there, and what is left is
+smaller than the 1.6 and 3.9 ms by which the two builds with the same tower differ in a round.
+The change does what it did: 120 ms less than before, from 1.17 times the Swift server's (1.16
+in the first session).
+
+Decode after the image with both changes is 57.9 and 57.0 tok/s against mlx-vlm's 58.2 and
+57.9: 0.99 and 0.98 times, from 0.85 and 0.86, and ahead of the Swift server's 56.1 and 55.9.
+
+The image gate in this session ([`bench/vision/full-power/gate.json`](bench/vision/full-power/gate.json))
+gives the answers of the sessions above: before the tower's change (with the decode change or
+without it) two answers equal mlx-vlm's and the first parts at its third token; with the
+tower's change (alone or with the decode change) all three part, at the same tokens and the
+same ties (−0.75 and −0.75 twice, −1.5 and −1.625). It passes under milestone 4's rule.
+
+Files: [`bench/vision/full-power/`](bench/vision/full-power/).
+
+### Workload 5 on a second machine
+
+Apple M3 Ultra 256 GB (macOS 26.4.1), the same binaries, checkpoint and harness: serve before
+either change, with the tower's change alone, with the decode change alone, and the Swift
+server, in that order, two rounds of 5 runs. Not measured there: the build with both changes,
+and mlx-vlm. mlx-vlm's server answered every request with an error in the Python environment
+made on that machine (fastapi 0.165.1 beside opentelemetry-api 1.46.0; the first machine's
+environment has 1.45.3), so there is no mlx-vlm column, and the image gate, which compares
+with mlx-vlm, was not run on this machine.
+
+| Measure | Round | serve before | the tower's change | the decode change | swift |
+|---|---|---:|---:|---:|---:|
+| 5. time to first token, ms (median) | 1 | 533.6 | 523.9 | 531.8 | 498.3 |
+| | 2 | 532.6 | 569.6 | 571.1 | 537.9 |
+| 5. time to first token, ms (p95) | 1 | 537.8 | 524.5 | 535.4 | 501.9 |
+| | 2 | 533.0 | 569.9 | 589.1 | 540.9 |
+| against swift's run of the same round | 1 | 1.071 × | 1.051 × | 1.067 × | – |
+| | 2 | – | 1.059 × | 1.062 × | – |
+| 5. decode after the image, tok/s (median) | 1 | 101.5 | 101.2 | 110.7 | 116.9 |
+| | 2 | 101.2 | 91.2 | 93.3 | 96.1 |
+| against swift's run of the same round | 1 | 0.868 × | 0.865 × | 0.947 × | – |
+| | 2 | – | 0.949 × | 0.971 × | – |
+
+Something else slowed the machine in the second round, from the second run of the build with
+the tower's change (523.2 ms, then 565 to 570) to the last run of the Swift server (537 to 541,
+then 510.4): every server in between is 7 to 9 % slower and its runs spread (decode 87 to 106
+tok/s). The first round, and the second round's first server, are the undisturbed numbers.
+
+Time to first token is 1.05 times the Swift server's with the tower's change (523.9 ms against
+498.3), from 1.07: missed on this machine. The M3 Ultra's GPU has no neural accelerators, so
+MLX's kernel for them is not used and the change saves only the mask and the padding, 10 ms;
+26 ms remain. Decode after the image with the decode change is 110.7 tok/s against the Swift
+server's 116.9, 0.95 times, from 0.87: behind the Swift server here, where on the first
+machine it is ahead.
+
+Files: [`bench/vision/second-machine/`](bench/vision/second-machine/).
+
+### The tower's norms of queries, keys and values
+
+In each of the tower's 27 layers the queries, keys and values are normalized head by head
+(`[1, 2394, 16, 72]` for the picture of workload 5): 81 norms a picture, the 66 ms of the stages
+above. mlx-vlm computes them in float32 from element-wise operations (a cast, a square, a mean,
+an addition, a reciprocal root, one or two products and a cast back), and serve's tower did the
+same: 8 or 9 kernels a norm. MLX's RMS norm kernel sums in float32 too; given the float32 cast of
+its input it does the same arithmetic in one kernel, with the squares summed in another order.
+One norm on the Apple M6 32 GB at full power (MLX's Python package 0.32.5, the median of 5
+rounds of 12 calls, the arms in turns; [`norm-op.jsonl`](bench/vision/tower-norms/norm-op.jsonl)):
+
+| The norm of `[1, 2394, 16, 72]` in bfloat16 | ms | elements that differ from the first |
+|---|---:|---|
+| element-wise in float32, as before | 0.82 | – |
+| MLX's kernel on the float32 cast, cast back: the change | 0.42 | 5 of 2,757,888, by one bfloat16 step |
+| MLX's kernel on the bfloat16 input (not taken) | 0.21 | 721,591 of 2,757,888, by one step |
+
+The tower now takes the second line. Workload 5 in one session at full power (`pmset`:
+`lowpowermode 0`), serve before the change (05f6d98) and with it and the Swift server in turns,
+the second round in the reverse order, 5 runs each:
+
+| Measure | serve before, round 1 | round 2 | with the change, round 1 | round 2 | swift | |
+|---|---:|---:|---:|---:|---:|---:|
+| 5. time to first token, ms (median) | 700.6 | 699.6 | 672.3 | 671.1 | 703.6 | 704.9 |
+| 5. time to first token, ms (p95) | 703.1 | 701.6 | 674.0 | 672.1 | 704.9 | 708.9 |
+| against swift's run of the same round | 0.996 × | 0.992 × | 0.956 × | 0.952 × | – | – |
+| 5. decode after the image, tok/s (median) | 57.96 | 57.96 | 57.95 | 57.97 | 56.78 | 56.59 |
+
+28 ms less in both rounds (4.0 %), where 81 norms at 0.40 ms less each would be 32. Time to first
+token is 0.956 and 0.952 times the Swift server's in this session, from 0.996 and 0.992: the line
+is met by 31 and 34 ms where it was met by 3 and 5. Decode does not move. mlx-vlm was not run in this
+session, and the Apple M3 Ultra 256 GB was not measured (the change is the same there: fewer
+kernels for the same arithmetic).
+
+The gate in the same session ([`bench/vision/tower-norms/gate.json`](bench/vision/tower-norms/gate.json)),
+serve before the change and with it against mlx-vlm: before, all three answers part from
+mlx-vlm's at the ties described above. With the change the second and the third answer are equal
+to mlx-vlm's to the end again, and the first parts at its third token (" features" where mlx-vlm
+has " is", both −0.75 in mlx-vlm's own log probabilities), as it did before the attention changed.
+The embeddings still differ from mlx-vlm's by rounding (the attention's kernel, and now the order
+of the norms' sums), so which side of a tie an answer takes is not a property to rely on. The gate
+passes under milestone 4's rule; the prompts' token counts are equal (288, 290 and 294).
+
+Files: [`bench/vision/tower-norms/`](bench/vision/tower-norms/).
+
 ## Against the thresholds
 
 Each line against the better of the other two servers, as the design defines winning.
 
 | Measure | Threshold | Measured | |
 |---|---|---|---|
-| Single-stream decode | ≥ 0.98 × | 31.3 and 31.2 against 31.6 and 31.4 (swift) in one session: 0.99 × in both rounds, with the change of [Decode](#decode-a-step-sent-ahead-copied-the-kv-pools) (main in the same session 0.96 × and 0.97 ×; the run in the table above 30.3 against 31.7, 0.95 ×) | met |
-| Single-stream prefill | ≥ 0.98 × | 1098 against 1098 (swift): 1.00 × (second run 1087: 0.99 ×; earlier runs 1049 and 1154: 0.96 × and 1.05 ×) | met in both runs of this session |
-| Time to first token under concurrency, p95 | ≤ 0.5 × and under 1 s | 872 ms against 24489 ms (mlx-lm): 0.04 × | met |
-| Throughput at 4 clients | ≥ 1.0 × | 71.3 against 68.3 (mlx-lm): 1.04 × | met |
-| Throughput at 8 clients | ≥ 1.15 ×, time per output token ≤ 1.0 × | Time per output token at the 95th percentile: 46.9 and 46.8 ms against 47.9 ms (mlx-lm) in one session, 0.98 ×, with [prompts submitted together read at one pace](#8-clients-prompts-that-arrive-together-read-together) (51.6 ms without it, 1.08 ×; main 66.5 ms in an earlier session, 1.41 ×; the run in the table above 67.1 against 45.7 ms, 1.47 ×). Tokens per second: 107.5 against 93.0 in one session, 1.16 ×, with prompts read together; in the later session 103.5 and 100.5 against 92.8, 1.12 × and 1.08 × (104.0 and 103.6 without the pacing, 1.12 ×; main in the first session 104.6, 1.12 ×; the run above 104.0 against 91.5, 1.14 ×) | time per output token met; tokens per second met in one session, missed in the next |
-| Prefix reuse | turn 4 ≤ 0.2 × its cold time, and no slower than the others | 0.06 × and 133.4 ms against 159.7 ms (mlx-lm) in one session, 0.84 ×, with [the next turn resumed after the answer](#prefix-reuse-where-the-next-turn-resumes) (main in the same session 0.08 × and 178.8 ms, 1.12 ×; the run in the table above 0.08 × and 178 against 158 ms) | met |
-| Vision (Gemma 4) | time to first token ≤ 1.0 × | 825 ms against 710 ms (swift): 1.16 × (1.02 × mlx-vlm's 807). With the tower's attention on MLX's kernel for the neural accelerators, in a later session with the machine in Low Power Mode: 1185 ms against 1207 (swift) and 1187 against 1200, 0.98 × and 0.99 × (before the change in that session 1.11 × and 1.12 ×) | missed in the first session; met in the later one, to be repeated at full power |
-| Peak memory | ≤ 1.0 ×, and the KV cache within 10 % of the bytes of its tokens | 7.16 GiB (second run 7.14) against 12.16 (mlx-lm; 12.44 in its second session): 0.59 ×, met; against 5.96 (swift, one request at a time): 1.20 ×, missed. Pool: 1.00 × the bytes of the run's tokens, all of its blocks held by the running requests, met. With the snapshots of generated tokens of [Prefix reuse](#prefix-reuse-where-the-next-turn-resumes): 7.54 GiB, 0.61 × and 1.26 × | missed against swift only |
+| Single-stream decode | ≥ 0.98 × | 31.3 and 31.2 against 31.6 and 31.4 (swift) in one session: 0.99 × in both rounds, with the change of [Decode](#decode-a-step-sent-ahead-copied-the-kv-pools) (main in the same session 0.96 × and 0.97 ×; the run in the table above 30.3 against 31.7, 0.95 ×). Main in the [later session at full power](#main-measured-again-at-full-power): 31.9, and 31.5 and 31.5 against mlx-lm's 30.5 and 30.4 in one hold; the Swift server was not run on workload 1 there | met |
+| Single-stream prefill | ≥ 0.98 × | 1098 against 1098 (swift): 1.00 × (second run 1087: 0.99 ×; earlier runs 1049 and 1154: 0.96 × and 1.05 ×). Main in the [later session at full power](#main-measured-again-at-full-power): 1194 in one hold; 1113 and 1097 against mlx-lm's 944 and 940 in another, 1.18 × and 1.17 ×; the Swift server, the better of the two above, was not run on workload 1 there | met in both runs of this session |
+| Time to first token under concurrency, p95 | ≤ 0.5 × and under 1 s | 872 ms against 24489 ms (mlx-lm): 0.04 ×. Main in the [later session at full power](#main-measured-again-at-full-power): 688 ms (447 at the median); mlx-lm was not run on workload 2 there | met |
+| Throughput at 4 clients | ≥ 1.0 × | 71.3 against 68.3 (mlx-lm): 1.04 ×. Main in the [later session at full power](#main-measured-again-at-full-power): 75.0, 75.0, 71.9, 73.5 and 71.9 in five runs of workload 3; mlx-lm was not run on workload 3 there (65.3 to 68.3 in the sessions above) | met |
+| Throughput at 8 clients | ≥ 1.15 ×, time per output token ≤ 1.0 × | Time per output token at the 95th percentile: 46.9 and 46.8 ms against 47.9 ms (mlx-lm) in one session, 0.98 ×, with [prompts submitted together read at one pace](#8-clients-prompts-that-arrive-together-read-together) (51.6 ms without it, 1.08 ×; main 66.5 ms in an earlier session, 1.41 ×; the run in the table above 67.1 against 45.7 ms, 1.47 ×). Tokens per second: 107.5 against 93.0 in one session, 1.16 ×, with prompts read together; in the later session 103.5 and 100.5 against 92.8, 1.12 × and 1.08 × (104.0 and 103.6 without the pacing, 1.12 ×; main in the first session 104.6, 1.12 ×; the run above 104.0 against 91.5, 1.14 ×). Main in the [later session at full power](#main-measured-again-at-full-power), five runs of workload 3: 107.2, 107.0, 104.3, 103.0 and 104.3 tok/s, and 45.2, 45.4, 45.8, 46.5 and 45.6 ms at the 95th percentile; mlx-lm was not run on workload 3 there (91.5 to 94.6 tok/s and 45.7 to 47.9 ms in the sessions above), so neither clause is decided again | time per output token met; tokens per second met in one session, missed in the next |
+| Prefix reuse | turn 4 ≤ 0.2 × its cold time, and no slower than the others | 0.06 × and 133.4 ms against 159.7 ms (mlx-lm) in one session, 0.84 ×, with [the next turn resumed after the answer](#prefix-reuse-where-the-next-turn-resumes) (main in the same session 0.08 × and 178.8 ms, 1.12 ×; the run in the table above 0.08 × and 178 against 158 ms). Main in the [later session at full power](#main-measured-again-at-full-power): 133.4, 132.5 and 132.1 ms in three runs, 0.065 ×, 0.060 × and 0.061 ×; mlx-lm was not run on workload 4 there | met |
+| Vision (Gemma 4) | time to first token ≤ 1.0 × | 825 ms against 710 ms (swift): 1.16 × (1.02 × mlx-vlm's 807). With the tower's attention on MLX's kernel for the neural accelerators, in a later session with the machine in Low Power Mode: 1185 ms against 1207 (swift) and 1187 against 1200, 0.98 × and 0.99 × (before the change in that session 1.11 × and 1.12 ×). At full power with that and the decode change: 701.5 ms against 704.2 (swift) and 706.3 against 705.8, 0.996 × and 1.001 × (before the changes in that session 1.17 ×). On the Apple M3 Ultra 256 GB, with the tower's change: 523.9 ms against 498.3, 1.05 ×. With [the tower's norms on MLX's RMS norm kernel](#the-towers-norms-of-queries-keys-and-values) as well, at full power: 672.3 ms against 703.6 (swift) and 671.1 against 704.9, 0.956 × and 0.952 × (not measured on the second machine) | met at full power with the norms' change; missed on the second machine |
+| Peak memory | ≤ 1.0 ×, and the KV cache within 10 % of the bytes of its tokens | 7.16 GiB (second run 7.14) against 12.16 (mlx-lm; 12.44 in its second session): 0.59 ×, met; against 5.96 (swift, one request at a time): 1.20 ×, missed. With MLX's cache sized by the steps, the default since the [third pass](#peak-memory-third-pass-mlxs-cache-sized-by-the-steps-snapshots-bounded-keys-and-values-in-8-bits): 6.49 to 6.56 GiB in four runs of workload 3, 1.09 to 1.10 × (its base 6.55 to 7.04 in the same session), still missed; with `--snapshot-cache 0.1`, not a default, 5.85 to 5.93 GiB, 0.98 to 0.99 ×. Pool: 1.00 × the bytes of the run's tokens, all of its blocks held by the running requests, met. With the snapshots of generated tokens of [Prefix reuse](#prefix-reuse-where-the-next-turn-resumes): 7.54 GiB, 0.61 × and 1.26 × (without the third pass's changes). The two together, as main is now, in the [later session at full power](#main-measured-again-at-full-power), two rounds against the Swift server's 5.98 and 5.96 GiB in the same rounds: 6.86 and 6.91 GiB with the defaults, 1.15 × and 1.16 × (main before the third pass 7.33 and 7.30, 1.23 × and 1.22 ×), still missed; 6.24 and 6.31 GiB with `--snapshot-cache 0.1`, 1.04 × and 1.06 ×, no longer under; 5.75 and 5.74 GiB with `--snapshot-cache 0`, 0.96 ×, with no prefix resumed at all. The third pass's 1.09 to 1.10 × and 0.98 to 0.99 × were on a base without the snapshots of generated tokens. Pool: 1.00 × the bytes of the run's tokens in every run. mlx-lm was not run on workload 3 there | missed against swift only, with the defaults |
 | Size | ≤ 0.5 × the Swift server's, ≤ 0.1 × mlx-lm's environment | without MLX's CPU backend, as serve is built: 11.9 MB, 0.38 × and 0.030 ×; with it (the library's default features): 22.7 MB, 0.73 × and 0.057 × (the first run's build 0.74 × and 0.058 ×) | met without the CPU backend; with it, half met |
-| Start-up to first token | ≤ 0.5 × mlx-lm's, ≤ 1.0 × the Swift server's | 0.35 × and 0.77 × | met |
+| Start-up to first token | ≤ 0.5 × mlx-lm's, ≤ 1.0 × the Swift server's | 0.35 × and 0.77 ×. In the [later session at full power](#main-measured-again-at-full-power), one start each: main 0.62 and 0.66 s against mlx-lm's 1.27 and 1.28 s in one hold, 0.49 × and 0.52 ×; 0.64 and 0.66 s against the Swift server's 0.36 and 0.34 s, 1.75 × and 1.96 × | met in the first session; in the later one at the threshold against mlx-lm and missed against swift |
 
 The design asks for a base or Pro chip and a Max or Ultra chip. These are the base chip's results;
 the Max or Ultra chip's are in [Second machine](#second-machine-apple-m3-ultra-256-gb).
@@ -331,13 +468,26 @@ What the misses come from, as far as measured:
   arrays, plus up to 0.78 GiB of MLX's cache of free buffers. The lowest measured, with MLX's
   cache and the prefix cache at 0.39 GiB each and snapshots at the end of prompts only, was 6.48
   GiB (1.09 ×) with throughput unchanged: below 1.0 × needs eight requests in what the Swift
-  server needs for one. One request at a time, as the Swift server reads them, serve peaks at
+  server needs for one. Since then MLX's cache is sized by what the steps take (6.49 to 6.56 GiB
+  with the defaults, 1.09 to 1.10 ×), and with two snapshots kept instead of fifteen
+  (`--snapshot-cache 0.1`) the peak is 5.85 to 5.93 GiB, 0.98 to 0.99 ×: see the
+  [third pass](#peak-memory-third-pass-mlxs-cache-sized-by-the-steps-snapshots-bounded-keys-and-values-in-8-bits).
+  Those figures are from before each decoding sequence kept a snapshot of its own. On main, which
+  has both: 6.86 and 6.91 GiB with the defaults, 1.15 × and 1.16 × the Swift server's 5.98 and
+  5.96 in the same rounds, and 6.24 and 6.31 GiB with `--snapshot-cache 0.1`, 1.04 × and 1.06 ×;
+  only `--snapshot-cache 0` is under it (5.75 and 5.74 GiB, 0.96 ×), and then no turn resumes a
+  prefix ([Main, measured again at full power](#main-measured-again-at-full-power)).
+  One request at a time, as the Swift server reads them, serve peaks at
   5.82 GiB, 0.98 × ([one request at a time](#peak-memory-against-the-swift-server-one-request-at-a-time)).
 - **Vision** (1.16 ×): the tower's attention ran on the slower of MLX's two kernels for it,
   because of a mask of zeros; see
   [where the time to first token goes](#where-the-time-to-first-token-goes-the-towers-attention).
   serve's decode on the same model is also behind (0.85 × mlx-vlm's), which is the cost of its
   decoding step and not the picture's.
+- **Start-up against swift** (1.75 × and 1.96 × in the later session, 0.77 × in the first): serve's
+  own start did not move (0.65 s to the first token in the table at the top, 0.60 to 0.66 s in the
+  later session). The Swift server's 0.85 s is the first session's one start; its starts in the
+  files of the sessions since took 0.31 to 0.38 s. What serve's 0.6 s is made of is not measured.
 
 ## Peak memory: a budget and a limit on what is kept
 
@@ -683,8 +833,13 @@ Decode after an image is level with mlx-vlm's (0.997 and 0.995 ×) and ahead of 
 server's; time to first token does not move (no step is sent ahead before the first token). The
 image gate gives the same three answers as before the change
 ([`decode/gemma4/gate.json`](bench/decode/gemma4/gate.json)). The absolute numbers are those of
-Low Power Mode and are not the table of the Vision section; the ratio before the change (0.89 ×)
-is also not the 0.85 × measured at full power, so the session is to be repeated at full power.
+Low Power Mode and are not the table of the Vision section, and the ratio before the change
+(0.89 ×) is not the 0.85 × measured at full power. The session repeated at full power
+([above](#workload-5-at-full-power-with-both-changes)): 57.8 and 57.0 tok/s against mlx-vlm's
+58.2 and 57.9, 0.99 and 0.98 times, from 0.85 and 0.86 before the change in that session, and
+ahead of the Swift server's 56.1 and 55.9. On the Apple M3 Ultra 256 GB
+([above](#workload-5-on-a-second-machine)) 110.7 tok/s against the Swift server's 116.9, 0.95
+times, from 0.87; mlx-vlm was not measured there.
 
 Files: [`decode/gemma4/`](bench/decode/gemma4/).
 
@@ -1181,6 +1336,236 @@ prefill_parts <dir> --tokens 2048,8192 --chunks 2048,512,256 --runs 3   # cargo 
 python examples/qwen35/tools/prefill_parts.py <dir> --tokens 2048,8192 --chunks 2048,512,256 --runs 3
 ```
 
+## Peak memory, third pass: MLX's cache sized by the steps, snapshots bounded, keys and values in 8 bits
+
+With prompts read together, serve peaked at 6.55 to 7.04 GiB at 8 clients on the Apple M6 32 GB
+(five runs of the base, 070daa7, in this session), 1.10 to 1.18 × the Swift server's 5.96 GiB.
+Where it went, from the server's counters (`GET /v1/stats`, sampled by the harness), MLX's peak
+of active memory, which the server now reports, and a log of every step from a build made for it
+(not kept):
+
+- the weights, 4.69 GiB;
+- the pools, 0.71 GiB: the eight sequences' 320 blocks of keys and values (0.31 GiB) and their
+  eight state slots (0.39 GiB). The budget counted the state of all 16 slots (1.10 GiB);
+- snapshots of the state, 0.74 to 0.79 GiB: two for each prompt of 1,024 tokens (at its 16th
+  block and at its end), 50 MiB each, kept for later requests within the prefix cache's
+  0.78 GiB. A snapshot of a running request was never given back, whatever the limit;
+- what a step takes beyond what was active before it and after it: up to 0.26 GiB, 269 to 424 KiB
+  per token of a prompt step as the batcher measured it from run to run;
+- MLX's cache of free buffers: about 55 MiB while decoding, but up to its limit, 0.78 GiB, when
+  the requests finished: the buffers of the batch's state before they finished, of shapes no
+  step runs again;
+- 0.16 GiB outside MLX's arrays (the footprint less MLX's active memory and cache).
+
+The footprint peaked when the requests of a run finished, at about 6.3 GiB of MLX's arrays and
+up to 0.78 GiB of its cache; how high each run's peak reads depends on whether a sample of the
+harness (every 50 ms) falls in that moment.
+
+What changed (`BatcherOptions` and `examples/serve`):
+
+1. **MLX's cache sized by the steps** (`fit_mlx_cache`; `--mlx-cache steps`, now serve's
+   default): the batcher measures each step by MLX's peak, which it starts again before the
+   step: what the step took beyond what was active before it or after it, whichever was more (so
+   a pool grown by the step, or the snapshots it keeps, do not count). MLX's cache limit is set
+   to the most any step has taken (`BatchStats::step_bytes`), rounded up to 16 MiB; until a step
+   has run it is a 32nd of the budget as before. A decoding step reuses the buffers of the one
+   before it, a prompt step, evaluated layer by layer, those of the layer before; buffers of
+   shapes no longer run are given back instead of kept. `--mlx-cache <GiB>` still sets a fixed
+   limit. Answers do not change.
+2. **Snapshots counted and bounded**: the pools' bytes count the state slots that hold a state,
+   not all of them; the snapshots of running requests count against the prefix cache's limit and
+   the budget like those of finished ones, the least recently made or used going first (their
+   blocks stay), and before any request is preempted; `snapshot_limit` (`--snapshot-cache <GiB>`,
+   off by default) bounds the snapshots alone. A step takes no more snapshots than the limit
+   holds, and under one snapshot's bytes (`--snapshot-cache 0`) none at all. Answers do not
+   change; what is kept for later requests does.
+3. **Keys and values in 8 bits** (`kv_quantization`; `--kv-bits 8`, `--kv-group-size 32|64|128`,
+   off by default): the pools hold MLX's affine quantization of each key and value along the
+   head's features, a scale and a bias per group of 64, as mlx-lm's `QuantizedKVCache` keeps them:
+   0.53 × the bytes of bfloat16. A step quantizes what it writes; decoding reads the packed blocks
+   in the paged kernel, which unpacks each as it reads it (`paged_attention_kv`); a prompt step
+   unpacks the blocks it gathers. Answers change: see the gate below.
+4. **Prompt steps cut to the budget's room** (`fit_steps`, on by default with a budget;
+   `--fit-steps off`): a step that reads prompts reads no more tokens than the room left under the
+   budget's limit holds, at the bytes per token of the largest prompt step measured
+   (`BatchStats::prompt_token_bytes`), at least 16. While the budget has room it changes nothing.
+5. The server reports MLX's peak since `POST /v1/stats/reset-peak`, and what the batcher measured
+   of its steps; the harness resets the peak when it starts sampling a run and records it
+   (`max_mlx_peak_bytes`).
+
+**First machine.** Apple M6 32 GB, one session. Each run is a server started for it and
+workload 3 alone, three runs at each client count; the settings were run in rounds, in an order
+that changed from round to round, so that each setting has the base of its round beside it. The
+Swift server was not run again: its 5.96 GiB is the figure of the table at the top. Builds: the
+base 070daa7; the final build abf9704; earlier builds of this change with the same code on the
+paths a row uses (71ab712, where `--mlx-cache steps` was not yet the default, and for the first
+row after the base also 38e677b and c479437). One value per run, in the order of the rounds;
+tok/s and time per output token are each run's median and 95th percentile.
+
+| Settings (runs) | peak, GiB | × swift | MLX's peak, GiB | held in the budget, GiB | pools, GiB | snapshots, GiB | MLX's cache, GiB | 8 clients, tok/s | time per output token, ms (p95) | 4 clients, tok/s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| base (5) | 6.63, 7.04, 6.55, 6.78, 6.78 | 1.10 to 1.18 | – | 6.57 | 1.10 | 0.79 | 0.78 to 0.79 | 104.3, 100.9, 102.6, 102.8, 104.4 | 45.3 to 46.2 | 72.2 to 73.3 |
+| slots and snapshots counted as above, MLX's cache at a 32nd as before (5) | 6.73, 6.98, 6.73, 6.73, 6.99 | 1.13 to 1.17 | 6.33 to 6.38 | 6.13 | 0.71 | 0.74 | 0.78 | 102.4, 100.9, 104.2, 106.1, 100.7 | 45.2 to 46.9 | 71.2 to 74.3 |
+| **and MLX's cache sized by the steps: the new defaults** (3) | 6.54, 6.49, 6.54 | 1.09 to 1.10 | 6.33 to 6.34 | 6.13 | 0.71 | 0.74 | 0.20 to 0.25 | 102.7, 101.9, 102.6 | 46.1 to 46.3 | 72.5 to 73.2 |
+| the new defaults, `--snapshot-cache 0.1` (3) | 5.93, 5.85, 5.85 | 0.98 to 0.99 | 5.66 to 5.71 | 5.50 | 0.71 | 0.10 | 0.13 to 0.16 | 100.9, 102.5, 101.0 | 46.1 to 46.2 | 71.9 to 72.7 |
+| the new defaults, `--snapshot-cache 0` (2) | 5.75, 5.75 | 0.96 | 5.56 | 5.40 | 0.71 | 0 | 0.13 | 103.4, 103.7 | 45.9 to 46.0 | 73.9 to 74.0 |
+| the new defaults, `--snapshot-cache 0.1 --kv-bits 8` (2) | 5.71, 5.71 | 0.96 | 5.51 | 5.35 | 0.56 | 0.10 | 0.15 | 102.5, 103.8 | 45.8 to 46.0 | 72.3 to 73.9 |
+
+Each option alone, on the first build of this change (38e677b), MLX's cache at a 32nd, two
+runs each: `--snapshot-cache 0.1` 6.07 and 6.07 GiB (MLX's cache 0.58 to 0.61 GiB; 103.6 and
+101.1 tok/s at 8 clients); `--kv-bits 8` 6.49 and 6.46 GiB (the pools 0.56 GiB against 0.71;
+102.1 and 101.3 tok/s, 46.7 and 47.0 ms).
+
+The last round ran with the machine in Low Power Mode, where every rate is about 0.57 × those
+above; peaks are not affected, and its rates compare with each other only. The rates of single
+runs there fall on two levels (57.4 to 57.8 and 59.2 to 59.8 tok/s) in every setting, the base
+included, so a median of three says which level came twice:
+
+| Settings, Low Power Mode (runs) | peak, GiB | MLX's peak, GiB | 8 clients, tok/s (the three runs) | time per output token, ms (p95) | 4 clients, tok/s |
+|---|---:|---:|---:|---:|---:|
+| base (1) | 6.79 | – | 57.5, 59.8, 59.7 | 72.6 | 42.1 |
+| the new defaults (1) | 6.56 | 6.34 | 57.7, 59.6, 57.4 | 72.6 | 41.9 |
+| the new defaults, `--snapshot-cache 0.1` (1) | 5.90 | 5.66 | 57.4, 59.7, 59.6 | 72.9 | 42.0 |
+| the new defaults, `--snapshot-cache 0.1 --kv-bits 8` (2) | 5.71, 5.71 | 5.51 | 57.8, 59.7, 59.7; 57.8, 57.8, 57.6 | 72.1, 71.9 | 42.0, 42.1 |
+
+What the rows say:
+
+- Counting the slots and the snapshots rightly changes what the budget holds (6.13 GiB against
+  6.57), not the peak: the snapshots were within the prefix cache's limit already.
+- MLX's cache sized by the steps takes the peak to 6.49 to 6.56 GiB in four runs, from 6.55 to
+  7.04 in six of the base: 0.24 GiB at the median, and the runs no longer differ by what the
+  cache happened to hold when the requests finished. Rates at 8 clients read 101.9 to 102.7
+  tok/s against the base's 100.9 to 104.4, the time per output token and the rate at 4 clients
+  the same: no difference outside the spread of the base's own runs, which is about 3 %. A
+  first version sized the cache by the decoding steps alone (38e677b, about 50 MiB): the same
+  peak (6.49 GiB twice) and 101.9 and 98.7 tok/s against the base's 104.3 and 100.9 in the same
+  rounds; it was not kept.
+- Under 1.0 × the Swift server's needs fewer snapshots. With `--snapshot-cache 0.1` (two
+  snapshots of this model) the peak is 5.85 to 5.93 GiB in four runs, 0.98 to 0.99 ×; with none,
+  5.75 GiB; with two and the keys and values in 8 bits, 5.71 GiB in four runs, 0.96 ×. The
+  rates with `--snapshot-cache 0.1` were 100.9, 102.5 and 101.0 tok/s against the base's 102.6,
+  102.8 and 104.4 in the same rounds (0 to 3 % under, the size of the spread), and level with
+  the base in Low Power Mode.
+- The margin under the Swift server's figure is 0.03 to 0.11 GiB, and that figure is from an
+  earlier session.
+
+Workloads 1, 2 and 4, one run of three each, on 71ab712 beside the base:
+
+| Measure | base | counted, cache at a 32nd | `--mlx-cache steps` (the new defaults) | and `--snapshot-cache 0.1` | `--kv-bits 8` |
+|---|---:|---:|---:|---:|---:|
+| 1. decode, tok/s (median) | 31.5 | 31.5 | 31.5 | 31.5 | 31.5 |
+| 1. prefill of 4096 tokens, tok/s (median) | 1095 | 1107 | 1142 | 1121 | 1110 |
+| 2. time to first token of the short request, ms (median) | 798 | 761 | 799 | 758 | 783 |
+| 2. time to first token of the short request, ms (p95) | 889 | 930 | 891 | 858 | 919 |
+| 4. turn 4 time to first token, ms (median) | 177 | 176 | 176 | 175 | 179 |
+| 4. turn 4 / cold (median) | 0.08 | 0.08 | 0.08 | 0.08 | 0.08 |
+
+Workload 4 is one conversation, and finds its prefix with two snapshots kept, and with the
+blocks packed in 8 bits.
+
+**Prompt steps cut to the budget's room** was run with budgets just above what the run holds
+(5.50 GiB with `--snapshot-cache 0.1`). With `--memory-budget 5.6`: 5.85 and 5.92 GiB with it, 5.91 and
+5.85 with `--fit-steps off`, and no step cut in the pair where the cuts were counted. With 5.55, 111 steps were cut in one
+run, which peaked at 5.85 GiB and read 100.9 tok/s at 8 clients, as without a tight budget; in
+a pair in Low Power Mode no step was cut and both read the same (5.85 GiB; 59.2 tok/s with it,
+59.5 without). Where it acted it cost nothing measured; that it lowers a peak is not shown,
+since the budget's total stayed under the limit in every run, with it and without. One more run
+without it at 5.55 overlapped another measurement on the machine and is left out.
+
+**Second machine.** Apple M3 Ultra 256 GB, macOS 26.4.1, the same model files and harness; the
+base 070daa7 and 71ab712; two rounds of workload 3 alone on a server started for each run, the
+second in the reverse order. serve's shares of the budget are 7.0 GiB each there (a 32nd of
+222.7 GiB), which a run of this length does not fill: what a server holds there after a longer
+time is not what this table shows. In the second round other work on the machine slowed several
+runs (single runs at 8 clients of 93.5 to 150 tok/s beside 160 to 166): its peaks are given and
+its rates are not (they are in the files).
+
+| Settings | peak, GiB (two rounds) | MLX's peak, GiB | snapshots, GiB | MLX's cache, GiB | 8 clients, tok/s (first round) | time per output token, ms (p95) | 4 clients, tok/s |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| base | 7.10, 7.52 | – | 0.98 | 0.75, 1.28 | 164.7 | 15.9 | 126.2 |
+| slots and snapshots counted, MLX's cache at a 32nd | 7.12, 7.14 | 6.52 | 0.98 | 0.75 | 164.1 | 16.0 | 127.1 |
+| `--mlx-cache steps` (the new defaults) | 7.01, 7.19 | 6.52 | 0.98 | 0.18 | 162.3 | 16.0 | 126.6 |
+| `--snapshot-cache 0.1`, MLX's cache at a 32nd | 6.75, 6.75 | 5.76 | 0.10 | 1.13 | 160.6 | 16.9 | 127.1 |
+| `--kv-bits 8`, MLX's cache at a 32nd | 6.93, 7.03 | 6.40 | 0.98, 0.93 | 0.79 | 152.2 | 20.3 | 128.5 |
+| `--mlx-cache steps --snapshot-cache 0.1` | 6.15, 6.30 | 5.76, 5.75 | 0.10 | 0.13 | 161.6 | 16.4 | 124.1 |
+| `--mlx-cache steps --snapshot-cache 0.1 --kv-bits 8` | 6.03, 6.20 | 5.67, 5.57 | 0.10 | 0.15 | 159.4 | 16.5 | 127.5 |
+
+On this machine the cache sized by the steps alone does not show clearly in the peak (7.01 and
+7.19 GiB against the base's 7.10 and 7.52, and 7.12 and 7.14 with the cache at a 32nd); why was
+not looked into. With two snapshots it does: 6.15 and 6.30 GiB against 6.75 with the cache at a 32nd. The 8-bit keys and values
+read 152.2 tok/s and 20.3 ms against the base's 164.7 and 15.9 in the one usable round with the
+cache at a 32nd, and 159.4 and 16.5 against 161.6 and 16.4 with the cache sized by the steps:
+what they cost on this machine is between 1 and 8 % at 8 clients, not settled by one round. On
+the first machine they cost nothing measured. The final build (abf9704, which only makes
+`--mlx-cache steps` the default) was not run on this machine, and a repeat of these rounds was
+not run.
+
+**Correctness gate.** The answers of the final build with its defaults, on the first machine,
+are the same bytes as serve's in [`bench/gate.json`](bench/gate.json): two of three equal
+mlx-lm's, the third differing at the token whose two best scores are one bfloat16 step apart.
+With `--kv-bits 8` answers change, as they do in mlx-lm: against mlx-lm's server with the same
+quantization (`--kv-bits 8 --kv-group-size 64 --quantized-kv-start 0`), on the first machine all
+three answers are equal ([`m6-gate.json`](bench/memory/third/m6-gate.json); two of the three are
+no longer the bfloat16 answers, in both servers alike). On the second machine (71ab712) two of
+three are equal, and the third differs at its 10th token ("A" against mlx-lm's "To"), the
+position and the two candidates of the bfloat16 tie; mlx-lm's scores with the 8-bit cache were
+not read there, so whether that is the same tie is not shown
+([`m3-ultra-gate-kv8.json`](bench/memory/third/m3-ultra-gate-kv8.json), and
+[`m3-ultra-gate.json`](bench/memory/third/m3-ultra-gate.json) for bfloat16 on that machine: two
+of three, the same position). The option stays off by default.
+
+The library's tests cover the packed blocks (read and written whole, the paged kernel over
+packed keys against attention over contiguous ones, attention over packed keys and values) and
+the snapshots of running requests under both limits; they pass on the Apple M3 Ultra. On the
+Apple M6 4 tests of `paged` and 7 of `batcher` fail at the base already, in three runs each (the
+`paged` ones are float32 attention off by about 0.002 from its reference; the `batcher` ones
+get other tokens from the toy model); the head fails the same ones and, by the same
+difference, the new test of attention over packed keys and values.
+
+Size: serve's executable is 12,032,240 bytes at the final build, from 11,932,976 at the base
+with the same toolchain (the packed kernel and the options): 0.39 × the Swift server's, from
+0.38 ×.
+
+Whether 1.0 × the Swift server's is reachable at 8 clients: with the defaults, no: 6.49 to
+6.56 GiB, 1.09 to 1.10 ×, from 1.10 to 1.18 ×. The weights, eight sequences' keys, values and
+state, and a step's buffers are 5.56 GiB of MLX's arrays and 5.75 GiB of footprint with nothing
+kept for later requests, 0.96 ×. With `--snapshot-cache 0.1` it is 0.98 to 0.99 ×, by a margin
+smaller than the base's run-to-run spread. What that costs: two snapshots of the state are kept
+instead of fifteen, so of several conversations open at once only the two used last resume from
+where they stopped; another one whose blocks are still cached is read again from its start or
+from the last snapshot left, and that was not measured (workload 4 holds one conversation).
+With keys and values in 8 bits the pools are 0.15 GiB smaller for these 10,240 tokens, and the
+answers are those of mlx-lm with the same quantization, not those of bfloat16.
+
+**With the snapshots of generated tokens.** The base of this pass (070daa7) did not have the
+snapshots of generated tokens of [Prefix reuse](#prefix-reuse-where-the-next-turn-resumes); main
+has both. Measured together in a later session at full power, two rounds of five runs with the
+Swift server run again in each (5.98 and 5.96 GiB): 6.86 and 6.91 GiB with the defaults, 1.15 ×
+and 1.16 ×, where this pass read 6.49 to 6.56 GiB and 1.09 to 1.10 ×; 6.24 and 6.31 GiB with
+`--snapshot-cache 0.1`, 1.04 × and 1.06 ×, where it read 5.85 to 5.93 GiB and 0.98 to 0.99 ×;
+5.75 and 5.74 GiB with `--snapshot-cache 0`, 0.96 ×, as here. So on main the answer to the
+question above is: under 1.0 × only with no snapshots at all, and then no turn resumes a prefix
+(workload 4's fourth turn takes its cold time). The table and the counters are in
+[Main, measured again at full power](#main-measured-again-at-full-power).
+
+Files: [`memory/third/`](bench/memory/third/). `m6-r<round>-<setting>.json` and
+`m3-ultra-m<round>-<setting>.json`, each with its command and build: `base`; `def`, `def8`,
+`def9` (counted, the cache at a 32nd); `steps`, `steps9`, `fin` (the cache sized by the steps;
+`steps` of rounds 1 and 2 is the version by decoding steps); `snap`, `kv8` (one option, the
+cache at a 32nd); `fit`, `fit9`, `fin01` (`--snapshot-cache 0.1`), `none9` (`0`); `fit8`,
+`fit89`, `fin018` (with `--kv-bits 8`); `tighton`, `tightoff`, `tight55on`, `tight55off` (the
+budgets of 5.6 and 5.55 GiB); round 5 is workloads 1, 2 and 4. The rows of rounds 1 and 2 with
+`--mlx-cache steps` (38e677b) are not in the tables above but for the two sentences that name
+that build.
+
+```sh
+mlx-rt-serve --model <dir> --port <port>                                    # the new defaults
+mlx-rt-serve --model <dir> --port <port> --mlx-cache 0.78                   # MLX's cache as before, on the first machine
+mlx-rt-serve --model <dir> --port <port> --snapshot-cache 0.1               # two snapshots of this model's state
+mlx-rt-serve --model <dir> --port <port> --snapshot-cache 0.1 --kv-bits 8   # and keys and values in 8 bits
+python -m mlx_lm server --model <dir> --port <port> --kv-bits 8 --kv-group-size 64 --quantized-kv-start 0   # the gate's reference for 8 bits
+```
+
 ## Prefix reuse: where the next turn resumes
 
 Workload 4 is one conversation of four turns; the fourth prompt, 2436 tokens, is the third turn's
@@ -1461,6 +1846,190 @@ MACOSX_DEPLOYMENT_TARGET=26.2 cargo build --profile size -p serve               
 MACOSX_DEPLOYMENT_TARGET=26.2 cargo build --profile size -p serve --features cpu   # with
 ```
 
+## Main, measured again at full power
+
+The serve column of [Results](#results) is a run from before the changes of the sections after
+it: the decoding step, the even share and the pacing, the snapshots inside a piece and of
+generated tokens, the third memory pass. This section is main with them, in one session on the
+Apple M6 32 GB (macOS 27.0.1) at full power: `pmset` read `lowpowermode 0` at the start and at
+the end of every hold of the machine ([`holds.txt`](bench/remeasure/holds.txt)). The builds:
+
+- main at 610a3d3, which has all of the above but the third memory pass and the
+  [tower's norms](#the-towers-norms-of-queries-keys-and-values);
+- those two as the heads of their branches with that main merged in (a11fe3b and 7cc4ca0). Both
+  are merged since, so the first is what main is now for Qwen3.5 and the second for Gemma 4.
+
+mlx-lm ran workload 1 only, and the Swift server workload 3 only (once in each round of the
+memory runs, for its peak). mlx-vlm did not run. Every other figure of the other servers in this
+document is from an earlier session, and no ratio is taken across sessions here. Five runs each,
+one warm-up, as in [Setup](#setup).
+
+### Main, Qwen3.5
+
+One hold of the machine: the gate, workload 4, then workloads 1 to 3.
+
+| Measure | serve, main (610a3d3) |
+|---|---:|
+| 1. decode, tok/s (median; the five runs) | 31.9 (31.8 to 32.0) |
+| 1. prefill of 4096 tokens, tok/s (median; the five runs) | 1194 (1193 to 1194) |
+| 2. time to first token of the short request, ms (median) | 447 |
+| 2. time to first token of the short request, ms (p95) | 688 |
+| 3. 4 clients, output tok/s (median) | 75.0 |
+| 3. 4 clients, time per output token, ms (p95) | 39.8 |
+| 3. 8 clients, output tok/s (median) | 107.2 |
+| 3. 8 clients, time per output token, ms (median) | 45.2 |
+| 3. 8 clients, time per output token, ms (p95) | 45.2 |
+| 3. peak footprint at 8 clients, GiB | 7.55 |
+| 3. KV pool / bytes of the run's tokens | 1.00 |
+| 4. turn 4 time to first token, ms (median) | 133.4 |
+| 4. the same prompt cold, ms (median) | 2045 |
+| 4. turn 4 / cold (median) | 0.065 |
+| start-up to `/v1/models`, s | 0.57 |
+| start-up to the first token, s | 0.63 |
+
+The correctness gate ([`gate-main.json`](bench/remeasure/gate-main.json)): serve's three answers
+are the same bytes as in [`bench/prefix/gate.json`](bench/prefix/gate.json); two equal mlx-lm's
+in this session and the third parts at its 10th token, as before. Turn 4 resumes at 2336 of its
+2436 tokens, turns 2 and 3 at 2144 of 2226 and 2240 of 2331, read from the usage figures
+(`cached_tokens`) of two conversations ([`resume-main.json`](bench/remeasure/resume-main.json),
+made by [`resume.py`](bench/remeasure/resume.py)).
+
+Main ran workload 3 four more times in the session, and workload 4 twice more: in the two rounds
+of the memory runs below, and in two later holds (in those, and in the hold of workload 1 below,
+a build that is not on main ran between the runs given here and is left out):
+
+| Run of main | 8 clients, tok/s (median) | time per output token, ms (p95) | 4 clients, tok/s (median) | peak, GiB | turn 4, ms (/ cold) |
+|---|---:|---:|---:|---:|---:|
+| the hold above | 107.2 | 45.2 | 75.0 | 7.55 | 133.4 (0.065) |
+| memory runs, round 1 (first in its hold) | 107.0 | 45.4 | 75.0 | 7.33 | – |
+| memory runs, round 2 (last in its hold) | 104.3 | 45.8 | 71.9 | 7.30 | – |
+| a later hold (first in it) | 103.0 | 46.5 | 73.5 | 7.54 | 132.5 (0.060) |
+| a later hold (last in it) | 104.3 | 45.6 | 71.9 | 7.30 | 132.1 (0.061) |
+
+The rate at 8 clients reads 103.0 to 107.2 tok/s within the session, the spread that the two
+sessions of [8 clients](#8-clients-prompts-that-arrive-together-read-together) had between them
+(107.5, then 104.0 and 103.6); with the pacing every stream of a run takes the same time per
+output token here too (45.0 to 45.2 ms in the 40 streams of the hold above). mlx-lm did not run
+workload 3 in this session, so the clause of 1.15 × is not decided again.
+
+The peak takes one of two values: 7.30 to 7.33 GiB in three runs, 7.54 and 7.55 in two. The
+server's counters are the same in all five: pools 1.10 GiB, snapshots 1.18 GiB, 6.97 GiB held in
+the budget, MLX's active memory 7.10 to 7.11 GiB at its largest, MLX's cache 0.78 to 0.79 GiB.
+What the other 0.24 GiB of the footprint is, and why two runs have it, is not found.
+
+### Peak memory with the third pass on main
+
+Workload 3 alone on a server started for each run, two rounds, the second in the reverse order
+with main last; the Swift server once at the end of each round (one run at each client count).
+Main is 610a3d3, the other three rows a11fe3b.
+
+| Settings | peak, GiB (two rounds) | × swift of the same round | MLX's peak, GiB | held in the budget, GiB | snapshots, GiB | largest step, GiB | MLX's cache, GiB | 8 clients, tok/s | time per output token, ms (p95) | 4 clients, tok/s | turn 4, ms (/ cold) | turn 4 resumes at |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| main before the third pass | 7.33, 7.30 | 1.23, 1.22 | – | 6.97 | 1.18 | – | 0.79 | 107.0, 104.3 | 45.4, 45.8 | 75.0, 71.9 | 133.4 (0.065) | 2336 |
+| **with the third pass: the defaults of main now** | 6.86, 6.91 | 1.15, 1.16 | 6.69 | 6.13 | 0.74 | 0.60 | 0.62 | 104.9, 104.0 | 45.9, 45.9 | 72.2, 71.5 | 133.1 (0.062) | 2336 |
+| and `--snapshot-cache 0.1` | 6.24, 6.31 | 1.04, 1.06 | 6.05 | 5.50 | 0.10 | 0.55 | 0.56 | 104.2, 103.7 | 45.9, 46.1 | 72.5, 71.0 | 133.2 (0.061) | 2336 |
+| and `--snapshot-cache 0` | 5.75, 5.74 | 0.96, 0.96 | 5.56 | 5.40 | 0 | 0.12 | 0.13 | 103.5, 103.0 | 46.0, 46.2 | 71.5, 73.6 | 2280 (1.01) | nowhere |
+| swift (one request at a time) | 5.98, 5.96 | – | – | – | – | – | – | 28.0, 27.9 | 32.2, 32.3 | 28.2, 27.9 | – | – |
+
+Turn 4 is workload 4 in a hold between the two rounds (main's is the hold of the table above),
+and where it resumes is from the usage figures as above
+(`resume-third*.json`).
+
+- With the defaults the peak is 6.86 and 6.91 GiB, 1.15 × and 1.16 × the Swift server's, from
+  main's 7.33 and 7.30 before the pass (1.23 × and 1.22 ×). The
+  [third pass](#peak-memory-third-pass-mlxs-cache-sized-by-the-steps-snapshots-bounded-keys-and-values-in-8-bits)
+  read 6.49 to 6.56 GiB and 1.09 to 1.10 × on its base, which did not keep snapshots of
+  generated tokens. The line is still missed against the Swift server.
+- With `--snapshot-cache 0.1` it is 6.24 and 6.31 GiB, 1.04 × and 1.06 ×: not under the Swift
+  server's, where the third pass read 5.85 to 5.93 GiB and 0.98 to 0.99 ×.
+- With `--snapshot-cache 0` it is 5.75 and 5.74 GiB, 0.96 ×, as in the third pass. That setting
+  keeps no snapshot of the state, so no prefix resumes: every turn of workload 4 reports 0
+  cached tokens, and turn 4 takes 2280 ms, its cold time (2266 ms). With the defaults and with
+  0.1 the turns resume as on main, turn 4 at 2336 after 133 ms.
+- What differs from the third pass's runs is the step, not what is kept: snapshots are 0.74 and
+  0.10 GiB as there (the limits bound them), but the largest step the batcher measured is 0.60
+  and 0.55 GiB where the third pass's files have 0.20 to 0.25 and 0.10 to 0.12, and MLX's cache,
+  sized by it, reached 0.62 and 0.56 GiB where it was 0.20 to 0.25 and 0.13 to 0.16. With no
+  snapshots the step is 0.12 GiB. Why a step measures larger with the snapshots of generated tokens was not looked
+  into.
+- Rates: in round 1, where main ran first, the three settings read 2.0 to 3.3 % under main at
+  8 clients (104.9, 104.2 and 103.5 against 107.0 tok/s); in round 2, where main ran last, 0.2
+  to 1.3 % under (104.0, 103.7 and 103.0 against 104.3). The time per output token is 45.9 to
+  46.2 ms at the 95th percentile against main's 45.4 and 45.8. Main's own runs differ by more
+  in this session (the table of the section above).
+- The first start of a11fe3b in the session took 1.71 s to its first token, the weights' file
+  cache apart (the other starts of that build 0.62 to 0.66 s).
+
+The correctness gate at a11fe3b: with the defaults the same three answers as main's
+([`gate-third.json`](bench/remeasure/gate-third.json)); with `--kv-bits 8` against mlx-lm's
+server with the same quantization (`--kv-bits 8 --kv-group-size 64 --quantized-kv-start 0`),
+three of three equal ([`gate-third-kv8.json`](bench/remeasure/gate-third-kv8.json)), as in the
+third pass.
+
+### Workload 1 beside mlx-lm
+
+One hold, main and mlx-lm in turn, the second round in the reverse order (main, mlx-lm, mlx-lm,
+main; the Swift server did not run):
+
+| Measure | main, round 1 | round 2 | mlx-lm, round 1 | round 2 |
+|---|---:|---:|---:|---:|
+| 1. decode, tok/s (median) | 31.5 | 31.5 | 30.5 | 30.4 |
+| 1. prefill of 4096 tokens, tok/s (median) | 1113 | 1097 | 944 | 940 |
+| 1. prefill, the first run and the fifth | 1189, 1087 | 1177, 1079 | 965, 927 | 960, 922 |
+| 1. prefill against mlx-lm's of the same round | 1.18 × | 1.17 × | – | – |
+
+In this hold the prefill rate fell from the first run of every server to its fifth, by 8.6 % and
+8.4 % for main and by 4.0 % for mlx-lm in both rounds, each server started anew; in the hold of
+the first table main read 1193 to 1194 in all five. So these medians compare within a round
+only, and the 1194 of the first table is not to be set beside mlx-lm's 944. What makes a server's
+prefill fall over five runs in one hold and not in another is not found. The line itself is
+against the better of the two other servers, which was the Swift server in the table at the top;
+it did not run workload 1 here.
+
+### Start-up
+
+Each run of the harness starts its server once. To the first token, in this session: main 0.60
+to 0.66 s in eight starts; mlx-lm 1.27 and 1.28 s, beside main's 0.62 and 0.66 s in the same hold,
+0.49 × and 0.52 ×; the Swift server 0.36 and 0.34 s, beside main's 0.64 s in the round before it
+and 0.66 s in the run before it, 1.75 × and 1.96 ×. The line asks for at most 0.5 × mlx-lm's
+and at most 1.0 × the Swift server's: at the threshold against mlx-lm, missed against the Swift
+server, where the table at the top has 0.35 × and 0.77 ×. serve's start is where it was (0.65 s
+there); mlx-lm's was 1.83 s there and the Swift server's 0.85 s, and in the files of the
+sessions between, mlx-lm's starts took 1.21 to 2.45 s and the Swift server's 0.31 to 0.38 s.
+
+### Gemma 4
+
+One hold. The text model's check against mlx-lm's reference passes with the figures of
+[Vision](#vision-gemma-4-with-an-image-workload-5)
+([`gemma4-check.txt`](bench/remeasure/gemma4-check.txt)). The image gate against mlx-vlm
+([`gemma4-gate.json`](bench/remeasure/gemma4-gate.json)): main's answers (610a3d3) are the same
+bytes as serve's in [`bench/vision/tower/gate.json`](bench/vision/tower/gate.json), all three
+parting from mlx-vlm's at the ties described there; with the tower's norms (7cc4ca0) the second
+and the third are equal to mlx-vlm's and the first parts at its third token at a tie (both
+−0.75), the same bytes as serve's in
+[`bench/vision/tower-norms/gate.json`](bench/vision/tower-norms/gate.json).
+
+Workload 5, main and the tower's norms in turn, in the order of the table:
+
+| Measure | main, round 1 | with the norms, round 1 | with the norms, round 2 | main, round 2 |
+|---|---:|---:|---:|---:|
+| 5. time to first token, ms (median) | 700.7 | 671.5 | 673.7 | 699.8 |
+| 5. time to first token, ms (p95) | 702.3 | 673.5 | 676.0 | 704.7 |
+| against main's run of the same round | – | 0.958 × | 0.963 × | – |
+| 5. decode after the image, tok/s (median) | 58.02 | 57.96 | 57.95 | 57.89 |
+
+29 and 26 ms less, as in the session of
+[the tower's norms](#the-towers-norms-of-queries-keys-and-values) (700.6 and 699.6 to 672.3 and
+671.1 ms). Decode does not move. Neither the Swift server nor mlx-vlm ran in this session, so
+the Vision line is not read from it.
+
+Files: [`bench/remeasure/`](bench/remeasure/). `main-*.json` are the first hold;
+`memory-round-<n>-<setting>.json` the memory runs (`third` is a11fe3b); `workload-4-third*.json`
+and `resume-*.json` workload 4 and where its turns resume; `workload-1-round-<n>-*.json` and
+`workloads-3-4-round-<n>-main.json` the later holds; `gemma4-*` the last. The `parted` entry of
+the three text gates does not locate the difference: mlx-lm's server returns its tokens in the
+vocabulary's spelling, which the harness does not find in the answer's text.
+
 ## Open questions
 
 - The size of a lone step by machine: the M3 Ultra reads fastest in pieces of 2048 tokens, the M6
@@ -1471,16 +2040,42 @@ MACOSX_DEPLOYMENT_TARGET=26.2 cargo build --profile size -p serve --features cpu
 - Workloads 2 to 4 on the M3 Ultra with the first-piece rule, and why workload 1's prefill
   drifts within a round on the M6 in some rounds.
 - Tokens per second at 8 clients between sessions: the same code read 107.5 tok/s in one session
-  and 104.0 in another, mlx-lm 93.0 and 92.8; the threshold, 1.15 ×, lies between them.
+  and 104.0 in another, mlx-lm 93.0 and 92.8; the threshold, 1.15 ×, lies between them. Within
+  one later session main read 107.2, 107.0, 104.3, 103.0 and 104.3 tok/s in five runs of workload
+  3 (mlx-lm not run): the same spread inside a session.
+- The peak of main at 8 clients takes one of two values: 7.55, 7.33, 7.30, 7.54 and 7.30 GiB in
+  five runs of workload 3 in one session, with the same pools, snapshots, budget and MLX's active
+  memory in all five to 0.02 GiB. Where the other 0.24 GiB of footprint is, is not found.
+- Start-up against the Swift server: its first token came 0.85 s after its launch in the first
+  session and 0.31 to 0.38 s after it in every start recorded since, serve's 0.60 to 0.66 s. Each
+  is one start a run; the first session's ratio (0.77 ×) has not been seen again.
+- A step measured with the snapshots of generated tokens: 0.60 GiB at the most with the defaults
+  on main where the third memory pass, without them, read 0.20 to 0.25 GiB, and MLX's cache is
+  sized by it. What in the step it is, is not looked into.
 - The prefix cache's default share (a 32nd of the budget now): workload 4 does not see the
   difference from an eighth; what it costs a server with many conversations open is not measured.
-  And whether to count the snapshots of a hybrid model apart from its blocks, and whether a share
-  of the budget suits a large one (on the second machine a 32nd is 7.0 GiB, and the pool held
-  2.5 × the run's tokens).
-- Gemma 4 (workload 5 and its gate) on the second machine.
-- Gemma 4's time to first token at full power: the session that measured the tower's change ran
-  in Low Power Mode. And the 15 ms by which serve is behind the Swift server on a text prompt of
-  the same length, which the tower does not explain.
+  The snapshots of a hybrid model can now be bounded apart from its blocks (`--snapshot-cache`);
+  what a small bound costs with several conversations open is not measured either. And whether
+  a share of the budget suits a large one (on the second machine a 32nd is 7.0 GiB, and the pool
+  held 2.5 × the run's tokens).
+- The third memory pass on the second machine: one usable round. What keys and values in 8 bits
+  cost there at 8 clients (1 to 8 % in that round), why the cache sized by the steps does not
+  show in the peak there, and mlx-lm's scores with the 8-bit cache at the token where serve's
+  answer differs on that machine.
+- Prompt steps cut to the budget's room (`fit_steps`): not yet run with a budget the requests
+  go over, so what it saves is not shown.
+- Prefill on the second machine (0.88 × mlx-lm's).
+- Gemma 4's time to first token on the Apple M3 Ultra 256 GB is 1.05 times the Swift server's
+  with the tower's attention change; MLX's kernel for the neural accelerators is not used there,
+  and the tower's norms on MLX's kernel are not measured there. What is left to look at: the
+  15 ms by which serve is behind the Swift server on a text prompt of the same length, which the
+  tower does not explain, and the tower's attention on the ordinary kernel.
+- Workload 5 on the second machine without mlx-vlm and without the image gate (its server did
+  not start in that machine's Python environment), and without the build that has both changes.
+  Gemma 4's toy text tests (`float32_matches_mlx_lm`, `bfloat16_matches_mlx_lm` and
+  `a_prompt_in_pieces_matches_mlx_lm` in `examples/gemma4/tests/text.rs`) fail on that machine
+  in some runs and pass on CI, so its numbers for Gemma 4 are unexplained until that is
+  understood.
 - Reusing a prompt with an image: a prefix hit never ends inside an image's tokens (it would
   split the span that attends both ways), and the batcher names no block after the first one that
   ends inside them. So a conversation about an image reads the image, and everything after it,

@@ -12,6 +12,7 @@ use crate::error::{Error, Result};
 use crate::eval::{async_eval, eval_all};
 use crate::memory;
 use crate::prefill::{ChunkSize, Chunker};
+use crate::quant::Quantization;
 use crate::shape::concatenate;
 use crate::wait::{Wait, Waker};
 use crate::worker::{Cx, Owned, Priority, Step, TaskControl, Worker};
@@ -182,6 +183,30 @@ pub struct BatcherOptions {
     /// cached when the batcher ends), to be read back for a request that starts the same way, even
     /// after a restart, with the same model. Off by default: prompts become files.
     pub disk: Option<DiskTier>,
+    /// Keys and values packed in 8 bits (`Quantization::Affine { group_size, bits: 8 }`, group
+    /// sizes 32, 64 or 128), about half the bytes of bfloat16: see
+    /// [`PagedCache::with_quantization`]. The model's outputs change. `None` (the default): kept
+    /// in the element type the model gives.
+    pub kv_quantization: Option<Quantization>,
+    /// For models with per-sequence state: the most bytes of snapshots kept, those of blocks that
+    /// running sequences hold included; beyond it the least recently used snapshots go (their
+    /// blocks stay). A step takes no more snapshots than the limit holds, and under one
+    /// snapshot's bytes none are taken. `None` (the default): only
+    /// [`BatcherOptions::cache_limit`] bounds them.
+    pub snapshot_limit: Option<usize>,
+    /// MLX's cache of free buffers bounded by what the batcher's steps need: the batcher sets
+    /// MLX's cache limit ([`memory::set_cache_limit`]) to the most memory one of its steps has
+    /// taken ([`BatchStats::step_bytes`]). A decoding step reuses the buffers of the step before
+    /// it of the same shape; a step that reads prompts, evaluated layer by layer, those of the
+    /// layer before, and gives MLX's cache back when it ends ([`memory::clear_cache`]). What the
+    /// cache holds beyond that is buffers of shapes no longer run, such as the state of a batch
+    /// before a sequence finished. Off by default: the cache limit is the program's.
+    pub fit_mlx_cache: bool,
+    /// With a budget: a step that reads prompts reads no more tokens than the memory left under
+    /// the budget's limit holds, at the bytes per token of the largest prompt step measured so
+    /// far ([`BatchStats::prompt_token_bytes`]); at least 16. On by default; while the budget has
+    /// room for the largest step it changes nothing.
+    pub fit_steps: bool,
 }
 
 impl Default for BatcherOptions {
@@ -201,6 +226,10 @@ impl Default for BatcherOptions {
             budget: None,
             cache_limit: None,
             disk: None,
+            kv_quantization: None,
+            snapshot_limit: None,
+            fit_mlx_cache: false,
+            fit_steps: true,
         }
     }
 }
@@ -308,6 +337,8 @@ struct Inbox {
     next_id: AtomicU64,
     control: Mutex<Option<TaskControl>>,
     stats: Mutex<BatchStats>,
+    /// [`BatchStats::mlx_peak`] to start again at the next step
+    reset_peak: AtomicBool,
 }
 
 struct InboxState {
@@ -358,6 +389,20 @@ pub struct BatchStats {
     /// Snapshots of the state kept with named blocks, and their bytes
     pub snapshots: usize,
     pub snapshot_bytes: usize,
+    /// When the batcher measures its steps ([`BatcherOptions::fit_mlx_cache`], or
+    /// [`BatcherOptions::fit_steps`] with a budget), by MLX's peak, which it starts again at every
+    /// step ([`memory::reset_peak`]): the most memory a step took beyond what was active when it
+    /// started or when it ended, whichever was more (so that a pool grown by the step, or the
+    /// snapshots it keeps, do not count); that per prompt token of the step that read the most prompt
+    /// tokens (the largest of those, among steps of as many), whose share of what does not grow
+    /// with the tokens is the smallest;
+    /// and the most MLX had active at once, since the start or [`BatchHandle::reset_peak`] (what
+    /// [`memory::peak`] would have said). 0 when it does not measure.
+    pub step_bytes: usize,
+    pub prompt_token_bytes: usize,
+    pub mlx_peak: usize,
+    /// Steps whose prompt tokens were cut to what the budget had left ([`BatcherOptions::fit_steps`])
+    pub fitted: u64,
 }
 
 /// Sends requests to a [`Batcher`] from any thread. `Clone` and `Send`. The batcher ends once
@@ -412,6 +457,11 @@ impl BatchHandle {
     pub fn stats(&self) -> BatchStats {
         self.inbox.stats.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
+
+    /// Starts [`BatchStats::mlx_peak`] again from what is active at the batcher's next step.
+    pub fn reset_peak(&self) {
+        self.inbox.reset_peak.store(true, Ordering::SeqCst);
+    }
 }
 
 /// Continuous batching of one model on one worker.
@@ -455,6 +505,7 @@ impl Batcher {
             next_id: AtomicU64::new(0),
             control: Mutex::new(None),
             stats: Mutex::new(BatchStats::default()),
+            reset_peak: AtomicBool::new(false),
         });
         let shared = inbox.clone();
         let mut options = Some(options);
@@ -583,6 +634,10 @@ struct Engine {
     free_slots: Vec<u32>,
     /// The state at the end of a named block, for models with per-sequence state
     snapshots: HashMap<BlockName, Vec<Array>>,
+    /// When each snapshot was last made or used, in `ticks`
+    snapshot_used: HashMap<BlockName, u64>,
+    ticks: u64,
+    snapshot_limit: Option<usize>,
     /// The cache's [`PagedCache::forgotten`] when the snapshots were last matched to its names
     snapshots_checked: u64,
     cache_limit: Option<usize>,
@@ -603,6 +658,14 @@ struct Engine {
     loading: Vec<Loading>,
     /// A decoding step sent to the GPU whose tokens are not read yet
     ahead: Option<Ahead>,
+    budget: Option<MemoryBudget>,
+    fit_mlx_cache: bool,
+    fit_steps: bool,
+    /// Prompt tokens of the step being run, for its measurement, and the most of a measured step
+    prompt_tokens: usize,
+    prompt_tokens_measured: usize,
+    /// MLX's cache limit as last set
+    mlx_cache_limit: usize,
 }
 
 struct Loading {
@@ -692,7 +755,15 @@ impl Engine {
         let layers = model.layers();
         let has_state = layers.iter().any(|l| matches!(l, LayerCache::State { .. }));
         let slots = options.max_sequences as u32;
-        let cache = PagedCache::new(layers, options.block_size, options.blocks, slots)?;
+        let cache = PagedCache::new(layers, options.block_size, options.blocks, slots)?
+            .with_quantization(options.kv_quantization)?;
+        // blocks packed in another way are other blocks
+        let mut fingerprint = model.fingerprint();
+        if let Some(Quantization::Affine { group_size, bits }) = options.kv_quantization {
+            fingerprint[0] ^= bits as u8;
+            fingerprint[1] ^= group_size as u8;
+            fingerprint[2] ^= 0x5a;
+        }
         Ok(Engine {
             cache,
             block_size: options.block_size,
@@ -703,7 +774,7 @@ impl Engine {
             prompt_share: options.prompt_share,
             together: options.together,
             hook: options.hook,
-            fingerprint: model.fingerprint(),
+            fingerprint,
             has_state,
             keeps_inside: model.keeps_state_inside(),
             chunker,
@@ -713,6 +784,9 @@ impl Engine {
             waiting: Vec::new(),
             free_slots: (0..slots).rev().collect(),
             snapshots: HashMap::new(),
+            snapshot_used: HashMap::new(),
+            ticks: 0,
+            snapshot_limit: options.snapshot_limit,
             snapshots_checked: 0,
             cache_limit: options.cache_limit,
             stats: BatchStats::default(),
@@ -726,10 +800,56 @@ impl Engine {
             spilled: HashSet::new(),
             loading: Vec::new(),
             ahead: None,
+            budget: options.budget.clone(),
+            fit_mlx_cache: options.fit_mlx_cache,
+            fit_steps: options.fit_steps,
+            prompt_tokens: 0,
+            prompt_tokens_measured: 0,
+            mlx_cache_limit: 0,
         })
     }
 
+    /// A step, measured when the batcher measures its steps: what it took beyond what was active
+    /// when it started, by MLX's peak, which is started again for it.
     fn step<M: BatchModel>(&mut self, model: &M, cx: &mut Cx<'_>, inbox: &Inbox) -> Result<Step<()>> {
+        let measure = self.fit_mlx_cache || (self.fit_steps && self.budget.is_some());
+        if !measure {
+            return self.step_inner(model, cx, inbox);
+        }
+        if inbox.reset_peak.swap(false, Ordering::SeqCst) {
+            self.stats.mlx_peak = 0;
+        }
+        // the peak so far, before it is started again for this step
+        self.stats.mlx_peak = self.stats.mlx_peak.max(memory::peak()?);
+        let before = memory::active()?;
+        memory::reset_peak()?;
+        self.prompt_tokens = 0;
+        let out = self.step_inner(model, cx, inbox);
+        let (peak, after) = (memory::peak()?, memory::active()?);
+        self.stats.mlx_peak = self.stats.mlx_peak.max(peak);
+        let need = peak.saturating_sub(before.max(after));
+        self.stats.step_bytes = self.stats.step_bytes.max(need);
+        match need.checked_div(self.prompt_tokens) {
+            Some(per_token) if self.prompt_tokens > self.prompt_tokens_measured => {
+                self.prompt_tokens_measured = self.prompt_tokens;
+                self.stats.prompt_token_bytes = per_token;
+            }
+            Some(per_token) if self.prompt_tokens == self.prompt_tokens_measured => {
+                self.stats.prompt_token_bytes = self.stats.prompt_token_bytes.max(per_token);
+            }
+            _ => {}
+        }
+        // in steps of 16 MiB, so that it is set a few times only
+        let limit = self.stats.step_bytes.div_ceil(16 << 20) * (16 << 20);
+        if self.fit_mlx_cache && limit > 0 && limit != self.mlx_cache_limit {
+            memory::set_cache_limit(limit)?;
+            self.mlx_cache_limit = limit;
+        }
+        *inbox.stats.lock().unwrap_or_else(PoisonError::into_inner) = self.stats.clone();
+        out
+    }
+
+    fn step_inner<M: BatchModel>(&mut self, model: &M, cx: &mut Cx<'_>, inbox: &Inbox) -> Result<Step<()>> {
         let handles = self.intake(inbox);
         self.drop_cancelled();
         if let Some(ahead) = self.ahead.take() {
@@ -798,6 +918,7 @@ impl Engine {
             }
         }
         let start = Instant::now();
+        self.prompt_tokens = pieces.iter().filter(|p| !self.running[p.sequence].decoding()).map(|p| p.tokens).sum();
         let outcome = self.run(model, cx, &pieces);
         let prompt = pieces.iter().any(|p| p.tokens > 1);
         match outcome {
@@ -944,9 +1065,11 @@ impl Engine {
         }
         names.truncate(sequence.table.len());
         if self.has_state {
-            match names.last().and_then(|name| self.snapshots.get(name)) {
-                Some(snapshot) => {
+            match names.last().and_then(|name| self.snapshots.get(name).map(|snapshot| (*name, snapshot))) {
+                Some((name, snapshot)) => {
                     let (Some(slot), snapshot) = (sequence.slot, snapshot.clone()) else { return };
+                    self.ticks += 1;
+                    self.snapshot_used.insert(name, self.ticks);
                     if self.cache.write_state(slot, &snapshot).is_err() {
                         self.let_go_blocks(sequence);
                         return;
@@ -1040,6 +1163,8 @@ impl Engine {
                 }
                 if !state.is_empty() {
                     self.snapshots.insert(*name, state);
+                    self.ticks += 1;
+                    self.snapshot_used.insert(*name, self.ticks);
                 }
                 self.cache.release(block);
             }
@@ -1114,8 +1239,10 @@ impl Engine {
             if self.running[i].decoding() {
                 match self.reserve(i, 1)? {
                     Reserved::Yes => {
+                        // no snapshots under a limit smaller than one
+                        let snapshots = self.has_state && self.most_snapshots() > 0;
                         let s = &mut self.running[i];
-                        if self.has_state && s.ends_block(0, self.block_size as usize) {
+                        if snapshots && s.ends_block(0, self.block_size as usize) {
                             s.snapshot_at = Some(s.cached + 1);
                         }
                         pieces.push(Piece { sequence: i, tokens: 1 })
@@ -1152,6 +1279,18 @@ impl Engine {
             _ => self.chunker.size(),
         };
         let mut budget = size.saturating_sub(decoding);
+        // no more prompt tokens than the memory left under the budget holds, at what prompt steps
+        // have needed per token
+        if let (true, Some(memory)) = (self.fit_steps, &self.budget) {
+            let room = memory.limit().saturating_sub(memory.held());
+            if let Some(fits) = room.checked_div(self.stats.prompt_token_bytes) {
+                let fits = fits.max(16);
+                if fits < budget && self.running.iter().any(|s| !s.decoding()) {
+                    budget = fits;
+                    self.stats.fitted += 1;
+                }
+            }
+        }
         if decoding == 0 {
             budget = budget.max(1);
         }
@@ -1226,7 +1365,8 @@ impl Engine {
                 n = span_end - sequence.cached;
             }
             let (mut snapshot_at, mut keep_at) = (None, Vec::new());
-            if self.has_state {
+            // no snapshots under a limit smaller than one
+            if self.has_state && self.most_snapshots() > 0 {
                 let points = self.snapshot_points(sequence);
                 if self.keeps_inside {
                     // in the same pass: the model keeps the state at the points inside the piece
@@ -1390,7 +1530,18 @@ impl Engine {
             .map(|p| p.sequence)
             .collect();
         // snapshots of state taken in the same evaluation as the step that makes them: those the
-        // model kept inside the pieces, and those at the end of a piece
+        // model kept inside the pieces, and those at the end of a piece; no more than the snapshot
+        // limit holds, which would be given back at the end of the step
+        let most = self.most_snapshots();
+        let mut ends = Vec::new();
+        for piece in pieces {
+            let sequence = &self.running[piece.sequence];
+            if let (Some(at), Some(slot)) = (sequence.snapshot_at, sequence.slot) {
+                if at == sequence.cached + piece.tokens && ends.len() < most {
+                    ends.push((piece.sequence, at, self.cache.read_state(slot)?));
+                }
+            }
+        }
         let mut snapshots = Vec::new();
         for (slot, at, state) in self.cache.take_kept()? {
             let index = pieces.iter().map(|p| p.sequence).find(|&i| self.running[i].slot == Some(slot));
@@ -1398,14 +1549,12 @@ impl Engine {
                 snapshots.push((index, at, state));
             }
         }
-        for piece in pieces {
-            let sequence = &self.running[piece.sequence];
-            if let (Some(at), Some(slot)) = (sequence.snapshot_at, sequence.slot) {
-                if at == sequence.cached + piece.tokens {
-                    snapshots.push((piece.sequence, at, self.cache.read_state(slot)?));
-                }
-            }
+        // of those kept inside the pieces, the last ones the limit has room for
+        let room = most - ends.len();
+        if snapshots.len() > room {
+            snapshots.drain(..snapshots.len() - room);
         }
+        snapshots.extend(ends);
         let mut sampled = None;
         if !samples.is_empty() {
             let mut logits = match logits.len() {
@@ -1452,10 +1601,21 @@ impl Engine {
             if let Some(before) = self.running[index].generated_snapshot.replace(name) {
                 if before != name {
                     self.snapshots.remove(&before);
+                    self.snapshot_used.remove(&before);
                 }
             }
         }
         self.snapshots.insert(name, state);
+        self.ticks += 1;
+        self.snapshot_used.insert(name, self.ticks);
+    }
+
+    /// How many snapshots the snapshot limit holds; no bound without one.
+    fn most_snapshots(&self) -> usize {
+        match (self.snapshot_limit, self.cache.bytes_per_slot()) {
+            (Some(limit), per) if per > 0 => limit / per,
+            _ => usize::MAX,
+        }
     }
 
     /// The name of block `block` of the sequence, from the names before it.
@@ -1577,10 +1737,13 @@ impl Engine {
             })
             .collect();
         let tokens = sample(&logits, &rows)?;
+        // no more snapshots than the snapshot limit holds
+        let most = self.most_snapshots();
         let mut snapshots = Vec::new();
         for piece in pieces {
             let s = &self.running[piece.sequence];
-            if let (true, Some(slot)) = (self.has_state && s.ends_block(shift, self.block_size as usize), s.slot) {
+            let ends = self.has_state && snapshots.len() < most && s.ends_block(shift, self.block_size as usize);
+            if let (true, Some(slot)) = (ends, s.slot) {
                 snapshots.push((s.id, s.cached + shift + 1, self.cache.read_state(slot)?));
             }
         }
@@ -1736,6 +1899,8 @@ impl Engine {
         if forgotten != self.snapshots_checked {
             let cache = &self.cache;
             self.snapshots.retain(|name, _| cache.contains(name));
+            let snapshots = &self.snapshots;
+            self.snapshot_used.retain(|name, _| snapshots.contains_key(name));
             self.snapshots_checked = forgotten;
         }
     }
@@ -1751,13 +1916,29 @@ impl Engine {
     /// budget asks.
     fn trim(&mut self) {
         let per_block = self.cache.bytes_per_block();
+        if let Some(limit) = self.snapshot_limit {
+            let mut kept: usize = self.snapshots.values().map(|s| bytes_of(s)).sum();
+            while kept > limit {
+                let Some(bytes) = self.drop_oldest_snapshot() else { break };
+                kept = kept.saturating_sub(bytes);
+            }
+        }
         if let Some(limit) = self.cache_limit {
             let mut kept = self.kept_bytes();
             while kept > limit {
-                let Some((_, name)) = self.cache.evict(1).pop() else { break };
-                kept = kept.saturating_sub(per_block);
-                if let Some(snapshot) = self.snapshots.remove(&name) {
-                    kept = kept.saturating_sub(bytes_of(&snapshot));
+                // cached blocks first, with their snapshots; then the snapshots of blocks that
+                // running sequences hold, which are kept for later requests too
+                match self.cache.evict(1).pop() {
+                    Some((_, name)) => {
+                        kept = kept.saturating_sub(per_block);
+                        if let Some(snapshot) = self.snapshots.remove(&name) {
+                            kept = kept.saturating_sub(bytes_of(&snapshot));
+                        }
+                    }
+                    None => match self.drop_oldest_snapshot() {
+                        Some(bytes) => kept = kept.saturating_sub(bytes),
+                        None => break,
+                    },
                 }
             }
         }
@@ -1767,12 +1948,28 @@ impl Engine {
         let mut over = account.excess();
         // only the snapshots free memory at once; the blocks stay in the pools until they shrink
         while over > 0 {
-            let Some((_, name)) = self.cache.evict(1).pop() else { break };
-            if let Some(snapshot) = self.snapshots.remove(&name) {
-                over = over.saturating_sub(bytes_of(&snapshot));
+            match self.cache.evict(1).pop() {
+                Some((_, name)) => {
+                    if let Some(snapshot) = self.snapshots.remove(&name) {
+                        over = over.saturating_sub(bytes_of(&snapshot));
+                    }
+                }
+                None => match self.drop_oldest_snapshot() {
+                    Some(bytes) => over = over.saturating_sub(bytes),
+                    None => break,
+                },
             }
         }
         self.snapshots_checked = self.cache.forgotten();
+    }
+
+    /// Lets go of the snapshot made or used least recently, whether its block is cached or held;
+    /// returns its bytes.
+    fn drop_oldest_snapshot(&mut self) -> Option<usize> {
+        let used = &self.snapshot_used;
+        let oldest = *self.snapshots.keys().min_by_key(|name| used.get(*name).copied().unwrap_or(0))?;
+        self.snapshot_used.remove(&oldest);
+        self.snapshots.remove(&oldest).map(|snapshot| bytes_of(&snapshot))
     }
 
     /// Bytes the batcher holds on purpose: the pools and the snapshots.
@@ -1793,6 +1990,14 @@ impl Engine {
             freed += per_block;
             if let Some(snapshot) = self.snapshots.remove(&name) {
                 freed += bytes_of(&snapshot);
+            }
+        }
+        // the snapshots of blocks that running sequences hold: counted as cached memory
+        // (`Asked::cached`), they go before any sequence is preempted
+        while freed < bytes {
+            match self.drop_oldest_snapshot() {
+                Some(snapshot) => freed += snapshot,
+                None => break,
             }
         }
         if level >= Level::Preempt {

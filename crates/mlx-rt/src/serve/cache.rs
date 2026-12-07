@@ -8,11 +8,12 @@ use crate::dtype::Dtype;
 use crate::error::{Error, Result};
 use crate::fast::{scaled_dot_product_attention, scaled_dot_product_attention_with_sinks, Mask};
 use crate::ops::where_;
+use crate::quant::{dequantize, quantize, Quantization};
 use crate::shape::concatenate;
 
 use super::blocks::Blocks;
 use super::name::BlockName;
-use super::paged::{self, PagedOptions};
+use super::paged::{self, PagedKv, PagedOptions};
 
 /// What one layer of a model keeps between steps, as the model declares it
 /// ([`BatchModel::layers`](super::BatchModel::layers)).
@@ -288,9 +289,104 @@ impl Batch {
 
 /// One layer's arrays in the cache.
 enum Pool {
-    Attention { keys: Array, values: Array },
+    Attention { keys: Kv, values: Kv },
     State(States),
     None,
+}
+
+/// The keys or the values of one attention layer, `[blocks, kv_heads, block_size, head_dim]`:
+/// in the layer's element type, or packed in 8 bits ([`PagedCache::with_quantization`]).
+enum Kv {
+    Plain(Array),
+    /// `packed` `[blocks, kv_heads, block_size, head_dim / 4]` uint32; `scales` and `biases`
+    /// `[blocks, kv_heads, block_size, head_dim / group_size]` in the layer's element type
+    Packed {
+        packed: Array,
+        scales: Array,
+        biases: Array,
+        group_size: i32,
+    },
+}
+
+impl Kv {
+    fn zeros(
+        blocks: i32,
+        kv_heads: i32,
+        block_size: i32,
+        head_dim: i32,
+        dtype: Dtype,
+        quantization: Option<Quantization>,
+    ) -> Result<Kv> {
+        // contiguous: a real buffer, which the first write can reuse, not one zero broadcast
+        let zeros = |last: i32, dtype: Dtype| -> Result<Array> {
+            Array::zeros(&[blocks, kv_heads, block_size, last], dtype)?.contiguous()
+        };
+        Ok(match quantization {
+            None => Kv::Plain(zeros(head_dim, dtype)?),
+            Some(q) => Kv::Packed {
+                packed: zeros(head_dim * q.bits() / 32, Dtype::Uint32)?,
+                scales: zeros(head_dim / q.group_size(), dtype)?,
+                biases: zeros(head_dim / q.group_size(), dtype)?,
+                group_size: q.group_size(),
+            },
+        })
+    }
+
+    fn arrays(&self) -> Vec<&Array> {
+        match self {
+            Kv::Plain(pool) => vec![pool],
+            Kv::Packed { packed, scales, biases, .. } => vec![packed, scales, biases],
+        }
+    }
+
+    fn arrays_mut(&mut self) -> Vec<&mut Array> {
+        match self {
+            Kv::Plain(pool) => vec![pool],
+            Kv::Packed { packed, scales, biases, .. } => vec![packed, scales, biases],
+        }
+    }
+
+    fn paged(&self) -> PagedKv<'_> {
+        match self {
+            Kv::Plain(pool) => PagedKv::Plain(pool),
+            Kv::Packed { packed, scales, biases, group_size } => {
+                PagedKv::Packed { packed, scales, biases, group_size: *group_size }
+            }
+        }
+    }
+
+    /// Writes `new`, `[tokens, kv_heads, head_dim]`, at the blocks and offsets of the tokens.
+    fn write(&mut self, new: &Array, blocks: &Array, offsets: &Array, dtype: Dtype) -> Result<()> {
+        let (tokens, kv_heads) = (new.shape()[0], new.shape()[1]);
+        let new = new.astype(dtype)?;
+        let parts = match self {
+            Kv::Plain(_) => vec![new],
+            Kv::Packed { group_size, .. } => {
+                let (packed, scales, biases) =
+                    quantize(&new, Quantization::Affine { group_size: *group_size, bits: 8 })?;
+                let biases = biases.ok_or_else(|| Error::new("affine quantization without biases"))?;
+                vec![packed, scales, biases]
+            }
+        };
+        for (pool, part) in self.arrays_mut().into_iter().zip(parts) {
+            let last = part.shape()[2];
+            *pool = pool.scatter(&[blocks, offsets], &part.reshape(&[tokens, 1, kv_heads, 1, last])?, &[0, 2])?;
+        }
+        Ok(())
+    }
+
+    /// The blocks of `table`, `[blocks, kv_heads, block_size, head_dim]`, unpacked.
+    fn gather(&self, table: &Array) -> Result<Array> {
+        match self {
+            Kv::Plain(pool) => pool.take(table, 0),
+            Kv::Packed { packed, scales, biases, group_size } => dequantize(
+                &packed.take(table, 0)?,
+                &scales.take(table, 0)?,
+                Some(&biases.take(table, 0)?),
+                Quantization::Affine { group_size: *group_size, bits: 8 },
+            ),
+        }
+    }
 }
 
 /// The state of one state layer, per slot: the row of the arrays that last wrote it.
@@ -388,6 +484,7 @@ pub struct PagedCache {
     pools: Vec<Pool>,
     blocks: Blocks,
     slots: u32,
+    quantization: Option<Quantization>,
     /// States the model kept inside spans ([`CacheView::keep_state`]), until
     /// [`PagedCache::take_kept`]
     kept: Vec<Kept>,
@@ -411,8 +508,53 @@ impl PagedCache {
             return Err(Error::new("a paged cache of no blocks, or of blocks of no positions"));
         }
         let pools: Result<Vec<Pool>> =
-            layers.iter().map(|layer| make_pool(layer, block_size, blocks as i32, slots as i32)).collect();
-        Ok(PagedCache { block_size, layers, pools: pools?, blocks: Blocks::new(blocks), slots, kept: Vec::new() })
+            layers.iter().map(|layer| make_pool(layer, block_size, blocks as i32, slots as i32, None)).collect();
+        Ok(PagedCache {
+            block_size,
+            layers,
+            pools: pools?,
+            blocks: Blocks::new(blocks),
+            slots,
+            quantization: None,
+            kept: Vec::new(),
+        })
+    }
+
+    /// The cache with the keys and values of its attention layers packed in 8 bits, as MLX's
+    /// affine quantization packs them along the head's features with a scale and a bias per
+    /// group of `group_size` (`Quantization::Affine { group_size, bits: 8 }`, what mlx-lm's
+    /// `QuantizedKVCache` keeps with `kv_bits=8`). A block takes `(8 + 2 * 16 / group_size) / 16`
+    /// of the bytes of bfloat16: 0.53 with groups of 64. What is written is rounded to 256 levels
+    /// per group, so attention reads keys and values close to those written but not equal: the
+    /// model's outputs change. Decoding sequences read the packed blocks in the paged kernel when
+    /// [`paged::supports_packed`] allows; prompt chunks unpack the blocks they gather. Made empty,
+    /// as [`PagedCache::new`] makes it.
+    pub fn with_quantization(self, quantization: Option<Quantization>) -> Result<PagedCache> {
+        let Some(q) = quantization else { return Ok(self) };
+        if !matches!(q, Quantization::Affine { bits: 8, group_size } if [32, 64, 128].contains(&group_size)) {
+            return Err(Error::new(format!(
+                "keys and values are packed in 8 bits with groups of 32, 64 or 128, not as {q:?}"
+            )));
+        }
+        for layer in &self.layers {
+            if let LayerCache::Attention { head_dim, .. } = layer {
+                if head_dim % q.group_size() != 0 {
+                    return Err(Error::new(format!("heads of {head_dim} features in groups of {}", q.group_size())));
+                }
+            }
+        }
+        let capacity = self.capacity() as i32;
+        let pools: Result<Vec<Pool>> = self
+            .layers
+            .iter()
+            .map(|layer| make_pool(layer, self.block_size, capacity, self.slots as i32, Some(q)))
+            .collect();
+        Ok(PagedCache { pools: pools?, quantization: Some(q), ..self })
+    }
+
+    /// How the keys and values are packed, if they are.
+    pub fn quantization(&self) -> Option<Quantization> {
+        self.quantization
     }
 
     pub fn block_size(&self) -> i32 {
@@ -439,7 +581,14 @@ impl PagedCache {
             .iter()
             .map(|layer| match layer {
                 LayerCache::Attention { kv_heads, head_dim, dtype, .. } => {
-                    2 * (*kv_heads as usize) * (self.block_size as usize) * (*head_dim as usize) * dtype.size()
+                    let position = match self.quantization {
+                        None => *head_dim as usize * dtype.size(),
+                        Some(q) => {
+                            let groups = (*head_dim / q.group_size()) as usize;
+                            *head_dim as usize * q.bits() as usize / 8 + 2 * groups * dtype.size()
+                        }
+                    };
+                    2 * (*kv_heads as usize) * (self.block_size as usize) * position
                 }
                 _ => 0,
             })
@@ -459,9 +608,21 @@ impl PagedCache {
             .sum()
     }
 
-    /// Bytes the pools take.
+    /// Bytes the pools take: the blocks, and the state of the slots that hold one (a slot holds
+    /// none until a step writes it, nor after [`PagedCache::clear_state`]).
     pub fn bytes(&self) -> usize {
-        self.bytes_per_block() * self.capacity() as usize + self.bytes_per_slot() * self.slots as usize
+        self.bytes_per_block() * self.capacity() as usize + self.bytes_per_slot() * self.slots_in_use()
+    }
+
+    /// The slots that hold a state.
+    pub fn slots_in_use(&self) -> usize {
+        self.pools
+            .iter()
+            .find_map(|pool| match pool {
+                Pool::State(states) => Some(states.slots.iter().filter(|slot| slot.is_some()).count()),
+                _ => None,
+            })
+            .unwrap_or(0)
     }
 
     /// Blocks an allocation can take: free ones and cached ones.
@@ -537,13 +698,14 @@ impl PagedCache {
             return Ok(());
         }
         let extra = (blocks - before) as i32;
-        for (layer, pool) in self.layers.iter().zip(self.pools.iter_mut()) {
-            if let (LayerCache::Attention { kv_heads, head_dim, dtype, .. }, Pool::Attention { keys, values }) =
-                (layer, &mut *pool)
-            {
-                let zeros = Array::zeros(&[extra, *kv_heads, self.block_size, *head_dim], *dtype)?;
-                *keys = concatenate(&[keys, &zeros], 0)?;
-                *values = concatenate(&[values, &zeros], 0)?;
+        for pool in self.pools.iter_mut() {
+            if let Pool::Attention { keys, values } = pool {
+                for array in keys.arrays_mut().into_iter().chain(values.arrays_mut()) {
+                    let mut shape = array.shape();
+                    shape[0] = extra;
+                    let dtype = array.dtype().ok_or_else(|| Error::new("a pool without an element type"))?;
+                    *array = concatenate(&[array, &Array::zeros(&shape, dtype)?], 0)?;
+                }
             }
         }
         self.blocks.grow(blocks);
@@ -569,7 +731,7 @@ impl PagedCache {
         let keep = Array::arange(0.0, blocks as f64, 1.0, Dtype::Int32)?;
         for pool in &mut self.pools {
             if let Pool::Attention { keys, values } = pool {
-                for array in [keys, values] {
+                for array in keys.arrays_mut().into_iter().chain(values.arrays_mut()) {
                     if !moves.is_empty() {
                         let mut shape = array.shape();
                         shape[0] = moves.len() as i32;
@@ -621,7 +783,7 @@ impl PagedCache {
         let mut arrays = Vec::new();
         for pool in &self.pools {
             match pool {
-                Pool::Attention { keys, values } => arrays.extend([keys, values]),
+                Pool::Attention { keys, values } => arrays.extend(keys.arrays().into_iter().chain(values.arrays())),
                 Pool::State(states) => arrays.extend(states.arrays()),
                 Pool::None => {}
             }
@@ -649,21 +811,24 @@ impl PagedCache {
     /// The arrays of one layer, to evaluate at a yield point after it.
     pub fn layer_arrays(&self, layer: usize) -> Vec<&Array> {
         match self.pools.get(layer) {
-            Some(Pool::Attention { keys, values }) => vec![keys, values],
+            Some(Pool::Attention { keys, values }) => keys.arrays().into_iter().chain(values.arrays()).collect(),
             Some(Pool::State(states)) => states.arrays(),
             _ => Vec::new(),
         }
     }
 
     /// The keys and values of one block in every attention layer, `[kv_heads, block_size,
-    /// head_dim]` each, keys then values layer by layer: what the disk tier writes.
+    /// head_dim]` each, keys then values layer by layer: what the disk tier writes. Packed
+    /// ([`PagedCache::with_quantization`]), keys and values are three arrays each: the packed
+    /// elements, the scales and the biases.
     pub fn read_block(&self, block: u32) -> Result<Vec<Array>> {
         self.check_block(block)?;
         let mut arrays = Vec::new();
         for pool in &self.pools {
             if let Pool::Attention { keys, values } = pool {
-                arrays.push(keys.at(0, block as i32)?);
-                arrays.push(values.at(0, block as i32)?);
+                for array in keys.arrays().into_iter().chain(values.arrays()) {
+                    arrays.push(array.at(0, block as i32)?);
+                }
             }
         }
         Ok(arrays)
@@ -676,7 +841,7 @@ impl PagedCache {
         let index = Array::from_i32(&[block as i32], &[1])?;
         for pool in &mut self.pools {
             if let Pool::Attention { keys, values } = pool {
-                for target in [keys, values] {
+                for target in keys.arrays_mut().into_iter().chain(values.arrays_mut()) {
                     let array = given.next().ok_or_else(|| Error::new("fewer arrays than the block's layers"))?;
                     let mut shape = vec![1, 1];
                     shape.extend(array.shape());
@@ -780,16 +945,18 @@ impl PagedCache {
     }
 }
 
-fn make_pool(layer: &LayerCache, block_size: i32, blocks: i32, slots: i32) -> Result<Pool> {
+fn make_pool(
+    layer: &LayerCache,
+    block_size: i32,
+    blocks: i32,
+    slots: i32,
+    quantization: Option<Quantization>,
+) -> Result<Pool> {
     Ok(match layer {
-        LayerCache::Attention { kv_heads, head_dim, dtype, .. } => {
-            let shape = [blocks, *kv_heads, block_size, *head_dim];
-            // contiguous: a real buffer, which the first write can reuse, not one zero broadcast
-            Pool::Attention {
-                keys: Array::zeros(&shape, *dtype)?.contiguous()?,
-                values: Array::zeros(&shape, *dtype)?.contiguous()?,
-            }
-        }
+        LayerCache::Attention { kv_heads, head_dim, dtype, .. } => Pool::Attention {
+            keys: Kv::zeros(blocks, *kv_heads, block_size, *head_dim, *dtype, quantization)?,
+            values: Kv::zeros(blocks, *kv_heads, block_size, *head_dim, *dtype, quantization)?,
+        },
         LayerCache::State { shapes, dtype } => Pool::State(States::new(shapes, *dtype, slots as u32)),
         LayerCache::None => Pool::None,
     })
@@ -921,12 +1088,8 @@ impl CacheView<'_> {
         let Some(Pool::Attention { keys: key_pool, values: value_pool }) = self.cache.pools.get_mut(layer) else {
             return Err(Error::new(format!("layer {layer} has no attention pool")));
         };
-        let update = |pool: &Array, new: &Array| -> Result<Array> {
-            let new = new.astype(dtype)?.reshape(&[tokens, 1, kv_heads, 1, head_dim])?;
-            pool.scatter(&[&step.write_blocks, &step.write_offsets], &new, &[0, 2])
-        };
-        *key_pool = update(key_pool, keys)?;
-        *value_pool = update(value_pool, values)?;
+        key_pool.write(keys, &step.write_blocks, &step.write_offsets, dtype)?;
+        value_pool.write(values, &step.write_blocks, &step.write_offsets, dtype)?;
         let (key_pool, value_pool) = (&*key_pool, &*value_pool);
 
         let mut pieces = Vec::new();
@@ -936,7 +1099,11 @@ impl CacheView<'_> {
                 true => queries.clone(),
                 false => queries.range(0, ..decoding as i32)?,
             };
-            match paged::supports(head_dim) {
+            let kernel = match key_pool {
+                Kv::Plain(_) => paged::supports(head_dim),
+                Kv::Packed { group_size, .. } => paged::supports_packed(head_dim, *group_size),
+            };
+            match kernel {
                 true => {
                     let (Some(tables), Some(lengths)) = (&step.decode_tables, &step.decode_lengths) else {
                         return Err(Error::new("the decode tables are missing"));
@@ -949,10 +1116,10 @@ impl CacheView<'_> {
                         partitions: None,
                         query_group: None,
                     };
-                    pieces.push(paged::paged_attention(
+                    pieces.push(paged::paged_attention_kv(
                         &decode_queries,
-                        key_pool,
-                        value_pool,
+                        key_pool.paged(),
+                        value_pool.paged(),
                         tables,
                         lengths,
                         step.longest,
@@ -1079,8 +1246,8 @@ impl CacheView<'_> {
 /// Attention of one span's queries over its blocks gathered into one array.
 #[allow(clippy::too_many_arguments)]
 fn gathered(
-    key_pool: &Array,
-    value_pool: &Array,
+    key_pool: &Kv,
+    value_pool: &Kv,
     table: &Array,
     span: &Span,
     queries: &Array,
@@ -1089,7 +1256,7 @@ fn gathered(
     bidirectional: &[Range<i32>],
     dtype: Dtype,
 ) -> Result<Array> {
-    let pool = key_pool.shape();
+    let pool = key_pool.paged().shape();
     let (kv_heads, block_size, head_dim) = (pool[1], pool[2], pool[3]);
     let length = span.len as i32;
     let heads = queries.shape()[1];
@@ -1102,12 +1269,12 @@ fn gathered(
     let first = first / block_size * block_size;
     let blocks = table.shape()[0];
     let skip = first / block_size;
-    let gather = |pool: &Array| -> Result<Array> {
+    let gather = |pool: &Kv| -> Result<Array> {
         let table = match skip {
             0 => table.clone(),
             _ => table.range(0, skip..)?,
         };
-        pool.take(&table, 0)?
+        pool.gather(&table)?
             .transpose_axes(&[1, 0, 2, 3])?
             .reshape(&[1, kv_heads, (blocks - skip) * block_size, head_dim])?
             .range(2, ..context - first)

@@ -35,5 +35,8 @@ pub use budget::{Account, Grant, Level, MemoryBudget, Pressure, PressureWatch, R
 pub use cache::{Attend, Batch, BatchSequence, CacheView, LayerCache, PagedCache, Span};
 pub use disk::{BlockCodec, DiskTier};
 pub use name::{BlockName, NameKeys};
-pub use paged::{paged_attention, supports as paged_supports, PagedOptions};
+pub use paged::{
+    paged_attention, paged_attention_kv, supports as paged_supports, supports_packed as paged_supports_packed, PagedKv,
+    PagedOptions,
+};
 pub use sample::Sampling;
