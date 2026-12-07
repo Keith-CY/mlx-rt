@@ -1373,7 +1373,9 @@ before the rule read 42.3 ms; at 4 clients 14.2 and 14.3 ms against 14.2. Tokens
 clients, and level with it at 8 (178.0 and 177.9 against 177.8 and 177.6), where the threshold
 is 1.15 ×. Turn 4's first token comes after 137 ms against main's 156 (mlx-lm 126), again with
 or without lone steps; the cold prompt of workload 4 is read 8 % sooner with them and 4 %
-without. Workload 2 was not run in this session.
+without. Workload 2 was not run in this session. Main's later changes (the third memory pass
+among them) were merged into this one after it; that head passes the batcher's, the paged
+cache's and serve's tests on this machine and has not been measured.
 
 The gate on this machine, for the build and for it with `--alone-step-ms 0`
 ([`rule-gate.json`](bench/prefill/m3-ultra/rule-gate.json),
