@@ -18,10 +18,12 @@ In bfloat16 every token goes to all 8 experts (`top_k_experts` 8): a near tie be
 second and third expert goes either way on different hardware, and moves the scores by whole
 units. The float32 files and the real checkpoint test the choice of 2.
 
-The models run on the CPU. On a GPU with neural accelerators (Apple M5 and later) MLX's matrix
-products round differently from older GPUs and from the CPU: on this model the float32 scores move
-by 0.03 and the bfloat16 ones by up to 3, more than the tests allow. The CPU's results are the ones
-older GPUs, CI's among them, reproduce.
+The models run on the CPU, which gives the same files every time. A GPU's scores are its own: on
+an Apple M6 32 GB mlx-lm's float32 scores for this model are 0.007 from the CPU's with MLX's
+default kernels (1e-5 with `MLX_ENABLE_TF32=0`), and its bfloat16 scores 0.64 with either.
+
+Every prompt token must be in the vocabulary (`in_vocabulary`): the prompt once held a token of
+the real tokenizer, 2364, which this model of 256 tokens has no row for.
 """
 import copy
 import json
@@ -73,7 +75,7 @@ CONFIG = {"model_type": "gemma4", "quantization": QUANTIZATION, "text_config": T
 # the text model of the bfloat16 files: every expert for every token
 EVERY_EXPERT = {**TEXT, "top_k_experts": TEXT["num_experts"]}
 
-PROMPT = [2, 105, 2364, 107, 141, 59, 26, 53, 58, 97, 93, 23]
+PROMPT = [2, 105, 236, 107, 141, 59, 26, 53, 58, 97, 93, 23]
 STEPS = 4
 
 
@@ -110,7 +112,22 @@ def build(dtype, seed, config):
     return model
 
 
+def in_vocabulary(tokens, config):
+    """Stops on a token the embedding table has no row for.
+
+    MLX does not check the index of a lookup. A token past the table reads what lies in memory
+    after it: other data of the process, zeros, or no memory at all, and then the run stops with
+    a bus error. Scores recorded that way are of a different model on every device and in every
+    run, and no implementation can be held to them.
+    """
+    size = config["text_config"]["vocab_size"]
+    outside = [token for token in tokens if not 0 <= token < size]
+    if outside:
+        raise SystemExit(f"prompt tokens {outside} are outside the vocabulary of {size}: no reference written")
+
+
 def main():
+    in_vocabulary(PROMPT, CONFIG)
     for label, dtype in (("f32", mx.float32), ("bf16", mx.bfloat16)):
         config = CONFIG if dtype == mx.float32 else {**CONFIG, "text_config": EVERY_EXPERT}
         model = build(dtype, 11, config)
