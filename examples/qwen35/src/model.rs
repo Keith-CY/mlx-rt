@@ -729,13 +729,23 @@ impl Layer {
     }
 
     pub fn forward(&self, x: &Array, cache: &mut LayerCache) -> Result<Array> {
-        let normed = rms_norm(x, Some(&self.input_norm), self.eps)?;
+        let normed = self.mixer_input(x)?;
         let mixed = match (&self.mixer, cache) {
             (Mixer::Delta(delta), LayerCache::Delta(state)) => delta.forward(&normed, state)?,
             (Mixer::Attention(attention), LayerCache::Attention(kv)) => attention.forward(&normed, kv)?,
             _ => return Err(Error::new("the cache was made for a model with other layers")),
         };
-        let h = x.add(&mixed)?;
+        self.after_mixer(x, &mixed)
+    }
+
+    /// The stream `x` normalized: what the layer's mixer reads.
+    pub fn mixer_input(&self, x: &Array) -> Result<Array> {
+        rms_norm(x, Some(&self.input_norm), self.eps)
+    }
+
+    /// The stream after the layer: the mixer's output `mixed` added to `x`, then the MLP's.
+    pub fn after_mixer(&self, x: &Array, mixed: &Array) -> Result<Array> {
+        let h = x.add(mixed)?;
         h.add(&self.mlp.forward(&rms_norm(&h, Some(&self.post_norm), self.eps)?)?)
     }
 
@@ -924,17 +934,37 @@ impl Model {
     /// what [`mlx_rt::serve::BatchModel::forward`] asks for. A batch with a prompt in it lets more
     /// urgent tasks in between the layers.
     pub fn forward_batch(&self, cx: &mut Cx<'_>, batch: &Batch, cache: &mut CacheView<'_>) -> Result<Array> {
+        let last = self.layers.len().saturating_sub(1);
+        let mut boundary = |index: usize, built: &[&Array]| match index < last {
+            true => cx.yield_point(built),
+            false => Ok(()),
+        };
+        let boundary: Option<Boundary<'_>> = match batch.has_prompt() {
+            true => Some(&mut boundary),
+            false => None,
+        };
+        self.forward_batch_with_boundaries(batch, cache, boundary)
+    }
+
+    /// [`Model::forward_batch`] with a call at every layer boundary, as
+    /// [`Model::hidden_with_boundaries`] has: after layer `index` has been built,
+    /// `boundary(index, arrays)` gets what the layer wrote to the cache and the stream as the layer
+    /// leaves it.
+    pub fn forward_batch_with_boundaries(
+        &self,
+        batch: &Batch,
+        cache: &mut CacheView<'_>,
+        mut boundary: Option<Boundary<'_>>,
+    ) -> Result<Array> {
         let ids = batch.tokens()?;
         let positions = batch.positions()?;
         let mut h = batch.with_embeddings(&self.embedding.rows(ids)?)?;
-        let yields = batch.has_prompt();
-        let last = self.layers.len().saturating_sub(1);
         for (index, layer) in self.layers.iter().enumerate() {
             h = layer.forward_batch(&h, positions, batch, cache, index)?;
-            if yields && index < last {
+            if let Some(boundary) = boundary.as_mut() {
                 let mut built = cache.layer_arrays(index);
                 built.push(&h);
-                cx.yield_point(&built)?;
+                boundary(index, &built)?;
             }
         }
         let rows = h.take(batch.sample_rows()?, 0)?;

@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use crate::array::Array;
 use crate::error::{Error, Result};
-use crate::eval::{eval_all, synchronize};
+use crate::eval::{async_eval, eval_all, synchronize};
 use crate::gate::{Gate, Link};
 use crate::memory;
 use crate::wait::Wait;
@@ -1094,7 +1094,7 @@ fn step(
         let _ = memory::reset_peak();
         active
     });
-    let mut cx = Cx { table, shared, flags, depth, bound, carried: 0, yielded: Duration::ZERO };
+    let mut cx = Cx { table, shared, flags, depth, bound, carried: 0, yielded: Duration::ZERO, sent: Vec::new() };
     let outcome = run.step(&mut cx);
     let carried = cx.carried;
     if !matches!(outcome, Outcome::Deferred(_)) {
@@ -1213,6 +1213,8 @@ pub struct Cx<'a> {
     carried: usize,
     /// How long the step's yield points have run other tasks' steps
     yielded: Duration,
+    /// What the last yield point sent to the GPU and did not wait for
+    sent: Vec<Array>,
 }
 
 impl<'a> Cx<'a> {
@@ -1343,7 +1345,11 @@ impl<'a> Cx<'a> {
     /// 2. If no task can be more urgent than this one (it is [`Priority::Interactive`]), returns
     ///    at once: such a task is never interrupted, so its yield points evaluate nothing and cost
     ///    nothing.
-    /// 3. Evaluates `arrays`, so that the step's work up to here is done.
+    /// 3. Sends `arrays` to the GPU without waiting for them ([`async_eval`]), and waits for what
+    ///    the yield point before it in the step sent: the GPU has this part of the step before it
+    ///    has ended the one before, and the host builds the next part meanwhile. If a task that
+    ///    this one would let in is waiting, waits for `arrays` too, so that the step's work up to
+    ///    here is done before it runs.
     /// 4. If a task of a higher priority than this one is waiting on the worker, runs its steps on
     ///    this thread, and those of every other task of a higher priority than this one, until none
     ///    of them is left; then returns (with the error of step 1 if the task was cancelled
@@ -1380,8 +1386,17 @@ impl<'a> Cx<'a> {
         if self.ceiling() == 0 {
             return Ok(());
         }
-        eval_all(arrays)?;
-        self.let_in();
+        // sent to the GPU, and what the yield point before this one sent waited for: the GPU has
+        // this part of the step before it has ended that one, while the host builds the next
+        async_eval(arrays)?;
+        let before = std::mem::replace(&mut self.sent, arrays.iter().map(|&array| array.clone()).collect());
+        eval_all(&before.iter().collect::<Vec<_>>())?;
+        if self.others_waiting() {
+            // the step's work up to here done before the others start theirs
+            eval_all(arrays)?;
+            self.sent.clear();
+            self.let_in();
+        }
         match self.cancelled() {
             true => Err(stopped()),
             false => Ok(()),
@@ -1399,16 +1414,22 @@ impl<'a> Cx<'a> {
         self.bound.min(self.flags.priority().line())
     }
 
+    /// Whether a task that a yield point of this step would let in is waiting, here or behind
+    /// the worker's gate: two atomic loads.
+    fn others_waiting(&self) -> bool {
+        let ceiling = self.ceiling();
+        let elsewhere = self.shared.gate.as_ref().map_or(LINES, |gate| gate.most_urgent());
+        self.shared.most_urgent() < ceiling || elsewhere < ceiling
+    }
+
     /// Runs the steps of the tasks of a line below [`Cx::ceiling`] until none is left waiting: the
     /// worker's own, here, and those of other workers behind its gate, by handing the token over.
     /// The more urgent go first; between a task of this worker and one of another worker of the
     /// same line, this worker's goes first, and then they take turns, a step each.
     fn let_in(&mut self) {
-        let ceiling = self.ceiling();
         let gate = self.shared.gate.clone();
         let elsewhere = || gate.as_ref().map_or(LINES, |gate| gate.most_urgent());
-        // nobody is waiting: the usual case, two atomic loads
-        if self.shared.most_urgent() >= ceiling && elsewhere() >= ceiling {
+        if !self.others_waiting() {
             return;
         }
         let measuring = self.shared.options.task_memory;
@@ -1875,6 +1896,9 @@ mod tests {
                 let sum = one.add(&one)?;
                 let before = available(&sum);
                 cx.yield_point(&[&sum])?;
+                // sent; computed by the time the next yield point returns
+                let next = sum.add(&one)?;
+                cx.yield_point(&[&next])?;
                 // nobody was waiting: nothing ran in between
                 Ok(Step::Done((before, available(&sum), cx.yielded())))
             });

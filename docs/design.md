@@ -1675,7 +1675,10 @@ by 10's upgrade job).
     (0.45 times mlx-lm's, 0.20 times the Swift server's), the prefix reuse ratio (0.07), size (the
     same executable). Missed and published: decode (0.94 times the Swift server's with the decode
     change: the batched step's paged attention and state pool, 9.56 against 7.72 ms a step for
-    the single-sequence path), prefill (0.88 times mlx-lm's, not analysed), 4 and 8 clients (0.98
+    the single-sequence path), prefill (0.88 times mlx-lm's: its pieces were shorter than mlx-lm's; with longer steps for a
+    prompt read alone, yield points that send ahead and the rule that keeps a request's first
+    piece a step's, 1.00 times in a later session, met, with 1.04 times at 4 clients, met, and
+    1.00 times at 8, missed, in that session), 4 and 8 clients (0.98
     and 0.93 times, time per output token 2.09 times; with the even share 1.00 times at 4
     clients and 0.98 times in time per output token, met, and 0.97 times at 8 clients, what is
     left being the prefill rate; with the pacing the time per output token is 0.83 times, at 3 %

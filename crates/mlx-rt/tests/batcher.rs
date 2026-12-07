@@ -338,14 +338,21 @@ impl BatchModel for Held {
 
 #[test]
 fn prompts_submitted_together_finish_together() {
-    for together in [Duration::from_secs(60), Duration::ZERO] {
+    // with longer steps for a prompt read alone as well: the first request's first piece is a
+    // step's all the same, or it would have read its prompt before the others came
+    for (together, alone) in [
+        (Duration::from_secs(60), None),
+        (Duration::ZERO, None),
+        (Duration::from_secs(60), Some(ChunkSize::Fixed(256))),
+    ] {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let hook = FirstSample { steps: 0, seen: seen.clone() };
         let (started, on_start) = std::sync::mpsc::channel();
         let (go, on_go) = std::sync::mpsc::channel();
         let worker = Worker::spawn("batcher").unwrap();
         let model = worker.own(move || Ok(Held { first: Mutex::new(Some((started, on_go))) })).unwrap();
-        let options = BatcherOptions { step: ChunkSize::Fixed(64), together, hook: Some(Box::new(hook)), ..small() };
+        let options =
+            BatcherOptions { step: ChunkSize::Fixed(64), alone, together, hook: Some(Box::new(hook)), ..small() };
         let handle = Batcher::spawn(&worker, model, options).unwrap();
         // the first request's first piece is read before the other three come
         let prompts: Vec<Vec<u32>> = (0..4).map(|i| prompt(256, 30 + i)).collect();
@@ -671,6 +678,39 @@ fn snapshots_go_with_the_blocks_that_are_taken() {
     assert!(again.cached().unwrap() >= 32, "{:?}", again.cached());
 }
 
+/// The batcher's counters once the step that sent the last token has ended.
+fn settled(handle: &BatchHandle) -> mlx_rt::serve::BatchStats {
+    let start = Instant::now();
+    loop {
+        let stats = handle.stats();
+        if (stats.running == 0 && stats.steps > 0) || start.elapsed() > Duration::from_secs(10) {
+            return stats;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn a_prompt_alone_is_read_in_steps_of_its_own_size() {
+    // steps of 8 tokens, of 64 for a prompt with nothing beside it
+    let options = BatcherOptions { step: ChunkSize::Fixed(8), alone: Some(ChunkSize::Fixed(64)), ..small() };
+    let (_worker, handle) = start(options);
+    let tokens = prompt(100, 1);
+    let got: Vec<u32> = handle.submit(Request::new(tokens.clone(), 1)).unwrap().map(|t| t.unwrap()).collect();
+    assert_eq!(got, expected(&tokens, 1, None));
+    // 8 tokens (a first piece is a step's), then 64 and 28; in steps of 8 it would be 13
+    let before = settled(&handle).steps;
+    assert!(before <= 3, "{:?}", handle.stats());
+    // beside a request that decodes, a prompt is read in steps of 8 again: 7 of its tokens a step
+    let mut beside = handle.submit(Request::new(prompt(5, 2), 400)).unwrap();
+    beside.next().unwrap().unwrap();
+    let before = handle.stats().steps;
+    let tokens = prompt(100, 3);
+    let got: Vec<u32> = handle.submit(Request::new(tokens.clone(), 1)).unwrap().map(|t| t.unwrap()).collect();
+    assert_eq!(got, expected(&tokens, 1, None));
+    assert!(handle.stats().steps - before >= 13, "{:?}", handle.stats());
+}
+
 #[test]
 fn snapshots_of_running_requests_count_against_the_limits() {
     // a snapshot of `Counting` is DIM float32s; a snapshot at every block, two kept at most,
@@ -793,6 +833,33 @@ fn snapshots_kept_inside_a_piece_resume_their_prefixes() {
         drop(handle);
         drop(worker);
     }
+}
+
+#[test]
+fn a_lone_step_keeps_no_more_snapshots_than_the_limit_holds() {
+    let worker = Worker::spawn("batcher").unwrap();
+    let passes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let model = worker.own(move || Ok(Running { inside: true, prompt_passes: passes })).unwrap();
+    // a snapshot of `Running` is one float32; a snapshot at every block of 8, two kept at most;
+    // steps of 8 tokens, of 64 for a prompt with nothing beside it
+    let options = BatcherOptions {
+        step: ChunkSize::Fixed(8),
+        alone: Some(ChunkSize::Fixed(64)),
+        snapshot_every: Some(1),
+        snapshot_limit: Some(2 * 4),
+        ..small()
+    };
+    let handle = Batcher::spawn(&worker, model, options).unwrap();
+    // 8 tokens, then a lone step of 64 with seven snapshots inside it and one at its end, then 28
+    let tokens = prompt(100, 4);
+    let got: Vec<u32> = handle.submit(Request::new(tokens.clone(), 1)).unwrap().map(|t| t.unwrap()).collect();
+    assert_eq!(got, expected(&tokens, 1, None));
+    let stats = settled(&handle);
+    assert!(stats.steps <= 3 && stats.snapshots <= 2, "{stats:?}");
+    // the most recent snapshots stay: the prefix is found up to the last of them
+    let mut again = handle.submit(Request::new(tokens.clone(), 2)).unwrap();
+    assert_eq!(again.by_ref().map(|t| t.unwrap()).collect::<Vec<_>>(), expected(&tokens, 2, None));
+    assert_eq!(again.cached(), Some(96));
 }
 
 #[test]
