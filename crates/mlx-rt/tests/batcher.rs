@@ -836,6 +836,33 @@ fn snapshots_kept_inside_a_piece_resume_their_prefixes() {
 }
 
 #[test]
+fn a_lone_step_keeps_no_more_snapshots_than_the_limit_holds() {
+    let worker = Worker::spawn("batcher").unwrap();
+    let passes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let model = worker.own(move || Ok(Running { inside: true, prompt_passes: passes })).unwrap();
+    // a snapshot of `Running` is one float32; a snapshot at every block of 8, two kept at most;
+    // steps of 8 tokens, of 64 for a prompt with nothing beside it
+    let options = BatcherOptions {
+        step: ChunkSize::Fixed(8),
+        alone: Some(ChunkSize::Fixed(64)),
+        snapshot_every: Some(1),
+        snapshot_limit: Some(2 * 4),
+        ..small()
+    };
+    let handle = Batcher::spawn(&worker, model, options).unwrap();
+    // 8 tokens, then a lone step of 64 with seven snapshots inside it and one at its end, then 28
+    let tokens = prompt(100, 4);
+    let got: Vec<u32> = handle.submit(Request::new(tokens.clone(), 1)).unwrap().map(|t| t.unwrap()).collect();
+    assert_eq!(got, expected(&tokens, 1, None));
+    let stats = settled(&handle);
+    assert!(stats.steps <= 3 && stats.snapshots <= 2, "{stats:?}");
+    // the most recent snapshots stay: the prefix is found up to the last of them
+    let mut again = handle.submit(Request::new(tokens.clone(), 2)).unwrap();
+    assert_eq!(again.by_ref().map(|t| t.unwrap()).collect::<Vec<_>>(), expected(&tokens, 2, None));
+    assert_eq!(again.cached(), Some(96));
+}
+
+#[test]
 fn the_next_turn_resumes_after_the_answer_it_continues() {
     // with steps sent ahead of their tokens, and without (a hook needs every token first)
     for ahead in [true, false] {
