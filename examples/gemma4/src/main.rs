@@ -20,7 +20,7 @@ use std::time::Instant;
 use gemma4::model::Model;
 use gemma4::served::Served;
 use mlx_rt::serve::{Batcher, BatcherOptions, HookRow, LogitsHook, Request};
-use mlx_rt::{Array, Dtype, Result as MlxResult, Worker};
+use mlx_rt::{weights_fingerprint, Array, Dtype, Result as MlxResult, Worker};
 use serde_json::Value;
 
 type Failure = Box<dyn std::error::Error + Send + Sync>;
@@ -106,7 +106,7 @@ fn run() -> Result<bool, Failure> {
 
     let worker = Worker::spawn("gemma4")?;
     let started = Instant::now();
-    let model = worker.own(move || Served::new(Model::from_dir(&model_dir)?))?;
+    let model = worker.own(move || Served::new(Model::from_dir(&model_dir)?, weights_fingerprint(&model_dir)?))?;
     println!("loaded in {:.1} s", started.elapsed().as_secs_f64());
     let scores: Scores = Arc::new(Mutex::new(HashMap::new()));
     let options = BatcherOptions { hook: Some(Box::new(Record(scores.clone()))), ..Default::default() };

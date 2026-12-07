@@ -109,7 +109,7 @@ pub use error::{Error, Result};
 pub use eval::{async_eval, eval_all, synchronize};
 pub use external::page_size;
 pub use gate::Gate;
-pub use io::{load_safetensors, save_safetensors, version};
+pub use io::{load_safetensors, save_safetensors, version, weights_fingerprint};
 pub use layers::{Embedding, Linear};
 pub use ops::{
     conv1d, conv2d, conv3d, conv_general, conv_transpose1d, conv_transpose2d, conv_transpose3d, einsum, gather_mm,

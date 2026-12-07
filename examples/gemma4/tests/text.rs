@@ -14,7 +14,8 @@ use gemma4::model::{Config, Model};
 use gemma4::served::Served;
 use mlx_rt::serve::{Batcher, BatcherOptions, HookRow, LogitsHook, Request};
 use mlx_rt::{
-    load_safetensors, Array, ChunkSize, Dtype, Error, Parameters, Params, QuantizationConfig, Result, Worker,
+    load_safetensors, weights_fingerprint, Array, ChunkSize, Dtype, Error, Parameters, Params, QuantizationConfig,
+    Result, Worker,
 };
 
 const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/reference");
@@ -62,7 +63,7 @@ fn check(file: &str, tolerance: f32, step: ChunkSize) {
                 logits.push(recorded[&format!("ref.logits.{step}")].astype(Dtype::Float32)?.to_vec_f32()?);
             }
             let _ = send.send((prompt, tokens, logits));
-            Served::new(model)
+            Served::new(model, weights_fingerprint(format!("{DIR}/{path}"))?)
         })
         .unwrap();
     let (prompt, tokens, expected) = receive.recv().unwrap();
