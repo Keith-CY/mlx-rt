@@ -19,9 +19,9 @@ block and an audio front end: tests/encoders.rs), `signal` (Fourier transforms o
 short-time transforms: tests/signal.rs), `host` (half-precision, bfloat16 and complex values read
 and written by the host: tests/host_types.rs), `linalg` (`mx.linalg` and the CPU stream:
 tests/linalg.rs), `files` (`.npy` and `.npz` files, which it also writes, into
-tests/reference/files/: tests/files.rs). Every random input comes from a fixed key, counted from 1
-in each group, so a second run writes the same values and a new group leaves the others as they
-were.
+tests/reference/files/: tests/files.rs), `functions` (functions exported with `mx.export_function`,
+there too: tests/export.rs). Every random input comes from a fixed key, counted from 1 in each
+group, so a second run writes the same values and a new group leaves the others as they were.
 """
 import json
 import math
@@ -927,6 +927,62 @@ def files():
         case(f"npz.{name}", "npz", str(value.dtype), {"key": name}, output=mx.array(value))
 
 
+def functions():
+    """Functions exported with `mx.export_function`, in tests/reference/files/, and what they give:
+    one with a captured weight, one traced for two kinds of input, one shapeless, one with a
+    keyword argument and two results.
+
+    The functions are exported for the GPU; what they give is computed on the CPU, as the
+    products of the other groups are."""
+    out = OUT / "files"
+    out.mkdir(exist_ok=True)
+
+    def expected(function, *args, **named):
+        with mx.stream(mx.cpu):
+            results = function(*args, **named)
+            mx.eval(results)
+        return results
+
+    weight, bias = normal((4, 3)), normal((3,))
+    # as values: a captured array that is not evaluated yet goes into the file as its graph, and
+    # the random numbers would be drawn again by whoever loads it
+    mx.eval(weight, bias)
+
+    def layer(x):
+        return mx.tanh(x @ weight + bias)
+
+    x = normal((2, 4))
+    mx.export_function(str(out / "layer.mlxfn"), layer, x)
+    case("layer", "function", "float32", {"file": "layer.mlxfn"}, x=x, output=expected(layer, x))
+
+    def scaled(x, y):
+        return mx.sum(x * y, axis=-1)
+
+    a, b, wide_a, wide_b = normal((3, 5)), normal((3, 5)), normal((2, 3, 6)), normal((6,))
+    with mx.exporter(str(out / "two_traces.mlxfn"), scaled) as exporter:
+        exporter(a, b)
+        exporter(wide_a, wide_b)
+    case("two_traces_first", "function", "float32", {"file": "two_traces.mlxfn"}, x=a, y=b, output=expected(scaled, a, b))
+    case("two_traces_second", "function", "float32", {"file": "two_traces.mlxfn"}, x=wide_a, y=wide_b,
+         output=expected(scaled, wide_a, wide_b))
+
+    def squashed(x):
+        return x * mx.sigmoid(x)
+
+    mx.export_function(str(out / "shapeless.mlxfn"), squashed, normal((2, 2)), shapeless=True)
+    x = normal((3, 7))
+    case("shapeless", "function", "float32", {"file": "shapeless.mlxfn"}, x=x, output=expected(squashed, x))
+
+    def two(x, scale):
+        return x * scale, mx.argmax(x, axis=-1)
+
+    x, scale = normal((4, 6)), mx.array(0.25)
+    mx.export_function(str(out / "keywords.mlxfn"), two, x, scale=scale)
+    first, second = expected(two, x, scale)
+    case("keywords", "function_named", "float32", {"file": "keywords.mlxfn"}, x=x, scale=scale, output=first,
+         index=second)
+
+
 GROUPS = {
     "reference": [attention, norms, rope, softmax, quantized, gated_delta],
     "kernels": [metal_kernels],
@@ -936,6 +992,7 @@ GROUPS = {
     "host": [host],
     "linalg": [linalg],
     "files": [files],
+    "functions": [functions],
 }
 
 

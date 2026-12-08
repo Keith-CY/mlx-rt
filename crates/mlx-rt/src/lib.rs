@@ -74,6 +74,11 @@
 //! the transposed ones), [`nn`] for activations, normalizations, pooling and upsampling as
 //! functions, and [`fft`] for the Fourier transforms of an audio front end, [`fft::stft`] among
 //! them.
+//!
+//! And around the forward pass: [`F16`], [`Bf16`] and [`Complex`] are the host types of float16,
+//! bfloat16 and complex64 arrays; [`load_npy`] and [`load_npz`] read NumPy's files, and they and
+//! [`load_safetensors_bytes`] read from memory; [`ImportedFunction`] loads a function exported
+//! from Python MLX (`mx.export_function`) and [`export_function`] writes one.
 mod array;
 mod compile;
 #[cfg(feature = "coreai")]
@@ -84,6 +89,7 @@ pub mod cpu;
 mod dtype;
 mod error;
 mod eval;
+mod export;
 mod external;
 pub mod fast;
 pub mod fft;
@@ -114,6 +120,7 @@ pub use cpu::on_cpu;
 pub use dtype::{Bf16, Complex, Dtype, Element, F16};
 pub use error::{Error, Result};
 pub use eval::{async_eval, eval_all, synchronize};
+pub use export::{export_function, ImportedFunction};
 pub use external::page_size;
 pub use gate::Gate;
 pub use io::{
