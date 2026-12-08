@@ -1428,6 +1428,13 @@ by 10's upgrade job).
   `SelectedRead::Auto` picks between them from the sizes; the rule is fixed by measurement (see
   Done). Decoding sequences with a selection do not go through the paged kernel: its point is to
   read every key of a sequence through the table, and a selection is a gather already.
+- Reading and writing rows in one step. Like the keys, a pool of rows is replaced by the result
+  of a scatter into it, in place when nothing else holds the pool: a step writes its rows first
+  and reads afterwards (`rows` gives the rows just written too). A pool is computed when
+  something of the step reads it, or with the other pools at the end of a step; in the steps
+  the batcher sends ahead of their tokens only the state is evaluated, so a model whose step
+  writes rows that nothing of the step reads lets the writes queue up until the next step that
+  is not sent ahead.
 - What the paged cache, the snapshots and the disk tier carry. The pools of a `Rows` layer are
   block arrays like the keys and values: `read_block(s)`, `write_block(s)`, `grow`, `shrink`,
   `bytes_per_block`, `arrays` and `layer_arrays` include them, in the order of the layers. The
@@ -1450,6 +1457,79 @@ by 10's upgrade job).
     blocks left on disk until a selection asks for them). The selection is known only inside
     the layer that reads it, with no step in between to wait on the disk.
   - Rows whose shape changes with the sequence, and rows that are not a function of the prefix.
+  - A step in which some sequences select and others do not: `attend_selected` takes a row for
+    every token. A sequence still short enough to read everything lists everything, and is
+    then read under a mask without the paged kernel (slower than `attend`, see the table).
+- Tests. `crates/mlx-rt/tests/selected.rs`, on the cache alone: steps that mix prompt chunks and
+  decoding sequences, each token with a selection of its own (random positions in no order,
+  padding in front or behind, rows of one entry), against attention written out in float32
+  under the mask the selection stands for, gathered, masked and as `Auto` picks, plain and with
+  keys and values packed in 8 bits; every position selected against `attend`; a chunk whose
+  gathered rows take several calls; rows per position and per group written, read back inside
+  and across blocks, read and written with their blocks, kept when the pools grow and shrink;
+  what is refused. `crates/mlx-rt/tests/selected_batcher.rs`, in the batcher: a model whose
+  next token is right only if every key, value and row of its sequence is where it belongs,
+  with sequences joining and leaving, a prefix found again with its rows, blocks that leave
+  memory for the disk tier and come back in the same batcher and in a later one, and blocks
+  written by a model with other rows not installed.
+- Done. As sketched. What was learned:
+  - The batcher and the disk tier needed no change, and no file format changed: a block's file
+    lists its arrays, and the rows are more of them.
+  - Gather against mask, one layer of 16 query heads and 2 key heads of 256 in bfloat16, blocks
+    of 32, every query listing 2051 positions (512 groups of four and its own group), the
+    writing of the step's keys and values included; the range of three runs of
+    `crates/mlx-rt/examples/selected_bench.rs`, each the median of 50 steps (10 for chunks), in
+    ms, Apple M6, 32 GB:
+
+    | Sequences x tokens | Context | `attend`, every position | Selected, gathered | Selected, masked |
+    |---|---|---|---|---|
+    | 1 x 1 | 1024 | 0.21–0.46 | 0.31–0.36 | 0.21–0.28 |
+    | 1 x 1 | 4096 | 0.28–0.32 | 0.32–0.41 | 0.39–0.57 |
+    | 1 x 1 | 16384 | 0.63–0.73 | 0.31–0.34 | 1.23–1.91 |
+    | 1 x 1 | 65536 | 1.98–2.25 | 0.30–0.37 | 5.07–7.10 |
+    | 8 x 1 | 1024 | 0.39–0.44 | 1.95–2.54 | 0.92–1.40 |
+    | 8 x 1 | 4096 | 1.11–1.20 | 2.24–3.11 | 2.50–3.58 |
+    | 8 x 1 | 16384 | 3.80–4.08 | 2.65–3.13 | 13.3–13.5 |
+    | 8 x 1 | 65536 | 16.1–16.6 | 2.49–3.37 | 54.5–55.0 |
+    | 1 x 32 | 4096 | 1.56–2.09 | 8.92–14.5 | 1.73–1.94 |
+    | 1 x 32 | 16384 | 6.56–7.58 | 12.2–13.2 | 7.07–7.44 |
+    | 1 x 32 | 65536 | 26.2–30.3 | 10.7–11.6 | 27.2–28.1 |
+    | 1 x 256 | 4096 | 6.85–7.13 | 91.3–103 | 6.30–7.41 |
+    | 1 x 256 | 16384 | 24.0–24.3 | 101–105 | 23.4–25.3 |
+    | 1 x 256 | 65536 | 92.0–95.2 | 66.8–91.9 | 78.7–95.8 |
+    | 1 x 1024 | 16384 | 76.9–89.8 | not run: 4.0 GiB of rows | 77.7–92.6 |
+    | 1 x 1024 | 65536 | 297–355 | not run | 300–356 |
+
+    Gathering costs about 0.3 ms per query whatever the context and however many queries there
+    are (it is bound by copying the rows: 2051 rows of 2 KiB of keys and as many of values per
+    query). The mask costs what `attend` costs for a chunk, and more than the paged kernel for
+    a decoding sequence, since the blocks are gathered per sequence. So gathering is right for
+    decoding from a context of about 3000 positions on (against the mask), and it beats
+    reading every position with the paged kernel from 5000 to 11000 on (1 and 8 sequences); for
+    a chunk of 32 tokens from about 25000 on, for a chunk of hundreds only from about 64000.
+    `SelectedRead::Auto` compares `170 * width` with `context` times 100 for one token, 13 for
+    a chunk under 64 tokens and 5.5 for a longer one, which are these costs in ns.
+  - What a model with a selection gains today is therefore in decoding at long contexts. For
+    prompt chunks the selection is honoured at the cost of dense attention; the kernel named
+    under "left out" is what would change that.
+  - A model that uses neither is served as before. The correctness gate of `tools/bench` gives
+    the same answers as the build before this change. Workload 3 of `tools/bench` (Qwen3.5 9B
+    in 4 bits, `examples/serve`), the build before and this one alternating, three rounds of
+    three runs each, Apple M6, 32 GB; the range over the nine runs, for the time per output
+    token and the peak over the three rounds:
+
+    | Measure | Before | With this change |
+    |---|---|---|
+    | 4 clients, tok/s | 67.7–72.2 (median 69.7) | 68.0–70.3 (median 69.2) |
+    | 4 clients, time per output token, p95, ms | 42.3–43.2 | 43.1–43.3 |
+    | 8 clients, tok/s | 99.5–103.7 (median 101.2) | 98.8–102.8 (median 100.6) |
+    | 8 clients, time per output token, p95, ms | 48.1–48.8 | 48.1–48.6 |
+    | Peak footprint at 8 clients, GiB | 6.86–7.09 | 6.86–7.10 |
+
+    The first round of the build before, which ran first of all, was the fastest of the six
+    (72.1–72.2 and 102.7–103.7 tok/s against 68.5–69.2 and 98.8–100.2 for this build right
+    after it); in the second and third rounds this build was ahead by 0.4 to 1.5 tok/s in the
+    round's median. The difference is inside what the rounds differ by.
 
 ### 10. Shipping form
 
