@@ -1360,6 +1360,97 @@ by 10's upgrade job).
   Real Mac: throughput and latency at 1 to 16 sequences, block sizes, the mixed forward against
   two, memory pressure with other programs running (11). Size: L.
 
+**9a. Attention over selected positions, and rows kept beside the keys.**
+
+- Goals. Some architectures do not let a query attend to every earlier position once the context
+  is long. A small scorer picks, per query, a bounded set of positions (in public models: the
+  best-scoring blocks of a few tokens, plus the query's own unfinished block) and attention reads
+  only those; `mlx_lm/kernels/sparse_attention.py` (MIT) names three such families. Two things
+  are missing in the cache layer for a model of that kind to be served, and both are free of any
+  architecture:
+  1. *Rows kept with the blocks.* The scorer keeps a little data per position or per group of
+     positions (a compressed key per group, say). It has to live where the keys and values live:
+     found again with a shared prefix, written to the disk tier and read back with its block,
+     moved when the pools shrink, counted in the block's bytes.
+  2. *Attention with a selection.* `CacheView::attend` with, per query, the positions it may
+     read, for a step that mixes decoding sequences and prompt chunks.
+  What the scorer computes, how it picks, and when a selection is worth making are the model's.
+- API.
+
+  ```rust
+  pub enum LayerCache {
+      Attention { .. }, State { .. }, None,        // as before
+      /// One row of `shape` per `every` positions, kept in the blocks
+      Rows { shape: Vec<i32>, dtype: Dtype, every: i32 },
+  }
+  impl CacheView<'_> {
+      /// rows [tokens, ...shape] of the step's tokens (a layer with `every` 1)
+      pub fn set_rows(&mut self, layer: usize, rows: &Array) -> Result<()>;
+      /// rows [n, ...shape] of one span's sequence from its row `first` on
+      pub fn set_rows_of(&mut self, layer: usize, span: usize, first: i32, rows: &Array) -> Result<()>;
+      /// rows `range` of one span's sequence, [n, ...shape], those written in this step included
+      pub fn rows(&self, layer: usize, span: usize, range: Range<i32>) -> Result<Array>;
+      /// `attend`, each token reading only the positions of its row of `selected.positions`
+      pub fn attend_selected(&mut self, layer: usize, queries: &Array, keys: &Array, values: &Array,
+                             o: &Attend<'_>, selected: &Selected<'_>) -> Result<Array>;
+  }
+  pub struct Selected<'a> {
+      /// int32 [tokens, width]: positions in the token's own sequence; negative entries are none
+      pub positions: &'a Array,
+      pub read: SelectedRead,       // Auto, Gather or Mask
+  }
+  ```
+
+  A model declares a `Rows` layer as one more entry of `BatchModel::layers`, at an index of its
+  own choosing (the entries are the model's numbering, not the network's). Row `r` of a sequence
+  belongs to positions `r * every` to `(r + 1) * every - 1` and lies in the block of those
+  positions, so `every` has to divide the block size; the pool is
+  `[blocks, block_size / every, ...shape]`. Only full blocks are shared and a prefix is resumed
+  at a block boundary, so the rows of a shared block are complete, provided the model writes a
+  group's row in the step that reads the group's last position, and provided a row depends on
+  nothing but the tokens before the end of its group (the rule the keys and values already
+  follow).
+
+  The selection is an array, not host data: it comes out of a top-k on the GPU and is not read
+  back. Each row lists positions of the token's own sequence, in any order, each at most once
+  and none after the token itself; the rows are padded with negative entries to a common width.
+  The library does not check this (the array is not evaluated when the step is built); a
+  position listed twice counts twice when rows are gathered.
+- What reads the selection. Two ways, chosen per span:
+  - *Gather*: the selected rows of keys and of values are gathered out of the pools through the
+    block table (`[queries, width]` blocks and offsets), each query becomes a batch entry of
+    MLX's fused attention with a mask for its padding. The cost is `queries * width` rows,
+    whatever the context: the way for a decoding step once the context exceeds the width.
+  - *Mask*: the span's blocks are gathered into contiguous keys as `attend` does, and the
+    selection becomes a boolean mask `[queries, context]`. The cost is that of dense attention,
+    so nothing is saved, but nothing is gathered per query: the way for a prompt chunk, where
+    `queries * width` rows of keys and values would be several GiB.
+  `SelectedRead::Auto` picks between them from the sizes; the rule is fixed by measurement (see
+  Done). Decoding sequences with a selection do not go through the paged kernel: its point is to
+  read every key of a sequence through the table, and a selection is a gather already.
+- What the paged cache, the snapshots and the disk tier carry. The pools of a `Rows` layer are
+  block arrays like the keys and values: `read_block(s)`, `write_block(s)`, `grow`, `shrink`,
+  `bytes_per_block`, `arrays` and `layer_arrays` include them, in the order of the layers. The
+  batcher and the disk tier move blocks as lists of arrays and need no change: a block's file
+  has the rows as further tensors, a file written by a model with another layout fails the
+  shape check on install and is a miss (the model's fingerprint names the layout already).
+  Snapshots are the per-sequence state of `State` layers and are untouched; rows are per
+  position and are never in a snapshot.
+- Left out, on purpose.
+  - Any scoring rule, the grouping of positions, the choice of k: the model's.
+  - A selection together with a sliding window, a soft cap, sinks or bidirectional spans:
+    `attend_selected` is an error for a layer or options that have one. No public model
+    combines them.
+  - A kernel that reads selected rows straight from the pools for a whole prompt chunk (what
+    mlx-lm's `indexed_attention` does on a contiguous cache). Without it a prompt chunk with a
+    selection costs what dense attention costs; with it, less. It needs the paged kernel's
+    table lookup inside a per-query loop and is its own piece of work, to be measured against
+    the mask.
+  - Reading blocks from the disk tier on demand in the middle of a sequence (keys of old
+    blocks left on disk until a selection asks for them). The selection is known only inside
+    the layer that reads it, with no step in between to wait on the disk.
+  - Rows whose shape changes with the sequence, and rows that are not a function of the prefix.
+
 ### 10. Shipping form
 
 - Goals. An engine built on this library is installed without a Metal toolchain, as one
