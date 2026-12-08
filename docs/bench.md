@@ -2390,6 +2390,86 @@ main was on the day of the session. The runs of 610a3d3 and of the first-piece r
 [`bench/prefill/m3-ultra/`](bench/prefill/m3-ultra/) (`rule-*.json`). As on the first machine,
 the `parted` entry of the text gate does not locate the difference.
 
+## The disk tier: prefixes that left memory come back from files
+
+`examples/serve --disk-cache <directory>` (off by default) writes the named blocks and snapshots
+that leave memory to files and reads them back when a later prompt starts with them. Before this
+change the tier was in the library and not in `serve`; a build of main with it switched on
+restored at most as many blocks as the pools held idle (nothing at 16,384 tokens with
+`--snapshot-every off`, 256 of 512 blocks with the default snapshots, slower than reading the
+prompt), read every snapshot of the prefix, and wrote nothing when the cache limit trimmed a
+prefix.
+
+Apple M6 32 GB, Qwen3.5-9B-4bit, the `size` profile, one request at a time, 16 tokens generated,
+three repetitions of each size (ranges). To make everything leave memory `--prefix-cache 0.0005`
+is given, so the prefix is evicted as soon as the request ends; "cold" is after the files were
+dropped from the system's file cache (none of their pages resident before the request), "after a
+restart" a new server on the same directory. Time to the first token, ms:
+
+| Prompt, tokens | read in full | in memory | files, cold | files, in the file cache | after a restart, cold | after a restart, in the file cache |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1024 | 845–856 | 49–52 | 98–103 | 81–83 | 110–117 | 82 |
+| 4096 | 3457–3687 | 56–58 | 185–186 | 129–135 | 193–194 | 130 |
+| 8192 | 7223–7655 | 66–68 | 287–294 | 194–202 | 298–308 | 194 |
+| 16384 | 15667–16002 | 85–87 | 462–475 | 343–356 | 540–543 | 340–342 |
+
+With `--snapshot-every off`:
+
+| Prompt, tokens | read in full | in memory | files, cold | files, in the file cache | after a restart, cold | after a restart, in the file cache |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1024 | 843–845 | 50–52 | 100–103 | 82–83 | 112–114 | 82 |
+| 4096 | 3446–3506 | 57–59 | 182–186 | 129–131 | 191–199 | 130–131 |
+| 8192 | 7189–7296 | 66 | 280–286 | 193–198 | 288–298 | 194 |
+| 16384 | 15423–15516 | 85–86 | 457–459 | 340–355 | 518–529 | 340–342 |
+
+Every restore reported all the prompt's whole blocks but the last as cached (992, 4064, 8160 and
+16,352 tokens) and gave the same 16 tokens as the server without the option. A restore reads the
+blocks and one snapshot: 81, 177, 306 and 562 MiB at the four sizes, of 133, 530, 1060 and
+2121 MiB in the files with the default snapshots (32 to 512 block files, 2 to 32 snapshot
+files). That is 0.8 to 1.2 GiB/s through the restore when cold, where reading the same files
+plainly gave 3.6 to 5.4 GiB/s cold; the rest of a restore's time is not taken apart. The earlier
+build of main with the tier switched on read 119–129, 345–348 and 656–665 ms cold at 1024, 4096
+and 8192 tokens with the default snapshots (another session, same machine and model).
+
+Writing: the files were complete 0.05 to 0.37 s after the answer. The batcher's worker spent 2.8,
+8.7–9.7, 18.5–19.0 and 37.5–37.8 ms in all handing a prompt's blocks to the tier's thread at the
+four sizes, 2.0, 4.8, 7.8 and 13.6 ms at the most in one step; nothing was dropped unwritten. With the option on and the prefix cache this
+small, reading the prompt in full took 0 to 4 % longer than without the option in the same
+repetition (7541–7878 ms against 7223–7655 at 8192 tokens).
+
+A prefix trimmed by the cache limit (default options but `--prefix-cache 0.02`): a prompt of
+4096 tokens, the same again, five other prompts of 4096 tokens, then the first again. Three
+repetitions, ms:
+
+| | first | again | five others | the first again | cached tokens |
+|---|---:|---:|---:|---:|---:|
+| main (9b9a083) | 3455–3619 | 57–59 | 3504–3736 | 3621–3684 | 0 |
+| this change, option off | 3586–3617 | 58–59 | 3661–3719 | 3660–3700 | 0 |
+| this change, `--disk-cache` | 3598–3646 | 59 | 3681–3770 | 296–309 | 4064 |
+
+With the option 573 blocks and 36 snapshots were written (609 files, 2.33 GiB), none dropped;
+the worker spent 58.3–58.8 ms on it over the seven requests, 4.2–4.4 ms at the most in one step.
+The first prompt again took longer than the restores of the same size in the table above
+(129–186 ms), with other prompts' blocks in memory here; where the difference goes is not looked
+into.
+
+Workload 3, three runs of three each, the builds alternating:
+
+| | 4 clients, tok/s | 8 clients, tok/s | time per output token at 8, ms (p95) | peak footprint at 8 clients, GiB |
+|---|---:|---:|---:|---:|
+| main (9b9a083) | 72.1–73.9 | 105.0–108.2 | 45.7–46.5 | 6.86–7.31 |
+| this change, option off | 72.1–73.1 | 105.0–106.3 | 45.8–46.6 | 7.09–7.10 |
+| this change, `--disk-cache` | 71.8–72.4 | 104.0–104.2 | 46.5–46.8 | 7.02–7.20 |
+
+With the option the workload left 1660 or 1661 files, 7.3 GiB, in the directory: its prompts are
+written as they leave memory, and 8 clients gave 1 to 2 % fewer tokens a second. The text gate
+gave the same answers on main, without the option, with it, with a directory being filled and
+with one read back.
+
+Not measured: a prompt that arrives while its prefix is still on its way to the files (it misses
+and is read in full), several restores at once, a directory at its size limit, and a disk slower
+than this machine's.
+
 ## Open questions
 
 - The size of a lone step by machine: the M3 Ultra reads fastest in pieces of 2048 tokens, the M6
