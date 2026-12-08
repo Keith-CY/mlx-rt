@@ -1,0 +1,302 @@
+{
+  "mlx_version": "0.32.5",
+  "cases": [
+    {
+      "name": "packing_3_bit_64_float32",
+      "op": "packing",
+      "dtype": "float32",
+      "params": {
+        "group_size": 64,
+        "bits": 3
+      }
+    },
+    {
+      "name": "packing_5_bit_64_float32",
+      "op": "packing",
+      "dtype": "float32",
+      "params": {
+        "group_size": 64,
+        "bits": 5
+      }
+    },
+    {
+      "name": "packing_6_bit_64_float32",
+      "op": "packing",
+      "dtype": "float32",
+      "params": {
+        "group_size": 64,
+        "bits": 6
+      }
+    },
+    {
+      "name": "packing_4_bit_32_float32",
+      "op": "packing",
+      "dtype": "float32",
+      "params": {
+        "group_size": 32,
+        "bits": 4
+      }
+    },
+    {
+      "name": "packing_8_bit_128_float32",
+      "op": "packing",
+      "dtype": "float32",
+      "params": {
+        "group_size": 128,
+        "bits": 8
+      }
+    },
+    {
+      "name": "packing_2_bit_128_float32",
+      "op": "packing",
+      "dtype": "float32",
+      "params": {
+        "group_size": 128,
+        "bits": 2
+      }
+    },
+    {
+      "name": "packing_1_bit_32_float32",
+      "op": "packing",
+      "dtype": "float32",
+      "params": {
+        "group_size": 32,
+        "bits": 1
+      }
+    },
+    {
+      "name": "packing_3_bit_32_float32",
+      "op": "packing",
+      "dtype": "float32",
+      "params": {
+        "group_size": 32,
+        "bits": 3
+      }
+    },
+    {
+      "name": "packing_6_bit_128_float32",
+      "op": "packing",
+      "dtype": "float32",
+      "params": {
+        "group_size": 128,
+        "bits": 6
+      }
+    },
+    {
+      "name": "packing_3_bit_64_bfloat16",
+      "op": "packing",
+      "dtype": "bfloat16",
+      "params": {
+        "group_size": 64,
+        "bits": 3
+      }
+    },
+    {
+      "name": "packing_4_bit_32_bfloat16",
+      "op": "packing",
+      "dtype": "bfloat16",
+      "params": {
+        "group_size": 32,
+        "bits": 4
+      }
+    },
+    {
+      "name": "gather_qmm_3_bit_64",
+      "op": "gather_qmm",
+      "dtype": "float32",
+      "params": {
+        "group_size": 64,
+        "bits": 3,
+        "sorted": false,
+        "weights": "gather_qmm_3_bit_64"
+      }
+    },
+    {
+      "name": "gather_qmm_3_bit_64_sorted",
+      "op": "gather_qmm",
+      "dtype": "float32",
+      "params": {
+        "group_size": 64,
+        "bits": 3,
+        "sorted": true,
+        "weights": "gather_qmm_3_bit_64"
+      }
+    },
+    {
+      "name": "gather_qmm_5_bit_64",
+      "op": "gather_qmm",
+      "dtype": "float32",
+      "params": {
+        "group_size": 64,
+        "bits": 5,
+        "sorted": false,
+        "weights": "gather_qmm_5_bit_64"
+      }
+    },
+    {
+      "name": "gather_qmm_5_bit_64_sorted",
+      "op": "gather_qmm",
+      "dtype": "float32",
+      "params": {
+        "group_size": 64,
+        "bits": 5,
+        "sorted": true,
+        "weights": "gather_qmm_5_bit_64"
+      }
+    },
+    {
+      "name": "gather_qmm_6_bit_64",
+      "op": "gather_qmm",
+      "dtype": "float32",
+      "params": {
+        "group_size": 64,
+        "bits": 6,
+        "sorted": false,
+        "weights": "gather_qmm_6_bit_64"
+      }
+    },
+    {
+      "name": "gather_qmm_6_bit_64_sorted",
+      "op": "gather_qmm",
+      "dtype": "float32",
+      "params": {
+        "group_size": 64,
+        "bits": 6,
+        "sorted": true,
+        "weights": "gather_qmm_6_bit_64"
+      }
+    },
+    {
+      "name": "gather_qmm_4_bit_32",
+      "op": "gather_qmm",
+      "dtype": "float32",
+      "params": {
+        "group_size": 32,
+        "bits": 4,
+        "sorted": false,
+        "weights": "gather_qmm_4_bit_32"
+      }
+    },
+    {
+      "name": "gather_qmm_4_bit_32_sorted",
+      "op": "gather_qmm",
+      "dtype": "float32",
+      "params": {
+        "group_size": 32,
+        "bits": 4,
+        "sorted": true,
+        "weights": "gather_qmm_4_bit_32"
+      }
+    },
+    {
+      "name": "gather_qmm_8_bit_128",
+      "op": "gather_qmm",
+      "dtype": "float32",
+      "params": {
+        "group_size": 128,
+        "bits": 8,
+        "sorted": false,
+        "weights": "gather_qmm_8_bit_128"
+      }
+    },
+    {
+      "name": "gather_qmm_8_bit_128_sorted",
+      "op": "gather_qmm",
+      "dtype": "float32",
+      "params": {
+        "group_size": 128,
+        "bits": 8,
+        "sorted": true,
+        "weights": "gather_qmm_8_bit_128"
+      }
+    },
+    {
+      "name": "gather_qmm_2_bit_128",
+      "op": "gather_qmm",
+      "dtype": "float32",
+      "params": {
+        "group_size": 128,
+        "bits": 2,
+        "sorted": false,
+        "weights": "gather_qmm_2_bit_128"
+      }
+    },
+    {
+      "name": "gather_qmm_2_bit_128_sorted",
+      "op": "gather_qmm",
+      "dtype": "float32",
+      "params": {
+        "group_size": 128,
+        "bits": 2,
+        "sorted": true,
+        "weights": "gather_qmm_2_bit_128"
+      }
+    },
+    {
+      "name": "gather_qmm_1_bit_32",
+      "op": "gather_qmm",
+      "dtype": "float32",
+      "params": {
+        "group_size": 32,
+        "bits": 1,
+        "sorted": false,
+        "weights": "gather_qmm_1_bit_32"
+      }
+    },
+    {
+      "name": "gather_qmm_1_bit_32_sorted",
+      "op": "gather_qmm",
+      "dtype": "float32",
+      "params": {
+        "group_size": 32,
+        "bits": 1,
+        "sorted": true,
+        "weights": "gather_qmm_1_bit_32"
+      }
+    },
+    {
+      "name": "gather_qmm_3_bit_32",
+      "op": "gather_qmm",
+      "dtype": "float32",
+      "params": {
+        "group_size": 32,
+        "bits": 3,
+        "sorted": false,
+        "weights": "gather_qmm_3_bit_32"
+      }
+    },
+    {
+      "name": "gather_qmm_3_bit_32_sorted",
+      "op": "gather_qmm",
+      "dtype": "float32",
+      "params": {
+        "group_size": 32,
+        "bits": 3,
+        "sorted": true,
+        "weights": "gather_qmm_3_bit_32"
+      }
+    },
+    {
+      "name": "gather_qmm_6_bit_128",
+      "op": "gather_qmm",
+      "dtype": "float32",
+      "params": {
+        "group_size": 128,
+        "bits": 6,
+        "sorted": false,
+        "weights": "gather_qmm_6_bit_128"
+      }
+    },
+    {
+      "name": "gather_qmm_6_bit_128_sorted",
+      "op": "gather_qmm",
+      "dtype": "float32",
+      "params": {
+        "group_size": 128,
+        "bits": 6,
+        "sorted": true,
+        "weights": "gather_qmm_6_bit_128"
+      }
+    }
+  ]
+}

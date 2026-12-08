@@ -1009,6 +1009,21 @@ the gated delta recurrence. This milestone has four parts.
     GPU class has been measured so far. Whether public checkpoints have expert layouts that
     `Params` cannot read (one tensor per expert, fused gate and up projections) is still open:
     checkpoints converted by mlx-lm keep the experts stacked, which `SwitchLinear::load` reads.
+  - Other packings. Mixed-precision conversions of large checkpoints pack their layers
+    differently from one another: 3 bits for the stacks of experts, 4 to 8 bits for the layers
+    that need more, groups of 32 and 128 beside the usual 64, each layer's packing an entry of its
+    own in `config.json`. MLX packs 1 to 6 and 8 bits in groups of 32, 64 and 128, and the
+    library passes all of them through; until then its tests had 4 and 8 bits in groups of 64.
+    Now `quantize`, `dequantize`, `quantized_matmul`, `gather_qmm` (sorted and not), `Linear` and
+    `Embedding` (rows, and the table as a head) are compared with Python MLX's `QuantizedLinear`
+    and `QuantizedEmbedding` at (bits, group size) (3, 64), (5, 64), (6, 64), (4, 32), (8, 128),
+    (2, 128), (1, 32), (3, 32) and (6, 128), two of them in bfloat16 as well (the `quant` group of
+    `tools/make_reference.py`, `tests/quant.rs`); every one of the 21 pairs MLX packs goes through
+    a round trip against the unpacked matrix; and a model directory whose `config.json` has a
+    default and six entries of other packings is read layer by layer (`tests/params.rs`). Nothing
+    in the library had to change. Float32 products agree with the CPU's to 2.3e-5 on sums of up
+    to 256 products; the packed integers are equal. In bfloat16, unpacking on the GPU and on the
+    CPU differ by one unit in the last place on some elements (1.6e-2 at values of 2 to 4).
 
 **8c. What vision and audio encoders need.**
 

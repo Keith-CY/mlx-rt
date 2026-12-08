@@ -15,8 +15,10 @@ The groups: `reference` (the transformer pieces: tests/parity.rs), `kernels` (cu
 kernels: tests/kernel.rs) and `moe` (mixture-of-experts operations and a toy layer of mlx-lm's
 `SwitchGLU`: tests/moe.rs) and `encoders` (convolutions, pooling, upsampling, activations,
 normalizations, Fourier transforms and the other operations of vision and audio encoders, a ViT
-block and an audio front end: tests/encoders.rs). Every random input comes from a fixed key, counted from 1 in each
-group, so a second run writes the same values and a new group leaves the others as they were.
+block and an audio front end: tests/encoders.rs) and `quant` (mlx.nn's quantized linear and
+embedding layers and `gather_qmm` at the bit widths and group sizes mixed-precision checkpoints
+use: tests/quant.rs). Every random input comes from a fixed key, counted from 1 in each group, so a
+second run writes the same values and a new group leaves the others as they were.
 """
 import json
 import math
@@ -641,11 +643,70 @@ def audio_front_end():
          output=out)
 
 
+# The affine packings of public mixed-precision checkpoints (bits, group size): 3 bits for the
+# bulk, 4 to 8 for the layers that need more, groups of 32 and 128 beside the usual 64. 1 and 2
+# bits are the rest of what MLX packs.
+PACKINGS = ((3, 64), (5, 64), (6, 64), (4, 32), (8, 128), (2, 128), (1, 32), (3, 32), (6, 128))
+
+
+def quant():
+    """mlx.nn's QuantizedLinear and QuantizedEmbedding, and gather_qmm, at each of PACKINGS.
+
+    The products are computed on the CPU, as in `moe`. bfloat16 is what checkpoints store their
+    scales and biases in; two packings have a case in it.
+    """
+    import mlx.nn as nn
+
+    cpu = mx.cpu
+    variants = [(bits, group, "float32") for bits, group in PACKINGS] + [(3, 64, "bfloat16"), (4, 32, "bfloat16")]
+    for bits, group, dtype_name in variants:
+        dtype = getattr(mx, dtype_name)
+        width = 256 if group == 128 else 128
+        how = {"group_size": group, "bits": bits}
+        linear = nn.Linear(width, 4, bias=True)
+        linear.weight, linear.bias = normal((4, width), dtype), normal((4,), dtype)
+        layer = nn.QuantizedLinear.from_linear(linear, **how)
+        x, x2 = normal((2, 3, width), dtype), normal((3, 4), dtype)
+        packed, scales, biases = layer.weight, layer.scales, layer.biases
+        embedding = nn.Embedding(6, width)
+        embedding.weight = normal((6, width), dtype)
+        table = nn.QuantizedEmbedding.from_embedding(embedding, **how)
+        ids = mx.array([[5, 0, 3], [3, 4, 1]], dtype=mx.uint32)
+        with mx.stream(cpu):
+            output, head, rows = layer(x), table.as_linear(x), table(ids)
+            plain = mx.quantized_matmul(x2, packed, scales, biases, transpose=False, **how)
+            unpacked = mx.dequantize(packed, scales, biases, **how)
+        case(f"packing_{bits}_bit_{group}_{dtype_name}", "packing", dtype_name, how,
+             w=linear.weight, bias=linear.bias, x=x, packed=packed, scales=scales, biases=biases,
+             unpacked=unpacked, output=output, x2=x2, output_plain=plain,
+             table=embedding.weight, table_packed=table.weight, table_scales=table.scales,
+             table_biases=table.biases, ids=ids, rows=rows, head=head)
+
+    # six tokens, two experts each, out of five packed matrices; and the same pairs sorted by expert
+    rhs = mx.random.randint(0, 5, (6, 2), key=mx.random.key(next(seeds))).astype(mx.uint32)
+    flat = mx.sort(rhs.flatten())
+    for bits, group in PACKINGS:
+        width = 256 if group == 128 else 128
+        how = {"group_size": group, "bits": bits}
+        packed, scales, biases = mx.quantize(normal((5, 8, width)), **how)
+        x = normal((6, 1, 1, width))
+        out = mx.gather_qmm(x, packed, scales, biases, rhs_indices=rhs, transpose=True, stream=cpu, **how)
+        case(f"gather_qmm_{bits}_bit_{group}", "gather_qmm", "float32",
+             {**how, "sorted": False, "weights": f"gather_qmm_{bits}_bit_{group}"},
+             x=x, packed=packed, scales=scales, biases=biases, rhs=rhs, output=out)
+        x = normal((12, 1, width))
+        out = mx.gather_qmm(x, packed, scales, biases, rhs_indices=flat, transpose=True, sorted_indices=True,
+                            stream=cpu, **how)
+        case(f"gather_qmm_{bits}_bit_{group}_sorted", "gather_qmm", "float32",
+             {**how, "sorted": True, "weights": f"gather_qmm_{bits}_bit_{group}"}, x=x, rhs=flat, output=out)
+
+
 GROUPS = {
     "reference": [attention, norms, rope, softmax, quantized, gated_delta],
     "kernels": [metal_kernels],
     "moe": [moe],
     "encoders": [encoders],
+    "quant": [quant],
 }
 
 
