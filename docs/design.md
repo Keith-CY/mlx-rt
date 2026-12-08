@@ -1024,6 +1024,31 @@ the gated delta recurrence. This milestone has four parts.
     in the library had to change. Float32 products agree with the CPU's to 2.3e-5 on sums of up
     to 256 products; the packed integers are equal. In bfloat16, unpacking on the GPU and on the
     CPU differ by one unit in the last place on some elements (1.6e-2 at values of 2 to 4).
+  - A block at a large checkpoint's shapes: 256 experts of 2048 to 512 to 2048 features in 3
+    bits, 8 per token, with a shared expert in 8 bits in groups of 128 behind a sigmoid gate and a
+    plain router, against mlx-lm's `Qwen2MoeSparseMoeBlock` (the `moe_block` group,
+    `tests/moe.rs`); three sequences of eight tokens and three of one, in float32 and bfloat16,
+    each with its pairs sorted by expert and unsorted. The weights (300 MB packed) are not
+    stored: both sides make them from a formula in integer operations that wrap, and the test
+    first checks samples of the formula against the reference's. The block is assembled in the
+    test, read by path with each layer's packing from a `config.json` entry. Float32: the same 8
+    experts for every token with weights within 1e-6, and outputs of up to 15 within 5.7e-6 of
+    the CPU's; bfloat16 within 6.3e-2, which is one unit in the last place at 8 to 16. Sorted
+    and unsorted give the same bits. Nothing in the `moe` module had to change.
+  - Sorted against unsorted at those shapes (`moe_bench` prints both checkpoints' shapes now;
+    three runs, the range of their medians; Apple M6, 32 GB, the MLX of this revision, which is
+    not the one of the table above):
+
+    | Tokens | 128 experts, 4 bits: unsorted | sorted | 256 experts, 3 bits: unsorted | sorted |
+    |---|---|---|---|---|
+    | 1 | 0.300 to 0.308 ms | 0.314 to 0.325 ms | 0.212 to 0.228 ms | 0.237 to 0.243 ms |
+    | 8 | 1.26 to 1.27 ms | 1.14 to 1.15 ms | 0.750 to 0.752 ms | 0.724 to 0.730 ms |
+    | 32 | 4.41 to 4.47 ms | 2.82 to 2.84 ms | 2.48 to 2.49 ms | 1.94 to 1.95 ms |
+    | 128 | 17.4 to 17.6 ms | 3.60 to 3.67 ms | 9.61 to 9.68 ms | 3.90 ms |
+    | 512 | 69.8 to 70.3 ms | 5.99 to 6.01 ms | 37.8 to 37.9 ms | 5.50 to 5.51 ms |
+    | 2048 | 281 ms | 15.4 ms | 152 ms | 12.8 to 13.0 ms |
+
+    Sorting wins from 8 tokens at both.
 
 **8c. What vision and audio encoders need.**
 

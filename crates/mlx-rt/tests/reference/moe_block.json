@@ -1,0 +1,221 @@
+{
+  "mlx_version": "0.32.5",
+  "cases": [
+    {
+      "name": "moe_block_prompt_float32",
+      "op": "moe_block",
+      "dtype": "float32",
+      "params": {
+        "x_seed": 91,
+        "shape": [
+          3,
+          8,
+          2048
+        ],
+        "gap": 2.5453045964241028e-06,
+        "block": {
+          "experts": 256,
+          "per_token": 8,
+          "hidden": 2048,
+          "inner": 512,
+          "shared": 512,
+          "router": {
+            "seed": 11,
+            "shift": 13
+          },
+          "switch_mlp": {
+            "bits": 3,
+            "group_size": 64,
+            "shift": 13,
+            "seeds": {
+              "gate_proj": 21,
+              "up_proj": 31,
+              "down_proj": 41
+            }
+          },
+          "shared_expert": {
+            "bits": 8,
+            "group_size": 128,
+            "shift": 18,
+            "seeds": {
+              "gate_proj": 51,
+              "up_proj": 61,
+              "down_proj": 71
+            }
+          },
+          "shared_expert_gate": {
+            "bits": 8,
+            "group_size": 64,
+            "shift": 18,
+            "seed": 81
+          },
+          "x": {
+            "shift": 6
+          }
+        }
+      }
+    },
+    {
+      "name": "moe_block_step_float32",
+      "op": "moe_block",
+      "dtype": "float32",
+      "params": {
+        "x_seed": 92,
+        "shape": [
+          3,
+          1,
+          2048
+        ],
+        "gap": 0.00011863559484481812,
+        "block": {
+          "experts": 256,
+          "per_token": 8,
+          "hidden": 2048,
+          "inner": 512,
+          "shared": 512,
+          "router": {
+            "seed": 11,
+            "shift": 13
+          },
+          "switch_mlp": {
+            "bits": 3,
+            "group_size": 64,
+            "shift": 13,
+            "seeds": {
+              "gate_proj": 21,
+              "up_proj": 31,
+              "down_proj": 41
+            }
+          },
+          "shared_expert": {
+            "bits": 8,
+            "group_size": 128,
+            "shift": 18,
+            "seeds": {
+              "gate_proj": 51,
+              "up_proj": 61,
+              "down_proj": 71
+            }
+          },
+          "shared_expert_gate": {
+            "bits": 8,
+            "group_size": 64,
+            "shift": 18,
+            "seed": 81
+          },
+          "x": {
+            "shift": 6
+          }
+        }
+      }
+    },
+    {
+      "name": "moe_block_prompt_bfloat16",
+      "op": "moe_block",
+      "dtype": "bfloat16",
+      "params": {
+        "x_seed": 91,
+        "shape": [
+          3,
+          8,
+          2048
+        ],
+        "gap": 0.0,
+        "block": {
+          "experts": 256,
+          "per_token": 8,
+          "hidden": 2048,
+          "inner": 512,
+          "shared": 512,
+          "router": {
+            "seed": 11,
+            "shift": 13
+          },
+          "switch_mlp": {
+            "bits": 3,
+            "group_size": 64,
+            "shift": 13,
+            "seeds": {
+              "gate_proj": 21,
+              "up_proj": 31,
+              "down_proj": 41
+            }
+          },
+          "shared_expert": {
+            "bits": 8,
+            "group_size": 128,
+            "shift": 18,
+            "seeds": {
+              "gate_proj": 51,
+              "up_proj": 61,
+              "down_proj": 71
+            }
+          },
+          "shared_expert_gate": {
+            "bits": 8,
+            "group_size": 64,
+            "shift": 18,
+            "seed": 81
+          },
+          "x": {
+            "shift": 6
+          }
+        }
+      }
+    },
+    {
+      "name": "moe_block_step_bfloat16",
+      "op": "moe_block",
+      "dtype": "bfloat16",
+      "params": {
+        "x_seed": 92,
+        "shape": [
+          3,
+          1,
+          2048
+        ],
+        "gap": 0.0001220703125,
+        "block": {
+          "experts": 256,
+          "per_token": 8,
+          "hidden": 2048,
+          "inner": 512,
+          "shared": 512,
+          "router": {
+            "seed": 11,
+            "shift": 13
+          },
+          "switch_mlp": {
+            "bits": 3,
+            "group_size": 64,
+            "shift": 13,
+            "seeds": {
+              "gate_proj": 21,
+              "up_proj": 31,
+              "down_proj": 41
+            }
+          },
+          "shared_expert": {
+            "bits": 8,
+            "group_size": 128,
+            "shift": 18,
+            "seeds": {
+              "gate_proj": 51,
+              "up_proj": 61,
+              "down_proj": 71
+            }
+          },
+          "shared_expert_gate": {
+            "bits": 8,
+            "group_size": 64,
+            "shift": 18,
+            "seed": 81
+          },
+          "x": {
+            "shift": 6
+          }
+        }
+      }
+    }
+  ]
+}

@@ -107,3 +107,61 @@ impl Case<'_> {
         }
     }
 }
+
+/// `count` uint32 words, each a function of its position and `seed` alone: `hashed` of
+/// tools/make_reference.py, in integer operations that wrap, so that weights the reference made
+/// from them are made again here instead of stored.
+pub fn hashed(count: usize, seed: u32) -> Array {
+    let u = |value: u32| Array::scalar(value).unwrap();
+    let mix = |h: &Array, shift: u32, by: u32| {
+        h.bitwise_xor(&h.right_shift(&u(shift)).unwrap()).unwrap().mul(&u(by)).unwrap()
+    };
+    let h = Array::arange(0.0, count as f64, 1.0, Dtype::Uint32).unwrap();
+    let h = h.mul(&u(0x9E37_79B1)).unwrap().add(&u(seed)).unwrap();
+    let h = mix(&mix(&h, 15, 0x85EB_CA6B), 13, 0xC2B2_AE35);
+    h.bitwise_xor(&h.right_shift(&u(16)).unwrap()).unwrap()
+}
+
+/// The low byte of each word of [`hashed`], as float32.
+fn low_byte(count: usize, seed: u32) -> Array {
+    hashed(count, seed).bitwise_and(&Array::scalar(0xFFu32).unwrap()).unwrap().astype(Dtype::Float32).unwrap()
+}
+
+/// 2 to the power of `-shift`.
+fn step(shift: i32) -> Array {
+    Array::scalar(2f32.powi(-shift)).unwrap()
+}
+
+/// Values `k * 2^-shift` for whole `k` from -128 to 127, exact in bfloat16 and float32 alike:
+/// `small` of tools/make_reference.py.
+pub fn small(shape: &[i32], seed: u32, shift: i32, dtype: Dtype) -> Array {
+    let count = shape.iter().map(|&n| n as usize).product();
+    let k = low_byte(count, seed).sub(&Array::scalar(128f32).unwrap()).unwrap();
+    k.mul(&step(shift)).unwrap().reshape(shape).unwrap().astype(dtype).unwrap()
+}
+
+/// A quantized matrix, or a stack of them, of shape `lead + [inputs]` made in its packed form:
+/// the packed words, the scales and the biases, as `packed_weights` of tools/make_reference.py
+/// makes them.
+pub fn packed_weights(
+    lead: &[i32],
+    inputs: i32,
+    bits: i32,
+    group: i32,
+    seed: u32,
+    shift: i32,
+    dtype: Dtype,
+) -> (Array, Array, Array) {
+    let (words, groups) = (inputs * bits / 32, inputs / group);
+    let rows: usize = lead.iter().map(|&n| n as usize).product();
+    let shaped = |last: i32| [lead, &[last]].concat();
+    let weight = hashed(rows * words as usize, seed).reshape(&shaped(words)).unwrap();
+    let odd = hashed(rows * groups as usize, seed + 1)
+        .bitwise_and(&Array::scalar(0xFFu32).unwrap())
+        .unwrap()
+        .bitwise_or(&Array::scalar(1u32).unwrap())
+        .unwrap();
+    let scales = odd.astype(Dtype::Float32).unwrap().mul(&step(shift)).unwrap().reshape(&shaped(groups)).unwrap();
+    let biases = scales.mul(&Array::scalar(-(2f32.powi(bits - 1))).unwrap()).unwrap();
+    (weight, scales.astype(dtype).unwrap(), biases.astype(dtype).unwrap())
+}
