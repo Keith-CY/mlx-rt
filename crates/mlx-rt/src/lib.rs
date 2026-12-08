@@ -69,7 +69,8 @@
 //!
 //! For vision and audio encoders: the convolutions ([`conv2d`], [`conv3d`], [`conv_general`] and
 //! the transposed ones), [`nn`] for activations, normalizations, pooling and upsampling as
-//! functions, and [`fft`] for the Fourier transforms of an audio front end.
+//! functions, and [`fft`] for the Fourier transforms of an audio front end, [`fft::stft`] among
+//! them.
 mod array;
 mod compile;
 #[cfg(feature = "coreai")]

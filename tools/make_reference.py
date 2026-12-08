@@ -15,8 +15,10 @@ The groups: `reference` (the transformer pieces: tests/parity.rs), `kernels` (cu
 kernels: tests/kernel.rs) and `moe` (mixture-of-experts operations and a toy layer of mlx-lm's
 `SwitchGLU`: tests/moe.rs) and `encoders` (convolutions, pooling, upsampling, activations,
 normalizations, Fourier transforms and the other operations of vision and audio encoders, a ViT
-block and an audio front end: tests/encoders.rs). Every random input comes from a fixed key, counted from 1 in each
-group, so a second run writes the same values and a new group leaves the others as they were.
+block and an audio front end: tests/encoders.rs), `signal` (Fourier transforms over several axes and
+short-time transforms: tests/signal.rs). Every random input comes from a fixed key, counted from 1
+in each group, so a second run writes the same values and a new group leaves the others as they
+were.
 """
 import json
 import math
@@ -641,11 +643,104 @@ def audio_front_end():
          output=out)
 
 
+def signal():
+    """Fourier transforms over several axes, shifts, frequencies, MLX's windows, and the short-time
+    transform and its inverse (`mx.fft.stft`, `mx.fft.istft`). Complex results as their real and
+    imaginary parts.
+
+    The transforms are computed on the CPU, as the products of the other groups are: what the
+    GPU's kernels give depends on its generation."""
+    import numpy as np
+    f32 = "float32"
+
+    def parts(name, op, params, out, **roles):
+        case(name, op, f32, params, real=mx.real(out), imag=mx.imag(out), **roles)
+
+    with mx.stream(mx.cpu):
+        x = uniform((3, 6, 8))
+        parts("fft2", "fftn", {"fn": "fft2"}, mx.fft.fft2(x), x=x)
+        parts("fft2_n", "fftn", {"fn": "fft2", "n": [4, 10]}, mx.fft.fft2(x, s=(4, 10)), x=x)
+        parts("fft2_axes_ortho", "fftn", {"fn": "fft2", "axes": [0, 2], "norm": "ortho"},
+              mx.fft.fft2(x, axes=(0, 2), norm="ortho"), x=x)
+        parts("ifft2", "fftn", {"fn": "ifft2"}, mx.fft.ifft2(x), x=x)
+        parts("rfft2", "fftn", {"fn": "rfft2"}, mx.fft.rfft2(x), x=x)
+        parts("fftn", "fftn", {"fn": "fftn"}, mx.fft.fftn(x), x=x)
+        parts("fftn_n", "fftn", {"fn": "fftn", "n": [5, 6], "axes": [1, 2]},
+              mx.fft.fftn(x, s=(5, 6), axes=(1, 2)), x=x)
+        parts("fftn_axes_forward", "fftn", {"fn": "fftn", "axes": [2, 0], "norm": "forward"},
+              mx.fft.fftn(x, axes=(2, 0), norm="forward"), x=x)
+        parts("ifftn", "fftn", {"fn": "ifftn"}, mx.fft.ifftn(x), x=x)
+        parts("ifftn_n_axes", "fftn", {"fn": "ifftn", "n": [4, 4], "axes": [0, 1]},
+              mx.fft.ifftn(x, s=(4, 4), axes=(0, 1)), x=x)
+        parts("rfftn", "fftn", {"fn": "rfftn"}, mx.fft.rfftn(x), x=x)
+        parts("rfftn_axes", "fftn", {"fn": "rfftn", "axes": [1, 2]}, mx.fft.rfftn(x, axes=(1, 2)), x=x)
+        # back to real values, from the transform of a real signal
+        case("irfft2", "fftn_inverse", f32, {"fn": "irfft2"}, x=x, output=mx.fft.irfft2(mx.fft.rfft2(x)))
+        case("irfft2_n", "fftn_inverse", f32, {"fn": "irfft2", "n": [6, 7]}, x=x,
+             output=mx.fft.irfft2(mx.fft.rfft2(x), s=(6, 7)))
+        case("irfftn", "fftn_inverse", f32, {"fn": "irfftn"}, x=x, output=mx.fft.irfftn(mx.fft.rfftn(x)))
+        case("irfftn_n_axes", "fftn_inverse", f32, {"fn": "irfftn", "n": [3, 9], "axes": [0, 2]}, x=x,
+             output=mx.fft.irfftn(mx.fft.rfftn(x), s=(3, 9), axes=(0, 2)))
+
+    x = uniform((5, 6))
+    for name, fn, axes in (("fftshift", mx.fft.fftshift, None), ("fftshift_axis", mx.fft.fftshift, [0]),
+                           ("ifftshift", mx.fft.ifftshift, None), ("ifftshift_axes", mx.fft.ifftshift, [-1, 0])):
+        params = {"fn": name.split("_")[0]}
+        if axes is not None:
+            params["axes"] = axes
+        case(name, "fftshift", f32, params, x=x, output=fn(x, axes=axes))
+
+    for name, fn, n, d in (("fftfreq_8", mx.fft.fftfreq, 8, 0.5), ("fftfreq_9", mx.fft.fftfreq, 9, 1.0),
+                           ("rfftfreq_8", mx.fft.rfftfreq, 8, 0.5), ("rfftfreq_9", mx.fft.rfftfreq, 9, 2.0)):
+        case(name, "fftfreq", f32, {"fn": name.split("_")[0], "n": n, "d": d}, output=fn(n, d))
+
+    for name, fn in (("bartlett", mx.bartlett), ("blackman", mx.blackman)):
+        case(name, "mlx_window", f32, {"fn": name, "length": 16, "periodic": False}, output=fn(16))
+        case(f"{name}_periodic", "mlx_window", f32, {"fn": name, "length": 16, "periodic": True},
+             output=fn(17)[:-1])
+        case(f"{name}_one", "mlx_window", f32, {"fn": name, "length": 1, "periodic": False}, output=fn(1))
+
+    # short-time transforms: the signal, the transform, and the signal the inverse gives back
+    hann = mx.array(np.hanning(65)[:-1].astype(np.float32))
+    short = mx.array(np.hanning(49)[:-1].astype(np.float32))
+    odd = mx.array(np.hanning(33).astype(np.float32))
+    settings = [
+        # name, signal shape, window, then the keywords of mx.fft.stft, and the length asked back
+        ("stft_hann", (400,), hann, dict(n_fft=64, hop_length=16), 400),
+        ("stft_defaults", (300,), None, dict(n_fft=64), None),
+        ("stft_not_centered", (400,), None, dict(n_fft=64, hop_length=24, center=False, pad_mode="constant"), None),
+        ("stft_edge", (400,), hann, dict(n_fft=64, hop_length=16, pad_mode="edge"), 400),
+        ("stft_constant", (400,), hann, dict(n_fft=64, hop_length=16, pad_mode="constant"), 400),
+        ("stft_symmetric", (400,), hann, dict(n_fft=64, hop_length=16, pad_mode="symmetric"), 400),
+        ("stft_ortho", (400,), hann, dict(n_fft=64, hop_length=16, norm="ortho"), 400),
+        ("stft_forward", (400,), hann, dict(n_fft=64, hop_length=16, norm="forward"), 400),
+        ("stft_two_sided", (400,), hann, dict(n_fft=64, hop_length=16, onesided=False), 400),
+        ("stft_short_window", (400,), short, dict(n_fft=64, hop_length=12), 400),
+        ("stft_win_length", (400,), None, dict(n_fft=64, hop_length=16, win_length=40), None),
+        ("stft_hop_not_dividing", (400,), hann, dict(n_fft=64, hop_length=20), None),
+        ("stft_odd", (400,), odd, dict(n_fft=33, hop_length=8), 400),
+        ("stft_batch", (2, 3, 200), hann, dict(n_fft=64, hop_length=16), 200),
+        ("stft_longer", (400,), hann, dict(n_fft=64, hop_length=16), 450),
+    ]
+    with mx.stream(mx.cpu):
+        for name, shape, window, keywords, length in settings:
+            x = uniform(shape)
+            spectrum = mx.fft.stft(x, window=window, **keywords)
+            inverse = {k: v for k, v in keywords.items() if k != "pad_mode"}
+            back = mx.fft.istft(spectrum, window=window, length=length, **inverse)
+            params = dict(keywords)
+            if length is not None:
+                params["length"] = length
+            roles = {} if window is None else {"window": window}
+            case(name, "stft", f32, params, x=x, real=mx.real(spectrum), imag=mx.imag(spectrum), back=back, **roles)
+
+
 GROUPS = {
     "reference": [attention, norms, rope, softmax, quantized, gated_delta],
     "kernels": [metal_kernels],
     "moe": [moe],
     "encoders": [encoders],
+    "signal": [signal],
 }
 
 
