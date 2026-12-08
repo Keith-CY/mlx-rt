@@ -826,7 +826,7 @@ Today the library has what a dense decoder-only text model needs (milestone 2 an
 found missing): about 75 of mlx-c's 267 operation functions and 5 of its fast functions. Mixture-of-
 experts models, vision-language models and audio models need more, and some of what they need is
 not an operation at all but a kernel that the model's authors wrote themselves, as mlx-lm did for
-the gated delta recurrence. This milestone has four parts.
+the gated delta recurrence. This milestone has five parts.
 
 **8a. Custom Metal kernels from Rust.**
 
@@ -993,8 +993,10 @@ the gated delta recurrence. This milestone has four parts.
   - A toy layer of mlx-lm's `SwitchGLU` (8 experts, 2 per token, plain and 4- and 8-bit, 4 tokens
     unsorted and 40 sorted) matches mlx-lm to 2e-7.
   - Sorted against unsorted, at the shapes of Qwen3-30B-A3B's 4-bit conversion (128 experts of
-    2048 to 768 to 2048, 8 per token, routing included, bfloat16; median per evaluated call;
-    `crates/mlx-rt/examples/moe_bench.rs`; Apple M6, 32 GB):
+    2048 to 768 to 2048, 8 per token, bfloat16; the median of evaluated calls of the whole
+    layer: the routing, the sorting in the sorted column, the products and the weighted sum;
+    `crates/mlx-rt/examples/moe_bench.rs`; Apple M6, 32 GB; MLX built for macOS 14.0, the
+    default, so without its kernels for the GPU's neural accelerators):
 
     | Tokens | Unsorted | Sorted |
     |---|---|---|
@@ -1009,6 +1011,76 @@ the gated delta recurrence. This milestone has four parts.
     GPU class has been measured so far. Whether public checkpoints have expert layouts that
     `Params` cannot read (one tensor per expert, fused gate and up projections) is still open:
     checkpoints converted by mlx-lm keep the experts stacked, which `SwitchLinear::load` reads.
+  - Other packings. Mixed-precision conversions of large checkpoints pack their layers
+    differently from one another: 3 bits for the stacks of experts, 4 to 8 bits for the layers
+    that need more, groups of 32 and 128 beside the usual 64, each layer's packing an entry of its
+    own in `config.json`. MLX packs 1 to 6 and 8 bits in groups of 32, 64 and 128, and the
+    library passes all of them through; until then its tests had 4 and 8 bits in groups of 64.
+    Now `quantize`, `dequantize`, `quantized_matmul`, `gather_qmm` (sorted and not), `Linear` and
+    `Embedding` (rows, and the table as a head) are compared with Python MLX's `QuantizedLinear`
+    and `QuantizedEmbedding` at (bits, group size) (3, 64), (5, 64), (6, 64), (4, 32), (8, 128),
+    (2, 128), (1, 32), (3, 32) and (6, 128), two of them in bfloat16 as well (the `quant` group of
+    `tools/make_reference.py`, `tests/quant.rs`); every one of the 21 pairs MLX packs goes through
+    a round trip against the unpacked matrix; and a model directory whose `config.json` has a
+    default and six entries of other packings is read layer by layer (`tests/params.rs`). Nothing
+    in the library had to change. Float32 products agree with the CPU's to 2.3e-5 on sums of up
+    to 256 products; the packed integers are equal. In bfloat16, unpacking on the GPU and on the
+    CPU differ by one unit in the last place on some elements (1.6e-2 at values of 2 to 4).
+  - A block at a large checkpoint's shapes: 256 experts of 2048 to 512 to 2048 features in 3
+    bits, 8 per token, with a shared expert in 8 bits in groups of 128 behind a sigmoid gate and a
+    plain router, against mlx-lm's `Qwen2MoeSparseMoeBlock` (the `moe_block` group,
+    `tests/moe.rs`); three sequences of eight tokens and three of one, in float32 and bfloat16,
+    each with its pairs sorted by expert and unsorted. The weights (300 MB packed) are not
+    stored: both sides make them from a formula in integer operations that wrap, and the test
+    first checks samples of the formula against the reference's. The block is assembled in the
+    test, read by path with each layer's packing from a `config.json` entry. The 27 tokens are
+    the first of a pool of 1024 made by the formula whose 8th router score is an eighth of itself
+    or more above the 9th, in float32 and in bfloat16 alike; the generator asserts it for each of
+    the four cases (the smallest gaps: 0.128 and 0.127 in float32, 0.127 and 0.132 in bfloat16).
+    Without that choice a reference is not one: among 256 scores of 8 bits of precision the 8th
+    and 9th of a token are often equal or a unit in the last place apart (a first version of this
+    reference had such a token), and which experts a partition then takes is an accident of the
+    implementation. The test routes on its own and gets the reference's 8 experts for every token
+    in both types, with scores within 1.2e-8 in float32 and 9.8e-4 in bfloat16 (one unit in the
+    last place of the largest); outputs of up to 13 within 5.7e-6 of the CPU's in float32 and
+    9.4e-2 in bfloat16 (three units in the last place at 4 to 8). Sorted and unsorted give the
+    same bits. Nothing in the `moe` module had to change.
+  - Sorted against unsorted at those shapes (`moe_bench` prints both checkpoints' shapes now
+    and times what it timed before; three runs, the range of their medians; Apple M6, 32 GB;
+    built with `MACOSX_DEPLOYMENT_TARGET=26.2`, so with MLX's kernels for the GPU's neural
+    accelerators, which the build of the table above is without):
+
+    | Tokens | 128 experts, 4 bits: unsorted | sorted | 256 experts, 3 bits: unsorted | sorted |
+    |---|---|---|---|---|
+    | 1 | 0.300 to 0.308 ms | 0.314 to 0.325 ms | 0.212 to 0.228 ms | 0.237 to 0.243 ms |
+    | 8 | 1.26 to 1.27 ms | 1.14 to 1.15 ms | 0.750 to 0.752 ms | 0.724 to 0.730 ms |
+    | 32 | 4.41 to 4.47 ms | 2.82 to 2.84 ms | 2.48 to 2.49 ms | 1.94 to 1.95 ms |
+    | 128 | 17.4 to 17.6 ms | 3.60 to 3.67 ms | 9.61 to 9.68 ms | 3.90 ms |
+    | 512 | 69.8 to 70.3 ms | 5.99 to 6.01 ms | 37.8 to 37.9 ms | 5.50 to 5.51 ms |
+    | 2048 | 281 ms | 15.4 ms | 152 ms | 12.8 to 13.0 ms |
+
+    Sorting wins from 8 tokens at both.
+
+    The 128-expert columns are the layer of the first table, and their sorted times are shorter
+    than that table's from 128 tokens: two thirds of it there, a third at 2048 tokens (15.4 ms
+    against 42.9). The build is the whole difference. When the first table was measured MLX was
+    always built for macOS 14.0; what the example times, the `moe` module and the revision of
+    MLX are the same for both tables. `moe_bench` of the revision before this work and of this
+    one, each built both ways, the four programs in turns three times in one session with
+    nothing else computing (the sorted column of the 128-expert layer, the range of the three
+    medians):
+
+    | Tokens | Before, built for 14.0 | Before, for 26.2 | Now, built for 14.0 | Now, for 26.2 |
+    |---|---|---|---|---|
+    | 32 | 2.82 to 2.83 ms | 2.81 to 2.84 ms | 2.82 to 2.83 ms | 2.82 to 2.84 ms |
+    | 128 | 5.16 to 5.18 ms | 3.53 to 3.61 ms | 5.17 to 5.18 ms | 3.50 to 3.56 ms |
+    | 512 | 12.5 ms | 5.89 to 6.02 ms | 12.5 ms | 5.87 to 5.92 ms |
+    | 2048 | 42.9 to 43.0 ms | 15.2 ms | 42.9 to 43.0 ms | 15.2 to 15.3 ms |
+
+    Unsorted, 2048 tokens take 278 to 284 ms in all four: in this layer the kernels for the
+    neural accelerators change the sorted products only, and only from about a hundred tokens.
+    The 256-expert layer built for 14.0: sorted 6.71 to 6.73 ms at 128 tokens, 10.3 ms at 512
+    and 32.4 ms at 2048, its other times as in the table.
 
 **8c. What vision and audio encoders need.**
 
@@ -1135,7 +1207,7 @@ planned; "later" is missing and wanted, with no milestone yet.
 | Transforms | `eval`, `eval_all`, `async_eval`, `Compiled` (and shapeless) | | `grad`, `vjp`, `jvp`, `vmap`, custom functions (training); `exportFunction`/`importFunction` until there is a case for loading graphs exported from Python |
 | Devices and streams | a GPU stream per thread, `synchronize` | a CPU stream for a step's small host-side work (later) | a process-wide default device or stream (Swift's `Device.withDefaultDevice` is scoped; Rust gets the same from `Worker`) |
 | Memory | all of `memory.h`, `held`, `recommended_working_set` | a memory budget across models and caches (9; Swift's `WiredMemoryManager` covers the wired limit only) | |
-| Input and output | safetensors load and save | metadata on save and load (9's disk tier) | GGUF (MLX built without it; checkpoints in safetensors), `.npy` |
+| Input and output | safetensors load and save; chosen rows of a stored array read from its file (8e) | metadata on save and load (9's disk tier) | GGUF (MLX built without it; checkpoints in safetensors), `.npy` |
 | Metal | | `start_capture`/`stop_capture` for GPU traces (later, debugging aid); the shader library from memory (10) | |
 | Distributed | | | All of it for now: one machine. Revisited after 11 |
 
@@ -1148,6 +1220,56 @@ the table above are as of 8c); what is left first is milestone 9's: `slice_dynam
 kernel. No item that Swift has and this library deliberately leaves out is needed to run a model
 forward; all are training, modules, or process-wide state. Size of 8d: S (the table, kept current
 by 10's upgrade job).
+
+**8e. Rows of a table that stays on disk.**
+
+- Goal. Some models have a table of many gigabytes of which a token uses a few rows (an embedding
+  addressed by hashes, for one). Loading it costs its size in memory for the sake of a few
+  kilobytes per step. The library reads chosen rows from the safetensors file instead; which rows,
+  and what is done with them, is the model's.
+- API (`crates/mlx-rt/src/table.rs`). `StoredArrays::open(files)` or `::from_dir(dir)` reads the
+  headers and nothing else: names, element types, shapes, places, checked against the files' sizes.
+  `stored.table(&[names])` is a table of plain rows; `stored.quantized_table(&[paths], scheme)` one
+  of quantized rows (`weight`, `scales` and `biases` of each path, checked against the scheme as
+  `Linear::load` checks a layer). Several names are a table stored in parts, the rows numbered
+  through them. `RowTable::read(&[u64])` gives `Rows`, the bytes of the rows asked for in the order
+  asked; `Rows::unpack` gives one array (quantized rows unpacked by MLX), `Rows::arrays` the packed
+  elements, scales and biases as a small quantized table, `Rows::embedding` an `Embedding` of them;
+  `RowTable::take` is `read` and `unpack`. A row is an index along the first axis, so the matrices
+  of a stack of experts are rows too. Failures are `Err`: a name the files do not have, arrays that
+  are not rows of one table or not packed as the scheme says, a row past the end, a read that
+  fails. There is no state outside the values: nothing is cached or read ahead by the library.
+- Threads. `StoredArrays`, `RowTable` and `Rows` hold no MLX array and are `Send` and `Sync`;
+  reads are `pread`, which keeps no position, so several threads read one table at once. Turning
+  `Rows` into arrays belongs to the thread that computes.
+- Cost. A call sorts its rows by place and reads each distinct row once, rows within 4 KiB of each
+  other in one read: one `pread` per row and stored array, three for a quantized row with biases.
+  `with_readers(n)` shares a call's reads among up to `n` threads (one for every 8 reads at
+  least), which helps where the rows are not in the file cache.
+- Measured (`crates/mlx-rt/examples/rows_bench.rs`; Apple M6, 32 GB, internal SSD): a table of
+  6.00 GiB, 80.5 million rows of 128 features in 4 bits in groups of 32 (80 bytes a row) in 16
+  parts, 16 random rows per token. Cold means the file was put out of the file cache before the
+  call (`msync` with `MS_INVALIDATE`; `mincore` then reported 0 % of it resident every time);
+  cached means the same rows read a second time. Two runs of three sets of rows each, the range
+  of the six:
+
+  | Tokens (rows) | Cold, 1 reader | Cold, 4 readers | Cold, 16 readers | Cached, 1 reader | Cached, 16 readers | Unpacking |
+  |---|---|---|---|---|---|---|
+  | 1 (16) | 7.6 to 7.7 ms | 1.0 to 3.4 ms | 3.1 ms | 0.015 to 0.021 ms | 0.055 to 0.068 ms | 0.32 to 0.44 ms |
+  | 16 (256) | 49 to 52 ms | 13.6 to 15.5 ms | 7.1 to 7.2 ms | 0.22 ms | 0.53 to 0.60 ms | 0.23 to 0.48 ms |
+  | 256 (4096) | 746 to 766 ms | 195 to 202 ms | 71 to 72 ms | 3.8 to 4.8 ms | 8.9 to 9.4 ms | 0.34 to 0.78 ms |
+  | 4096 (65536) | 7.35 to 7.84 s | 1.99 to 2.03 s | 0.70 s | 65 to 66 ms | 123 to 125 ms | 0.75 to 1.56 ms |
+
+  Cold, one reader reads 2 100 to 8 900 rows a second and 16 readers up to 94 000; from the file
+  cache one reader reads 0.76 to 1.18 million rows a second. An earlier run of the same
+  single-reader path gave 3.2 to 7.5 ms for one token's 16 cold rows, so that cell varies more
+  between runs than within one. More readers make cached reads slower: 3 times for one token
+  (the threads cost more than the reads) and 2 to 2.5 times for more, so the number of readers
+  is the caller's choice and 1 is the default. Unpacking is one MLX evaluation and does not
+  depend on where the rows came from (its column is the range over all the runs' 18 calls).
+- Not covered: writing; a table whose rows are not along the first axis; file systems and disks
+  other than this one; memory pressure, under which the file cache keeps fewer rows; rows read
+  ahead or kept by the library (a model that wants its frequent rows resident keeps them itself).
 
 ### 9. Serving runtime: continuous batching and KV/memory
 

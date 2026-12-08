@@ -429,6 +429,17 @@ fn run_together(handle: &BatchHandle, requests: &[(Vec<u32>, usize)]) {
     for thread in threads {
         thread.join().unwrap();
     }
+    // a client has its last token before the batcher's thread has let its sequence go: what the
+    // callers read next (cached blocks, pools) is of the batcher at rest
+    let start = Instant::now();
+    loop {
+        let stats = handle.stats();
+        if stats.running == 0 && stats.waiting == 0 {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(10), "still running: {stats:?}");
+        std::thread::sleep(Duration::from_millis(2));
+    }
 }
 
 /// Asks for `bytes` until granted, for up to 10 s.

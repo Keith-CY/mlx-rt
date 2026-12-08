@@ -62,6 +62,26 @@ impl Array {
         Ok(Array::wrap(raw))
     }
 
+    /// An array of the given shape and element type holding a copy of `bytes`, the values as they
+    /// lie in memory (and in a safetensors file): how values of a type without a Rust type, such
+    /// as bfloat16, come from a file read by hand.
+    pub(crate) fn from_bytes(bytes: &[u8], shape: &[i32], dtype: Dtype) -> Result<Self> {
+        install_handler();
+        let count: i64 = shape.iter().map(|&d| d as i64).product();
+        if shape.iter().any(|&d| d < 0) || count * dtype.size() as i64 != bytes.len() as i64 {
+            return Err(Error::new(format!("{} bytes do not fill shape {shape:?} of {dtype:?}", bytes.len())));
+        }
+        if bytes.as_ptr() as usize % dtype.size() != 0 {
+            return Err(Error::new(format!("bytes that do not start where a {dtype:?} can")));
+        }
+        let raw =
+            unsafe { sys::mlx_array_new_data(bytes.as_ptr().cast(), shape.as_ptr(), shape.len() as i32, dtype.raw()) };
+        if raw.ctx.is_null() {
+            check(1)?;
+        }
+        Ok(Array::wrap(raw))
+    }
+
     /// A float32 array of the given shape holding a copy of `data`.
     pub fn from_f32(data: &[f32], shape: &[i32]) -> Result<Self> {
         Array::from_slice(data, shape)

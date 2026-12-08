@@ -112,9 +112,21 @@ pub fn weights_fingerprint(path: impl AsRef<Path>) -> Result<[u8; 16]> {
     Ok(out)
 }
 
-/// Adds one safetensors file to the hashes: its size, its header, and the sampled bytes of its
-/// arrays in the order they lie in the file.
-fn fingerprint_file(file: &Path, hashers: &mut [DefaultHasher; 2]) -> Result<()> {
+/// A safetensors file, opened, with what its header says: each array's name, the bytes it has in
+/// the file (from the start of the file) and its entry.
+pub(crate) struct Header {
+    pub(crate) handle: File,
+    /// The size of the file
+    pub(crate) size: u64,
+    /// The header as it is in the file
+    pub(crate) raw: Vec<u8>,
+    /// Name, first byte, the byte after the last, and the entry (`dtype`, `shape`)
+    pub(crate) arrays: Vec<(String, u64, u64, serde_json::Value)>,
+}
+
+/// Opens a safetensors file and reads its header: 8 bytes of length and that many of JSON. The
+/// arrays' bytes are not read. A place outside the file is an error.
+pub(crate) fn read_header(file: &Path) -> Result<Header> {
     let failed = |e: std::io::Error| Error::new(format!("{}: {e}", file.display()));
     let bad = |what: &str| Error::new(format!("{}: not a safetensors file: {what}", file.display()));
     let handle = File::open(file).map_err(failed)?;
@@ -125,31 +137,44 @@ fn fingerprint_file(file: &Path, hashers: &mut [DefaultHasher; 2]) -> Result<()>
     if length > size - 8 {
         return Err(bad("its header is longer than the file"));
     }
-    let mut header = vec![0u8; length as usize];
-    handle.read_exact_at(&mut header, 8).map_err(failed)?;
-    let mut add = |bytes: &[u8]| {
-        for hasher in hashers.iter_mut() {
-            hasher.write_u64(bytes.len() as u64);
-            hasher.write(bytes);
-        }
+    let mut raw = vec![0u8; length as usize];
+    handle.read_exact_at(&mut raw, 8).map_err(failed)?;
+    let entries: serde_json::Value = serde_json::from_slice(&raw).map_err(|e| bad(&format!("its header: {e}")))?;
+    let serde_json::Value::Object(entries) = entries else {
+        return Err(bad("its header is not an object"));
     };
-    add(&size.to_le_bytes());
-    add(&header);
-    let entries: serde_json::Value = serde_json::from_slice(&header).map_err(|e| bad(&format!("its header: {e}")))?;
-    let entries = entries.as_object().ok_or_else(|| bad("its header is not an object"))?;
     // where the arrays' bytes start, and how many there are
     let (data, room) = (8 + length, size - 8 - length);
-    let mut ranges: Vec<(u64, u64)> = Vec::new();
+    let mut arrays = Vec::new();
     for (name, entry) in entries {
         if name == "__metadata__" {
             continue;
         }
         let offsets = entry["data_offsets"].as_array().map(|pair| pair.iter().map(|v| v.as_u64()).collect::<Vec<_>>());
         match offsets.as_deref() {
-            Some(&[Some(start), Some(end)]) if start <= end && end <= room => ranges.push((start, end)),
+            Some(&[Some(start), Some(end)]) if start <= end && end <= room => {
+                arrays.push((name, data + start, data + end, entry))
+            }
             _ => return Err(bad(&format!("the place of {name}"))),
         }
     }
+    Ok(Header { handle, size, raw, arrays })
+}
+
+/// Adds one safetensors file to the hashes: its size, its header, and the sampled bytes of its
+/// arrays in the order they lie in the file.
+fn fingerprint_file(file: &Path, hashers: &mut [DefaultHasher; 2]) -> Result<()> {
+    let failed = |e: std::io::Error| Error::new(format!("{}: {e}", file.display()));
+    let header = read_header(file)?;
+    let mut add = |bytes: &[u8]| {
+        for hasher in hashers.iter_mut() {
+            hasher.write_u64(bytes.len() as u64);
+            hasher.write(bytes);
+        }
+    };
+    add(&header.size.to_le_bytes());
+    add(&header.raw);
+    let mut ranges: Vec<(u64, u64)> = header.arrays.iter().map(|(_, start, end, _)| (*start, *end)).collect();
     ranges.sort();
     let mut bytes = [0u8; 3 * SAMPLE as usize];
     for (start, end) in ranges {
@@ -160,7 +185,7 @@ fn fingerprint_file(file: &Path, hashers: &mut [DefaultHasher; 2]) -> Result<()>
         };
         for (at, count) in windows {
             let part = &mut bytes[..count as usize];
-            handle.read_exact_at(part, data + at).map_err(failed)?;
+            header.handle.read_exact_at(part, at).map_err(failed)?;
             add(part);
         }
     }

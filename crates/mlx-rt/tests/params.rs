@@ -193,6 +193,86 @@ fn a_model_directory_is_read_with_all_its_files_and_its_config() {
     assert!(Params::from_dir(&scratch.0).err().unwrap().message().starts_with("config.json: "));
 }
 
+/// A model directory packed the way a mixed-precision conversion packs a large checkpoint: 3 bits
+/// by default, and entries of 4 to 8 bits in groups of 32, 64 and 128 for the layers that differ,
+/// the same entries a second time under the older key. Every layer is read with its own packing
+/// from the files and multiplies like the matrix it stands for.
+#[test]
+fn a_mixed_precision_directory_gives_every_layer_its_own_packing() {
+    let packings: [(&str, i32, i32); 7] = [
+        ("model.layers.0.mlp.experts", 3, 64),
+        ("model.layers.0.mlp.shared.up_proj", 8, 128),
+        ("model.layers.0.attn.q_proj", 5, 64),
+        ("model.layers.0.attn.o_proj", 4, 64),
+        ("model.embed_tokens", 8, 64),
+        ("lm_head", 6, 64),
+        ("model.layers.0.table", 4, 32),
+    ];
+    let scratch = Scratch::new("params-mixed");
+    let mut arrays = HashMap::new();
+    let mut unpacked = HashMap::new();
+    let mut entries = serde_json::Map::new();
+    for (seed, (path, bits, group_size)) in packings.into_iter().enumerate() {
+        let scheme = Quantization::Affine { group_size, bits };
+        // bfloat16, as checkpoints store their scales and biases
+        let w = normal(&[6, 256], seed as u64 + 1).astype(Dtype::Bfloat16).unwrap();
+        unpacked.insert(path, (insert_packed(&mut arrays, path, &w, scheme), scheme));
+        entries.insert(path.to_string(), serde_json::json!({"group_size": group_size, "bits": bits}));
+    }
+    // the experts are the bulk of such a checkpoint and take the default
+    entries.remove("model.layers.0.mlp.experts");
+    entries.extend(serde_json::json!({"group_size": 64, "bits": 3, "mode": "affine"}).as_object().unwrap().clone());
+    let config = serde_json::json!({"quantization": entries.clone(), "quantization_config": entries});
+    save_safetensors(scratch.0.join("model.safetensors"), &arrays, &HashMap::new()).unwrap();
+    std::fs::write(scratch.0.join("config.json"), config.to_string()).unwrap();
+
+    let params = Params::from_dir(&scratch.0).unwrap();
+    let x = normal(&[3, 256], 20).astype(Dtype::Bfloat16).unwrap();
+    for (path, (unpacked, scheme)) in &unpacked {
+        let view = params.sub(path);
+        assert_eq!(view.quantization().unwrap(), Some(*scheme), "{path}");
+        let expected = x.matmul(&unpacked.transpose().unwrap()).unwrap();
+        if path.ends_with("embed_tokens") || path.ends_with("table") {
+            let table = Embedding::load(&view).unwrap();
+            assert_eq!(table.quantization(), Some(*scheme));
+            let ids = Array::from_slice(&[4u32, 4, 0], &[3]).unwrap();
+            assert_eq!(worst(&table.rows(&ids).unwrap(), &unpacked.take(&ids, 0).unwrap()), 0.0, "{path}");
+            let off = worst(&table.as_linear(&x).unwrap(), &expected);
+            assert!(off <= 0.5, "{path} as a head is off by {off}");
+        } else {
+            let layer = Linear::load(&view).unwrap();
+            assert_eq!(layer.quantization(), Some(*scheme));
+            // bfloat16 results of the order of ten, which have a sixteenth as their last place
+            let off = worst(&layer.forward(&x).unwrap(), &expected);
+            assert!(off <= 0.5, "{path} is off by {off}");
+        }
+    }
+    params.finish().unwrap();
+
+    // a layer whose entry is missing is read with the default and refused: its rows do not have
+    // the length 3 bits in groups of 64 give
+    let mut entries = entries_without(&config, "lm_head");
+    let partial = serde_json::json!({ "quantization": entries.clone() }).to_string();
+    let params = Params::from_dir(&scratch.0)
+        .unwrap()
+        .with_quantization(QuantizationConfig::from_config_json(&partial).unwrap());
+    let refused = Linear::load(&params.sub("lm_head")).err().unwrap();
+    assert!(refused.message().contains("does config.json give this layer's group size and bits?"), "{refused}");
+    // 7 bits is not a packing MLX has: the entry is read, and using the layer is what fails
+    entries.insert("lm_head".into(), serde_json::json!({"group_size": 64, "bits": 7}));
+    let odd = serde_json::json!({ "quantization": entries }).to_string();
+    let params =
+        Params::from_dir(&scratch.0).unwrap().with_quantization(QuantizationConfig::from_config_json(&odd).unwrap());
+    assert!(Linear::load(&params.sub("lm_head")).is_err());
+}
+
+/// The `quantization` entry of `config` without the entry of one layer.
+fn entries_without(config: &serde_json::Value, path: &str) -> serde_json::Map<String, serde_json::Value> {
+    let mut entries = config["quantization"].as_object().unwrap().clone();
+    entries.remove(path).unwrap();
+    entries
+}
+
 #[test]
 fn the_quantization_entry_gives_a_default_and_layers_of_their_own() {
     // as mlx-lm writes it for a mixed-precision conversion
