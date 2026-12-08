@@ -746,16 +746,44 @@ def packed_weights(lead, inputs, bits, group, seed, shift, dtype):
 
 # The mixture-of-experts block of `moe_block`: the shapes and packings of a large public
 # checkpoint's feed-forward layer. `seed` and `shift` of each array are what the tests make it
-# again from.
+# again from. The inputs are rows of a pool of `x.pool` tokens made the same way: the first of them
+# whose router scores leave no doubt about the experts taken (`clear_rows`).
 BLOCK = {
     "experts": 256, "per_token": 8, "hidden": 2048, "inner": 512, "shared": 512,
-    "router": {"seed": 11, "shift": 13},
+    "router": {"seed": 11, "shift": 12},
     "switch_mlp": {"bits": 3, "group_size": 64, "shift": 13, "seeds": {"gate_proj": 21, "up_proj": 31, "down_proj": 41}},
     "shared_expert": {"bits": 8, "group_size": 128, "shift": 18,
                       "seeds": {"gate_proj": 51, "up_proj": 61, "down_proj": 71}},
     "shared_expert_gate": {"bits": 8, "group_size": 64, "shift": 18, "seed": 81},
-    "x": {"shift": 6},
+    "x": {"seed": 91, "shift": 6, "pool": 1024, "clear": 0.125},
 }
+
+
+def boundary_gap(gates, k):
+    """Per token, how far the last score taken (the `k`th largest) is above the first one left,
+    as a share of the former, from the scores as their element type holds them."""
+    ranked = mx.sort(gates.astype(mx.float32), axis=-1)
+    taken, left = ranked[..., -k], ranked[..., -k - 1]
+    return (taken - left) / taken
+
+
+def clear_rows(b):
+    """The rows of the pool of inputs whose router scores, computed in float32 and in bfloat16,
+    both have the `per_token`th score at least `x.clear` of itself above the next one.
+
+    Among 256 scores of 8 bits of precision the 8th and 9th of a token are often equal or a unit
+    in the last place apart, and which experts a partition then takes is an accident of the
+    implementation; a reference must not have such tokens."""
+    clear = None
+    for dtype in (mx.float32, mx.bfloat16):
+        router = small((b["experts"], b["hidden"]), b["router"]["seed"], b["router"]["shift"], dtype)
+        pool = small((b["x"]["pool"], b["hidden"]), b["x"]["seed"], b["x"]["shift"], dtype)
+        with mx.stream(mx.cpu):
+            gap = boundary_gap(mx.softmax(pool @ router.T, axis=-1, precise=True), b["per_token"])
+            ok = gap >= b["x"]["clear"]
+            clear = ok if clear is None else mx.logical_and(clear, ok)
+            mx.eval(clear)
+    return [row for row, ok in enumerate(clear.tolist()) if ok]
 
 
 def moe_block():
@@ -781,6 +809,12 @@ def moe_block():
     at = mx.arange(0, count, 257)
     arrays["check_hashed"] = hashed(count, 7)[at]
     arrays["check_small"] = small((count,), 7, 6, mx.bfloat16)[at]
+    # three sequences of eight tokens (a prompt chunk: 192 pairs, sorted by expert) and three of
+    # one (a decode step: 24 pairs, unsorted)
+    shapes = (("prompt", (3, 8, b["hidden"])), ("step", (3, 1, b["hidden"])))
+    rows = clear_rows(b)
+    assert len(rows) >= 27, len(rows)
+    rows = {"prompt": rows[:24], "step": rows[24:27]}
 
     for dtype_name in ("float32", "bfloat16"):
         dtype = getattr(mx, dtype_name)
@@ -810,25 +844,22 @@ def moe_block():
             b["shared_expert_gate"]["shift"], dtype)
         mx.eval(block.parameters())
 
-        # three sequences of eight tokens (a prompt chunk: 192 pairs, sorted by expert) and three
-        # of one (a decode step: 24 pairs, unsorted)
-        for label, shape, seed in (("prompt", (3, 8, b["hidden"]), 91), ("step", (3, 1, b["hidden"]), 92)):
-            x = small(shape, seed, b["x"]["shift"], dtype)
+        pool = small((b["x"]["pool"], b["hidden"]), b["x"]["seed"], b["x"]["shift"], dtype)
+        for label, shape in shapes:
+            x = pool[mx.array(rows[label])].reshape(shape)
             with mx.stream(cpu):
                 out = block(x)
                 # the routing, as the block computes it
                 gates = mx.softmax(block.gate(x), axis=-1, precise=True)
                 k = b["per_token"]
-                order = mx.argsort(-gates, axis=-1)
                 inds = mx.argpartition(-gates, kth=k - 1, axis=-1)[..., :k]
                 scores = mx.take_along_axis(gates, inds, axis=-1)
-                ranked = mx.take_along_axis(gates, order, axis=-1)
-                gap = mx.min(ranked[..., k - 1] - ranked[..., k]).item()
-            if dtype_name == "float32":
-                # the last expert taken is ahead of the first one left by far more than rounding
-                assert gap > 1e-6, gap
+                gap = mx.min(boundary_gap(gates, k)).item()
+            # in this element type, the last expert taken of every token is ahead of the first
+            # one left by far more than rounding: the experts are the same on every device
+            assert gates.dtype == dtype and gap >= b["x"]["clear"], (label, dtype_name, gap)
             case(f"moe_block_{label}_{dtype_name}", "moe_block", dtype_name,
-                 {"x_seed": seed, "shape": list(shape), "gap": gap, "block": b},
+                 {"rows": rows[label], "shape": list(shape), "gap": gap, "block": b},
                  experts=inds.astype(mx.uint32), weights=scores, output=out)
 
 

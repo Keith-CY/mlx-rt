@@ -177,6 +177,7 @@ fn fp8_matches_python() {
 /// The (expert, weight) pairs of each row, by expert.
 fn pairs(experts: &Array, weights: &Array) -> Vec<Vec<(u32, f32)>> {
     let k = *experts.shape().last().unwrap() as usize;
+    let weights = weights.astype(Dtype::Float32).unwrap();
     let (e, w) = (u32s(&experts.astype(Dtype::Uint32).unwrap()), weights.to_vec_f32().unwrap());
     e.chunks(k)
         .zip(w.chunks(k))
@@ -337,6 +338,10 @@ struct Block {
     per_token: i32,
 }
 
+/// How far a bfloat16 router score may be from the reference's: four units in the last place of
+/// the largest scores, which are between an eighth and a quarter.
+const SCORE_TOLERANCE_BFLOAT16: f32 = 4e-3;
+
 const PROJECTIONS: [&str; 3] = ["gate_proj", "up_proj", "down_proj"];
 
 impl Block {
@@ -450,7 +455,8 @@ fn the_weights_made_by_formula_are_the_reference_s() {
 
 /// 256 experts of 2048 to 512 to 2048 features in 3 bits, 8 per token, a shared expert in 8 bits
 /// in groups of 128: three sequences of eight tokens and three of one, in float32 and bfloat16,
-/// each with its pairs sorted by expert and unsorted.
+/// each with its pairs sorted by expert and unsorted. The reference took tokens whose 8th score
+/// is well above the 9th in both types, so the experts routed to here are its experts.
 #[test]
 fn a_block_of_a_large_checkpoint_s_shapes_matches_mlx_lm() {
     let reference = Reference::load("moe_block");
@@ -468,23 +474,44 @@ fn a_block_of_a_large_checkpoint_s_shapes_matches_mlx_lm() {
         // The outputs are of the order of ten. In float32 they are sums of 2048 products, computed
         // in another order than the CPU's; in bfloat16 every layer's result is rounded to 8 bits.
         let tolerance = if dtype == Dtype::Float32 { 1e-4 } else { 0.25 };
+        // A score is a softmax of sums of 2048 products. In float32 the sums are exact (the
+        // inputs and the router are whole multiples of powers of two); in bfloat16 the GPU's sums
+        // are a unit or two in the last place from the CPU's, a hundredth of a score each.
+        let score_tolerance = if dtype == Dtype::Float32 { 1e-6 } else { SCORE_TOLERANCE_BFLOAT16 };
+        let int = |value: &Value| value.as_i64().unwrap() as i32;
+        let inputs = &shape["x"];
+        let pool = small(
+            &[int(&inputs["pool"]), int(&shape["hidden"])],
+            int(&inputs["seed"]) as u32,
+            int(&inputs["shift"]),
+            dtype,
+        );
         for case in cases {
-            let dims: Vec<i32> =
-                case.params["shape"].as_array().unwrap().iter().map(|n| n.as_i64().unwrap() as i32).collect();
-            let x = small(&dims, case.int("x_seed") as u32, shape["x"]["shift"].as_i64().unwrap() as i32, dtype);
+            let dims: Vec<i32> = case.params["shape"].as_array().unwrap().iter().map(int).collect();
+            let rows: Vec<i32> = case.params["rows"].as_array().unwrap().iter().map(int).collect();
+            let x =
+                pool.take(&Array::from_i32(&rows, &[rows.len() as i32]).unwrap(), 0).unwrap().reshape(&dims).unwrap();
             let (experts, weights) = (case.array("experts"), case.array("weights"));
             assert_eq!(experts.shape(), [dims[0], dims[1], 8]);
-            if dtype == Dtype::Float32 {
-                // the same experts with the same weights; bfloat16 scores have ties, which a
-                // partition may break either way
-                let route = block.route(&x);
-                let (ours, python) = (pairs(&route.experts, &route.weights), pairs(experts, weights));
-                for (row, (a, b)) in ours.iter().zip(&python).enumerate() {
-                    let experts = |row: &[(u32, f32)]| row.iter().map(|p| p.0).collect::<Vec<_>>();
-                    assert_eq!(experts(a), experts(b), "{} token {row}", case.name);
-                    assert!(a.iter().zip(b).all(|(x, y)| (x.1 - y.1).abs() <= 1e-6), "{} token {row}", case.name);
-                }
+            // The same experts with the same weights: in the reference the last score taken of
+            // every token is an eighth of itself or more above the first one left.
+            let clear = inputs["clear"].as_f64().unwrap() as f32;
+            assert!(clear >= 0.125 && case.float("gap") >= clear, "{}: a gap of {}", case.name, case.float("gap"));
+            let route = block.route(&x);
+            assert_eq!(route.weights.dtype(), Some(dtype));
+            let (ours, python) = (pairs(&route.experts, &route.weights), pairs(experts, weights));
+            assert_eq!(ours.len(), (dims[0] * dims[1]) as usize);
+            let mut score_apart = 0f32;
+            for (row, (a, b)) in ours.iter().zip(&python).enumerate() {
+                let experts = |row: &[(u32, f32)]| row.iter().map(|p| p.0).collect::<Vec<_>>();
+                assert_eq!(experts(a), experts(b), "{} token {row}", case.name);
+                score_apart = a.iter().zip(b).map(|(x, y)| (x.1 - y.1).abs()).fold(score_apart, f32::max);
             }
+            println!(
+                "moe block | {} | scores from the reference {score_apart:e} | allowed {score_tolerance:e}",
+                case.name
+            );
+            assert!(score_apart <= score_tolerance, "{}: scores off by {score_apart}", case.name);
             let sorted = block.forward(&x, experts, weights, true);
             let unsorted = block.forward(&x, experts, weights, false);
             case.compare("output", &sorted, tolerance);

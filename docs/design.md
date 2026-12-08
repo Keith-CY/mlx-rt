@@ -1031,10 +1031,18 @@ the gated delta recurrence. This milestone has five parts.
     each with its pairs sorted by expert and unsorted. The weights (300 MB packed) are not
     stored: both sides make them from a formula in integer operations that wrap, and the test
     first checks samples of the formula against the reference's. The block is assembled in the
-    test, read by path with each layer's packing from a `config.json` entry. Float32: the same 8
-    experts for every token with weights within 1e-6, and outputs of up to 15 within 5.7e-6 of
-    the CPU's; bfloat16 within 6.3e-2, which is one unit in the last place at 8 to 16. Sorted
-    and unsorted give the same bits. Nothing in the `moe` module had to change.
+    test, read by path with each layer's packing from a `config.json` entry. The 27 tokens are
+    the first of a pool of 1024 made by the formula whose 8th router score is an eighth of itself
+    or more above the 9th, in float32 and in bfloat16 alike; the generator asserts it for each of
+    the four cases (the smallest gaps: 0.128 and 0.127 in float32, 0.127 and 0.132 in bfloat16).
+    Without that choice a reference is not one: among 256 scores of 8 bits of precision the 8th
+    and 9th of a token are often equal or a unit in the last place apart (a first version of this
+    reference had such a token), and which experts a partition then takes is an accident of the
+    implementation. The test routes on its own and gets the reference's 8 experts for every token
+    in both types, with scores within 1.2e-8 in float32 and 9.8e-4 in bfloat16 (one unit in the
+    last place of the largest); outputs of up to 13 within 5.7e-6 of the CPU's in float32 and
+    9.4e-2 in bfloat16 (three units in the last place at 4 to 8). Sorted and unsorted give the
+    same bits. Nothing in the `moe` module had to change.
   - Sorted against unsorted at those shapes (`moe_bench` prints both checkpoints' shapes now;
     three runs, the range of their medians; Apple M6, 32 GB, the MLX of this revision, which is
     not the one of the table above):
