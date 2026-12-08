@@ -19,7 +19,7 @@ use crate::worker::{Cx, Owned, Priority, Step, TaskControl, Worker};
 
 use super::budget::{bounded, Account, Grant, Level, MemoryBudget, Reclaim};
 use super::cache::{Batch, BatchSequence, CacheView, LayerCache, PagedCache};
-use super::disk::{DiskTier, Reply, Tensor};
+use super::disk::{Bytes, DiskTier, Lease, Lent, LentWatch, Part, Reply, Restored, Tensor};
 use super::name::{BlockName, NameKeys};
 use super::sample::{sample, Row, Sampling};
 
@@ -179,10 +179,29 @@ pub struct BatcherOptions {
     /// needed or the budget asks for them back. With a budget, what is kept is also given back
     /// whenever the budget's total is over its limit (snapshots are made without asking it).
     pub cache_limit: Option<usize>,
-    /// Where named blocks go when they leave memory (evicted, given back to the budget, or still
-    /// cached when the batcher ends), to be read back for a request that starts the same way, even
-    /// after a restart, with the same model. Off by default: prompts become files.
+    /// Where named blocks and their snapshots go when they leave memory (taken by an allocation,
+    /// given back for [`BatcherOptions::cache_limit`], [`BatcherOptions::snapshot_limit`] or the
+    /// budget, or still cached when the batcher ends), to be read back for a request that starts
+    /// the same way, even after a restart, with the same model. Off by default: prompts become
+    /// files.
+    ///
+    /// Written: on the worker the blocks are gathered out of the pools on the GPU, in the step
+    /// that lets go of them, and the tier's thread reads their bytes where MLX keeps them,
+    /// checksums them and writes the files; the snapshots are lent as they are. Until the files
+    /// are written that memory stays held: see [`BatcherOptions::spill_limit`].
+    ///
+    /// Read back: before a request starts, the blocks its prompt's prefix lacks in memory, as far
+    /// as the last one that has a snapshot (in memory or in a file) for a model with state, and
+    /// that one snapshot. The pools grow for them as they do for a running request, and no more
+    /// is read than there is room for. The snapshots before it stay in their files: a later
+    /// request that shares less of the prompt reads the one it resumes from then.
     pub disk: Option<DiskTier>,
+    /// With a disk tier: the most bytes on their way to it at once, the gathered blocks and the
+    /// snapshots whose files are not written yet. What a step lets go of beyond that is dropped
+    /// without being written, as without a tier, the blocks at the heads of prefixes written
+    /// first: a step never waits for the disk. 1 GiB by default; counted in the budget. The
+    /// blocks still cached when the batcher ends are all written, a part at a time.
+    pub spill_limit: usize,
     /// Keys and values packed in 8 bits (`Quantization::Affine { group_size, bits: 8 }`, group
     /// sizes 32, 64 or 128), about half the bytes of bfloat16: see
     /// [`PagedCache::with_quantization`]. The model's outputs change. `None` (the default): kept
@@ -226,6 +245,7 @@ impl Default for BatcherOptions {
             budget: None,
             cache_limit: None,
             disk: None,
+            spill_limit: 1 << 30,
             kv_quantization: None,
             snapshot_limit: None,
             fit_mlx_cache: false,
@@ -403,6 +423,19 @@ pub struct BatchStats {
     pub mlx_peak: usize,
     /// Steps whose prompt tokens were cut to what the budget had left ([`BatcherOptions::fit_steps`])
     pub fitted: u64,
+    /// With a disk tier ([`BatcherOptions::disk`]): blocks and snapshots sent to it; those let go
+    /// of unwritten because [`BatcherOptions::spill_limit`] was reached; blocks read back from it
+    /// into the pools; and the bytes on their way to it now
+    pub spilled_blocks: u64,
+    pub spilled_snapshots: u64,
+    pub unspilled: u64,
+    pub restored_blocks: u64,
+    pub spilling_bytes: usize,
+    /// With a disk tier: the time the batcher's worker has spent sending blocks and snapshots to
+    /// it (gathering the blocks out of the pools; the files are written on the tier's thread), in
+    /// microseconds, in all and the most at once
+    pub spill_micros: u64,
+    pub spill_micros_max: u64,
 }
 
 /// Sends requests to a [`Batcher`] from any thread. `Clone` and `Send`. The batcher ends once
@@ -652,8 +685,14 @@ struct Engine {
     memory_wait: Option<Wait>,
     initial_blocks: u32,
     disk: Option<DiskTier>,
-    /// Blocks sent to the disk tier, not yet evicted
-    spilled: HashSet<BlockName>,
+    spill_limit: usize,
+    /// What the disk tier's thread is writing: the arrays whose bytes it reads
+    spilling: Vec<Spilling>,
+    /// The blocks and the snapshots in `spilling`, which the tier's index does not have yet
+    sent_blocks: HashSet<BlockName>,
+    sent_states: HashSet<BlockName>,
+    /// Wakes the batcher when the tier's thread is done with a batch
+    inbox: Weak<Inbox>,
     /// Waiting requests whose prefix is being read from the disk
     loading: Vec<Loading>,
     /// A decoding step sent to the GPU whose tokens are not read yet
@@ -668,11 +707,51 @@ struct Engine {
     mlx_cache_limit: usize,
 }
 
+/// A request whose prefix is being read from the disk tier.
 struct Loading {
     sequence: Sequence,
+    /// The names of the prefix it will resume after, and the block of each: those memory had,
+    /// and new ones for those being read, all held until the read is in
+    names: Vec<BlockName>,
+    table: Vec<u32>,
+    /// Which of them are being read, in order
+    read: Vec<usize>,
+    /// Whether the snapshot of the last one is being read too
+    state: bool,
     reply: Reply,
     wait: Wait,
 }
+
+/// Blocks and snapshots lent to the disk tier's thread: the arrays are kept, untouched, until
+/// every write that reads their bytes is over.
+struct Spilling {
+    arrays: Vec<Array>,
+    bytes: usize,
+    watch: LentWatch,
+    blocks: Vec<BlockName>,
+    states: Vec<BlockName>,
+}
+
+/// One array of a file to write, its bytes lent: `count` files' worth one after the other at
+/// `ptr`, `each` bytes a file.
+struct LentArray {
+    ptr: *const u8,
+    each: usize,
+    dtype: Dtype,
+    shape: Vec<i32>,
+}
+
+/// Whether the pools could be made larger.
+enum Growth {
+    Grown,
+    /// Not under the budget now: woken when memory comes back
+    Refused(Wait),
+    /// They are as large as they may be
+    Full,
+}
+
+/// How many blocks the batcher's last step writes to the disk tier at a time.
+const LAST_SPILL: usize = 64;
 
 /// A decoding step whose tokens are still being computed: the sequences it is for, in the order
 /// of its rows.
@@ -742,7 +821,7 @@ impl Engine {
             request: Mutex::new(None),
             cached: AtomicUsize::new(0),
             running: AtomicUsize::new(0),
-            inbox,
+            inbox: inbox.clone(),
         });
         let (account, weights) = match &options.budget {
             Some(budget) => {
@@ -797,7 +876,11 @@ impl Engine {
             memory_wait: None,
             initial_blocks: options.blocks,
             disk: options.disk,
-            spilled: HashSet::new(),
+            spill_limit: options.spill_limit,
+            spilling: Vec::new(),
+            sent_blocks: HashSet::new(),
+            sent_states: HashSet::new(),
+            inbox,
             loading: Vec::new(),
             ahead: None,
             budget: options.budget.clone(),
@@ -852,6 +935,7 @@ impl Engine {
     fn step_inner<M: BatchModel>(&mut self, model: &M, cx: &mut Cx<'_>, inbox: &Inbox) -> Result<Step<()>> {
         let handles = self.intake(inbox);
         self.drop_cancelled();
+        self.settle_spills();
         if let Some(ahead) = self.ahead.take() {
             // the next decoding step built on the tokens of the last, before they are read
             if let Some(next) = self.step_ahead(model, cx, &ahead)? {
@@ -872,7 +956,7 @@ impl Engine {
             self.publish(inbox);
             if self.running.is_empty() && self.waiting.is_empty() && self.loading.is_empty() && handles == 0 {
                 // the cached blocks leave memory with the batcher: to the disk, if there is one
-                self.spill(self.cache.cached())?;
+                self.spill_at_end()?;
                 return Ok(Step::Done(()));
             }
             if let Some(loading) = self.loading.first() {
@@ -895,7 +979,9 @@ impl Engine {
             }
             let (wait, waker) = Wait::new();
             let mut state = inbox.lock();
-            if !state.incoming.is_empty() || state.handles == 0 {
+            // looked at under the lock that whoever wakes the batcher takes: a batch written
+            // between the top of this step and here is seen now, one written later finds the waker
+            if !state.incoming.is_empty() || state.handles == 0 || self.spilling.iter().any(|s| s.watch.over()) {
                 return Ok(Step::More);
             }
             state.waker = Some(waker);
@@ -995,7 +1081,18 @@ impl Engine {
             }
         }
         self.waiting.retain(|s| !s.cancel.load(Ordering::SeqCst));
-        self.loading.retain(|l| !l.sequence.cancel.load(Ordering::SeqCst));
+        let mut i = 0;
+        while i < self.loading.len() {
+            if self.loading[i].sequence.cancel.load(Ordering::SeqCst) {
+                // the blocks held for it: those of memory are cached again, the new ones free
+                let loading = self.loading.remove(i);
+                for &block in loading.table.iter().rev() {
+                    self.cache.release(block);
+                }
+            } else {
+                i += 1;
+            }
+        }
     }
 
     /// Frees what a sequence holds.
@@ -1023,9 +1120,10 @@ impl Engine {
             let mut sequence = self.waiting.remove(0);
             if let Some(names) = self.disk_prefix(&mut sequence) {
                 self.free_slots.push(slot);
-                if let Some(disk) = &self.disk {
-                    let (reply, wait) = disk.read_later(names, self.fingerprint);
-                    self.loading.push(Loading { sequence, reply, wait });
+                if let Some(sequence) = self.start_loading(sequence, names) {
+                    // nothing to read after all: admitted at the next turn of this loop, without
+                    // the disk
+                    self.waiting.insert(0, sequence);
                 }
                 continue;
             }
@@ -1107,106 +1205,407 @@ impl Engine {
         names
     }
 
-    /// The blocks to read from the disk tier before the sequence starts: those that continue its
-    /// prefix in memory, as far as the disk has them (for models with state, as far as the last
-    /// that holds a snapshot). `None` when there are none, or the disk was tried once already.
+    /// How many of `names`, the names of a prompt's blocks from its first, a request resumes
+    /// after with what memory holds: all that are there, or for a model with state as far as the
+    /// last of them that has a snapshot.
+    fn held_prefix(&self, names: &[BlockName]) -> usize {
+        let found = names.iter().take_while(|name| self.cache.contains(name)).count();
+        match self.has_state {
+            true => names[..found].iter().rposition(|name| self.snapshots.contains_key(name)).map_or(0, |i| i + 1),
+            false => found,
+        }
+    }
+
+    /// The same with what the disk tier holds too: as far as every block is in memory or in a
+    /// file, or for a model with state as far as the last of those that has a snapshot, in memory
+    /// or in a file.
+    fn restorable_prefix(&self, names: &[BlockName], disk: &DiskTier) -> usize {
+        let found = names.iter().take_while(|name| self.cache.contains(name) || disk.has(name, Part::Block)).count();
+        match self.has_state {
+            true => names[..found]
+                .iter()
+                .rposition(|name| self.snapshots.contains_key(name) || disk.has(name, Part::State))
+                .map_or(0, |i| i + 1),
+            false => found,
+        }
+    }
+
+    /// The names of the prefix the sequence can resume after once the disk tier's files are read,
+    /// when that is longer than what memory alone gives. `None` when it is not, or the disk was
+    /// tried once already.
     fn disk_prefix(&self, sequence: &mut Sequence) -> Option<Vec<BlockName>> {
         let disk = self.disk.as_ref()?;
         if sequence.tried_disk {
             return None;
         }
         sequence.tried_disk = true;
-        let names = self.chain(sequence);
-        let in_memory = names.iter().take_while(|name| self.cache.contains(name)).count();
-        let on_disk: Vec<(BlockName, bool)> =
-            names[in_memory..].iter().map_while(|name| disk.contains(name).map(|state| (*name, state))).collect();
-        let usable = if self.has_state {
-            on_disk.iter().rposition(|&(_, state)| state).map_or(0, |i| i + 1)
-        } else {
-            on_disk.len()
-        };
-        (usable > 0).then(|| on_disk[..usable].iter().map(|&(name, _)| name).collect())
+        let mut names = self.chain(sequence);
+        let usable = self.restorable_prefix(&names, disk);
+        if usable <= self.held_prefix(&names) {
+            return None;
+        }
+        names.truncate(usable);
+        Some(names)
     }
 
-    /// Puts the blocks read from the disk into the pools, as cached blocks, and the requests that
-    /// waited for them back in the waiting line, where the prefix lookup finds them.
+    /// Starts reading from the disk tier what memory lacks of the prefix `names`: the blocks
+    /// memory has are held, a block is taken for each of the others (the pools grow for them as
+    /// for a running request, without preempting anyone), and only what got a block is read, as
+    /// far as the request can resume after it. Returns the sequence when there is nothing to read
+    /// that would give it more than memory does.
+    fn start_loading(&mut self, sequence: Sequence, mut names: Vec<BlockName>) -> Option<Sequence> {
+        let Some(disk) = self.disk.clone() else { return Some(sequence) };
+        // what memory has is held first, so that the blocks made room for are not these
+        let mut table: Vec<Option<u32>> = names.iter().map(|name| self.cache.lookup(name)).collect();
+        let missing: Vec<usize> = (0..names.len()).filter(|&i| table[i].is_none()).collect();
+        for (k, &i) in missing.iter().enumerate() {
+            match self.block_for_restore(missing.len() - k) {
+                Some(block) => table[i] = Some(block),
+                None => break,
+            }
+        }
+        // as far as there is a block for everything, and a place to resume in that
+        let whole = table.iter().take_while(|block| block.is_some()).count();
+        let usable = self.restorable_prefix(&names[..whole], &disk);
+        if usable <= self.held_prefix(&names) {
+            for block in table.into_iter().flatten().rev() {
+                self.cache.release(block);
+            }
+            return Some(sequence);
+        }
+        for block in table.drain(usable..).flatten().rev() {
+            self.cache.release(block);
+        }
+        names.truncate(usable);
+        let table: Vec<u32> = table.into_iter().flatten().collect();
+        let read: Vec<usize> = missing.into_iter().filter(|&i| i < usable).collect();
+        let state = self.has_state && !self.snapshots.contains_key(&names[usable - 1]);
+        let blocks = read.iter().map(|&i| names[i]).collect();
+        let (reply, wait) = disk.read_later(blocks, state.then(|| names[usable - 1]), self.fingerprint);
+        self.loading.push(Loading { sequence, names, table, read, state, reply, wait });
+        None
+    }
+
+    /// A block to read a block of the disk tier into, `missing` being how many are still needed:
+    /// a free one, a cached one (written to the disk first if it is not there), or one of pools
+    /// made larger. `None` when the pools are full and cannot grow now.
+    fn block_for_restore(&mut self, missing: usize) -> Option<u32> {
+        loop {
+            self.make_room(missing).ok()?;
+            if let Some(block) = self.cache.allocate() {
+                return Some(block);
+            }
+            match self.grow(missing as u32, Level::Cached) {
+                Ok(Growth::Grown) => {}
+                _ => return None,
+            }
+        }
+    }
+
+    /// Makes the pools larger for `missing` more blocks: by a quarter, in multiples of 16 (a pool
+    /// about a quarter larger than the most blocks held at once at most, where doubling left it up
+    /// to twice as large), or by what is missing alone when the budget has no room for a quarter;
+    /// the other holders of the budget are asked for memory up to `level`.
+    fn grow(&mut self, missing: u32, level: Level) -> Result<Growth> {
+        let capacity = self.cache.capacity();
+        if capacity >= self.max_blocks {
+            return Ok(Growth::Full);
+        }
+        let per_block = self.cache.bytes_per_block();
+        let mut grown = (capacity + (capacity / 4).max(missing)).div_ceil(16) * 16;
+        grown = grown.min(self.max_blocks);
+        if let Some(account) = &self.account {
+            if !account.fits((grown - capacity) as usize * per_block) {
+                // not a quarter larger, then: what is needed now
+                grown = (capacity + missing).min(self.max_blocks);
+            }
+        }
+        let more = (grown - capacity) as usize * per_block;
+        match self.account.as_ref().map(|a| a.request(more, level)) {
+            None | Some(Grant::Granted) => {
+                self.cache.grow(grown)?;
+                Ok(Growth::Grown)
+            }
+            Some(Grant::Wait(wait)) => Ok(Growth::Refused(wait)),
+        }
+    }
+
+    /// Puts what was read from the disk into the blocks held for it, names them, keeps the
+    /// snapshot, and lets go of the prefix's blocks, which are cached from then on; the requests
+    /// that waited go back to the head of the waiting line, where the prefix lookup finds them.
     fn install_loaded(&mut self) -> Result<()> {
         let mut i = 0;
         while i < self.loading.len() {
             let reply = self.loading[i].reply.lock().unwrap_or_else(PoisonError::into_inner).take();
-            let Some(blocks) = reply else {
+            let Some(restored) = reply else {
                 i += 1;
                 continue;
             };
-            let Loading { sequence, .. } = self.loading.remove(i);
-            let names = self.chain(&sequence);
-            let start = names.iter().take_while(|name| self.cache.contains(name)).count();
-            for (name, loaded) in names[start..].iter().zip(blocks) {
-                let Some(arrays) = loaded.and_then(|l| l.arrays().ok()) else { break };
-                let pick = |prefix: &str| -> Vec<Array> {
-                    let mut picked: Vec<(usize, Array)> = arrays
-                        .iter()
-                        .filter_map(|(key, a)| Some((key.strip_prefix(prefix)?.parse().ok()?, a.clone())))
-                        .collect();
-                    picked.sort_by_key(|(at, _)| *at);
-                    picked.into_iter().map(|(_, a)| a).collect()
-                };
-                let (blocks, state) = (pick("kv."), pick("state."));
-                if self.cache.contains(name) {
-                    continue;
-                }
-                self.make_room(1)?;
-                let Some(block) = self.cache.allocate() else { break };
-                if self.cache.write_block(block, &blocks).is_err() || !self.cache.set_name(block, *name) {
-                    self.cache.release(block);
-                    break;
-                }
-                if !state.is_empty() {
-                    self.snapshots.insert(*name, state);
-                    self.ticks += 1;
-                    self.snapshot_used.insert(*name, self.ticks);
-                }
+            let loading = self.loading.remove(i);
+            self.install(&loading, restored);
+            // the last block first, as a finished sequence lets go of its blocks: the end of the
+            // prefix is what goes first when blocks are needed
+            for &block in loading.table.iter().rev() {
                 self.cache.release(block);
             }
-            self.waiting.insert(0, sequence);
+            self.waiting.insert(0, loading.sequence);
         }
         Ok(())
     }
 
-    /// With a disk tier, writes the cached blocks the next `count` allocations would take, when
-    /// no free block is left, so that they are not lost.
+    /// Writes the blocks read for `loading` into its blocks. For a model with state, all of them
+    /// and the snapshot or nothing: the prefix is of use only up to the snapshot. Without state,
+    /// the blocks before the first that could not be read.
+    fn install(&mut self, loading: &Loading, restored: Restored) {
+        let pick = |arrays: &[(String, Array)], prefix: &str| -> Vec<Array> {
+            let mut picked: Vec<(usize, Array)> = arrays
+                .iter()
+                .filter_map(|(key, a)| Some((key.strip_prefix(prefix)?.parse().ok()?, a.clone())))
+                .collect();
+            picked.sort_by_key(|(at, _)| *at);
+            picked.into_iter().map(|(_, a)| a).collect()
+        };
+        let Restored { blocks, state } = restored;
+        let mut whole = blocks.len() == loading.read.len();
+        let mut numbers = Vec::new();
+        let mut contents = Vec::new();
+        let mut named = Vec::new();
+        for (&at, loaded) in loading.read.iter().zip(blocks) {
+            let Some(arrays) = loaded.and_then(|l| l.arrays().ok()) else {
+                whole = false;
+                break;
+            };
+            numbers.push(loading.table[at]);
+            contents.push(pick(&arrays, "kv."));
+            named.push(at);
+        }
+        let mut snapshot = Vec::new();
+        if loading.state {
+            match state.and_then(|l| l.arrays().ok()) {
+                Some(arrays) => snapshot = pick(&arrays, "state."),
+                None => whole = false,
+            }
+            whole &= !snapshot.is_empty();
+        }
+        if (self.has_state && !whole) || self.cache.write_blocks(&numbers, &contents).is_err() {
+            return;
+        }
+        for at in named {
+            // false when a request read the same tokens meanwhile: its block has the name, and
+            // this one is free again once let go of
+            self.cache.set_name(loading.table[at], loading.names[at]);
+        }
+        self.stats.restored_blocks += numbers.len() as u64;
+        if let (false, Some(last)) = (snapshot.is_empty(), loading.names.last()) {
+            self.snapshots.insert(*last, snapshot);
+            self.ticks += 1;
+            self.snapshot_used.insert(*last, self.ticks);
+        }
+    }
+
+    /// With a disk tier, sends it the cached blocks the next `count` allocations would take, and
+    /// their snapshots, when no free block is left, so that they are not lost.
     fn make_room(&mut self, count: usize) -> Result<()> {
         if self.disk.is_none() || self.cache.available() > self.cache.cached() {
             return Ok(());
         }
-        self.spill(count.max(8))
+        let blocks = self.cache.oldest_cached(count.max(8));
+        let states: Vec<(BlockName, Vec<Array>)> =
+            blocks.iter().filter_map(|(_, name)| Some((*name, self.snapshots.get(name)?.clone()))).collect();
+        self.spill(&blocks, &states, self.spill_room())
     }
 
-    /// Sends the `count` least recently used cached blocks, and their snapshots, to the disk tier.
-    fn spill(&mut self, count: usize) -> Result<()> {
-        let Some(disk) = &self.disk else { return Ok(()) };
-        if self.spilled.len() > 4 * self.cache.capacity() as usize {
-            let cache = &self.cache;
-            self.spilled.retain(|name| cache.contains(name));
+    /// Bytes on their way to the disk tier: gathered blocks and snapshots not written yet.
+    fn spilling_bytes(&self) -> usize {
+        self.spilling.iter().map(|s| s.bytes).sum()
+    }
+
+    /// How many more bytes may be sent to the disk tier now ([`BatcherOptions::spill_limit`]).
+    fn spill_room(&self) -> usize {
+        self.spill_limit.saturating_sub(self.spilling_bytes())
+    }
+
+    /// Lets go of the arrays whose files the disk tier's thread has written (or given up on).
+    fn settle_spills(&mut self) {
+        let mut i = 0;
+        while i < self.spilling.len() {
+            if self.spilling[i].watch.over() {
+                let done = self.spilling.swap_remove(i);
+                for name in &done.blocks {
+                    self.sent_blocks.remove(name);
+                }
+                for name in &done.states {
+                    self.sent_states.remove(name);
+                }
+            } else {
+                i += 1;
+            }
         }
-        for (block, name) in self.cache.oldest_cached(count) {
-            if self.spilled.contains(&name) || disk.contains(&name).is_some() {
+    }
+
+    /// Sends to the disk tier what it does not have of `blocks`, whose keys and values the pools
+    /// must still hold, and of `states`, snapshots under the names of the blocks they end; in
+    /// those orders, and no more than `room` bytes: the rest is counted and left unwritten.
+    ///
+    /// On the worker the blocks are gathered out of the pools into buffers of their own and
+    /// evaluated here, so that no view of the pools outlives this call (a pool with a view is
+    /// copied by its next write) and a block may be written over at once; nothing is copied to
+    /// host memory. The tier's thread reads the bytes where MLX keeps them; the arrays are kept
+    /// in `spilling` until it has.
+    fn spill(&mut self, blocks: &[(u32, BlockName)], states: &[(BlockName, Vec<Array>)], room: usize) -> Result<()> {
+        let Some(disk) = self.disk.clone() else { return Ok(()) };
+        let started = Instant::now();
+        let out = self.lend(&disk, blocks, states, room);
+        let took = started.elapsed().as_micros() as u64;
+        self.stats.spill_micros += took;
+        self.stats.spill_micros_max = self.stats.spill_micros_max.max(took);
+        out
+    }
+
+    fn lend(
+        &mut self,
+        disk: &DiskTier,
+        blocks: &[(u32, BlockName)],
+        states: &[(BlockName, Vec<Array>)],
+        mut room: usize,
+    ) -> Result<()> {
+        let per_block = self.cache.bytes_per_block();
+        let mut picked: Vec<(u32, BlockName)> = Vec::new();
+        for &(block, name) in blocks {
+            if self.sent_blocks.contains(&name)
+                || picked.iter().any(|&(_, n)| n == name)
+                || disk.has(&name, Part::Block)
+            {
                 continue;
             }
-            let blocks = self.cache.read_block(block)?;
-            let state = self.snapshots.get(&name).cloned().unwrap_or_default();
-            eval_all(&blocks.iter().chain(&state).collect::<Vec<_>>())?;
-            let mut tensors = Vec::new();
-            for (i, array) in blocks.iter().enumerate() {
-                tensors.push(Tensor::of(format!("kv.{i}"), array)?);
+            if per_block > room {
+                self.stats.unspilled += 1;
+                continue;
             }
-            for (i, array) in state.iter().enumerate() {
-                tensors.push(Tensor::of(format!("state.{i}"), array)?);
-            }
-            disk.write_later(name, self.fingerprint, tensors, !state.is_empty());
-            self.spilled.insert(name);
+            room -= per_block;
+            picked.push((block, name));
         }
+        let mut kept: Vec<(BlockName, &Vec<Array>)> = Vec::new();
+        for (name, state) in states {
+            if state.is_empty()
+                || self.sent_states.contains(name)
+                || kept.iter().any(|(n, _)| n == name)
+                || disk.has(name, Part::State)
+            {
+                continue;
+            }
+            let bytes = bytes_of(state);
+            if bytes > room {
+                self.stats.unspilled += 1;
+                continue;
+            }
+            room -= bytes;
+            kept.push((*name, state));
+        }
+        if picked.is_empty() && kept.is_empty() {
+            return Ok(());
+        }
+        // everything that can fail first: once a write is sent, the arrays it reads must stay
+        let mut arrays = Vec::new();
+        let mut bytes = 0;
+        let mut lend = |array: &Array, count: usize, arrays: &mut Vec<Array>| -> Result<LentArray> {
+            let dtype = array.dtype().ok_or_else(|| Error::new("an array of no element type"))?;
+            let shape = array.shape();
+            let (held, ptr, len) = array.bytes()?;
+            arrays.push(held);
+            bytes += len;
+            let shape = if count == 0 { shape } else { shape[1..].to_vec() };
+            Ok(LentArray { ptr, each: len / count.max(1), dtype, shape })
+        };
+        let numbers: Vec<u32> = picked.iter().map(|&(block, _)| block).collect();
+        let gathered = self.cache.read_blocks(&numbers)?;
+        if !gathered.is_empty() {
+            eval_all(&gathered.iter().collect::<Vec<_>>())?;
+        }
+        let mut of_blocks = Vec::new();
+        for array in &gathered {
+            of_blocks.push(lend(array, picked.len(), &mut arrays)?);
+        }
+        drop(gathered);
+        let mut of_states = Vec::new();
+        for (_, state) in &kept {
+            let mut lent = Vec::new();
+            for array in state.iter() {
+                lent.push(lend(array, 0, &mut arrays)?);
+            }
+            of_states.push(lent);
+        }
+        // from here on nothing fails
+        let inbox = self.inbox.clone();
+        let (lease, watch) = Lease::new(move || {
+            if let Some(inbox) = inbox.upgrade() {
+                inbox.wake();
+            }
+        });
+        let tensor = |key: String, lent: &LentArray, at: usize| Tensor {
+            key,
+            dtype: lent.dtype,
+            shape: lent.shape.clone(),
+            // SAFETY: `arrays`, which hold these bytes, go into `spilling` below and stay there,
+            // with nothing computed from them, until the lease sent with this write is gone
+            bytes: Bytes::Lent(unsafe { Lent::new(lent.ptr.wrapping_add(at * lent.each), lent.each) }),
+        };
+        let names: Vec<BlockName> = picked.iter().map(|&(_, name)| name).collect();
+        let state_names: Vec<BlockName> = kept.iter().map(|(name, _)| *name).collect();
+        self.spilling.push(Spilling { arrays, bytes, watch, blocks: names.clone(), states: state_names.clone() });
+        for (at, name) in names.iter().enumerate() {
+            let tensors = of_blocks.iter().enumerate().map(|(i, lent)| tensor(format!("kv.{i}"), lent, at)).collect();
+            disk.write_later(*name, Part::Block, self.fingerprint, tensors, Some(lease.clone()));
+        }
+        for (name, lent) in state_names.iter().zip(&of_states) {
+            let tensors = lent.iter().enumerate().map(|(i, lent)| tensor(format!("state.{i}"), lent, 0)).collect();
+            disk.write_later(*name, Part::State, self.fingerprint, tensors, Some(lease.clone()));
+        }
+        drop(lease);
+        self.stats.spilled_blocks += names.len() as u64;
+        self.stats.spilled_snapshots += state_names.len() as u64;
+        self.sent_blocks.extend(names);
+        self.sent_states.extend(state_names);
         Ok(())
+    }
+
+    /// The batcher's last step: every cached block and its snapshot go to the disk tier, a part
+    /// at a time, each written before the next is gathered. Nobody waits for a step any more.
+    fn spill_at_end(&mut self) -> Result<()> {
+        let Some(disk) = self.disk.clone() else { return Ok(()) };
+        let blocks = self.cache.oldest_cached(self.cache.cached());
+        for part in blocks.chunks(LAST_SPILL) {
+            let states: Vec<(BlockName, Vec<Array>)> =
+                part.iter().filter_map(|(_, name)| Some((*name, self.snapshots.get(name)?.clone()))).collect();
+            self.wait_for_spills(&disk);
+            self.spill(part, &states, usize::MAX)?;
+        }
+        self.wait_for_spills(&disk);
+        Ok(())
+    }
+
+    /// Waits until the disk tier's thread is done with everything lent to it.
+    fn wait_for_spills(&mut self, disk: &DiskTier) {
+        if self.spilling.is_empty() {
+            return;
+        }
+        disk.flush();
+        // the flush returns once the writes are done; their leases go a moment after
+        let start = Instant::now();
+        loop {
+            self.settle_spills();
+            if self.spilling.is_empty() {
+                return;
+            }
+            if start.elapsed() > Duration::from_secs(60) {
+                // never seen; rather memory that is not given back than bytes read after they are
+                for spilling in self.spilling.drain(..) {
+                    std::mem::forget(spilling.arrays);
+                }
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 
     fn let_go_blocks(&mut self, sequence: &mut Sequence) {
@@ -1437,32 +1836,15 @@ impl Engine {
                 self.running[index].table.push(block);
                 continue;
             }
-            let capacity = self.cache.capacity();
             let mut refused = false;
-            if capacity < self.max_blocks {
-                let per_block = self.cache.bytes_per_block();
-                let missing = (needed - self.running[index].table.len()) as u32;
-                // by a quarter, in multiples of 16: a pool about a quarter larger than the most
-                // blocks held at once at most, where doubling left it up to twice as large
-                let mut grown = (capacity + (capacity / 4).max(missing)).div_ceil(16) * 16;
-                grown = grown.min(self.max_blocks);
-                if let Some(account) = &self.account {
-                    if !account.fits((grown - capacity) as usize * per_block) {
-                        // not a quarter larger, then: what this sequence needs now
-                        grown = (capacity + missing).min(self.max_blocks);
-                    }
+            let missing = (needed - self.running[index].table.len()) as u32;
+            match self.grow(missing, Level::Preempt)? {
+                Growth::Grown => continue,
+                Growth::Refused(wait) => {
+                    self.memory_wait = Some(wait);
+                    refused = true;
                 }
-                let more = (grown - capacity) as usize * per_block;
-                match self.account.as_ref().map(|a| a.request(more, Level::Preempt)) {
-                    None | Some(Grant::Granted) => {
-                        self.cache.grow(grown)?;
-                        continue;
-                    }
-                    Some(Grant::Wait(wait)) => {
-                        self.memory_wait = Some(wait);
-                        refused = true;
-                    }
-                }
+                Growth::Full => {}
             }
             // the least urgent, latest: last in the running order
             let victim = (0..self.running.len()).max_by_key(|&i| (self.running[i].priority.line(), self.running[i].id));
@@ -1476,7 +1858,8 @@ impl Engine {
                         .account
                         .as_ref()
                         .is_some_and(|a| needed * self.cache.bytes_per_block() > a.configured_limit());
-                    if self.running.len() == 1 && (!refused || over_budget) {
+                    // blocks held for a prefix being read from the disk come back when it is in
+                    if self.running.len() == 1 && self.loading.is_empty() && (!refused || over_budget) {
                         // alone and still too long: it can never run
                         let sequence = self.running.remove(index);
                         let sequence = self.let_go(sequence);
@@ -1880,8 +2263,7 @@ impl Engine {
             sequence.send(Event::End(finish));
         }
         self.prune_snapshots();
-        self.trim();
-        Ok(())
+        self.trim()
     }
 
     /// Ends every running sequence with the error of a failed step.
@@ -1913,14 +2295,18 @@ impl Engine {
     /// Gives back the least recently used cached blocks and their snapshots: what is kept beyond
     /// [`BatcherOptions::cache_limit`], and as much as the budget's total is over its limit. The
     /// blocks go back to the pools' free blocks; the pools shrink when the batcher is idle or the
-    /// budget asks.
-    fn trim(&mut self) {
+    /// budget asks. With a disk tier, what is given back is sent to it first.
+    fn trim(&mut self) -> Result<()> {
         let per_block = self.cache.bytes_per_block();
+        // what leaves memory here, the least recently used first
+        let mut blocks: Vec<(u32, BlockName)> = Vec::new();
+        let mut states: Vec<(BlockName, Vec<Array>)> = Vec::new();
         if let Some(limit) = self.snapshot_limit {
             let mut kept: usize = self.snapshots.values().map(|s| bytes_of(s)).sum();
             while kept > limit {
-                let Some(bytes) = self.drop_oldest_snapshot() else { break };
-                kept = kept.saturating_sub(bytes);
+                let Some((name, snapshot)) = self.drop_oldest_snapshot() else { break };
+                kept = kept.saturating_sub(bytes_of(&snapshot));
+                states.push((name, snapshot));
             }
         }
         if let Some(limit) = self.cache_limit {
@@ -1929,52 +2315,79 @@ impl Engine {
                 // cached blocks first, with their snapshots; then the snapshots of blocks that
                 // running sequences hold, which are kept for later requests too
                 match self.cache.evict(1).pop() {
-                    Some((_, name)) => {
+                    Some((block, name)) => {
                         kept = kept.saturating_sub(per_block);
+                        blocks.push((block, name));
                         if let Some(snapshot) = self.snapshots.remove(&name) {
                             kept = kept.saturating_sub(bytes_of(&snapshot));
+                            states.push((name, snapshot));
                         }
                     }
                     None => match self.drop_oldest_snapshot() {
-                        Some(bytes) => kept = kept.saturating_sub(bytes),
+                        Some((name, snapshot)) => {
+                            kept = kept.saturating_sub(bytes_of(&snapshot));
+                            states.push((name, snapshot));
+                        }
                         None => break,
                     },
                 }
             }
         }
-        let held = self.held_bytes();
-        let Some(account) = &self.account else { return };
-        account.set(held);
-        let mut over = account.excess();
-        // only the snapshots free memory at once; the blocks stay in the pools until they shrink
-        while over > 0 {
-            match self.cache.evict(1).pop() {
-                Some((_, name)) => {
-                    if let Some(snapshot) = self.snapshots.remove(&name) {
-                        over = over.saturating_sub(bytes_of(&snapshot));
+        if let Some(account) = &self.account {
+            account.set(self.held_bytes());
+            // what is on its way to the disk goes without anything more being given back
+            let mut over = account.excess().saturating_sub(self.spilling_bytes());
+            // only the snapshots free memory at once; the blocks stay in the pools until they shrink
+            while over > 0 {
+                match self.cache.evict(1).pop() {
+                    Some((block, name)) => {
+                        blocks.push((block, name));
+                        if let Some(snapshot) = self.snapshots.remove(&name) {
+                            over = over.saturating_sub(bytes_of(&snapshot));
+                            states.push((name, snapshot));
+                        }
                     }
+                    None => match self.drop_oldest_snapshot() {
+                        Some((name, snapshot)) => {
+                            over = over.saturating_sub(bytes_of(&snapshot));
+                            states.push((name, snapshot));
+                        }
+                        None => break,
+                    },
                 }
-                None => match self.drop_oldest_snapshot() {
-                    Some(bytes) => over = over.saturating_sub(bytes),
-                    None => break,
-                },
             }
+            self.snapshots_checked = self.cache.forgotten();
         }
-        self.snapshots_checked = self.cache.forgotten();
+        self.spill_evicted(blocks, &states)
+    }
+
+    /// Sends to the disk tier the blocks just evicted, which no allocation has taken yet, and the
+    /// snapshots just let go of, both the least recently used first. When there is not room for
+    /// all ([`BatcherOptions::spill_limit`]), the blocks used last are written first: a prefix's
+    /// blocks are let go of from its end, and a file of its end is of no use without its head.
+    /// The snapshots stay in their order: of a prefix, the one at its end is the one a request
+    /// that sends the whole prompt again resumes from.
+    fn spill_evicted(&mut self, mut blocks: Vec<(u32, BlockName)>, states: &[(BlockName, Vec<Array>)]) -> Result<()> {
+        if self.disk.is_none() || (blocks.is_empty() && states.is_empty()) {
+            return Ok(());
+        }
+        blocks.reverse();
+        self.spill(&blocks, states, self.spill_room())
     }
 
     /// Lets go of the snapshot made or used least recently, whether its block is cached or held;
-    /// returns its bytes.
-    fn drop_oldest_snapshot(&mut self) -> Option<usize> {
+    /// returns it, with the name of the block it ends.
+    fn drop_oldest_snapshot(&mut self) -> Option<(BlockName, Vec<Array>)> {
         let used = &self.snapshot_used;
         let oldest = *self.snapshots.keys().min_by_key(|name| used.get(*name).copied().unwrap_or(0))?;
         self.snapshot_used.remove(&oldest);
-        self.snapshots.remove(&oldest).map(|snapshot| bytes_of(&snapshot))
+        self.snapshots.remove(&oldest).map(|snapshot| (oldest, snapshot))
     }
 
-    /// Bytes the batcher holds on purpose: the pools and the snapshots.
+    /// Bytes the batcher holds on purpose: the pools, the snapshots, and what is on its way to
+    /// the disk tier.
     fn held_bytes(&self) -> usize {
-        self.cache.bytes() + self.snapshots.values().map(|s| bytes_of(s)).sum::<usize>()
+        self.cache.bytes() + self.snapshots.values().map(|s| bytes_of(s)).sum::<usize>() + self.spilling_bytes()
     }
 
     /// Gives back what the budget asked for: cached blocks and their snapshots first, then, if
@@ -1985,18 +2398,25 @@ impl Engine {
         let Some((bytes, level)) = asked else { return Ok(()) };
         let per_block = self.cache.bytes_per_block().max(1);
         let mut freed = 0;
-        self.spill(bytes.div_ceil(per_block))?;
-        for (_, name) in self.cache.evict(bytes.div_ceil(per_block)) {
+        // what leaves memory here, for the disk tier
+        let mut blocks: Vec<(u32, BlockName)> = Vec::new();
+        let mut states: Vec<(BlockName, Vec<Array>)> = Vec::new();
+        for (block, name) in self.cache.evict(bytes.div_ceil(per_block)) {
             freed += per_block;
+            blocks.push((block, name));
             if let Some(snapshot) = self.snapshots.remove(&name) {
                 freed += bytes_of(&snapshot);
+                states.push((name, snapshot));
             }
         }
         // the snapshots of blocks that running sequences hold: counted as cached memory
         // (`Asked::cached`), they go before any sequence is preempted
         while freed < bytes {
             match self.drop_oldest_snapshot() {
-                Some(snapshot) => freed += snapshot,
+                Some((name, snapshot)) => {
+                    freed += bytes_of(&snapshot);
+                    states.push((name, snapshot));
+                }
                 None => break,
             }
         }
@@ -2005,15 +2425,20 @@ impl Engine {
                 let victim = (0..self.running.len())
                     .max_by_key(|&i| (self.running[i].priority.line(), self.running[i].id))
                     .unwrap_or(0);
-                let blocks = self.running[victim].table.len();
+                let held = self.running[victim].table.len();
                 self.preempt(victim);
-                freed += blocks * per_block;
+                freed += held * per_block;
                 // what it held is cached now, or free
-                for (_, name) in self.cache.evict(blocks) {
-                    self.snapshots.remove(&name);
+                for (block, name) in self.cache.evict(held) {
+                    blocks.push((block, name));
+                    if let Some(snapshot) = self.snapshots.remove(&name) {
+                        states.push((name, snapshot));
+                    }
                 }
             }
         }
+        // gathered out of the pools before they shrink
+        self.spill_evicted(blocks, &states)?;
         let floor = (self.cache.used() as u32).max(1);
         self.compact(floor)
     }
@@ -2026,8 +2451,10 @@ impl Engine {
             return Ok(());
         }
         let moves: HashMap<u32, u32> = self.cache.shrink(target)?.into_iter().collect();
-        for sequence in &mut self.running {
-            for block in &mut sequence.table {
+        // the blocks of running sequences, and those held for prefixes being read from the disk
+        let tables = self.running.iter_mut().map(|s| &mut s.table).chain(self.loading.iter_mut().map(|l| &mut l.table));
+        for table in tables {
+            for block in table {
                 if let Some(&to) = moves.get(block) {
                     *block = to;
                 }
@@ -2057,7 +2484,17 @@ impl Engine {
         self.stats.bytes = self.cache.bytes();
         self.stats.snapshots = self.snapshots.len();
         self.stats.snapshot_bytes = self.snapshots.values().map(|s| bytes_of(s)).sum();
+        self.stats.spilling_bytes = self.spilling_bytes();
         *inbox.stats.lock().unwrap_or_else(PoisonError::into_inner) = self.stats.clone();
+    }
+}
+
+impl Drop for Engine {
+    /// The disk tier's thread reads the arrays lent to it: they are let go of only once it has.
+    fn drop(&mut self) {
+        if let Some(disk) = self.disk.clone() {
+            self.wait_for_spills(&disk);
+        }
     }
 }
 
