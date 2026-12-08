@@ -2191,9 +2191,11 @@ vocabulary's spelling, which the harness does not find in the answer's text.
 - Workload 5 on the second machine without mlx-vlm and without the image gate (its server did
   not start in that machine's Python environment), and without the build that has both changes.
   Gemma 4's toy text tests (`float32_matches_mlx_lm`, `bfloat16_matches_mlx_lm` and
-  `a_prompt_in_pieces_matches_mlx_lm` in `examples/gemma4/tests/text.rs`) fail on that machine
-  in some runs and pass on CI, so its numbers for Gemma 4 are unexplained until that is
-  understood.
+  `a_prompt_in_pieces_matches_mlx_lm` in `examples/gemma4/tests/text.rs`) failed on that machine
+  in some runs and passed on CI. Their prompt held a token outside the toy model's vocabulary
+  (2364 of 256), and a lookup past the embedding table reads whatever memory follows it, which
+  differs from run to run. The prompt and the references are corrected; the tests have not been
+  run again on that machine.
 - Reusing a prompt with an image: a prefix hit never ends inside an image's tokens (it would
   split the span that attends both ways), and the batcher names no block after the first one that
   ends inside them. So a conversation about an image reads the image, and everything after it,
