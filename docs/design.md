@@ -1103,9 +1103,9 @@ Counts are of mlx-c functions bound by the safe crate (variants of one operation
 
 | mlx-c header | Bound | Of |
 |---|---|---|
-| `ops.h` | 140 | 267 |
+| `ops.h` | 214 | 267 |
 | `fast.h` (without CUDA) | 20 | 22 |
-| `random.h` | 7 | 19 |
+| `random.h` | 13 | 19 |
 | `linalg.h` | 2 | 21 |
 | `fft.h` | 4 | 16 |
 | `memory.h` | 10 | 10 |
@@ -1120,18 +1120,18 @@ planned; "later" is missing and wanted, with no milestone yet.
 
 | Area | Have | Missing | Deliberately not, and why |
 |---|---|---|---|
-| Making arrays | `from_slice`, `scalar`, `zeros`, `ones`, `full`, `arange`, `from_external`, `to_vec`, `item`; `view` as another element type, `to_fp8`/`from_fp8` (8b) | `eye`/`identity`, `linspace`, `tri`, `*_like` (later); an array's `MTLBuffer` as Swift's `asMTLBuffer` (the runtime layer has it internally since milestone 6; public with 9's disk tier) | Swift's literal and nested-collection initialisers: a Rust slice and a shape say the same |
-| Element-wise | `add`, `sub`, `mul`, `div`, `power`, `maximum`, `minimum`, `neg`, `square`, `abs`, `clip`, `exp`, `log`, `sqrt`, `rsqrt`, `tanh`, `sigmoid`, `erf`, `logaddexp`, comparisons, scalar forms; bitwise operations and shifts (8b); `sin`, `cos`, `floor`, `ceil`, `round`, `floor_divide`, `remainder`, `logical_*`, `ne`, `isnan`/`isinf`, `nan_to_num`, `real`/`imag` (8b, 8c) | `expm1`, `log1p`, `log2`, `log10`, `erfinv`, `sign`, `reciprocal`, `isclose`, `allclose`, `array_equal`, the other trigonometric functions (later) | `conjugate`; `degrees`/`radians` |
-| Reductions and scans | `sum`, `mean`, `max`, `min`, `argmax`, `logsumexp`, `cumsum`; `all`, `any`, `argmin`, `prod`, `var`, `std`, reductions over several axes (8c) | `cumprod`, `cummax`, `cummin`, `logcumsumexp`, `median`, `count_nonzero` (later) | |
-| Shapes and indexing | `reshape`, `transpose`, `swap_axes`, `expand_dims`, `squeeze`, `split`, `concatenate`, `stack`, `broadcast_to`, `slice`, `slice_update`, `take`, `take_along_axis`, `repeat`, `tile`, `pad`, `tril`, `triu`, `contiguous`, `where_`; `put_along_axis`, `scatter*`, `gather`, `flatten`, `unflatten` (8b); `pad` modes, `as_strided`, `moveaxis`, `flip` (8c) | `slice_dynamic`, `slice_update_dynamic` (offsets as arrays, so a compiled step does not retrace per position; 9); `roll`, `unstack`, `broadcast_arrays`, `meshgrid`, `diag`, `diagonal`, `trace`, `searchsorted`, `masked_scatter`, `unique` (later) | Swift's subscript sugar (`a[0..., .newAxis]`): Rust has no variadic subscripts, and the explicit forms say the same |
-| Sorting and selection | `sort`, `argsort`, `topk`; `argpartition`, `partition` (8b) | | |
-| Products | `matmul`, `einsum`, `quantized_matmul`, `quantize`, `dequantize`; `gather_mm`, `gather_qmm`, `segmented_mm` (8b) | `addmm`, `outer`, `inner`, `tensordot`, `vecdot`, `block_masked_mm`, `hadamard_transform`, `qqmm`/`gather_qqmm` (quantized activations), `kron` (later) | |
+| Making arrays | `from_slice`, `scalar`, `zeros`, `ones`, `full`, `arange`, `from_external`, `to_vec`, `item`; `view` as another element type, `to_fp8`/`from_fp8` (8b); `eye`, `identity`, `linspace`, `tri`, `meshgrid`, `zeros_like`, `ones_like`, `full_like` (8d) | an array's `MTLBuffer` as Swift's `asMTLBuffer` (the runtime layer has it internally since milestone 6; public with 9's disk tier) | Swift's literal and nested-collection initialisers: a Rust slice and a shape say the same |
+| Element-wise | `add`, `sub`, `mul`, `div`, `power`, `maximum`, `minimum`, `neg`, `square`, `abs`, `clip`, `exp`, `log`, `sqrt`, `rsqrt`, `tanh`, `sigmoid`, `erf`, `logaddexp`, comparisons, scalar forms; bitwise operations and shifts (8b); `sin`, `cos`, `floor`, `ceil`, `round`, `floor_divide`, `remainder`, `logical_*`, `ne`, `isnan`/`isinf`, `nan_to_num`, `real`/`imag` (8b, 8c); `expm1`, `log1p`, `log2`, `log10`, `erfinv`, `sign`, `reciprocal`, `trunc`, `tan`, `sinh`, `cosh`, the inverse trigonometric and hyperbolic functions, `arctan2`, `isfinite`, `isposinf`, `isneginf`, `logical_xor`, `isclose`, `allclose`, `array_equal`, `divmod` (8d) | | `conjugate`; `degrees`/`radians` |
+| Reductions and scans | `sum`, `mean`, `max`, `min`, `argmax`, `logsumexp`, `cumsum`; `all`, `any`, `argmin`, `prod`, `var`, `std`, reductions over several axes (8c); `cumprod`, `cummax`, `cummin`, `logcumsumexp`, `median`, `count_nonzero`, `diff`, `trace` (8d) | | |
+| Shapes and indexing | `reshape`, `transpose`, `swap_axes`, `expand_dims`, `squeeze`, `split`, `concatenate`, `stack`, `broadcast_to`, `slice`, `slice_update`, `take`, `take_along_axis`, `repeat`, `tile`, `pad`, `tril`, `triu`, `contiguous`, `where_`; `put_along_axis`, `scatter*`, `gather`, `flatten`, `unflatten` (8b); `pad` modes, `as_strided`, `moveaxis`, `flip` (8c); `slice_dynamic`, `slice_update_dynamic` (offsets as arrays, so a compiled step does not retrace per position), `slice_update_add/prod/max/min`, `masked_scatter`, `roll`, `unstack`, `broadcast_arrays`, `diag`, `diagonal`, `atleast_1d/2d/3d` (8d) | | Swift's subscript sugar (`a[0..., .newAxis]`): Rust has no variadic subscripts, and the explicit forms say the same |
+| Sorting and selection | `sort`, `argsort`, `topk`; `argpartition`, `partition` (8b); `searchsorted`, `unique` (with the size of the result given, as MLX has it) (8d) | | |
+| Products | `matmul`, `einsum`, `quantized_matmul`, `quantize`, `dequantize`; `gather_mm`, `gather_qmm`, `segmented_mm` (8b); `addmm`, `outer`, `inner`, `tensordot`, `vecdot`, `kron`, `qqmm`/`gather_qqmm` (quantized activations) (8d) | `block_masked_mm`, `hadamard_transform` (later) | |
 | Convolutions | `conv1d`; `conv2d`, `conv3d`, `conv_general`, `conv_transpose1d/2d/3d` (8c) | | |
 | `MLXFast` | attention (no mask, causal, array mask; with sinks, 8c), `rms_norm`, `layer_norm`, `rope` (integer offset; array offsets and custom frequencies, 8c), `gated_delta_update`; `metal_kernel` (8a) | a paged attention kernel, which no binding has (9, written with 8a) | `cuda_kernel` (not Apple silicon); `cross_entropy` (training) |
-| Random | `seed`, `key`, `split`, `normal`, `uniform`, `categorical` | `gumbel`, `bernoulli`, `randint` (9's samplers); `permutation`, `truncated_normal` (later) | `laplace`, `multivariate_normal` (no inference use); Swift's process-wide default key (no process-wide mutable defaults: a key is passed) |
+| Random | `seed`, `key`, `split`, `normal`, `uniform`, `categorical`; `gumbel`, `bernoulli`, `randint`, `permutation`, `shuffle`, `truncated_normal` (8d) | | `laplace`, `multivariate_normal` (no inference use); Swift's process-wide default key (no process-wide mutable defaults: a key is passed) |
 | Linear algebra | `norm`, `l2_norm` (8c) | | the rest of `MLXLinalg` (`svd`, `qr`, `eig`, `eigh`, `inv`, `solve`, `cholesky`, `lu`, `pinv`, `det`, ...): CPU-only in MLX for most, and no use in an inference forward pass; bound on request |
 | FFT | `rfft`, `irfft`, `fft`, `ifft`, `hanning`, `hamming` (8c) | | `fft2`/`fftn` and frequency helpers until a model needs them |
-| `MLXNN` | `Linear`, `Embedding` (plain or quantized), `Params`, `Parameters`; `SwitchLinear` (8b); activations, normalisations, pooling, upsampling as functions (8c) | RoPE scaling variants as functions building frequencies for `rope` (when a second model needs the same one) | `Module` and its reflection, `Sequential`, `Dropout`, `BatchNorm` training statistics, `RNN`/`LSTM`/`GRU`, `MultiHeadAttention`, `Transformer`, losses, `MLXOptimizers`, `valueAndGrad`: training, or architecture, which is the engine author's (milestone 4) |
+| `MLXNN` | `Linear`, `Embedding` (plain or quantized), `Params`, `Parameters`; `SwitchLinear` (8b); activations, normalisations, pooling, upsampling as functions (8c); the remaining activations of `mlx.nn` (`leaky_relu`, `elu`, `selu`, `celu`, `prelu`, `relu6`, `mish`, `hardswish`, `hard_tanh`, the shrinks, `softsign`, `log_sigmoid`, `log_softmax`, `softmin`, `step`), sinusoidal positional encoding and the ALiBi bias as functions (8d) | RoPE scaling variants as functions building frequencies for `rope` (when a second model needs the same one) | `Module` and its reflection, `Sequential`, `Dropout`, `BatchNorm` training statistics, `RNN`/`LSTM`/`GRU`, `MultiHeadAttention`, `Transformer`, losses, `MLXOptimizers`, `valueAndGrad`: training, or architecture, which is the engine author's (milestone 4) |
 | Transforms | `eval`, `eval_all`, `async_eval`, `Compiled` (and shapeless) | | `grad`, `vjp`, `jvp`, `vmap`, custom functions (training); `exportFunction`/`importFunction` until there is a case for loading graphs exported from Python |
 | Devices and streams | a GPU stream per thread, `synchronize` | a CPU stream for a step's small host-side work (later) | a process-wide default device or stream (Swift's `Device.withDefaultDevice` is scoped; Rust gets the same from `Worker`) |
 | Memory | all of `memory.h`, `held`, `recommended_working_set` | a memory budget across models and caches (9; Swift's `WiredMemoryManager` covers the wired limit only) | |
@@ -1142,10 +1142,12 @@ planned; "later" is missing and wanted, with no milestone yet.
 Most important missing items when this list was first written, in the order of these
 milestones: `metal_kernel`; `gather_qmm`, `gather_mm`, `argpartition` and scatter;
 `conv2d`/`conv3d`/`conv_transpose`; `rope` with array offsets; `slice_update_dynamic`; attention
-sinks; `sin`/`cos`; FFT. All but `slice_update_dynamic` are bound by 8a to 8c (the counts and
-the table above are as of 8c); what is left first is milestone 9's: `slice_dynamic` and
-`slice_update_dynamic`, the samplers' `gumbel`, `bernoulli` and `randint`, a paged attention
-kernel. No item that Swift has and this library deliberately leaves out is needed to run a model
+sinks; `sin`/`cos`; FFT. All but `slice_update_dynamic` are bound by 8a to 8c. `slice_dynamic`
+and `slice_update_dynamic`, the samplers' `gumbel`, `bernoulli` and `randint`, and the rest of
+the array operations an engine author meets when porting a model (the rows marked 8d above)
+followed, each checked against the Python MLX of the pinned version (the `ops` group of
+`tools/make_reference.py`, `tests/ops_reference.rs`); the counts and the table are as of that.
+What is left first is milestone 9's paged attention kernel. No item that Swift has and this library deliberately leaves out is needed to run a model
 forward; all are training, modules, or process-wide state. Size of 8d: S (the table, kept current
 by 10's upgrade job).
 

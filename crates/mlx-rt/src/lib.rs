@@ -70,6 +70,14 @@
 //! For vision and audio encoders: the convolutions ([`conv2d`], [`conv3d`], [`conv_general`] and
 //! the transposed ones), [`nn`] for activations, normalizations, pooling and upsampling as
 //! functions, and [`fft`] for the Fourier transforms of an audio front end.
+//!
+//! And the rest of what a model written with NumPy's vocabulary reaches for: writes at positions
+//! that are arrays ([`Array::slice_update_dynamic`], with which a compiled step appends to its
+//! cache without being traced again per position) or masks ([`Array::masked_scatter`]), the
+//! element-wise functions, creation ([`Array::eye`], [`Array::linspace`], [`meshgrid`]), scans
+//! and searches ([`Array::cumprod`], [`Array::median`], [`Array::searchsorted`],
+//! [`Array::unique`]), products ([`tensordot`], [`addmm`], [`qqmm`] for quantized activations) and
+//! the draws of [`random`]. Each is MLX's own operation, bound.
 mod array;
 mod compile;
 #[cfg(feature = "coreai")]
