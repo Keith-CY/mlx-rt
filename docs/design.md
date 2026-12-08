@@ -1803,6 +1803,10 @@ by 10's upgrade job).
     per feature set.
   - `newLibraryWithData:` takes MLX's library on macOS 27.0.1 (Apple M6) and on the CI
     runner's macOS 15.
+  - When no shader library can be loaded, MLX reads the errors of six attempts from an array
+    it did not initialise, and one of the six is made only in a SwiftPM build: the process
+    trapped (SIGTRAP) with no message. `patches/mlx/0003-metallib-load-errors-start-null.patch`
+    starts the array at null, so the failure is MLX's exception with the errors it has.
   - Fat LTO internalizes Rust's builtins, so `__isPlatformVersionAtLeast`, which MLX's
     objects call behind `@available`, no longer links. `mlx-rt-sys` now passes clang's
     runtime library (`libclang_rt.osx.a`) to the final link, unbundled.
