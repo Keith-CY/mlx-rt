@@ -1095,7 +1095,8 @@ fn step(
         active
     });
     let mut cx = Cx { table, shared, flags, depth, bound, carried: 0, yielded: Duration::ZERO, sent: Vec::new() };
-    let outcome = run.step(&mut cx);
+    // on the GPU stream, also when let in at a yield point of a step inside `on_cpu`
+    let outcome = crate::cpu::on_gpu(|| run.step(&mut cx));
     let carried = cx.carried;
     if !matches!(outcome, Outcome::Deferred(_)) {
         flags.steps.fetch_add(1, Ordering::Relaxed);

@@ -63,7 +63,7 @@ impl Quantization {
 pub fn quantize(w: &Array, scheme: Quantization) -> Result<(Array, Array, Option<Array>)> {
     let (group_size, bits, mode) = scheme.raw();
     let mut out = ArrayList::empty();
-    let stream = Stream::default_gpu();
+    let stream = Stream::current();
     check(unsafe {
         sys::mlx_quantize(&mut out.raw, w.raw, group_size, bits, mode.as_ptr(), Array::raw_or_null(None), stream.raw)
     })?;

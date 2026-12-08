@@ -17,9 +17,9 @@ kernels: tests/kernel.rs) and `moe` (mixture-of-experts operations and a toy lay
 normalizations, Fourier transforms and the other operations of vision and audio encoders, a ViT
 block and an audio front end: tests/encoders.rs), `signal` (Fourier transforms over several axes and
 short-time transforms: tests/signal.rs), `host` (half-precision, bfloat16 and complex values read
-and written by the host: tests/host_types.rs). Every random input comes from a fixed key, counted
-from 1 in each group, so a second run writes the same values and a new group leaves the others as
-they were.
+and written by the host: tests/host_types.rs), `linalg` (`mx.linalg` and the CPU stream:
+tests/linalg.rs). Every random input comes from a fixed key, counted from 1 in each group, so a
+second run writes the same values and a new group leaves the others as they were.
 """
 import json
 import math
@@ -783,6 +783,79 @@ def host():
          complex=mx.array(1.5 - 2.25j))
 
 
+def linalg():
+    """`mx.linalg` on the CPU: inverses, solving, decompositions, determinants and matrix norms of
+    small well-conditioned matrices, single and in a batch."""
+    f32 = "float32"
+    cpu = mx.cpu
+    la = mx.linalg
+    with mx.stream(cpu):
+        a = normal((2, 4, 4)) + 3 * mx.eye(4)
+        spd = a @ a.swapaxes(-1, -2) + mx.eye(4)
+        b, rows = normal((2, 4, 3)), normal((4,))
+        tall, wide = normal((5, 3)), normal((2, 3, 5))
+        case("inv", "inv", f32, {}, a=a, output=la.inv(a))
+        case("pinv_tall", "pinv", f32, {}, a=tall, output=la.pinv(tall))
+        case("pinv_wide", "pinv", f32, {}, a=wide, output=la.pinv(wide))
+        for upper in (False, True):
+            name = "upper" if upper else "lower"
+            tri = mx.triu(a) if upper else mx.tril(a)
+            case(f"tri_inv_{name}", "tri_inv", f32, {"upper": upper}, a=tri, output=la.tri_inv(tri, upper=upper))
+            case(f"solve_triangular_{name}", "solve_triangular", f32, {"upper": upper}, a=tri, b=b,
+                 output=la.solve_triangular(tri, b, upper=upper))
+            factor = la.cholesky(spd, upper=upper)
+            case(f"cholesky_{name}", "cholesky", f32, {"upper": upper}, a=spd, output=factor,
+                 inverse=la.cholesky_inv(factor, upper=upper))
+            w, v = la.eigh(spd, UPLO="U" if upper else "L")
+            case(f"eigh_{name}", "eigh", f32, {"upper": upper}, a=spd, values=w, vectors=mx.abs(v),
+                 values_only=la.eigvalsh(spd, UPLO="U" if upper else "L"))
+        case("solve", "solve", f32, {}, a=a, b=b, output=la.solve(a, b))
+        case("solve_vector", "solve", f32, {}, a=a[0], b=rows, output=la.solve(a[0], rows))
+        for name, m in (("square", a), ("tall", tall), ("wide", wide)):
+            q, r = la.qr(m)
+            case(f"qr_{name}", "qr", f32, {}, a=m, q=mx.abs(q), r=mx.abs(r))
+            u, s, vt = la.svd(m)
+            case(f"svd_{name}", "svd", f32, {}, a=m, u=mx.abs(u), s=s, vt=mx.abs(vt),
+                 values_only=la.svd(m, compute_uv=False))
+            p, l, u = la.lu(m)
+            lu, pivots = la.lu_factor(m)
+            case(f"lu_{name}", "lu", f32, {}, a=m, p=p, l=l, u=u, lu=lu, pivots=pivots)
+        # eigenvalues of a matrix that is not symmetric: two real ones and a conjugate pair
+        turn = mx.array([[2.0, 0.0, 0.0, 0.0], [0.0, -1.0, 0.0, 0.0], [0.0, 0.0, 0.5, -1.5], [0.0, 0.0, 1.5, 0.5]])
+        basis = normal((4, 4)) + 3 * mx.eye(4)
+        m = basis @ turn @ la.inv(basis)
+        w, v = la.eig(m)
+        case("eig", "eig", f32, {}, a=m, values_real=mx.real(w), values_imag=mx.imag(w),
+             only_real=mx.real(la.eigvals(m)), only_imag=mx.imag(la.eigvals(m)))
+        sign, logabs = la.slogdet(a)
+        case("det", "det", f32, {}, a=a, output=la.det(a), sign=sign, logabs=logabs)
+        big = normal((6, 6)) * 40
+        sign, logabs = la.slogdet(big)
+        case("det_large", "det", f32, {}, a=big, output=la.det(big), sign=sign, logabs=logabs)
+        x, y = normal((5, 3)), normal((5, 3))
+        case("cross", "cross", f32, {"axis": -1}, a=x, b=y, output=la.cross(x, y))
+        x, y = normal((2, 4)), normal((3, 4))
+        case("cross_axis_0", "cross", f32, {"axis": 0}, a=x, b=y, output=la.cross(x, y, axis=0))
+        m = normal((2, 3, 5))
+        for name, ord in (("fro", "fro"), ("nuc", "nuc"), ("1", 1), ("-1", -1), ("inf", float("inf")),
+                          ("-inf", float("-inf")), ("2", 2), ("-2", -2)):
+            for keep in (False, True):
+                params = {"ord": name, "axes": [-2, -1], "keep_dims": keep}
+                case(f"matrix_norm_{name}{'_keep' if keep else ''}", "matrix_norm", f32, params, a=m,
+                     output=la.norm(m, ord=ord, axis=(-2, -1), keepdims=keep))
+        case("matrix_norm_axes", "matrix_norm", f32, {"ord": "nuc", "axes": [2, 0], "keep_dims": False}, a=m,
+             output=la.norm(m, ord="nuc", axis=(2, 0)))
+        # the same in float64, which the CPU computes. As numbers in the listing: MLX writes a
+        # safetensors file through the GPU, which has no float64.
+        d = (normal((3, 3)) + 3 * mx.eye(3)).astype(mx.float64)
+        doubles = {"a": d, "inverse": la.inv(d), "det": la.det(d), "s": la.svd(d, compute_uv=False)}
+        case("float64", "float64", "float64", {name: value.flatten().tolist() for name, value in doubles.items()})
+    # one operation on each stream
+    x, y = normal((4, 6)), normal((6, 5))
+    case("on_cpu", "on_cpu", f32, {}, x=x, y=y, output=mx.matmul(x, y, stream=cpu),
+         chain=mx.tanh(mx.matmul(x, y, stream=cpu) * 0.5, stream=cpu).sum(axis=0, stream=cpu))
+
+
 GROUPS = {
     "reference": [attention, norms, rope, softmax, quantized, gated_delta],
     "kernels": [metal_kernels],
@@ -790,6 +863,7 @@ GROUPS = {
     "encoders": [encoders],
     "signal": [signal],
     "host": [host],
+    "linalg": [linalg],
 }
 
 

@@ -17,11 +17,11 @@ coreml = ["mlx-rt-sys/coreml"]
 # it is available and Core ML elsewhere. Off by default: it needs the macOS 27 SDK (Xcode 27) to
 # build. A binary built with it runs on macOS 14 and later.
 coreai = ["coreml", "mlx-rt-sys/coreai"]
-# MLX's CPU backend, on by default. This library computes on the GPU, so an engine that does
-# nothing else can leave it out (`default-features = false` and the features it uses) and is
-# about 10 MB smaller. Without it, reading safetensors files still works; the Core ML bridge's
-# conversion of an input to float64 is an error, and so is any operation on a CPU stream through
-# mlx-rt-sys. See the crate's documentation.
+# MLX's CPU backend, on by default: what `on_cpu` and the decompositions of `mlx_rt::linalg` run
+# on. An engine that computes on the GPU alone can leave it out (`default-features = false` and
+# the features it uses) and is about 10 MB smaller. Without it, reading safetensors, .npy and
+# .npz files still works; `on_cpu`, those decompositions and the Core ML bridge's conversion of
+# an input to float64 are errors. See the crate's documentation.
 cpu = ["mlx-rt-sys/cpu"]
 # MLX's shader library inside the program, given to MLX from memory at first use, so that the
 # program needs no mlx.metallib beside it. Without it MLX looks for the file: beside the

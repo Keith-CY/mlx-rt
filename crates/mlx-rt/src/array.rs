@@ -7,6 +7,8 @@ use crate::error::{check, install_handler, Error, Result};
 
 /// An n-dimensional array on the default device.
 ///
+/// Operations are built on the calling thread's GPU stream, except inside [`crate::on_cpu`].
+///
 /// Dropping it releases MLX's reference, and with the last reference the memory behind it. Cloning
 /// shares the data. Computation is lazy: nothing runs until [`Array::eval`] or a read such as
 /// [`Array::to_vec`] or [`Array::item`].
@@ -29,10 +31,18 @@ impl Array {
         Array::wrap(unsafe { sys::mlx_array_new() })
     }
 
-    /// Runs one mlx-c operation that writes its result through a pointer, on the default stream.
+    /// Runs one mlx-c operation that writes its result through a pointer, on the stream the
+    /// calling thread builds on: its GPU stream, or inside [`crate::on_cpu`] its CPU stream.
     pub(crate) fn build(op: impl FnOnce(*mut sys::mlx_array, sys::mlx_stream) -> i32) -> Result<Array> {
+        Array::build_on(Stream::current(), op)
+    }
+
+    /// Runs one mlx-c operation that writes its result through a pointer, on `stream`.
+    pub(crate) fn build_on(
+        stream: Stream,
+        op: impl FnOnce(*mut sys::mlx_array, sys::mlx_stream) -> i32,
+    ) -> Result<Array> {
         let mut out = Array::empty();
-        let stream = Stream::default_gpu();
         check(op(&mut out.raw, stream.raw))?;
         Ok(out)
     }
@@ -251,6 +261,15 @@ pub(crate) struct Stream {
 }
 
 impl Stream {
+    /// The stream the calling thread builds its operations on: its GPU stream, or inside
+    /// [`crate::on_cpu`] its CPU stream.
+    pub(crate) fn current() -> Self {
+        match crate::cpu::scoped() {
+            true => Stream::default_cpu(),
+            false => Stream::default_gpu(),
+        }
+    }
+
     pub(crate) fn default_gpu() -> Self {
         Stream { raw: unsafe { sys::mlx_default_gpu_stream_new() } }
     }
