@@ -7,7 +7,7 @@
 //!              [--memory-budget <GiB>] [--prefix-cache <GiB>] [--mlx-cache steps]
 //!              [--snapshot-every 16] [--snapshot-cache <GiB>] [--step-ms 300]
 //!              [--alone-step-ms 1000] [--prompt-share even] [--together-ms 20] [--kv-bits 8]
-//!              [--kv-group-size 64]
+//!              [--kv-group-size 64] [--disk-cache <directory>] [--disk-cache-limit 16]
 //! ```
 //!
 //! The model directory is a checkpoint in MLX's format: `config.json`, the `.safetensors` files,
@@ -41,6 +41,17 @@
 //! with a scale and a bias each, as mlx-lm's `--kv-bits` does: about half the bytes of the KV
 //! cache, and answers that are no longer those of the model's own element type
 //! ([`BatcherOptions::kv_quantization`]). Off by default.
+//!
+//! `--disk-cache <directory>` gives the prefix cache a second tier on the disk
+//! ([`BatcherOptions::disk`]): the blocks and the snapshots that leave memory (for
+//! `--prefix-cache`, `--snapshot-cache` or the budget, or taken for another request) are written
+//! to files there, and a later request that starts the same way reads them back instead of
+//! reading its prompt again, also after a restart with the same model. At most
+//! `--disk-cache-limit` GiB of files are kept (16 by default), the least recently used removed
+//! first. The files are written by a thread of the tier, never by a step, and at most 1 GiB is on
+//! its way to them at once ([`BatcherOptions::spill_limit`]): what leaves memory beyond that is
+//! dropped as without the option. What is still in memory when the server is stopped is not
+//! written. Off by default: prompts become files, readable by whoever can read the directory.
 //!
 //! `--step-ms` is the time a step that reads prompts aims at (the batcher's
 //! [`ChunkSize::Target`]): what a decoding sequence waits for its next token while prompts are
@@ -84,7 +95,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use gemma4::image::{ImageOptions, Prepared};
 use gemma4::vision::VisionConfig;
 use mlx_rt::serve::{
-    BatchHandle, Batcher, BatcherOptions, Finish, Media, MemoryBudget, PromptShare, Request as Generate, Sampling,
+    BatchHandle, Batcher, BatcherOptions, DiskTier, Finish, Media, MemoryBudget, PromptShare, Request as Generate,
+    Sampling,
 };
 use mlx_rt::{memory, ChunkSize, Error, Owned, Priority, Quantization, Step, Worker};
 use serde_json::{json, Value};
@@ -121,9 +133,15 @@ struct Options {
     /// Keys and values packed in 8 bits
     kv_quantization: Option<Quantization>,
     together: Duration,
+    /// The directory of the prefix cache's disk tier; `None` for no tier
+    disk_cache: Option<PathBuf>,
+    /// Bytes of its files
+    disk_cache_limit: usize,
 }
 
 const GIB: f64 = (1u64 << 30) as f64;
+/// The default of `--disk-cache-limit`
+const DISK_CACHE_LIMIT: usize = 16 << 30;
 /// The default of `--prefix-cache`, and of MLX's cache until a step has been measured, as shares of
 /// the memory budget
 const PREFIX_CACHE_SHARE: usize = 32;
@@ -161,6 +179,8 @@ fn options() -> Result<Options, Failure> {
         prompt_share: PromptShare::default(),
         kv_quantization: None,
         together: BatcherOptions::default().together,
+        disk_cache: None,
+        disk_cache_limit: DISK_CACHE_LIMIT,
     };
     let (mut kv_bits, mut kv_group_size) = (None, 64);
     let (mut budget, mut prefix, mut mlx_cache) = (None, None, None);
@@ -243,6 +263,11 @@ fn options() -> Result<Options, Failure> {
                     .ok_or("--kv-group-size is 32, 64 or 128")?
             }
             "--together-ms" => parsed.together = Duration::from_millis(value()?.parse()?),
+            "--disk-cache" => parsed.disk_cache = Some(PathBuf::from(value()?)),
+            "--disk-cache-limit" => {
+                parsed.disk_cache_limit =
+                    gib(&flag, &value()?)?.ok_or("--disk-cache-limit is a number of GiB above 0")?
+            }
             other => return Err(format!("unknown argument {other}; see the top of src/main.rs").into()),
         }
     }
@@ -282,6 +307,7 @@ struct State {
     budget: Option<MemoryBudget>,
     worker: Worker,
     vision: Option<Vision>,
+    disk: Option<DiskTier>,
 }
 
 fn now() -> u64 {
@@ -317,6 +343,10 @@ fn run() -> Result<(), Failure> {
             Ok(Step::Done((cx.own(served), vision)))
         })
         .wait()?;
+    let disk = match &options.disk_cache {
+        Some(dir) => Some(DiskTier::open(dir, options.disk_cache_limit as u64)?),
+        None => None,
+    };
     let budget = options.memory_budget.map(MemoryBudget::new);
     // the budget follows the system's memory pressure for as long as the server runs
     let _pressure = budget.as_ref().map(MemoryBudget::watch_system_pressure).transpose()?;
@@ -337,6 +367,7 @@ fn run() -> Result<(), Failure> {
             fit_mlx_cache: options.mlx_cache_steps,
             fit_steps: options.fit_steps,
             together: options.together,
+            disk: disk.clone(),
             ..Default::default()
         },
     )?;
@@ -344,12 +375,21 @@ fn run() -> Result<(), Failure> {
         let model = options.model.canonicalize().unwrap_or(options.model.clone());
         model.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "model".into())
     });
-    let state =
-        Arc::new(State { batcher, block_size: options.block_size, text, name, created: now(), budget, worker, vision });
+    let state = Arc::new(State {
+        batcher,
+        block_size: options.block_size,
+        text,
+        name,
+        created: now(),
+        budget,
+        worker,
+        vision,
+        disk,
+    });
     let server = Server::http((options.host.as_str(), options.port)).map_err(|e| format!("listening: {e}"))?;
     let shown = |bytes: Option<usize>| bytes.map_or("off".to_string(), |b| format!("{:.1} GiB", b as f64 / GIB));
     eprintln!(
-        "mlx-rt-serve: {} on http://{}:{} (memory budget {}, prefix cache {}, MLX's cache {})",
+        "mlx-rt-serve: {} on http://{}:{} (memory budget {}, prefix cache {}, MLX's cache {}{})",
         state.name,
         options.host,
         options.port,
@@ -358,6 +398,10 @@ fn run() -> Result<(), Failure> {
         match options.mlx_cache_steps {
             true => format!("{} until fitted to the steps", shown(options.mlx_cache)),
             false => shown(options.mlx_cache),
+        },
+        match &options.disk_cache {
+            Some(dir) => format!(", disk cache {} in {}", shown(Some(options.disk_cache_limit)), dir.display()),
+            None => String::new(),
         }
     );
     for request in server.incoming_requests() {
@@ -405,6 +449,15 @@ fn handle(state: &State, mut request: Request) {
                     "mlx_peak_bytes": memory::peak().ok().map(|peak| peak.max(stats.mlx_peak)),
                     "step_bytes": stats.step_bytes, "prompt_token_bytes": stats.prompt_token_bytes,
                     "fitted_steps": stats.fitted,
+                    // the disk tier (`--disk-cache`): its files; what was sent to it, dropped
+                    // unwritten and read back; what is on its way; the worker's time sending
+                    "disk_files": state.disk.as_ref().map(DiskTier::len),
+                    "disk_bytes": state.disk.as_ref().map(DiskTier::bytes),
+                    "disk_read_bytes": state.disk.as_ref().map(DiskTier::bytes_read),
+                    "spilled_blocks": stats.spilled_blocks, "spilled_snapshots": stats.spilled_snapshots,
+                    "unspilled": stats.unspilled, "restored_blocks": stats.restored_blocks,
+                    "spilling_bytes": stats.spilling_bytes,
+                    "spill_micros": stats.spill_micros, "spill_micros_max": stats.spill_micros_max,
                 }),
             )
         }
