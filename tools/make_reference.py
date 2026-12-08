@@ -16,9 +16,10 @@ kernels: tests/kernel.rs) and `moe` (mixture-of-experts operations and a toy lay
 `SwitchGLU`: tests/moe.rs) and `encoders` (convolutions, pooling, upsampling, activations,
 normalizations, Fourier transforms and the other operations of vision and audio encoders, a ViT
 block and an audio front end: tests/encoders.rs), `signal` (Fourier transforms over several axes and
-short-time transforms: tests/signal.rs). Every random input comes from a fixed key, counted from 1
-in each group, so a second run writes the same values and a new group leaves the others as they
-were.
+short-time transforms: tests/signal.rs), `host` (half-precision, bfloat16 and complex values read
+and written by the host: tests/host_types.rs). Every random input comes from a fixed key, counted
+from 1 in each group, so a second run writes the same values and a new group leaves the others as
+they were.
 """
 import json
 import math
@@ -735,12 +736,60 @@ def signal():
             case(name, "stft", f32, params, x=x, real=mx.real(spectrum), imag=mx.imag(spectrum), back=back, **roles)
 
 
+def host():
+    """Half-precision, bfloat16 and complex values as a host program reads and writes them: bit
+    patterns and what they are worth in float32, float32 values and what they round to (NumPy for
+    float16; MLX on the CPU for bfloat16, which NumPy does not have)."""
+    import numpy as np
+    rng = np.random.default_rng(7)
+    # every 32nd pattern, and the ones around where the format changes its rules
+    edges = [0x0000, 0x0001, 0x03ff, 0x0400, 0x3bff, 0x3c00, 0x3c01, 0x7bff, 0x7c00,
+             0x8000, 0x8001, 0x83ff, 0x8400, 0xbc00, 0xfbff, 0xfc00]
+    bits = np.array(sorted(set(range(0, 65536, 32)) | set(edges)), dtype=np.uint16)
+    finite = bits[np.isfinite(bits.view(np.float16).astype(np.float32))]
+    case("f16_widen", "widen", "float16", {}, bits=mx.array(finite),
+         output=mx.array(finite.view(np.float16).astype(np.float32)))
+    with mx.stream(mx.cpu):
+        patterns = mx.array(bits)
+        worth = patterns.view(mx.bfloat16).astype(mx.float32)
+        keep = np.isfinite(np.array(worth))
+        case("bf16_widen", "widen", "bfloat16", {}, bits=mx.array(bits[keep]), output=mx.array(np.array(worth)[keep]))
+
+    # values to round: random ones over the range of float16 and a little beyond at both ends,
+    # then halfway cases, the largest values, the subnormals and their edge
+    values = (rng.uniform(1.0, 2.0, 1500) * 2.0 ** rng.integers(-28, 18, 1500) * rng.choice([-1.0, 1.0], 1500))
+    special = [0.0, -0.0, 1.0, -1.0, 1.0 + 2.0 ** -11, 1.0 + 3 * 2.0 ** -11, 1.0 + 2.0 ** -11 + 2.0 ** -20,
+               1.0 + 2.0 ** -10, 65504.0, 65519.0, 65520.0, 65536.0, -65520.0, 1e10, -1e10,
+               2.0 ** -14, 2.0 ** -14 - 2.0 ** -25, 2.0 ** -15, 2.0 ** -24, 2.0 ** -25, 2.0 ** -25 + 2.0 ** -40,
+               3 * 2.0 ** -25, 2.0 ** -26, 5 * 2.0 ** -26, 1e-30, -1e-30, 0.1, 0.2, 1 / 3, 3.14159274, 1e-5,
+               float("inf"), float("-inf")]
+    values = np.concatenate([values, special]).astype(np.float32)
+    case("f16_narrow", "narrow", "float16", {}, x=mx.array(values), output=mx.array(values.astype(np.float16)))
+    wide = (rng.uniform(1.0, 2.0, 1500) * 2.0 ** rng.integers(-130, 128, 1500) * rng.choice([-1.0, 1.0], 1500))
+    special = [0.0, -0.0, 1.0, 1.0 + 2.0 ** -8, 1.0 + 3 * 2.0 ** -8, 1.0 + 2.0 ** -8 + 2.0 ** -20, 1.0 + 2.0 ** -7,
+               3.4028234e38, 3.39e38, -3.4028234e38, 1e-45, 1e-40, 0.1, 1 / 3, float("inf"), float("-inf")]
+    with np.errstate(over="ignore"):
+        wide = np.concatenate([wide, special]).astype(np.float32)
+    with mx.stream(mx.cpu):
+        case("bf16_narrow", "narrow", "bfloat16", {}, x=mx.array(wide), output=mx.array(wide).astype(mx.bfloat16))
+
+    # complex values, as MLX keeps them and as their parts
+    re, im = uniform((3, 4)), uniform((3, 4))
+    case("complex", "complex", "complex64", {}, re=re, im=im, output=re + 1j * im,
+         spectrum=mx.fft.fft(re, stream=mx.cpu))
+    # one value of each
+    case("items", "items", "float32", {"value": 0.333251953125, "re": 1.5, "im": -2.25},
+         half=mx.array(0.333251953125, dtype=mx.float16), brain=mx.array(0.333251953125).astype(mx.bfloat16),
+         complex=mx.array(1.5 - 2.25j))
+
+
 GROUPS = {
     "reference": [attention, norms, rope, softmax, quantized, gated_delta],
     "kernels": [metal_kernels],
     "moe": [moe],
     "encoders": [encoders],
     "signal": [signal],
+    "host": [host],
 }
 
 

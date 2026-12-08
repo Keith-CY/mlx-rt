@@ -105,7 +105,7 @@ mod worker;
 
 pub use array::Array;
 pub use compile::Compiled;
-pub use dtype::{Dtype, Element};
+pub use dtype::{Bf16, Complex, Dtype, Element, F16};
 pub use error::{Error, Result};
 pub use eval::{async_eval, eval_all, synchronize};
 pub use external::page_size;

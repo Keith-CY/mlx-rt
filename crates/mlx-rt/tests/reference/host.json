@@ -1,0 +1,45 @@
+{
+  "mlx_version": "0.32.5",
+  "cases": [
+    {
+      "name": "f16_widen",
+      "op": "widen",
+      "dtype": "float16",
+      "params": {}
+    },
+    {
+      "name": "bf16_widen",
+      "op": "widen",
+      "dtype": "bfloat16",
+      "params": {}
+    },
+    {
+      "name": "f16_narrow",
+      "op": "narrow",
+      "dtype": "float16",
+      "params": {}
+    },
+    {
+      "name": "bf16_narrow",
+      "op": "narrow",
+      "dtype": "bfloat16",
+      "params": {}
+    },
+    {
+      "name": "complex",
+      "op": "complex",
+      "dtype": "complex64",
+      "params": {}
+    },
+    {
+      "name": "items",
+      "op": "items",
+      "dtype": "float32",
+      "params": {
+        "value": 0.333251953125,
+        "re": 1.5,
+        "im": -2.25
+      }
+    }
+  ]
+}

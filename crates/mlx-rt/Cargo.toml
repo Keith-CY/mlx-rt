@@ -31,12 +31,20 @@ embed-metallib = ["mlx-rt-sys/embed-metallib"]
 # Metal toolchain needed); see crates/mlx-rt-sys/prebuilt.rs. `MLX_RT_PREBUILT_DIR` does the
 # same from a local directory, without this feature.
 prebuilt = ["mlx-rt-sys/prebuilt"]
+# `half::f16` and `half::bf16` as element types of float16 and bfloat16 arrays, beside the
+# library's own `F16` and `Bf16`. Off by default.
+half = ["dep:half"]
+# `num_complex::Complex<f32>` as the element type of complex64 arrays, beside the library's own
+# `Complex`. Off by default.
+num-complex = ["dep:num-complex"]
 
 [dependencies]
 mlx-rt-sys = { path = "../mlx-rt-sys", version = "0.0.1", default-features = false }
 # reads the quantization entry of a checkpoint's config.json; in tests, the listing of reference
 # cases in tests/parity.rs
 serde_json = "1"
+half = { version = "2", optional = true, default-features = false }
+num-complex = { version = "0.4", optional = true, default-features = false }
 
 # the measurements of mlx_rt::coreml; see its first lines for how to run them
 [[example]]
