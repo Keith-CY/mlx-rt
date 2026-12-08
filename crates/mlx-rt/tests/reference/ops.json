@@ -1,0 +1,296 @@
+{
+  "mlx_version": "0.32.5",
+  "cases": [
+    {
+      "name": "masked_scatter",
+      "op": "masked_scatter",
+      "dtype": "float32",
+      "params": {}
+    },
+    {
+      "name": "masked_scatter_rows",
+      "op": "masked_scatter",
+      "dtype": "float32",
+      "params": {}
+    },
+    {
+      "name": "masked_scatter_scalar",
+      "op": "masked_scatter",
+      "dtype": "int32",
+      "params": {}
+    },
+    {
+      "name": "slice_dynamic_one_axis",
+      "op": "slice_dynamic",
+      "dtype": "float32",
+      "params": {
+        "axes": [
+          1
+        ],
+        "slice_size": [
+          3,
+          3,
+          4
+        ]
+      }
+    },
+    {
+      "name": "slice_dynamic_two_axes",
+      "op": "slice_dynamic",
+      "dtype": "float32",
+      "params": {
+        "axes": [
+          0,
+          1
+        ],
+        "slice_size": [
+          2,
+          2,
+          4
+        ]
+      }
+    },
+    {
+      "name": "slice_dynamic_last_axis",
+      "op": "slice_dynamic",
+      "dtype": "float32",
+      "params": {
+        "axes": [
+          -1
+        ],
+        "slice_size": [
+          3,
+          6,
+          2
+        ]
+      }
+    },
+    {
+      "name": "slice_update_dynamic_one_axis",
+      "op": "slice_update_dynamic",
+      "dtype": "float32",
+      "params": {
+        "axes": [
+          1
+        ]
+      }
+    },
+    {
+      "name": "slice_update_dynamic_two_axes",
+      "op": "slice_update_dynamic",
+      "dtype": "float32",
+      "params": {
+        "axes": [
+          0,
+          2
+        ]
+      }
+    },
+    {
+      "name": "slice_update_dynamic_fewer_dims",
+      "op": "slice_update_dynamic",
+      "dtype": "float32",
+      "params": {
+        "axes": [
+          1
+        ]
+      }
+    },
+    {
+      "name": "slice_update_add",
+      "op": "slice_update_with",
+      "dtype": "float32",
+      "params": {
+        "fn": "add",
+        "start": [
+          1,
+          0
+        ],
+        "stop": [
+          3,
+          6
+        ],
+        "step": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "name": "slice_update_prod",
+      "op": "slice_update_with",
+      "dtype": "float32",
+      "params": {
+        "fn": "prod",
+        "start": [
+          1,
+          0
+        ],
+        "stop": [
+          3,
+          6
+        ],
+        "step": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "name": "slice_update_max",
+      "op": "slice_update_with",
+      "dtype": "float32",
+      "params": {
+        "fn": "max",
+        "start": [
+          1,
+          0
+        ],
+        "stop": [
+          3,
+          6
+        ],
+        "step": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "name": "slice_update_min",
+      "op": "slice_update_with",
+      "dtype": "float32",
+      "params": {
+        "fn": "min",
+        "start": [
+          1,
+          0
+        ],
+        "stop": [
+          3,
+          6
+        ],
+        "step": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "name": "roll_flat",
+      "op": "roll",
+      "dtype": "float32",
+      "params": {
+        "shifts": [
+          7
+        ],
+        "axes": null
+      }
+    },
+    {
+      "name": "roll_axis",
+      "op": "roll",
+      "dtype": "float32",
+      "params": {
+        "shifts": [
+          -2
+        ],
+        "axes": [
+          1
+        ]
+      }
+    },
+    {
+      "name": "roll_axes",
+      "op": "roll",
+      "dtype": "float32",
+      "params": {
+        "shifts": [
+          1,
+          -3
+        ],
+        "axes": [
+          0,
+          2
+        ]
+      }
+    },
+    {
+      "name": "diag_of_vector",
+      "op": "diag",
+      "dtype": "float32",
+      "params": {
+        "k": 1
+      }
+    },
+    {
+      "name": "diag_of_matrix",
+      "op": "diag",
+      "dtype": "float32",
+      "params": {
+        "k": -1
+      }
+    },
+    {
+      "name": "diagonal_above",
+      "op": "diagonal",
+      "dtype": "float32",
+      "params": {
+        "offset": 1,
+        "axis1": 0,
+        "axis2": 2
+      }
+    },
+    {
+      "name": "diagonal_main",
+      "op": "diagonal",
+      "dtype": "float32",
+      "params": {
+        "offset": 0,
+        "axis1": 1,
+        "axis2": 2
+      }
+    },
+    {
+      "name": "unstack",
+      "op": "unstack",
+      "dtype": "float32",
+      "params": {
+        "axis": 1,
+        "count": 4
+      }
+    },
+    {
+      "name": "broadcast_arrays",
+      "op": "broadcast_arrays",
+      "dtype": "float32",
+      "params": {
+        "count": 3
+      }
+    },
+    {
+      "name": "atleast_rank_0",
+      "op": "atleast",
+      "dtype": "float32",
+      "params": {}
+    },
+    {
+      "name": "atleast_rank_1",
+      "op": "atleast",
+      "dtype": "float32",
+      "params": {}
+    },
+    {
+      "name": "atleast_rank_2",
+      "op": "atleast",
+      "dtype": "float32",
+      "params": {}
+    },
+    {
+      "name": "atleast_rank_3",
+      "op": "atleast",
+      "dtype": "float32",
+      "params": {}
+    }
+  ]
+}

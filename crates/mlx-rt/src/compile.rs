@@ -53,6 +53,10 @@ thread_local! {
 ///   a counter, is fixed into the recording as it was during the trace.
 /// - An array it captures rather than takes as an input becomes a constant of the recording. That
 ///   suits weights that never change; it is wrong for anything that does.
+/// - A position it reads or writes at is fixed into the recording when it is a number. A step
+///   that moves along a buffer, a cache that grows by one position per call, takes the position as
+///   an input array and uses [`Array::slice_dynamic`] and [`Array::slice_update_dynamic`]: one
+///   recording then serves every position.
 /// - It cannot read values: [`Array::eval`], [`Array::item`] or [`Array::to_vec`] on an input, or
 ///   on anything computed from one, is an error. Shapes and element types can be read; under
 ///   [`Compiled::shapeless`] the shapes are those of the first call.

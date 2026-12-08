@@ -118,7 +118,7 @@ pub use ops::{
 pub use params::{Parameters, Params, QuantizationConfig};
 pub use prefill::{ChunkSize, Chunker, Prefill};
 pub use quant::{dequantize, gather_qmm, quantize, quantized_matmul, Quantization};
-pub use shape::{concatenate, stack, Pad};
+pub use shape::{broadcast_arrays, concatenate, stack, Pad};
 pub use wait::{Wait, Waker};
 pub use worker::{
     Cx, Owned, Priority, Ref, RefMut, Step, Task, TaskControl, TaskMemory, Ticket, Worker, WorkerOptions,

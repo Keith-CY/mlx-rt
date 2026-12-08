@@ -15,7 +15,8 @@ The groups: `reference` (the transformer pieces: tests/parity.rs), `kernels` (cu
 kernels: tests/kernel.rs) and `moe` (mixture-of-experts operations and a toy layer of mlx-lm's
 `SwitchGLU`: tests/moe.rs) and `encoders` (convolutions, pooling, upsampling, activations,
 normalizations, Fourier transforms and the other operations of vision and audio encoders, a ViT
-block and an audio front end: tests/encoders.rs). Every random input comes from a fixed key, counted from 1 in each
+block and an audio front end: tests/encoders.rs) and `ops` (the array operations beyond a forward
+pass, one function here per kind: tests/ops_reference.rs). Every random input comes from a fixed key, counted from 1 in each
 group, so a second run writes the same values and a new group leaves the others as they were.
 """
 import json
@@ -358,6 +359,73 @@ def moe():
                  {"bits": quantized or 0, "tokens": tokens, "weights": first},
                  x=x, experts=inds, output=out, **stored)
 
+def ops_indexing():
+    """Writes at positions that are arrays or masks, and the rearrangements NumPy users expect."""
+    f32 = "float32"
+    a, picked = normal((4, 5)), uniform((4, 5)) > 0
+    values = normal((int(picked.sum().item()),))
+    out = mx.array(a)
+    out[picked] = values
+    case("masked_scatter", "masked_scatter", f32, {}, a=a, mask=picked, values=values, output=out)
+    # a mask over the rows: whole rows are replaced
+    a, rows = normal((4, 5)), mx.array([True, False, True, True])
+    values = normal((3, 5))
+    out = mx.array(a)
+    out[rows] = values
+    case("masked_scatter_rows", "masked_scatter", f32, {}, a=a, mask=rows, values=values, output=out)
+    a = mx.arange(12).reshape(3, 4)
+    picked = a % 3 == 0
+    out = mx.array(a)
+    out[picked] = -1
+    case("masked_scatter_scalar", "masked_scatter", "int32", {}, a=a, mask=picked, values=mx.array(-1), output=out)
+
+    a = normal((3, 6, 4))
+    for name, start, axes, size in (
+        ("slice_dynamic_one_axis", [2], [1], [3, 3, 4]),
+        ("slice_dynamic_two_axes", [1, 3], [0, 1], [2, 2, 4]),
+        ("slice_dynamic_last_axis", [1], [-1], [3, 6, 2]),
+    ):
+        at = mx.array(start)
+        case(name, "slice_dynamic", f32, {"axes": axes, "slice_size": size}, a=a, start=at,
+             output=mx.slice(a, at, axes, size))
+    for name, start, axes, shape in (
+        ("slice_update_dynamic_one_axis", [3], [1], (3, 2, 4)),
+        ("slice_update_dynamic_two_axes", [1, 2], [0, 2], (2, 6, 2)),
+        ("slice_update_dynamic_fewer_dims", [4], [1], (1, 4)),
+    ):
+        at, update = mx.array(start), normal(shape)
+        case(name, "slice_update_dynamic", f32, {"axes": axes}, a=a, update=update, start=at,
+             output=mx.slice_update(a, update, at, axes))
+
+    a, update = normal((4, 6)), normal((2, 3))
+    window = {"start": [1, 0], "stop": [3, 6], "step": [1, 2]}
+    for fn, method in (("add", "add"), ("prod", "multiply"), ("max", "maximum"), ("min", "minimum")):
+        case(f"slice_update_{fn}", "slice_update_with", f32, {"fn": fn, **window}, a=a, update=update,
+             output=getattr(a.at[1:3, ::2], method)(update))
+
+    a = normal((3, 4, 5))
+    case("roll_flat", "roll", f32, {"shifts": [7], "axes": None}, a=a, output=mx.roll(a, 7))
+    case("roll_axis", "roll", f32, {"shifts": [-2], "axes": [1]}, a=a, output=mx.roll(a, -2, axis=1))
+    case("roll_axes", "roll", f32, {"shifts": [1, -3], "axes": [0, 2]}, a=a, output=mx.roll(a, (1, -3), axis=(0, 2)))
+    v, m = normal((4,)), normal((4, 5))
+    case("diag_of_vector", "diag", f32, {"k": 1}, a=v, output=mx.diag(v, 1))
+    case("diag_of_matrix", "diag", f32, {"k": -1}, a=m, output=mx.diag(m, -1))
+    case("diagonal_above", "diagonal", f32, {"offset": 1, "axis1": 0, "axis2": 2}, a=a,
+         output=mx.diagonal(a, 1, 0, 2))
+    case("diagonal_main", "diagonal", f32, {"offset": 0, "axis1": 1, "axis2": 2}, a=a,
+         output=mx.diagonal(a, 0, 1, 2))
+    parts = mx.unstack(a, axis=1)
+    case("unstack", "unstack", f32, {"axis": 1, "count": len(parts)}, a=a,
+         **{f"output_{i}": part for i, part in enumerate(parts)})
+    x, y, z = normal((3, 1)), normal((1, 4)), normal((2, 1, 1))
+    outs = mx.broadcast_arrays(x, y, z)
+    case("broadcast_arrays", "broadcast_arrays", f32, {"count": 3}, a_0=x, a_1=y, a_2=z,
+         **{f"output_{i}": out for i, out in enumerate(outs)})
+    for rank, x in enumerate((mx.array(2.5), normal((3,)), normal((2, 3)), normal((2, 3, 4)))):
+        case(f"atleast_rank_{rank}", "atleast", f32, {}, a=x, output_1=mx.atleast_1d(x), output_2=mx.atleast_2d(x),
+             output_3=mx.atleast_3d(x))
+
+
 def encoders():
     """The operations of vision and audio encoders, the layers of mlx.nn they make up, a small ViT
     block and a small Whisper-style front end, all with random inputs.
@@ -645,6 +713,7 @@ GROUPS = {
     "reference": [attention, norms, rope, softmax, quantized, gated_delta],
     "kernels": [metal_kernels],
     "moe": [moe],
+    "ops": [ops_indexing],
     "encoders": [encoders],
 }
 

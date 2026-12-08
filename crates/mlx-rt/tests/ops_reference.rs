@@ -1,0 +1,324 @@
+//! The array operations beyond a transformer's forward pass against the Python MLX of the pinned
+//! version: the `ops` group of tools/make_reference.py. For each operation, what Python computes
+//! from the same inputs, what a small case gives by hand, and what is an error.
+use std::cell::Cell;
+use std::rc::Rc;
+
+use mlx_rt::{broadcast_arrays, version, Array, Compiled, Dtype};
+use serde_json::Value;
+
+mod support;
+
+use support::{Case, Reference};
+
+/// Element-wise float32 results, relative to their size: a few units in the last place.
+const ELEMENTWISE: f32 = 1e-6;
+
+fn reference() -> Reference {
+    Reference::load("ops")
+}
+
+fn ints(value: &Value) -> Vec<i32> {
+    value.as_array().unwrap().iter().map(|v| v.as_i64().unwrap() as i32).collect()
+}
+
+/// The axes of a case: `None` where Python was given none.
+fn axes(case: &Case<'_>) -> Option<Vec<i32>> {
+    let value = &case.params["axes"];
+    (!value.is_null()).then(|| ints(value))
+}
+
+/// Requires `got` to be the array Python stored under `role`, element for element.
+fn same(case: &Case<'_>, role: &str, got: &Array) {
+    case.compare(role, got, 0.0);
+}
+
+/// Requires `got` to differ from the array Python stored under `role` by no more than `tolerance`
+/// times the stored value's size, or times `floor` where the value is smaller than that.
+fn close(case: &Case<'_>, role: &str, got: &Array, floor: f32, tolerance: f32) {
+    let expected = case.array(role);
+    assert_eq!(got.shape(), expected.shape(), "{}.{role}", case.name);
+    assert_eq!(got.dtype(), expected.dtype(), "{}.{role}", case.name);
+    let (got, expected) = (got.astype(Dtype::Float32).unwrap(), expected.astype(Dtype::Float32).unwrap());
+    let size = expected.abs().unwrap().maximum(&Array::scalar(floor).unwrap()).unwrap();
+    let worst = got.sub(&expected).unwrap().abs().unwrap().div(&size).unwrap().max(None, false).unwrap();
+    let worst = worst.item_f32().unwrap();
+    println!("parity | {}.{role} | {} | {tolerance:e} | {worst:e}", case.name, case.dtype);
+    // written so that a NaN fails
+    assert!(worst <= tolerance, "{}.{role} is off by {worst} of its size, more than {tolerance}", case.name);
+}
+
+/// The arrays Python stored under `role_0`, `role_1`, ...
+fn numbered<'a>(case: &'a Case<'_>, role: &str, count: usize) -> Vec<&'a Array> {
+    (0..count).map(|i| case.array(&format!("{role}_{i}"))).collect()
+}
+
+fn disabled() -> bool {
+    std::env::var_os("MLX_DISABLE_COMPILE").is_some()
+}
+
+#[test]
+fn the_ops_reference_was_made_with_the_pinned_core() {
+    assert_eq!(reference().listing["mlx_version"].as_str().unwrap(), version().unwrap());
+}
+
+// Indexing
+
+#[test]
+fn masked_scatter_matches_python() {
+    let reference = reference();
+    let cases = reference.cases("masked_scatter");
+    assert_eq!(cases.len(), 3);
+    for case in cases {
+        let out = case.array("a").masked_scatter(case.array("mask"), case.array("values")).unwrap();
+        same(&case, "output", &out);
+    }
+}
+
+#[test]
+fn masked_scatter_refuses_masks_that_do_not_fit() {
+    let a = Array::zeros(&[2, 3], Dtype::Float32).unwrap();
+    let values = Array::ones(&[6], Dtype::Float32).unwrap();
+    // a mask has to be bool
+    assert!(a.masked_scatter(&Array::ones(&[2, 3], Dtype::Int32).unwrap(), &values).is_err());
+    // and its shape the beginning of the array's
+    let columns = Array::from_slice(&[true, false, true], &[3]).unwrap();
+    assert!(a.masked_scatter(&columns, &values).is_err());
+    let deeper = Array::from_slice(&[true; 12], &[2, 3, 2]).unwrap();
+    assert!(a.masked_scatter(&deeper, &values).is_err());
+    // the array is as it was
+    assert_eq!(a.to_vec_f32().unwrap(), vec![0.0; 6]);
+}
+
+#[test]
+fn dynamic_slices_match_python() {
+    let reference = reference();
+    let cases = reference.cases("slice_dynamic");
+    assert_eq!(cases.len(), 3);
+    for case in cases {
+        let out = case
+            .array("a")
+            .slice_dynamic(case.array("start"), &ints(&case.params["axes"]), &ints(&case.params["slice_size"]))
+            .unwrap();
+        same(&case, "output", &out);
+    }
+    let cases = reference.cases("slice_update_dynamic");
+    assert_eq!(cases.len(), 3);
+    for case in cases {
+        let out = case
+            .array("a")
+            .slice_update_dynamic(case.array("update"), case.array("start"), &ints(&case.params["axes"]))
+            .unwrap();
+        same(&case, "output", &out);
+    }
+}
+
+#[test]
+fn a_dynamic_slice_is_the_static_one_at_the_same_position() {
+    let a = Array::arange(0.0, 60.0, 1.0, Dtype::Float32).unwrap().reshape(&[3, 4, 5]).unwrap();
+    for position in 0..3 {
+        let at = Array::from_i32(&[position], &[1]).unwrap();
+        let dynamic = a.slice_dynamic(&at, &[1], &[3, 2, 5]).unwrap();
+        let fixed = a.slice_axis(1, position, position + 2, 1).unwrap();
+        assert_eq!(dynamic.to_vec_f32().unwrap(), fixed.to_vec_f32().unwrap());
+
+        let update = Array::full(&[3, 2, 5], -1.0f32).unwrap();
+        let dynamic = a.slice_update_dynamic(&update, &at, &[1]).unwrap();
+        let fixed = a.slice_update_axis(&update, 1, position, position + 2, 1).unwrap();
+        assert_eq!(dynamic.to_vec_f32().unwrap(), fixed.to_vec_f32().unwrap());
+    }
+    // a scalar position for one axis, of another integer type
+    let at = Array::scalar(2u32).unwrap();
+    let dynamic = a.slice_dynamic(&at, &[-1], &[3, 4, 3]).unwrap();
+    assert_eq!(dynamic.to_vec_f32().unwrap(), a.range(-1, 2..5).unwrap().to_vec_f32().unwrap());
+}
+
+#[test]
+fn dynamic_slices_refuse_what_can_be_checked_before_the_position_is_known() {
+    let a = Array::zeros(&[3, 4], Dtype::Float32).unwrap();
+    let at = Array::from_i32(&[1], &[1]).unwrap();
+    // one size per axis, none larger than the array
+    assert!(a.slice_dynamic(&at, &[1], &[3]).is_err());
+    assert!(a.slice_dynamic(&at, &[1], &[3, 5]).is_err());
+    // as many positions as axes, and axes that exist
+    assert!(a.slice_dynamic(&at, &[0, 1], &[1, 1]).is_err());
+    assert!(a.slice_dynamic(&at, &[2], &[1, 1]).is_err());
+    assert!(a.slice_dynamic(&at, &[-3], &[1, 1]).is_err());
+    // positions are integers, in at most one dimension
+    let fraction = Array::from_f32(&[1.0], &[1]).unwrap();
+    assert!(a.slice_dynamic(&fraction, &[1], &[3, 2]).is_err());
+    let matrix = Array::from_i32(&[1], &[1, 1]).unwrap();
+    assert!(a.slice_dynamic(&matrix, &[1], &[3, 2]).is_err());
+
+    let update = Array::ones(&[3, 2], Dtype::Float32).unwrap();
+    assert!(a.slice_update_dynamic(&update, &at, &[0, 1]).is_err());
+    assert!(a.slice_update_dynamic(&update, &at, &[2]).is_err());
+    assert!(a.slice_update_dynamic(&update, &fraction, &[1]).is_err());
+    // an update longer than the array along an axis
+    let long = Array::ones(&[3, 9], Dtype::Float32).unwrap();
+    assert!(a.slice_update_dynamic(&long, &at, &[1]).is_err());
+}
+
+#[test]
+fn a_compiled_step_writes_at_a_moving_offset_without_retracing() {
+    let traces = Rc::new(Cell::new(0));
+    let counter = traces.clone();
+    // what a decoding step does to its cache: write this step's row at the offset, then read the
+    // two newest rows; the offset is an input, an array like the others
+    let step = Compiled::new(move |inputs| {
+        counter.set(counter.get() + 1);
+        let (cache, row, offset, window) = (&inputs[0], &inputs[1], &inputs[2], &inputs[3]);
+        let cache = cache.slice_update_dynamic(row, offset, &[1])?;
+        let newest = cache.slice_dynamic(window, &[1], &[1, 2, 2])?;
+        Ok(vec![cache, newest])
+    })
+    .unwrap();
+
+    let mut cache = Array::zeros(&[1, 8, 2], Dtype::Float32).unwrap();
+    let mut expected = vec![0.0f32; 16];
+    for position in 0..8i32 {
+        let values = [position as f32 + 1.0, -(position as f32) - 1.0];
+        let row = Array::from_f32(&values, &[1, 1, 2]).unwrap();
+        let offset = Array::from_i32(&[position], &[1]).unwrap();
+        let window = Array::from_i32(&[(position - 1).max(0)], &[1]).unwrap();
+        let mut out = step.call(&[&cache, &row, &offset, &window]).unwrap();
+        let newest = out.pop().unwrap();
+        cache = out.pop().unwrap();
+
+        expected[2 * position as usize..2 * position as usize + 2].copy_from_slice(&values);
+        assert_eq!(cache.to_vec_f32().unwrap(), expected, "the cache after position {position}");
+        let first = 2 * (position - 1).max(0) as usize;
+        assert_eq!(newest.to_vec_f32().unwrap(), expected[first..first + 4], "the window at position {position}");
+    }
+    if !disabled() {
+        assert_eq!(traces.get(), 1, "eight positions were traced {} times", traces.get());
+    }
+
+    // the same step with the offset as a number in the graph: right, but one trace per position
+    for position in 0..3i32 {
+        let traces = Rc::new(Cell::new(0));
+        let counter = traces.clone();
+        let fixed = Compiled::new(move |inputs| {
+            counter.set(counter.get() + 1);
+            Ok(vec![inputs[0].slice_update_axis(&inputs[1], 1, position, position + 1, 1)?])
+        })
+        .unwrap();
+        let row = Array::full(&[1, 1, 2], 9.0f32).unwrap();
+        let zeros = Array::zeros(&[1, 8, 2], Dtype::Float32).unwrap();
+        let out = fixed.call(&[&zeros, &row]).unwrap();
+        assert_eq!(out[0].to_vec_f32().unwrap()[2 * position as usize], 9.0);
+        if !disabled() {
+            assert_eq!(traces.get(), 1);
+        }
+    }
+}
+
+#[test]
+fn slice_updates_that_combine_match_python() {
+    let reference = reference();
+    let mut seen = Vec::new();
+    for case in reference.cases("slice_update_with") {
+        let (a, update) = (case.array("a"), case.array("update"));
+        let (start, stop, step) = (ints(&case.params["start"]), ints(&case.params["stop"]), ints(&case.params["step"]));
+        let function = case.params["fn"].as_str().unwrap();
+        let out = match function {
+            "add" => a.slice_update_add(update, &start, &stop, &step),
+            "prod" => a.slice_update_prod(update, &start, &stop, &step),
+            "max" => a.slice_update_max(update, &start, &stop, &step),
+            "min" => a.slice_update_min(update, &start, &stop, &step),
+            other => panic!("no slice update {other}"),
+        }
+        .unwrap();
+        close(&case, "output", &out, 1.0, ELEMENTWISE);
+        seen.push(function.to_string());
+    }
+    assert_eq!(seen, ["add", "prod", "max", "min"]);
+
+    // on integers, by hand
+    let a = Array::from_i32(&[1, 2, 3, 4, 5, 6], &[2, 3]).unwrap();
+    let update = Array::from_i32(&[10, 3], &[2, 1]).unwrap();
+    let (start, stop, step) = ([0, 1], [2, 3], [1, 1]);
+    let values = |out: mlx_rt::Result<Array>| out.unwrap().to_vec_i32().unwrap();
+    assert_eq!(values(a.slice_update_add(&update, &start, &stop, &step)), [1, 12, 13, 4, 8, 9]);
+    assert_eq!(values(a.slice_update_prod(&update, &start, &stop, &step)), [1, 20, 30, 4, 15, 18]);
+    assert_eq!(values(a.slice_update_max(&update, &start, &stop, &step)), [1, 10, 10, 4, 5, 6]);
+    assert_eq!(values(a.slice_update_min(&update, &start, &stop, &step)), [1, 2, 3, 4, 3, 3]);
+    // the array itself is not changed
+    assert_eq!(a.to_vec_i32().unwrap(), [1, 2, 3, 4, 5, 6]);
+    // one start, stop and step per axis; an update that broadcasts to the slice
+    assert!(a.slice_update_add(&update, &[0], &[2], &[1]).is_err());
+    let wide = Array::from_i32(&[1, 2, 3], &[1, 3]).unwrap();
+    assert!(a.slice_update_add(&wide, &start, &stop, &step).is_err());
+}
+
+#[test]
+fn rearrangements_match_python() {
+    let reference = reference();
+    let cases = reference.cases("roll");
+    assert_eq!(cases.len(), 3);
+    for case in cases {
+        let (a, shifts) = (case.array("a"), ints(&case.params["shifts"]));
+        match axes(&case).as_deref() {
+            None => same(&case, "output", &a.roll(shifts[0], None).unwrap()),
+            Some(&[axis]) => {
+                same(&case, "output", &a.roll(shifts[0], Some(axis)).unwrap());
+                same(&case, "output", &a.roll_axes(&shifts, &[axis]).unwrap());
+            }
+            Some(several) => same(&case, "output", &a.roll_axes(&shifts, several).unwrap()),
+        }
+    }
+    let cases = reference.cases("diag");
+    assert_eq!(cases.len(), 2);
+    for case in cases {
+        same(&case, "output", &case.array("a").diag(case.int("k")).unwrap());
+    }
+    let cases = reference.cases("diagonal");
+    assert_eq!(cases.len(), 2);
+    for case in cases {
+        let out = case.array("a").diagonal(case.int("offset"), case.int("axis1"), case.int("axis2")).unwrap();
+        same(&case, "output", &out);
+    }
+    for case in reference.cases("unstack") {
+        let parts = case.array("a").unstack(case.int("axis")).unwrap();
+        assert_eq!(parts.len(), case.int("count") as usize);
+        for (i, part) in parts.iter().enumerate() {
+            same(&case, &format!("output_{i}"), part);
+        }
+    }
+    for case in reference.cases("broadcast_arrays") {
+        let count = case.int("count") as usize;
+        let outs = broadcast_arrays(&numbered(&case, "a", count)).unwrap();
+        assert_eq!(outs.len(), count);
+        for (i, out) in outs.iter().enumerate() {
+            same(&case, &format!("output_{i}"), out);
+        }
+    }
+    let cases = reference.cases("atleast");
+    assert_eq!(cases.len(), 4);
+    for case in cases {
+        let a = case.array("a");
+        same(&case, "output_1", &a.atleast_1d().unwrap());
+        same(&case, "output_2", &a.atleast_2d().unwrap());
+        same(&case, "output_3", &a.atleast_3d().unwrap());
+    }
+}
+
+#[test]
+fn rearrangements_refuse_axes_and_shapes_that_do_not_exist() {
+    let a = Array::arange(0.0, 24.0, 1.0, Dtype::Float32).unwrap().reshape(&[2, 3, 4]).unwrap();
+    assert!(a.roll(1, Some(3)).is_err());
+    assert!(a.roll_axes(&[1, 2], &[0]).is_err());
+    assert!(a.roll_axes(&[1], &[5]).is_err());
+    // a diagonal is of a matrix or makes one
+    assert!(a.diag(0).is_err());
+    assert!(a.diagonal(0, 1, 1).is_err());
+    assert!(a.diagonal(0, 0, 3).is_err());
+    let vector = Array::from_f32(&[1.0, 2.0], &[2]).unwrap();
+    assert!(vector.diagonal(0, 0, 1).is_err());
+    assert!(a.unstack(3).is_err());
+    let (two, three) = (Array::zeros(&[2], Dtype::Float32).unwrap(), Array::zeros(&[3], Dtype::Float32).unwrap());
+    assert!(broadcast_arrays(&[&two, &three]).is_err());
+    // rolling by the length of the axis, or more, wraps around
+    assert_eq!(a.roll(4, Some(2)).unwrap().to_vec_f32().unwrap(), a.to_vec_f32().unwrap());
+    assert_eq!(a.roll(5, Some(2)).unwrap().to_vec_f32().unwrap(), a.roll(1, Some(2)).unwrap().to_vec_f32().unwrap());
+}
