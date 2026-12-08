@@ -826,7 +826,7 @@ Today the library has what a dense decoder-only text model needs (milestone 2 an
 found missing): about 75 of mlx-c's 267 operation functions and 5 of its fast functions. Mixture-of-
 experts models, vision-language models and audio models need more, and some of what they need is
 not an operation at all but a kernel that the model's authors wrote themselves, as mlx-lm did for
-the gated delta recurrence. This milestone has four parts.
+the gated delta recurrence. This milestone has five parts.
 
 **8a. Custom Metal kernels from Rust.**
 
@@ -1175,7 +1175,7 @@ planned; "later" is missing and wanted, with no milestone yet.
 | Transforms | `eval`, `eval_all`, `async_eval`, `Compiled` (and shapeless) | | `grad`, `vjp`, `jvp`, `vmap`, custom functions (training); `exportFunction`/`importFunction` until there is a case for loading graphs exported from Python |
 | Devices and streams | a GPU stream per thread, `synchronize` | a CPU stream for a step's small host-side work (later) | a process-wide default device or stream (Swift's `Device.withDefaultDevice` is scoped; Rust gets the same from `Worker`) |
 | Memory | all of `memory.h`, `held`, `recommended_working_set` | a memory budget across models and caches (9; Swift's `WiredMemoryManager` covers the wired limit only) | |
-| Input and output | safetensors load and save | metadata on save and load (9's disk tier) | GGUF (MLX built without it; checkpoints in safetensors), `.npy` |
+| Input and output | safetensors load and save; chosen rows of a stored array read from its file (8e) | metadata on save and load (9's disk tier) | GGUF (MLX built without it; checkpoints in safetensors), `.npy` |
 | Metal | | `start_capture`/`stop_capture` for GPU traces (later, debugging aid); the shader library from memory (10) | |
 | Distributed | | | All of it for now: one machine. Revisited after 11 |
 
@@ -1188,6 +1188,56 @@ the table above are as of 8c); what is left first is milestone 9's: `slice_dynam
 kernel. No item that Swift has and this library deliberately leaves out is needed to run a model
 forward; all are training, modules, or process-wide state. Size of 8d: S (the table, kept current
 by 10's upgrade job).
+
+**8e. Rows of a table that stays on disk.**
+
+- Goal. Some models have a table of many gigabytes of which a token uses a few rows (an embedding
+  addressed by hashes, for one). Loading it costs its size in memory for the sake of a few
+  kilobytes per step. The library reads chosen rows from the safetensors file instead; which rows,
+  and what is done with them, is the model's.
+- API (`crates/mlx-rt/src/table.rs`). `StoredArrays::open(files)` or `::from_dir(dir)` reads the
+  headers and nothing else: names, element types, shapes, places, checked against the files' sizes.
+  `stored.table(&[names])` is a table of plain rows; `stored.quantized_table(&[paths], scheme)` one
+  of quantized rows (`weight`, `scales` and `biases` of each path, checked against the scheme as
+  `Linear::load` checks a layer). Several names are a table stored in parts, the rows numbered
+  through them. `RowTable::read(&[u64])` gives `Rows`, the bytes of the rows asked for in the order
+  asked; `Rows::unpack` gives one array (quantized rows unpacked by MLX), `Rows::arrays` the packed
+  elements, scales and biases as a small quantized table, `Rows::embedding` an `Embedding` of them;
+  `RowTable::take` is `read` and `unpack`. A row is an index along the first axis, so the matrices
+  of a stack of experts are rows too. Failures are `Err`: a name the files do not have, arrays that
+  are not rows of one table or not packed as the scheme says, a row past the end, a read that
+  fails. There is no state outside the values: nothing is cached or read ahead by the library.
+- Threads. `StoredArrays`, `RowTable` and `Rows` hold no MLX array and are `Send` and `Sync`;
+  reads are `pread`, which keeps no position, so several threads read one table at once. Turning
+  `Rows` into arrays belongs to the thread that computes.
+- Cost. A call sorts its rows by place and reads each distinct row once, rows within 4 KiB of each
+  other in one read: one `pread` per row and stored array, three for a quantized row with biases.
+  `with_readers(n)` shares a call's reads among up to `n` threads (one for every 8 reads at
+  least), which helps where the rows are not in the file cache.
+- Measured (`crates/mlx-rt/examples/rows_bench.rs`; Apple M6, 32 GB, internal SSD): a table of
+  6.00 GiB, 80.5 million rows of 128 features in 4 bits in groups of 32 (80 bytes a row) in 16
+  parts, 16 random rows per token. Cold means the file was put out of the file cache before the
+  call (`msync` with `MS_INVALIDATE`; `mincore` then reported 0 % of it resident every time);
+  cached means the same rows read a second time. Two runs of three sets of rows each, the range
+  of the six:
+
+  | Tokens (rows) | Cold, 1 reader | Cold, 4 readers | Cold, 16 readers | Cached, 1 reader | Cached, 16 readers | Unpacking |
+  |---|---|---|---|---|---|---|
+  | 1 (16) | 7.6 to 7.7 ms | 1.0 to 3.4 ms | 3.1 ms | 0.015 to 0.021 ms | 0.055 to 0.068 ms | 0.32 to 0.44 ms |
+  | 16 (256) | 49 to 52 ms | 13.6 to 15.5 ms | 7.1 to 7.2 ms | 0.22 ms | 0.53 to 0.60 ms | 0.23 to 0.48 ms |
+  | 256 (4096) | 746 to 766 ms | 195 to 202 ms | 71 to 72 ms | 3.8 to 4.8 ms | 8.9 to 9.4 ms | 0.34 to 0.78 ms |
+  | 4096 (65536) | 7.35 to 7.84 s | 1.99 to 2.03 s | 0.70 s | 65 to 66 ms | 123 to 125 ms | 0.75 to 1.56 ms |
+
+  Cold, one reader reads 2 100 to 8 900 rows a second and 16 readers up to 94 000; from the file
+  cache one reader reads 0.76 to 1.18 million rows a second. An earlier run of the same
+  single-reader path gave 3.2 to 7.5 ms for one token's 16 cold rows, so that cell varies more
+  between runs than within one. More readers make cached reads slower: 3 times for one token
+  (the threads cost more than the reads) and 2 to 2.5 times for more, so the number of readers
+  is the caller's choice and 1 is the default. Unpacking is one MLX evaluation and does not
+  depend on where the rows came from (its column is the range over all the runs' 18 calls).
+- Not covered: writing; a table whose rows are not along the first axis; file systems and disks
+  other than this one; memory pressure, under which the file cache keeps fewer rows; rows read
+  ahead or kept by the library (a model that wants its frequent rows resident keeps them itself).
 
 ### 9. Serving runtime: continuous batching and KV/memory
 
