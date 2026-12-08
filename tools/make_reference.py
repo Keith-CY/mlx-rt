@@ -519,6 +519,71 @@ def ops_creation():
              full=mx.full_like(a, fill))
 
 
+def ops_reductions():
+    """Scans, order statistics and searches."""
+    f32 = "float32"
+    a = uniform((3, 5)) + 1.2
+    for fn in ("cumprod", "cummax", "cummin", "logcumsumexp"):
+        python = getattr(mx, fn)
+        for axis, reverse, inclusive in ((1, False, True), (0, True, True), (-1, False, False)):
+            name = f"{fn}_axis_{axis % 2}{'_reverse' if reverse else ''}{'' if inclusive else '_exclusive'}"
+            case(name, "scan", f32, {"fn": fn, "axis": axis, "reverse": reverse, "inclusive": inclusive}, a=a,
+                 output=python(a, axis=axis, reverse=reverse, inclusive=inclusive))
+    whole = mx.array([[3, 1, 2, 5], [4, 4, 0, 1]])
+    case("cumprod_int32", "scan", "int32", {"fn": "cumprod", "axis": 1, "reverse": False, "inclusive": True}, a=whole,
+         output=mx.cumprod(whole, axis=1))
+
+    odd, even = normal((3, 5, 4)), normal((4, 6))
+    for name, x, axes, keep in (
+        ("all", odd, None, False), ("axis_1", odd, [1], False), ("axis_2_keep", odd, [2], True),
+        ("axes_0_2", odd, [0, 2], False), ("even_axis_1", even, [1], False), ("even_all", even, None, True),
+        ("int32", whole, [1], False),
+    ):
+        axis = None if axes is None else (axes[0] if len(axes) == 1 else axes)
+        case(f"median_{name}", "median", dtype_name(x.dtype), {"axes": axes, "keep_dims": keep}, a=x,
+             output=mx.median(x, axis=axis, keepdims=keep))
+    withnan = mx.array([[1.0, float("nan"), 3.0], [2.0, 0.5, 4.0]])
+    case("median_nan", "median_nan", f32, {}, a=withnan, output=mx.median(withnan, axis=1))
+
+    sparse = mx.where(uniform((3, 4, 5)) > 0.2, uniform((3, 4, 5)), 0.0)
+    for name, axes, keep in (("all", None, False), ("axis_1", [1], True), ("axes_0_2", [0, 2], False)):
+        axis = None if axes is None else (axes[0] if len(axes) == 1 else axes)
+        case(f"count_nonzero_{name}", "count_nonzero", f32, {"axes": axes, "keep_dims": keep}, a=sparse,
+             output=mx.count_nonzero(sparse, axis=axis, keepdims=keep))
+
+    for name, n, axis in (("first", 1, -1), ("second_axis_0", 2, 0), ("none", 0, 1)):
+        case(f"diff_{name}", "diff", f32, {"n": n, "axis": axis}, a=odd, output=mx.diff(odd, n=n, axis=axis))
+    case("diff_int32", "diff", "int32", {"n": 1, "axis": 1}, a=whole, output=mx.diff(whole, n=1, axis=1))
+    for name, x, offset, axis1, axis2 in (("matrix", even, 0, 0, 1), ("above", even, 1, 0, 1),
+                                          ("last_two", odd, -1, 1, 2), ("int32", whole, 0, 0, 1)):
+        case(f"trace_{name}", "trace", dtype_name(x.dtype), {"offset": offset, "axis1": axis1, "axis2": axis2}, a=x,
+             output=mx.trace(x, offset=offset, axis1=axis1, axis2=axis2))
+
+    ordered = mx.sort(mx.round(uniform((12,)) * 5))
+    wanted = mx.round(uniform((3, 4)) * 6)
+    for side in ("left", "right"):
+        case(f"searchsorted_{side}", "searchsorted", f32, {"right": side == "right"}, a=ordered, values=wanted,
+             output=mx.searchsorted(ordered, wanted, side=side))
+    # picking a token by a uniform draw: the cumulative probabilities, searched
+    cumulative = mx.cumsum(mx.softmax(normal((16,))))
+    draws = mx.abs(uniform((8,)))
+    case("searchsorted_cdf", "searchsorted", f32, {"right": True}, a=cumulative, values=draws,
+         output=mx.searchsorted(cumulative, draws, side="right"))
+
+    tokens = mx.array([[5, 2, 9, 2], [7, 5, 5, 0], [9, 9, 2, 3]])
+    for name, size, fill in (("exact", 6, None), ("padded", 9, None), ("padded_fill", 9, -1), ("cut", 4, None)):
+        kwargs = {} if fill is None else {"fill_value": fill}
+        values, index, inverse, counts = mx.unique(tokens, size, return_index=True, return_inverse=True,
+                                                   return_counts=True, **kwargs)
+        roles = {} if fill is None else {"fill": mx.array(fill)}
+        case(f"unique_{name}", "unique", "int32", {"size": size}, a=tokens, values=values, index=index,
+             inverse=inverse, counts=counts, **roles)
+    reals = mx.round(normal((20,)) * 2) / 2
+    values, index, inverse, counts = mx.unique(reals, 12, return_index=True, return_inverse=True, return_counts=True)
+    case("unique_float32", "unique", f32, {"size": 12}, a=reals, values=values, index=index, inverse=inverse,
+         counts=counts)
+
+
 def encoders():
     """The operations of vision and audio encoders, the layers of mlx.nn they make up, a small ViT
     block and a small Whisper-style front end, all with random inputs.
@@ -806,7 +871,7 @@ GROUPS = {
     "reference": [attention, norms, rope, softmax, quantized, gated_delta],
     "kernels": [metal_kernels],
     "moe": [moe],
-    "ops": [ops_indexing, ops_elementwise, ops_creation],
+    "ops": [ops_indexing, ops_elementwise, ops_creation, ops_reductions],
     "encoders": [encoders],
 }
 

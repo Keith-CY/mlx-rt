@@ -767,6 +767,401 @@
       "op": "like",
       "dtype": "int32",
       "params": {}
+    },
+    {
+      "name": "cumprod_axis_1",
+      "op": "scan",
+      "dtype": "float32",
+      "params": {
+        "fn": "cumprod",
+        "axis": 1,
+        "reverse": false,
+        "inclusive": true
+      }
+    },
+    {
+      "name": "cumprod_axis_0_reverse",
+      "op": "scan",
+      "dtype": "float32",
+      "params": {
+        "fn": "cumprod",
+        "axis": 0,
+        "reverse": true,
+        "inclusive": true
+      }
+    },
+    {
+      "name": "cumprod_axis_1_exclusive",
+      "op": "scan",
+      "dtype": "float32",
+      "params": {
+        "fn": "cumprod",
+        "axis": -1,
+        "reverse": false,
+        "inclusive": false
+      }
+    },
+    {
+      "name": "cummax_axis_1",
+      "op": "scan",
+      "dtype": "float32",
+      "params": {
+        "fn": "cummax",
+        "axis": 1,
+        "reverse": false,
+        "inclusive": true
+      }
+    },
+    {
+      "name": "cummax_axis_0_reverse",
+      "op": "scan",
+      "dtype": "float32",
+      "params": {
+        "fn": "cummax",
+        "axis": 0,
+        "reverse": true,
+        "inclusive": true
+      }
+    },
+    {
+      "name": "cummax_axis_1_exclusive",
+      "op": "scan",
+      "dtype": "float32",
+      "params": {
+        "fn": "cummax",
+        "axis": -1,
+        "reverse": false,
+        "inclusive": false
+      }
+    },
+    {
+      "name": "cummin_axis_1",
+      "op": "scan",
+      "dtype": "float32",
+      "params": {
+        "fn": "cummin",
+        "axis": 1,
+        "reverse": false,
+        "inclusive": true
+      }
+    },
+    {
+      "name": "cummin_axis_0_reverse",
+      "op": "scan",
+      "dtype": "float32",
+      "params": {
+        "fn": "cummin",
+        "axis": 0,
+        "reverse": true,
+        "inclusive": true
+      }
+    },
+    {
+      "name": "cummin_axis_1_exclusive",
+      "op": "scan",
+      "dtype": "float32",
+      "params": {
+        "fn": "cummin",
+        "axis": -1,
+        "reverse": false,
+        "inclusive": false
+      }
+    },
+    {
+      "name": "logcumsumexp_axis_1",
+      "op": "scan",
+      "dtype": "float32",
+      "params": {
+        "fn": "logcumsumexp",
+        "axis": 1,
+        "reverse": false,
+        "inclusive": true
+      }
+    },
+    {
+      "name": "logcumsumexp_axis_0_reverse",
+      "op": "scan",
+      "dtype": "float32",
+      "params": {
+        "fn": "logcumsumexp",
+        "axis": 0,
+        "reverse": true,
+        "inclusive": true
+      }
+    },
+    {
+      "name": "logcumsumexp_axis_1_exclusive",
+      "op": "scan",
+      "dtype": "float32",
+      "params": {
+        "fn": "logcumsumexp",
+        "axis": -1,
+        "reverse": false,
+        "inclusive": false
+      }
+    },
+    {
+      "name": "cumprod_int32",
+      "op": "scan",
+      "dtype": "int32",
+      "params": {
+        "fn": "cumprod",
+        "axis": 1,
+        "reverse": false,
+        "inclusive": true
+      }
+    },
+    {
+      "name": "median_all",
+      "op": "median",
+      "dtype": "float32",
+      "params": {
+        "axes": null,
+        "keep_dims": false
+      }
+    },
+    {
+      "name": "median_axis_1",
+      "op": "median",
+      "dtype": "float32",
+      "params": {
+        "axes": [
+          1
+        ],
+        "keep_dims": false
+      }
+    },
+    {
+      "name": "median_axis_2_keep",
+      "op": "median",
+      "dtype": "float32",
+      "params": {
+        "axes": [
+          2
+        ],
+        "keep_dims": true
+      }
+    },
+    {
+      "name": "median_axes_0_2",
+      "op": "median",
+      "dtype": "float32",
+      "params": {
+        "axes": [
+          0,
+          2
+        ],
+        "keep_dims": false
+      }
+    },
+    {
+      "name": "median_even_axis_1",
+      "op": "median",
+      "dtype": "float32",
+      "params": {
+        "axes": [
+          1
+        ],
+        "keep_dims": false
+      }
+    },
+    {
+      "name": "median_even_all",
+      "op": "median",
+      "dtype": "float32",
+      "params": {
+        "axes": null,
+        "keep_dims": true
+      }
+    },
+    {
+      "name": "median_int32",
+      "op": "median",
+      "dtype": "int32",
+      "params": {
+        "axes": [
+          1
+        ],
+        "keep_dims": false
+      }
+    },
+    {
+      "name": "median_nan",
+      "op": "median_nan",
+      "dtype": "float32",
+      "params": {}
+    },
+    {
+      "name": "count_nonzero_all",
+      "op": "count_nonzero",
+      "dtype": "float32",
+      "params": {
+        "axes": null,
+        "keep_dims": false
+      }
+    },
+    {
+      "name": "count_nonzero_axis_1",
+      "op": "count_nonzero",
+      "dtype": "float32",
+      "params": {
+        "axes": [
+          1
+        ],
+        "keep_dims": true
+      }
+    },
+    {
+      "name": "count_nonzero_axes_0_2",
+      "op": "count_nonzero",
+      "dtype": "float32",
+      "params": {
+        "axes": [
+          0,
+          2
+        ],
+        "keep_dims": false
+      }
+    },
+    {
+      "name": "diff_first",
+      "op": "diff",
+      "dtype": "float32",
+      "params": {
+        "n": 1,
+        "axis": -1
+      }
+    },
+    {
+      "name": "diff_second_axis_0",
+      "op": "diff",
+      "dtype": "float32",
+      "params": {
+        "n": 2,
+        "axis": 0
+      }
+    },
+    {
+      "name": "diff_none",
+      "op": "diff",
+      "dtype": "float32",
+      "params": {
+        "n": 0,
+        "axis": 1
+      }
+    },
+    {
+      "name": "diff_int32",
+      "op": "diff",
+      "dtype": "int32",
+      "params": {
+        "n": 1,
+        "axis": 1
+      }
+    },
+    {
+      "name": "trace_matrix",
+      "op": "trace",
+      "dtype": "float32",
+      "params": {
+        "offset": 0,
+        "axis1": 0,
+        "axis2": 1
+      }
+    },
+    {
+      "name": "trace_above",
+      "op": "trace",
+      "dtype": "float32",
+      "params": {
+        "offset": 1,
+        "axis1": 0,
+        "axis2": 1
+      }
+    },
+    {
+      "name": "trace_last_two",
+      "op": "trace",
+      "dtype": "float32",
+      "params": {
+        "offset": -1,
+        "axis1": 1,
+        "axis2": 2
+      }
+    },
+    {
+      "name": "trace_int32",
+      "op": "trace",
+      "dtype": "int32",
+      "params": {
+        "offset": 0,
+        "axis1": 0,
+        "axis2": 1
+      }
+    },
+    {
+      "name": "searchsorted_left",
+      "op": "searchsorted",
+      "dtype": "float32",
+      "params": {
+        "right": false
+      }
+    },
+    {
+      "name": "searchsorted_right",
+      "op": "searchsorted",
+      "dtype": "float32",
+      "params": {
+        "right": true
+      }
+    },
+    {
+      "name": "searchsorted_cdf",
+      "op": "searchsorted",
+      "dtype": "float32",
+      "params": {
+        "right": true
+      }
+    },
+    {
+      "name": "unique_exact",
+      "op": "unique",
+      "dtype": "int32",
+      "params": {
+        "size": 6
+      }
+    },
+    {
+      "name": "unique_padded",
+      "op": "unique",
+      "dtype": "int32",
+      "params": {
+        "size": 9
+      }
+    },
+    {
+      "name": "unique_padded_fill",
+      "op": "unique",
+      "dtype": "int32",
+      "params": {
+        "size": 9
+      }
+    },
+    {
+      "name": "unique_cut",
+      "op": "unique",
+      "dtype": "int32",
+      "params": {
+        "size": 4
+      }
+    },
+    {
+      "name": "unique_float32",
+      "op": "unique",
+      "dtype": "float32",
+      "params": {
+        "size": 12
+      }
     }
   ]
 }

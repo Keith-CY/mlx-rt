@@ -586,3 +586,188 @@ fn creation_refuses_sizes_and_shapes_that_make_no_array() {
     assert_eq!(grid[0].shape(), vec![3, 2]);
     assert_eq!(grid[0].to_vec_i32().unwrap(), [1, 1, 2, 2, 3, 3]);
 }
+
+// Reductions and search
+
+/// A reduction over the axes of a case, by the form that takes them: all axes, one, or several.
+fn over_axes(
+    case: &Case<'_>,
+    one: impl Fn(Option<i32>, bool) -> mlx_rt::Result<Array>,
+    several: impl Fn(&[i32], bool) -> mlx_rt::Result<Array>,
+) -> Vec<Array> {
+    let keep = case.flag("keep_dims");
+    match axes(case).as_deref() {
+        None => vec![one(None, keep).unwrap()],
+        Some(&[axis]) => vec![one(Some(axis), keep).unwrap(), several(&[axis], keep).unwrap()],
+        Some(axes) => vec![several(axes, keep).unwrap()],
+    }
+}
+
+#[test]
+fn scans_match_python() {
+    let reference = reference();
+    let mut seen = std::collections::BTreeMap::new();
+    for case in reference.cases("scan") {
+        let a = case.array("a");
+        let (axis, reverse, inclusive) = (case.int("axis"), case.flag("reverse"), case.flag("inclusive"));
+        let function = case.params["fn"].as_str().unwrap();
+        let out = match function {
+            "cumprod" => a.cumprod(axis, reverse, inclusive),
+            "cummax" => a.cummax(axis, reverse, inclusive),
+            "cummin" => a.cummin(axis, reverse, inclusive),
+            "logcumsumexp" => a.logcumsumexp(axis, reverse, inclusive),
+            other => panic!("no scan {other}"),
+        }
+        .unwrap();
+        if inclusive {
+            close(&case, "output", &out, 1.0, elementwise(&case));
+        } else {
+            // an exclusive scan starts from its identity, an infinity for a maximum, a minimum
+            // and a logarithm of a sum: compared as values, since infinities have no difference
+            let (got, wanted) = (out.to_vec_f32().unwrap(), case.array("output").to_vec_f32().unwrap());
+            assert_eq!(got.len(), wanted.len());
+            for (got, wanted) in got.iter().zip(&wanted) {
+                let near = (got - wanted).abs() <= ELEMENTWISE * wanted.abs().max(1.0);
+                assert!(got == wanted || near, "{}: {got} for {wanted}", case.name);
+            }
+        }
+        *seen.entry(function.to_string()).or_insert(0) += 1;
+    }
+    assert_eq!(
+        seen.into_iter().collect::<Vec<_>>(),
+        [
+            ("cummax".to_string(), 3),
+            ("cummin".to_string(), 3),
+            ("cumprod".to_string(), 4),
+            ("logcumsumexp".to_string(), 3)
+        ]
+    );
+    // by hand
+    let a = Array::from_i32(&[2, 5, 3, 7, 1], &[5]).unwrap();
+    assert_eq!(a.cumprod(0, false, true).unwrap().to_vec_i32().unwrap(), [2, 10, 30, 210, 210]);
+    assert_eq!(a.cummax(0, false, true).unwrap().to_vec_i32().unwrap(), [2, 5, 5, 7, 7]);
+    assert_eq!(a.cummin(0, true, true).unwrap().to_vec_i32().unwrap(), [1, 1, 1, 1, 1]);
+    assert_eq!(a.cummin(0, false, true).unwrap().to_vec_i32().unwrap(), [2, 2, 2, 2, 1]);
+    assert!(a.cumprod(1, false, true).is_err());
+    assert!(a.cummax(-2, false, true).is_err());
+    assert!(a.logcumsumexp(1, false, true).is_err());
+}
+
+#[test]
+fn medians_and_counts_match_python() {
+    let reference = reference();
+    let cases = reference.cases("median");
+    assert_eq!(cases.len(), 7);
+    for case in cases {
+        let a = case.array("a");
+        for out in over_axes(&case, |axis, keep| a.median(axis, keep), |axes, keep| a.median_axes(axes, keep)) {
+            close(&case, "output", &out, 1.0, ELEMENTWISE);
+        }
+    }
+    for case in reference.cases("median_nan") {
+        let out = case.array("a").median(Some(1), false).unwrap().to_vec_f32().unwrap();
+        let expected = case.array("output").to_vec_f32().unwrap();
+        assert!(out[0].is_nan() && expected[0].is_nan());
+        assert_eq!(out[1], expected[1]);
+    }
+    let cases = reference.cases("count_nonzero");
+    assert_eq!(cases.len(), 3);
+    for case in cases {
+        let a = case.array("a");
+        let outs =
+            over_axes(&case, |axis, keep| a.count_nonzero(axis, keep), |axes, keep| a.count_nonzero_axes(axes, keep));
+        for out in outs {
+            same(&case, "output", &out);
+        }
+    }
+    // by hand: an even count takes the mean of the two in the middle, and integers give float32
+    let a = Array::from_i32(&[9, 1, 4, 2], &[4]).unwrap();
+    let median = a.median(None, false).unwrap();
+    assert_eq!(median.dtype(), Some(Dtype::Float32));
+    assert_eq!(median.item_f32().unwrap(), 3.0);
+    assert_eq!(a.count_nonzero(None, false).unwrap().item_i32().unwrap(), 4);
+    assert!(a.median(Some(1), false).is_err());
+    assert!(a.median_axes(&[0, 0], false).is_err());
+    assert!(a.count_nonzero(Some(1), false).is_err());
+    let empty = Array::zeros(&[0], Dtype::Float32).unwrap();
+    assert!(empty.median(None, false).is_err());
+}
+
+#[test]
+fn differences_and_traces_match_python() {
+    let reference = reference();
+    let cases = reference.cases("diff");
+    assert_eq!(cases.len(), 4);
+    for case in cases {
+        let out = case.array("a").diff(case.int("n"), case.int("axis")).unwrap();
+        close(&case, "output", &out, 1.0, elementwise(&case));
+    }
+    let cases = reference.cases("trace");
+    assert_eq!(cases.len(), 4);
+    for case in cases {
+        let out = case.array("a").trace(case.int("offset"), case.int("axis1"), case.int("axis2")).unwrap();
+        close(&case, "output", &out, 1.0, elementwise(&case));
+    }
+    let a = Array::from_i32(&[1, 4, 9, 16], &[2, 2]).unwrap();
+    assert_eq!(a.diff(1, 1).unwrap().to_vec_i32().unwrap(), [3, 7]);
+    assert_eq!(a.trace(0, 0, 1).unwrap().item_i32().unwrap(), 17);
+    assert!(a.diff(-1, 0).is_err());
+    assert!(a.diff(1, 2).is_err());
+    assert!(a.trace(0, 0, 0).is_err());
+    assert!(a.trace(0, 0, 2).is_err());
+    assert!(a.reshape(&[4]).unwrap().trace(0, 0, 1).is_err());
+}
+
+#[test]
+fn searches_match_python() {
+    let reference = reference();
+    let cases = reference.cases("searchsorted");
+    assert_eq!(cases.len(), 3);
+    for case in cases {
+        let out = case.array("a").searchsorted(case.array("values"), case.flag("right")).unwrap();
+        assert_eq!(out.dtype(), Some(Dtype::Uint32));
+        same(&case, "output", &out);
+    }
+    // by hand: before the equal elements, or after them
+    let sorted = Array::from_i32(&[1, 3, 3, 3, 8], &[5]).unwrap();
+    let values = Array::from_i32(&[0, 3, 5, 9], &[4]).unwrap();
+    assert_eq!(sorted.searchsorted(&values, false).unwrap().to_vec::<u32>().unwrap(), [0, 1, 4, 5]);
+    assert_eq!(sorted.searchsorted(&values, true).unwrap().to_vec::<u32>().unwrap(), [0, 4, 4, 5]);
+    // the sequence searched is one-dimensional
+    let matrix = sorted.reshape(&[5, 1]).unwrap();
+    assert!(matrix.searchsorted(&values, false).is_err());
+}
+
+#[test]
+fn unique_matches_python() {
+    let reference = reference();
+    let cases = reference.cases("unique");
+    assert_eq!(cases.len(), 5);
+    for case in cases {
+        let a = case.array("a");
+        let fill = reference.arrays.get(&format!("{}.fill", case.name));
+        let all = a.unique_all(case.int("size"), fill).unwrap();
+        same(&case, "values", &all.values);
+        same(&case, "index", &all.index);
+        same(&case, "inverse", &all.inverse);
+        same(&case, "counts", &all.counts);
+        same(&case, "values", &a.unique(case.int("size"), fill).unwrap());
+    }
+    // by hand: six distinct values in a result of eight
+    let a = Array::from_i32(&[5, 2, 9, 2, 7, 5, 5, 0, 9, 9, 2, 3], &[3, 4]).unwrap();
+    let all = a.unique_all(8, Some(&Array::scalar(-1i32).unwrap())).unwrap();
+    assert_eq!(all.values.to_vec_i32().unwrap(), [0, 2, 3, 5, 7, 9, -1, -1]);
+    assert_eq!(all.counts.to_vec_i32().unwrap(), [1, 3, 1, 3, 1, 3, 0, 0]);
+    assert_eq!(all.index.to_vec::<u32>().unwrap()[..6], [7, 1, 11, 0, 4, 2]);
+    assert_eq!(all.inverse.shape(), vec![3, 4]);
+    assert_eq!(all.inverse.to_vec::<u32>().unwrap(), [3, 1, 5, 1, 4, 3, 3, 0, 5, 5, 1, 2]);
+    // taking the values at the inverse gives the array back
+    let back = all.values.take(&all.inverse.reshape(&[-1]).unwrap(), 0).unwrap();
+    assert_eq!(back.to_vec_i32().unwrap(), a.to_vec_i32().unwrap());
+    // without a fill value the smallest value pads
+    assert_eq!(a.unique(8, None).unwrap().to_vec_i32().unwrap(), [0, 2, 3, 5, 7, 9, 0, 0]);
+    assert!(a.unique(-1, None).is_err());
+    assert!(a.unique(8, Some(&Array::from_i32(&[1, 2], &[2]).unwrap())).is_err());
+    let empty = Array::zeros(&[0], Dtype::Int32).unwrap();
+    assert!(empty.unique(3, None).is_err());
+}
