@@ -9,7 +9,10 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use mlx_rt::linalg::{self, MatrixNorm, Triangle};
-use mlx_rt::{load_safetensors, on_cpu, save_safetensors, Array, Dtype};
+use mlx_rt::{
+    load_npy, load_npy_bytes, load_npz, load_safetensors, load_safetensors_bytes, on_cpu, save_npy, save_safetensors,
+    Array, Dtype,
+};
 
 fn read_and_square(path: &Path) -> Vec<f32> {
     let (arrays, _) = load_safetensors(path).unwrap();
@@ -31,6 +34,27 @@ fn weights_from_a_file_run_on_the_gpu() {
     let other = path.clone();
     let on_another_thread = std::thread::spawn(move || [read_and_square(&other), read_and_square(&other)]);
     assert_eq!(on_another_thread.join().unwrap(), [expected.clone(), expected]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn files_from_memory_and_npy_files_are_read_without_the_cpu_backend() {
+    let dir = std::env::temp_dir().join(format!("mlx-rt-no-cpu-files-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let w = Array::from_f32(&[1.0, 2.0, 3.0, 4.0], &[2, 2]).unwrap();
+    let weights = dir.join("w.safetensors");
+    save_safetensors(&weights, &HashMap::from([("w".to_string(), w.clone())]), &HashMap::new()).unwrap();
+    let (arrays, _) = load_safetensors_bytes(std::fs::read(&weights).unwrap()).unwrap();
+    assert_eq!(arrays["w"].matmul(&arrays["w"]).unwrap().to_vec_f32().unwrap(), vec![7.0, 10.0, 15.0, 22.0]);
+
+    let array = dir.join("w.npy");
+    save_npy(&array, &w).unwrap();
+    assert_eq!(load_npy(&array).unwrap().to_vec_f32().unwrap(), vec![1.0, 2.0, 3.0, 4.0]);
+    let from_bytes = load_npy_bytes(std::fs::read(&array).unwrap()).unwrap();
+    assert_eq!(from_bytes.add(&w).unwrap().to_vec_f32().unwrap(), vec![2.0, 4.0, 6.0, 8.0]);
+    let reference = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/reference/files/numpy.npz");
+    let archive = load_npz(reference).unwrap();
+    assert_eq!(archive["ids"].to_vec::<i64>().unwrap(), vec![0, 1, 2, 3, 4, 5, 6]);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

@@ -1,0 +1,212 @@
+{
+  "mlx_version": "0.32.5",
+  "cases": [
+    {
+      "name": "numpy_bool",
+      "op": "npy",
+      "dtype": "bool",
+      "params": {}
+    },
+    {
+      "name": "numpy_int8",
+      "op": "npy",
+      "dtype": "int8",
+      "params": {}
+    },
+    {
+      "name": "numpy_int16",
+      "op": "npy",
+      "dtype": "int16",
+      "params": {}
+    },
+    {
+      "name": "numpy_int32",
+      "op": "npy",
+      "dtype": "int32",
+      "params": {}
+    },
+    {
+      "name": "numpy_int64",
+      "op": "npy",
+      "dtype": "int64",
+      "params": {}
+    },
+    {
+      "name": "numpy_uint8",
+      "op": "npy",
+      "dtype": "uint8",
+      "params": {}
+    },
+    {
+      "name": "numpy_uint16",
+      "op": "npy",
+      "dtype": "uint16",
+      "params": {}
+    },
+    {
+      "name": "numpy_uint32",
+      "op": "npy",
+      "dtype": "uint32",
+      "params": {}
+    },
+    {
+      "name": "numpy_uint64",
+      "op": "npy",
+      "dtype": "uint64",
+      "params": {}
+    },
+    {
+      "name": "numpy_float16",
+      "op": "npy",
+      "dtype": "float16",
+      "params": {}
+    },
+    {
+      "name": "numpy_float32",
+      "op": "npy",
+      "dtype": "float32",
+      "params": {}
+    },
+    {
+      "name": "numpy_float64",
+      "op": "npy",
+      "dtype": "float64",
+      "params": {
+        "values": [
+          -82.76722188654931,
+          12.300405414342563,
+          92.67855769396517,
+          81.45102525135857,
+          40.04881155691498,
+          -86.64985067086894,
+          61.28028485617784,
+          36.67494747643152,
+          -71.21395214981432,
+          -7.011254794525734,
+          -90.13546892409319,
+          60.37519305692991
+        ],
+        "shape": [
+          3,
+          4
+        ]
+      }
+    },
+    {
+      "name": "numpy_complex64",
+      "op": "npy",
+      "dtype": "complex64",
+      "params": {}
+    },
+    {
+      "name": "scalar",
+      "op": "npy",
+      "dtype": "float32",
+      "params": {
+        "fortran": false
+      }
+    },
+    {
+      "name": "empty",
+      "op": "npy",
+      "dtype": "float32",
+      "params": {
+        "fortran": false
+      }
+    },
+    {
+      "name": "vector",
+      "op": "npy",
+      "dtype": "float32",
+      "params": {
+        "fortran": false
+      }
+    },
+    {
+      "name": "fortran",
+      "op": "npy",
+      "dtype": "float32",
+      "params": {
+        "fortran": true
+      }
+    },
+    {
+      "name": "big_endian",
+      "op": "npy",
+      "dtype": "float32",
+      "params": {
+        "fortran": false
+      }
+    },
+    {
+      "name": "view",
+      "op": "npy",
+      "dtype": "float32",
+      "params": {
+        "fortran": false
+      }
+    },
+    {
+      "name": "version_2",
+      "op": "npy",
+      "dtype": "float32",
+      "params": {}
+    },
+    {
+      "name": "mlx_float32",
+      "op": "npy",
+      "dtype": "float32",
+      "params": {
+        "mlx": true
+      }
+    },
+    {
+      "name": "mlx_bfloat16",
+      "op": "npy",
+      "dtype": "bfloat16",
+      "params": {
+        "mlx": true
+      }
+    },
+    {
+      "name": "npz.embed.weight",
+      "op": "npz",
+      "dtype": "float32",
+      "params": {
+        "key": "embed.weight"
+      }
+    },
+    {
+      "name": "npz.ids",
+      "op": "npz",
+      "dtype": "int64",
+      "params": {
+        "key": "ids"
+      }
+    },
+    {
+      "name": "npz.mask",
+      "op": "npz",
+      "dtype": "bool",
+      "params": {
+        "key": "mask"
+      }
+    },
+    {
+      "name": "npz.half",
+      "op": "npz",
+      "dtype": "float16",
+      "params": {
+        "key": "half"
+      }
+    },
+    {
+      "name": "npz.scale",
+      "op": "npz",
+      "dtype": "float32",
+      "params": {
+        "key": "scale"
+      }
+    }
+  ]
+}

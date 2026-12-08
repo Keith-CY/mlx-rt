@@ -18,8 +18,10 @@ normalizations, Fourier transforms and the other operations of vision and audio 
 block and an audio front end: tests/encoders.rs), `signal` (Fourier transforms over several axes and
 short-time transforms: tests/signal.rs), `host` (half-precision, bfloat16 and complex values read
 and written by the host: tests/host_types.rs), `linalg` (`mx.linalg` and the CPU stream:
-tests/linalg.rs). Every random input comes from a fixed key, counted from 1 in each group, so a
-second run writes the same values and a new group leaves the others as they were.
+tests/linalg.rs), `files` (`.npy` and `.npz` files, which it also writes, into
+tests/reference/files/: tests/files.rs). Every random input comes from a fixed key, counted from 1
+in each group, so a second run writes the same values and a new group leaves the others as they
+were.
 """
 import json
 import math
@@ -856,6 +858,75 @@ def linalg():
          chain=mx.tanh(mx.matmul(x, y, stream=cpu) * 0.5, stream=cpu).sum(axis=0, stream=cpu))
 
 
+def files():
+    """NumPy's file formats as NumPy and MLX write them, in tests/reference/files/, and what they
+    hold. The archives carry the time they were written at, so a second run changes their bytes
+    and nothing else."""
+    import io
+    import zipfile
+    import numpy as np
+    out = OUT / "files"
+    out.mkdir(exist_ok=True)
+    rng = np.random.default_rng(11)
+
+    def held(name, op, value, **params):
+        # float64 and complex values of NumPy's as numbers in the listing: see `linalg`
+        if value.dtype == np.float64:
+            params["values"] = value.flatten().tolist()
+            case(name, op, "float64", {**params, "shape": list(value.shape)})
+        else:
+            case(name, op, str(value.dtype), params, output=mx.array(value))
+
+    kinds = [np.bool_, np.int8, np.int16, np.int32, np.int64, np.uint8, np.uint16, np.uint32, np.uint64,
+             np.float16, np.float32, np.float64, np.complex64]
+    for kind in kinds:
+        value = (rng.uniform(-100, 100, (3, 4)) + (1j * rng.uniform(-1, 1, (3, 4)) if kind is np.complex64 else 0))
+        value = (value > 0) if kind is np.bool_ else np.abs(value).astype(kind) if np.dtype(kind).kind == "u" \
+            else value.astype(kind)
+        name = f"numpy_{np.dtype(kind).name}"
+        np.save(out / f"{name}.npy", value)
+        held(name, "npy", value)
+    f32 = rng.uniform(-1, 1, (2, 3, 4)).astype(np.float32)
+    for name, value in (("scalar", np.float32(2.5).reshape(())), ("empty", np.zeros((0, 3), np.float32)),
+                        ("vector", f32[0, 0]), ("fortran", np.asfortranarray(f32)),
+                        ("big_endian", f32.astype(">f4")), ("view", f32[:, ::2, 1:])):
+        np.save(out / f"{name}.npy", value)
+        held(name, "npy", value.astype(np.float32, order="C"), fortran=name == "fortran")
+    with open(out / "version_2.npy", "wb") as file:
+        np.lib.format.write_array(file, f32, version=(2, 0))
+    held("version_2", "npy", f32)
+    # as MLX writes them: bfloat16 too, which NumPy has no type for
+    wide = mx.array(f32)
+    mx.save(str(out / "mlx_float32.npy"), wide)
+    case("mlx_float32", "npy", "float32", {"mlx": True}, output=wide)
+    brain = wide.astype(mx.bfloat16)
+    mx.save(str(out / "mlx_bfloat16.npy"), brain)
+    case("mlx_bfloat16", "npy", "bfloat16", {"mlx": True}, output=brain)
+    # what MLX does not read
+    np.save(out / "unread_complex128.npy", f32.astype(np.complex128))
+    np.save(out / "unread_text.npy", np.array(["a", "bc"]))
+    with open(out / "unread_version_3.npy", "wb") as file:
+        np.lib.format.write_array(file, f32, version=(3, 0))
+
+    weights = {"embed.weight": rng.uniform(-1, 1, (5, 4)).astype(np.float32),
+               "ids": np.arange(7, dtype=np.int64), "mask": np.array([[True, False], [False, True]]),
+               "half": rng.uniform(-1, 1, (2, 2)).astype(np.float16), "scale": np.float32(0.5).reshape(())}
+    np.savez(out / "numpy.npz", **weights)
+    np.savez_compressed(out / "numpy_compressed.npz", **weights)
+    mx.savez(str(out / "mlx.npz"), **{name: mx.array(value) for name, value in weights.items()})
+    mx.savez_compressed(str(out / "mlx_compressed.npz"), **{name: mx.array(value) for name, value in weights.items()})
+    # an archive with something else in it, and a comment at its end
+    with zipfile.ZipFile(out / "mixed.npz", "w") as archive:
+        archive.writestr("README.txt", "not an array")
+        for name, value in weights.items():
+            buffer = io.BytesIO()
+            np.save(buffer, value)
+            archive.writestr(f"{name}.npy", buffer.getvalue())
+        archive.comment = b"written by tools/make_reference.py"
+    for name, value in weights.items():
+        case(f"npz.{name}", "npz", str(value.dtype), {"key": name}, output=mx.array(value))
+
+
 GROUPS = {
     "reference": [attention, norms, rope, softmax, quantized, gated_delta],
     "kernels": [metal_kernels],
@@ -864,6 +935,7 @@ GROUPS = {
     "signal": [signal],
     "host": [host],
     "linalg": [linalg],
+    "files": [files],
 }
 
 

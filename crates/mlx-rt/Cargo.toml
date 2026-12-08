@@ -37,6 +37,9 @@ half = ["dep:half"]
 # `num_complex::Complex<f32>` as the element type of complex64 arrays, beside the library's own
 # `Complex`. Off by default.
 num-complex = ["dep:num-complex"]
+# `load_npz` for archives written with compression (`np.savez_compressed`, `mx.savez_compressed`).
+# Archives without it, and `.npy` files, are read without this feature. Off by default.
+npz-deflate = ["dep:miniz_oxide"]
 
 [dependencies]
 mlx-rt-sys = { path = "../mlx-rt-sys", version = "0.0.1", default-features = false }
@@ -45,6 +48,7 @@ mlx-rt-sys = { path = "../mlx-rt-sys", version = "0.0.1", default-features = fal
 serde_json = "1"
 half = { version = "2", optional = true, default-features = false }
 num-complex = { version = "0.4", optional = true, default-features = false }
+miniz_oxide = { version = "0.9", optional = true, default-features = false, features = ["with-alloc"] }
 
 # the measurements of mlx_rt::coreml; see its first lines for how to run them
 [[example]]
