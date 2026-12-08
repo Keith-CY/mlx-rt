@@ -74,12 +74,21 @@
 //! For vision and audio encoders: the convolutions ([`conv2d`], [`conv3d`], [`conv_general`] and
 //! the transposed ones), [`nn`] for activations, normalizations, pooling and upsampling as
 //! functions, and [`fft`] for the Fourier transforms of an audio front end.
+//!
+//! And the rest of what a model written with NumPy's vocabulary reaches for: writes at positions
+//! that are arrays ([`Array::slice_update_dynamic`], with which a compiled step appends to its
+//! cache without being traced again per position) or masks ([`Array::masked_scatter`]), the
+//! element-wise functions, creation ([`Array::eye`], [`Array::linspace`], [`meshgrid`]), scans
+//! and searches ([`Array::cumprod`], [`Array::median`], [`Array::searchsorted`],
+//! [`Array::unique`]), products ([`tensordot`], [`addmm`], [`qqmm`] for quantized activations) and
+//! the draws of [`random`]. Each is MLX's own operation, bound.
 mod array;
 mod compile;
 #[cfg(feature = "coreai")]
 pub mod coreai;
 #[cfg(feature = "coreml")]
 pub mod coreml;
+mod create;
 mod dtype;
 mod error;
 mod eval;
@@ -109,6 +118,7 @@ mod worker;
 
 pub use array::Array;
 pub use compile::Compiled;
+pub use create::{meshgrid, Indexing};
 pub use dtype::{Dtype, Element};
 pub use error::{Error, Result};
 pub use eval::{async_eval, eval_all, synchronize};
@@ -117,13 +127,13 @@ pub use gate::Gate;
 pub use io::{load_safetensors, save_safetensors, version, weights_fingerprint};
 pub use layers::{Embedding, Linear};
 pub use ops::{
-    conv1d, conv2d, conv3d, conv_general, conv_transpose1d, conv_transpose2d, conv_transpose3d, einsum, gather_mm,
-    segmented_mm, where_, ConvOptions,
+    addmm, conv1d, conv2d, conv3d, conv_general, conv_transpose1d, conv_transpose2d, conv_transpose3d, einsum,
+    gather_mm, inner, kron, outer, segmented_mm, tensordot, tensordot_axes, vecdot, where_, ConvOptions, Unique,
 };
 pub use params::{Parameters, Params, QuantizationConfig};
 pub use prefill::{ChunkSize, Chunker, Prefill};
-pub use quant::{dequantize, gather_qmm, quantize, quantized_matmul, Quantization};
-pub use shape::{concatenate, stack, Pad};
+pub use quant::{dequantize, gather_qmm, gather_qqmm, qqmm, quantize, quantized_matmul, Quantization};
+pub use shape::{broadcast_arrays, concatenate, stack, Pad};
 pub use table::{RowTable, Rows, StoredArrays};
 pub use wait::{Wait, Waker};
 pub use worker::{

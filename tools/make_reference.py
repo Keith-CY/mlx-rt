@@ -17,10 +17,11 @@ kernels: tests/kernel.rs) and `moe` (mixture-of-experts operations and a toy lay
 normalizations, Fourier transforms and the other operations of vision and audio encoders, a ViT
 block and an audio front end: tests/encoders.rs), `quant` (mlx.nn's quantized linear and embedding
 layers and `gather_qmm` at the bit widths and group sizes mixed-precision checkpoints use:
-tests/quant.rs) and `moe_block` (a mixture-of-experts block of mlx-lm at the shapes of a large
-checkpoint, its weights made by a formula instead of stored: tests/moe.rs). Every random input comes
-from a fixed key, counted from 1 in each group, so a second run writes the same values and a new
-group leaves the others as they were.
+tests/quant.rs), `moe_block` (a mixture-of-experts block of mlx-lm at the shapes of a large
+checkpoint, its weights made by a formula instead of stored: tests/moe.rs) and `ops` (the array
+operations beyond a forward pass, one function here per kind: tests/ops_reference.rs). Every random
+input comes from a fixed key, counted from 1 in each group, so a second run writes the same values
+and a new group leaves the others as they were.
 """
 import json
 import math
@@ -361,6 +362,407 @@ def moe():
             case(f"switch_glu_{label}_{tokens}", "switch_glu", "float32",
                  {"bits": quantized or 0, "tokens": tokens, "weights": first},
                  x=x, experts=inds, output=out, **stored)
+
+def ops_indexing():
+    """Writes at positions that are arrays or masks, and the rearrangements NumPy users expect."""
+    f32 = "float32"
+    a, picked = normal((4, 5)), uniform((4, 5)) > 0
+    values = normal((int(picked.sum().item()),))
+    out = mx.array(a)
+    out[picked] = values
+    case("masked_scatter", "masked_scatter", f32, {}, a=a, mask=picked, values=values, output=out)
+    # a mask over the rows: whole rows are replaced
+    a, rows = normal((4, 5)), mx.array([True, False, True, True])
+    values = normal((3, 5))
+    out = mx.array(a)
+    out[rows] = values
+    case("masked_scatter_rows", "masked_scatter", f32, {}, a=a, mask=rows, values=values, output=out)
+    a = mx.arange(12).reshape(3, 4)
+    picked = a % 3 == 0
+    out = mx.array(a)
+    out[picked] = -1
+    case("masked_scatter_scalar", "masked_scatter", "int32", {}, a=a, mask=picked, values=mx.array(-1), output=out)
+
+    a = normal((3, 6, 4))
+    for name, start, axes, size in (
+        ("slice_dynamic_one_axis", [2], [1], [3, 3, 4]),
+        ("slice_dynamic_two_axes", [1, 3], [0, 1], [2, 2, 4]),
+        ("slice_dynamic_last_axis", [1], [-1], [3, 6, 2]),
+    ):
+        at = mx.array(start)
+        case(name, "slice_dynamic", f32, {"axes": axes, "slice_size": size}, a=a, start=at,
+             output=mx.slice(a, at, axes, size))
+    for name, start, axes, shape in (
+        ("slice_update_dynamic_one_axis", [3], [1], (3, 2, 4)),
+        ("slice_update_dynamic_two_axes", [1, 2], [0, 2], (2, 6, 2)),
+        ("slice_update_dynamic_fewer_dims", [4], [1], (1, 4)),
+    ):
+        at, update = mx.array(start), normal(shape)
+        case(name, "slice_update_dynamic", f32, {"axes": axes}, a=a, update=update, start=at,
+             output=mx.slice_update(a, update, at, axes))
+
+    a, update = normal((4, 6)), normal((2, 3))
+    window = {"start": [1, 0], "stop": [3, 6], "step": [1, 2]}
+    for fn, method in (("add", "add"), ("prod", "multiply"), ("max", "maximum"), ("min", "minimum")):
+        case(f"slice_update_{fn}", "slice_update_with", f32, {"fn": fn, **window}, a=a, update=update,
+             output=getattr(a.at[1:3, ::2], method)(update))
+
+    a = normal((3, 4, 5))
+    case("roll_flat", "roll", f32, {"shifts": [7], "axes": None}, a=a, output=mx.roll(a, 7))
+    case("roll_axis", "roll", f32, {"shifts": [-2], "axes": [1]}, a=a, output=mx.roll(a, -2, axis=1))
+    case("roll_axes", "roll", f32, {"shifts": [1, -3], "axes": [0, 2]}, a=a, output=mx.roll(a, (1, -3), axis=(0, 2)))
+    v, m = normal((4,)), normal((4, 5))
+    case("diag_of_vector", "diag", f32, {"k": 1}, a=v, output=mx.diag(v, 1))
+    case("diag_of_matrix", "diag", f32, {"k": -1}, a=m, output=mx.diag(m, -1))
+    case("diagonal_above", "diagonal", f32, {"offset": 1, "axis1": 0, "axis2": 2}, a=a,
+         output=mx.diagonal(a, 1, 0, 2))
+    case("diagonal_main", "diagonal", f32, {"offset": 0, "axis1": 1, "axis2": 2}, a=a,
+         output=mx.diagonal(a, 0, 1, 2))
+    parts = mx.unstack(a, axis=1)
+    case("unstack", "unstack", f32, {"axis": 1, "count": len(parts)}, a=a,
+         **{f"output_{i}": part for i, part in enumerate(parts)})
+    x, y, z = normal((3, 1)), normal((1, 4)), normal((2, 1, 1))
+    outs = mx.broadcast_arrays(x, y, z)
+    case("broadcast_arrays", "broadcast_arrays", f32, {"count": 3}, a_0=x, a_1=y, a_2=z,
+         **{f"output_{i}": out for i, out in enumerate(outs)})
+    for rank, x in enumerate((mx.array(2.5), normal((3,)), normal((2, 3)), normal((2, 3, 4)))):
+        case(f"atleast_rank_{rank}", "atleast", f32, {}, a=x, output_1=mx.atleast_1d(x), output_2=mx.atleast_2d(x),
+             output_3=mx.atleast_3d(x))
+
+
+def ops_elementwise():
+    """The element-wise functions beyond those of a transformer's forward pass."""
+    f32 = "float32"
+    spread = uniform((4, 6)) * 3
+    positive = mx.abs(uniform((4, 6))) * 4 + 0.01
+    inside = uniform((4, 6)) * 0.98
+    above_one = mx.abs(uniform((4, 6))) * 3 + 1.0
+    small = uniform((4, 6)) * 1e-4
+    inputs = {
+        "log1p": positive - 0.9, "log2": positive, "log10": positive, "expm1": spread, "sign": spread,
+        "reciprocal": positive, "trunc": spread * 2, "tan": spread * 0.4, "sinh": spread, "cosh": spread,
+        "arcsin": inside, "arccos": inside, "arctan": spread, "arcsinh": spread, "arccosh": above_one,
+        "arctanh": inside, "erfinv": inside,
+    }
+    for fn, x in inputs.items():
+        case(f"unary_{fn}", "unary", f32, {"fn": fn}, x=x, output=getattr(mx, fn)(x))
+    # near zero, where log1p and expm1 differ from log(1 + x) and exp(x) - 1
+    case("unary_log1p_small", "unary", f32, {"fn": "log1p"}, x=small, output=mx.log1p(small))
+    case("unary_expm1_small", "unary", f32, {"fn": "expm1"}, x=small, output=mx.expm1(small))
+    half = spread.astype(mx.float16)
+    case("unary_sinh_float16", "unary", "float16", {"fn": "sinh"}, x=half, output=mx.sinh(half))
+    whole = mx.array([[-3, 0, 5], [7, -1, 0]])
+    case("unary_sign_int32", "unary", "int32", {"fn": "sign"}, x=whole, output=mx.sign(whole))
+
+    y, x = uniform((4, 6)), uniform((4, 6))
+    case("arctan2", "binary", f32, {"fn": "arctan2"}, a=y, b=x, output=mx.arctan2(y, x))
+    p, q = uniform((4, 6)) > 0, uniform((4, 6)) > 0
+    case("logical_xor", "binary", "bool", {"fn": "logical_xor"}, a=p, b=q, output=mx.logical_xor(p, q))
+
+    edge = mx.array([1.0, -2.5, float("inf"), float("-inf"), float("nan"), 0.0])
+    for fn in ("isfinite", "isposinf", "isneginf"):
+        case(f"special_{fn}", "special", f32, {"fn": fn}, x=edge, output=getattr(mx, fn)(edge))
+
+    a = mx.array([1.0, 2.0, 100.0, float("inf"), float("-inf"), float("nan"), 0.0, 1e-9])
+    b = mx.array([1.000001, 2.1, 100.0005, float("inf"), float("inf"), float("nan"), 1e-9, 0.0])
+    for name, rtol, atol, equal_nan in (("default", 1e-5, 1e-8, False), ("loose", 1e-2, 1e-3, True)):
+        params = {"rtol": rtol, "atol": atol, "equal_nan": equal_nan}
+        case(f"isclose_{name}", "isclose", f32, params, a=a, b=b,
+             output=mx.isclose(a, b, rtol=rtol, atol=atol, equal_nan=equal_nan),
+             all=mx.allclose(a, b, rtol=rtol, atol=atol, equal_nan=equal_nan))
+    near, nearby = a[:3], a[:3] * 1.001
+    case("isclose_all_close", "isclose", f32, {"rtol": 1e-2, "atol": 0.0, "equal_nan": False}, a=near, b=nearby,
+         output=mx.isclose(near, nearby, rtol=1e-2, atol=0.0), all=mx.allclose(near, nearby, rtol=1e-2, atol=0.0))
+    withnan = mx.array([[1.0, float("nan")], [3.0, 4.0]])
+    for name, left, right in (
+        ("same", spread, spread + 0), ("one_differs", spread, mx.roll(spread, 1)),
+        ("other_shape", spread, spread.reshape(6, 4)), ("nan", withnan, withnan + 0),
+    ):
+        case(f"array_equal_{name}", "array_equal", f32, {}, a=left, b=right, output=mx.array_equal(left, right),
+             output_equal_nan=mx.array_equal(left, right, equal_nan=True))
+
+    n, d = spread * 4, mx.where(uniform((4, 6)) > 0, 1.5, -0.75)
+    quotient, remainder = mx.divmod(n, d)
+    case("divmod_float32", "divmod", f32, {}, a=n, b=d, quotient=quotient, remainder=remainder)
+    n, d = mx.array([7, -7, 7, -7, 0, 9]), mx.array([2, 2, -2, -2, 5, 3])
+    quotient, remainder = mx.divmod(n, d)
+    case("divmod_int32", "divmod", "int32", {}, a=n, b=d, quotient=quotient, remainder=remainder)
+
+
+def dtype_name(dtype):
+    return str(dtype).split(".")[-1]
+
+
+def ops_creation():
+    """Arrays made from a rule."""
+    f32 = "float32"
+    for name, n, m, k, dtype in (("square", 4, 4, 0, mx.float32), ("wide_above", 3, 5, 1, mx.float32),
+                                 ("tall_below", 5, 3, -2, mx.int32), ("half", 3, 3, 0, mx.float16)):
+        params = {"n": n, "m": m, "k": k}
+        case(f"eye_{name}", "eye", dtype_name(dtype), params, output=mx.eye(n, m, k, dtype=dtype))
+        case(f"tri_{name}", "tri", dtype_name(dtype), params, output=mx.tri(n, m, k, dtype=dtype))
+    case("identity", "identity", f32, {"n": 5}, output=mx.identity(5))
+    for name, start, stop, num, endpoint, dtype in (
+        ("unit", 0.0, 1.0, 11, True, mx.float32), ("down", 3.0, -2.5, 7, True, mx.float32),
+        ("one", 2.0, 5.0, 1, True, mx.float32), ("ints", 0.0, 10.0, 5, True, mx.int32),
+        ("half", -1.0, 1.0, 9, True, mx.float16), ("open", 0.0, 1.0, 7, False, mx.float32),
+    ):
+        params = {"start": start, "stop": stop, "num": num, "endpoint": endpoint}
+        case(f"linspace_{name}", "linspace", dtype_name(dtype), params,
+             output=mx.linspace(start, stop, num, endpoint=endpoint, dtype=dtype))
+    x, y, z = normal((3,)), normal((4,)), normal((2,))
+    for sparse in (False, True):
+        for indexing in ("xy", "ij"):
+            outs = mx.meshgrid(x, y, z, sparse=sparse, indexing=indexing)
+            case(f"meshgrid_{indexing}{'_sparse' if sparse else ''}", "meshgrid", f32,
+                 {"sparse": sparse, "indexing": indexing}, a_0=x, a_1=y, a_2=z,
+                 **{f"output_{i}": out for i, out in enumerate(outs)})
+    for name, a in (("float16", normal((2, 3), mx.float16)), ("int32", mx.arange(6).reshape(3, 2))):
+        fill = mx.array(2.5)
+        case(f"like_{name}", "like", name, {}, a=a, fill=fill, zeros=mx.zeros_like(a), ones=mx.ones_like(a),
+             full=mx.full_like(a, fill))
+
+
+def ops_reductions():
+    """Scans, order statistics and searches."""
+    f32 = "float32"
+    a = uniform((3, 5)) + 1.2
+    for fn in ("cumprod", "cummax", "cummin", "logcumsumexp"):
+        python = getattr(mx, fn)
+        for axis, reverse, inclusive in ((1, False, True), (0, True, True), (-1, False, False)):
+            name = f"{fn}_axis_{axis % 2}{'_reverse' if reverse else ''}{'' if inclusive else '_exclusive'}"
+            case(name, "scan", f32, {"fn": fn, "axis": axis, "reverse": reverse, "inclusive": inclusive}, a=a,
+                 output=python(a, axis=axis, reverse=reverse, inclusive=inclusive))
+    whole = mx.array([[3, 1, 2, 5], [4, 4, 0, 1]])
+    case("cumprod_int32", "scan", "int32", {"fn": "cumprod", "axis": 1, "reverse": False, "inclusive": True}, a=whole,
+         output=mx.cumprod(whole, axis=1))
+
+    odd, even = normal((3, 5, 4)), normal((4, 6))
+    for name, x, axes, keep in (
+        ("all", odd, None, False), ("axis_1", odd, [1], False), ("axis_2_keep", odd, [2], True),
+        ("axes_0_2", odd, [0, 2], False), ("even_axis_1", even, [1], False), ("even_all", even, None, True),
+        ("int32", whole, [1], False),
+    ):
+        axis = None if axes is None else (axes[0] if len(axes) == 1 else axes)
+        case(f"median_{name}", "median", dtype_name(x.dtype), {"axes": axes, "keep_dims": keep}, a=x,
+             output=mx.median(x, axis=axis, keepdims=keep))
+    withnan = mx.array([[1.0, float("nan"), 3.0], [2.0, 0.5, 4.0]])
+    case("median_nan", "median_nan", f32, {}, a=withnan, output=mx.median(withnan, axis=1))
+
+    sparse = mx.where(uniform((3, 4, 5)) > 0.2, uniform((3, 4, 5)), 0.0)
+    for name, axes, keep in (("all", None, False), ("axis_1", [1], True), ("axes_0_2", [0, 2], False)):
+        axis = None if axes is None else (axes[0] if len(axes) == 1 else axes)
+        case(f"count_nonzero_{name}", "count_nonzero", f32, {"axes": axes, "keep_dims": keep}, a=sparse,
+             output=mx.count_nonzero(sparse, axis=axis, keepdims=keep))
+
+    for name, n, axis in (("first", 1, -1), ("second_axis_0", 2, 0), ("none", 0, 1)):
+        case(f"diff_{name}", "diff", f32, {"n": n, "axis": axis}, a=odd, output=mx.diff(odd, n=n, axis=axis))
+    case("diff_int32", "diff", "int32", {"n": 1, "axis": 1}, a=whole, output=mx.diff(whole, n=1, axis=1))
+    for name, x, offset, axis1, axis2 in (("matrix", even, 0, 0, 1), ("above", even, 1, 0, 1),
+                                          ("last_two", odd, -1, 1, 2), ("int32", whole, 0, 0, 1)):
+        case(f"trace_{name}", "trace", dtype_name(x.dtype), {"offset": offset, "axis1": axis1, "axis2": axis2}, a=x,
+             output=mx.trace(x, offset=offset, axis1=axis1, axis2=axis2))
+
+    ordered = mx.sort(mx.round(uniform((12,)) * 5))
+    wanted = mx.round(uniform((3, 4)) * 6)
+    for side in ("left", "right"):
+        case(f"searchsorted_{side}", "searchsorted", f32, {"right": side == "right"}, a=ordered, values=wanted,
+             output=mx.searchsorted(ordered, wanted, side=side))
+    # picking a token by a uniform draw: the cumulative probabilities, searched
+    cumulative = mx.cumsum(mx.softmax(normal((16,))))
+    draws = mx.abs(uniform((8,)))
+    case("searchsorted_cdf", "searchsorted", f32, {"right": True}, a=cumulative, values=draws,
+         output=mx.searchsorted(cumulative, draws, side="right"))
+
+    tokens = mx.array([[5, 2, 9, 2], [7, 5, 5, 0], [9, 9, 2, 3]])
+    for name, size, fill in (("exact", 6, None), ("padded", 9, None), ("padded_fill", 9, -1), ("cut", 4, None)):
+        kwargs = {} if fill is None else {"fill_value": fill}
+        values, index, inverse, counts = mx.unique(tokens, size, return_index=True, return_inverse=True,
+                                                   return_counts=True, **kwargs)
+        roles = {} if fill is None else {"fill": mx.array(fill)}
+        case(f"unique_{name}", "unique", "int32", {"size": size}, a=tokens, values=values, index=index,
+             inverse=inverse, counts=counts, **roles)
+    reals = mx.round(normal((20,)) * 2) / 2
+    values, index, inverse, counts = mx.unique(reals, 12, return_index=True, return_inverse=True, return_counts=True)
+    case("unique_float32", "unique", f32, {"size": 12}, a=reals, values=values, index=index, inverse=inverse,
+         counts=counts)
+
+
+def ops_products():
+    """Products beyond matmul and einsum. Computed on the CPU, as the products of `moe` are, except
+    those with both sides quantized, which MLX computes in one piece only on the GPU: their
+    reference is the product of the two sides unpacked, on the CPU."""
+    f32 = "float32"
+    cpu = mx.cpu
+    a, b = normal((3, 4, 5)), normal((4, 5, 6))
+    case("tensordot_two", "tensordot", f32, {"axes": 2}, a=a, b=b, output=mx.tensordot(a, b, 2, stream=cpu))
+    b = normal((5, 2))
+    case("tensordot_one", "tensordot", f32, {"axes": 1}, a=a, b=b, output=mx.tensordot(a, b, 1, stream=cpu))
+    b = normal((2, 3))
+    case("tensordot_none", "tensordot", f32, {"axes": 0}, a=a, b=b, output=mx.tensordot(a, b, 0, stream=cpu))
+    b = normal((5, 3, 2))
+    case("tensordot_axes", "tensordot_axes", f32, {"axes_a": [0, 2], "axes_b": [1, 0]}, a=a, b=b,
+         output=mx.tensordot(a, b, ([0, 2], [1, 0]), stream=cpu))
+    u, v = normal((5,)), normal((7,))
+    case("outer", "outer", f32, {}, a=u, b=v, output=mx.outer(u, v, stream=cpu))
+    u, v = normal((2, 3)), normal((4,))
+    case("outer_flattened", "outer", f32, {}, a=u, b=v, output=mx.outer(u, v, stream=cpu))
+    u, v = normal((16,)), normal((16,))
+    case("inner_vectors", "inner", f32, {}, a=u, b=v, output=mx.inner(u, v, stream=cpu))
+    u, v = normal((3, 16)), normal((2, 4, 16))
+    case("inner_batched", "inner", f32, {}, a=u, b=v, output=mx.inner(u, v, stream=cpu))
+    u, v = normal((3, 16, 4)), normal((1, 16, 1))
+    case("vecdot_axis_1", "vecdot", f32, {"axis": 1}, a=u, b=v, output=mx.vecdot(u, v, axis=1, stream=cpu))
+    u, v = normal((3, 16)), normal((3, 16))
+    case("vecdot_last", "vecdot", f32, {"axis": -1}, a=u, b=v, output=mx.vecdot(u, v, stream=cpu))
+    c, a, b = normal((6,)), normal((4, 16)), normal((16, 6))
+    case("addmm", "addmm", f32, {"alpha": 1.0, "beta": 1.0}, c=c, a=a, b=b, output=mx.addmm(c, a, b, stream=cpu))
+    case("addmm_scaled", "addmm", f32, {"alpha": 0.5, "beta": -2.0}, c=c, a=a, b=b,
+         output=mx.addmm(c, a, b, alpha=0.5, beta=-2.0, stream=cpu))
+    half = [t.astype(mx.float16) for t in (c, a, b)]
+    case("addmm_float16", "addmm", "float16", {"alpha": 1.0, "beta": 1.0}, c=half[0], a=half[1], b=half[2],
+         output=mx.addmm(*half, stream=cpu))
+    a, b = normal((2, 3)), normal((4, 2))
+    case("kron", "kron", f32, {}, a=a, b=b, output=mx.kron(a, b, stream=cpu))
+    a, b = normal((3,)), normal((2, 2, 2))
+    case("kron_ranks", "kron", f32, {}, a=a, b=b, output=mx.kron(a, b, stream=cpu))
+
+    # both sides quantized: 8 rows of 64 features times a matrix to 32
+    for mode in ("nvfp4", "mxfp4", "mxfp8"):
+        x, w = normal((8, 64)), normal((32, 64))
+        packed, scales = mx.quantize(w, mode=mode)
+        x_hat = mx.dequantize(*mx.quantize(x, mode=mode), mode=mode, dtype=mx.float32)
+        w_hat = mx.dequantize(packed, scales, mode=mode, dtype=mx.float32)
+        unpacked = mx.matmul(x_hat, w_hat.T, stream=cpu)
+        case(f"qqmm_{mode}", "qqmm", f32, {"mode": mode, "global": False}, x=x, w=w, packed=packed, scales=scales,
+             unpacked=unpacked, output=mx.qqmm(x, packed, scales, mode=mode),
+             output_plain_w=mx.qqmm(x, w, mode=mode))
+    x, w = normal((8, 64)), normal((32, 64))
+    scale_x, scale_w = mx.max(mx.abs(x)), mx.max(mx.abs(w))
+    packed, scales = mx.quantize(w, mode="nvfp4", global_scale=scale_w)
+    x_hat = mx.dequantize(*mx.quantize(x, mode="nvfp4", global_scale=scale_x), mode="nvfp4", dtype=mx.float32,
+                          global_scale=scale_x)
+    w_hat = mx.dequantize(packed, scales, mode="nvfp4", dtype=mx.float32, global_scale=scale_w)
+    case("qqmm_nvfp4_global", "qqmm", f32, {"mode": "nvfp4", "global": True}, x=x, w=w, packed=packed, scales=scales,
+         scale_x=scale_x, scale_w=scale_w, unpacked=mx.matmul(x_hat, w_hat.T, stream=cpu),
+         output=mx.qqmm(x, packed, scales, mode="nvfp4", global_scale_x=scale_x, global_scale_w=scale_w),
+         output_plain_w=mx.qqmm(x, w, mode="nvfp4", global_scale_x=scale_x, global_scale_w=scale_w))
+
+    # six tokens, each to one of three experts
+    for mode in ("nvfp4", "mxfp8"):
+        x, w = normal((6, 1, 64)), normal((3, 32, 64))
+        rhs = mx.array([2, 0, 1, 1, 2, 0], dtype=mx.uint32)
+        packed, scales = mx.quantize(w, mode=mode)
+        x_hat = mx.dequantize(*mx.quantize(x, mode=mode), mode=mode, dtype=mx.float32)
+        w_hat = mx.dequantize(packed, scales, mode=mode, dtype=mx.float32)
+        unpacked = mx.matmul(x_hat, mx.swapaxes(w_hat, -1, -2)[rhs], stream=cpu)
+        case(f"gather_qqmm_{mode}", "gather_qqmm", f32, {"mode": mode, "sorted": False}, x=x, packed=packed,
+             scales=scales, rhs=rhs, unpacked=unpacked,
+             output=mx.gather_qqmm(x, packed, scales, rhs_indices=rhs, mode=mode))
+        # the rows put in the order of their experts, as moe::sort_by_expert does
+        order = mx.argsort(rhs)
+        rows, experts = x[order], rhs[order]
+        case(f"gather_qqmm_{mode}_sorted", "gather_qqmm", f32, {"mode": mode, "sorted": True}, x=rows, packed=packed,
+             scales=scales, rhs=experts, unpacked=unpacked[order],
+             output=mx.gather_qqmm(rows, packed, scales, rhs_indices=experts, mode=mode, sorted_indices=True))
+
+
+def ops_random():
+    """Draws with a key: the same key gives the same values in Python and here."""
+    for name, dtype in (("float32", mx.float32), ("float16", mx.float16)):
+        seed = next(seeds)
+        case(f"gumbel_{name}", "gumbel", name, {"seed": seed, "shape": [4, 5]},
+             output=mx.random.gumbel((4, 5), dtype=dtype, key=mx.random.key(seed)))
+        seed = next(seeds)
+        case(f"truncated_normal_{name}", "truncated_normal", name,
+             {"seed": seed, "shape": [6, 5], "lower": -0.5, "upper": 1.5},
+             output=mx.random.truncated_normal(-0.5, 1.5, (6, 5), dtype=dtype, key=mx.random.key(seed)))
+    seed = next(seeds)
+    case("bernoulli", "bernoulli", "bool", {"seed": seed, "shape": [8, 8], "p": 0.3},
+         output=mx.random.bernoulli(0.3, (8, 8), key=mx.random.key(seed)))
+    seed, p = next(seeds), mx.abs(uniform((5, 6)))
+    case("bernoulli_each", "bernoulli_each", "bool", {"seed": seed}, p=p,
+         output=mx.random.bernoulli(p, key=mx.random.key(seed)))
+    for name, low, high, dtype in (("int32", -5, 20, mx.int32), ("uint8", 0, 200, mx.uint8),
+                                   ("int64", 0, 50000, mx.int64)):
+        seed = next(seeds)
+        case(f"randint_{name}", "randint", name, {"seed": seed, "shape": [6, 7], "low": low, "high": high},
+             output=mx.random.randint(low, high, (6, 7), dtype=dtype, key=mx.random.key(seed)))
+    seed = next(seeds)
+    case("permutation", "permutation", "uint32", {"seed": seed, "count": 24},
+         output=mx.random.permutation(24, key=mx.random.key(seed)))
+    seed, x = next(seeds), normal((6, 4))
+    for axis in (0, 1):
+        case(f"shuffle_axis_{axis}", "shuffle", "float32", {"seed": seed, "axis": axis}, x=x,
+             output=mx.random.permutation(x, axis=axis, key=mx.random.key(seed)))
+
+
+def ops_nn():
+    """The activations of mlx.nn beyond those of `encoders`, and the positional encodings that are
+    computed rather than learned."""
+    import mlx.nn as nn
+
+    x32 = uniform((4, 9)) * 5
+    xs = {"float32": x32, "float16": (uniform((4, 9)) * 5).astype(mx.float16),
+          "bfloat16": (uniform((4, 9)) * 5).astype(mx.bfloat16)}
+    plain = ("relu6", "mish", "hardswish", "selu", "log_sigmoid", "softsign")
+    for name, x in xs.items():
+        for fn in plain:
+            case(f"{fn}_{name}", "activation", name, {"fn": fn}, x=x, output=getattr(nn, fn)(x))
+    for name, x in xs.items():
+        for fn, number in (("leaky_relu", 0.01), ("leaky_relu", 0.2), ("elu", 1.0), ("elu", 0.7), ("celu", 1.0),
+                           ("celu", 1.6), ("softshrink", 0.5), ("softshrink", 1.25), ("hard_shrink", 0.5),
+                           ("hard_shrink", 2.0), ("step", 0.0), ("step", 1.5)):
+            case(f"{fn}_{number}_{name}", "activation_with", name, {"fn": fn, "number": number}, x=x,
+                 output=getattr(nn, fn)(x, number))
+        case(f"hard_tanh_{name}", "hard_tanh", name, {"min_val": -1.0, "max_val": 2.5}, x=x,
+             output=nn.hard_tanh(x, -1.0, 2.5))
+        for axis in (-1, 0):
+            case(f"log_softmax_axis_{axis % 2}_{name}", "along_axis", name, {"fn": "log_softmax", "axis": axis}, x=x,
+                 output=nn.log_softmax(x, axis=axis))
+            case(f"softmin_axis_{axis % 2}_{name}", "along_axis", name, {"fn": "softmin", "axis": axis}, x=x,
+                 output=nn.softmin(x, axis=axis))
+    # a large element next to small ones, where x - logsumexp(x) would lose the normalizer
+    steep = mx.array([[1000.0, 0.0, -1000.0, 999.5], [-30.0, -31.0, -29.5, -100.0]])
+    case("log_softmax_steep", "along_axis", "float32", {"fn": "log_softmax", "axis": -1}, x=steep,
+         output=nn.log_softmax(steep))
+    whole = mx.array([[-7, -1, 0, 2, 9]])
+    for fn in ("relu6", "hardswish", "softsign"):
+        case(f"{fn}_int32", "activation", "int32", {"fn": fn}, x=whole, output=getattr(nn, fn)(whole))
+    case("leaky_relu_int32", "activation_with", "int32", {"fn": "leaky_relu", "number": 0.5}, x=whole,
+         output=nn.leaky_relu(whole, 0.5))
+    for name, x in xs.items():
+        one = mx.array([0.25]).astype(x.dtype)
+        case(f"prelu_one_{name}", "prelu", name, {}, x=x, alpha=one, output=nn.prelu(x, one))
+    per_channel = mx.abs(uniform((9,)))
+    case("prelu_per_channel", "prelu", "float32", {}, x=x32, alpha=per_channel, output=nn.prelu(x32, per_channel))
+
+    positions = mx.arange(12)
+    times = mx.abs(uniform((3, 5))) * 100
+    for name, x, dims, kwargs in (
+        ("defaults", positions, 16, {}),
+        ("times", times, 32, {}),
+        ("two_dims", positions, 2, {}),
+        ("cos_first", times, 8, {"cos_first": True}),
+        ("full_turns", times, 8, {"full_turns": True, "scale": 1.0}),
+        ("frequencies", positions, 64, {"min_freq": 1e-5, "max_freq": 10.0, "scale": 0.25}),
+        ("float16_positions", times.astype(mx.float16), 8, {}),
+    ):
+        params = {"dims": dims, "min_freq": kwargs.get("min_freq", 0.0001), "max_freq": kwargs.get("max_freq", 1.0),
+                  "scale": kwargs.get("scale"), "cos_first": kwargs.get("cos_first", False),
+                  "full_turns": kwargs.get("full_turns", False)}
+        case(f"sinusoidal_{name}", "sinusoidal", "float32", params, x=x,
+             output=nn.SinusoidalPositionalEncoding(dims, **kwargs)(x))
+
+    for name, queries, keys, heads, offset, dtype in (
+        ("eight_heads", 6, 6, 8, 0, mx.float32), ("six_heads", 5, 7, 6, 0, mx.float32),
+        ("one_head", 4, 4, 1, 0, mx.float32), ("offset", 9, 9, 4, 6, mx.float32),
+        ("twelve_heads_float16", 6, 6, 12, 0, mx.float16),
+    ):
+        params = {"queries": queries, "keys": keys, "heads": heads, "offset": offset}
+        case(f"alibi_{name}", "alibi", dtype_name(dtype), params,
+             output=nn.ALiBi.create_alibi_matrix(queries, keys, heads, offset=offset, dtype=dtype))
+
 
 def encoders():
     """The operations of vision and audio encoders, the layers of mlx.nn they make up, a small ViT
@@ -867,6 +1269,7 @@ GROUPS = {
     "reference": [attention, norms, rope, softmax, quantized, gated_delta],
     "kernels": [metal_kernels],
     "moe": [moe],
+    "ops": [ops_indexing, ops_elementwise, ops_creation, ops_reductions, ops_products, ops_random, ops_nn],
     "encoders": [encoders],
     "quant": [quant],
     "moe_block": [moe_block],

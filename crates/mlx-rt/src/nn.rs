@@ -1,6 +1,7 @@
 //! The layers of vision and audio encoders that are not matrix products, as functions: the
 //! activations, the normalizations other than [`fast::rms_norm`](crate::fast::rms_norm) and
-//! [`fast::layer_norm`](crate::fast::layer_norm), pooling and upsampling.
+//! [`fast::layer_norm`](crate::fast::layer_norm), pooling and upsampling; and the positional
+//! encodings that are computed rather than learned.
 //!
 //! Each computes what the layer of the same name in MLX's Python `mlx.nn` does in inference, with
 //! the same operations in the same order, so that a model ported from Python gives the same
@@ -16,24 +17,59 @@ use crate::error::{Error, Result};
 use crate::ops::where_;
 
 thread_local! {
-    /// The compiled activations of this thread; [`Compiled`] keeps its recordings per thread.
-    static COMPILED: RefCell<HashMap<&'static str, Compiled>> = RefCell::new(HashMap::new());
+    /// The compiled activations of this thread, by name and, for those that take a number, by its
+    /// bits; [`Compiled`] keeps its recordings per thread.
+    static COMPILED: RefCell<HashMap<(&'static str, u32), Compiled>> = RefCell::new(HashMap::new());
 }
 
 /// `function` of `x`, through a [`Compiled::shapeless`] of it made once per thread: what
 /// `@partial(mx.compile, shapeless=True)` does to the Python activations. Elementwise chains like
 /// these become one kernel.
 fn compiled(name: &'static str, function: fn(&Array) -> Result<Array>, x: &Array) -> Result<Array> {
-    let compiled = COMPILED.with(|table| -> Result<Compiled> {
-        if let Some(compiled) = table.borrow().get(name) {
+    let compiled = recorded((name, 0), move || Compiled::shapeless(move |inputs| Ok(vec![function(&inputs[0])?])))?;
+    let mut outputs = compiled.call(&[x])?;
+    Ok(outputs.remove(0))
+}
+
+/// The compiled function filed under `key` on this thread, made at its first use.
+fn recorded(key: (&'static str, u32), make: impl FnOnce() -> Result<Compiled>) -> Result<Compiled> {
+    COMPILED.with(|table| {
+        if let Some(compiled) = table.borrow().get(&key) {
             return Ok(compiled.clone());
         }
-        let compiled = Compiled::shapeless(move |inputs| Ok(vec![function(&inputs[0])?]))?;
-        table.borrow_mut().insert(name, compiled.clone());
+        let compiled = make()?;
+        table.borrow_mut().insert(key, compiled.clone());
         Ok(compiled)
+    })
+}
+
+/// [`compiled`] for a function of an array and a number, such as a slope. The number is part of
+/// the recording, as a Python float is of `mx.compile`'s: a constant the kernel is built with,
+/// so that the arithmetic is Python's to the last place (a division by a constant is not compiled
+/// as a division by an input is). There is one recording per value used, as in Python; a model
+/// has a handful.
+fn compiled_with(
+    name: &'static str,
+    function: fn(&Array, f32) -> Result<Array>,
+    x: &Array,
+    number: f32,
+) -> Result<Array> {
+    let compiled = recorded((name, number.to_bits()), move || {
+        Compiled::shapeless(move |inputs| Ok(vec![function(&inputs[0], number)?]))
     })?;
     let mut outputs = compiled.call(&[x])?;
     Ok(outputs.remove(0))
+}
+
+/// `value` as the scalar Python makes of a float next to `x`: of the element type of `x` when
+/// that is a floating-point type, float32 otherwise.
+fn float_like(x: &Array, value: f32) -> Result<Array> {
+    match x.dtype() {
+        Some(Dtype::Float16 | Dtype::Bfloat16 | Dtype::Float32 | Dtype::Float64 | Dtype::Complex64) => {
+            x.scalar_like(value)
+        }
+        _ => Array::scalar(value),
+    }
 }
 
 /// The Gaussian error linear unit, exact: `x * (1 + erf(x / sqrt(2))) / 2`.
@@ -89,6 +125,150 @@ pub fn relu_squared(x: &Array) -> Result<Array> {
 /// `log(1 + exp(x))`, computed as `logaddexp(x, 0)` so that it does not overflow.
 pub fn softplus(x: &Array) -> Result<Array> {
     compiled("softplus", |x| x.logaddexp(&x.scalar_like(0.0)?), x)
+}
+
+/// `min(max(x, 0), 6)`.
+pub fn relu6(x: &Array) -> Result<Array> {
+    compiled("relu6", |x| x.maximum(&x.scalar_like(0.0)?)?.minimum(&float_like(x, 6.0)?), x)
+}
+
+/// `max(negative_slope * x, x)`; Python's default slope is 0.01.
+pub fn leaky_relu(x: &Array, negative_slope: f32) -> Result<Array> {
+    compiled_with("leaky_relu", |x, slope| float_like(x, slope)?.mul(x)?.maximum(x), x, negative_slope)
+}
+
+/// The exponential linear unit: `x` where it is positive, `alpha * (exp(x) - 1)` elsewhere;
+/// Python's default `alpha` is 1.
+pub fn elu(x: &Array, alpha: f32) -> Result<Array> {
+    compiled_with("elu", elu_of, x, alpha)
+}
+
+fn elu_of(x: &Array, alpha: f32) -> Result<Array> {
+    let below = float_like(x, alpha)?.mul(&x.exp()?.sub(&x.scalar_like(1.0)?)?)?;
+    where_(&x.gt(&x.scalar_like(0.0)?)?, x, &below)
+}
+
+/// The scaled exponential linear unit: `1.0507 * elu(x, 1.67326)`.
+pub fn selu(x: &Array) -> Result<Array> {
+    compiled("selu", |x| elu_of(x, 1.67326)?.mul(&float_like(x, 1.0507)?), x)
+}
+
+/// The continuously differentiable exponential linear unit:
+/// `max(x, 0) + alpha * (exp(min(x, 0) / alpha) - 1)`; Python's default `alpha` is 1.
+pub fn celu(x: &Array, alpha: f32) -> Result<Array> {
+    compiled_with(
+        "celu",
+        |x, alpha| {
+            let (zero, alpha) = (float_like(x, 0.0)?, float_like(x, alpha)?);
+            let below = x.minimum(&zero)?.div(&alpha)?.exp()?;
+            x.maximum(&zero)?.add(&alpha.mul(&below.sub(&below.scalar_like(1.0)?)?)?)
+        },
+        x,
+        alpha,
+    )
+}
+
+/// The parametric rectified linear unit: `max(0, x) + alpha * min(0, x)`, with `alpha` an array
+/// that broadcasts against `x`: one learned slope, or one per channel.
+pub fn prelu(x: &Array, alpha: &Array) -> Result<Array> {
+    let compiled = recorded(("prelu", 0), || {
+        Compiled::shapeless(|inputs| {
+            let (x, alpha) = (&inputs[0], &inputs[1]);
+            let zero = x.scalar_like(0.0)?;
+            Ok(vec![zero.maximum(x)?.add(&alpha.mul(&zero.minimum(x)?)?)?])
+        })
+    })?;
+    let mut outputs = compiled.call(&[x, alpha])?;
+    Ok(outputs.remove(0))
+}
+
+/// `x * tanh(softplus(x))`.
+pub fn mish(x: &Array) -> Result<Array> {
+    compiled("mish", |x| x.mul(&x.logaddexp(&x.scalar_like(0.0)?)?.tanh()?), x)
+}
+
+/// `x * min(max(x + 3, 0), 6) / 6`.
+pub fn hardswish(x: &Array) -> Result<Array> {
+    compiled(
+        "hardswish",
+        |x| {
+            let shifted = x.add(&x.scalar_like(3.0)?)?.maximum(&x.scalar_like(0.0)?)?;
+            x.mul(&shifted.minimum(&shifted.scalar_like(6.0)?)?)?.div(&x.scalar_like(6.0)?)
+        },
+        x,
+    )
+}
+
+/// `max(min(x, max_val), min_val)`; Python's defaults are -1 and 1.
+pub fn hard_tanh(x: &Array, min_val: f32, max_val: f32) -> Result<Array> {
+    x.maximum(&float_like(x, min_val)?)?.minimum(&float_like(x, max_val)?)
+}
+
+/// `x` where its magnitude is above `lambd`, 0 elsewhere; Python's default `lambd` is 0.5.
+pub fn hard_shrink(x: &Array, lambd: f32) -> Result<Array> {
+    compiled_with(
+        "hard_shrink",
+        |x, lambd| where_(&x.abs()?.gt(&float_like(x, lambd)?)?, x, &x.scalar_like(0.0)?),
+        x,
+        lambd,
+    )
+}
+
+/// `x` moved towards zero by `lambd` where its magnitude is above `lambd`, 0 elsewhere; Python's
+/// default `lambd` is 0.5.
+pub fn softshrink(x: &Array, lambd: f32) -> Result<Array> {
+    compiled_with(
+        "softshrink",
+        |x, lambd| {
+            let lambd = float_like(x, lambd)?;
+            let moved = x.sub(&x.sign()?.mul(&lambd)?)?;
+            where_(&x.abs()?.gt(&lambd)?, &moved, &moved.scalar_like(0.0)?)
+        },
+        x,
+        lambd,
+    )
+}
+
+/// `x / (1 + |x|)`.
+pub fn softsign(x: &Array) -> Result<Array> {
+    compiled(
+        "softsign",
+        |x| {
+            let magnitude = x.abs()?;
+            x.div(&magnitude.scalar_like(1.0)?.add(&magnitude)?)
+        },
+        x,
+    )
+}
+
+/// `log(sigmoid(x))`, computed as `-softplus(-x)` so that it does not overflow.
+pub fn log_sigmoid(x: &Array) -> Result<Array> {
+    compiled(
+        "log_sigmoid",
+        |x| {
+            let negated = x.neg()?;
+            negated.logaddexp(&negated.scalar_like(0.0)?)?.neg()
+        },
+        x,
+    )
+}
+
+/// The logarithm of the softmax along `axis`: `x - logsumexp(x)`, with the largest element taken
+/// off first, as Python does, so that the normalizer is not rounded away next to a large value.
+pub fn log_softmax(x: &Array, axis: i32) -> Result<Array> {
+    let shifted = x.sub(&x.max(Some(axis), true)?)?;
+    shifted.sub(&shifted.logsumexp(Some(axis), true)?)
+}
+
+/// The softmax of `-x` along `axis`.
+pub fn softmin(x: &Array, axis: i32) -> Result<Array> {
+    x.neg()?.softmax(axis)
+}
+
+/// 1 where `x` is at least `threshold` and 0 elsewhere, as int32; Python's default threshold
+/// is 0.
+pub fn step(x: &Array, threshold: f32) -> Result<Array> {
+    where_(&x.ge(&float_like(x, threshold)?)?, &Array::scalar(1i32)?, &Array::scalar(0i32)?)
 }
 
 /// The gated linear unit: `x` split in two halves `a` and `b` along `axis`, then
@@ -537,4 +717,98 @@ fn product(x: &Array, scale: &[f64], taps: impl Fn(usize, f64) -> Result<Taps>) 
             choice[d] = 0;
         }
     }
+}
+
+/// What [`sinusoidal_positional_encoding`] takes besides the positions. The defaults are those of
+/// `nn.SinusoidalPositionalEncoding` in Python.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SinusoidalOptions {
+    /// The lowest frequency: 0.0001 by default
+    pub min_freq: f64,
+    /// The highest frequency: 1 by default
+    pub max_freq: f64,
+    /// What the result is multiplied by; `sqrt(2 / dims)` when `None`
+    pub scale: Option<f64>,
+    /// `[cos, sin]` rather than `[sin, cos]`
+    pub cos_first: bool,
+    /// The frequencies multiplied by 2 pi, for positions counted in turns
+    pub full_turns: bool,
+}
+
+impl Default for SinusoidalOptions {
+    fn default() -> Self {
+        SinusoidalOptions { min_freq: 0.0001, max_freq: 1.0, scale: None, cos_first: false, full_turns: false }
+    }
+}
+
+/// Sinusoidal positional encoding: for every element of `x` (positions, or times of a diffusion
+/// step), `dims` values, the sines of the element times `dims / 2` frequencies followed by the
+/// cosines. The frequencies run geometrically from `max_freq` down to `min_freq`. The result has
+/// the shape of `x` with one more axis of length `dims` at the end, and is float32.
+///
+/// This is what `nn.SinusoidalPositionalEncoding(dims, ...)` computes in Python, without the
+/// layer: the frequencies are made anew on every call, which is a handful of operations on
+/// `dims / 2` numbers.
+pub fn sinusoidal_positional_encoding(x: &Array, dims: i32, options: &SinusoidalOptions) -> Result<Array> {
+    if dims <= 0 || dims % 2 != 0 {
+        return Err(Error::new(format!("sinusoidal positional encoding needs positive, even dims, not {dims}")));
+    }
+    let half = dims / 2;
+    let one_zero = if dims == 2 {
+        Array::from_f32(&[1.0], &[1])?
+    } else {
+        let steps = Array::arange(0.0, half as f64, 1.0, Dtype::Int32)?.div(&Array::scalar(half - 1)?)?;
+        Array::scalar(1i32)?.sub(&steps)?
+    };
+    let (low, high) = (options.min_freq.ln(), options.max_freq.ln());
+    let mut sigmas = one_zero.mul(&Array::scalar((high - low) as f32)?)?.add(&Array::scalar(low as f32)?)?.exp()?;
+    if options.full_turns {
+        sigmas = sigmas.mul(&Array::scalar((2.0 * std::f64::consts::PI) as f32)?)?;
+    }
+    let y = x.expand_dims(-1)?.mul(&sigmas)?;
+    let (cos, sin) = (y.cos()?, y.sin()?);
+    let y =
+        if options.cos_first { crate::concatenate(&[&cos, &sin], -1)? } else { crate::concatenate(&[&sin, &cos], -1)? };
+    let scale = options.scale.unwrap_or_else(|| (2.0 / dims as f64).sqrt());
+    if scale != 1.0 {
+        y.mul(&float_like(&y, scale as f32)?)
+    } else {
+        Ok(y)
+    }
+}
+
+/// The slopes of attention with linear biases (ALiBi), one per head: a geometric sequence that
+/// starts at `2^(-8 / heads)` when `heads` is a power of two, and is put together from the
+/// sequences of the neighbouring powers of two otherwise.
+fn alibi_slopes(heads: usize) -> Vec<f64> {
+    let log = (heads as f64).log2();
+    if log.fract() == 0.0 {
+        let start = 2f64.powf(-(2f64.powf(-(log - 3.0))));
+        (0..heads).map(|i| start * start.powf(i as f64)).collect()
+    } else {
+        let below = 1usize << (log.floor() as u32);
+        let mut slopes = alibi_slopes(below);
+        slopes.extend(alibi_slopes(2 * below).into_iter().step_by(2).take(heads - below));
+        slopes
+    }
+}
+
+/// The bias that attention with linear biases (ALiBi) adds to the attention scores: for every
+/// head, minus its slope times the distance between the query and the key position.
+///
+/// The result is `[1, heads, queries - offset, keys]` in `dtype`, for the query positions from
+/// `offset` up to `queries` and the key positions from 0: with a cache, `offset` is the number of
+/// positions already read and `queries` the total after this step. It is added to the scores, or
+/// to a mask given as numbers ([`fast::Mask::Array`](crate::fast::Mask)). This is
+/// `nn.ALiBi.create_alibi_matrix` in Python.
+pub fn alibi_bias(queries: i32, keys: i32, heads: i32, offset: i32, dtype: Dtype) -> Result<Array> {
+    if heads < 1 {
+        return Err(Error::new(format!("an ALiBi bias for {heads} heads")));
+    }
+    let x1 = Array::arange(offset as f64, queries as f64, 1.0, Dtype::Int32)?.reshape(&[-1, 1])?;
+    let x2 = Array::arange(0.0, keys as f64, 1.0, Dtype::Int32)?.reshape(&[1, -1])?;
+    let distance = x1.sub(&x2)?.expand_dims(0)?.expand_dims(0)?.abs()?.neg()?;
+    let slopes: Vec<f32> = alibi_slopes(heads as usize).into_iter().map(|slope| slope as f32).collect();
+    let slopes = Array::from_f32(&slopes, &[heads, 1, 1])?.astype(dtype)?;
+    distance.mul(&slopes)?.astype(dtype)
 }

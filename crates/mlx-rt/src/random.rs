@@ -73,3 +73,81 @@ pub fn categorical_samples(logits: &Array, axis: i32, count: i32, key: Option<&A
         sys::mlx_random_categorical_num_samples(res, logits.raw, axis, count, Array::raw_or_null(key), s)
     })
 }
+
+/// Values from the standard Gumbel distribution, `-log(-log(u))` for uniform `u`, of a
+/// floating-point element type. Adding them to logits and taking the largest draws from the
+/// distribution the logits describe.
+pub fn gumbel(shape: &[i32], dtype: Dtype, key: Option<&Array>) -> Result<Array> {
+    install_handler();
+    Array::build(|res, s| unsafe {
+        sys::mlx_random_gumbel(res, shape.as_ptr(), shape.len(), dtype.raw(), Array::raw_or_null(key), s)
+    })
+}
+
+/// A bool array of `shape`, each element true with probability `p`. A `p` of 1 or more gives all
+/// true, of 0 or less all false.
+pub fn bernoulli(shape: &[i32], p: f32, key: Option<&Array>) -> Result<Array> {
+    let p = Array::scalar(p)?;
+    Array::build(|res, s| unsafe {
+        sys::mlx_random_bernoulli(res, p.raw, shape.as_ptr(), shape.len(), Array::raw_or_null(key), s)
+    })
+}
+
+/// [`bernoulli`] with a probability per element: a bool array in the shape of `p`, a
+/// floating-point array, each element true with the probability at its position.
+pub fn bernoulli_each(p: &Array, key: Option<&Array>) -> Result<Array> {
+    let shape = p.shape();
+    Array::build(|res, s| unsafe {
+        sys::mlx_random_bernoulli(res, p.raw, shape.as_ptr(), shape.len(), Array::raw_or_null(key), s)
+    })
+}
+
+/// Integers spread evenly from `low` up to but not including `high`, of an integer element type.
+/// MLX draws them as float32 values rounded down, so ranges wider than 2^24 are not covered
+/// evenly.
+pub fn randint(shape: &[i32], dtype: Dtype, low: i32, high: i32, key: Option<&Array>) -> Result<Array> {
+    let low = Array::scalar(low)?;
+    let high = Array::scalar(high)?;
+    Array::build(|res, s| unsafe {
+        sys::mlx_random_randint(
+            res,
+            low.raw,
+            high.raw,
+            shape.as_ptr(),
+            shape.len(),
+            dtype.raw(),
+            Array::raw_or_null(key),
+            s,
+        )
+    })
+}
+
+/// The numbers `0..count` in a random order, as uint32.
+pub fn permutation(count: i32, key: Option<&Array>) -> Result<Array> {
+    install_handler();
+    Array::build(|res, s| unsafe { sys::mlx_random_permutation_arange(res, count, Array::raw_or_null(key), s) })
+}
+
+/// The entries of `x` along `axis` in a random order: `x.take(permutation(n), axis)`.
+pub fn shuffle(x: &Array, axis: i32, key: Option<&Array>) -> Result<Array> {
+    Array::build(|res, s| unsafe { sys::mlx_random_permutation(res, x.raw, axis, Array::raw_or_null(key), s) })
+}
+
+/// Values from the standard normal distribution cut to the range from `lower` to `upper`, of a
+/// floating-point element type: no value falls outside, and inside the density keeps its shape.
+pub fn truncated_normal(shape: &[i32], dtype: Dtype, lower: f32, upper: f32, key: Option<&Array>) -> Result<Array> {
+    let lower = Array::scalar(lower)?;
+    let upper = Array::scalar(upper)?;
+    Array::build(|res, s| unsafe {
+        sys::mlx_random_truncated_normal(
+            res,
+            lower.raw,
+            upper.raw,
+            shape.as_ptr(),
+            shape.len(),
+            dtype.raw(),
+            Array::raw_or_null(key),
+            s,
+        )
+    })
+}
