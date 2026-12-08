@@ -1256,16 +1256,33 @@ by 10's upgrade job).
     mark; on critical, `Background` sequences are preempted too. MLX's own limits stay what they
     are, one for the process (milestone 3).
   - **Disk tier, optional.** Given a directory, named blocks that leave memory are written there
-    rather than dropped, and found there by name. On the worker a block is evaluated and its bytes
-    copied out (a `Vec<u8>` is `Send`); a thread of the store writes the file, one safetensors file
-    per block holding all layers, with the model fingerprint and a checksum in the metadata. Read
-    back: the store's thread reads into page-aligned memory, and the worker wraps it with
-    `Array::from_external` (no copy, milestone 6) and scatters it into the pool; the request waits
-    as a `Step::Wait` meanwhile, and other sequences step. A file that fails its checksum or
-    fingerprint is a miss. The directory has a size limit, LRU by last use, and an index rebuilt
-    from the files at start. Prompts become files on disk, so the tier is off unless a directory
-    is given, and a caller who needs the files sealed gives a `BlockCodec` that transforms the
-    bytes on their way out and in; the library chooses no key.
+    rather than dropped, and found there by name: on every way out of memory (taken by an
+    allocation, given back for the prefix-cache limit, the snapshot limit or the budget, or
+    still cached when the batcher ends). A step does not copy a block's bytes to the host and
+    never waits for the disk: on the worker the blocks that leave are gathered out of the pools
+    into a buffer of their own on the GPU (the pools go on being written), and a thread of the
+    store reads the bytes where MLX keeps them, checksums them and writes the files; snapshots
+    are lent as they are. The memory on its way to the files is counted in the budget and bounded
+    (`spill_limit`, 1 GiB by default): what leaves memory beyond it is dropped unwritten, as
+    without a tier, the heads of prefixes written first. Two safetensors files per block at most,
+    `<name>.block.safetensors` with every layer's keys and values and, where a snapshot of the
+    state was kept at the block's end, `<name>.snapshot.safetensors` with the state alone; each
+    has the model fingerprint, the version of the format and a checksum in its metadata. Read
+    back: before a request starts, the batcher takes a block for each block its prefix lacks in
+    memory (the pools grow for them as for a running request), and reads only what got one, as
+    far as the request can resume: for a model with state, as far as the last block with a
+    snapshot, and that one snapshot. The snapshots on the way stay in their files; a later
+    request that shares less of the prompt finds the blocks in memory and reads the one snapshot
+    it resumes from. The store's thread reads into page-aligned memory, and the worker wraps it
+    with `Array::from_external` (no copy, milestone 6) and scatters it into the pool in one write
+    per layer; the request waits as a `Step::Wait` meanwhile, and other sequences step. A file
+    that fails its checksum or fingerprint, or that another version of the format wrote, is a
+    miss (the first version's files are removed when the directory is opened). A request that
+    comes while its prefix is still on its way to the files does not find it. The directory has
+    a size limit, LRU by last use, a snapshot going with its block, and an index rebuilt from the
+    files at start. Prompts become files on disk, so the tier is off unless a directory is given
+    (`--disk-cache` in `examples/serve`), and a caller who needs the files sealed gives a
+    `BlockCodec` that transforms the bytes on their way out and in; the library chooses no key.
 
 - What a model implements:
 
