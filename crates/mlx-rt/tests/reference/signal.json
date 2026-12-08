@@ -467,6 +467,16 @@
         "hop_length": 16,
         "length": 450
       }
+    },
+    {
+      "name": "log_power",
+      "op": "log_power",
+      "dtype": "float32",
+      "params": {
+        "n_fft": 64,
+        "hop_length": 16,
+        "floor": 1.0
+      }
     }
   ]
 }

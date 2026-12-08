@@ -1054,7 +1054,8 @@ def audio_front_end():
 
 def signal():
     """Fourier transforms over several axes, shifts, frequencies, MLX's windows, and the short-time
-    transform and its inverse (`mx.fft.stft`, `mx.fft.istft`). Complex results as their real and
+    transform and its inverse (`mx.fft.stft`, `mx.fft.istft`), and the logarithm of a
+    short-time transform's power as an audio front end takes it. Complex results as their real and
     imaginary parts.
 
     The transforms are computed on the CPU, as the products of the other groups are: what the
@@ -1142,6 +1143,16 @@ def signal():
                 params["length"] = length
             roles = {} if window is None else {"window": window}
             case(name, "stft", f32, params, x=x, real=mx.real(spectrum), imag=mx.imag(spectrum), back=back, **roles)
+
+        # the front end of an audio encoder up to its mel filters: the power of the short-time
+        # transform and its logarithm, above a floor that leaves out the bins whose power is
+        # mostly rounding
+        x = uniform((800,))
+        spectrum = mx.fft.stft(x, n_fft=64, hop_length=16, window=hann)
+        power = mx.square(mx.real(spectrum)) + mx.square(mx.imag(spectrum))
+        floor = 1.0
+        case("log_power", "log_power", f32, {"n_fft": 64, "hop_length": 16, "floor": floor}, x=x, window=hann,
+             output=mx.log10(mx.maximum(power, floor)))
 
 
 def host():

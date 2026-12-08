@@ -248,6 +248,33 @@ fn the_inverse_short_time_transform_gives_the_signal_back() {
     assert_eq!(fft::stft(&batch, &frames).unwrap().shape(), vec![2, 3, 33, 13]);
 }
 
+/// The logarithm of sums of two squares of the transform's values, where they are 1 or more.
+const LOG_POWER: f32 = 1e-4;
+
+#[test]
+fn the_log_power_of_a_short_time_transform_matches_python() {
+    let reference = reference();
+    let case = &reference.cases("log_power")[0];
+    let (x, window) = (case.array("x"), case.array("window"));
+    let frames = frames(case, Some(window));
+    let floor = Array::scalar(case.float("floor")).unwrap();
+    let chain = || -> mlx_rt::Result<Array> {
+        let spectrum = fft::stft(x, &frames)?;
+        let power = spectrum.real()?.square()?.add(&spectrum.imag()?.square()?)?;
+        power.maximum(&floor)?.log10()
+    };
+    let log_power = chain().unwrap();
+    // 800 samples padded by 32 at each end, in frames of 64 every 16
+    assert_eq!(log_power.shape(), vec![33, 51]);
+    assert_eq!(log_power.dtype(), Some(Dtype::Float32));
+    case.compare("output", &log_power, LOG_POWER);
+    // and on the CPU, where the reference was computed
+    if mlx_rt::cpu::available() {
+        let log_power = mlx_rt::on_cpu(chain).unwrap();
+        case.compare("output", &log_power, 1e-6);
+    }
+}
+
 #[test]
 fn short_time_transforms_check_their_arguments() {
     let x = Array::zeros(&[100], Dtype::Float32).unwrap();
