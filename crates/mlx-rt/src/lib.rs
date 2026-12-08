@@ -64,6 +64,10 @@
 //! ([`gather_mm`] and [`gather_qmm`] underneath), and [`fast::MetalKernel`] runs a kernel of one's
 //! own.
 //!
+//! For a table too large to hold in memory of which a model reads a few rows at a time:
+//! [`StoredArrays`] and [`RowTable`] read chosen rows of an array, plain or quantized, from its
+//! safetensors file.
+//!
 //! For serving many sequences of a model at once: [`serve`] has a KV cache in blocks shared
 //! between sequences with a common prefix, and attention that reads it.
 //!
@@ -108,6 +112,7 @@ mod quant;
 pub mod random;
 pub mod serve;
 mod shape;
+mod table;
 mod wait;
 mod worker;
 
@@ -129,6 +134,7 @@ pub use params::{Parameters, Params, QuantizationConfig};
 pub use prefill::{ChunkSize, Chunker, Prefill};
 pub use quant::{dequantize, gather_qmm, gather_qqmm, qqmm, quantize, quantized_matmul, Quantization};
 pub use shape::{broadcast_arrays, concatenate, stack, Pad};
+pub use table::{RowTable, Rows, StoredArrays};
 pub use wait::{Wait, Waker};
 pub use worker::{
     Cx, Owned, Priority, Ref, RefMut, Step, Task, TaskControl, TaskMemory, Ticket, Worker, WorkerOptions,

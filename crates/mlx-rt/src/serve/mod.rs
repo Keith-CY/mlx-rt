@@ -18,6 +18,10 @@
 //!   token over its own sequence: decoding sequences through [`paged_attention`], a Metal kernel
 //!   that reads the blocks through the tables; prompt chunks by gathering their blocks and MLX's
 //!   fused attention.
+//! - [`CacheView::attend_selected`] and [`LayerCache::Rows`], for architectures whose queries
+//!   read a chosen subset of their sequence's positions: attention over the positions a model
+//!   lists per query, and rows of the model's own kept in the blocks beside the keys and values
+//!   (what it picks the positions by).
 mod batcher;
 mod blocks;
 mod budget;
@@ -32,7 +36,7 @@ pub use batcher::{
     PromptShare, Request,
 };
 pub use budget::{Account, Grant, Level, MemoryBudget, Pressure, PressureWatch, Reclaim};
-pub use cache::{Attend, Batch, BatchSequence, CacheView, LayerCache, PagedCache, Span};
+pub use cache::{Attend, Batch, BatchSequence, CacheView, LayerCache, PagedCache, Selected, SelectedRead, Span};
 pub use disk::{BlockCodec, DiskTier};
 pub use name::{BlockName, NameKeys};
 pub use paged::{

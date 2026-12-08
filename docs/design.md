@@ -826,7 +826,7 @@ Today the library has what a dense decoder-only text model needs (milestone 2 an
 found missing): about 75 of mlx-c's 267 operation functions and 5 of its fast functions. Mixture-of-
 experts models, vision-language models and audio models need more, and some of what they need is
 not an operation at all but a kernel that the model's authors wrote themselves, as mlx-lm did for
-the gated delta recurrence. This milestone has four parts.
+the gated delta recurrence. This milestone has five parts.
 
 **8a. Custom Metal kernels from Rust.**
 
@@ -993,8 +993,10 @@ the gated delta recurrence. This milestone has four parts.
   - A toy layer of mlx-lm's `SwitchGLU` (8 experts, 2 per token, plain and 4- and 8-bit, 4 tokens
     unsorted and 40 sorted) matches mlx-lm to 2e-7.
   - Sorted against unsorted, at the shapes of Qwen3-30B-A3B's 4-bit conversion (128 experts of
-    2048 to 768 to 2048, 8 per token, routing included, bfloat16; median per evaluated call;
-    `crates/mlx-rt/examples/moe_bench.rs`; Apple M6, 32 GB):
+    2048 to 768 to 2048, 8 per token, bfloat16; the median of evaluated calls of the whole
+    layer: the routing, the sorting in the sorted column, the products and the weighted sum;
+    `crates/mlx-rt/examples/moe_bench.rs`; Apple M6, 32 GB; MLX built for macOS 14.0, the
+    default, so without its kernels for the GPU's neural accelerators):
 
     | Tokens | Unsorted | Sorted |
     |---|---|---|
@@ -1009,6 +1011,76 @@ the gated delta recurrence. This milestone has four parts.
     GPU class has been measured so far. Whether public checkpoints have expert layouts that
     `Params` cannot read (one tensor per expert, fused gate and up projections) is still open:
     checkpoints converted by mlx-lm keep the experts stacked, which `SwitchLinear::load` reads.
+  - Other packings. Mixed-precision conversions of large checkpoints pack their layers
+    differently from one another: 3 bits for the stacks of experts, 4 to 8 bits for the layers
+    that need more, groups of 32 and 128 beside the usual 64, each layer's packing an entry of its
+    own in `config.json`. MLX packs 1 to 6 and 8 bits in groups of 32, 64 and 128, and the
+    library passes all of them through; until then its tests had 4 and 8 bits in groups of 64.
+    Now `quantize`, `dequantize`, `quantized_matmul`, `gather_qmm` (sorted and not), `Linear` and
+    `Embedding` (rows, and the table as a head) are compared with Python MLX's `QuantizedLinear`
+    and `QuantizedEmbedding` at (bits, group size) (3, 64), (5, 64), (6, 64), (4, 32), (8, 128),
+    (2, 128), (1, 32), (3, 32) and (6, 128), two of them in bfloat16 as well (the `quant` group of
+    `tools/make_reference.py`, `tests/quant.rs`); every one of the 21 pairs MLX packs goes through
+    a round trip against the unpacked matrix; and a model directory whose `config.json` has a
+    default and six entries of other packings is read layer by layer (`tests/params.rs`). Nothing
+    in the library had to change. Float32 products agree with the CPU's to 2.3e-5 on sums of up
+    to 256 products; the packed integers are equal. In bfloat16, unpacking on the GPU and on the
+    CPU differ by one unit in the last place on some elements (1.6e-2 at values of 2 to 4).
+  - A block at a large checkpoint's shapes: 256 experts of 2048 to 512 to 2048 features in 3
+    bits, 8 per token, with a shared expert in 8 bits in groups of 128 behind a sigmoid gate and a
+    plain router, against mlx-lm's `Qwen2MoeSparseMoeBlock` (the `moe_block` group,
+    `tests/moe.rs`); three sequences of eight tokens and three of one, in float32 and bfloat16,
+    each with its pairs sorted by expert and unsorted. The weights (300 MB packed) are not
+    stored: both sides make them from a formula in integer operations that wrap, and the test
+    first checks samples of the formula against the reference's. The block is assembled in the
+    test, read by path with each layer's packing from a `config.json` entry. The 27 tokens are
+    the first of a pool of 1024 made by the formula whose 8th router score is an eighth of itself
+    or more above the 9th, in float32 and in bfloat16 alike; the generator asserts it for each of
+    the four cases (the smallest gaps: 0.128 and 0.127 in float32, 0.127 and 0.132 in bfloat16).
+    Without that choice a reference is not one: among 256 scores of 8 bits of precision the 8th
+    and 9th of a token are often equal or a unit in the last place apart (a first version of this
+    reference had such a token), and which experts a partition then takes is an accident of the
+    implementation. The test routes on its own and gets the reference's 8 experts for every token
+    in both types, with scores within 1.2e-8 in float32 and 9.8e-4 in bfloat16 (one unit in the
+    last place of the largest); outputs of up to 13 within 5.7e-6 of the CPU's in float32 and
+    9.4e-2 in bfloat16 (three units in the last place at 4 to 8). Sorted and unsorted give the
+    same bits. Nothing in the `moe` module had to change.
+  - Sorted against unsorted at those shapes (`moe_bench` prints both checkpoints' shapes now
+    and times what it timed before; three runs, the range of their medians; Apple M6, 32 GB;
+    built with `MACOSX_DEPLOYMENT_TARGET=26.2`, so with MLX's kernels for the GPU's neural
+    accelerators, which the build of the table above is without):
+
+    | Tokens | 128 experts, 4 bits: unsorted | sorted | 256 experts, 3 bits: unsorted | sorted |
+    |---|---|---|---|---|
+    | 1 | 0.300 to 0.308 ms | 0.314 to 0.325 ms | 0.212 to 0.228 ms | 0.237 to 0.243 ms |
+    | 8 | 1.26 to 1.27 ms | 1.14 to 1.15 ms | 0.750 to 0.752 ms | 0.724 to 0.730 ms |
+    | 32 | 4.41 to 4.47 ms | 2.82 to 2.84 ms | 2.48 to 2.49 ms | 1.94 to 1.95 ms |
+    | 128 | 17.4 to 17.6 ms | 3.60 to 3.67 ms | 9.61 to 9.68 ms | 3.90 ms |
+    | 512 | 69.8 to 70.3 ms | 5.99 to 6.01 ms | 37.8 to 37.9 ms | 5.50 to 5.51 ms |
+    | 2048 | 281 ms | 15.4 ms | 152 ms | 12.8 to 13.0 ms |
+
+    Sorting wins from 8 tokens at both.
+
+    The 128-expert columns are the layer of the first table, and their sorted times are shorter
+    than that table's from 128 tokens: two thirds of it there, a third at 2048 tokens (15.4 ms
+    against 42.9). The build is the whole difference. When the first table was measured MLX was
+    always built for macOS 14.0; what the example times, the `moe` module and the revision of
+    MLX are the same for both tables. `moe_bench` of the revision before this work and of this
+    one, each built both ways, the four programs in turns three times in one session with
+    nothing else computing (the sorted column of the 128-expert layer, the range of the three
+    medians):
+
+    | Tokens | Before, built for 14.0 | Before, for 26.2 | Now, built for 14.0 | Now, for 26.2 |
+    |---|---|---|---|---|
+    | 32 | 2.82 to 2.83 ms | 2.81 to 2.84 ms | 2.82 to 2.83 ms | 2.82 to 2.84 ms |
+    | 128 | 5.16 to 5.18 ms | 3.53 to 3.61 ms | 5.17 to 5.18 ms | 3.50 to 3.56 ms |
+    | 512 | 12.5 ms | 5.89 to 6.02 ms | 12.5 ms | 5.87 to 5.92 ms |
+    | 2048 | 42.9 to 43.0 ms | 15.2 ms | 42.9 to 43.0 ms | 15.2 to 15.3 ms |
+
+    Unsorted, 2048 tokens take 278 to 284 ms in all four: in this layer the kernels for the
+    neural accelerators change the sorted products only, and only from about a hundred tokens.
+    The 256-expert layer built for 14.0: sorted 6.71 to 6.73 ms at 128 tokens, 10.3 ms at 512
+    and 32.4 ms at 2048, its other times as in the table.
 
 **8c. What vision and audio encoders need.**
 
@@ -1135,7 +1207,7 @@ planned; "later" is missing and wanted, with no milestone yet.
 | Transforms | `eval`, `eval_all`, `async_eval`, `Compiled` (and shapeless) | | `grad`, `vjp`, `jvp`, `vmap`, custom functions (training); `exportFunction`/`importFunction` until there is a case for loading graphs exported from Python |
 | Devices and streams | a GPU stream per thread, `synchronize` | a CPU stream for a step's small host-side work (later) | a process-wide default device or stream (Swift's `Device.withDefaultDevice` is scoped; Rust gets the same from `Worker`) |
 | Memory | all of `memory.h`, `held`, `recommended_working_set` | a memory budget across models and caches (9; Swift's `WiredMemoryManager` covers the wired limit only) | |
-| Input and output | safetensors load and save | metadata on save and load (9's disk tier) | GGUF (MLX built without it; checkpoints in safetensors), `.npy` |
+| Input and output | safetensors load and save; chosen rows of a stored array read from its file (8e) | metadata on save and load (9's disk tier) | GGUF (MLX built without it; checkpoints in safetensors), `.npy` |
 | Metal | | `start_capture`/`stop_capture` for GPU traces (later, debugging aid); the shader library from memory (10) | |
 | Distributed | | | All of it for now: one machine. Revisited after 11 |
 
@@ -1150,6 +1222,56 @@ followed, each checked against the Python MLX of the pinned version (the `ops` g
 What is left first is milestone 9's paged attention kernel. No item that Swift has and this library deliberately leaves out is needed to run a model
 forward; all are training, modules, or process-wide state. Size of 8d: S (the table, kept current
 by 10's upgrade job).
+
+**8e. Rows of a table that stays on disk.**
+
+- Goal. Some models have a table of many gigabytes of which a token uses a few rows (an embedding
+  addressed by hashes, for one). Loading it costs its size in memory for the sake of a few
+  kilobytes per step. The library reads chosen rows from the safetensors file instead; which rows,
+  and what is done with them, is the model's.
+- API (`crates/mlx-rt/src/table.rs`). `StoredArrays::open(files)` or `::from_dir(dir)` reads the
+  headers and nothing else: names, element types, shapes, places, checked against the files' sizes.
+  `stored.table(&[names])` is a table of plain rows; `stored.quantized_table(&[paths], scheme)` one
+  of quantized rows (`weight`, `scales` and `biases` of each path, checked against the scheme as
+  `Linear::load` checks a layer). Several names are a table stored in parts, the rows numbered
+  through them. `RowTable::read(&[u64])` gives `Rows`, the bytes of the rows asked for in the order
+  asked; `Rows::unpack` gives one array (quantized rows unpacked by MLX), `Rows::arrays` the packed
+  elements, scales and biases as a small quantized table, `Rows::embedding` an `Embedding` of them;
+  `RowTable::take` is `read` and `unpack`. A row is an index along the first axis, so the matrices
+  of a stack of experts are rows too. Failures are `Err`: a name the files do not have, arrays that
+  are not rows of one table or not packed as the scheme says, a row past the end, a read that
+  fails. There is no state outside the values: nothing is cached or read ahead by the library.
+- Threads. `StoredArrays`, `RowTable` and `Rows` hold no MLX array and are `Send` and `Sync`;
+  reads are `pread`, which keeps no position, so several threads read one table at once. Turning
+  `Rows` into arrays belongs to the thread that computes.
+- Cost. A call sorts its rows by place and reads each distinct row once, rows within 4 KiB of each
+  other in one read: one `pread` per row and stored array, three for a quantized row with biases.
+  `with_readers(n)` shares a call's reads among up to `n` threads (one for every 8 reads at
+  least), which helps where the rows are not in the file cache.
+- Measured (`crates/mlx-rt/examples/rows_bench.rs`; Apple M6, 32 GB, internal SSD): a table of
+  6.00 GiB, 80.5 million rows of 128 features in 4 bits in groups of 32 (80 bytes a row) in 16
+  parts, 16 random rows per token. Cold means the file was put out of the file cache before the
+  call (`msync` with `MS_INVALIDATE`; `mincore` then reported 0 % of it resident every time);
+  cached means the same rows read a second time. Two runs of three sets of rows each, the range
+  of the six:
+
+  | Tokens (rows) | Cold, 1 reader | Cold, 4 readers | Cold, 16 readers | Cached, 1 reader | Cached, 16 readers | Unpacking |
+  |---|---|---|---|---|---|---|
+  | 1 (16) | 7.6 to 7.7 ms | 1.0 to 3.4 ms | 3.1 ms | 0.015 to 0.021 ms | 0.055 to 0.068 ms | 0.32 to 0.44 ms |
+  | 16 (256) | 49 to 52 ms | 13.6 to 15.5 ms | 7.1 to 7.2 ms | 0.22 ms | 0.53 to 0.60 ms | 0.23 to 0.48 ms |
+  | 256 (4096) | 746 to 766 ms | 195 to 202 ms | 71 to 72 ms | 3.8 to 4.8 ms | 8.9 to 9.4 ms | 0.34 to 0.78 ms |
+  | 4096 (65536) | 7.35 to 7.84 s | 1.99 to 2.03 s | 0.70 s | 65 to 66 ms | 123 to 125 ms | 0.75 to 1.56 ms |
+
+  Cold, one reader reads 2 100 to 8 900 rows a second and 16 readers up to 94 000; from the file
+  cache one reader reads 0.76 to 1.18 million rows a second. An earlier run of the same
+  single-reader path gave 3.2 to 7.5 ms for one token's 16 cold rows, so that cell varies more
+  between runs than within one. More readers make cached reads slower: 3 times for one token
+  (the threads cost more than the reads) and 2 to 2.5 times for more, so the number of readers
+  is the caller's choice and 1 is the default. Unpacking is one MLX evaluation and does not
+  depend on where the rows came from (its column is the range over all the runs' 18 calls).
+- Not covered: writing; a table whose rows are not along the first axis; file systems and disks
+  other than this one; memory pressure, under which the file cache keeps fewer rows; rows read
+  ahead or kept by the library (a model that wants its frequent rows resident keeps them itself).
 
 ### 9. Serving runtime: continuous batching and KV/memory
 
@@ -1361,6 +1483,177 @@ by 10's upgrade job).
   `slice_update_memory.rs`); the paged decode kernel against MLX's attention on a gathered cache.
   Real Mac: throughput and latency at 1 to 16 sequences, block sizes, the mixed forward against
   two, memory pressure with other programs running (11). Size: L.
+
+**9a. Attention over selected positions, and rows kept beside the keys.**
+
+- Goals. Some architectures do not let a query attend to every earlier position once the context
+  is long. A small scorer picks, per query, a bounded set of positions (in public models: the
+  best-scoring blocks of a few tokens, plus the query's own unfinished block) and attention reads
+  only those; `mlx_lm/kernels/sparse_attention.py` (MIT) names three such families. Two things
+  are missing in the cache layer for a model of that kind to be served, and both are free of any
+  architecture:
+  1. *Rows kept with the blocks.* The scorer keeps a little data per position or per group of
+     positions (a compressed key per group, say). It has to live where the keys and values live:
+     found again with a shared prefix, written to the disk tier and read back with its block,
+     moved when the pools shrink, counted in the block's bytes.
+  2. *Attention with a selection.* `CacheView::attend` with, per query, the positions it may
+     read, for a step that mixes decoding sequences and prompt chunks.
+  What the scorer computes, how it picks, and when a selection is worth making are the model's.
+- API.
+
+  ```rust
+  pub enum LayerCache {
+      Attention { .. }, State { .. }, None,        // as before
+      /// One row of `shape` per `every` positions, kept in the blocks
+      Rows { shape: Vec<i32>, dtype: Dtype, every: i32 },
+  }
+  impl CacheView<'_> {
+      /// rows [tokens, ...shape] of the step's tokens (a layer with `every` 1)
+      pub fn set_rows(&mut self, layer: usize, rows: &Array) -> Result<()>;
+      /// rows [n, ...shape] of one span's sequence from its row `first` on
+      pub fn set_rows_of(&mut self, layer: usize, span: usize, first: i32, rows: &Array) -> Result<()>;
+      /// rows `range` of one span's sequence, [n, ...shape], those written in this step included
+      pub fn rows(&self, layer: usize, span: usize, range: Range<i32>) -> Result<Array>;
+      /// `attend`, each token reading only the positions of its row of `selected.positions`
+      pub fn attend_selected(&mut self, layer: usize, queries: &Array, keys: &Array, values: &Array,
+                             o: &Attend<'_>, selected: &Selected<'_>) -> Result<Array>;
+  }
+  pub struct Selected<'a> {
+      /// int32 [tokens, width]: positions in the token's own sequence; negative entries are none
+      pub positions: &'a Array,
+      pub read: SelectedRead,       // Auto, Gather or Mask
+  }
+  ```
+
+  A model declares a `Rows` layer as one more entry of `BatchModel::layers`, at an index of its
+  own choosing (the entries are the model's numbering, not the network's). Row `r` of a sequence
+  belongs to positions `r * every` to `(r + 1) * every - 1` and lies in the block of those
+  positions, so `every` has to divide the block size; the pool is
+  `[blocks, block_size / every, ...shape]`. Only full blocks are shared and a prefix is resumed
+  at a block boundary, so the rows of a shared block are complete, provided the model writes a
+  group's row in the step that reads the group's last position, and provided a row depends on
+  nothing but the tokens before the end of its group (the rule the keys and values already
+  follow).
+
+  The selection is an array, not host data: it comes out of a top-k on the GPU and is not read
+  back. Each row lists positions of the token's own sequence, in any order, each at most once
+  and none after the token itself; the rows are padded with negative entries to a common width.
+  The library does not check this (the array is not evaluated when the step is built); a
+  position listed twice counts twice when rows are gathered.
+- What reads the selection. Two ways, chosen per span:
+  - *Gather*: the selected rows of keys and of values are gathered out of the pools through the
+    block table (`[queries, width]` blocks and offsets), each query becomes a batch entry of
+    MLX's fused attention with a mask for its padding. The cost is `queries * width` rows,
+    whatever the context: the way for a decoding step once the context exceeds the width.
+  - *Mask*: the span's blocks are gathered into contiguous keys as `attend` does, and the
+    selection becomes a boolean mask `[queries, context]`. The cost is that of dense attention,
+    so nothing is saved, but nothing is gathered per query: the way for a prompt chunk, where
+    `queries * width` rows of keys and values would be several GiB.
+  `SelectedRead::Auto` picks between them from the sizes; the rule is fixed by measurement (see
+  Done). Decoding sequences with a selection do not go through the paged kernel: its point is to
+  read every key of a sequence through the table, and a selection is a gather already.
+- Reading and writing rows in one step. Like the keys, a pool of rows is replaced by the result
+  of a scatter into it, in place when nothing else holds the pool: a step writes its rows first
+  and reads afterwards (`rows` gives the rows just written too). A pool is computed when
+  something of the step reads it, or with the other pools at the end of a step; in the steps
+  the batcher sends ahead of their tokens only the state is evaluated, so a model whose step
+  writes rows that nothing of the step reads lets the writes queue up until the next step that
+  is not sent ahead.
+- What the paged cache, the snapshots and the disk tier carry. The pools of a `Rows` layer are
+  block arrays like the keys and values: `read_block(s)`, `write_block(s)`, `grow`, `shrink`,
+  `bytes_per_block`, `arrays` and `layer_arrays` include them, in the order of the layers. The
+  batcher and the disk tier move blocks as lists of arrays and need no change: a block's file
+  has the rows as further tensors, a file written by a model with another layout fails the
+  shape check on install and is a miss (the model's fingerprint names the layout already).
+  Snapshots are the per-sequence state of `State` layers and are untouched; rows are per
+  position and are never in a snapshot.
+- Left out, on purpose.
+  - Any scoring rule, the grouping of positions, the choice of k: the model's.
+  - A selection together with a sliding window, a soft cap, sinks or bidirectional spans:
+    `attend_selected` is an error for a layer or options that have one. No public model
+    combines them.
+  - A kernel that reads selected rows straight from the pools for a whole prompt chunk (what
+    mlx-lm's `indexed_attention` does on a contiguous cache). Without it a prompt chunk with a
+    selection costs what dense attention costs; with it, less. It needs the paged kernel's
+    table lookup inside a per-query loop and is its own piece of work, to be measured against
+    the mask.
+  - Reading blocks from the disk tier on demand in the middle of a sequence (keys of old
+    blocks left on disk until a selection asks for them). The selection is known only inside
+    the layer that reads it, with no step in between to wait on the disk.
+  - Rows whose shape changes with the sequence, and rows that are not a function of the prefix.
+  - A step in which some sequences select and others do not: `attend_selected` takes a row for
+    every token. A sequence still short enough to read everything lists everything, and is
+    then read under a mask without the paged kernel (slower than `attend`, see the table).
+- Tests. `crates/mlx-rt/tests/selected.rs`, on the cache alone: steps that mix prompt chunks and
+  decoding sequences, each token with a selection of its own (random positions in no order,
+  padding in front or behind, rows of one entry), against attention written out in float32
+  under the mask the selection stands for, gathered, masked and as `Auto` picks, plain and with
+  keys and values packed in 8 bits; every position selected against `attend`; a chunk whose
+  gathered rows take several calls; rows per position and per group written, read back inside
+  and across blocks, read and written with their blocks, kept when the pools grow and shrink;
+  what is refused. `crates/mlx-rt/tests/selected_batcher.rs`, in the batcher: a model whose
+  next token is right only if every key, value and row of its sequence is where it belongs,
+  with sequences joining and leaving, a prefix found again with its rows, blocks that leave
+  memory for the disk tier and come back in the same batcher and in a later one, and blocks
+  written by a model with other rows not installed.
+- Done. As sketched. What was learned:
+  - The batcher and the disk tier needed no change, and no file format changed: a block's file
+    lists its arrays, and the rows are more of them.
+  - Gather against mask, one layer of 16 query heads and 2 key heads of 256 in bfloat16, blocks
+    of 32, every query listing 2051 positions (512 groups of four and its own group), the
+    writing of the step's keys and values included; the range of three runs of
+    `crates/mlx-rt/examples/selected_bench.rs`, each the median of 50 steps (10 for chunks), in
+    ms, Apple M6, 32 GB:
+
+    | Sequences x tokens | Context | `attend`, every position | Selected, gathered | Selected, masked |
+    |---|---|---|---|---|
+    | 1 x 1 | 1024 | 0.21–0.46 | 0.31–0.36 | 0.21–0.28 |
+    | 1 x 1 | 4096 | 0.28–0.32 | 0.32–0.41 | 0.39–0.57 |
+    | 1 x 1 | 16384 | 0.63–0.73 | 0.31–0.34 | 1.23–1.91 |
+    | 1 x 1 | 65536 | 1.98–2.25 | 0.30–0.37 | 5.07–7.10 |
+    | 8 x 1 | 1024 | 0.39–0.44 | 1.95–2.54 | 0.92–1.40 |
+    | 8 x 1 | 4096 | 1.11–1.20 | 2.24–3.11 | 2.50–3.58 |
+    | 8 x 1 | 16384 | 3.80–4.08 | 2.65–3.13 | 13.3–13.5 |
+    | 8 x 1 | 65536 | 16.1–16.6 | 2.49–3.37 | 54.5–55.0 |
+    | 1 x 32 | 4096 | 1.56–2.09 | 8.92–14.5 | 1.73–1.94 |
+    | 1 x 32 | 16384 | 6.56–7.58 | 12.2–13.2 | 7.07–7.44 |
+    | 1 x 32 | 65536 | 26.2–30.3 | 10.7–11.6 | 27.2–28.1 |
+    | 1 x 256 | 4096 | 6.85–7.13 | 91.3–103 | 6.30–7.41 |
+    | 1 x 256 | 16384 | 24.0–24.3 | 101–105 | 23.4–25.3 |
+    | 1 x 256 | 65536 | 92.0–95.2 | 66.8–91.9 | 78.7–95.8 |
+    | 1 x 1024 | 16384 | 76.9–89.8 | not run: 4.0 GiB of rows | 77.7–92.6 |
+    | 1 x 1024 | 65536 | 297–355 | not run | 300–356 |
+
+    Gathering costs about 0.3 ms per query whatever the context and however many queries there
+    are (it is bound by copying the rows: 2051 rows of 2 KiB of keys and as many of values per
+    query). The mask costs what `attend` costs for a chunk, and more than the paged kernel for
+    a decoding sequence, since the blocks are gathered per sequence. So gathering is right for
+    decoding from a context of about 3000 positions on (against the mask), and it beats
+    reading every position with the paged kernel from 5000 to 11000 on (1 and 8 sequences); for
+    a chunk of 32 tokens from about 25000 on, for a chunk of hundreds only from about 64000.
+    `SelectedRead::Auto` compares `170 * width` with `context` times 100 for one token, 13 for
+    a chunk under 64 tokens and 5.5 for a longer one, which are these costs in ns.
+  - What a model with a selection gains today is therefore in decoding at long contexts. For
+    prompt chunks the selection is honoured at the cost of dense attention; the kernel named
+    under "left out" is what would change that.
+  - A model that uses neither is served as before. The correctness gate of `tools/bench` gives
+    the same answers as the build before this change. Workload 3 of `tools/bench` (Qwen3.5 9B
+    in 4 bits, `examples/serve`), the build before and this one alternating, three rounds of
+    three runs each, Apple M6, 32 GB; the range over the nine runs, for the time per output
+    token and the peak over the three rounds:
+
+    | Measure | Before | With this change |
+    |---|---|---|
+    | 4 clients, tok/s | 67.7–72.2 (median 69.7) | 68.0–70.3 (median 69.2) |
+    | 4 clients, time per output token, p95, ms | 42.3–43.2 | 43.1–43.3 |
+    | 8 clients, tok/s | 99.5–103.7 (median 101.2) | 98.8–102.8 (median 100.6) |
+    | 8 clients, time per output token, p95, ms | 48.1–48.8 | 48.1–48.6 |
+    | Peak footprint at 8 clients, GiB | 6.86–7.09 | 6.86–7.10 |
+
+    The first round of the build before, which ran first of all, was the fastest of the six
+    (72.1–72.2 and 102.7–103.7 tok/s against 68.5–69.2 and 98.8–100.2 for this build right
+    after it); in the second and third rounds this build was ahead by 0.4 to 1.5 tok/s in the
+    round's median. The difference is inside what the rounds differ by.
 
 ### 10. Shipping form
 

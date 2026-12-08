@@ -15,9 +15,13 @@ The groups: `reference` (the transformer pieces: tests/parity.rs), `kernels` (cu
 kernels: tests/kernel.rs) and `moe` (mixture-of-experts operations and a toy layer of mlx-lm's
 `SwitchGLU`: tests/moe.rs) and `encoders` (convolutions, pooling, upsampling, activations,
 normalizations, Fourier transforms and the other operations of vision and audio encoders, a ViT
-block and an audio front end: tests/encoders.rs) and `ops` (the array operations beyond a forward
-pass, one function here per kind: tests/ops_reference.rs). Every random input comes from a fixed key, counted from 1 in each
-group, so a second run writes the same values and a new group leaves the others as they were.
+block and an audio front end: tests/encoders.rs), `quant` (mlx.nn's quantized linear and embedding
+layers and `gather_qmm` at the bit widths and group sizes mixed-precision checkpoints use:
+tests/quant.rs), `moe_block` (a mixture-of-experts block of mlx-lm at the shapes of a large
+checkpoint, its weights made by a formula instead of stored: tests/moe.rs) and `ops` (the array
+operations beyond a forward pass, one function here per kind: tests/ops_reference.rs). Every random
+input comes from a fixed key, counted from 1 in each group, so a second run writes the same values
+and a new group leaves the others as they were.
 """
 import json
 import math
@@ -1043,12 +1047,232 @@ def audio_front_end():
          output=out)
 
 
+# The affine packings of public mixed-precision checkpoints (bits, group size): 3 bits for the
+# bulk, 4 to 8 for the layers that need more, groups of 32 and 128 beside the usual 64. 1 and 2
+# bits are the rest of what MLX packs.
+PACKINGS = ((3, 64), (5, 64), (6, 64), (4, 32), (8, 128), (2, 128), (1, 32), (3, 32), (6, 128))
+
+
+def quant():
+    """mlx.nn's QuantizedLinear and QuantizedEmbedding, and gather_qmm, at each of PACKINGS.
+
+    The products are computed on the CPU, as in `moe`. bfloat16 is what checkpoints store their
+    scales and biases in; two packings have a case in it.
+    """
+    import mlx.nn as nn
+
+    cpu = mx.cpu
+    variants = [(bits, group, "float32") for bits, group in PACKINGS] + [(3, 64, "bfloat16"), (4, 32, "bfloat16")]
+    for bits, group, dtype_name in variants:
+        dtype = getattr(mx, dtype_name)
+        width = 256 if group == 128 else 128
+        how = {"group_size": group, "bits": bits}
+        linear = nn.Linear(width, 4, bias=True)
+        linear.weight, linear.bias = normal((4, width), dtype), normal((4,), dtype)
+        layer = nn.QuantizedLinear.from_linear(linear, **how)
+        x, x2 = normal((2, 3, width), dtype), normal((3, 4), dtype)
+        packed, scales, biases = layer.weight, layer.scales, layer.biases
+        embedding = nn.Embedding(6, width)
+        embedding.weight = normal((6, width), dtype)
+        table = nn.QuantizedEmbedding.from_embedding(embedding, **how)
+        ids = mx.array([[5, 0, 3], [3, 4, 1]], dtype=mx.uint32)
+        with mx.stream(cpu):
+            output, head, rows = layer(x), table.as_linear(x), table(ids)
+            plain = mx.quantized_matmul(x2, packed, scales, biases, transpose=False, **how)
+            unpacked = mx.dequantize(packed, scales, biases, **how)
+        case(f"packing_{bits}_bit_{group}_{dtype_name}", "packing", dtype_name, how,
+             w=linear.weight, bias=linear.bias, x=x, packed=packed, scales=scales, biases=biases,
+             unpacked=unpacked, output=output, x2=x2, output_plain=plain,
+             table=embedding.weight, table_packed=table.weight, table_scales=table.scales,
+             table_biases=table.biases, ids=ids, rows=rows, head=head)
+
+    # six tokens, two experts each, out of five packed matrices; and the same pairs sorted by expert
+    rhs = mx.random.randint(0, 5, (6, 2), key=mx.random.key(next(seeds))).astype(mx.uint32)
+    flat = mx.sort(rhs.flatten())
+    for bits, group in PACKINGS:
+        width = 256 if group == 128 else 128
+        how = {"group_size": group, "bits": bits}
+        packed, scales, biases = mx.quantize(normal((5, 8, width)), **how)
+        x = normal((6, 1, 1, width))
+        out = mx.gather_qmm(x, packed, scales, biases, rhs_indices=rhs, transpose=True, stream=cpu, **how)
+        case(f"gather_qmm_{bits}_bit_{group}", "gather_qmm", "float32",
+             {**how, "sorted": False, "weights": f"gather_qmm_{bits}_bit_{group}"},
+             x=x, packed=packed, scales=scales, biases=biases, rhs=rhs, output=out)
+        x = normal((12, 1, width))
+        out = mx.gather_qmm(x, packed, scales, biases, rhs_indices=flat, transpose=True, sorted_indices=True,
+                            stream=cpu, **how)
+        case(f"gather_qmm_{bits}_bit_{group}_sorted", "gather_qmm", "float32",
+             {**how, "sorted": True, "weights": f"gather_qmm_{bits}_bit_{group}"}, x=x, rhs=flat, output=out)
+
+
+def u32(value):
+    """A uint32 scalar, put together from halves that fit an int32."""
+    high, low = mx.array(value >> 16, dtype=mx.uint32), mx.array(value & 0xFFFF, dtype=mx.uint32)
+    return mx.bitwise_or(mx.left_shift(high, mx.array(16, dtype=mx.uint32)), low)
+
+
+def hashed(count, seed):
+    """`count` uint32 words, each a function of its position and `seed` alone.
+
+    Integer operations that wrap, so every device and every build gives the same words: weights
+    made from them need not be stored, and the tests make them again (`hashed` in
+    crates/mlx-rt/tests/support/mod.rs is this function).
+    """
+    h = mx.arange(count, dtype=mx.uint32) * u32(0x9E3779B1) + u32(seed)
+    h = mx.bitwise_xor(h, mx.right_shift(h, u32(15))) * u32(0x85EBCA6B)
+    h = mx.bitwise_xor(h, mx.right_shift(h, u32(13))) * u32(0xC2B2AE35)
+    return mx.bitwise_xor(h, mx.right_shift(h, u32(16)))
+
+
+def low_byte(count, seed):
+    return mx.bitwise_and(hashed(count, seed), u32(0xFF)).astype(mx.float32)
+
+
+def small(shape, seed, shift, dtype):
+    """Values k * 2^-shift for whole k from -128 to 127: exact in bfloat16 and float32 alike."""
+    return ((low_byte(math.prod(shape), seed) - 128.0) * 2.0 ** -shift).reshape(shape).astype(dtype)
+
+
+def packed_weights(lead, inputs, bits, group, seed, shift, dtype):
+    """A quantized matrix (or stack) of `lead + [inputs]` made in its packed form: every packed word
+    from `hashed`, a scale of k * 2^-shift for odd k below 256 per group, and the bias that puts
+    the middle level at zero."""
+    words, groups = inputs * bits // 32, inputs // group
+    rows = math.prod(lead)
+    weight = hashed(rows * words, seed).reshape(*lead, words)
+    k = mx.bitwise_or(mx.bitwise_and(hashed(rows * groups, seed + 1), u32(0xFF)), u32(1)).astype(mx.float32)
+    scales = (k * 2.0 ** -shift).reshape(*lead, groups)
+    biases = scales * -(2.0 ** (bits - 1))
+    return weight, scales.astype(dtype), biases.astype(dtype)
+
+
+# The mixture-of-experts block of `moe_block`: the shapes and packings of a large public
+# checkpoint's feed-forward layer. `seed` and `shift` of each array are what the tests make it
+# again from. The inputs are rows of a pool of `x.pool` tokens made the same way: the first of them
+# whose router scores leave no doubt about the experts taken (`clear_rows`).
+BLOCK = {
+    "experts": 256, "per_token": 8, "hidden": 2048, "inner": 512, "shared": 512,
+    "router": {"seed": 11, "shift": 12},
+    "switch_mlp": {"bits": 3, "group_size": 64, "shift": 13, "seeds": {"gate_proj": 21, "up_proj": 31, "down_proj": 41}},
+    "shared_expert": {"bits": 8, "group_size": 128, "shift": 18,
+                      "seeds": {"gate_proj": 51, "up_proj": 61, "down_proj": 71}},
+    "shared_expert_gate": {"bits": 8, "group_size": 64, "shift": 18, "seed": 81},
+    "x": {"seed": 91, "shift": 6, "pool": 1024, "clear": 0.125},
+}
+
+
+def boundary_gap(gates, k):
+    """Per token, how far the last score taken (the `k`th largest) is above the first one left,
+    as a share of the former, from the scores as their element type holds them."""
+    ranked = mx.sort(gates.astype(mx.float32), axis=-1)
+    taken, left = ranked[..., -k], ranked[..., -k - 1]
+    return (taken - left) / taken
+
+
+def clear_rows(b):
+    """The rows of the pool of inputs whose router scores, computed in float32 and in bfloat16,
+    both have the `per_token`th score at least `x.clear` of itself above the next one.
+
+    Among 256 scores of 8 bits of precision the 8th and 9th of a token are often equal or a unit
+    in the last place apart, and which experts a partition then takes is an accident of the
+    implementation; a reference must not have such tokens."""
+    clear = None
+    for dtype in (mx.float32, mx.bfloat16):
+        router = small((b["experts"], b["hidden"]), b["router"]["seed"], b["router"]["shift"], dtype)
+        pool = small((b["x"]["pool"], b["hidden"]), b["x"]["seed"], b["x"]["shift"], dtype)
+        with mx.stream(mx.cpu):
+            gap = boundary_gap(mx.softmax(pool @ router.T, axis=-1, precise=True), b["per_token"])
+            ok = gap >= b["x"]["clear"]
+            clear = ok if clear is None else mx.logical_and(clear, ok)
+            mx.eval(clear)
+    return [row for row, ok in enumerate(clear.tolist()) if ok]
+
+
+def moe_block():
+    """mlx-lm's Qwen2MoeSparseMoeBlock (a softmax router, the top experts of each token through
+    SwitchGLU, and a shared expert behind a sigmoid gate) with 256 experts of 2048 to 512 to 2048
+    features, 8 per token, the experts in 3 bits, the shared expert in 8 bits in groups of 128.
+
+    The weights are 300 MB packed and are not stored: `packed_weights` and `small` make them from
+    BLOCK, here and in the tests, and `check_*` holds samples of `hashed` for the tests to see
+    that they make the same words. Computed on the CPU.
+    """
+    import types
+
+    import mlx.nn as nn
+    from mlx_lm.models.qwen2_moe import Qwen2MoeSparseMoeBlock
+
+    b = BLOCK
+    args = types.SimpleNamespace(hidden_size=b["hidden"], moe_intermediate_size=b["inner"],
+                                 shared_expert_intermediate_size=b["shared"], num_experts=b["experts"],
+                                 num_experts_per_tok=b["per_token"])
+    cpu = mx.cpu
+    count = 1 << 20
+    at = mx.arange(0, count, 257)
+    arrays["check_hashed"] = hashed(count, 7)[at]
+    arrays["check_small"] = small((count,), 7, 6, mx.bfloat16)[at]
+    # three sequences of eight tokens (a prompt chunk: 192 pairs, sorted by expert) and three of
+    # one (a decode step: 24 pairs, unsorted)
+    shapes = (("prompt", (3, 8, b["hidden"])), ("step", (3, 1, b["hidden"])))
+    rows = clear_rows(b)
+    assert len(rows) >= 27, len(rows)
+    rows = {"prompt": rows[:24], "step": rows[24:27]}
+
+    for dtype_name in ("float32", "bfloat16"):
+        dtype = getattr(mx, dtype_name)
+        block = Qwen2MoeSparseMoeBlock(args)
+
+        def how(path, module):
+            if not hasattr(module, "to_quantized"):
+                return False
+            for part in ("switch_mlp", "shared_expert_gate", "shared_expert"):
+                if path.startswith(part):
+                    return {"group_size": b[part]["group_size"], "bits": b[part]["bits"]}
+            return False  # the router stays plain, as checkpoints keep it
+
+        nn.quantize(block, class_predicate=how)
+        block.gate.weight = small((b["experts"], b["hidden"]), b["router"]["seed"], b["router"]["shift"], dtype)
+        for part in ("switch_mlp", "shared_expert"):
+            for proj, seed in b[part]["seeds"].items():
+                module = getattr(getattr(block, part), proj)
+                *lead, _ = module.scales.shape
+                inputs = module.scales.shape[-1] * module.group_size
+                assert (module.bits, module.group_size) == (b[part]["bits"], b[part]["group_size"])
+                module.weight, module.scales, module.biases = packed_weights(
+                    lead, inputs, module.bits, module.group_size, seed, b[part]["shift"], dtype)
+        gate = block.shared_expert_gate
+        gate.weight, gate.scales, gate.biases = packed_weights(
+            [1], b["hidden"], gate.bits, gate.group_size, b["shared_expert_gate"]["seed"],
+            b["shared_expert_gate"]["shift"], dtype)
+        mx.eval(block.parameters())
+
+        pool = small((b["x"]["pool"], b["hidden"]), b["x"]["seed"], b["x"]["shift"], dtype)
+        for label, shape in shapes:
+            x = pool[mx.array(rows[label])].reshape(shape)
+            with mx.stream(cpu):
+                out = block(x)
+                # the routing, as the block computes it
+                gates = mx.softmax(block.gate(x), axis=-1, precise=True)
+                k = b["per_token"]
+                inds = mx.argpartition(-gates, kth=k - 1, axis=-1)[..., :k]
+                scores = mx.take_along_axis(gates, inds, axis=-1)
+                gap = mx.min(boundary_gap(gates, k)).item()
+            # in this element type, the last expert taken of every token is ahead of the first
+            # one left by far more than rounding: the experts are the same on every device
+            assert gates.dtype == dtype and gap >= b["x"]["clear"], (label, dtype_name, gap)
+            case(f"moe_block_{label}_{dtype_name}", "moe_block", dtype_name,
+                 {"rows": rows[label], "shape": list(shape), "gap": gap, "block": b},
+                 experts=inds.astype(mx.uint32), weights=scores, output=out)
+
+
 GROUPS = {
     "reference": [attention, norms, rope, softmax, quantized, gated_delta],
     "kernels": [metal_kernels],
     "moe": [moe],
     "ops": [ops_indexing, ops_elementwise, ops_creation, ops_reductions, ops_products, ops_random, ops_nn],
     "encoders": [encoders],
+    "quant": [quant],
+    "moe_block": [moe_block],
 }
 
 
