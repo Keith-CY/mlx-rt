@@ -295,13 +295,18 @@ impl Stream {
         }
     }
 
+    /// The default GPU stream of the calling thread. The first one made in the process is MLX's
+    /// first use of the GPU, which loads the shader library: the embedded one has to be with MLX
+    /// by then, so this goes through `install_handler` like every other entry point.
     pub(crate) fn default_gpu() -> Self {
+        install_handler();
         Stream { raw: unsafe { sys::mlx_default_gpu_stream_new() } }
     }
 
     /// The default CPU stream of the calling thread, for the operations MLX has only there.
     #[cfg(feature = "cpu")]
     pub(crate) fn default_cpu() -> Self {
+        install_handler();
         Stream { raw: unsafe { sys::mlx_default_cpu_stream_new() } }
     }
 
@@ -311,6 +316,7 @@ impl Stream {
     /// streams belong to the thread that made them.
     #[cfg(not(feature = "cpu"))]
     pub(crate) fn default_cpu() -> Self {
+        install_handler();
         thread_local! {
             static CPU: Stream = Stream {
                 raw: unsafe {
