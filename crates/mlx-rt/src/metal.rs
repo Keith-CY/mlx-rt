@@ -9,7 +9,12 @@
 //!
 //! The templated kernels are compiled from sources inside MLX's static library the first time
 //! each is used (MLX's `MLX_METAL_JIT`, on in this build), so they need no file either.
-use std::ffi::CStr;
+//!
+//! Also here: what the GPU is ([`device_info`]), and recording its work for Xcode's Metal
+//! debugger ([`start_capture`], [`stop_capture`]).
+use std::ffi::{c_char, CStr};
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
 
 use mlx_rt_sys as sys;
 
@@ -54,4 +59,85 @@ pub fn library_origin() -> Result<Option<String>> {
         check(status)?;
         Ok(origin.filter(|o| !o.is_empty()))
     }
+}
+
+/// What MLX knows about the GPU and the memory it shares with the system: `mx.device_info()` of
+/// the Python API.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeviceInfo {
+    /// The GPU's name, such as `Apple M3 Ultra`
+    pub name: String,
+    /// The GPU's architecture as Metal names it, such as `applegpu_g15s`
+    pub architecture: String,
+    /// The machine's memory in bytes
+    pub memory_size: u64,
+    /// The largest buffer Metal allocates, in bytes: the largest array
+    pub max_buffer_length: u64,
+    /// How many bytes the system recommends a process keep on the GPU at most; see
+    /// [`memory::recommended_working_set`](crate::memory::recommended_working_set)
+    pub max_recommended_working_set_size: u64,
+    /// How many buffers a process may hold at once
+    pub resource_limit: u64,
+}
+
+/// What MLX knows about the GPU. The values do not change while the program runs.
+pub fn device_info() -> Result<DeviceInfo> {
+    /// Frees mlx-c's table of device properties on every way out.
+    struct Info(sys::mlx_device_info);
+    impl Drop for Info {
+        fn drop(&mut self) {
+            unsafe { sys::mlx_device_info_free(self.0) };
+        }
+    }
+    install_handler();
+    let mut info = Info(unsafe { sys::mlx_device_info_new() });
+    let gpu = unsafe { sys::mlx_device_new_type(sys::mlx_device_type::MLX_GPU, 0) };
+    let status = unsafe { sys::mlx_device_info_get(&mut info.0, gpu) };
+    unsafe { sys::mlx_device_free(gpu) };
+    check(status)?;
+    let text = |key: &CStr| -> Result<String> {
+        let mut value: *const c_char = std::ptr::null();
+        check(unsafe { sys::mlx_device_info_get_string(&mut value, info.0, key.as_ptr()) })?;
+        // the text is the table's, which outlives this copy
+        Ok(if value.is_null() {
+            String::new()
+        } else {
+            unsafe { CStr::from_ptr(value) }.to_string_lossy().into_owned()
+        })
+    };
+    let size = |key: &CStr| -> Result<u64> {
+        let mut value = 0usize;
+        check(unsafe { sys::mlx_device_info_get_size(&mut value, info.0, key.as_ptr()) })?;
+        Ok(value as u64)
+    };
+    Ok(DeviceInfo {
+        name: text(c"device_name")?,
+        architecture: text(c"architecture")?,
+        memory_size: size(c"memory_size")?,
+        max_buffer_length: size(c"max_buffer_length")?,
+        max_recommended_working_set_size: size(c"max_recommended_working_set_size")?,
+        resource_limit: size(c"resource_limit")?,
+    })
+}
+
+/// Starts recording the GPU's work into a trace document at `path`, for Xcode's Metal debugger:
+/// every command buffer MLX commits from now until [`stop_capture`], with its kernels, buffers
+/// and timings. A debugging aid, as `mx.metal.start_capture` in Python.
+///
+/// Metal records only in a process started with `MTL_CAPTURE_ENABLED=1` in its environment, into
+/// a path that ends in `.gputrace` and does not exist yet; anything else is an error with
+/// Metal's reason. One capture at a time.
+pub fn start_capture(path: impl AsRef<Path>) -> Result<()> {
+    install_handler();
+    let path = path.as_ref();
+    let file = std::ffi::CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| crate::Error::new(format!("{} has a zero byte in it", path.display())))?;
+    check(unsafe { sys::mlx_metal_start_capture(file.as_ptr()) })
+}
+
+/// Ends the recording [`start_capture`] started and writes the trace document. Without one it
+/// does nothing.
+pub fn stop_capture() -> Result<()> {
+    install_handler();
+    check(unsafe { sys::mlx_metal_stop_capture() })
 }
