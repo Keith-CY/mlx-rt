@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use mlx_rt::serve::{BatchHandle, Batcher, BatcherOptions, Request};
-use mlx_rt::{Priority, Result, Worker};
+use mlx_rt::{weights_fingerprint, Priority, Result, Worker};
 use qwen35::engine::Engine;
 use qwen35::model::Model;
 use qwen35::served::Served;
@@ -78,7 +78,7 @@ fn median(mut values: Vec<f64>) -> f64 {
 /// A batcher of the model, loaded once per call.
 fn start(worker: &Worker, dir: &Path, options: BatcherOptions) -> Result<BatchHandle> {
     let dir = dir.to_path_buf();
-    let model = worker.own(move || Served::new(Model::from_dir(&dir)?))?;
+    let model = worker.own(move || Served::new(Model::from_dir(&dir)?, weights_fingerprint(&dir)?))?;
     Batcher::spawn(worker, model, options)
 }
 

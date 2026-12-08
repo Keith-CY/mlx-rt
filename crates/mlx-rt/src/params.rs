@@ -10,13 +10,13 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Display;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::rc::Rc;
 
 use crate::array::Array;
 use crate::error::{Error, Result};
 use crate::eval::eval_all;
-use crate::io::load_safetensors;
+use crate::io::{load_safetensors, safetensors_files};
 use crate::quant::Quantization;
 
 /// What all the views of one checkpoint share.
@@ -115,18 +115,7 @@ impl Params {
     /// error.
     pub fn from_dir(dir: impl AsRef<Path>) -> Result<Params> {
         let dir = dir.as_ref();
-        let failed = |e: std::io::Error| Error::new(format!("{}: {e}", dir.display()));
-        let mut files: Vec<PathBuf> = Vec::new();
-        for entry in std::fs::read_dir(dir).map_err(failed)? {
-            let path = entry.map_err(failed)?.path();
-            if path.extension().is_some_and(|e| e == "safetensors") {
-                files.push(path);
-            }
-        }
-        if files.is_empty() {
-            return Err(Error::new(format!("{} has no .safetensors file", dir.display())));
-        }
-        files.sort();
+        let files = safetensors_files(dir)?;
         let params = Params::load(&files)?;
         let config = dir.join("config.json");
         if !config.exists() {

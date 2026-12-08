@@ -16,8 +16,8 @@ use gemma4::served::Served;
 use gemma4::vision::{Vision, VisionConfig};
 use mlx_rt::serve::{Batcher, BatcherOptions, HookRow, LogitsHook, Media, Request};
 use mlx_rt::{
-    load_safetensors, Array, ChunkSize, Dtype, Error, Owned, Parameters, Params, Priority, QuantizationConfig, Result,
-    Step, Worker,
+    load_safetensors, weights_fingerprint, Array, ChunkSize, Dtype, Error, Owned, Parameters, Params, Priority,
+    QuantizationConfig, Result, Step, Worker,
 };
 
 const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/reference");
@@ -106,7 +106,7 @@ fn prompt_matches(file: &str, tolerance: f32, step: ChunkSize) {
             }
             let pixels = floats(&recorded, "ref.pixels")?;
             let _ = send.send((prompt, tokens, logits, pixels, recorded["ref.pixels"].shape(), vision.config.clone()));
-            Served::new(model)
+            Served::new(model, weights_fingerprint(format!("{DIR}/{path}"))?)
         })
         .unwrap();
     let (prompt, tokens, expected, pixels, shape, config) = receive.recv().unwrap();

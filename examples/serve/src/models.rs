@@ -7,7 +7,7 @@ use std::path::Path;
 use gemma4::image::{ImageOptions, Prepared};
 use gemma4::vision::Vision;
 use mlx_rt::serve::{Batch, BatchModel, CacheView, LayerCache};
-use mlx_rt::{load_safetensors, Array, Cx, Error, Parameters, Params, QuantizationConfig, Result};
+use mlx_rt::{load_safetensors, weights_fingerprint, Array, Cx, Error, Parameters, Params, QuantizationConfig, Result};
 use serde_json::Value;
 
 /// One model behind the batcher.
@@ -104,7 +104,7 @@ pub fn load(path: &Path) -> Result<(Served, Option<Eyes>)> {
             params.ignore("embed_audio");
             params.finish()?;
             model.eval()?;
-            let mut served = gemma4::served::Served::new(model)?;
+            let mut served = gemma4::served::Served::new(model, weights_fingerprint(path)?)?;
             if let Some(eyes) = &eyes {
                 eyes.vision.eval()?;
                 served = served.with_more_weights(&eyes.vision)?;
@@ -116,7 +116,7 @@ pub fn load(path: &Path) -> Result<(Served, Option<Eyes>)> {
             let model = qwen35::model::Model::new(&qwen35::model::Config::from_json(&config)?, &params)?;
             params.finish()?;
             model.eval()?;
-            Ok((Served::Qwen(qwen35::served::Served::new(model)?), None))
+            Ok((Served::Qwen(qwen35::served::Served::new(model, weights_fingerprint(path)?)?), None))
         }
     }
 }

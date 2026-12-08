@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 
 use mlx_rt::serve::{BatchHandle, Batcher, BatcherOptions, DiskTier, HookRow, LogitsHook, Request};
 use mlx_rt::{
-    eval_all, load_safetensors, Array, ChunkSize, Dtype, Error, Parameters, Params, Priority, QuantizationConfig,
-    Result, Step, Worker,
+    eval_all, load_safetensors, weights_fingerprint, Array, ChunkSize, Dtype, Error, Parameters, Params, Priority,
+    QuantizationConfig, Result, Step, Worker,
 };
 use qwen35::model::{token_ids, Cache, Config, Model};
 use qwen35::served::Served;
@@ -73,7 +73,7 @@ fn prompt(length: usize, seed: u32) -> Vec<u32> {
 fn serve(file: &str, options: BatcherOptions) -> (Worker, BatchHandle, Scores) {
     let worker = Worker::spawn("batch").unwrap();
     let path = file.to_string();
-    let model = worker.own(move || Served::new(load(&path)?)).unwrap();
+    let model = worker.own(move || Served::new(load(&path)?, weights_fingerprint(format!("{DIR}/{path}"))?)).unwrap();
     let scores = Arc::new(Mutex::new(HashMap::new()));
     let options = BatcherOptions { hook: Some(Box::new(Record(scores.clone()))), ..options };
     let handle = Batcher::spawn(&worker, model, options).unwrap();
@@ -236,7 +236,9 @@ fn prefixes_come_back_from_the_disk_after_a_restart() {
 fn tokens_are_the_same_when_decoding_steps_go_ahead() {
     // no logits hook: decoding steps are built on the tokens of the step before while it runs
     let worker = Worker::spawn("ahead").unwrap();
-    let model = worker.own(|| Served::new(load("tiny_f32.safetensors")?)).unwrap();
+    let model = worker
+        .own(|| Served::new(load("tiny_f32.safetensors")?, weights_fingerprint(format!("{DIR}/tiny_f32.safetensors"))?))
+        .unwrap();
     let handle = Batcher::spawn(&worker, model, BatcherOptions::default()).unwrap();
     let alone_model = load("tiny_f32.safetensors").unwrap();
     let requests: Vec<(Vec<u32>, usize)> = (0..6).map(|i| (prompt(3 + 23 * i, 40 + i as u32), 20 + 9 * i)).collect();
