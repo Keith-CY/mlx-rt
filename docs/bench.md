@@ -2374,6 +2374,11 @@ established (read directly in MLX's Python package it was zeros on the CPU and o
 [`gemma4-toy-out-of-range-row.txt`](bench/remeasure/m3-ultra/gemma4-toy-out-of-range-row.txt)),
 the regenerated references are not committed, and the bfloat16 test's 0.609 is left.
 
+Since then the prompt and the references are corrected on main, and the bfloat16 allowance is 1.0:
+on the Apple M6 32 GB mlx-lm's own bfloat16 scores on the GPU and on the CPU, where the reference
+is made, differ by 0.64, and the Rust model is 0.18 from mlx-lm on the same GPU. The corrected
+tests have not been run on this machine.
+
 Files: [`bench/remeasure/m3-ultra/`](bench/remeasure/m3-ultra/). `gate-main.json` and
 `main-workloads-1-2-3.json` are the first of the Qwen3.5 hold, `workload-1-round-<n>-*.json` and
 `workload-4-round-<n>-*.json` the rest of it; `memory-round-<n>-<setting>.json` the memory runs
@@ -2455,12 +2460,14 @@ the `parted` entry of the text gate does not locate the difference.
 - Workload 5 on the second machine has no run of mlx-vlm, and none of the Swift server since
   the tower's change alone. The image gate ran there since: main gives mlx-vlm's three answers.
   Gemma 4's toy text tests (`float32_matches_mlx_lm`, `bfloat16_matches_mlx_lm` and
-  `a_prompt_in_pieces_matches_mlx_lm` in `examples/gemma4/tests/text.rs`) fail on that machine
-  in most runs and pass on CI. Their prompt has a token id outside the toy model's vocabulary
-  (2364 of 256); with references made for a prompt inside it the float32 test and the prompt in
-  pieces pass there ten times of ten and the bfloat16 test fails by 0.609 where 0.5 is allowed.
-  What the row past the table's end reads on each GPU, the tests' prompt and references as
-  committed, and the bfloat16 test's 0.609 are open
+  `a_prompt_in_pieces_matches_mlx_lm` in `examples/gemma4/tests/text.rs`) failed on that machine
+  in most runs and passed on CI. Their prompt held a token outside the toy model's vocabulary
+  (2364 of 256), and a lookup past the embedding table reads whatever memory follows it, which
+  differs from run to run. With references made for a prompt inside it the float32 test and the
+  prompt in pieces passed there ten times of ten and the bfloat16 test failed by 0.609 where 0.5
+  was allowed. The prompt and the references are corrected since, and the bfloat16 allowance is
+  1.0: mlx-lm's own bfloat16 scores on a GPU and on the CPU differ by 0.64. The corrected tests
+  have not been run on that machine
   ([Gemma 4 on the second machine](#gemma-4-on-the-second-machine)).
 - Reusing a prompt with an image: a prefix hit never ends inside an image's tokens (it would
   split the span that attends both ways), and the batcher names no block after the first one that

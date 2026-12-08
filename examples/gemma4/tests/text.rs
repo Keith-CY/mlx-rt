@@ -89,12 +89,17 @@ fn float32_matches_mlx_lm() {
     check("text_f32.safetensors", 1e-4, ChunkSize::default());
 }
 
-/// Four bfloat16 steps at the scores' size (16 to 32). The reference ran on the CPU, whose
-/// bfloat16 operations round differently from a GPU's; CI's GPU is 0.3125 from it here. The
-/// float32 tests hold the model to 1e-4, and `gemma4 --check` the real checkpoint to two steps.
+/// The reference ran on the CPU, whose bfloat16 operations round differently from a GPU's. Measured
+/// with this file: bfloat16 is up to 0.33 from the same weights computed in float32, on the CPU
+/// and on a GPU alike, and not on the same side, so two correct runs are up to twice that apart.
+/// mlx-lm itself on the GPU of an Apple M6 32 GB is 0.640625 from its own result on the CPU; this
+/// model is 0.609375 from it there and 0.6328125 on CI's GPU, and 0.1796875 from mlx-lm on the
+/// same GPU. The allowance is three bfloat16 steps at the scores' size (0.125 from 16 to 32) over
+/// the largest of those; the first score leads the second by 8. The float32 tests hold the model
+/// to 1e-4, and `gemma4 --check` the real checkpoint to two steps.
 #[test]
 fn bfloat16_matches_mlx_lm() {
-    check("text_bf16.safetensors", 0.5, ChunkSize::default());
+    check("text_bf16.safetensors", 1.0, ChunkSize::default());
 }
 
 /// The prompt in pieces of 5 tokens: the window of the sliding layers spans two pieces.
