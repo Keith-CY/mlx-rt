@@ -4,6 +4,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use mlx_rt::nn::{self, SinusoidalOptions};
 use mlx_rt::{
     addmm, broadcast_arrays, gather_qqmm, inner, kron, meshgrid, outer, qqmm, random, tensordot, tensordot_axes,
     vecdot, version, Array, Compiled, Dtype, Indexing, Quantization,
@@ -1080,4 +1081,177 @@ fn draws_refuse_element_types_and_keys_that_do_not_fit() {
     assert!(random::gumbel(&[4], Dtype::Float32, Some(&not_a_key)).and_then(|a| a.eval()).is_err());
     assert!(random::permutation(4, Some(&not_a_key)).and_then(|a| a.eval()).is_err());
     assert!(random::shuffle(&whole, 1, Some(&key)).and_then(|a| a.eval()).is_err());
+}
+
+// The activations and positional encodings of mlx.nn
+
+#[test]
+fn activations_match_python() {
+    let reference = reference();
+    let mut seen = std::collections::BTreeSet::new();
+    for case in reference.cases("activation") {
+        let x = case.array("x");
+        let function = case.params["fn"].as_str().unwrap();
+        let out = match function {
+            "relu6" => nn::relu6(x),
+            "mish" => nn::mish(x),
+            "hardswish" => nn::hardswish(x),
+            "selu" => nn::selu(x),
+            "log_sigmoid" => nn::log_sigmoid(x),
+            "softsign" => nn::softsign(x),
+            other => panic!("no activation {other}"),
+        }
+        .unwrap();
+        close(&case, "output", &out, 1.0, elementwise(&case));
+        seen.insert(format!("{function} {}", case.dtype));
+    }
+    // six functions in three floating-point types, three of them on integers
+    assert_eq!(seen.len(), 21);
+
+    let mut seen = std::collections::BTreeSet::new();
+    for case in reference.cases("activation_with") {
+        let (x, number) = (case.array("x"), case.float("number"));
+        let function = case.params["fn"].as_str().unwrap();
+        let out = match function {
+            "leaky_relu" => nn::leaky_relu(x, number),
+            "elu" => nn::elu(x, number),
+            "celu" => nn::celu(x, number),
+            "softshrink" => nn::softshrink(x, number),
+            "hard_shrink" => nn::hard_shrink(x, number),
+            "step" => nn::step(x, number),
+            other => panic!("no activation {other}"),
+        }
+        .unwrap();
+        close(&case, "output", &out, 1.0, elementwise(&case));
+        seen.insert(format!("{function} {number} {}", case.dtype));
+    }
+    // six functions with two numbers each in three types, and one on integers
+    assert_eq!(seen.len(), 37);
+
+    let cases = reference.cases("hard_tanh");
+    assert_eq!(cases.len(), 3);
+    for case in cases {
+        let out = nn::hard_tanh(case.array("x"), case.float("min_val"), case.float("max_val")).unwrap();
+        close(&case, "output", &out, 1.0, elementwise(&case));
+    }
+    let cases = reference.cases("along_axis");
+    assert_eq!(cases.len(), 13);
+    for case in cases {
+        let (x, axis) = (case.array("x"), case.int("axis"));
+        let out = match case.params["fn"].as_str().unwrap() {
+            "log_softmax" => nn::log_softmax(x, axis),
+            "softmin" => nn::softmin(x, axis),
+            other => panic!("no activation {other}"),
+        }
+        .unwrap();
+        close(&case, "output", &out, 1.0, elementwise(&case));
+    }
+    let cases = reference.cases("prelu");
+    assert_eq!(cases.len(), 4);
+    for case in cases {
+        let out = nn::prelu(case.array("x"), case.array("alpha")).unwrap();
+        close(&case, "output", &out, 1.0, elementwise(&case));
+    }
+}
+
+#[test]
+fn activations_by_hand_and_what_they_refuse() {
+    let x = Array::from_f32(&[-4.0, -1.0, 0.0, 0.25, 2.0, 8.0], &[6]).unwrap();
+    let values = |out: mlx_rt::Result<Array>| out.unwrap().to_vec_f32().unwrap();
+    assert_eq!(values(nn::relu6(&x)), [0.0, 0.0, 0.0, 0.25, 2.0, 6.0]);
+    assert_eq!(values(nn::leaky_relu(&x, 0.5)), [-2.0, -0.5, 0.0, 0.25, 2.0, 8.0]);
+    assert_eq!(values(nn::hard_tanh(&x, -1.0, 1.0)), [-1.0, -1.0, 0.0, 0.25, 1.0, 1.0]);
+    assert_eq!(values(nn::hard_shrink(&x, 0.5)), [-4.0, -1.0, 0.0, 0.0, 2.0, 8.0]);
+    assert_eq!(values(nn::softshrink(&x, 0.5)), [-3.5, -0.5, 0.0, 0.0, 1.5, 7.5]);
+    let near = |got: Vec<f32>, wanted: &[f32]| {
+        assert_eq!(got.len(), wanted.len());
+        for (got, wanted) in got.iter().zip(wanted) {
+            assert!((got - wanted).abs() <= 1e-6, "{got} for {wanted}");
+        }
+    };
+    near(values(nn::softsign(&x)), &[-0.8, -0.5, 0.0, 0.2, 2.0 / 3.0, 8.0 / 9.0]);
+    near(values(nn::hardswish(&x)), &[0.0, -1.0 / 3.0, 0.0, 0.25 * 3.25 / 6.0, 2.0 * 5.0 / 6.0, 8.0]);
+    near(values(nn::elu(&x, 2.0))[..2].to_vec(), &[2.0 * ((-4.0f32).exp() - 1.0), 2.0 * ((-1.0f32).exp() - 1.0)]);
+    let steps = nn::step(&x, 0.25).unwrap();
+    assert_eq!(steps.dtype(), Some(Dtype::Int32));
+    assert_eq!(steps.to_vec_i32().unwrap(), [0, 0, 0, 1, 1, 1]);
+    // each slope has its own recording, and the slope is what was asked for each time
+    assert_eq!(values(nn::leaky_relu(&x, 0.25))[..2], [-1.0, -0.25]);
+    assert_eq!(values(nn::leaky_relu(&x, 0.5))[..2], [-2.0, -0.5]);
+    // the logarithms of probabilities that sum to one
+    let rows = x.reshape(&[2, 3]).unwrap();
+    let total = nn::log_softmax(&rows, -1).unwrap().exp().unwrap().sum(Some(-1), false).unwrap();
+    for sum in total.to_vec_f32().unwrap() {
+        assert!((sum - 1.0).abs() <= 1e-6);
+    }
+    assert!(nn::log_softmax(&rows, 2).is_err());
+    assert!(nn::softmin(&rows, 2).is_err());
+    // a slope per channel has to broadcast against the input
+    let slopes = Array::from_f32(&[0.1, 0.2], &[2]).unwrap();
+    assert!(nn::prelu(&rows, &slopes).is_err());
+    near(values(nn::prelu(&rows, &slopes.reshape(&[2, 1]).unwrap())), &[-0.4, -0.1, 0.0, 0.25, 2.0, 8.0]);
+}
+
+#[test]
+fn sinusoidal_positions_match_python() {
+    let reference = reference();
+    let cases = reference.cases("sinusoidal");
+    assert_eq!(cases.len(), 7);
+    for case in cases {
+        let p = case.params;
+        let options = SinusoidalOptions {
+            min_freq: p["min_freq"].as_f64().unwrap(),
+            max_freq: p["max_freq"].as_f64().unwrap(),
+            scale: p["scale"].as_f64(),
+            cos_first: case.flag("cos_first"),
+            full_turns: case.flag("full_turns"),
+        };
+        let out = nn::sinusoidal_positional_encoding(case.array("x"), case.int("dims"), &options).unwrap();
+        // sines and cosines of arguments up to the hundreds, where the last place of the argument
+        // is 1e-5 of a turn
+        close(&case, "output", &out, 1.0, 1e-5);
+    }
+    // by hand: position 0 is all sines 0 and all cosines 1, times the scale
+    let zero = Array::from_f32(&[0.0], &[1]).unwrap();
+    let options = SinusoidalOptions { scale: Some(1.0), ..Default::default() };
+    let out = nn::sinusoidal_positional_encoding(&zero, 6, &options).unwrap();
+    assert_eq!(out.shape(), vec![1, 6]);
+    assert_eq!(out.to_vec_f32().unwrap(), [0.0, 0.0, 0.0, 1.0, 1.0, 1.0]);
+    let options = SinusoidalOptions { scale: Some(1.0), cos_first: true, ..Default::default() };
+    let out = nn::sinusoidal_positional_encoding(&zero, 6, &options).unwrap();
+    assert_eq!(out.to_vec_f32().unwrap(), [1.0, 1.0, 1.0, 0.0, 0.0, 0.0]);
+    // the dimensions come in pairs
+    for dims in [0, -2, 5] {
+        assert!(nn::sinusoidal_positional_encoding(&zero, dims, &SinusoidalOptions::default()).is_err());
+    }
+}
+
+#[test]
+fn alibi_biases_match_python() {
+    let reference = reference();
+    let cases = reference.cases("alibi");
+    assert_eq!(cases.len(), 5);
+    for case in cases {
+        let out = nn::alibi_bias(
+            case.int("queries"),
+            case.int("keys"),
+            case.int("heads"),
+            case.int("offset"),
+            dtype_of(case.dtype),
+        )
+        .unwrap();
+        close(&case, "output", &out, 1.0, elementwise(&case));
+    }
+    // by hand: two heads have the slopes 1/16 and 1/256
+    let out = nn::alibi_bias(2, 3, 2, 0, Dtype::Float32).unwrap();
+    assert_eq!(out.shape(), vec![1, 2, 2, 3]);
+    let sixteenth = 1.0 / 16.0;
+    let first = [0.0, -sixteenth, -2.0 * sixteenth, -sixteenth, 0.0, -sixteenth];
+    assert_eq!(out.to_vec_f32().unwrap()[..6], first);
+    assert_eq!(out.to_vec_f32().unwrap()[7], -1.0 / 256.0);
+    // with a cache: only the rows of the new positions
+    let step = nn::alibi_bias(3, 3, 2, 2, Dtype::Float32).unwrap();
+    assert_eq!(step.shape(), vec![1, 2, 1, 3]);
+    assert_eq!(step.to_vec_f32().unwrap()[..3], [-2.0 * sixteenth, -sixteenth, 0.0]);
+    assert!(nn::alibi_bias(2, 2, 0, 0, Dtype::Float32).is_err());
 }

@@ -1494,6 +1494,821 @@
         "seed": 92,
         "axis": 1
       }
+    },
+    {
+      "name": "relu6_float32",
+      "op": "activation",
+      "dtype": "float32",
+      "params": {
+        "fn": "relu6"
+      }
+    },
+    {
+      "name": "mish_float32",
+      "op": "activation",
+      "dtype": "float32",
+      "params": {
+        "fn": "mish"
+      }
+    },
+    {
+      "name": "hardswish_float32",
+      "op": "activation",
+      "dtype": "float32",
+      "params": {
+        "fn": "hardswish"
+      }
+    },
+    {
+      "name": "selu_float32",
+      "op": "activation",
+      "dtype": "float32",
+      "params": {
+        "fn": "selu"
+      }
+    },
+    {
+      "name": "log_sigmoid_float32",
+      "op": "activation",
+      "dtype": "float32",
+      "params": {
+        "fn": "log_sigmoid"
+      }
+    },
+    {
+      "name": "softsign_float32",
+      "op": "activation",
+      "dtype": "float32",
+      "params": {
+        "fn": "softsign"
+      }
+    },
+    {
+      "name": "relu6_float16",
+      "op": "activation",
+      "dtype": "float16",
+      "params": {
+        "fn": "relu6"
+      }
+    },
+    {
+      "name": "mish_float16",
+      "op": "activation",
+      "dtype": "float16",
+      "params": {
+        "fn": "mish"
+      }
+    },
+    {
+      "name": "hardswish_float16",
+      "op": "activation",
+      "dtype": "float16",
+      "params": {
+        "fn": "hardswish"
+      }
+    },
+    {
+      "name": "selu_float16",
+      "op": "activation",
+      "dtype": "float16",
+      "params": {
+        "fn": "selu"
+      }
+    },
+    {
+      "name": "log_sigmoid_float16",
+      "op": "activation",
+      "dtype": "float16",
+      "params": {
+        "fn": "log_sigmoid"
+      }
+    },
+    {
+      "name": "softsign_float16",
+      "op": "activation",
+      "dtype": "float16",
+      "params": {
+        "fn": "softsign"
+      }
+    },
+    {
+      "name": "relu6_bfloat16",
+      "op": "activation",
+      "dtype": "bfloat16",
+      "params": {
+        "fn": "relu6"
+      }
+    },
+    {
+      "name": "mish_bfloat16",
+      "op": "activation",
+      "dtype": "bfloat16",
+      "params": {
+        "fn": "mish"
+      }
+    },
+    {
+      "name": "hardswish_bfloat16",
+      "op": "activation",
+      "dtype": "bfloat16",
+      "params": {
+        "fn": "hardswish"
+      }
+    },
+    {
+      "name": "selu_bfloat16",
+      "op": "activation",
+      "dtype": "bfloat16",
+      "params": {
+        "fn": "selu"
+      }
+    },
+    {
+      "name": "log_sigmoid_bfloat16",
+      "op": "activation",
+      "dtype": "bfloat16",
+      "params": {
+        "fn": "log_sigmoid"
+      }
+    },
+    {
+      "name": "softsign_bfloat16",
+      "op": "activation",
+      "dtype": "bfloat16",
+      "params": {
+        "fn": "softsign"
+      }
+    },
+    {
+      "name": "leaky_relu_0.01_float32",
+      "op": "activation_with",
+      "dtype": "float32",
+      "params": {
+        "fn": "leaky_relu",
+        "number": 0.01
+      }
+    },
+    {
+      "name": "leaky_relu_0.2_float32",
+      "op": "activation_with",
+      "dtype": "float32",
+      "params": {
+        "fn": "leaky_relu",
+        "number": 0.2
+      }
+    },
+    {
+      "name": "elu_1.0_float32",
+      "op": "activation_with",
+      "dtype": "float32",
+      "params": {
+        "fn": "elu",
+        "number": 1.0
+      }
+    },
+    {
+      "name": "elu_0.7_float32",
+      "op": "activation_with",
+      "dtype": "float32",
+      "params": {
+        "fn": "elu",
+        "number": 0.7
+      }
+    },
+    {
+      "name": "celu_1.0_float32",
+      "op": "activation_with",
+      "dtype": "float32",
+      "params": {
+        "fn": "celu",
+        "number": 1.0
+      }
+    },
+    {
+      "name": "celu_1.6_float32",
+      "op": "activation_with",
+      "dtype": "float32",
+      "params": {
+        "fn": "celu",
+        "number": 1.6
+      }
+    },
+    {
+      "name": "softshrink_0.5_float32",
+      "op": "activation_with",
+      "dtype": "float32",
+      "params": {
+        "fn": "softshrink",
+        "number": 0.5
+      }
+    },
+    {
+      "name": "softshrink_1.25_float32",
+      "op": "activation_with",
+      "dtype": "float32",
+      "params": {
+        "fn": "softshrink",
+        "number": 1.25
+      }
+    },
+    {
+      "name": "hard_shrink_0.5_float32",
+      "op": "activation_with",
+      "dtype": "float32",
+      "params": {
+        "fn": "hard_shrink",
+        "number": 0.5
+      }
+    },
+    {
+      "name": "hard_shrink_2.0_float32",
+      "op": "activation_with",
+      "dtype": "float32",
+      "params": {
+        "fn": "hard_shrink",
+        "number": 2.0
+      }
+    },
+    {
+      "name": "step_0.0_float32",
+      "op": "activation_with",
+      "dtype": "float32",
+      "params": {
+        "fn": "step",
+        "number": 0.0
+      }
+    },
+    {
+      "name": "step_1.5_float32",
+      "op": "activation_with",
+      "dtype": "float32",
+      "params": {
+        "fn": "step",
+        "number": 1.5
+      }
+    },
+    {
+      "name": "hard_tanh_float32",
+      "op": "hard_tanh",
+      "dtype": "float32",
+      "params": {
+        "min_val": -1.0,
+        "max_val": 2.5
+      }
+    },
+    {
+      "name": "log_softmax_axis_1_float32",
+      "op": "along_axis",
+      "dtype": "float32",
+      "params": {
+        "fn": "log_softmax",
+        "axis": -1
+      }
+    },
+    {
+      "name": "softmin_axis_1_float32",
+      "op": "along_axis",
+      "dtype": "float32",
+      "params": {
+        "fn": "softmin",
+        "axis": -1
+      }
+    },
+    {
+      "name": "log_softmax_axis_0_float32",
+      "op": "along_axis",
+      "dtype": "float32",
+      "params": {
+        "fn": "log_softmax",
+        "axis": 0
+      }
+    },
+    {
+      "name": "softmin_axis_0_float32",
+      "op": "along_axis",
+      "dtype": "float32",
+      "params": {
+        "fn": "softmin",
+        "axis": 0
+      }
+    },
+    {
+      "name": "leaky_relu_0.01_float16",
+      "op": "activation_with",
+      "dtype": "float16",
+      "params": {
+        "fn": "leaky_relu",
+        "number": 0.01
+      }
+    },
+    {
+      "name": "leaky_relu_0.2_float16",
+      "op": "activation_with",
+      "dtype": "float16",
+      "params": {
+        "fn": "leaky_relu",
+        "number": 0.2
+      }
+    },
+    {
+      "name": "elu_1.0_float16",
+      "op": "activation_with",
+      "dtype": "float16",
+      "params": {
+        "fn": "elu",
+        "number": 1.0
+      }
+    },
+    {
+      "name": "elu_0.7_float16",
+      "op": "activation_with",
+      "dtype": "float16",
+      "params": {
+        "fn": "elu",
+        "number": 0.7
+      }
+    },
+    {
+      "name": "celu_1.0_float16",
+      "op": "activation_with",
+      "dtype": "float16",
+      "params": {
+        "fn": "celu",
+        "number": 1.0
+      }
+    },
+    {
+      "name": "celu_1.6_float16",
+      "op": "activation_with",
+      "dtype": "float16",
+      "params": {
+        "fn": "celu",
+        "number": 1.6
+      }
+    },
+    {
+      "name": "softshrink_0.5_float16",
+      "op": "activation_with",
+      "dtype": "float16",
+      "params": {
+        "fn": "softshrink",
+        "number": 0.5
+      }
+    },
+    {
+      "name": "softshrink_1.25_float16",
+      "op": "activation_with",
+      "dtype": "float16",
+      "params": {
+        "fn": "softshrink",
+        "number": 1.25
+      }
+    },
+    {
+      "name": "hard_shrink_0.5_float16",
+      "op": "activation_with",
+      "dtype": "float16",
+      "params": {
+        "fn": "hard_shrink",
+        "number": 0.5
+      }
+    },
+    {
+      "name": "hard_shrink_2.0_float16",
+      "op": "activation_with",
+      "dtype": "float16",
+      "params": {
+        "fn": "hard_shrink",
+        "number": 2.0
+      }
+    },
+    {
+      "name": "step_0.0_float16",
+      "op": "activation_with",
+      "dtype": "float16",
+      "params": {
+        "fn": "step",
+        "number": 0.0
+      }
+    },
+    {
+      "name": "step_1.5_float16",
+      "op": "activation_with",
+      "dtype": "float16",
+      "params": {
+        "fn": "step",
+        "number": 1.5
+      }
+    },
+    {
+      "name": "hard_tanh_float16",
+      "op": "hard_tanh",
+      "dtype": "float16",
+      "params": {
+        "min_val": -1.0,
+        "max_val": 2.5
+      }
+    },
+    {
+      "name": "log_softmax_axis_1_float16",
+      "op": "along_axis",
+      "dtype": "float16",
+      "params": {
+        "fn": "log_softmax",
+        "axis": -1
+      }
+    },
+    {
+      "name": "softmin_axis_1_float16",
+      "op": "along_axis",
+      "dtype": "float16",
+      "params": {
+        "fn": "softmin",
+        "axis": -1
+      }
+    },
+    {
+      "name": "log_softmax_axis_0_float16",
+      "op": "along_axis",
+      "dtype": "float16",
+      "params": {
+        "fn": "log_softmax",
+        "axis": 0
+      }
+    },
+    {
+      "name": "softmin_axis_0_float16",
+      "op": "along_axis",
+      "dtype": "float16",
+      "params": {
+        "fn": "softmin",
+        "axis": 0
+      }
+    },
+    {
+      "name": "leaky_relu_0.01_bfloat16",
+      "op": "activation_with",
+      "dtype": "bfloat16",
+      "params": {
+        "fn": "leaky_relu",
+        "number": 0.01
+      }
+    },
+    {
+      "name": "leaky_relu_0.2_bfloat16",
+      "op": "activation_with",
+      "dtype": "bfloat16",
+      "params": {
+        "fn": "leaky_relu",
+        "number": 0.2
+      }
+    },
+    {
+      "name": "elu_1.0_bfloat16",
+      "op": "activation_with",
+      "dtype": "bfloat16",
+      "params": {
+        "fn": "elu",
+        "number": 1.0
+      }
+    },
+    {
+      "name": "elu_0.7_bfloat16",
+      "op": "activation_with",
+      "dtype": "bfloat16",
+      "params": {
+        "fn": "elu",
+        "number": 0.7
+      }
+    },
+    {
+      "name": "celu_1.0_bfloat16",
+      "op": "activation_with",
+      "dtype": "bfloat16",
+      "params": {
+        "fn": "celu",
+        "number": 1.0
+      }
+    },
+    {
+      "name": "celu_1.6_bfloat16",
+      "op": "activation_with",
+      "dtype": "bfloat16",
+      "params": {
+        "fn": "celu",
+        "number": 1.6
+      }
+    },
+    {
+      "name": "softshrink_0.5_bfloat16",
+      "op": "activation_with",
+      "dtype": "bfloat16",
+      "params": {
+        "fn": "softshrink",
+        "number": 0.5
+      }
+    },
+    {
+      "name": "softshrink_1.25_bfloat16",
+      "op": "activation_with",
+      "dtype": "bfloat16",
+      "params": {
+        "fn": "softshrink",
+        "number": 1.25
+      }
+    },
+    {
+      "name": "hard_shrink_0.5_bfloat16",
+      "op": "activation_with",
+      "dtype": "bfloat16",
+      "params": {
+        "fn": "hard_shrink",
+        "number": 0.5
+      }
+    },
+    {
+      "name": "hard_shrink_2.0_bfloat16",
+      "op": "activation_with",
+      "dtype": "bfloat16",
+      "params": {
+        "fn": "hard_shrink",
+        "number": 2.0
+      }
+    },
+    {
+      "name": "step_0.0_bfloat16",
+      "op": "activation_with",
+      "dtype": "bfloat16",
+      "params": {
+        "fn": "step",
+        "number": 0.0
+      }
+    },
+    {
+      "name": "step_1.5_bfloat16",
+      "op": "activation_with",
+      "dtype": "bfloat16",
+      "params": {
+        "fn": "step",
+        "number": 1.5
+      }
+    },
+    {
+      "name": "hard_tanh_bfloat16",
+      "op": "hard_tanh",
+      "dtype": "bfloat16",
+      "params": {
+        "min_val": -1.0,
+        "max_val": 2.5
+      }
+    },
+    {
+      "name": "log_softmax_axis_1_bfloat16",
+      "op": "along_axis",
+      "dtype": "bfloat16",
+      "params": {
+        "fn": "log_softmax",
+        "axis": -1
+      }
+    },
+    {
+      "name": "softmin_axis_1_bfloat16",
+      "op": "along_axis",
+      "dtype": "bfloat16",
+      "params": {
+        "fn": "softmin",
+        "axis": -1
+      }
+    },
+    {
+      "name": "log_softmax_axis_0_bfloat16",
+      "op": "along_axis",
+      "dtype": "bfloat16",
+      "params": {
+        "fn": "log_softmax",
+        "axis": 0
+      }
+    },
+    {
+      "name": "softmin_axis_0_bfloat16",
+      "op": "along_axis",
+      "dtype": "bfloat16",
+      "params": {
+        "fn": "softmin",
+        "axis": 0
+      }
+    },
+    {
+      "name": "log_softmax_steep",
+      "op": "along_axis",
+      "dtype": "float32",
+      "params": {
+        "fn": "log_softmax",
+        "axis": -1
+      }
+    },
+    {
+      "name": "relu6_int32",
+      "op": "activation",
+      "dtype": "int32",
+      "params": {
+        "fn": "relu6"
+      }
+    },
+    {
+      "name": "hardswish_int32",
+      "op": "activation",
+      "dtype": "int32",
+      "params": {
+        "fn": "hardswish"
+      }
+    },
+    {
+      "name": "softsign_int32",
+      "op": "activation",
+      "dtype": "int32",
+      "params": {
+        "fn": "softsign"
+      }
+    },
+    {
+      "name": "leaky_relu_int32",
+      "op": "activation_with",
+      "dtype": "int32",
+      "params": {
+        "fn": "leaky_relu",
+        "number": 0.5
+      }
+    },
+    {
+      "name": "prelu_one_float32",
+      "op": "prelu",
+      "dtype": "float32",
+      "params": {}
+    },
+    {
+      "name": "prelu_one_float16",
+      "op": "prelu",
+      "dtype": "float16",
+      "params": {}
+    },
+    {
+      "name": "prelu_one_bfloat16",
+      "op": "prelu",
+      "dtype": "bfloat16",
+      "params": {}
+    },
+    {
+      "name": "prelu_per_channel",
+      "op": "prelu",
+      "dtype": "float32",
+      "params": {}
+    },
+    {
+      "name": "sinusoidal_defaults",
+      "op": "sinusoidal",
+      "dtype": "float32",
+      "params": {
+        "dims": 16,
+        "min_freq": 0.0001,
+        "max_freq": 1.0,
+        "scale": null,
+        "cos_first": false,
+        "full_turns": false
+      }
+    },
+    {
+      "name": "sinusoidal_times",
+      "op": "sinusoidal",
+      "dtype": "float32",
+      "params": {
+        "dims": 32,
+        "min_freq": 0.0001,
+        "max_freq": 1.0,
+        "scale": null,
+        "cos_first": false,
+        "full_turns": false
+      }
+    },
+    {
+      "name": "sinusoidal_two_dims",
+      "op": "sinusoidal",
+      "dtype": "float32",
+      "params": {
+        "dims": 2,
+        "min_freq": 0.0001,
+        "max_freq": 1.0,
+        "scale": null,
+        "cos_first": false,
+        "full_turns": false
+      }
+    },
+    {
+      "name": "sinusoidal_cos_first",
+      "op": "sinusoidal",
+      "dtype": "float32",
+      "params": {
+        "dims": 8,
+        "min_freq": 0.0001,
+        "max_freq": 1.0,
+        "scale": null,
+        "cos_first": true,
+        "full_turns": false
+      }
+    },
+    {
+      "name": "sinusoidal_full_turns",
+      "op": "sinusoidal",
+      "dtype": "float32",
+      "params": {
+        "dims": 8,
+        "min_freq": 0.0001,
+        "max_freq": 1.0,
+        "scale": 1.0,
+        "cos_first": false,
+        "full_turns": true
+      }
+    },
+    {
+      "name": "sinusoidal_frequencies",
+      "op": "sinusoidal",
+      "dtype": "float32",
+      "params": {
+        "dims": 64,
+        "min_freq": 1e-05,
+        "max_freq": 10.0,
+        "scale": 0.25,
+        "cos_first": false,
+        "full_turns": false
+      }
+    },
+    {
+      "name": "sinusoidal_float16_positions",
+      "op": "sinusoidal",
+      "dtype": "float32",
+      "params": {
+        "dims": 8,
+        "min_freq": 0.0001,
+        "max_freq": 1.0,
+        "scale": null,
+        "cos_first": false,
+        "full_turns": false
+      }
+    },
+    {
+      "name": "alibi_eight_heads",
+      "op": "alibi",
+      "dtype": "float32",
+      "params": {
+        "queries": 6,
+        "keys": 6,
+        "heads": 8,
+        "offset": 0
+      }
+    },
+    {
+      "name": "alibi_six_heads",
+      "op": "alibi",
+      "dtype": "float32",
+      "params": {
+        "queries": 5,
+        "keys": 7,
+        "heads": 6,
+        "offset": 0
+      }
+    },
+    {
+      "name": "alibi_one_head",
+      "op": "alibi",
+      "dtype": "float32",
+      "params": {
+        "queries": 4,
+        "keys": 4,
+        "heads": 1,
+        "offset": 0
+      }
+    },
+    {
+      "name": "alibi_offset",
+      "op": "alibi",
+      "dtype": "float32",
+      "params": {
+        "queries": 9,
+        "keys": 9,
+        "heads": 4,
+        "offset": 6
+      }
+    },
+    {
+      "name": "alibi_twelve_heads_float16",
+      "op": "alibi",
+      "dtype": "float16",
+      "params": {
+        "queries": 6,
+        "keys": 6,
+        "heads": 12,
+        "offset": 0
+      }
     }
   ]
 }

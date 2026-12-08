@@ -693,6 +693,73 @@ def ops_random():
              output=mx.random.permutation(x, axis=axis, key=mx.random.key(seed)))
 
 
+def ops_nn():
+    """The activations of mlx.nn beyond those of `encoders`, and the positional encodings that are
+    computed rather than learned."""
+    import mlx.nn as nn
+
+    x32 = uniform((4, 9)) * 5
+    xs = {"float32": x32, "float16": (uniform((4, 9)) * 5).astype(mx.float16),
+          "bfloat16": (uniform((4, 9)) * 5).astype(mx.bfloat16)}
+    plain = ("relu6", "mish", "hardswish", "selu", "log_sigmoid", "softsign")
+    for name, x in xs.items():
+        for fn in plain:
+            case(f"{fn}_{name}", "activation", name, {"fn": fn}, x=x, output=getattr(nn, fn)(x))
+    for name, x in xs.items():
+        for fn, number in (("leaky_relu", 0.01), ("leaky_relu", 0.2), ("elu", 1.0), ("elu", 0.7), ("celu", 1.0),
+                           ("celu", 1.6), ("softshrink", 0.5), ("softshrink", 1.25), ("hard_shrink", 0.5),
+                           ("hard_shrink", 2.0), ("step", 0.0), ("step", 1.5)):
+            case(f"{fn}_{number}_{name}", "activation_with", name, {"fn": fn, "number": number}, x=x,
+                 output=getattr(nn, fn)(x, number))
+        case(f"hard_tanh_{name}", "hard_tanh", name, {"min_val": -1.0, "max_val": 2.5}, x=x,
+             output=nn.hard_tanh(x, -1.0, 2.5))
+        for axis in (-1, 0):
+            case(f"log_softmax_axis_{axis % 2}_{name}", "along_axis", name, {"fn": "log_softmax", "axis": axis}, x=x,
+                 output=nn.log_softmax(x, axis=axis))
+            case(f"softmin_axis_{axis % 2}_{name}", "along_axis", name, {"fn": "softmin", "axis": axis}, x=x,
+                 output=nn.softmin(x, axis=axis))
+    # a large element next to small ones, where x - logsumexp(x) would lose the normalizer
+    steep = mx.array([[1000.0, 0.0, -1000.0, 999.5], [-30.0, -31.0, -29.5, -100.0]])
+    case("log_softmax_steep", "along_axis", "float32", {"fn": "log_softmax", "axis": -1}, x=steep,
+         output=nn.log_softmax(steep))
+    whole = mx.array([[-7, -1, 0, 2, 9]])
+    for fn in ("relu6", "hardswish", "softsign"):
+        case(f"{fn}_int32", "activation", "int32", {"fn": fn}, x=whole, output=getattr(nn, fn)(whole))
+    case("leaky_relu_int32", "activation_with", "int32", {"fn": "leaky_relu", "number": 0.5}, x=whole,
+         output=nn.leaky_relu(whole, 0.5))
+    for name, x in xs.items():
+        one = mx.array([0.25]).astype(x.dtype)
+        case(f"prelu_one_{name}", "prelu", name, {}, x=x, alpha=one, output=nn.prelu(x, one))
+    per_channel = mx.abs(uniform((9,)))
+    case("prelu_per_channel", "prelu", "float32", {}, x=x32, alpha=per_channel, output=nn.prelu(x32, per_channel))
+
+    positions = mx.arange(12)
+    times = mx.abs(uniform((3, 5))) * 100
+    for name, x, dims, kwargs in (
+        ("defaults", positions, 16, {}),
+        ("times", times, 32, {}),
+        ("two_dims", positions, 2, {}),
+        ("cos_first", times, 8, {"cos_first": True}),
+        ("full_turns", times, 8, {"full_turns": True, "scale": 1.0}),
+        ("frequencies", positions, 64, {"min_freq": 1e-5, "max_freq": 10.0, "scale": 0.25}),
+        ("float16_positions", times.astype(mx.float16), 8, {}),
+    ):
+        params = {"dims": dims, "min_freq": kwargs.get("min_freq", 0.0001), "max_freq": kwargs.get("max_freq", 1.0),
+                  "scale": kwargs.get("scale"), "cos_first": kwargs.get("cos_first", False),
+                  "full_turns": kwargs.get("full_turns", False)}
+        case(f"sinusoidal_{name}", "sinusoidal", "float32", params, x=x,
+             output=nn.SinusoidalPositionalEncoding(dims, **kwargs)(x))
+
+    for name, queries, keys, heads, offset, dtype in (
+        ("eight_heads", 6, 6, 8, 0, mx.float32), ("six_heads", 5, 7, 6, 0, mx.float32),
+        ("one_head", 4, 4, 1, 0, mx.float32), ("offset", 9, 9, 4, 6, mx.float32),
+        ("twelve_heads_float16", 6, 6, 12, 0, mx.float16),
+    ):
+        params = {"queries": queries, "keys": keys, "heads": heads, "offset": offset}
+        case(f"alibi_{name}", "alibi", dtype_name(dtype), params,
+             output=nn.ALiBi.create_alibi_matrix(queries, keys, heads, offset=offset, dtype=dtype))
+
+
 def encoders():
     """The operations of vision and audio encoders, the layers of mlx.nn they make up, a small ViT
     block and a small Whisper-style front end, all with random inputs.
@@ -980,7 +1047,7 @@ GROUPS = {
     "reference": [attention, norms, rope, softmax, quantized, gated_delta],
     "kernels": [metal_kernels],
     "moe": [moe],
-    "ops": [ops_indexing, ops_elementwise, ops_creation, ops_reductions, ops_products, ops_random],
+    "ops": [ops_indexing, ops_elementwise, ops_creation, ops_reductions, ops_products, ops_random, ops_nn],
     "encoders": [encoders],
 }
 
