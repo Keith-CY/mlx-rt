@@ -3,7 +3,7 @@ use mlx_rt_sys as sys;
 
 use crate::array::Array;
 use crate::dtype::Dtype;
-use crate::error::{c_string, Error, Result};
+use crate::error::{c_string, check, Error, Result};
 use crate::shape::ArrayList;
 
 type Unary = unsafe extern "C" fn(*mut sys::mlx_array, sys::mlx_array, sys::mlx_stream) -> i32;
@@ -268,6 +268,149 @@ impl Array {
     /// The imaginary parts of a complex array, as float32.
     pub fn imag(&self) -> Result<Array> {
         self.unary(sys::mlx_imag)
+    }
+
+    /// `log(1 + x)`, accurate for `x` near zero.
+    pub fn log1p(&self) -> Result<Array> {
+        self.unary(sys::mlx_log1p)
+    }
+
+    /// Logarithm to base 2.
+    pub fn log2(&self) -> Result<Array> {
+        self.unary(sys::mlx_log2)
+    }
+
+    /// Logarithm to base 10.
+    pub fn log10(&self) -> Result<Array> {
+        self.unary(sys::mlx_log10)
+    }
+
+    /// `exp(x) - 1`, accurate for `x` near zero.
+    pub fn expm1(&self) -> Result<Array> {
+        self.unary(sys::mlx_expm1)
+    }
+
+    /// -1, 0 or 1 by the sign of each element, in the same element type.
+    pub fn sign(&self) -> Result<Array> {
+        self.unary(sys::mlx_sign)
+    }
+
+    /// One over each element.
+    pub fn reciprocal(&self) -> Result<Array> {
+        self.unary(sys::mlx_reciprocal)
+    }
+
+    /// Each element with its fraction dropped (rounded towards zero), in the same element type.
+    pub fn trunc(&self) -> Result<Array> {
+        self.unary(sys::mlx_trunc)
+    }
+
+    /// Tangent, of radians.
+    pub fn tan(&self) -> Result<Array> {
+        self.unary(sys::mlx_tan)
+    }
+
+    /// Hyperbolic sine.
+    pub fn sinh(&self) -> Result<Array> {
+        self.unary(sys::mlx_sinh)
+    }
+
+    /// Hyperbolic cosine.
+    pub fn cosh(&self) -> Result<Array> {
+        self.unary(sys::mlx_cosh)
+    }
+
+    /// Inverse sine, in radians.
+    pub fn arcsin(&self) -> Result<Array> {
+        self.unary(sys::mlx_arcsin)
+    }
+
+    /// Inverse cosine, in radians.
+    pub fn arccos(&self) -> Result<Array> {
+        self.unary(sys::mlx_arccos)
+    }
+
+    /// Inverse tangent, in radians.
+    pub fn arctan(&self) -> Result<Array> {
+        self.unary(sys::mlx_arctan)
+    }
+
+    /// Inverse hyperbolic sine.
+    pub fn arcsinh(&self) -> Result<Array> {
+        self.unary(sys::mlx_arcsinh)
+    }
+
+    /// Inverse hyperbolic cosine.
+    pub fn arccosh(&self) -> Result<Array> {
+        self.unary(sys::mlx_arccosh)
+    }
+
+    /// Inverse hyperbolic tangent.
+    pub fn arctanh(&self) -> Result<Array> {
+        self.unary(sys::mlx_arctanh)
+    }
+
+    /// The inverse of the error function: [`Array::erf`] of the result is the element.
+    pub fn erfinv(&self) -> Result<Array> {
+        self.unary(sys::mlx_erfinv)
+    }
+
+    /// Where the elements are neither infinite nor not a number.
+    pub fn isfinite(&self) -> Result<Array> {
+        self.unary(sys::mlx_isfinite)
+    }
+
+    /// Where the elements are positive infinity.
+    pub fn isposinf(&self) -> Result<Array> {
+        self.unary(sys::mlx_isposinf)
+    }
+
+    /// Where the elements are negative infinity.
+    pub fn isneginf(&self) -> Result<Array> {
+        self.unary(sys::mlx_isneginf)
+    }
+
+    /// The angle, in radians, of the point whose vertical coordinate is this array's element and
+    /// whose horizontal coordinate is `other`'s: `atan(self / other)` in the right quadrant.
+    pub fn arctan2(&self, other: &Array) -> Result<Array> {
+        self.binary(other, sys::mlx_arctan2)
+    }
+
+    /// Element-wise exclusive or of two arrays taken as truth values.
+    pub fn logical_xor(&self, other: &Array) -> Result<Array> {
+        self.binary(other, sys::mlx_logical_xor)
+    }
+
+    /// The quotient rounded down and the remainder, as [`Array::floor_divide`] and
+    /// [`Array::remainder`] give them, from one operation.
+    pub fn divmod(&self, other: &Array) -> Result<(Array, Array)> {
+        let mut out = ArrayList::empty();
+        let stream = crate::array::Stream::default_gpu();
+        check(unsafe { sys::mlx_divmod(&mut out.raw, self.raw, other.raw, stream.raw) })?;
+        let mut parts = out.arrays()?.into_iter();
+        match (parts.next(), parts.next()) {
+            (Some(quotient), Some(remainder)) => Ok((quotient, remainder)),
+            _ => Err(Error::new("MLX returned fewer than two arrays from divmod")),
+        }
+    }
+
+    /// Where the elements are equal within a tolerance: `|a - b| <= atol + rtol * |b|`, as a
+    /// bool array. Python's defaults are `rtol` 1e-5 and `atol` 1e-8. Infinities of the same
+    /// sign are close; two values that are not numbers are close only with `equal_nan`.
+    pub fn isclose(&self, other: &Array, rtol: f64, atol: f64, equal_nan: bool) -> Result<Array> {
+        Array::build(|res, s| unsafe { sys::mlx_isclose(res, self.raw, other.raw, rtol, atol, equal_nan, s) })
+    }
+
+    /// Whether all elements are close, as [`Array::isclose`] defines it: one bool.
+    pub fn allclose(&self, other: &Array, rtol: f64, atol: f64, equal_nan: bool) -> Result<Array> {
+        Array::build(|res, s| unsafe { sys::mlx_allclose(res, self.raw, other.raw, rtol, atol, equal_nan, s) })
+    }
+
+    /// Whether the two arrays have the same shape and equal elements: one bool. Nothing is
+    /// broadcast, and arrays of different shapes are unequal rather than an error. With
+    /// `equal_nan`, values that are not numbers count as equal to each other.
+    pub fn array_equal(&self, other: &Array, equal_nan: bool) -> Result<Array> {
+        Array::build(|res, s| unsafe { sys::mlx_array_equal(res, self.raw, other.raw, equal_nan, s) })
     }
 
     // The reductions work over one axis, or over the whole array when `axis` is `None`. With

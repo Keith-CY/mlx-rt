@@ -322,3 +322,166 @@ fn rearrangements_refuse_axes_and_shapes_that_do_not_exist() {
     assert_eq!(a.roll(4, Some(2)).unwrap().to_vec_f32().unwrap(), a.to_vec_f32().unwrap());
     assert_eq!(a.roll(5, Some(2)).unwrap().to_vec_f32().unwrap(), a.roll(1, Some(2)).unwrap().to_vec_f32().unwrap());
 }
+
+// Element-wise
+
+/// The same for float16, whose last place at 1 is 1e-3.
+const ELEMENTWISE_HALF: f32 = 2e-3;
+
+/// And for bfloat16, whose last place at 1 is 8e-3.
+const ELEMENTWISE_BRAIN: f32 = 1.6e-2;
+
+/// The tolerance for an element-wise result of the case's element type.
+fn elementwise(case: &Case<'_>) -> f32 {
+    match case.dtype {
+        "float16" => ELEMENTWISE_HALF,
+        "bfloat16" => ELEMENTWISE_BRAIN,
+        "float32" => ELEMENTWISE,
+        _ => 0.0,
+    }
+}
+
+#[test]
+fn element_wise_functions_match_python() {
+    let reference = reference();
+    let mut seen = std::collections::BTreeSet::new();
+    for case in reference.cases("unary") {
+        let x = case.array("x");
+        let function = case.params["fn"].as_str().unwrap();
+        let out = match function {
+            "log1p" => x.log1p(),
+            "log2" => x.log2(),
+            "log10" => x.log10(),
+            "expm1" => x.expm1(),
+            "sign" => x.sign(),
+            "reciprocal" => x.reciprocal(),
+            "trunc" => x.trunc(),
+            "tan" => x.tan(),
+            "sinh" => x.sinh(),
+            "cosh" => x.cosh(),
+            "arcsin" => x.arcsin(),
+            "arccos" => x.arccos(),
+            "arctan" => x.arctan(),
+            "arcsinh" => x.arcsinh(),
+            "arccosh" => x.arccosh(),
+            "arctanh" => x.arctanh(),
+            "erfinv" => x.erfinv(),
+            other => panic!("no unary {other}"),
+        }
+        .unwrap();
+        // near zero the result is as small as its argument, and is held to its own size
+        let floor = if case.name.ends_with("_small") { 1e-7 } else { 1.0 };
+        close(&case, "output", &out, floor, elementwise(&case));
+        seen.insert(function.to_string());
+    }
+    assert_eq!(seen.len(), 17);
+    for case in reference.cases("binary") {
+        let (a, b) = (case.array("a"), case.array("b"));
+        match case.params["fn"].as_str().unwrap() {
+            "arctan2" => close(&case, "output", &a.arctan2(b).unwrap(), 1.0, ELEMENTWISE),
+            "logical_xor" => same(&case, "output", &a.logical_xor(b).unwrap()),
+            other => panic!("no binary {other}"),
+        }
+    }
+    let cases = reference.cases("special");
+    assert_eq!(cases.len(), 3);
+    for case in cases {
+        let x = case.array("x");
+        let out = match case.params["fn"].as_str().unwrap() {
+            "isfinite" => x.isfinite(),
+            "isposinf" => x.isposinf(),
+            "isneginf" => x.isneginf(),
+            other => panic!("no special {other}"),
+        }
+        .unwrap();
+        same(&case, "output", &out);
+    }
+}
+
+#[test]
+fn the_functions_for_small_arguments_keep_their_precision() {
+    // log(1 + x) in float32 loses the digits of x below 1e-7; log1p does not
+    let x = Array::from_f32(&[1e-10, -3e-9, 2.5e-8], &[3]).unwrap();
+    for (got, wanted) in x.log1p().unwrap().to_vec_f32().unwrap().iter().zip([1e-10f32, -3e-9, 2.5e-8]) {
+        assert!((got - wanted).abs() <= wanted.abs() * 1e-6, "log1p gave {got} for {wanted}");
+    }
+    for (got, wanted) in x.expm1().unwrap().to_vec_f32().unwrap().iter().zip([1e-10f32, -3e-9, 2.5e-8]) {
+        assert!((got - wanted).abs() <= wanted.abs() * 1e-6, "expm1 gave {got} for {wanted}");
+    }
+    // the inverse functions undo their functions
+    let x = Array::from_f32(&[-0.9, -0.3, 0.0, 0.45, 0.8], &[5]).unwrap();
+    let back = |y: Array| y.sub(&x).unwrap().abs().unwrap().max(None, false).unwrap().item_f32().unwrap();
+    assert!(back(x.erfinv().unwrap().erf().unwrap()) <= 1e-5);
+    assert!(back(x.arcsin().unwrap().sin().unwrap()) <= 1e-5);
+    assert!(back(x.arctanh().unwrap().tanh().unwrap()) <= 1e-5);
+    assert!(back(x.sinh().unwrap().arcsinh().unwrap()) <= 1e-5);
+    // outside its domain a function gives not a number, not an error
+    let outside = Array::from_f32(&[2.0], &[1]).unwrap();
+    assert!(outside.arcsin().unwrap().item_f32().unwrap().is_nan());
+    assert!(outside.erfinv().unwrap().item_f32().unwrap().is_nan());
+}
+
+#[test]
+fn comparisons_within_a_tolerance_match_python() {
+    let reference = reference();
+    let cases = reference.cases("isclose");
+    assert_eq!(cases.len(), 3);
+    let mut verdicts = Vec::new();
+    for case in cases {
+        let (a, b) = (case.array("a"), case.array("b"));
+        let (rtol, atol, equal_nan) =
+            (case.params["rtol"].as_f64().unwrap(), case.params["atol"].as_f64().unwrap(), case.flag("equal_nan"));
+        same(&case, "output", &a.isclose(b, rtol, atol, equal_nan).unwrap());
+        let all = a.allclose(b, rtol, atol, equal_nan).unwrap();
+        same(&case, "all", &all);
+        verdicts.push(all.item::<bool>().unwrap());
+    }
+    assert_eq!(verdicts, [false, false, true]);
+
+    let cases = reference.cases("array_equal");
+    assert_eq!(cases.len(), 4);
+    let mut verdicts = Vec::new();
+    for case in cases {
+        let (a, b) = (case.array("a"), case.array("b"));
+        let (plain, with_nan) = (a.array_equal(b, false).unwrap(), a.array_equal(b, true).unwrap());
+        same(&case, "output", &plain);
+        same(&case, "output_equal_nan", &with_nan);
+        verdicts.push((plain.item::<bool>().unwrap(), with_nan.item::<bool>().unwrap()));
+    }
+    // the same, one element moved, another shape, the same with a NaN in it
+    assert_eq!(verdicts, [(true, true), (false, false), (false, false), (false, true)]);
+}
+
+#[test]
+fn divmod_matches_python() {
+    let reference = reference();
+    let cases = reference.cases("divmod");
+    assert_eq!(cases.len(), 2);
+    for case in cases {
+        let (a, b) = (case.array("a"), case.array("b"));
+        let (quotient, remainder) = a.divmod(b).unwrap();
+        close(&case, "quotient", &quotient, 1.0, elementwise(&case));
+        close(&case, "remainder", &remainder, 1.0, elementwise(&case));
+        // the two halves are the operations of the same names
+        assert_eq!(
+            quotient.astype(Dtype::Float32).unwrap().to_vec_f32().unwrap(),
+            a.floor_divide(b).unwrap().astype(Dtype::Float32).unwrap().to_vec_f32().unwrap()
+        );
+        assert_eq!(
+            remainder.astype(Dtype::Float32).unwrap().to_vec_f32().unwrap(),
+            a.remainder(b).unwrap().astype(Dtype::Float32).unwrap().to_vec_f32().unwrap()
+        );
+    }
+}
+
+#[test]
+fn element_wise_functions_of_two_arrays_refuse_shapes_that_do_not_broadcast() {
+    let (two, three) = (Array::zeros(&[2], Dtype::Float32).unwrap(), Array::zeros(&[3], Dtype::Float32).unwrap());
+    assert!(two.arctan2(&three).is_err());
+    assert!(two.logical_xor(&three).is_err());
+    assert!(two.divmod(&three).is_err());
+    assert!(two.isclose(&three, 1e-5, 1e-8, false).is_err());
+    assert!(two.allclose(&three, 1e-5, 1e-8, false).is_err());
+    // array_equal alone answers for any two shapes
+    assert!(!two.array_equal(&three, false).unwrap().item::<bool>().unwrap());
+}

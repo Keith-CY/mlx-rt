@@ -291,6 +291,280 @@
       "op": "atleast",
       "dtype": "float32",
       "params": {}
+    },
+    {
+      "name": "unary_log1p",
+      "op": "unary",
+      "dtype": "float32",
+      "params": {
+        "fn": "log1p"
+      }
+    },
+    {
+      "name": "unary_log2",
+      "op": "unary",
+      "dtype": "float32",
+      "params": {
+        "fn": "log2"
+      }
+    },
+    {
+      "name": "unary_log10",
+      "op": "unary",
+      "dtype": "float32",
+      "params": {
+        "fn": "log10"
+      }
+    },
+    {
+      "name": "unary_expm1",
+      "op": "unary",
+      "dtype": "float32",
+      "params": {
+        "fn": "expm1"
+      }
+    },
+    {
+      "name": "unary_sign",
+      "op": "unary",
+      "dtype": "float32",
+      "params": {
+        "fn": "sign"
+      }
+    },
+    {
+      "name": "unary_reciprocal",
+      "op": "unary",
+      "dtype": "float32",
+      "params": {
+        "fn": "reciprocal"
+      }
+    },
+    {
+      "name": "unary_trunc",
+      "op": "unary",
+      "dtype": "float32",
+      "params": {
+        "fn": "trunc"
+      }
+    },
+    {
+      "name": "unary_tan",
+      "op": "unary",
+      "dtype": "float32",
+      "params": {
+        "fn": "tan"
+      }
+    },
+    {
+      "name": "unary_sinh",
+      "op": "unary",
+      "dtype": "float32",
+      "params": {
+        "fn": "sinh"
+      }
+    },
+    {
+      "name": "unary_cosh",
+      "op": "unary",
+      "dtype": "float32",
+      "params": {
+        "fn": "cosh"
+      }
+    },
+    {
+      "name": "unary_arcsin",
+      "op": "unary",
+      "dtype": "float32",
+      "params": {
+        "fn": "arcsin"
+      }
+    },
+    {
+      "name": "unary_arccos",
+      "op": "unary",
+      "dtype": "float32",
+      "params": {
+        "fn": "arccos"
+      }
+    },
+    {
+      "name": "unary_arctan",
+      "op": "unary",
+      "dtype": "float32",
+      "params": {
+        "fn": "arctan"
+      }
+    },
+    {
+      "name": "unary_arcsinh",
+      "op": "unary",
+      "dtype": "float32",
+      "params": {
+        "fn": "arcsinh"
+      }
+    },
+    {
+      "name": "unary_arccosh",
+      "op": "unary",
+      "dtype": "float32",
+      "params": {
+        "fn": "arccosh"
+      }
+    },
+    {
+      "name": "unary_arctanh",
+      "op": "unary",
+      "dtype": "float32",
+      "params": {
+        "fn": "arctanh"
+      }
+    },
+    {
+      "name": "unary_erfinv",
+      "op": "unary",
+      "dtype": "float32",
+      "params": {
+        "fn": "erfinv"
+      }
+    },
+    {
+      "name": "unary_log1p_small",
+      "op": "unary",
+      "dtype": "float32",
+      "params": {
+        "fn": "log1p"
+      }
+    },
+    {
+      "name": "unary_expm1_small",
+      "op": "unary",
+      "dtype": "float32",
+      "params": {
+        "fn": "expm1"
+      }
+    },
+    {
+      "name": "unary_sinh_float16",
+      "op": "unary",
+      "dtype": "float16",
+      "params": {
+        "fn": "sinh"
+      }
+    },
+    {
+      "name": "unary_sign_int32",
+      "op": "unary",
+      "dtype": "int32",
+      "params": {
+        "fn": "sign"
+      }
+    },
+    {
+      "name": "arctan2",
+      "op": "binary",
+      "dtype": "float32",
+      "params": {
+        "fn": "arctan2"
+      }
+    },
+    {
+      "name": "logical_xor",
+      "op": "binary",
+      "dtype": "bool",
+      "params": {
+        "fn": "logical_xor"
+      }
+    },
+    {
+      "name": "special_isfinite",
+      "op": "special",
+      "dtype": "float32",
+      "params": {
+        "fn": "isfinite"
+      }
+    },
+    {
+      "name": "special_isposinf",
+      "op": "special",
+      "dtype": "float32",
+      "params": {
+        "fn": "isposinf"
+      }
+    },
+    {
+      "name": "special_isneginf",
+      "op": "special",
+      "dtype": "float32",
+      "params": {
+        "fn": "isneginf"
+      }
+    },
+    {
+      "name": "isclose_default",
+      "op": "isclose",
+      "dtype": "float32",
+      "params": {
+        "rtol": 1e-05,
+        "atol": 1e-08,
+        "equal_nan": false
+      }
+    },
+    {
+      "name": "isclose_loose",
+      "op": "isclose",
+      "dtype": "float32",
+      "params": {
+        "rtol": 0.01,
+        "atol": 0.001,
+        "equal_nan": true
+      }
+    },
+    {
+      "name": "isclose_all_close",
+      "op": "isclose",
+      "dtype": "float32",
+      "params": {
+        "rtol": 0.01,
+        "atol": 0.0,
+        "equal_nan": false
+      }
+    },
+    {
+      "name": "array_equal_same",
+      "op": "array_equal",
+      "dtype": "float32",
+      "params": {}
+    },
+    {
+      "name": "array_equal_one_differs",
+      "op": "array_equal",
+      "dtype": "float32",
+      "params": {}
+    },
+    {
+      "name": "array_equal_other_shape",
+      "op": "array_equal",
+      "dtype": "float32",
+      "params": {}
+    },
+    {
+      "name": "array_equal_nan",
+      "op": "array_equal",
+      "dtype": "float32",
+      "params": {}
+    },
+    {
+      "name": "divmod_float32",
+      "op": "divmod",
+      "dtype": "float32",
+      "params": {}
+    },
+    {
+      "name": "divmod_int32",
+      "op": "divmod",
+      "dtype": "int32",
+      "params": {}
     }
   ]
 }

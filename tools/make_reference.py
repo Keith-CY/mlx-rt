@@ -426,6 +426,65 @@ def ops_indexing():
              output_3=mx.atleast_3d(x))
 
 
+def ops_elementwise():
+    """The element-wise functions beyond those of a transformer's forward pass."""
+    f32 = "float32"
+    spread = uniform((4, 6)) * 3
+    positive = mx.abs(uniform((4, 6))) * 4 + 0.01
+    inside = uniform((4, 6)) * 0.98
+    above_one = mx.abs(uniform((4, 6))) * 3 + 1.0
+    small = uniform((4, 6)) * 1e-4
+    inputs = {
+        "log1p": positive - 0.9, "log2": positive, "log10": positive, "expm1": spread, "sign": spread,
+        "reciprocal": positive, "trunc": spread * 2, "tan": spread * 0.4, "sinh": spread, "cosh": spread,
+        "arcsin": inside, "arccos": inside, "arctan": spread, "arcsinh": spread, "arccosh": above_one,
+        "arctanh": inside, "erfinv": inside,
+    }
+    for fn, x in inputs.items():
+        case(f"unary_{fn}", "unary", f32, {"fn": fn}, x=x, output=getattr(mx, fn)(x))
+    # near zero, where log1p and expm1 differ from log(1 + x) and exp(x) - 1
+    case("unary_log1p_small", "unary", f32, {"fn": "log1p"}, x=small, output=mx.log1p(small))
+    case("unary_expm1_small", "unary", f32, {"fn": "expm1"}, x=small, output=mx.expm1(small))
+    half = spread.astype(mx.float16)
+    case("unary_sinh_float16", "unary", "float16", {"fn": "sinh"}, x=half, output=mx.sinh(half))
+    whole = mx.array([[-3, 0, 5], [7, -1, 0]])
+    case("unary_sign_int32", "unary", "int32", {"fn": "sign"}, x=whole, output=mx.sign(whole))
+
+    y, x = uniform((4, 6)), uniform((4, 6))
+    case("arctan2", "binary", f32, {"fn": "arctan2"}, a=y, b=x, output=mx.arctan2(y, x))
+    p, q = uniform((4, 6)) > 0, uniform((4, 6)) > 0
+    case("logical_xor", "binary", "bool", {"fn": "logical_xor"}, a=p, b=q, output=mx.logical_xor(p, q))
+
+    edge = mx.array([1.0, -2.5, float("inf"), float("-inf"), float("nan"), 0.0])
+    for fn in ("isfinite", "isposinf", "isneginf"):
+        case(f"special_{fn}", "special", f32, {"fn": fn}, x=edge, output=getattr(mx, fn)(edge))
+
+    a = mx.array([1.0, 2.0, 100.0, float("inf"), float("-inf"), float("nan"), 0.0, 1e-9])
+    b = mx.array([1.000001, 2.1, 100.0005, float("inf"), float("inf"), float("nan"), 1e-9, 0.0])
+    for name, rtol, atol, equal_nan in (("default", 1e-5, 1e-8, False), ("loose", 1e-2, 1e-3, True)):
+        params = {"rtol": rtol, "atol": atol, "equal_nan": equal_nan}
+        case(f"isclose_{name}", "isclose", f32, params, a=a, b=b,
+             output=mx.isclose(a, b, rtol=rtol, atol=atol, equal_nan=equal_nan),
+             all=mx.allclose(a, b, rtol=rtol, atol=atol, equal_nan=equal_nan))
+    near, nearby = a[:3], a[:3] * 1.001
+    case("isclose_all_close", "isclose", f32, {"rtol": 1e-2, "atol": 0.0, "equal_nan": False}, a=near, b=nearby,
+         output=mx.isclose(near, nearby, rtol=1e-2, atol=0.0), all=mx.allclose(near, nearby, rtol=1e-2, atol=0.0))
+    withnan = mx.array([[1.0, float("nan")], [3.0, 4.0]])
+    for name, left, right in (
+        ("same", spread, spread + 0), ("one_differs", spread, mx.roll(spread, 1)),
+        ("other_shape", spread, spread.reshape(6, 4)), ("nan", withnan, withnan + 0),
+    ):
+        case(f"array_equal_{name}", "array_equal", f32, {}, a=left, b=right, output=mx.array_equal(left, right),
+             output_equal_nan=mx.array_equal(left, right, equal_nan=True))
+
+    n, d = spread * 4, mx.where(uniform((4, 6)) > 0, 1.5, -0.75)
+    quotient, remainder = mx.divmod(n, d)
+    case("divmod_float32", "divmod", f32, {}, a=n, b=d, quotient=quotient, remainder=remainder)
+    n, d = mx.array([7, -7, 7, -7, 0, 9]), mx.array([2, 2, -2, -2, 5, 3])
+    quotient, remainder = mx.divmod(n, d)
+    case("divmod_int32", "divmod", "int32", {}, a=n, b=d, quotient=quotient, remainder=remainder)
+
+
 def encoders():
     """The operations of vision and audio encoders, the layers of mlx.nn they make up, a small ViT
     block and a small Whisper-style front end, all with random inputs.
@@ -713,7 +772,7 @@ GROUPS = {
     "reference": [attention, norms, rope, softmax, quantized, gated_delta],
     "kernels": [metal_kernels],
     "moe": [moe],
-    "ops": [ops_indexing],
+    "ops": [ops_indexing, ops_elementwise],
     "encoders": [encoders],
 }
 
