@@ -27,6 +27,14 @@ pub enum LayerCache {
     State { shapes: Vec<Vec<i32>>, dtype: Dtype },
     /// Nothing.
     None,
+    /// One row of `shape` for every `every` positions, kept in the blocks beside the keys and
+    /// values: what a layer keeps per position, or per group of positions, besides them (the
+    /// compressed keys a scorer picks positions by, say). Row `r` of a sequence belongs to
+    /// positions `r * every` to `(r + 1) * every - 1`; `every` divides the block size. The rows
+    /// go where their block goes: shared with a prefix, written to the disk tier and read back.
+    /// A row must depend on nothing but the tokens up to the end of its group, and be written in
+    /// the step that reads the group's last position ([`CacheView::set_rows`]).
+    Rows { shape: Vec<i32>, dtype: Dtype, every: i32 },
 }
 
 /// The options of one attention layer, for [`CacheView::attend`].
@@ -42,6 +50,66 @@ pub struct Attend<'a> {
     /// Whether the positions of one media span of a sequence ([`BatchSequence::bidirectional`])
     /// see each other in both directions, as image tokens do in some vision-language models
     pub bidirectional: bool,
+}
+
+/// Which positions each token of a step attends to, for [`CacheView::attend_selected`].
+#[derive(Clone, Copy, Debug)]
+pub struct Selected<'a> {
+    /// int32 `[tokens, width]`: for each token of the step, positions in its own sequence. A
+    /// negative entry is no position, so that rows of different counts share a width. A row lists
+    /// each position at most once, none of them after the token's own, and at least one. None of
+    /// this is checked: the array is not evaluated when the step is built.
+    pub positions: &'a Array,
+    pub read: SelectedRead,
+}
+
+impl Selected<'_> {
+    /// These positions, read as [`SelectedRead::Auto`] reads them.
+    pub fn new(positions: &Array) -> Selected<'_> {
+        Selected { positions, read: SelectedRead::Auto }
+    }
+}
+
+/// How [`CacheView::attend_selected`] reads the selected keys and values of a span.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SelectedRead {
+    /// Whichever of the two is expected to be faster for the span, from its number of tokens,
+    /// the width of the selection and the length of the sequence: gathering once the sequence is
+    /// a few times longer than the selection for a decoding sequence, and some tens of times
+    /// longer for a prompt chunk.
+    Auto,
+    /// The selected rows are gathered out of the pools for every token: `tokens * width` rows of
+    /// keys and of values, whatever the length of the sequence.
+    Gather,
+    /// The span's blocks are gathered into contiguous keys and values, as [`CacheView::attend`]
+    /// does, and the selection is a mask over them: the cost of attention over every position.
+    Mask,
+}
+
+/// The most elements of keys gathered for the tokens of one call of MLX's attention.
+const GATHER_PIECE_ELEMENTS: i64 = 1 << 24;
+
+impl SelectedRead {
+    /// Gather or mask for a span of `tokens` tokens that ends at `context` positions.
+    ///
+    /// Measured on an Apple M6 with 2 key heads of 256 in bfloat16 (docs/design.md, 9a), in
+    /// tenths of a nanosecond per query: a gathered row costs about 170 ns, a position under the
+    /// mask about 100 ns for a span of one token, 13 ns in a chunk of a few dozen and 5.5 ns in
+    /// one of hundreds. Both grow with the size of a row, so the comparison holds for other heads.
+    fn gathers(self, tokens: i32, width: i32, context: i32) -> bool {
+        match self {
+            SelectedRead::Gather => true,
+            SelectedRead::Mask => false,
+            SelectedRead::Auto => {
+                let per_position = match tokens {
+                    1 => 1000,
+                    2..=63 => 130,
+                    _ => 55,
+                };
+                width as i64 * 1700 < context as i64 * per_position
+            }
+        }
+    }
 }
 
 impl Attend<'_> {
@@ -291,7 +359,37 @@ impl Batch {
 enum Pool {
     Attention { keys: Kv, values: Kv },
     State(States),
+    Rows(RowPool),
     None,
+}
+
+/// The rows of a [`LayerCache::Rows`] layer, `[blocks, block_size / every, ...shape]`.
+struct RowPool {
+    pool: Array,
+    shape: Vec<i32>,
+    dtype: Dtype,
+    every: i32,
+    /// Rows in a block
+    per_block: i32,
+}
+
+impl Pool {
+    /// The arrays whose first axis is the blocks: what moves with a block.
+    fn block_arrays(&self) -> Vec<&Array> {
+        match self {
+            Pool::Attention { keys, values } => keys.arrays().into_iter().chain(values.arrays()).collect(),
+            Pool::Rows(rows) => vec![&rows.pool],
+            Pool::State(_) | Pool::None => Vec::new(),
+        }
+    }
+
+    fn block_arrays_mut(&mut self) -> Vec<&mut Array> {
+        match self {
+            Pool::Attention { keys, values } => keys.arrays_mut().into_iter().chain(values.arrays_mut()).collect(),
+            Pool::Rows(rows) => vec![&mut rows.pool],
+            Pool::State(_) | Pool::None => Vec::new(),
+        }
+    }
 }
 
 /// The keys or the values of one attention layer, `[blocks, kv_heads, block_size, head_dim]`:
@@ -373,6 +471,26 @@ impl Kv {
             *pool = pool.scatter(&[blocks, offsets], &part.reshape(&[tokens, 1, kv_heads, 1, last])?, &[0, 2])?;
         }
         Ok(())
+    }
+
+    /// The keys or values at `offsets` of `blocks`, two index arrays of one shape `I`:
+    /// `[...I, kv_heads, head_dim]`, unpacked.
+    fn gather_rows(&self, blocks: &Array, offsets: &Array) -> Result<Array> {
+        let rows = |pool: &Array| -> Result<Array> {
+            let shape = pool.shape();
+            let mut out = blocks.shape();
+            out.extend([shape[1], shape[3]]);
+            pool.gather(&[blocks, offsets], &[0, 2], &[1, shape[1], 1, shape[3]])?.reshape(&out)
+        };
+        match self {
+            Kv::Plain(pool) => rows(pool),
+            Kv::Packed { packed, scales, biases, group_size } => dequantize(
+                &rows(packed)?,
+                &rows(scales)?,
+                Some(&rows(biases)?),
+                Quantization::Affine { group_size: *group_size, bits: 8 },
+            ),
+        }
     }
 
     /// The blocks of `table`, `[blocks, kv_heads, block_size, head_dim]`, unpacked.
@@ -507,6 +625,15 @@ impl PagedCache {
         if block_size <= 0 || blocks == 0 {
             return Err(Error::new("a paged cache of no blocks, or of blocks of no positions"));
         }
+        for layer in &layers {
+            if let LayerCache::Rows { shape, every, .. } = layer {
+                if *every < 1 || block_size % every != 0 || shape.iter().any(|&n| n < 1) {
+                    return Err(Error::new(format!(
+                        "rows of shape {shape:?} for every {every} positions, in blocks of {block_size}"
+                    )));
+                }
+            }
+        }
         let pools: Result<Vec<Pool>> =
             layers.iter().map(|layer| make_pool(layer, block_size, blocks as i32, slots as i32, None)).collect();
         Ok(PagedCache {
@@ -575,7 +702,7 @@ impl PagedCache {
         self.slots
     }
 
-    /// Bytes one block takes over all attention layers, keys and values.
+    /// Bytes one block takes over all attention layers, keys and values, and all layers of rows.
     pub fn bytes_per_block(&self) -> usize {
         self.layers
             .iter()
@@ -589,6 +716,9 @@ impl PagedCache {
                         }
                     };
                     2 * (*kv_heads as usize) * (self.block_size as usize) * position
+                }
+                LayerCache::Rows { shape, dtype, every } => {
+                    (self.block_size / every) as usize * shape.iter().product::<i32>() as usize * dtype.size()
                 }
                 _ => 0,
             })
@@ -699,13 +829,11 @@ impl PagedCache {
         }
         let extra = (blocks - before) as i32;
         for pool in self.pools.iter_mut() {
-            if let Pool::Attention { keys, values } = pool {
-                for array in keys.arrays_mut().into_iter().chain(values.arrays_mut()) {
-                    let mut shape = array.shape();
-                    shape[0] = extra;
-                    let dtype = array.dtype().ok_or_else(|| Error::new("a pool without an element type"))?;
-                    *array = concatenate(&[array, &Array::zeros(&shape, dtype)?], 0)?;
-                }
+            for array in pool.block_arrays_mut() {
+                let mut shape = array.shape();
+                shape[0] = extra;
+                let dtype = array.dtype().ok_or_else(|| Error::new("a pool without an element type"))?;
+                *array = concatenate(&[array, &Array::zeros(&shape, dtype)?], 0)?;
             }
         }
         self.blocks.grow(blocks);
@@ -730,18 +858,16 @@ impl PagedCache {
         let (from, to) = (Array::from_i32(&from, &[from.len() as i32])?, Array::from_i32(&to, &[to.len() as i32])?);
         let keep = Array::arange(0.0, blocks as f64, 1.0, Dtype::Int32)?;
         for pool in &mut self.pools {
-            if let Pool::Attention { keys, values } = pool {
-                for array in keys.arrays_mut().into_iter().chain(values.arrays_mut()) {
-                    if !moves.is_empty() {
-                        let mut shape = array.shape();
-                        shape[0] = moves.len() as i32;
-                        shape.insert(1, 1);
-                        let moved = array.take(&from, 0)?.reshape(&shape)?;
-                        *array = array.scatter(&[&to], &moved, &[0])?;
-                    }
-                    // a gather: a new buffer of what stays, not a view of the old one
-                    *array = array.take(&keep, 0)?;
+            for array in pool.block_arrays_mut() {
+                if !moves.is_empty() {
+                    let mut shape = array.shape();
+                    shape[0] = moves.len() as i32;
+                    shape.insert(1, 1);
+                    let moved = array.take(&from, 0)?.reshape(&shape)?;
+                    *array = array.scatter(&[&to], &moved, &[0])?;
                 }
+                // a gather: a new buffer of what stays, not a view of the old one
+                *array = array.take(&keep, 0)?;
             }
         }
         Ok(moves)
@@ -783,9 +909,8 @@ impl PagedCache {
         let mut arrays = Vec::new();
         for pool in &self.pools {
             match pool {
-                Pool::Attention { keys, values } => arrays.extend(keys.arrays().into_iter().chain(values.arrays())),
                 Pool::State(states) => arrays.extend(states.arrays()),
-                Pool::None => {}
+                blocks => arrays.extend(blocks.block_arrays()),
             }
         }
         arrays
@@ -811,24 +936,23 @@ impl PagedCache {
     /// The arrays of one layer, to evaluate at a yield point after it.
     pub fn layer_arrays(&self, layer: usize) -> Vec<&Array> {
         match self.pools.get(layer) {
-            Some(Pool::Attention { keys, values }) => keys.arrays().into_iter().chain(values.arrays()).collect(),
             Some(Pool::State(states)) => states.arrays(),
-            _ => Vec::new(),
+            Some(blocks) => blocks.block_arrays(),
+            None => Vec::new(),
         }
     }
 
     /// The keys and values of one block in every attention layer, `[kv_heads, block_size,
     /// head_dim]` each, keys then values layer by layer: what the disk tier writes. Packed
     /// ([`PagedCache::with_quantization`]), keys and values are three arrays each: the packed
-    /// elements, the scales and the biases.
+    /// elements, the scales and the biases. A layer of rows ([`LayerCache::Rows`]) gives one
+    /// array, `[block_size / every, ...shape]`, at its place among the layers.
     pub fn read_block(&self, block: u32) -> Result<Vec<Array>> {
         self.check_block(block)?;
         let mut arrays = Vec::new();
         for pool in &self.pools {
-            if let Pool::Attention { keys, values } = pool {
-                for array in keys.arrays().into_iter().chain(values.arrays()) {
-                    arrays.push(array.at(0, block as i32)?);
-                }
+            for array in pool.block_arrays() {
+                arrays.push(array.at(0, block as i32)?);
             }
         }
         Ok(arrays)
@@ -840,14 +964,12 @@ impl PagedCache {
         let mut given = arrays.iter();
         let index = Array::from_i32(&[block as i32], &[1])?;
         for pool in &mut self.pools {
-            if let Pool::Attention { keys, values } = pool {
-                for target in keys.arrays_mut().into_iter().chain(values.arrays_mut()) {
-                    let array = given.next().ok_or_else(|| Error::new("fewer arrays than the block's layers"))?;
-                    let mut shape = vec![1, 1];
-                    shape.extend(array.shape());
-                    let dtype = target.dtype().ok_or_else(|| Error::new("a pool without an element type"))?;
-                    *target = target.scatter(&[&index], &array.astype(dtype)?.reshape(&shape)?, &[0])?;
-                }
+            for target in pool.block_arrays_mut() {
+                let array = given.next().ok_or_else(|| Error::new("fewer arrays than the block's layers"))?;
+                let mut shape = vec![1, 1];
+                shape.extend(array.shape());
+                let dtype = target.dtype().ok_or_else(|| Error::new("a pool without an element type"))?;
+                *target = target.scatter(&[&index], &array.astype(dtype)?.reshape(&shape)?, &[0])?;
             }
         }
         match given.next() {
@@ -871,10 +993,8 @@ impl PagedCache {
         let index = Array::from_i32(&numbers, &[numbers.len() as i32])?;
         let mut arrays = Vec::new();
         for pool in &self.pools {
-            if let Pool::Attention { keys, values } = pool {
-                for array in keys.arrays().into_iter().chain(values.arrays()) {
-                    arrays.push(array.take(&index, 0)?);
-                }
+            for array in pool.block_arrays() {
+                arrays.push(array.take(&index, 0)?);
             }
         }
         Ok(arrays)
@@ -894,16 +1014,8 @@ impl PagedCache {
         for &block in blocks {
             self.check_block(block)?;
         }
-        let shapes: Vec<Vec<i32>> = self
-            .pools
-            .iter()
-            .filter_map(|pool| match pool {
-                Pool::Attention { keys, values } => Some(keys.arrays().into_iter().chain(values.arrays())),
-                _ => None,
-            })
-            .flatten()
-            .map(|array| array.shape()[1..].to_vec())
-            .collect();
+        let shapes: Vec<Vec<i32>> =
+            self.pools.iter().flat_map(Pool::block_arrays).map(|array| array.shape()[1..].to_vec()).collect();
         for given in arrays {
             if given.len() != shapes.len() || given.iter().zip(&shapes).any(|(array, shape)| &array.shape() != shape) {
                 return Err(Error::new("a block's arrays are not those of the pools' layers"));
@@ -913,22 +1025,20 @@ impl PagedCache {
         let index = Array::from_i32(&numbers, &[numbers.len() as i32])?;
         let mut at = 0;
         for pool in &mut self.pools {
-            if let Pool::Attention { keys, values } = pool {
-                for target in keys.arrays_mut().into_iter().chain(values.arrays_mut()) {
-                    let dtype = target.dtype().ok_or_else(|| Error::new("a pool without an element type"))?;
-                    let mut shape = vec![1, 1];
-                    shape.extend(&shapes[at]);
-                    let pieces = arrays
-                        .iter()
-                        .map(|given| given[at].astype(dtype)?.reshape(&shape))
-                        .collect::<Result<Vec<Array>>>()?;
-                    let updates = match pieces.len() {
-                        1 => pieces[0].clone(),
-                        _ => concatenate(&pieces.iter().collect::<Vec<_>>(), 0)?,
-                    };
-                    *target = target.scatter(&[&index], &updates, &[0])?;
-                    at += 1;
-                }
+            for target in pool.block_arrays_mut() {
+                let dtype = target.dtype().ok_or_else(|| Error::new("a pool without an element type"))?;
+                let mut shape = vec![1, 1];
+                shape.extend(&shapes[at]);
+                let pieces = arrays
+                    .iter()
+                    .map(|given| given[at].astype(dtype)?.reshape(&shape))
+                    .collect::<Result<Vec<Array>>>()?;
+                let updates = match pieces.len() {
+                    1 => pieces[0].clone(),
+                    _ => concatenate(&pieces.iter().collect::<Vec<_>>(), 0)?,
+                };
+                *target = target.scatter(&[&index], &updates, &[0])?;
+                at += 1;
             }
         }
         Ok(())
@@ -1036,6 +1146,18 @@ fn make_pool(
             values: Kv::zeros(blocks, *kv_heads, block_size, *head_dim, *dtype, quantization)?,
         },
         LayerCache::State { shapes, dtype } => Pool::State(States::new(shapes, *dtype, slots as u32)),
+        LayerCache::Rows { shape, dtype, every } => {
+            let per_block = block_size / every;
+            let mut pool = vec![blocks, per_block];
+            pool.extend(shape);
+            Pool::Rows(RowPool {
+                pool: Array::zeros(&pool, *dtype)?.contiguous()?,
+                shape: shape.clone(),
+                dtype: *dtype,
+                every: *every,
+                per_block,
+            })
+        }
         LayerCache::None => Pool::None,
     })
 }
@@ -1231,6 +1353,196 @@ impl CacheView<'_> {
         }
     }
 
+    /// [`CacheView::attend`] where every token reads only the positions `selected` lists for it:
+    /// the keys and values of the step's tokens are written as `attend` writes them, and the
+    /// output of each token is its attention over the listed positions of its own sequence, those
+    /// written in this step included.
+    ///
+    /// What a model uses whose layers pick, per query, the positions worth reading (the best
+    /// blocks by a score of its own, and the query's unfinished block). The result is what
+    /// `attend` gives under a mask that allows the listed positions and no others; with every
+    /// position up to the token's own listed, it is what `attend` gives.
+    ///
+    /// How the selected rows are read is [`SelectedRead`]'s: gathered, a decoding step costs
+    /// `width` keys per sequence however long the sequence is. The paged kernel is not used. An
+    /// error for a layer with a window and for options with sinks, a soft cap or bidirectional
+    /// spans.
+    pub fn attend_selected(
+        &mut self,
+        layer: usize,
+        queries: &Array,
+        keys: &Array,
+        values: &Array,
+        o: &Attend<'_>,
+        selected: &Selected<'_>,
+    ) -> Result<Array> {
+        let (kv_heads, head_dim, dtype, window) = match self.cache.layers.get(layer) {
+            Some(LayerCache::Attention { kv_heads, head_dim, dtype, window }) => {
+                (*kv_heads, *head_dim, *dtype, *window)
+            }
+            _ => return Err(Error::new(format!("layer {layer} has no attention cache"))),
+        };
+        if window.is_some() || o.sinks.is_some() || o.soft_cap.is_some() || o.bidirectional {
+            return Err(Error::new(
+                "attention over selected positions with a window, sinks, a soft cap or bidirectional spans",
+            ));
+        }
+        let tokens = self.batch.len() as i32;
+        let (q, k, v) = (queries.shape(), keys.shape(), values.shape());
+        if q.len() != 3 || q[0] != tokens || q[2] != head_dim || k != [tokens, kv_heads, head_dim] || v != k {
+            return Err(Error::new(format!(
+                "attend on layer {layer}: queries {q:?}, keys {k:?}, values {v:?} for {tokens} tokens of \
+                 {kv_heads} heads of {head_dim}"
+            )));
+        }
+        if q[1] % kv_heads != 0 {
+            return Err(Error::new(format!("{} query heads for {kv_heads} key heads", q[1])));
+        }
+        let positions = selected.positions;
+        let p = positions.shape();
+        if p.len() != 2 || p[0] != tokens || p[1] < 1 || positions.dtype() != Some(Dtype::Int32) {
+            return Err(Error::new(format!(
+                "selected positions of shape {p:?} and type {:?} for {tokens} tokens; int32 [tokens, width]",
+                positions.dtype()
+            )));
+        }
+        let width = p[1];
+        self.step()?;
+        let step = self.step.get().ok_or_else(|| Error::new("the step's arrays are missing"))?;
+        let Some(Pool::Attention { keys: key_pool, values: value_pool }) = self.cache.pools.get_mut(layer) else {
+            return Err(Error::new(format!("layer {layer} has no attention pool")));
+        };
+        key_pool.write(keys, &step.write_blocks, &step.write_offsets, dtype)?;
+        value_pool.write(values, &step.write_blocks, &step.write_offsets, dtype)?;
+        let (key_pool, value_pool) = (&*key_pool, &*value_pool);
+        let part = |array: &Array, range: Range<i32>| -> Result<Array> {
+            match range.start == 0 && range.end == tokens {
+                true => Ok(array.clone()),
+                false => array.range(0, range),
+            }
+        };
+
+        let mut pieces = Vec::new();
+        // the leading spans of one token that gather: one call for all of them
+        let mut together = 0;
+        if let Some(tables) = &step.decode_tables {
+            if selected.read.gathers(1, width, step.longest) {
+                together = step.decoding;
+                let range = 0..together as i32;
+                let (query, at) = (part(queries, range.clone())?, part(positions, range)?);
+                pieces.push(gathered_rows(key_pool, value_pool, tables, &at, &query, o.scale, dtype)?);
+            }
+        }
+        for (i, span) in self.batch.spans.iter().enumerate().skip(together) {
+            let ids: Vec<i32> = self.batch.tables[i].iter().map(|&b| b as i32).collect();
+            let range = span.start as i32..(span.start + span.len) as i32;
+            let (query, at) = (part(queries, range.clone())?, part(positions, range)?);
+            let context = span.position + span.len as i32;
+            pieces.push(match selected.read.gathers(span.len as i32, width, context) {
+                true => {
+                    let table = Array::from_i32(&ids, &[1, ids.len() as i32])?;
+                    gathered_rows(key_pool, value_pool, &table, &at, &query, o.scale, dtype)?
+                }
+                false => {
+                    let table = Array::from_i32(&ids, &[ids.len() as i32])?;
+                    masked(key_pool, value_pool, &table, context, &at, &query, o.scale, dtype)?
+                }
+            });
+        }
+        match pieces.len() {
+            1 => pieces.pop().ok_or_else(|| Error::new("no attention output")),
+            _ => concatenate(&pieces.iter().collect::<Vec<_>>(), 0),
+        }
+    }
+
+    fn row_pool(&self, layer: usize) -> Result<&RowPool> {
+        match self.cache.pools.get(layer) {
+            Some(Pool::Rows(rows)) => Ok(rows),
+            _ => Err(Error::new(format!("layer {layer} keeps no rows"))),
+        }
+    }
+
+    /// Writes the rows of the step's tokens in a layer of one row per position
+    /// ([`LayerCache::Rows`] with `every` 1): `rows` is `[tokens, ...shape]`.
+    ///
+    /// As with the keys, a step writes before it reads: a pool that a read of the same step
+    /// holds is copied whole by the write.
+    pub fn set_rows(&mut self, layer: usize, rows: &Array) -> Result<()> {
+        let tokens = self.batch.len() as i32;
+        let pool = self.row_pool(layer)?;
+        let given = rows.shape();
+        if pool.every != 1 || given.first() != Some(&tokens) || given[1..] != pool.shape[..] {
+            return Err(Error::new(format!(
+                "rows of shape {given:?} for {tokens} tokens in a layer of rows of {:?} for every {} positions",
+                pool.shape, pool.every
+            )));
+        }
+        self.step()?;
+        let step = self.step.get().ok_or_else(|| Error::new("the step's arrays are missing"))?;
+        let Some(Pool::Rows(pool)) = self.cache.pools.get_mut(layer) else {
+            return Err(Error::new(format!("layer {layer} keeps no rows")));
+        };
+        pool.write(rows, &step.write_blocks, &step.write_offsets)
+    }
+
+    /// Writes rows `first` to `first + n - 1` of the sequence of span `span` in a layer of rows:
+    /// `rows` is `[n, ...shape]`. The rows' groups must have begun by the end of the span: row
+    /// `r` is of positions `r * every` and after, and the block of a position the step does not
+    /// reach may not be the sequence's yet.
+    pub fn set_rows_of(&mut self, layer: usize, span: usize, first: i32, rows: &Array) -> Result<()> {
+        let pool = self.row_pool(layer)?;
+        let given = rows.shape();
+        let count = given.first().copied().unwrap_or(0);
+        if count < 1 || given[1..] != pool.shape[..] {
+            return Err(Error::new(format!("rows of shape {given:?} in a layer of rows of {:?}", pool.shape)));
+        }
+        let (blocks, offsets) = self.row_places(pool, span, first..first + count)?;
+        let (blocks, offsets) = (Array::from_i32(&blocks, &[count])?, Array::from_i32(&offsets, &[count])?);
+        let Some(Pool::Rows(pool)) = self.cache.pools.get_mut(layer) else {
+            return Err(Error::new(format!("layer {layer} keeps no rows")));
+        };
+        pool.write(rows, &blocks, &offsets)
+    }
+
+    /// Rows `range` of the sequence of span `span` in a layer of rows, `[n, ...shape]`: those of
+    /// earlier steps and those written in this one. The rows' groups must have begun by the end
+    /// of the span.
+    pub fn rows(&self, layer: usize, span: usize, range: Range<i32>) -> Result<Array> {
+        let pool = self.row_pool(layer)?;
+        if range.start == range.end {
+            let mut shape = vec![0];
+            shape.extend(&pool.shape);
+            return Array::zeros(&shape, pool.dtype);
+        }
+        let (blocks, _) = self.row_places(pool, span, range.clone())?;
+        // the blocks the rows are in, once each, in order
+        let mut table = blocks;
+        table.dedup();
+        let first = range.start / pool.per_block * pool.per_block;
+        let mut shape = vec![table.len() as i32 * pool.per_block];
+        shape.extend(&pool.shape);
+        let table = Array::from_i32(&table, &[table.len() as i32])?;
+        pool.pool.take(&table, 0)?.reshape(&shape)?.range(0, range.start - first..range.end - first)
+    }
+
+    /// The block and the row in it of each of the rows `range` of a span's sequence.
+    fn row_places(&self, pool: &RowPool, span: usize, range: Range<i32>) -> Result<(Vec<i32>, Vec<i32>)> {
+        let Some(s) = self.batch.spans.get(span) else {
+            return Err(Error::new(format!("span {span} of a batch of {}", self.batch.spans.len())));
+        };
+        let end = s.position + s.len as i32;
+        if range.start < 0 || range.end <= range.start || (range.end - 1) as i64 * pool.every as i64 >= end as i64 {
+            return Err(Error::new(format!(
+                "rows {range:?} for every {} positions of a sequence of {end} positions",
+                pool.every
+            )));
+        }
+        let table = &self.batch.tables[span];
+        let blocks = range.clone().map(|row| table[(row / pool.per_block) as usize] as i32).collect();
+        let offsets = range.map(|row| row % pool.per_block).collect();
+        Ok((blocks, offsets))
+    }
+
     /// The state of layer `layer` for the step's spans, in their order: one array per entry of
     /// the layer's shapes, `[spans, ...shape]`. A span that is `fresh` gets zeros. When the spans
     /// are those of the step that wrote the state, in the same order, these are the arrays that
@@ -1319,6 +1631,109 @@ impl CacheView<'_> {
         }
         pool.compact()
     }
+}
+
+impl RowPool {
+    /// Writes `rows`, `[n, ...shape]`, at the rows `offsets` of `blocks`, `[n]` each.
+    fn write(&mut self, rows: &Array, blocks: &Array, offsets: &Array) -> Result<()> {
+        let mut shape = vec![rows.shape()[0], 1, 1];
+        shape.extend(&self.shape);
+        self.pool = self.pool.scatter(&[blocks, offsets], &rows.astype(self.dtype)?.reshape(&shape)?, &[0, 1])?;
+        Ok(())
+    }
+}
+
+/// Attention of each query over the rows of keys and values that `positions` lists for it,
+/// gathered out of the pools: `queries` `[n, heads, head_dim]`, `positions` `[n, width]` with
+/// negative entries for none, `tables` `[n, blocks]`, or `[1, blocks]` when the queries are of
+/// one sequence.
+fn gathered_rows(
+    key_pool: &Kv,
+    value_pool: &Kv,
+    tables: &Array,
+    positions: &Array,
+    queries: &Array,
+    scale: f32,
+    dtype: Dtype,
+) -> Result<Array> {
+    let pool = key_pool.paged().shape();
+    let (kv_heads, block_size, head_dim) = (pool[1], pool[2], pool[3]);
+    let (count, heads, width) = (queries.shape()[0], queries.shape()[1], positions.shape()[1]);
+    let one_sequence = tables.shape()[0] == 1 && count > 1;
+    let flat_table = tables.reshape(&[-1])?;
+    let queries = queries.astype(dtype)?;
+    // so many queries at a time that their gathered keys stay a few hundred MiB
+    let rows = width as i64 * kv_heads as i64 * head_dim as i64;
+    let most = (GATHER_PIECE_ELEMENTS / rows.max(1)).clamp(1, count as i64) as i32;
+    let (zero, size) = (Array::scalar(0i32)?, Array::scalar(block_size)?);
+    let mut pieces = Vec::new();
+    let mut start = 0;
+    while start < count {
+        let end = (start + most).min(count);
+        let whole = start == 0 && end == count;
+        let cut = |array: &Array| match whole {
+            true => Ok(array.clone()),
+            false => array.range(0, start..end),
+        };
+        let at = cut(positions)?;
+        let valid = at.ge(&zero)?;
+        // a padding entry reads position 0, and the mask leaves it out
+        let at = at.maximum(&zero)?;
+        let (index, offsets) = (at.floor_divide(&size)?, at.remainder(&size)?);
+        let blocks = match one_sequence || count == 1 {
+            true => flat_table.take(&index, 0)?,
+            false => cut(tables)?.take_along_axis(&index, 1)?,
+        };
+        let n = end - start;
+        let rows = |pool: &Kv| -> Result<Array> { pool.gather_rows(&blocks, &offsets)?.transpose_axes(&[0, 2, 1, 3]) };
+        let (keys, values) = (rows(key_pool)?, rows(value_pool)?);
+        let query = cut(&queries)?.reshape(&[n, heads, 1, head_dim])?;
+        let mask = valid.reshape(&[n, 1, 1, width])?;
+        let mixed = scaled_dot_product_attention(&query, &keys, &values, scale, Mask::Array(&mask))?;
+        pieces.push(mixed.reshape(&[n, heads, head_dim])?);
+        start = end;
+    }
+    let mixed = match pieces.len() {
+        1 => pieces.pop().ok_or_else(|| Error::new("no attention output"))?,
+        _ => concatenate(&pieces.iter().collect::<Vec<_>>(), 0)?,
+    };
+    mixed.astype(dtype)
+}
+
+/// Attention of one span's queries over its blocks gathered into one array, under a mask made of
+/// the positions listed for each query: `positions` `[length, width]`, `context` the positions of
+/// the sequence at the end of the span.
+#[allow(clippy::too_many_arguments)]
+fn masked(
+    key_pool: &Kv,
+    value_pool: &Kv,
+    table: &Array,
+    context: i32,
+    positions: &Array,
+    queries: &Array,
+    scale: f32,
+    dtype: Dtype,
+) -> Result<Array> {
+    let pool = key_pool.paged().shape();
+    let (kv_heads, block_size, head_dim) = (pool[1], pool[2], pool[3]);
+    let (length, heads) = (queries.shape()[0], queries.shape()[1]);
+    let blocks = table.shape()[0];
+    let gather = |pool: &Kv| -> Result<Array> {
+        pool.gather(table)?
+            .transpose_axes(&[1, 0, 2, 3])?
+            .reshape(&[1, kv_heads, blocks * block_size, head_dim])?
+            .range(2, ..context)
+    };
+    let (keys, values) = (gather(key_pool)?, gather(value_pool)?);
+    let queries = queries.astype(dtype)?.reshape(&[1, length, heads, head_dim])?.transpose_axes(&[0, 2, 1, 3])?;
+    // which key each query may see, [length, context]: a column more takes the padding entries
+    let valid = positions.ge(&Array::scalar(0i32)?)?;
+    let at = where_(&valid, positions, &Array::scalar(context)?)?;
+    let allowed = Array::zeros(&[length, context + 1], Dtype::Bool)?
+        .put_along_axis(&at, &Array::scalar(true)?, 1)?
+        .range(1, ..context)?;
+    let mixed = scaled_dot_product_attention(&queries, &keys, &values, scale, Mask::Array(&allowed))?;
+    mixed.transpose_axes(&[0, 2, 1, 3])?.reshape(&[length, heads, head_dim])?.astype(dtype)
 }
 
 /// Attention of one span's queries over its blocks gathered into one array.
