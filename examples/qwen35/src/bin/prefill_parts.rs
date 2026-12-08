@@ -37,8 +37,8 @@ use std::time::{Duration, Instant};
 
 use mlx_rt::serve::{Batch, BatchSequence, Batcher, BatcherOptions, PagedCache, Request};
 use mlx_rt::{
-    async_eval, eval_all, memory, random, Array, ChunkSize, Cx, Dtype, Error, Parameters, Priority, Result, Step,
-    Worker,
+    async_eval, eval_all, memory, random, weights_fingerprint, Array, ChunkSize, Cx, Dtype, Error, Parameters,
+    Priority, Result, Step, Worker,
 };
 use qwen35::delta_kernel::gated_delta_kernel;
 use qwen35::model::{token_ids, Cache, LayerCache, Mixer, Model};
@@ -447,7 +447,7 @@ fn batcher(args: &Args) -> Result<()> {
     let mut seed = 100;
     for (what, step, snapshot_every) in configs {
         let dir = args.dir.clone();
-        let model = worker.own(move || Served::new(Model::from_dir(&dir)?))?;
+        let model = worker.own(move || Served::new(Model::from_dir(&dir)?, weights_fingerprint(&dir)?))?;
         let options = BatcherOptions { step, snapshot_every, ..BatcherOptions::default() };
         let handle = Batcher::spawn(&worker, model, options)?;
         for &n in &args.tokens {

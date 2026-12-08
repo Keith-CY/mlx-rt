@@ -327,13 +327,15 @@ fn main() -> ExitCode {
 fn run() -> Result<(), Failure> {
     let options = options()?;
     let text_dir = options.tokenizer.clone().unwrap_or_else(|| options.model.clone());
-    let text = Text::from_dir(&text_dir)?;
+    // the tokenizer's files are read and parsed on a thread of their own while the worker reads
+    // the weights: neither waits for the other
+    let text = std::thread::Builder::new().name("tokenizer".into()).spawn(move || Text::from_dir(&text_dir))?;
     if let Some(bytes) = options.mlx_cache {
         memory::set_cache_limit(bytes)?;
     }
     let worker = Worker::spawn("serve")?;
     let path = options.model.clone();
-    let (model, vision) = worker
+    let loaded = worker
         .spawn_task(Priority::Normal, move |cx| {
             let (served, eyes) = models::load(&path)?;
             let vision = eyes.map(|eyes| {
@@ -342,7 +344,10 @@ fn run() -> Result<(), Failure> {
             });
             Ok(Step::Done((cx.own(served), vision)))
         })
-        .wait()?;
+        .wait();
+    // the tokenizer's failure first, as when it was read first
+    let text = text.join().map_err(|_| "the tokenizer's thread panicked")??;
+    let (model, vision) = loaded?;
     let disk = match &options.disk_cache {
         Some(dir) => Some(DiskTier::open(dir, options.disk_cache_limit as u64)?),
         None => None,

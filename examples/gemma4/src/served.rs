@@ -16,15 +16,18 @@ pub struct Served {
 
 impl Served {
     /// The model, with keys and values kept in the element type of its embedding (bfloat16 for
-    /// the published checkpoints). The fingerprint is a hash of the configuration and of every
-    /// array's name, shape, element type and sum: computing it reads the weights once.
-    pub fn new(model: Model) -> Result<Served> {
+    /// the published checkpoints). `weights` names the values of its weights: the fingerprint of
+    /// the files it was read from ([`mlx_rt::weights_fingerprint`]). The model's fingerprint is a
+    /// hash of that, of the configuration and of every array's name, shape and element type; no
+    /// array is read for it.
+    pub fn new(model: Model, weights: [u8; 16]) -> Result<Served> {
         let mut first = DefaultHasher::new();
         let mut second = DefaultHasher::new();
         second.write_u8(1);
         format!("{:?}", model.config).hash(&mut first);
         format!("{:?}", model.config).hash(&mut second);
-        let mut sums = Vec::new();
+        weights.hash(&mut first);
+        weights.hash(&mut second);
         let mut dtype = None;
         model.parameters(&mut |name, array| {
             for hasher in [&mut first, &mut second] {
@@ -36,13 +39,7 @@ impl Served {
                 dtype =
                     dtype.or(array.dtype().filter(|d| matches!(d, Dtype::Float32 | Dtype::Float16 | Dtype::Bfloat16)));
             }
-            sums.push(array.astype(Dtype::Float32).and_then(|a| a.sum(None, false)));
         });
-        for sum in sums {
-            let bits = sum?.item_f32()?.to_bits();
-            bits.hash(&mut first);
-            bits.hash(&mut second);
-        }
         let mut fingerprint = [0u8; 16];
         fingerprint[..8].copy_from_slice(&first.finish().to_le_bytes());
         fingerprint[8..].copy_from_slice(&second.finish().to_le_bytes());
