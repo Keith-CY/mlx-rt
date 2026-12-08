@@ -485,6 +485,40 @@ def ops_elementwise():
     case("divmod_int32", "divmod", "int32", {}, a=n, b=d, quotient=quotient, remainder=remainder)
 
 
+def dtype_name(dtype):
+    return str(dtype).split(".")[-1]
+
+
+def ops_creation():
+    """Arrays made from a rule."""
+    f32 = "float32"
+    for name, n, m, k, dtype in (("square", 4, 4, 0, mx.float32), ("wide_above", 3, 5, 1, mx.float32),
+                                 ("tall_below", 5, 3, -2, mx.int32), ("half", 3, 3, 0, mx.float16)):
+        params = {"n": n, "m": m, "k": k}
+        case(f"eye_{name}", "eye", dtype_name(dtype), params, output=mx.eye(n, m, k, dtype=dtype))
+        case(f"tri_{name}", "tri", dtype_name(dtype), params, output=mx.tri(n, m, k, dtype=dtype))
+    case("identity", "identity", f32, {"n": 5}, output=mx.identity(5))
+    for name, start, stop, num, endpoint, dtype in (
+        ("unit", 0.0, 1.0, 11, True, mx.float32), ("down", 3.0, -2.5, 7, True, mx.float32),
+        ("one", 2.0, 5.0, 1, True, mx.float32), ("ints", 0.0, 10.0, 5, True, mx.int32),
+        ("half", -1.0, 1.0, 9, True, mx.float16), ("open", 0.0, 1.0, 7, False, mx.float32),
+    ):
+        params = {"start": start, "stop": stop, "num": num, "endpoint": endpoint}
+        case(f"linspace_{name}", "linspace", dtype_name(dtype), params,
+             output=mx.linspace(start, stop, num, endpoint=endpoint, dtype=dtype))
+    x, y, z = normal((3,)), normal((4,)), normal((2,))
+    for sparse in (False, True):
+        for indexing in ("xy", "ij"):
+            outs = mx.meshgrid(x, y, z, sparse=sparse, indexing=indexing)
+            case(f"meshgrid_{indexing}{'_sparse' if sparse else ''}", "meshgrid", f32,
+                 {"sparse": sparse, "indexing": indexing}, a_0=x, a_1=y, a_2=z,
+                 **{f"output_{i}": out for i, out in enumerate(outs)})
+    for name, a in (("float16", normal((2, 3), mx.float16)), ("int32", mx.arange(6).reshape(3, 2))):
+        fill = mx.array(2.5)
+        case(f"like_{name}", "like", name, {}, a=a, fill=fill, zeros=mx.zeros_like(a), ones=mx.ones_like(a),
+             full=mx.full_like(a, fill))
+
+
 def encoders():
     """The operations of vision and audio encoders, the layers of mlx.nn they make up, a small ViT
     block and a small Whisper-style front end, all with random inputs.
@@ -772,7 +806,7 @@ GROUPS = {
     "reference": [attention, norms, rope, softmax, quantized, gated_delta],
     "kernels": [metal_kernels],
     "moe": [moe],
-    "ops": [ops_indexing, ops_elementwise],
+    "ops": [ops_indexing, ops_elementwise, ops_creation],
     "encoders": [encoders],
 }
 

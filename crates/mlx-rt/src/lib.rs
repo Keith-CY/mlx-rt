@@ -76,6 +76,7 @@ mod compile;
 pub mod coreai;
 #[cfg(feature = "coreml")]
 pub mod coreml;
+mod create;
 mod dtype;
 mod error;
 mod eval;
@@ -104,6 +105,7 @@ mod worker;
 
 pub use array::Array;
 pub use compile::Compiled;
+pub use create::{meshgrid, Indexing};
 pub use dtype::{Dtype, Element};
 pub use error::{Error, Result};
 pub use eval::{async_eval, eval_all, synchronize};

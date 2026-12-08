@@ -565,6 +565,208 @@
       "op": "divmod",
       "dtype": "int32",
       "params": {}
+    },
+    {
+      "name": "eye_square",
+      "op": "eye",
+      "dtype": "float32",
+      "params": {
+        "n": 4,
+        "m": 4,
+        "k": 0
+      }
+    },
+    {
+      "name": "tri_square",
+      "op": "tri",
+      "dtype": "float32",
+      "params": {
+        "n": 4,
+        "m": 4,
+        "k": 0
+      }
+    },
+    {
+      "name": "eye_wide_above",
+      "op": "eye",
+      "dtype": "float32",
+      "params": {
+        "n": 3,
+        "m": 5,
+        "k": 1
+      }
+    },
+    {
+      "name": "tri_wide_above",
+      "op": "tri",
+      "dtype": "float32",
+      "params": {
+        "n": 3,
+        "m": 5,
+        "k": 1
+      }
+    },
+    {
+      "name": "eye_tall_below",
+      "op": "eye",
+      "dtype": "int32",
+      "params": {
+        "n": 5,
+        "m": 3,
+        "k": -2
+      }
+    },
+    {
+      "name": "tri_tall_below",
+      "op": "tri",
+      "dtype": "int32",
+      "params": {
+        "n": 5,
+        "m": 3,
+        "k": -2
+      }
+    },
+    {
+      "name": "eye_half",
+      "op": "eye",
+      "dtype": "float16",
+      "params": {
+        "n": 3,
+        "m": 3,
+        "k": 0
+      }
+    },
+    {
+      "name": "tri_half",
+      "op": "tri",
+      "dtype": "float16",
+      "params": {
+        "n": 3,
+        "m": 3,
+        "k": 0
+      }
+    },
+    {
+      "name": "identity",
+      "op": "identity",
+      "dtype": "float32",
+      "params": {
+        "n": 5
+      }
+    },
+    {
+      "name": "linspace_unit",
+      "op": "linspace",
+      "dtype": "float32",
+      "params": {
+        "start": 0.0,
+        "stop": 1.0,
+        "num": 11,
+        "endpoint": true
+      }
+    },
+    {
+      "name": "linspace_down",
+      "op": "linspace",
+      "dtype": "float32",
+      "params": {
+        "start": 3.0,
+        "stop": -2.5,
+        "num": 7,
+        "endpoint": true
+      }
+    },
+    {
+      "name": "linspace_one",
+      "op": "linspace",
+      "dtype": "float32",
+      "params": {
+        "start": 2.0,
+        "stop": 5.0,
+        "num": 1,
+        "endpoint": true
+      }
+    },
+    {
+      "name": "linspace_ints",
+      "op": "linspace",
+      "dtype": "int32",
+      "params": {
+        "start": 0.0,
+        "stop": 10.0,
+        "num": 5,
+        "endpoint": true
+      }
+    },
+    {
+      "name": "linspace_half",
+      "op": "linspace",
+      "dtype": "float16",
+      "params": {
+        "start": -1.0,
+        "stop": 1.0,
+        "num": 9,
+        "endpoint": true
+      }
+    },
+    {
+      "name": "linspace_open",
+      "op": "linspace",
+      "dtype": "float32",
+      "params": {
+        "start": 0.0,
+        "stop": 1.0,
+        "num": 7,
+        "endpoint": false
+      }
+    },
+    {
+      "name": "meshgrid_xy",
+      "op": "meshgrid",
+      "dtype": "float32",
+      "params": {
+        "sparse": false,
+        "indexing": "xy"
+      }
+    },
+    {
+      "name": "meshgrid_ij",
+      "op": "meshgrid",
+      "dtype": "float32",
+      "params": {
+        "sparse": false,
+        "indexing": "ij"
+      }
+    },
+    {
+      "name": "meshgrid_xy_sparse",
+      "op": "meshgrid",
+      "dtype": "float32",
+      "params": {
+        "sparse": true,
+        "indexing": "xy"
+      }
+    },
+    {
+      "name": "meshgrid_ij_sparse",
+      "op": "meshgrid",
+      "dtype": "float32",
+      "params": {
+        "sparse": true,
+        "indexing": "ij"
+      }
+    },
+    {
+      "name": "like_float16",
+      "op": "like",
+      "dtype": "float16",
+      "params": {}
+    },
+    {
+      "name": "like_int32",
+      "op": "like",
+      "dtype": "int32",
+      "params": {}
     }
   ]
 }

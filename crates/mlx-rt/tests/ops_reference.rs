@@ -4,7 +4,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use mlx_rt::{broadcast_arrays, version, Array, Compiled, Dtype};
+use mlx_rt::{broadcast_arrays, meshgrid, version, Array, Compiled, Dtype, Indexing};
 use serde_json::Value;
 
 mod support;
@@ -484,4 +484,105 @@ fn element_wise_functions_of_two_arrays_refuse_shapes_that_do_not_broadcast() {
     assert!(two.allclose(&three, 1e-5, 1e-8, false).is_err());
     // array_equal alone answers for any two shapes
     assert!(!two.array_equal(&three, false).unwrap().item::<bool>().unwrap());
+}
+
+// Creation
+
+fn dtype_of(name: &str) -> Dtype {
+    match name {
+        "bool" => Dtype::Bool,
+        "uint8" => Dtype::Uint8,
+        "uint32" => Dtype::Uint32,
+        "int32" => Dtype::Int32,
+        "int64" => Dtype::Int64,
+        "float16" => Dtype::Float16,
+        "bfloat16" => Dtype::Bfloat16,
+        "float32" => Dtype::Float32,
+        other => panic!("no element type {other}"),
+    }
+}
+
+#[test]
+fn matrices_made_from_a_rule_match_python() {
+    let reference = reference();
+    let cases = reference.cases("eye");
+    assert_eq!(cases.len(), 4);
+    for case in cases {
+        let out = Array::eye(case.int("n"), case.int("m"), case.int("k"), dtype_of(case.dtype)).unwrap();
+        same(&case, "output", &out);
+    }
+    let cases = reference.cases("tri");
+    assert_eq!(cases.len(), 4);
+    for case in cases {
+        let out = Array::tri(case.int("n"), case.int("m"), case.int("k"), dtype_of(case.dtype)).unwrap();
+        same(&case, "output", &out);
+    }
+    for case in reference.cases("identity") {
+        same(&case, "output", &Array::identity(case.int("n"), Dtype::Float32).unwrap());
+    }
+    let cases = reference.cases("linspace");
+    assert_eq!(cases.len(), 6);
+    for case in cases {
+        let (start, stop) = (case.params["start"].as_f64().unwrap(), case.params["stop"].as_f64().unwrap());
+        let out = Array::linspace(start, stop, case.int("num"), case.flag("endpoint"), dtype_of(case.dtype)).unwrap();
+        close(&case, "output", &out, 1.0, elementwise(&case));
+    }
+    // both ends are there
+    let ends = Array::linspace(-2.0, 6.0, 5, true, Dtype::Float32).unwrap().to_vec_f32().unwrap();
+    assert_eq!(ends, [-2.0, 0.0, 2.0, 4.0, 6.0]);
+    // or the first only, as the positions of a period are counted
+    let open = Array::linspace(-2.0, 6.0, 4, false, Dtype::Float32).unwrap().to_vec_f32().unwrap();
+    assert_eq!(open, [-2.0, 0.0, 2.0, 4.0]);
+    assert!(Array::linspace(0.0, 1.0, 0, true, Dtype::Float32).unwrap().is_empty());
+}
+
+#[test]
+fn grids_and_likes_match_python() {
+    let reference = reference();
+    let cases = reference.cases("meshgrid");
+    assert_eq!(cases.len(), 4);
+    for case in cases {
+        let indexing = match case.params["indexing"].as_str().unwrap() {
+            "xy" => Indexing::Xy,
+            "ij" => Indexing::Ij,
+            other => panic!("no indexing {other}"),
+        };
+        let outs = meshgrid(&numbered(&case, "a", 3), case.flag("sparse"), indexing).unwrap();
+        assert_eq!(outs.len(), 3);
+        for (i, out) in outs.iter().enumerate() {
+            same(&case, &format!("output_{i}"), out);
+        }
+    }
+    let cases = reference.cases("like");
+    assert_eq!(cases.len(), 2);
+    for case in cases {
+        let a = case.array("a");
+        same(&case, "zeros", &a.zeros_like().unwrap());
+        same(&case, "ones", &a.ones_like().unwrap());
+        same(&case, "full", &a.full_like(case.array("fill")).unwrap());
+    }
+}
+
+#[test]
+fn creation_refuses_sizes_and_shapes_that_make_no_array() {
+    assert!(Array::linspace(0.0, 1.0, -1, true, Dtype::Float32).is_err());
+    assert!(Array::eye(-1, 2, 0, Dtype::Float32).is_err());
+    assert!(Array::identity(-1, Dtype::Float32).is_err());
+    // a fill value broadcasts to the shape
+    let matrix = Array::zeros(&[2, 2], Dtype::Float32).unwrap();
+    let vector = Array::zeros(&[3], Dtype::Float32).unwrap();
+    assert!(matrix.full_like(&vector).is_err());
+    // an eye whose diagonal is outside the matrix is all zeros
+    assert_eq!(Array::eye(2, 2, 5, Dtype::Int32).unwrap().to_vec_i32().unwrap(), [0; 4]);
+    // by hand
+    assert_eq!(Array::eye(2, 3, 1, Dtype::Int32).unwrap().to_vec_i32().unwrap(), [0, 1, 0, 0, 0, 1]);
+    assert_eq!(Array::tri(3, 3, 0, Dtype::Int32).unwrap().to_vec_i32().unwrap(), [1, 0, 0, 1, 1, 0, 1, 1, 1]);
+    let (x, y) = (Array::from_i32(&[1, 2, 3], &[3]).unwrap(), Array::from_i32(&[7, 8], &[2]).unwrap());
+    let grid = meshgrid(&[&x, &y], false, Indexing::Xy).unwrap();
+    assert_eq!(grid[0].shape(), vec![2, 3]);
+    assert_eq!(grid[0].to_vec_i32().unwrap(), [1, 2, 3, 1, 2, 3]);
+    assert_eq!(grid[1].to_vec_i32().unwrap(), [7, 7, 7, 8, 8, 8]);
+    let grid = meshgrid(&[&x, &y], false, Indexing::Ij).unwrap();
+    assert_eq!(grid[0].shape(), vec![3, 2]);
+    assert_eq!(grid[0].to_vec_i32().unwrap(), [1, 1, 2, 2, 3, 3]);
 }
