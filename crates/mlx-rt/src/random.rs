@@ -27,7 +27,7 @@ pub fn key(seed: u64) -> Result<Array> {
 /// Two new keys from one, for drawing more than once: a key should be used for one draw.
 pub fn split(key: &Array) -> Result<(Array, Array)> {
     let (mut first, mut second) = (Array::empty(), Array::empty());
-    let stream = Stream::default_gpu();
+    let stream = Stream::current();
     check(unsafe { sys::mlx_random_split(&mut first.raw, &mut second.raw, key.raw, stream.raw) })?;
     Ok((first, second))
 }

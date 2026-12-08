@@ -938,6 +938,85 @@ fn products_of_two_quantized_sides_refuse_what_they_cannot_multiply() {
     assert!(qqmm(x, w, None, Quantization::Nvfp4, Some((&pair, &one))).is_err());
 }
 
+// The CPU stream
+
+/// Whether `x`, of float64, is `expected`. MLX computes float64 on the CPU only, so an operation
+/// on such an array evaluates only if it was built on the CPU stream.
+#[cfg(feature = "cpu")]
+fn doubles(x: &Array, expected: &[f64]) -> bool {
+    matches!(x.to_vec::<f64>().as_deref(), Ok(values) if values == expected)
+}
+
+#[cfg(feature = "cpu")]
+#[test]
+fn the_operations_follow_on_cpu() {
+    use mlx_rt::on_cpu;
+
+    let x = Array::from_slice(&[1.0f64, 2.0, 3.0, 4.0, 5.0, 6.0], &[2, 3]).unwrap();
+    let row = Array::from_slice(&[10.0f64, 20.0, 30.0], &[3]).unwrap();
+    let two = Array::from_slice(&[2.0f64], &[1]).unwrap();
+    // outside, on the GPU, float64 is refused
+    assert!(x.split(3, 1).is_err());
+    assert!(x.cumprod(1, false, true).is_err());
+
+    // the operations with several results
+    let parts = on_cpu(|| x.split(3, 1)).unwrap();
+    assert_eq!(parts.len(), 3);
+    assert!(doubles(&parts[0], &[1.0, 4.0]) && doubles(&parts[2], &[3.0, 6.0]));
+    let parts = on_cpu(|| x.split_at(&[1], 1)).unwrap();
+    assert!(doubles(&parts[0], &[1.0, 4.0]) && doubles(&parts[1], &[2.0, 3.0, 5.0, 6.0]));
+    let rows = on_cpu(|| x.unstack(0)).unwrap();
+    assert!(doubles(&rows[0], &[1.0, 2.0, 3.0]) && doubles(&rows[1], &[4.0, 5.0, 6.0]));
+    let both = on_cpu(|| broadcast_arrays(&[&x, &row])).unwrap();
+    assert!(doubles(&both[1], &[10.0, 20.0, 30.0, 10.0, 20.0, 30.0]));
+    let grids = on_cpu(|| meshgrid(&[&row, &two], false, Indexing::Xy)).unwrap();
+    assert!(doubles(&grids[0], &[10.0, 20.0, 30.0]) && doubles(&grids[1], &[2.0, 2.0, 2.0]));
+    let (quotient, remainder) = on_cpu(|| row.divmod(&Array::from_slice(&[4.0f64, 7.0, 8.0], &[3])?)).unwrap();
+    assert!(doubles(&quotient, &[2.0, 2.0, 3.0]) && doubles(&remainder, &[2.0, 6.0, 6.0]));
+    let repeated = Array::from_slice(&[3.0f64, 1.0, 3.0, 2.0, 1.0], &[5]).unwrap();
+    let unique = on_cpu(|| repeated.unique_all(3, None)).unwrap();
+    assert!(doubles(&unique.values, &[1.0, 2.0, 3.0]));
+    assert_eq!(unique.counts.to_vec_i32().unwrap(), [2, 1, 2]);
+    // new keys are the same numbers wherever they are made
+    let key = random::key(7).unwrap();
+    let (first, second) = on_cpu(|| random::split(&key)).unwrap();
+    let (gpu_first, gpu_second) = random::split(&key).unwrap();
+    assert_eq!(first.to_vec::<u32>().unwrap(), gpu_first.to_vec::<u32>().unwrap());
+    assert_eq!(second.to_vec::<u32>().unwrap(), gpu_second.to_vec::<u32>().unwrap());
+
+    // and a few of those with one result
+    assert!(doubles(&on_cpu(|| x.cumprod(1, false, true)).unwrap(), &[1.0, 2.0, 6.0, 4.0, 20.0, 120.0]));
+    assert!(doubles(&on_cpu(|| x.diff(1, 1)).unwrap(), &[1.0, 1.0, 1.0, 1.0]));
+    assert!(doubles(&on_cpu(|| x.roll(1, Some(1))).unwrap(), &[3.0, 1.0, 2.0, 6.0, 4.0, 5.0]));
+    assert!(doubles(&on_cpu(|| x.median(Some(1), false)).unwrap(), &[2.0, 5.0]));
+    assert!(doubles(&on_cpu(|| Array::eye(2, 2, 0, Dtype::Float64)).unwrap(), &[1.0, 0.0, 0.0, 1.0]));
+    let steps = on_cpu(|| Array::linspace(0.0, 1.0, 5, true, Dtype::Float64)).unwrap();
+    assert!(doubles(&steps, &[0.0, 0.25, 0.5, 0.75, 1.0]));
+    assert!(doubles(&on_cpu(|| outer(&two, &row)).unwrap(), &[20.0, 40.0, 60.0]));
+    assert!(doubles(&on_cpu(|| tensordot(&x, &x, 2)).unwrap(), &[91.0]));
+    assert!(doubles(&on_cpu(|| nn::leaky_relu(&x.neg()?, 0.5)).unwrap(), &[-0.5, -1.0, -1.5, -2.0, -2.5, -3.0]));
+
+    let reference = reference();
+    let case = &reference.cases("qqmm")[0];
+    let scheme = float_scheme(case.params["mode"].as_str().unwrap());
+    let (x, packed, scales) = (case.array("x"), case.array("packed"), case.array("scales"));
+    // a product of two quantized sides is the CPU's too, by a packed matrix
+    let out = on_cpu(|| qqmm(x, packed, Some(scales), scheme, None)).unwrap();
+    close(case, "unpacked", &out, 1.0, QUANTIZED_BOTH);
+    // one that is not packed is packed on the way on the GPU only: an error at the evaluation
+    let out = on_cpu(|| qqmm(x, case.array("w"), None, scheme, None)).unwrap();
+    assert!(out.eval().unwrap_err().to_string().contains("Weights must be quantized"));
+    // and the product over chosen matrices is the GPU's alone
+    let case = &reference.cases("gather_qqmm")[0];
+    let scheme = float_scheme(case.params["mode"].as_str().unwrap());
+    let (x, packed, scales, rhs) = (case.array("x"), case.array("packed"), case.array("scales"), case.array("rhs"));
+    let out = on_cpu(|| gather_qqmm(x, packed, Some(scales), None, Some(rhs), scheme, None, false)).unwrap();
+    assert!(out.eval().unwrap_err().to_string().contains("GatherQQMM"));
+    // the thread computes on the GPU again after the errors
+    let out = gather_qqmm(x, packed, Some(scales), None, Some(rhs), scheme, None, false).unwrap();
+    close(case, "output", &out, 1.0, PRODUCTS);
+}
+
 // Random
 
 fn key_of(case: &Case<'_>) -> Array {

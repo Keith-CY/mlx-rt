@@ -388,7 +388,7 @@ impl Array {
     /// [`Array::remainder`] give them, from one operation.
     pub fn divmod(&self, other: &Array) -> Result<(Array, Array)> {
         let mut out = ArrayList::empty();
-        let stream = crate::array::Stream::default_gpu();
+        let stream = crate::array::Stream::current();
         check(unsafe { sys::mlx_divmod(&mut out.raw, self.raw, other.raw, stream.raw) })?;
         let mut parts = out.arrays()?.into_iter();
         match (parts.next(), parts.next()) {
@@ -643,7 +643,7 @@ impl Array {
 
     fn unique_parts(&self, size: i32, fill_value: Option<&Array>, all: bool) -> Result<Vec<Array>> {
         let mut out = ArrayList::empty();
-        let stream = crate::array::Stream::default_gpu();
+        let stream = crate::array::Stream::current();
         check(unsafe {
             sys::mlx_unique(&mut out.raw, self.raw, size, all, all, all, Array::raw_or_null(fill_value), stream.raw)
         })?;

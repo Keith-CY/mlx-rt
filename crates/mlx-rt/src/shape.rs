@@ -69,7 +69,7 @@ impl Array {
     /// `parts` pieces of equal length along `axis`; the length of that axis must divide evenly.
     pub fn split(&self, parts: i32, axis: i32) -> Result<Vec<Array>> {
         let mut out = ArrayList::empty();
-        let stream = crate::array::Stream::default_gpu();
+        let stream = crate::array::Stream::current();
         check(unsafe { sys::mlx_split(&mut out.raw, self.raw, parts, axis, stream.raw) })?;
         out.arrays()
     }
@@ -78,7 +78,7 @@ impl Array {
     /// the end.
     pub fn split_at(&self, positions: &[i32], axis: i32) -> Result<Vec<Array>> {
         let mut out = ArrayList::empty();
-        let stream = crate::array::Stream::default_gpu();
+        let stream = crate::array::Stream::current();
         check(unsafe {
             sys::mlx_split_sections(&mut out.raw, self.raw, positions.as_ptr(), positions.len(), axis, stream.raw)
         })?;
@@ -542,7 +542,7 @@ impl Array {
     /// The slices along `axis`, each without that axis: the inverse of [`stack`].
     pub fn unstack(&self, axis: i32) -> Result<Vec<Array>> {
         let mut out = ArrayList::empty();
-        let stream = crate::array::Stream::default_gpu();
+        let stream = crate::array::Stream::current();
         check(unsafe { sys::mlx_unstack_axis(&mut out.raw, self.raw, axis, stream.raw) })?;
         out.arrays()
     }
@@ -611,7 +611,7 @@ pub fn stack(arrays: &[&Array], axis: i32) -> Result<Array> {
 pub fn broadcast_arrays(arrays: &[&Array]) -> Result<Vec<Array>> {
     let list = ArrayList::of(arrays);
     let mut out = ArrayList::empty();
-    let stream = crate::array::Stream::default_gpu();
+    let stream = crate::array::Stream::current();
     check(unsafe { sys::mlx_broadcast_arrays(&mut out.raw, list.raw, stream.raw) })?;
     out.arrays()
 }

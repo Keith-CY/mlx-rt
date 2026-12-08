@@ -1285,8 +1285,7 @@ by 10's upgrade job).
     error or a panic too, the thread is back on its GPU stream. The scope is the thread's: other
     threads are not affected, and it nests. `Array::build` asks `Stream::current()`, so the
     existing operations follow without a `stream` parameter each (Python has the parameter;
-    Swift has the scope, as `Device.withDefaultDevice`). The two `split` operations and
-    `random::split` name the GPU stream themselves and do not follow yet.
+    Swift has the scope, as `Device.withDefaultDevice`).
   - The CPU-only functions of `linalg` do not need the scope: they put their own operation on
     the CPU stream wherever they are called, since there is no other place it could run. Python
     asks for `stream=mx.cpu` there and fails without it. Their inputs may come from the GPU and
@@ -1294,7 +1293,9 @@ by 10's upgrade job).
   - A `Worker` step runs outside any scope even when the thread that owns the worker is inside
     one: a scheduled step is GPU work by contract, and it opens its own scope when it wants one.
   - Arrays are not bound to a stream. What a scope decides is where the operations built inside
-    it run; an array built inside and evaluated outside still computes on the CPU.
+    it run; an array built inside and evaluated outside still computes on the CPU. Reading a
+    float64 array whose elements are not laid out in order (`to_vec`) makes its copy on the CPU
+    wherever it is called.
   - Without the `cpu` feature `on_cpu` and every CPU-only function return an error that names
     the feature, before MLX is called. Creating, reading and saving arrays never needed the
     backend and still do not; loading files does not either.

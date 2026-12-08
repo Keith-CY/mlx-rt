@@ -178,6 +178,9 @@ pub fn gather_qmm(
 /// `global_scales` are the per-tensor scales of `x` and of `w` (float32 scalars) that
 /// [`Quantization::Nvfp4`] can be used with, both or neither; a packed `w` has to have been packed
 /// with the same one.
+///
+/// On the CPU (inside [`crate::on_cpu`]) MLX multiplies by a packed matrix only: a floating-point
+/// `w` is an error when the result is evaluated.
 pub fn qqmm(
     x: &Array,
     w: &Array,
@@ -209,7 +212,7 @@ pub fn qqmm(
 /// `x` is `[..., M, K]` and `w` a stack of matrices `[..., N, K]`, packed (with `scales`) or
 /// floating-point (`scales` `None`); the result has the shape of the indices followed by
 /// `[M, N]`. `None` for an index array stands for the batch positions in order. MLX computes this
-/// on the GPU only.
+/// on the GPU only: inside [`crate::on_cpu`] it is an error when the result is evaluated.
 #[allow(clippy::too_many_arguments)]
 pub fn gather_qqmm(
     x: &Array,

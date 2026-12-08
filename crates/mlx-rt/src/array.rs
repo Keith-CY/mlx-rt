@@ -174,7 +174,12 @@ impl Array {
         let mut packed = false;
         check(unsafe { sys::_mlx_array_is_row_contiguous(&mut packed, self.raw) })?;
         if !packed {
-            let copy = Array::build(|res, s| unsafe { sys::mlx_contiguous(res, self.raw, false, s) })?;
+            // float64 is computed on the CPU alone, so its copy is made there wherever the caller is
+            let stream = match T::DTYPE == Dtype::Float64 && crate::cpu::available() {
+                true => Stream::default_cpu(),
+                false => Stream::current(),
+            };
+            let copy = Array::build_on(stream, |res, s| unsafe { sys::mlx_contiguous(res, self.raw, false, s) })?;
             copy.eval()?;
             return copy.read();
         }

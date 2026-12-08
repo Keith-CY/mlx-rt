@@ -81,7 +81,7 @@ impl Indexing {
 pub fn meshgrid(arrays: &[&Array], sparse: bool, indexing: Indexing) -> Result<Vec<Array>> {
     let list = ArrayList::of(arrays);
     let mut out = ArrayList::empty();
-    let stream = Stream::default_gpu();
+    let stream = Stream::current();
     check(unsafe { sys::mlx_meshgrid(&mut out.raw, list.raw, sparse, indexing.name().as_ptr(), stream.raw) })?;
     out.arrays()
 }
