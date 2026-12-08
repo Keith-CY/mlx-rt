@@ -4,7 +4,10 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use mlx_rt::{broadcast_arrays, meshgrid, version, Array, Compiled, Dtype, Indexing};
+use mlx_rt::{
+    addmm, broadcast_arrays, gather_qqmm, inner, kron, meshgrid, outer, qqmm, tensordot, tensordot_axes, vecdot,
+    version, Array, Compiled, Dtype, Indexing, Quantization,
+};
 use serde_json::Value;
 
 mod support;
@@ -770,4 +773,163 @@ fn unique_matches_python() {
     assert!(a.unique(8, Some(&Array::from_i32(&[1, 2], &[2]).unwrap())).is_err());
     let empty = Array::zeros(&[0], Dtype::Int32).unwrap();
     assert!(empty.unique(3, None).is_err());
+}
+
+// Products
+
+/// Sums of a few dozen products against the CPU's, as in tests/moe.rs.
+const PRODUCTS: f32 = 1e-4;
+
+#[test]
+fn products_match_python() {
+    let reference = reference();
+    let cases = reference.cases("tensordot");
+    assert_eq!(cases.len(), 3);
+    for case in cases {
+        let out = tensordot(case.array("a"), case.array("b"), case.int("axes")).unwrap();
+        close(&case, "output", &out, 1.0, PRODUCTS);
+    }
+    for case in reference.cases("tensordot_axes") {
+        let (axes_a, axes_b) = (ints(&case.params["axes_a"]), ints(&case.params["axes_b"]));
+        let out = tensordot_axes(case.array("a"), case.array("b"), &axes_a, &axes_b).unwrap();
+        close(&case, "output", &out, 1.0, PRODUCTS);
+    }
+    let cases = reference.cases("outer");
+    assert_eq!(cases.len(), 2);
+    for case in cases {
+        close(&case, "output", &outer(case.array("a"), case.array("b")).unwrap(), 1.0, ELEMENTWISE);
+    }
+    let cases = reference.cases("inner");
+    assert_eq!(cases.len(), 2);
+    for case in cases {
+        close(&case, "output", &inner(case.array("a"), case.array("b")).unwrap(), 1.0, PRODUCTS);
+    }
+    let cases = reference.cases("vecdot");
+    assert_eq!(cases.len(), 2);
+    for case in cases {
+        let out = vecdot(case.array("a"), case.array("b"), case.int("axis")).unwrap();
+        close(&case, "output", &out, 1.0, PRODUCTS);
+    }
+    let cases = reference.cases("addmm");
+    assert_eq!(cases.len(), 3);
+    for case in cases {
+        let out =
+            addmm(case.array("c"), case.array("a"), case.array("b"), case.float("alpha"), case.float("beta")).unwrap();
+        // float16 sums of sixteen products: a few units in the last place at their size
+        let tolerance = if case.dtype == "float16" { 1e-2 } else { PRODUCTS };
+        close(&case, "output", &out, 1.0, tolerance);
+    }
+    let cases = reference.cases("kron");
+    assert_eq!(cases.len(), 2);
+    for case in cases {
+        close(&case, "output", &kron(case.array("a"), case.array("b")).unwrap(), 1.0, ELEMENTWISE);
+    }
+}
+
+#[test]
+fn products_by_hand_and_what_they_refuse() {
+    let a = Array::from_f32(&[1.0, 2.0, 3.0, 4.0], &[2, 2]).unwrap();
+    let b = Array::from_f32(&[0.0, 1.0, 1.0, 0.0], &[2, 2]).unwrap();
+    let values = |out: mlx_rt::Result<Array>| out.unwrap().to_vec_f32().unwrap();
+    // one pair of axes is the matrix product
+    assert_eq!(values(tensordot(&a, &b, 1)), values(a.matmul(&b)));
+    assert_eq!(values(tensordot_axes(&a, &b, &[1], &[0])), values(a.matmul(&b)));
+    assert_eq!(values(tensordot(&a, &b, 2)), [5.0]);
+    assert_eq!(values(inner(&a, &b)), [2.0, 1.0, 4.0, 3.0]);
+    assert_eq!(values(vecdot(&a, &b, -1)), [2.0, 3.0]);
+    assert_eq!(values(vecdot(&a, &b, 0)), [3.0, 2.0]);
+    let (u, v) = (Array::from_f32(&[1.0, 2.0], &[2]).unwrap(), Array::from_f32(&[3.0, 4.0, 5.0], &[3]).unwrap());
+    assert_eq!(outer(&u, &v).unwrap().shape(), vec![2, 3]);
+    assert_eq!(values(outer(&u, &v)), [3.0, 4.0, 5.0, 6.0, 8.0, 10.0]);
+    assert_eq!(kron(&a, &b).unwrap().shape(), vec![4, 4]);
+    assert_eq!(values(kron(&u, &v)), [3.0, 4.0, 5.0, 6.0, 8.0, 10.0]);
+    // alpha * (a @ b) + beta * c
+    assert_eq!(values(addmm(&u, &a, &b, 2.0, 10.0)), [14.0, 22.0, 18.0, 26.0]);
+
+    assert!(tensordot(&a, &b, 3).is_err());
+    assert!(tensordot(&a, &b, -1).is_err());
+    assert!(tensordot_axes(&a, &b, &[0, 1], &[0]).is_err());
+    assert!(tensordot_axes(&a, &v, &[1], &[0]).is_err());
+    assert!(inner(&a, &v).is_err());
+    assert!(vecdot(&a, &v, -1).is_err());
+    assert!(vecdot(&a, &b, 2).is_err());
+    assert!(vecdot(&Array::scalar(1.0f32).unwrap(), &u, 0).is_err());
+    assert!(addmm(&u, &a, &v, 1.0, 1.0).is_err());
+    assert!(addmm(&v, &a, &b, 1.0, 1.0).is_err());
+}
+
+fn float_scheme(mode: &str) -> Quantization {
+    match mode {
+        "nvfp4" => Quantization::Nvfp4,
+        "mxfp4" => Quantization::Mxfp4,
+        "mxfp8" => Quantization::Mxfp8,
+        other => panic!("no quantization mode {other}"),
+    }
+}
+
+/// A product of both sides quantized against the product of the two sides unpacked, computed on
+/// the CPU: sums of 64 products of values rounded to 4 or 8 bits. The kernel and the unpacking
+/// share the rounding, so what is left is the order of the sums.
+const QUANTIZED_BOTH: f32 = 1e-4;
+
+#[test]
+fn products_of_two_quantized_sides_match_python() {
+    let reference = reference();
+    let cases = reference.cases("qqmm");
+    assert_eq!(cases.len(), 4);
+    for case in cases {
+        let scheme = float_scheme(case.params["mode"].as_str().unwrap());
+        let global = case.flag("global").then(|| (case.array("scale_x"), case.array("scale_w")));
+        let x = case.array("x");
+        let out = qqmm(x, case.array("packed"), Some(case.array("scales")), scheme, global).unwrap();
+        close(&case, "output", &out, 1.0, PRODUCTS);
+        close(&case, "unpacked", &out, 1.0, QUANTIZED_BOTH);
+        // a matrix that is not packed is packed on the way
+        let out = qqmm(x, case.array("w"), None, scheme, global).unwrap();
+        close(&case, "output_plain_w", &out, 1.0, PRODUCTS);
+        close(&case, "unpacked", &out, 1.0, QUANTIZED_BOTH);
+    }
+    let cases = reference.cases("gather_qqmm");
+    assert_eq!(cases.len(), 4);
+    for case in cases {
+        let scheme = float_scheme(case.params["mode"].as_str().unwrap());
+        let out = gather_qqmm(
+            case.array("x"),
+            case.array("packed"),
+            Some(case.array("scales")),
+            None,
+            Some(case.array("rhs")),
+            scheme,
+            None,
+            case.flag("sorted"),
+        )
+        .unwrap();
+        close(&case, "output", &out, 1.0, PRODUCTS);
+        close(&case, "unpacked", &out, 1.0, QUANTIZED_BOTH);
+    }
+}
+
+#[test]
+fn products_of_two_quantized_sides_refuse_what_they_cannot_multiply() {
+    let reference = reference();
+    let case = &reference.cases("qqmm")[0];
+    let (x, w, packed, scales) = (case.array("x"), case.array("w"), case.array("packed"), case.array("scales"));
+    // the affine scheme has biases, which have no place here
+    let affine = Quantization::Affine { group_size: 64, bits: 4 };
+    assert!(qqmm(x, w, None, affine, None).is_err());
+    assert!(gather_qqmm(x, w, None, None, None, affine, None, false).is_err());
+    // a packed matrix comes with its scales
+    assert!(qqmm(x, packed, None, Quantization::Nvfp4, None).is_err());
+    // the last axes agree
+    let narrow = x.range(-1, ..32).unwrap();
+    assert!(qqmm(&narrow, w, None, Quantization::Nvfp4, None).is_err());
+    assert!(qqmm(&narrow, packed, Some(scales), Quantization::Nvfp4, None).is_err());
+    // floating-point activations
+    let whole = x.astype(Dtype::Int32).unwrap();
+    assert!(qqmm(&whole, w, None, Quantization::Nvfp4, None).is_err());
+    // per-tensor scales are nvfp4's, float32 scalars
+    let one = Array::scalar(1.0f32).unwrap();
+    assert!(qqmm(x, w, None, Quantization::Mxfp8, Some((&one, &one))).is_err());
+    let pair = Array::from_f32(&[1.0, 1.0], &[2]).unwrap();
+    assert!(qqmm(x, w, None, Quantization::Nvfp4, Some((&pair, &one))).is_err());
 }

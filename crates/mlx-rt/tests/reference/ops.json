@@ -1162,6 +1162,196 @@
       "params": {
         "size": 12
       }
+    },
+    {
+      "name": "tensordot_two",
+      "op": "tensordot",
+      "dtype": "float32",
+      "params": {
+        "axes": 2
+      }
+    },
+    {
+      "name": "tensordot_one",
+      "op": "tensordot",
+      "dtype": "float32",
+      "params": {
+        "axes": 1
+      }
+    },
+    {
+      "name": "tensordot_none",
+      "op": "tensordot",
+      "dtype": "float32",
+      "params": {
+        "axes": 0
+      }
+    },
+    {
+      "name": "tensordot_axes",
+      "op": "tensordot_axes",
+      "dtype": "float32",
+      "params": {
+        "axes_a": [
+          0,
+          2
+        ],
+        "axes_b": [
+          1,
+          0
+        ]
+      }
+    },
+    {
+      "name": "outer",
+      "op": "outer",
+      "dtype": "float32",
+      "params": {}
+    },
+    {
+      "name": "outer_flattened",
+      "op": "outer",
+      "dtype": "float32",
+      "params": {}
+    },
+    {
+      "name": "inner_vectors",
+      "op": "inner",
+      "dtype": "float32",
+      "params": {}
+    },
+    {
+      "name": "inner_batched",
+      "op": "inner",
+      "dtype": "float32",
+      "params": {}
+    },
+    {
+      "name": "vecdot_axis_1",
+      "op": "vecdot",
+      "dtype": "float32",
+      "params": {
+        "axis": 1
+      }
+    },
+    {
+      "name": "vecdot_last",
+      "op": "vecdot",
+      "dtype": "float32",
+      "params": {
+        "axis": -1
+      }
+    },
+    {
+      "name": "addmm",
+      "op": "addmm",
+      "dtype": "float32",
+      "params": {
+        "alpha": 1.0,
+        "beta": 1.0
+      }
+    },
+    {
+      "name": "addmm_scaled",
+      "op": "addmm",
+      "dtype": "float32",
+      "params": {
+        "alpha": 0.5,
+        "beta": -2.0
+      }
+    },
+    {
+      "name": "addmm_float16",
+      "op": "addmm",
+      "dtype": "float16",
+      "params": {
+        "alpha": 1.0,
+        "beta": 1.0
+      }
+    },
+    {
+      "name": "kron",
+      "op": "kron",
+      "dtype": "float32",
+      "params": {}
+    },
+    {
+      "name": "kron_ranks",
+      "op": "kron",
+      "dtype": "float32",
+      "params": {}
+    },
+    {
+      "name": "qqmm_nvfp4",
+      "op": "qqmm",
+      "dtype": "float32",
+      "params": {
+        "mode": "nvfp4",
+        "global": false
+      }
+    },
+    {
+      "name": "qqmm_mxfp4",
+      "op": "qqmm",
+      "dtype": "float32",
+      "params": {
+        "mode": "mxfp4",
+        "global": false
+      }
+    },
+    {
+      "name": "qqmm_mxfp8",
+      "op": "qqmm",
+      "dtype": "float32",
+      "params": {
+        "mode": "mxfp8",
+        "global": false
+      }
+    },
+    {
+      "name": "qqmm_nvfp4_global",
+      "op": "qqmm",
+      "dtype": "float32",
+      "params": {
+        "mode": "nvfp4",
+        "global": true
+      }
+    },
+    {
+      "name": "gather_qqmm_nvfp4",
+      "op": "gather_qqmm",
+      "dtype": "float32",
+      "params": {
+        "mode": "nvfp4",
+        "sorted": false
+      }
+    },
+    {
+      "name": "gather_qqmm_nvfp4_sorted",
+      "op": "gather_qqmm",
+      "dtype": "float32",
+      "params": {
+        "mode": "nvfp4",
+        "sorted": true
+      }
+    },
+    {
+      "name": "gather_qqmm_mxfp8",
+      "op": "gather_qqmm",
+      "dtype": "float32",
+      "params": {
+        "mode": "mxfp8",
+        "sorted": false
+      }
+    },
+    {
+      "name": "gather_qqmm_mxfp8_sorted",
+      "op": "gather_qqmm",
+      "dtype": "float32",
+      "params": {
+        "mode": "mxfp8",
+        "sorted": true
+      }
     }
   ]
 }

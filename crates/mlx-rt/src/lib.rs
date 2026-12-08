@@ -114,12 +114,12 @@ pub use gate::Gate;
 pub use io::{load_safetensors, save_safetensors, version, weights_fingerprint};
 pub use layers::{Embedding, Linear};
 pub use ops::{
-    conv1d, conv2d, conv3d, conv_general, conv_transpose1d, conv_transpose2d, conv_transpose3d, einsum, gather_mm,
-    segmented_mm, where_, ConvOptions, Unique,
+    addmm, conv1d, conv2d, conv3d, conv_general, conv_transpose1d, conv_transpose2d, conv_transpose3d, einsum,
+    gather_mm, inner, kron, outer, segmented_mm, tensordot, tensordot_axes, vecdot, where_, ConvOptions, Unique,
 };
 pub use params::{Parameters, Params, QuantizationConfig};
 pub use prefill::{ChunkSize, Chunker, Prefill};
-pub use quant::{dequantize, gather_qmm, quantize, quantized_matmul, Quantization};
+pub use quant::{dequantize, gather_qmm, gather_qqmm, qqmm, quantize, quantized_matmul, Quantization};
 pub use shape::{broadcast_arrays, concatenate, stack, Pad};
 pub use wait::{Wait, Waker};
 pub use worker::{

@@ -584,6 +584,85 @@ def ops_reductions():
          counts=counts)
 
 
+def ops_products():
+    """Products beyond matmul and einsum. Computed on the CPU, as the products of `moe` are, except
+    those with both sides quantized, which MLX computes in one piece only on the GPU: their
+    reference is the product of the two sides unpacked, on the CPU."""
+    f32 = "float32"
+    cpu = mx.cpu
+    a, b = normal((3, 4, 5)), normal((4, 5, 6))
+    case("tensordot_two", "tensordot", f32, {"axes": 2}, a=a, b=b, output=mx.tensordot(a, b, 2, stream=cpu))
+    b = normal((5, 2))
+    case("tensordot_one", "tensordot", f32, {"axes": 1}, a=a, b=b, output=mx.tensordot(a, b, 1, stream=cpu))
+    b = normal((2, 3))
+    case("tensordot_none", "tensordot", f32, {"axes": 0}, a=a, b=b, output=mx.tensordot(a, b, 0, stream=cpu))
+    b = normal((5, 3, 2))
+    case("tensordot_axes", "tensordot_axes", f32, {"axes_a": [0, 2], "axes_b": [1, 0]}, a=a, b=b,
+         output=mx.tensordot(a, b, ([0, 2], [1, 0]), stream=cpu))
+    u, v = normal((5,)), normal((7,))
+    case("outer", "outer", f32, {}, a=u, b=v, output=mx.outer(u, v, stream=cpu))
+    u, v = normal((2, 3)), normal((4,))
+    case("outer_flattened", "outer", f32, {}, a=u, b=v, output=mx.outer(u, v, stream=cpu))
+    u, v = normal((16,)), normal((16,))
+    case("inner_vectors", "inner", f32, {}, a=u, b=v, output=mx.inner(u, v, stream=cpu))
+    u, v = normal((3, 16)), normal((2, 4, 16))
+    case("inner_batched", "inner", f32, {}, a=u, b=v, output=mx.inner(u, v, stream=cpu))
+    u, v = normal((3, 16, 4)), normal((1, 16, 1))
+    case("vecdot_axis_1", "vecdot", f32, {"axis": 1}, a=u, b=v, output=mx.vecdot(u, v, axis=1, stream=cpu))
+    u, v = normal((3, 16)), normal((3, 16))
+    case("vecdot_last", "vecdot", f32, {"axis": -1}, a=u, b=v, output=mx.vecdot(u, v, stream=cpu))
+    c, a, b = normal((6,)), normal((4, 16)), normal((16, 6))
+    case("addmm", "addmm", f32, {"alpha": 1.0, "beta": 1.0}, c=c, a=a, b=b, output=mx.addmm(c, a, b, stream=cpu))
+    case("addmm_scaled", "addmm", f32, {"alpha": 0.5, "beta": -2.0}, c=c, a=a, b=b,
+         output=mx.addmm(c, a, b, alpha=0.5, beta=-2.0, stream=cpu))
+    half = [t.astype(mx.float16) for t in (c, a, b)]
+    case("addmm_float16", "addmm", "float16", {"alpha": 1.0, "beta": 1.0}, c=half[0], a=half[1], b=half[2],
+         output=mx.addmm(*half, stream=cpu))
+    a, b = normal((2, 3)), normal((4, 2))
+    case("kron", "kron", f32, {}, a=a, b=b, output=mx.kron(a, b, stream=cpu))
+    a, b = normal((3,)), normal((2, 2, 2))
+    case("kron_ranks", "kron", f32, {}, a=a, b=b, output=mx.kron(a, b, stream=cpu))
+
+    # both sides quantized: 8 rows of 64 features times a matrix to 32
+    for mode in ("nvfp4", "mxfp4", "mxfp8"):
+        x, w = normal((8, 64)), normal((32, 64))
+        packed, scales = mx.quantize(w, mode=mode)
+        x_hat = mx.dequantize(*mx.quantize(x, mode=mode), mode=mode, dtype=mx.float32)
+        w_hat = mx.dequantize(packed, scales, mode=mode, dtype=mx.float32)
+        unpacked = mx.matmul(x_hat, w_hat.T, stream=cpu)
+        case(f"qqmm_{mode}", "qqmm", f32, {"mode": mode, "global": False}, x=x, w=w, packed=packed, scales=scales,
+             unpacked=unpacked, output=mx.qqmm(x, packed, scales, mode=mode),
+             output_plain_w=mx.qqmm(x, w, mode=mode))
+    x, w = normal((8, 64)), normal((32, 64))
+    scale_x, scale_w = mx.max(mx.abs(x)), mx.max(mx.abs(w))
+    packed, scales = mx.quantize(w, mode="nvfp4", global_scale=scale_w)
+    x_hat = mx.dequantize(*mx.quantize(x, mode="nvfp4", global_scale=scale_x), mode="nvfp4", dtype=mx.float32,
+                          global_scale=scale_x)
+    w_hat = mx.dequantize(packed, scales, mode="nvfp4", dtype=mx.float32, global_scale=scale_w)
+    case("qqmm_nvfp4_global", "qqmm", f32, {"mode": "nvfp4", "global": True}, x=x, w=w, packed=packed, scales=scales,
+         scale_x=scale_x, scale_w=scale_w, unpacked=mx.matmul(x_hat, w_hat.T, stream=cpu),
+         output=mx.qqmm(x, packed, scales, mode="nvfp4", global_scale_x=scale_x, global_scale_w=scale_w),
+         output_plain_w=mx.qqmm(x, w, mode="nvfp4", global_scale_x=scale_x, global_scale_w=scale_w))
+
+    # six tokens, each to one of three experts
+    for mode in ("nvfp4", "mxfp8"):
+        x, w = normal((6, 1, 64)), normal((3, 32, 64))
+        rhs = mx.array([2, 0, 1, 1, 2, 0], dtype=mx.uint32)
+        packed, scales = mx.quantize(w, mode=mode)
+        x_hat = mx.dequantize(*mx.quantize(x, mode=mode), mode=mode, dtype=mx.float32)
+        w_hat = mx.dequantize(packed, scales, mode=mode, dtype=mx.float32)
+        unpacked = mx.matmul(x_hat, mx.swapaxes(w_hat, -1, -2)[rhs], stream=cpu)
+        case(f"gather_qqmm_{mode}", "gather_qqmm", f32, {"mode": mode, "sorted": False}, x=x, packed=packed,
+             scales=scales, rhs=rhs, unpacked=unpacked,
+             output=mx.gather_qqmm(x, packed, scales, rhs_indices=rhs, mode=mode))
+        # the rows put in the order of their experts, as moe::sort_by_expert does
+        order = mx.argsort(rhs)
+        rows, experts = x[order], rhs[order]
+        case(f"gather_qqmm_{mode}_sorted", "gather_qqmm", f32, {"mode": mode, "sorted": True}, x=rows, packed=packed,
+             scales=scales, rhs=experts, unpacked=unpacked[order],
+             output=mx.gather_qqmm(rows, packed, scales, rhs_indices=experts, mode=mode, sorted_indices=True))
+
+
 def encoders():
     """The operations of vision and audio encoders, the layers of mlx.nn they make up, a small ViT
     block and a small Whisper-style front end, all with random inputs.
@@ -871,7 +950,7 @@ GROUPS = {
     "reference": [attention, norms, rope, softmax, quantized, gated_delta],
     "kernels": [metal_kernels],
     "moe": [moe],
-    "ops": [ops_indexing, ops_elementwise, ops_creation, ops_reductions],
+    "ops": [ops_indexing, ops_elementwise, ops_creation, ops_reductions, ops_products],
     "encoders": [encoders],
 }
 

@@ -769,6 +769,52 @@ pub fn einsum(subscripts: &str, operands: &[&Array]) -> Result<Array> {
     Array::build(|res, s| unsafe { sys::mlx_einsum(res, subscripts.as_ptr(), list.raw, s) })
 }
 
+/// The product of two arrays summed over the last `axes` axes of `a` and the first `axes` of `b`,
+/// in order: 0 is the outer product, 1 the matrix product for matrices, 2 (Python's default) sums
+/// over two pairs of axes.
+pub fn tensordot(a: &Array, b: &Array, axes: i32) -> Result<Array> {
+    Array::build(|res, s| unsafe { sys::mlx_tensordot_axis(res, a.raw, b.raw, axes, s) })
+}
+
+/// The product of two arrays summed over the pairs of axes `axes_a[i]` of `a` and `axes_b[i]` of
+/// `b`, which must have equal lengths. The result has the remaining axes of `a` followed by those
+/// of `b`.
+pub fn tensordot_axes(a: &Array, b: &Array, axes_a: &[i32], axes_b: &[i32]) -> Result<Array> {
+    Array::build(|res, s| unsafe {
+        sys::mlx_tensordot(res, a.raw, b.raw, axes_a.as_ptr(), axes_a.len(), axes_b.as_ptr(), axes_b.len(), s)
+    })
+}
+
+/// The outer product of two vectors: element `[i, j]` is `a[i] * b[j]`. Arrays of more dimensions
+/// are flattened first.
+pub fn outer(a: &Array, b: &Array) -> Result<Array> {
+    Array::build(|res, s| unsafe { sys::mlx_outer(res, a.raw, b.raw, s) })
+}
+
+/// The inner product: of two vectors, the sum of the products of their elements; of arrays of more
+/// dimensions, that sum over their last axes, for every combination of the others.
+pub fn inner(a: &Array, b: &Array) -> Result<Array> {
+    Array::build(|res, s| unsafe { sys::mlx_inner(res, a.raw, b.raw, s) })
+}
+
+/// The dot product of the vectors along `axis`: the sum over that axis of the products of the
+/// elements, the other axes broadcast against each other. The first array's elements are
+/// conjugated when they are complex.
+pub fn vecdot(a: &Array, b: &Array, axis: i32) -> Result<Array> {
+    Array::build(|res, s| unsafe { sys::mlx_vecdot(res, a.raw, b.raw, axis, s) })
+}
+
+/// `alpha * (a @ b) + beta * c` as one operation: a linear layer's product and bias.
+pub fn addmm(c: &Array, a: &Array, b: &Array, alpha: f32, beta: f32) -> Result<Array> {
+    Array::build(|res, s| unsafe { sys::mlx_addmm(res, c.raw, a.raw, b.raw, alpha, beta, s) })
+}
+
+/// The Kronecker product: every element of `a` times the whole of `b`, laid out as blocks. For
+/// matrices `[m, n]` and `[p, q]` the result is `[m * p, n * q]`.
+pub fn kron(a: &Array, b: &Array) -> Result<Array> {
+    Array::build(|res, s| unsafe { sys::mlx_kron(res, a.raw, b.raw, s) })
+}
+
 /// One-dimensional convolution of `input`, shaped `[batch, length, channels]`, with `weight`,
 /// shaped `[out_channels, kernel, channels / groups]`. The channels are the last axis, not the
 /// second as in PyTorch.
