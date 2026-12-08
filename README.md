@@ -82,26 +82,41 @@ mlx-rt = { version = "0.0.1", default-features = false, features = ["cpu", "embe
 ```
 
 The `cpu` feature, on by default, is MLX's CPU backend. Every operation of this library runs on
-the GPU, so an engine that does nothing else can leave it out, and its executable is about 10 MB
-smaller (`examples/serve` does: 11.9 MB against 22.7). Without it:
+the GPU unless a program asks for the CPU (`on_cpu`, `linalg`), so an engine that does not can
+leave it out, and its executable is about 10 MB smaller (`examples/serve` does: 11.9 MB against
+22.7). Without it:
 
-- MLX has no CPU kernels and no default CPU stream: an operation on a CPU stream, which only a
-  program calling `mlx-rt-sys` directly can ask for, is an error;
+- MLX has no CPU kernels and no default CPU stream: `on_cpu` and the decompositions of
+  `mlx_rt::linalg` are errors;
 - the Core ML bridge cannot convert an input to float64 (a model input declared Float64 given as
   another type, or a float64 array that is not row-contiguous): an error instead of a copy;
-- reading safetensors files still works: MLX reads them on a CPU stream without a kernel, and this
-  library makes one per thread for it. Arrays read on one thread are evaluated on that thread,
-  as with the backend: MLX's CPU streams belong to the thread that made them.
+- reading safetensors, `.npy` and `.npz` files still works: MLX reads them on a CPU stream
+  without a kernel, and this library makes one per thread for it. Arrays read on one thread are
+  evaluated on that thread, as with the backend: MLX's CPU streams belong to the thread that
+  made them.
 
-What MLX computes only on the CPU (float64 arithmetic, SVD and the other decompositions) is an
-error in this library either way, since it computes on the GPU. A program on the GPU alone,
-without Core ML:
+With the backend, `mlx_rt::on_cpu` runs the operations of a closure on the calling thread's CPU
+stream instead (float64 arithmetic, a step's small host-side work), and `mlx_rt::linalg` has the
+decompositions MLX computes only there (`svd`, `qr`, `eigh`, `inv`, `solve`, ...); without it
+both are errors that say so. A program on the GPU alone, without Core ML:
 
 ```toml
 mlx-rt = { version = "0.0.1", default-features = false, features = ["embed-metallib"] }
 ```
 
 The prebuilt core of a release has the CPU backend; a build without it builds MLX from source.
+
+### Optional features
+
+Off by default, each for one thing a program may already use:
+
+| Feature | Adds | Dependency |
+|---|---|---|
+| `half` | `half::f16` and `half::bf16` as element types, beside the library's own `F16` and `Bf16` | `half` 2 |
+| `num-complex` | `num_complex::Complex<f32>` as an element type, beside the library's own `Complex` | `num-complex` 0.4 |
+| `npz-deflate` | `load_npz` for archives written with compression (`np.savez_compressed`) | `miniz_oxide` 0.9 |
+
+Without them the library's only dependency is `serde_json`.
 
 ## Core ML and the Neural Engine
 
