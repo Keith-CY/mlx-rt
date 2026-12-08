@@ -1,0 +1,19 @@
+--- a/mlx/export.cpp
++++ b/mlx/export.cpp
+@@ -496,6 +496,16 @@
+   Stream resolve_stream(const Stream& stream) {
+     if (auto it = stream_map.find(stream.index); it != stream_map.end()) {
+       return it->second;
++    }
++    // The calling thread's default stream on that device: a stream belongs to
++    // the thread that made it, and the first one in the list may be another
++    // thread's
++    try {
++      Stream s = default_stream(stream.device);
++      stream_map.emplace(stream.index, s);
++      return s;
++    } catch (const std::exception&) {
++      // no default stream for a device without its backend
+     }
+     // Try to find an existing stream on the same device
+     for (auto& s : get_streams()) {

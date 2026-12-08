@@ -1,0 +1,451 @@
+{
+  "mlx_version": "0.32.5",
+  "cases": [
+    {
+      "name": "inv",
+      "op": "inv",
+      "dtype": "float32",
+      "params": {}
+    },
+    {
+      "name": "pinv_tall",
+      "op": "pinv",
+      "dtype": "float32",
+      "params": {}
+    },
+    {
+      "name": "pinv_wide",
+      "op": "pinv",
+      "dtype": "float32",
+      "params": {}
+    },
+    {
+      "name": "tri_inv_lower",
+      "op": "tri_inv",
+      "dtype": "float32",
+      "params": {
+        "upper": false
+      }
+    },
+    {
+      "name": "solve_triangular_lower",
+      "op": "solve_triangular",
+      "dtype": "float32",
+      "params": {
+        "upper": false
+      }
+    },
+    {
+      "name": "cholesky_lower",
+      "op": "cholesky",
+      "dtype": "float32",
+      "params": {
+        "upper": false
+      }
+    },
+    {
+      "name": "eigh_lower",
+      "op": "eigh",
+      "dtype": "float32",
+      "params": {
+        "upper": false
+      }
+    },
+    {
+      "name": "tri_inv_upper",
+      "op": "tri_inv",
+      "dtype": "float32",
+      "params": {
+        "upper": true
+      }
+    },
+    {
+      "name": "solve_triangular_upper",
+      "op": "solve_triangular",
+      "dtype": "float32",
+      "params": {
+        "upper": true
+      }
+    },
+    {
+      "name": "cholesky_upper",
+      "op": "cholesky",
+      "dtype": "float32",
+      "params": {
+        "upper": true
+      }
+    },
+    {
+      "name": "eigh_upper",
+      "op": "eigh",
+      "dtype": "float32",
+      "params": {
+        "upper": true
+      }
+    },
+    {
+      "name": "solve",
+      "op": "solve",
+      "dtype": "float32",
+      "params": {}
+    },
+    {
+      "name": "solve_vector",
+      "op": "solve",
+      "dtype": "float32",
+      "params": {}
+    },
+    {
+      "name": "qr_square",
+      "op": "qr",
+      "dtype": "float32",
+      "params": {}
+    },
+    {
+      "name": "svd_square",
+      "op": "svd",
+      "dtype": "float32",
+      "params": {}
+    },
+    {
+      "name": "lu_square",
+      "op": "lu",
+      "dtype": "float32",
+      "params": {}
+    },
+    {
+      "name": "qr_tall",
+      "op": "qr",
+      "dtype": "float32",
+      "params": {}
+    },
+    {
+      "name": "svd_tall",
+      "op": "svd",
+      "dtype": "float32",
+      "params": {}
+    },
+    {
+      "name": "lu_tall",
+      "op": "lu",
+      "dtype": "float32",
+      "params": {}
+    },
+    {
+      "name": "qr_wide",
+      "op": "qr",
+      "dtype": "float32",
+      "params": {}
+    },
+    {
+      "name": "svd_wide",
+      "op": "svd",
+      "dtype": "float32",
+      "params": {}
+    },
+    {
+      "name": "lu_wide",
+      "op": "lu",
+      "dtype": "float32",
+      "params": {}
+    },
+    {
+      "name": "eig",
+      "op": "eig",
+      "dtype": "float32",
+      "params": {}
+    },
+    {
+      "name": "det",
+      "op": "det",
+      "dtype": "float32",
+      "params": {}
+    },
+    {
+      "name": "det_large",
+      "op": "det",
+      "dtype": "float32",
+      "params": {}
+    },
+    {
+      "name": "cross",
+      "op": "cross",
+      "dtype": "float32",
+      "params": {
+        "axis": -1
+      }
+    },
+    {
+      "name": "cross_axis_0",
+      "op": "cross",
+      "dtype": "float32",
+      "params": {
+        "axis": 0
+      }
+    },
+    {
+      "name": "matrix_norm_fro",
+      "op": "matrix_norm",
+      "dtype": "float32",
+      "params": {
+        "ord": "fro",
+        "axes": [
+          -2,
+          -1
+        ],
+        "keep_dims": false
+      }
+    },
+    {
+      "name": "matrix_norm_fro_keep",
+      "op": "matrix_norm",
+      "dtype": "float32",
+      "params": {
+        "ord": "fro",
+        "axes": [
+          -2,
+          -1
+        ],
+        "keep_dims": true
+      }
+    },
+    {
+      "name": "matrix_norm_nuc",
+      "op": "matrix_norm",
+      "dtype": "float32",
+      "params": {
+        "ord": "nuc",
+        "axes": [
+          -2,
+          -1
+        ],
+        "keep_dims": false
+      }
+    },
+    {
+      "name": "matrix_norm_nuc_keep",
+      "op": "matrix_norm",
+      "dtype": "float32",
+      "params": {
+        "ord": "nuc",
+        "axes": [
+          -2,
+          -1
+        ],
+        "keep_dims": true
+      }
+    },
+    {
+      "name": "matrix_norm_1",
+      "op": "matrix_norm",
+      "dtype": "float32",
+      "params": {
+        "ord": "1",
+        "axes": [
+          -2,
+          -1
+        ],
+        "keep_dims": false
+      }
+    },
+    {
+      "name": "matrix_norm_1_keep",
+      "op": "matrix_norm",
+      "dtype": "float32",
+      "params": {
+        "ord": "1",
+        "axes": [
+          -2,
+          -1
+        ],
+        "keep_dims": true
+      }
+    },
+    {
+      "name": "matrix_norm_-1",
+      "op": "matrix_norm",
+      "dtype": "float32",
+      "params": {
+        "ord": "-1",
+        "axes": [
+          -2,
+          -1
+        ],
+        "keep_dims": false
+      }
+    },
+    {
+      "name": "matrix_norm_-1_keep",
+      "op": "matrix_norm",
+      "dtype": "float32",
+      "params": {
+        "ord": "-1",
+        "axes": [
+          -2,
+          -1
+        ],
+        "keep_dims": true
+      }
+    },
+    {
+      "name": "matrix_norm_inf",
+      "op": "matrix_norm",
+      "dtype": "float32",
+      "params": {
+        "ord": "inf",
+        "axes": [
+          -2,
+          -1
+        ],
+        "keep_dims": false
+      }
+    },
+    {
+      "name": "matrix_norm_inf_keep",
+      "op": "matrix_norm",
+      "dtype": "float32",
+      "params": {
+        "ord": "inf",
+        "axes": [
+          -2,
+          -1
+        ],
+        "keep_dims": true
+      }
+    },
+    {
+      "name": "matrix_norm_-inf",
+      "op": "matrix_norm",
+      "dtype": "float32",
+      "params": {
+        "ord": "-inf",
+        "axes": [
+          -2,
+          -1
+        ],
+        "keep_dims": false
+      }
+    },
+    {
+      "name": "matrix_norm_-inf_keep",
+      "op": "matrix_norm",
+      "dtype": "float32",
+      "params": {
+        "ord": "-inf",
+        "axes": [
+          -2,
+          -1
+        ],
+        "keep_dims": true
+      }
+    },
+    {
+      "name": "matrix_norm_2",
+      "op": "matrix_norm",
+      "dtype": "float32",
+      "params": {
+        "ord": "2",
+        "axes": [
+          -2,
+          -1
+        ],
+        "keep_dims": false
+      }
+    },
+    {
+      "name": "matrix_norm_2_keep",
+      "op": "matrix_norm",
+      "dtype": "float32",
+      "params": {
+        "ord": "2",
+        "axes": [
+          -2,
+          -1
+        ],
+        "keep_dims": true
+      }
+    },
+    {
+      "name": "matrix_norm_-2",
+      "op": "matrix_norm",
+      "dtype": "float32",
+      "params": {
+        "ord": "-2",
+        "axes": [
+          -2,
+          -1
+        ],
+        "keep_dims": false
+      }
+    },
+    {
+      "name": "matrix_norm_-2_keep",
+      "op": "matrix_norm",
+      "dtype": "float32",
+      "params": {
+        "ord": "-2",
+        "axes": [
+          -2,
+          -1
+        ],
+        "keep_dims": true
+      }
+    },
+    {
+      "name": "matrix_norm_axes",
+      "op": "matrix_norm",
+      "dtype": "float32",
+      "params": {
+        "ord": "nuc",
+        "axes": [
+          2,
+          0
+        ],
+        "keep_dims": false
+      }
+    },
+    {
+      "name": "float64",
+      "op": "float64",
+      "dtype": "float64",
+      "params": {
+        "a": [
+          3.6720573902130127,
+          0.011517194099724293,
+          -2.626884937286377,
+          0.22464486956596375,
+          2.6606051921844482,
+          -0.09010583907365799,
+          0.6724655032157898,
+          1.3491164445877075,
+          3.612297296524048
+        ],
+        "inverse": [
+          0.2455713498516918,
+          -0.09047198887446334,
+          0.1763242538473206,
+          -0.022004421462572497,
+          0.379266471980615,
+          -0.0065412555124271,
+          -0.03749739387036127,
+          -0.12480571384260927,
+          0.24645062801008347
+        ],
+        "det": [
+          39.631904202062294
+        ],
+        "s": [
+          5.036463973469653,
+          3.5410069914915314,
+          2.222247485667128
+        ]
+      }
+    },
+    {
+      "name": "on_cpu",
+      "op": "on_cpu",
+      "dtype": "float32",
+      "params": {}
+    }
+  ]
+}

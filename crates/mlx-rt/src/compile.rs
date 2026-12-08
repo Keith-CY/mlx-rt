@@ -22,12 +22,12 @@ use crate::shape::ArrayList;
 use crate::worker::panic_text;
 
 /// The closure as it is handed to MLX: behind one thin pointer.
-type Function = Box<dyn Fn(&[Array]) -> Result<Vec<Array>>>;
+pub(crate) type Function = Box<dyn Fn(&[Array]) -> Result<Vec<Array>>>;
 
 thread_local! {
     /// Why the function of the call under way failed. MLX only learns that it did; the call that
     /// started the trace picks the reason up here.
-    static FAILURE: RefCell<Option<Error>> = const { RefCell::new(None) };
+    pub(crate) static FAILURE: RefCell<Option<Error>> = const { RefCell::new(None) };
 }
 
 /// A function from arrays to arrays that MLX traces once per kind of input and replays afterwards.
@@ -126,15 +126,7 @@ impl Compiled {
         // operation on. A function first called before any operation would be filed under "none
         // yet" and traced a second time on its next call; asking for the stream creates it.
         drop(Stream::default_gpu());
-        let payload = Box::into_raw(Box::new(function));
-        // from here on MLX owns the payload: it calls `release` when the last copy of the closure
-        // goes, also when the calls below fail
-        let plain =
-            Closure(unsafe { sys::mlx_closure_new_func_payload(Some(trampoline), payload.cast(), Some(release)) });
-        if plain.0.ctx.is_null() {
-            check(1)?;
-            return Err(Error::new("MLX returned no closure"));
-        }
+        let plain = Closure::of(function)?;
         let mut compiled = Closure(unsafe { sys::mlx_closure_new() });
         check(unsafe { sys::mlx_compile(&mut compiled.0, plain.0, shapeless) })?;
         let compiled = ManuallyDrop::new(compiled);
@@ -179,7 +171,23 @@ impl std::fmt::Debug for Compiled {
 }
 
 /// An mlx-c closure handle, freed on drop.
-struct Closure(sys::mlx_closure);
+pub(crate) struct Closure(pub(crate) sys::mlx_closure);
+
+impl Closure {
+    /// The function as a closure of mlx-c's, which MLX calls to trace it.
+    pub(crate) fn of(function: Function) -> Result<Closure> {
+        let payload = Box::into_raw(Box::new(function));
+        // from here on MLX owns the payload: it calls `release` when the last copy of the closure
+        // goes, also when a call that was given the closure fails
+        let plain =
+            Closure(unsafe { sys::mlx_closure_new_func_payload(Some(trampoline), payload.cast(), Some(release)) });
+        if plain.0.ctx.is_null() {
+            check(1)?;
+            return Err(Error::new("MLX returned no closure"));
+        }
+        Ok(plain)
+    }
+}
 
 impl Drop for Closure {
     fn drop(&mut self) {

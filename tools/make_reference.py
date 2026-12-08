@@ -18,10 +18,15 @@ normalizations, Fourier transforms and the other operations of vision and audio 
 block and an audio front end: tests/encoders.rs), `quant` (mlx.nn's quantized linear and embedding
 layers and `gather_qmm` at the bit widths and group sizes mixed-precision checkpoints use:
 tests/quant.rs), `moe_block` (a mixture-of-experts block of mlx-lm at the shapes of a large
-checkpoint, its weights made by a formula instead of stored: tests/moe.rs) and `ops` (the array
-operations beyond a forward pass, one function here per kind: tests/ops_reference.rs). Every random
-input comes from a fixed key, counted from 1 in each group, so a second run writes the same values
-and a new group leaves the others as they were.
+checkpoint, its weights made by a formula instead of stored: tests/moe.rs), `ops` (the array
+operations beyond a forward pass, one function here per kind: tests/ops_reference.rs), `signal`
+(Fourier transforms over several axes and short-time transforms: tests/signal.rs), `host`
+(half-precision, bfloat16 and complex values read and written by the host: tests/host_types.rs),
+`linalg` (`mx.linalg` and the CPU stream: tests/linalg.rs), `files` (`.npy` and `.npz` files, which
+it also writes, into tests/reference/files/: tests/files.rs) and `functions` (functions exported
+with `mx.export_function`, there too: tests/export.rs). Every random input comes from a fixed key,
+counted from 1 in each group, so a second run writes the same values and a new group leaves the
+others as they were.
 """
 import json
 import math
@@ -1047,6 +1052,354 @@ def audio_front_end():
          output=out)
 
 
+def signal():
+    """Fourier transforms over several axes, shifts, frequencies, MLX's windows, and the short-time
+    transform and its inverse (`mx.fft.stft`, `mx.fft.istft`), and the logarithm of a
+    short-time transform's power as an audio front end takes it. Complex results as their real and
+    imaginary parts.
+
+    The transforms are computed on the CPU, as the products of the other groups are: what the
+    GPU's kernels give depends on its generation."""
+    import numpy as np
+    f32 = "float32"
+
+    def parts(name, op, params, out, **roles):
+        case(name, op, f32, params, real=mx.real(out), imag=mx.imag(out), **roles)
+
+    with mx.stream(mx.cpu):
+        x = uniform((3, 6, 8))
+        parts("fft2", "fftn", {"fn": "fft2"}, mx.fft.fft2(x), x=x)
+        parts("fft2_n", "fftn", {"fn": "fft2", "n": [4, 10]}, mx.fft.fft2(x, s=(4, 10)), x=x)
+        parts("fft2_axes_ortho", "fftn", {"fn": "fft2", "axes": [0, 2], "norm": "ortho"},
+              mx.fft.fft2(x, axes=(0, 2), norm="ortho"), x=x)
+        parts("ifft2", "fftn", {"fn": "ifft2"}, mx.fft.ifft2(x), x=x)
+        parts("rfft2", "fftn", {"fn": "rfft2"}, mx.fft.rfft2(x), x=x)
+        parts("fftn", "fftn", {"fn": "fftn"}, mx.fft.fftn(x), x=x)
+        parts("fftn_n", "fftn", {"fn": "fftn", "n": [5, 6], "axes": [1, 2]},
+              mx.fft.fftn(x, s=(5, 6), axes=(1, 2)), x=x)
+        parts("fftn_axes_forward", "fftn", {"fn": "fftn", "axes": [2, 0], "norm": "forward"},
+              mx.fft.fftn(x, axes=(2, 0), norm="forward"), x=x)
+        parts("ifftn", "fftn", {"fn": "ifftn"}, mx.fft.ifftn(x), x=x)
+        parts("ifftn_n_axes", "fftn", {"fn": "ifftn", "n": [4, 4], "axes": [0, 1]},
+              mx.fft.ifftn(x, s=(4, 4), axes=(0, 1)), x=x)
+        parts("rfftn", "fftn", {"fn": "rfftn"}, mx.fft.rfftn(x), x=x)
+        parts("rfftn_axes", "fftn", {"fn": "rfftn", "axes": [1, 2]}, mx.fft.rfftn(x, axes=(1, 2)), x=x)
+        # back to real values, from the transform of a real signal
+        case("irfft2", "fftn_inverse", f32, {"fn": "irfft2"}, x=x, output=mx.fft.irfft2(mx.fft.rfft2(x)))
+        case("irfft2_n", "fftn_inverse", f32, {"fn": "irfft2", "n": [6, 7]}, x=x,
+             output=mx.fft.irfft2(mx.fft.rfft2(x), s=(6, 7)))
+        case("irfftn", "fftn_inverse", f32, {"fn": "irfftn"}, x=x, output=mx.fft.irfftn(mx.fft.rfftn(x)))
+        case("irfftn_n_axes", "fftn_inverse", f32, {"fn": "irfftn", "n": [3, 9], "axes": [0, 2]}, x=x,
+             output=mx.fft.irfftn(mx.fft.rfftn(x), s=(3, 9), axes=(0, 2)))
+
+    x = uniform((5, 6))
+    for name, fn, axes in (("fftshift", mx.fft.fftshift, None), ("fftshift_axis", mx.fft.fftshift, [0]),
+                           ("ifftshift", mx.fft.ifftshift, None), ("ifftshift_axes", mx.fft.ifftshift, [-1, 0])):
+        params = {"fn": name.split("_")[0]}
+        if axes is not None:
+            params["axes"] = axes
+        case(name, "fftshift", f32, params, x=x, output=fn(x, axes=axes))
+
+    for name, fn, n, d in (("fftfreq_8", mx.fft.fftfreq, 8, 0.5), ("fftfreq_9", mx.fft.fftfreq, 9, 1.0),
+                           ("rfftfreq_8", mx.fft.rfftfreq, 8, 0.5), ("rfftfreq_9", mx.fft.rfftfreq, 9, 2.0)):
+        case(name, "fftfreq", f32, {"fn": name.split("_")[0], "n": n, "d": d}, output=fn(n, d))
+
+    for name, fn in (("bartlett", mx.bartlett), ("blackman", mx.blackman)):
+        case(name, "mlx_window", f32, {"fn": name, "length": 16, "periodic": False}, output=fn(16))
+        case(f"{name}_periodic", "mlx_window", f32, {"fn": name, "length": 16, "periodic": True},
+             output=fn(17)[:-1])
+        case(f"{name}_one", "mlx_window", f32, {"fn": name, "length": 1, "periodic": False}, output=fn(1))
+
+    # short-time transforms: the signal, the transform, and the signal the inverse gives back
+    hann = mx.array(np.hanning(65)[:-1].astype(np.float32))
+    short = mx.array(np.hanning(49)[:-1].astype(np.float32))
+    odd = mx.array(np.hanning(33).astype(np.float32))
+    settings = [
+        # name, signal shape, window, then the keywords of mx.fft.stft, and the length asked back
+        ("stft_hann", (400,), hann, dict(n_fft=64, hop_length=16), 400),
+        ("stft_defaults", (300,), None, dict(n_fft=64), None),
+        ("stft_not_centered", (400,), None, dict(n_fft=64, hop_length=24, center=False, pad_mode="constant"), None),
+        ("stft_edge", (400,), hann, dict(n_fft=64, hop_length=16, pad_mode="edge"), 400),
+        ("stft_constant", (400,), hann, dict(n_fft=64, hop_length=16, pad_mode="constant"), 400),
+        ("stft_symmetric", (400,), hann, dict(n_fft=64, hop_length=16, pad_mode="symmetric"), 400),
+        ("stft_ortho", (400,), hann, dict(n_fft=64, hop_length=16, norm="ortho"), 400),
+        ("stft_forward", (400,), hann, dict(n_fft=64, hop_length=16, norm="forward"), 400),
+        ("stft_two_sided", (400,), hann, dict(n_fft=64, hop_length=16, onesided=False), 400),
+        ("stft_short_window", (400,), short, dict(n_fft=64, hop_length=12), 400),
+        ("stft_win_length", (400,), None, dict(n_fft=64, hop_length=16, win_length=40), None),
+        ("stft_hop_not_dividing", (400,), hann, dict(n_fft=64, hop_length=20), None),
+        ("stft_odd", (400,), odd, dict(n_fft=33, hop_length=8), 400),
+        ("stft_batch", (2, 3, 200), hann, dict(n_fft=64, hop_length=16), 200),
+        ("stft_longer", (400,), hann, dict(n_fft=64, hop_length=16), 450),
+    ]
+    with mx.stream(mx.cpu):
+        for name, shape, window, keywords, length in settings:
+            x = uniform(shape)
+            spectrum = mx.fft.stft(x, window=window, **keywords)
+            inverse = {k: v for k, v in keywords.items() if k != "pad_mode"}
+            back = mx.fft.istft(spectrum, window=window, length=length, **inverse)
+            params = dict(keywords)
+            if length is not None:
+                params["length"] = length
+            roles = {} if window is None else {"window": window}
+            case(name, "stft", f32, params, x=x, real=mx.real(spectrum), imag=mx.imag(spectrum), back=back, **roles)
+
+        # the front end of an audio encoder up to its mel filters: the power of the short-time
+        # transform and its logarithm, above a floor that leaves out the bins whose power is
+        # mostly rounding
+        x = uniform((800,))
+        spectrum = mx.fft.stft(x, n_fft=64, hop_length=16, window=hann)
+        power = mx.square(mx.real(spectrum)) + mx.square(mx.imag(spectrum))
+        floor = 1.0
+        case("log_power", "log_power", f32, {"n_fft": 64, "hop_length": 16, "floor": floor}, x=x, window=hann,
+             output=mx.log10(mx.maximum(power, floor)))
+
+
+def host():
+    """Half-precision, bfloat16 and complex values as a host program reads and writes them: bit
+    patterns and what they are worth in float32, float32 values and what they round to (NumPy for
+    float16; MLX on the CPU for bfloat16, which NumPy does not have)."""
+    import numpy as np
+    rng = np.random.default_rng(7)
+    # every 32nd pattern, and the ones around where the format changes its rules
+    edges = [0x0000, 0x0001, 0x03ff, 0x0400, 0x3bff, 0x3c00, 0x3c01, 0x7bff, 0x7c00,
+             0x8000, 0x8001, 0x83ff, 0x8400, 0xbc00, 0xfbff, 0xfc00]
+    bits = np.array(sorted(set(range(0, 65536, 32)) | set(edges)), dtype=np.uint16)
+    finite = bits[np.isfinite(bits.view(np.float16).astype(np.float32))]
+    case("f16_widen", "widen", "float16", {}, bits=mx.array(finite),
+         output=mx.array(finite.view(np.float16).astype(np.float32)))
+    with mx.stream(mx.cpu):
+        patterns = mx.array(bits)
+        worth = patterns.view(mx.bfloat16).astype(mx.float32)
+        keep = np.isfinite(np.array(worth))
+        case("bf16_widen", "widen", "bfloat16", {}, bits=mx.array(bits[keep]), output=mx.array(np.array(worth)[keep]))
+
+    # values to round: random ones over the range of float16 and a little beyond at both ends,
+    # then halfway cases, the largest values, the subnormals and their edge
+    values = (rng.uniform(1.0, 2.0, 1500) * 2.0 ** rng.integers(-28, 18, 1500) * rng.choice([-1.0, 1.0], 1500))
+    special = [0.0, -0.0, 1.0, -1.0, 1.0 + 2.0 ** -11, 1.0 + 3 * 2.0 ** -11, 1.0 + 2.0 ** -11 + 2.0 ** -20,
+               1.0 + 2.0 ** -10, 65504.0, 65519.0, 65520.0, 65536.0, -65520.0, 1e10, -1e10,
+               2.0 ** -14, 2.0 ** -14 - 2.0 ** -25, 2.0 ** -15, 2.0 ** -24, 2.0 ** -25, 2.0 ** -25 + 2.0 ** -40,
+               3 * 2.0 ** -25, 2.0 ** -26, 5 * 2.0 ** -26, 1e-30, -1e-30, 0.1, 0.2, 1 / 3, 3.14159274, 1e-5,
+               float("inf"), float("-inf")]
+    values = np.concatenate([values, special]).astype(np.float32)
+    case("f16_narrow", "narrow", "float16", {}, x=mx.array(values), output=mx.array(values.astype(np.float16)))
+    wide = (rng.uniform(1.0, 2.0, 1500) * 2.0 ** rng.integers(-130, 128, 1500) * rng.choice([-1.0, 1.0], 1500))
+    special = [0.0, -0.0, 1.0, 1.0 + 2.0 ** -8, 1.0 + 3 * 2.0 ** -8, 1.0 + 2.0 ** -8 + 2.0 ** -20, 1.0 + 2.0 ** -7,
+               3.4028234e38, 3.39e38, -3.4028234e38, 1e-45, 1e-40, 0.1, 1 / 3, float("inf"), float("-inf")]
+    with np.errstate(over="ignore"):
+        wide = np.concatenate([wide, special]).astype(np.float32)
+    with mx.stream(mx.cpu):
+        case("bf16_narrow", "narrow", "bfloat16", {}, x=mx.array(wide), output=mx.array(wide).astype(mx.bfloat16))
+
+    # complex values, as MLX keeps them and as their parts
+    re, im = uniform((3, 4)), uniform((3, 4))
+    case("complex", "complex", "complex64", {}, re=re, im=im, output=re + 1j * im,
+         spectrum=mx.fft.fft(re, stream=mx.cpu))
+    # one value of each
+    case("items", "items", "float32", {"value": 0.333251953125, "re": 1.5, "im": -2.25},
+         half=mx.array(0.333251953125, dtype=mx.float16), brain=mx.array(0.333251953125).astype(mx.bfloat16),
+         complex=mx.array(1.5 - 2.25j))
+
+
+def linalg():
+    """`mx.linalg` on the CPU: inverses, solving, decompositions, determinants and matrix norms of
+    small well-conditioned matrices, single and in a batch."""
+    f32 = "float32"
+    cpu = mx.cpu
+    la = mx.linalg
+    with mx.stream(cpu):
+        a = normal((2, 4, 4)) + 3 * mx.eye(4)
+        spd = a @ a.swapaxes(-1, -2) + mx.eye(4)
+        b, rows = normal((2, 4, 3)), normal((4,))
+        tall, wide = normal((5, 3)), normal((2, 3, 5))
+        case("inv", "inv", f32, {}, a=a, output=la.inv(a))
+        case("pinv_tall", "pinv", f32, {}, a=tall, output=la.pinv(tall))
+        case("pinv_wide", "pinv", f32, {}, a=wide, output=la.pinv(wide))
+        for upper in (False, True):
+            name = "upper" if upper else "lower"
+            tri = mx.triu(a) if upper else mx.tril(a)
+            case(f"tri_inv_{name}", "tri_inv", f32, {"upper": upper}, a=tri, output=la.tri_inv(tri, upper=upper))
+            case(f"solve_triangular_{name}", "solve_triangular", f32, {"upper": upper}, a=tri, b=b,
+                 output=la.solve_triangular(tri, b, upper=upper))
+            factor = la.cholesky(spd, upper=upper)
+            case(f"cholesky_{name}", "cholesky", f32, {"upper": upper}, a=spd, output=factor,
+                 inverse=la.cholesky_inv(factor, upper=upper))
+            w, v = la.eigh(spd, UPLO="U" if upper else "L")
+            case(f"eigh_{name}", "eigh", f32, {"upper": upper}, a=spd, values=w, vectors=mx.abs(v),
+                 values_only=la.eigvalsh(spd, UPLO="U" if upper else "L"))
+        case("solve", "solve", f32, {}, a=a, b=b, output=la.solve(a, b))
+        case("solve_vector", "solve", f32, {}, a=a[0], b=rows, output=la.solve(a[0], rows))
+        for name, m in (("square", a), ("tall", tall), ("wide", wide)):
+            q, r = la.qr(m)
+            case(f"qr_{name}", "qr", f32, {}, a=m, q=mx.abs(q), r=mx.abs(r))
+            u, s, vt = la.svd(m)
+            case(f"svd_{name}", "svd", f32, {}, a=m, u=mx.abs(u), s=s, vt=mx.abs(vt),
+                 values_only=la.svd(m, compute_uv=False))
+            p, l, u = la.lu(m)
+            lu, pivots = la.lu_factor(m)
+            case(f"lu_{name}", "lu", f32, {}, a=m, p=p, l=l, u=u, lu=lu, pivots=pivots)
+        # eigenvalues of a matrix that is not symmetric: two real ones and a conjugate pair
+        turn = mx.array([[2.0, 0.0, 0.0, 0.0], [0.0, -1.0, 0.0, 0.0], [0.0, 0.0, 0.5, -1.5], [0.0, 0.0, 1.5, 0.5]])
+        basis = normal((4, 4)) + 3 * mx.eye(4)
+        m = basis @ turn @ la.inv(basis)
+        w, v = la.eig(m)
+        case("eig", "eig", f32, {}, a=m, values_real=mx.real(w), values_imag=mx.imag(w),
+             only_real=mx.real(la.eigvals(m)), only_imag=mx.imag(la.eigvals(m)))
+        sign, logabs = la.slogdet(a)
+        case("det", "det", f32, {}, a=a, output=la.det(a), sign=sign, logabs=logabs)
+        big = normal((6, 6)) * 40
+        sign, logabs = la.slogdet(big)
+        case("det_large", "det", f32, {}, a=big, output=la.det(big), sign=sign, logabs=logabs)
+        x, y = normal((5, 3)), normal((5, 3))
+        case("cross", "cross", f32, {"axis": -1}, a=x, b=y, output=la.cross(x, y))
+        x, y = normal((2, 4)), normal((3, 4))
+        case("cross_axis_0", "cross", f32, {"axis": 0}, a=x, b=y, output=la.cross(x, y, axis=0))
+        m = normal((2, 3, 5))
+        for name, ord in (("fro", "fro"), ("nuc", "nuc"), ("1", 1), ("-1", -1), ("inf", float("inf")),
+                          ("-inf", float("-inf")), ("2", 2), ("-2", -2)):
+            for keep in (False, True):
+                params = {"ord": name, "axes": [-2, -1], "keep_dims": keep}
+                case(f"matrix_norm_{name}{'_keep' if keep else ''}", "matrix_norm", f32, params, a=m,
+                     output=la.norm(m, ord=ord, axis=(-2, -1), keepdims=keep))
+        case("matrix_norm_axes", "matrix_norm", f32, {"ord": "nuc", "axes": [2, 0], "keep_dims": False}, a=m,
+             output=la.norm(m, ord="nuc", axis=(2, 0)))
+        # the same in float64, which the CPU computes. As numbers in the listing: MLX writes a
+        # safetensors file through the GPU, which has no float64.
+        d = (normal((3, 3)) + 3 * mx.eye(3)).astype(mx.float64)
+        doubles = {"a": d, "inverse": la.inv(d), "det": la.det(d), "s": la.svd(d, compute_uv=False)}
+        case("float64", "float64", "float64", {name: value.flatten().tolist() for name, value in doubles.items()})
+    # one operation on each stream
+    x, y = normal((4, 6)), normal((6, 5))
+    case("on_cpu", "on_cpu", f32, {}, x=x, y=y, output=mx.matmul(x, y, stream=cpu),
+         chain=mx.tanh(mx.matmul(x, y, stream=cpu) * 0.5, stream=cpu).sum(axis=0, stream=cpu))
+
+
+def files():
+    """NumPy's file formats as NumPy and MLX write them, in tests/reference/files/, and what they
+    hold. The archives carry the time they were written at, so a second run changes their bytes
+    and nothing else."""
+    import io
+    import zipfile
+    import numpy as np
+    out = OUT / "files"
+    out.mkdir(exist_ok=True)
+    rng = np.random.default_rng(11)
+
+    def held(name, op, value, **params):
+        # float64 and complex values of NumPy's as numbers in the listing: see `linalg`
+        if value.dtype == np.float64:
+            params["values"] = value.flatten().tolist()
+            case(name, op, "float64", {**params, "shape": list(value.shape)})
+        else:
+            case(name, op, str(value.dtype), params, output=mx.array(value))
+
+    kinds = [np.bool_, np.int8, np.int16, np.int32, np.int64, np.uint8, np.uint16, np.uint32, np.uint64,
+             np.float16, np.float32, np.float64, np.complex64]
+    for kind in kinds:
+        value = (rng.uniform(-100, 100, (3, 4)) + (1j * rng.uniform(-1, 1, (3, 4)) if kind is np.complex64 else 0))
+        value = (value > 0) if kind is np.bool_ else np.abs(value).astype(kind) if np.dtype(kind).kind == "u" \
+            else value.astype(kind)
+        name = f"numpy_{np.dtype(kind).name}"
+        np.save(out / f"{name}.npy", value)
+        held(name, "npy", value)
+    f32 = rng.uniform(-1, 1, (2, 3, 4)).astype(np.float32)
+    for name, value in (("scalar", np.float32(2.5).reshape(())), ("empty", np.zeros((0, 3), np.float32)),
+                        ("vector", f32[0, 0]), ("fortran", np.asfortranarray(f32)),
+                        ("big_endian", f32.astype(">f4")), ("view", f32[:, ::2, 1:])):
+        np.save(out / f"{name}.npy", value)
+        held(name, "npy", value.astype(np.float32, order="C"), fortran=name == "fortran")
+    with open(out / "version_2.npy", "wb") as file:
+        np.lib.format.write_array(file, f32, version=(2, 0))
+    held("version_2", "npy", f32)
+    # as MLX writes them: bfloat16 too, which NumPy has no type for
+    wide = mx.array(f32)
+    mx.save(str(out / "mlx_float32.npy"), wide)
+    case("mlx_float32", "npy", "float32", {"mlx": True}, output=wide)
+    brain = wide.astype(mx.bfloat16)
+    mx.save(str(out / "mlx_bfloat16.npy"), brain)
+    case("mlx_bfloat16", "npy", "bfloat16", {"mlx": True}, output=brain)
+    # what MLX does not read
+    np.save(out / "unread_complex128.npy", f32.astype(np.complex128))
+    np.save(out / "unread_text.npy", np.array(["a", "bc"]))
+    with open(out / "unread_version_3.npy", "wb") as file:
+        np.lib.format.write_array(file, f32, version=(3, 0))
+
+    weights = {"embed.weight": rng.uniform(-1, 1, (5, 4)).astype(np.float32),
+               "ids": np.arange(7, dtype=np.int64), "mask": np.array([[True, False], [False, True]]),
+               "half": rng.uniform(-1, 1, (2, 2)).astype(np.float16), "scale": np.float32(0.5).reshape(())}
+    np.savez(out / "numpy.npz", **weights)
+    np.savez_compressed(out / "numpy_compressed.npz", **weights)
+    mx.savez(str(out / "mlx.npz"), **{name: mx.array(value) for name, value in weights.items()})
+    mx.savez_compressed(str(out / "mlx_compressed.npz"), **{name: mx.array(value) for name, value in weights.items()})
+    # an archive with something else in it, and a comment at its end
+    with zipfile.ZipFile(out / "mixed.npz", "w") as archive:
+        archive.writestr("README.txt", "not an array")
+        for name, value in weights.items():
+            buffer = io.BytesIO()
+            np.save(buffer, value)
+            archive.writestr(f"{name}.npy", buffer.getvalue())
+        archive.comment = b"written by tools/make_reference.py"
+    for name, value in weights.items():
+        case(f"npz.{name}", "npz", str(value.dtype), {"key": name}, output=mx.array(value))
+
+
+def functions():
+    """Functions exported with `mx.export_function`, in tests/reference/files/, and what they give:
+    one with a captured weight, one traced for two kinds of input, one shapeless, one with a
+    keyword argument and two results.
+
+    The functions are exported for the GPU; what they give is computed on the CPU, as the
+    products of the other groups are."""
+    out = OUT / "files"
+    out.mkdir(exist_ok=True)
+
+    def expected(function, *args, **named):
+        with mx.stream(mx.cpu):
+            results = function(*args, **named)
+            mx.eval(results)
+        return results
+
+    weight, bias = normal((4, 3)), normal((3,))
+    # as values: a captured array that is not evaluated yet goes into the file as its graph, and
+    # the random numbers would be drawn again by whoever loads it
+    mx.eval(weight, bias)
+
+    def layer(x):
+        return mx.tanh(x @ weight + bias)
+
+    x = normal((2, 4))
+    mx.export_function(str(out / "layer.mlxfn"), layer, x)
+    case("layer", "function", "float32", {"file": "layer.mlxfn"}, x=x, output=expected(layer, x))
+
+    def scaled(x, y):
+        return mx.sum(x * y, axis=-1)
+
+    a, b, wide_a, wide_b = normal((3, 5)), normal((3, 5)), normal((2, 3, 6)), normal((6,))
+    with mx.exporter(str(out / "two_traces.mlxfn"), scaled) as exporter:
+        exporter(a, b)
+        exporter(wide_a, wide_b)
+    case("two_traces_first", "function", "float32", {"file": "two_traces.mlxfn"}, x=a, y=b, output=expected(scaled, a, b))
+    case("two_traces_second", "function", "float32", {"file": "two_traces.mlxfn"}, x=wide_a, y=wide_b,
+         output=expected(scaled, wide_a, wide_b))
+
+    def squashed(x):
+        return x * mx.sigmoid(x)
+
+    mx.export_function(str(out / "shapeless.mlxfn"), squashed, normal((2, 2)), shapeless=True)
+    x = normal((3, 7))
+    case("shapeless", "function", "float32", {"file": "shapeless.mlxfn"}, x=x, output=expected(squashed, x))
+
+    def two(x, scale):
+        return x * scale, mx.argmax(x, axis=-1)
+
+    x, scale = normal((4, 6)), mx.array(0.25)
+    mx.export_function(str(out / "keywords.mlxfn"), two, x, scale=scale)
+    first, second = expected(two, x, scale)
+    case("keywords", "function_named", "float32", {"file": "keywords.mlxfn"}, x=x, scale=scale, output=first,
+         index=second)
+
+
 # The affine packings of public mixed-precision checkpoints (bits, group size): 3 bits for the
 # bulk, 4 to 8 for the layers that need more, groups of 32 and 128 beside the usual 64. 1 and 2
 # bits are the rest of what MLX packs.
@@ -1271,6 +1624,11 @@ GROUPS = {
     "moe": [moe],
     "ops": [ops_indexing, ops_elementwise, ops_creation, ops_reductions, ops_products, ops_random, ops_nn],
     "encoders": [encoders],
+    "signal": [signal],
+    "host": [host],
+    "linalg": [linalg],
+    "files": [files],
+    "functions": [functions],
     "quant": [quant],
     "moe_block": [moe_block],
 }

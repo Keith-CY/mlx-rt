@@ -1,12 +1,15 @@
-//! Reading and writing weights in the safetensors format.
+//! Reading and writing arrays: weights in the safetensors format, and NumPy's `.npy` and `.npz`
+//! files, from a path or from bytes in memory.
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
-use std::ffi::{c_char, CStr, CString};
+use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::fs::File;
 use std::hash::Hasher;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 use mlx_rt_sys as sys;
 
@@ -28,6 +31,457 @@ pub fn load_safetensors(path: impl AsRef<Path>) -> Result<(HashMap<String, Array
     let stream = Stream::default_cpu();
     check(unsafe { sys::mlx_load_safetensors(&mut arrays.raw, &mut metadata.raw, file.as_ptr(), stream.raw) })?;
     Ok((arrays.entries()?, metadata.entries()?))
+}
+
+/// [`load_safetensors`] for a file's bytes in memory: what was downloaded, read from an archive
+/// or embedded in the program. The bytes are kept until every array has been evaluated, which
+/// copies its values out of them.
+pub fn load_safetensors_bytes(bytes: Vec<u8>) -> Result<(HashMap<String, Array>, HashMap<String, String>)> {
+    install_handler();
+    let reader = Reader::new(Region::whole(Source::Memory(bytes), "safetensors bytes"))?;
+    let mut arrays = ArrayMap::new();
+    let mut metadata = TextMap::new();
+    let stream = Stream::default_cpu();
+    check(unsafe { sys::mlx_load_safetensors_reader(&mut arrays.raw, &mut metadata.raw, reader.raw, stream.raw) })?;
+    Ok((arrays.entries()?, metadata.entries()?))
+}
+
+/// The array of a NumPy `.npy` file, with the element type and shape it was saved with.
+///
+/// MLX reads the format's versions 1 and 2 and the element types it has itself (not float128,
+/// complex128, strings or records); a big-endian file is converted. As with
+/// [`load_safetensors`], the values are read when the array is first evaluated, and the file
+/// stays open until then.
+pub fn load_npy(path: impl AsRef<Path>) -> Result<Array> {
+    install_handler();
+    let path = path.as_ref();
+    let file = File::open(path).map_err(|e| Error::new(format!("{}: {e}", path.display())))?;
+    load_npy_region(Region::whole(Source::File(file), &path.display().to_string()))
+}
+
+/// [`load_npy`] for a file's bytes in memory. The bytes are kept until the array is evaluated.
+pub fn load_npy_bytes(bytes: Vec<u8>) -> Result<Array> {
+    install_handler();
+    load_npy_region(Region::whole(Source::Memory(bytes), "npy bytes"))
+}
+
+/// Writes one array, evaluating it first, to a `.npy` file that NumPy and MLX read. An existing
+/// file is replaced once the new one is complete. The path has to end in `.npy`: MLX would
+/// otherwise write to that path with the extension added.
+pub fn save_npy(path: impl AsRef<Path>, array: &Array) -> Result<()> {
+    install_handler();
+    let path = path.as_ref();
+    if path.extension().is_none_or(|e| e != "npy") {
+        return Err(Error::new(format!("{} does not end in .npy", path.display())));
+    }
+    let file = c_path(path)?;
+    check(unsafe { sys::mlx_save(file.as_ptr(), array.raw) })
+}
+
+/// The arrays of a NumPy `.npz` file (`np.savez`, `mx.savez`) by name: a zip archive of `.npy`
+/// files, each array under its file's name without the `.npy`. Other files in the archive are
+/// left out.
+///
+/// The arrays are read as by [`load_npy`], each from its place in the file when it is first
+/// evaluated. Archives written with compression (`np.savez_compressed`) need the `npz-deflate`
+/// cargo feature, and are an error that says so without it; their arrays are unpacked into
+/// memory here and checked against the archive's checksum; the checksums of arrays stored
+/// without compression are not verified, since those are not read here.
+pub fn load_npz(path: impl AsRef<Path>) -> Result<HashMap<String, Array>> {
+    install_handler();
+    let path = path.as_ref();
+    let file = File::open(path).map_err(|e| Error::new(format!("{}: {e}", path.display())))?;
+    load_npz_region(Region::whole(Source::File(file), &path.display().to_string()))
+}
+
+/// [`load_npz`] for an archive's bytes in memory. The bytes are kept until every array has been
+/// evaluated.
+pub fn load_npz_bytes(bytes: Vec<u8>) -> Result<HashMap<String, Array>> {
+    install_handler();
+    load_npz_region(Region::whole(Source::Memory(bytes), "npz bytes"))
+}
+
+/// Where the bytes of a file being read are.
+enum Source {
+    Memory(Vec<u8>),
+    File(File),
+}
+
+impl Source {
+    fn len(&self) -> std::io::Result<u64> {
+        match self {
+            Source::Memory(bytes) => Ok(bytes.len() as u64),
+            Source::File(file) => Ok(file.metadata()?.len()),
+        }
+    }
+
+    /// Fills `out` from position `at`; false when the source ends before it is full, or fails.
+    fn read_at(&self, out: &mut [u8], at: u64) -> bool {
+        match self {
+            Source::Memory(bytes) => {
+                let found = usize::try_from(at).ok().and_then(|at| bytes.get(at..)?.get(..out.len()));
+                found.map(|found| out.copy_from_slice(found)).is_some()
+            }
+            Source::File(file) => file.read_exact_at(out, at).is_ok(),
+        }
+    }
+}
+
+/// A run of bytes of a source, read as a file of its own: a whole file, or one file of an
+/// archive. MLX reads it through [`Reader`], also from the thread of its CPU stream, so the
+/// position is atomic and the source shared.
+struct Region {
+    source: Arc<Source>,
+    start: u64,
+    len: u64,
+    /// The position of the next sequential read, from the start of the region
+    at: AtomicU64,
+    label: CString,
+}
+
+impl Region {
+    /// All of `source`. A source whose size cannot be read is empty, and fails as such.
+    fn whole(source: Source, label: &str) -> Region {
+        let len = source.len().unwrap_or(0);
+        Region::part(Arc::new(source), 0, len, label)
+    }
+
+    fn part(source: Arc<Source>, start: u64, len: u64, label: &str) -> Region {
+        // a label is only shown in MLX's messages
+        let label = CString::new(label.replace('\0', " ")).unwrap_or_default();
+        Region { source, start, len, at: AtomicU64::new(0), label }
+    }
+
+    fn name(&self) -> String {
+        self.label.to_string_lossy().into_owned()
+    }
+
+    /// Fills `out` from position `at` of the region; false when that goes past its end.
+    fn read_at(&self, out: &mut [u8], at: u64) -> bool {
+        match at.checked_add(out.len() as u64) {
+            Some(end) if end <= self.len => self.source.read_at(out, self.start + at),
+            _ => false,
+        }
+    }
+
+    fn bytes(&self, at: u64, count: usize) -> Result<Vec<u8>> {
+        let mut out = vec![0u8; count];
+        match self.read_at(&mut out, at) {
+            true => Ok(out),
+            false => Err(Error::new(format!("{}: ends before byte {}", self.name(), at + count as u64))),
+        }
+    }
+}
+
+/// A [`Region`] as an mlx-c reader. MLX holds the region for as long as an array that has not
+/// been read refers to it, and frees it, on whatever thread, when the last one has.
+struct Reader {
+    raw: sys::mlx_io_reader,
+}
+
+impl Reader {
+    fn new(region: Region) -> Result<Reader> {
+        let table = sys::mlx_io_vtable {
+            is_open: Some(reader_is_open),
+            good: Some(reader_good),
+            tell: Some(reader_tell),
+            seek: Some(reader_seek),
+            read: Some(reader_read),
+            read_at_offset: Some(reader_read_at),
+            write: Some(reader_write),
+            label: Some(reader_label),
+            free: Some(reader_free),
+        };
+        let region = Box::into_raw(Box::new(region));
+        let raw = unsafe { sys::mlx_io_reader_new(region.cast(), table) };
+        if raw.ctx.is_null() {
+            // mlx-c made nothing that would free it
+            drop(unsafe { Box::from_raw(region) });
+            check(1)?;
+            return Err(Error::new("MLX returned no reader"));
+        }
+        Ok(Reader { raw })
+    }
+}
+
+impl Drop for Reader {
+    fn drop(&mut self) {
+        // this handle's reference; the arrays that still have to be read keep their own
+        unsafe { sys::mlx_io_reader_free(self.raw) };
+    }
+}
+
+/// # Safety
+/// For all of these: `region` is the pointer [`Reader::new`] gave mlx-c, alive until
+/// `reader_free`, and `data` points to `n` bytes.
+unsafe extern "C" fn reader_is_open(_region: *mut c_void) -> bool {
+    true
+}
+
+unsafe extern "C" fn reader_good(_region: *mut c_void) -> bool {
+    true
+}
+
+unsafe extern "C" fn reader_tell(region: *mut c_void) -> usize {
+    (*region.cast::<Region>()).at.load(Ordering::SeqCst) as usize
+}
+
+unsafe extern "C" fn reader_seek(region: *mut c_void, offset: i64, whence: c_int) -> c_int {
+    let region = &*region.cast::<Region>();
+    let from = match whence {
+        0 => 0,
+        1 => region.at.load(Ordering::SeqCst) as i64,
+        2 => region.len as i64,
+        _ => return -1,
+    };
+    match from.checked_add(offset) {
+        Some(to) if to >= 0 => {
+            region.at.store(to as u64, Ordering::SeqCst);
+            0
+        }
+        _ => -1,
+    }
+}
+
+unsafe extern "C" fn reader_read(region: *mut c_void, data: *mut c_char, n: usize) -> usize {
+    let region = &*region.cast::<Region>();
+    let at = region.at.load(Ordering::SeqCst);
+    let read = reader_read_at(region as *const Region as *mut c_void, data, n, at as usize);
+    region.at.store(at + read as u64, Ordering::SeqCst);
+    read
+}
+
+/// All `n` bytes or none: MLX takes anything less as a failure.
+unsafe extern "C" fn reader_read_at(region: *mut c_void, data: *mut c_char, n: usize, offset: usize) -> usize {
+    let region = &*region.cast::<Region>();
+    if n == 0 {
+        return 0;
+    }
+    let out = std::slice::from_raw_parts_mut(data.cast::<u8>(), n);
+    match region.read_at(out, offset as u64) {
+        true => n,
+        false => 0,
+    }
+}
+
+unsafe extern "C" fn reader_write(_region: *mut c_void, _data: *const c_char, _n: usize) -> usize {
+    0
+}
+
+unsafe extern "C" fn reader_label(region: *mut c_void) -> *const c_char {
+    (*region.cast::<Region>()).label.as_ptr()
+}
+
+unsafe extern "C" fn reader_free(region: *mut c_void) {
+    drop(Box::from_raw(region.cast::<Region>()));
+}
+
+/// Reads the `.npy` file that `region` is, after checking that all of its values are there:
+/// MLX reads them only when the array is evaluated, and would fail then.
+fn load_npy_region(region: Region) -> Result<Array> {
+    let name = region.name();
+    let bad = |what: &str| Error::new(format!("{name}: not a .npy file: {what}"));
+    // the magic string, the version, and the length of the header in two bytes or in four
+    let start = region.bytes(0, 10).map_err(|_| bad("shorter than 10 bytes"))?;
+    if &start[..6] != b"\x93NUMPY" {
+        return Err(bad("it does not start with NumPy's magic string"));
+    }
+    let values = match start[6] {
+        1 => 10 + u16::from_le_bytes([start[8], start[9]]) as u64,
+        2 => {
+            let rest = region.bytes(10, 2).map_err(|_| bad("shorter than 12 bytes"))?;
+            12 + u32::from_le_bytes([start[8], start[9], rest[0], rest[1]]) as u64
+        }
+        version => return Err(bad(&format!("version {version} of the format, where MLX reads 1 and 2"))),
+    };
+    let len = region.len;
+    let reader = Reader::new(region)?;
+    let array = Array::build_on(Stream::default_cpu(), |res, s| unsafe { sys::mlx_load_reader(res, reader.raw, s) })?;
+    let needed = array.dtype().map(|dtype| dtype.size() as u64).unwrap_or(1).saturating_mul(array.len() as u64);
+    if values.saturating_add(needed) > len {
+        return Err(bad(&format!(
+            "its header promises {needed} bytes of values and the file has {}",
+            len.saturating_sub(values)
+        )));
+    }
+    Ok(array)
+}
+
+/// One file of a zip archive, from its central directory.
+struct Entry {
+    name: String,
+    /// 0 for stored, 8 for deflate
+    method: u16,
+    encrypted: bool,
+    compressed: u64,
+    size: u64,
+    /// Where its local header starts
+    header: u64,
+    /// The CRC-32 of the file's bytes when unpacked
+    checksum: u32,
+}
+
+fn le16(bytes: &[u8], at: usize) -> u64 {
+    u16::from_le_bytes([bytes[at], bytes[at + 1]]) as u64
+}
+
+fn le32(bytes: &[u8], at: usize) -> u64 {
+    u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]) as u64
+}
+
+fn le64(bytes: &[u8], at: usize) -> u64 {
+    let mut eight = [0u8; 8];
+    eight.copy_from_slice(&bytes[at..at + 8]);
+    u64::from_le_bytes(eight)
+}
+
+/// The files of the zip archive that `region` is: the end record, the zip64 one when the archive
+/// has more than 65535 files or 4 GiB, and the central directory. What NumPy writes and reads;
+/// archives in several parts are not.
+fn zip_entries(region: &Region) -> Result<Vec<Entry>> {
+    let name = region.name();
+    let bad = |what: &str| Error::new(format!("{name}: not a .npz file: {what}"));
+    // the end record is the last thing in the file, before a comment of at most 65535 bytes
+    let tail_len = region.len.min(22 + 65535);
+    let tail_start = region.len - tail_len;
+    let tail = region.bytes(tail_start, tail_len as usize)?;
+    let end = (0..tail.len().saturating_sub(21))
+        .rev()
+        .find(|&at| tail[at..at + 4] == [0x50, 0x4b, 0x05, 0x06])
+        .ok_or_else(|| bad("no end record of a zip archive"))?;
+    let (mut count, mut size, mut offset) = (le16(&tail, end + 10), le32(&tail, end + 12), le32(&tail, end + 16));
+    if count == 0xffff || size == 0xffff_ffff || offset == 0xffff_ffff {
+        // zip64: a locator just before the end record says where the larger record is
+        let locator = (tail_start + end as u64).checked_sub(20).ok_or_else(|| bad("no zip64 locator"))?;
+        let locator = region.bytes(locator, 20)?;
+        if locator[..4] != [0x50, 0x4b, 0x06, 0x07] {
+            return Err(bad("no zip64 locator"));
+        }
+        let record = region.bytes(le64(&locator, 8), 56).map_err(|_| bad("no zip64 end record"))?;
+        if record[..4] != [0x50, 0x4b, 0x06, 0x06] {
+            return Err(bad("no zip64 end record"));
+        }
+        (count, size, offset) = (le64(&record, 32), le64(&record, 40), le64(&record, 48));
+    }
+    if offset.checked_add(size).is_none_or(|end| end > region.len) || count > size / 46 {
+        return Err(bad("its directory is not inside the file"));
+    }
+    let directory = region.bytes(offset, size as usize)?;
+    let mut entries = Vec::with_capacity(count as usize);
+    let mut at = 0usize;
+    for _ in 0..count {
+        if directory.len() < at + 46 || directory[at..at + 4] != [0x50, 0x4b, 0x01, 0x02] {
+            return Err(bad("a damaged directory"));
+        }
+        let (flags, method) = (le16(&directory, at + 8), le16(&directory, at + 10) as u16);
+        let (mut compressed, mut size) = (le32(&directory, at + 20), le32(&directory, at + 24));
+        let (name_len, extra_len, comment_len) = (
+            le16(&directory, at + 28) as usize,
+            le16(&directory, at + 30) as usize,
+            le16(&directory, at + 32) as usize,
+        );
+        let mut header = le32(&directory, at + 42);
+        let next = at + 46 + name_len + extra_len + comment_len;
+        if directory.len() < next {
+            return Err(bad("a damaged directory"));
+        }
+        let file = String::from_utf8_lossy(&directory[at + 46..at + 46 + name_len]).into_owned();
+        // the zip64 field has, in this order, the values that did not fit above
+        let mut extra = &directory[at + 46 + name_len..at + 46 + name_len + extra_len];
+        while extra.len() >= 4 {
+            let (id, len) = (le16(extra, 0), le16(extra, 2) as usize);
+            let Some(mut field) = extra.get(4..4 + len) else { break };
+            if id == 1 {
+                for value in [&mut size, &mut compressed, &mut header] {
+                    if *value == 0xffff_ffff && field.len() >= 8 {
+                        *value = le64(field, 0);
+                        field = &field[8..];
+                    }
+                }
+            }
+            extra = &extra[4 + len..];
+        }
+        let checksum = le32(&directory, at + 16) as u32;
+        entries.push(Entry { name: file, method, encrypted: flags & 1 == 1, compressed, size, header, checksum });
+        at = next;
+    }
+    Ok(entries)
+}
+
+fn load_npz_region(region: Region) -> Result<HashMap<String, Array>> {
+    let name = region.name();
+    let bad = |what: String| Error::new(format!("{name}: {what}"));
+    let mut arrays = HashMap::new();
+    for entry in zip_entries(&region)? {
+        let Some(key) = entry.name.strip_suffix(".npy") else { continue };
+        if entry.encrypted {
+            return Err(bad(format!("{} is encrypted", entry.name)));
+        }
+        // the values start after the file's local header, whose name and extra field can differ
+        // in length from the directory's
+        let local =
+            region.bytes(entry.header, 30).map_err(|_| bad(format!("{} is not inside the file", entry.name)))?;
+        if local[..4] != [0x50, 0x4b, 0x03, 0x04] {
+            return Err(bad(format!("{} has no local header", entry.name)));
+        }
+        let start = entry.header + 30 + le16(&local, 26) + le16(&local, 28);
+        if start.checked_add(entry.compressed).is_none_or(|end| end > region.len) {
+            return Err(bad(format!("{} is not inside the file", entry.name)));
+        }
+        let label = format!("{name}: {}", entry.name);
+        let file = match entry.method {
+            0 => Region::part(region.source.clone(), region.start + start, entry.compressed, &label),
+            8 => {
+                let packed = region.bytes(start, entry.compressed as usize)?;
+                let bytes = inflate(&packed, entry.size).map_err(|e| bad(format!("{}: {e}", entry.name)))?;
+                // deflate has no check of its own: damaged bytes can unpack to other values
+                if crc32(&bytes) != entry.checksum {
+                    return Err(bad(format!("{} does not have the checksum the archive says", entry.name)));
+                }
+                Region::whole(Source::Memory(bytes), &label)
+            }
+            method => return Err(bad(format!("{} is compressed with method {method}, not deflate", entry.name))),
+        };
+        arrays.insert(key.to_string(), load_npy_region(file)?);
+    }
+    Ok(arrays)
+}
+
+/// Unpacks a deflate stream of `size` bytes when unpacked.
+#[cfg(feature = "npz-deflate")]
+fn inflate(packed: &[u8], size: u64) -> std::result::Result<Vec<u8>, String> {
+    let size = usize::try_from(size).map_err(|_| String::from("larger than this machine addresses"))?;
+    let bytes = miniz_oxide::inflate::decompress_to_vec_with_limit(packed, size)
+        .map_err(|e| format!("its compressed bytes are damaged ({e})"))?;
+    match bytes.len() == size {
+        true => Ok(bytes),
+        false => Err(format!("it unpacks to {} bytes, not the {size} the archive says", bytes.len())),
+    }
+}
+
+/// The CRC-32 of zip archives (polynomial 0xedb88320, reflected).
+fn crc32(bytes: &[u8]) -> u32 {
+    const TABLE: [u32; 256] = {
+        let mut table = [0u32; 256];
+        let mut n = 0;
+        while n < 256 {
+            let mut value = n as u32;
+            let mut bit = 0;
+            while bit < 8 {
+                value = if value & 1 == 1 { 0xedb8_8320 ^ (value >> 1) } else { value >> 1 };
+                bit += 1;
+            }
+            table[n] = value;
+            n += 1;
+        }
+        table
+    };
+    !bytes.iter().fold(!0u32, |crc, &byte| TABLE[((crc ^ byte as u32) & 0xff) as usize] ^ (crc >> 8))
+}
+
+#[cfg(not(feature = "npz-deflate"))]
+fn inflate(_packed: &[u8], _size: u64) -> std::result::Result<Vec<u8>, String> {
+    Err(String::from("it is compressed (np.savez_compressed), which needs the `npz-deflate` cargo feature of mlx-rt"))
 }
 
 /// Writes the arrays, evaluating them first, and the metadata to a safetensors file. An existing
@@ -200,7 +654,7 @@ pub fn version() -> Result<String> {
     text.get()
 }
 
-fn c_path(path: &Path) -> Result<CString> {
+pub(crate) fn c_path(path: &Path) -> Result<CString> {
     CString::new(path.as_os_str().as_bytes())
         .map_err(|_| Error::new(format!("{} has a zero byte in it", path.display())))
 }
@@ -218,12 +672,12 @@ unsafe fn owned(text: *const c_char) -> Result<String> {
 
 /// mlx-c's map from names to arrays. It holds its own references to the arrays and is freed on
 /// drop.
-struct ArrayMap {
-    raw: sys::mlx_map_string_to_array,
+pub(crate) struct ArrayMap {
+    pub(crate) raw: sys::mlx_map_string_to_array,
 }
 
 impl ArrayMap {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         ArrayMap { raw: unsafe { sys::mlx_map_string_to_array_new() } }
     }
 

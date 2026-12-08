@@ -1,0 +1,482 @@
+{
+  "mlx_version": "0.32.5",
+  "cases": [
+    {
+      "name": "fft2",
+      "op": "fftn",
+      "dtype": "float32",
+      "params": {
+        "fn": "fft2"
+      }
+    },
+    {
+      "name": "fft2_n",
+      "op": "fftn",
+      "dtype": "float32",
+      "params": {
+        "fn": "fft2",
+        "n": [
+          4,
+          10
+        ]
+      }
+    },
+    {
+      "name": "fft2_axes_ortho",
+      "op": "fftn",
+      "dtype": "float32",
+      "params": {
+        "fn": "fft2",
+        "axes": [
+          0,
+          2
+        ],
+        "norm": "ortho"
+      }
+    },
+    {
+      "name": "ifft2",
+      "op": "fftn",
+      "dtype": "float32",
+      "params": {
+        "fn": "ifft2"
+      }
+    },
+    {
+      "name": "rfft2",
+      "op": "fftn",
+      "dtype": "float32",
+      "params": {
+        "fn": "rfft2"
+      }
+    },
+    {
+      "name": "fftn",
+      "op": "fftn",
+      "dtype": "float32",
+      "params": {
+        "fn": "fftn"
+      }
+    },
+    {
+      "name": "fftn_n",
+      "op": "fftn",
+      "dtype": "float32",
+      "params": {
+        "fn": "fftn",
+        "n": [
+          5,
+          6
+        ],
+        "axes": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "name": "fftn_axes_forward",
+      "op": "fftn",
+      "dtype": "float32",
+      "params": {
+        "fn": "fftn",
+        "axes": [
+          2,
+          0
+        ],
+        "norm": "forward"
+      }
+    },
+    {
+      "name": "ifftn",
+      "op": "fftn",
+      "dtype": "float32",
+      "params": {
+        "fn": "ifftn"
+      }
+    },
+    {
+      "name": "ifftn_n_axes",
+      "op": "fftn",
+      "dtype": "float32",
+      "params": {
+        "fn": "ifftn",
+        "n": [
+          4,
+          4
+        ],
+        "axes": [
+          0,
+          1
+        ]
+      }
+    },
+    {
+      "name": "rfftn",
+      "op": "fftn",
+      "dtype": "float32",
+      "params": {
+        "fn": "rfftn"
+      }
+    },
+    {
+      "name": "rfftn_axes",
+      "op": "fftn",
+      "dtype": "float32",
+      "params": {
+        "fn": "rfftn",
+        "axes": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "name": "irfft2",
+      "op": "fftn_inverse",
+      "dtype": "float32",
+      "params": {
+        "fn": "irfft2"
+      }
+    },
+    {
+      "name": "irfft2_n",
+      "op": "fftn_inverse",
+      "dtype": "float32",
+      "params": {
+        "fn": "irfft2",
+        "n": [
+          6,
+          7
+        ]
+      }
+    },
+    {
+      "name": "irfftn",
+      "op": "fftn_inverse",
+      "dtype": "float32",
+      "params": {
+        "fn": "irfftn"
+      }
+    },
+    {
+      "name": "irfftn_n_axes",
+      "op": "fftn_inverse",
+      "dtype": "float32",
+      "params": {
+        "fn": "irfftn",
+        "n": [
+          3,
+          9
+        ],
+        "axes": [
+          0,
+          2
+        ]
+      }
+    },
+    {
+      "name": "fftshift",
+      "op": "fftshift",
+      "dtype": "float32",
+      "params": {
+        "fn": "fftshift"
+      }
+    },
+    {
+      "name": "fftshift_axis",
+      "op": "fftshift",
+      "dtype": "float32",
+      "params": {
+        "fn": "fftshift",
+        "axes": [
+          0
+        ]
+      }
+    },
+    {
+      "name": "ifftshift",
+      "op": "fftshift",
+      "dtype": "float32",
+      "params": {
+        "fn": "ifftshift"
+      }
+    },
+    {
+      "name": "ifftshift_axes",
+      "op": "fftshift",
+      "dtype": "float32",
+      "params": {
+        "fn": "ifftshift",
+        "axes": [
+          -1,
+          0
+        ]
+      }
+    },
+    {
+      "name": "fftfreq_8",
+      "op": "fftfreq",
+      "dtype": "float32",
+      "params": {
+        "fn": "fftfreq",
+        "n": 8,
+        "d": 0.5
+      }
+    },
+    {
+      "name": "fftfreq_9",
+      "op": "fftfreq",
+      "dtype": "float32",
+      "params": {
+        "fn": "fftfreq",
+        "n": 9,
+        "d": 1.0
+      }
+    },
+    {
+      "name": "rfftfreq_8",
+      "op": "fftfreq",
+      "dtype": "float32",
+      "params": {
+        "fn": "rfftfreq",
+        "n": 8,
+        "d": 0.5
+      }
+    },
+    {
+      "name": "rfftfreq_9",
+      "op": "fftfreq",
+      "dtype": "float32",
+      "params": {
+        "fn": "rfftfreq",
+        "n": 9,
+        "d": 2.0
+      }
+    },
+    {
+      "name": "bartlett",
+      "op": "mlx_window",
+      "dtype": "float32",
+      "params": {
+        "fn": "bartlett",
+        "length": 16,
+        "periodic": false
+      }
+    },
+    {
+      "name": "bartlett_periodic",
+      "op": "mlx_window",
+      "dtype": "float32",
+      "params": {
+        "fn": "bartlett",
+        "length": 16,
+        "periodic": true
+      }
+    },
+    {
+      "name": "bartlett_one",
+      "op": "mlx_window",
+      "dtype": "float32",
+      "params": {
+        "fn": "bartlett",
+        "length": 1,
+        "periodic": false
+      }
+    },
+    {
+      "name": "blackman",
+      "op": "mlx_window",
+      "dtype": "float32",
+      "params": {
+        "fn": "blackman",
+        "length": 16,
+        "periodic": false
+      }
+    },
+    {
+      "name": "blackman_periodic",
+      "op": "mlx_window",
+      "dtype": "float32",
+      "params": {
+        "fn": "blackman",
+        "length": 16,
+        "periodic": true
+      }
+    },
+    {
+      "name": "blackman_one",
+      "op": "mlx_window",
+      "dtype": "float32",
+      "params": {
+        "fn": "blackman",
+        "length": 1,
+        "periodic": false
+      }
+    },
+    {
+      "name": "stft_hann",
+      "op": "stft",
+      "dtype": "float32",
+      "params": {
+        "n_fft": 64,
+        "hop_length": 16,
+        "length": 400
+      }
+    },
+    {
+      "name": "stft_defaults",
+      "op": "stft",
+      "dtype": "float32",
+      "params": {
+        "n_fft": 64
+      }
+    },
+    {
+      "name": "stft_not_centered",
+      "op": "stft",
+      "dtype": "float32",
+      "params": {
+        "n_fft": 64,
+        "hop_length": 24,
+        "center": false,
+        "pad_mode": "constant"
+      }
+    },
+    {
+      "name": "stft_edge",
+      "op": "stft",
+      "dtype": "float32",
+      "params": {
+        "n_fft": 64,
+        "hop_length": 16,
+        "pad_mode": "edge",
+        "length": 400
+      }
+    },
+    {
+      "name": "stft_constant",
+      "op": "stft",
+      "dtype": "float32",
+      "params": {
+        "n_fft": 64,
+        "hop_length": 16,
+        "pad_mode": "constant",
+        "length": 400
+      }
+    },
+    {
+      "name": "stft_symmetric",
+      "op": "stft",
+      "dtype": "float32",
+      "params": {
+        "n_fft": 64,
+        "hop_length": 16,
+        "pad_mode": "symmetric",
+        "length": 400
+      }
+    },
+    {
+      "name": "stft_ortho",
+      "op": "stft",
+      "dtype": "float32",
+      "params": {
+        "n_fft": 64,
+        "hop_length": 16,
+        "norm": "ortho",
+        "length": 400
+      }
+    },
+    {
+      "name": "stft_forward",
+      "op": "stft",
+      "dtype": "float32",
+      "params": {
+        "n_fft": 64,
+        "hop_length": 16,
+        "norm": "forward",
+        "length": 400
+      }
+    },
+    {
+      "name": "stft_two_sided",
+      "op": "stft",
+      "dtype": "float32",
+      "params": {
+        "n_fft": 64,
+        "hop_length": 16,
+        "onesided": false,
+        "length": 400
+      }
+    },
+    {
+      "name": "stft_short_window",
+      "op": "stft",
+      "dtype": "float32",
+      "params": {
+        "n_fft": 64,
+        "hop_length": 12,
+        "length": 400
+      }
+    },
+    {
+      "name": "stft_win_length",
+      "op": "stft",
+      "dtype": "float32",
+      "params": {
+        "n_fft": 64,
+        "hop_length": 16,
+        "win_length": 40
+      }
+    },
+    {
+      "name": "stft_hop_not_dividing",
+      "op": "stft",
+      "dtype": "float32",
+      "params": {
+        "n_fft": 64,
+        "hop_length": 20
+      }
+    },
+    {
+      "name": "stft_odd",
+      "op": "stft",
+      "dtype": "float32",
+      "params": {
+        "n_fft": 33,
+        "hop_length": 8,
+        "length": 400
+      }
+    },
+    {
+      "name": "stft_batch",
+      "op": "stft",
+      "dtype": "float32",
+      "params": {
+        "n_fft": 64,
+        "hop_length": 16,
+        "length": 200
+      }
+    },
+    {
+      "name": "stft_longer",
+      "op": "stft",
+      "dtype": "float32",
+      "params": {
+        "n_fft": 64,
+        "hop_length": 16,
+        "length": 450
+      }
+    },
+    {
+      "name": "log_power",
+      "op": "log_power",
+      "dtype": "float32",
+      "params": {
+        "n_fft": 64,
+        "hop_length": 16,
+        "floor": 1.0
+      }
+    }
+  ]
+}

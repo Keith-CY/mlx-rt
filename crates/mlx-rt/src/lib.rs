@@ -46,14 +46,17 @@
 //! where the system has it and Core ML elsewhere.
 //!
 //! MLX's CPU backend is the `cpu` feature, on by default. Every operation of this library runs on
-//! the GPU, so a program that does nothing else can leave the backend out and is about 10 MB
-//! smaller. Without it: [`load_safetensors`] still works (MLX reads a file on a CPU stream without
-//! a kernel; the library makes one such stream per thread, and the arrays are to be evaluated on
-//! the thread that read them, as with the backend); the Core ML bridge's conversion of an input to
-//! float64 (an input declared Float64 given as another type, or a float64 array that is not
-//! row-contiguous) is an error instead of a copy; and MLX has no CPU kernels, so an operation on a
-//! CPU stream through `mlx-rt-sys` is an error. What MLX computes only on the CPU (float64
-//! arithmetic, SVD) is an error in this library with the backend too.
+//! the GPU unless a program asks for the CPU: [`on_cpu`] has the operations of a closure built on
+//! the calling thread's CPU stream (float64 arithmetic, which MLX computes only there, or a
+//! step's small host-side work), and [`linalg`] has the decompositions MLX computes only on the
+//! CPU (`svd`, `qr`, `eigh`, `inv`, `solve` and the rest of `mx.linalg`). A program that does
+//! neither can leave the backend out and is about 10 MB smaller. Without it: [`on_cpu`] and
+//! those decompositions are errors that say so; [`load_safetensors`] and the other readers still
+//! work (MLX reads a file on a CPU stream without a kernel; the library makes one such stream
+//! per thread, and the arrays are to be evaluated on the thread that read them, as with the
+//! backend); and the Core ML bridge's conversion of an input to float64 (an input declared
+//! Float64 given as another type, or a float64 array that is not row-contiguous) is an error
+//! instead of a copy.
 //!
 //! And for loading a model: [`Params`] is a checkpoint's arrays as a tree that a model's loader
 //! takes from, with an account at the end of what was left; [`Linear`] and [`Embedding`] read a
@@ -73,7 +76,13 @@
 //!
 //! For vision and audio encoders: the convolutions ([`conv2d`], [`conv3d`], [`conv_general`] and
 //! the transposed ones), [`nn`] for activations, normalizations, pooling and upsampling as
-//! functions, and [`fft`] for the Fourier transforms of an audio front end.
+//! functions, and [`fft`] for the Fourier transforms of an audio front end, [`fft::stft`] among
+//! them.
+//!
+//! And around the forward pass: [`F16`], [`Bf16`] and [`Complex`] are the host types of float16,
+//! bfloat16 and complex64 arrays; [`load_npy`] and [`load_npz`] read NumPy's files, and they and
+//! [`load_safetensors_bytes`] read from memory; [`ImportedFunction`] loads a function exported
+//! from Python MLX (`mx.export_function`) and [`export_function`] writes one.
 //!
 //! And the rest of what a model written with NumPy's vocabulary reaches for: writes at positions
 //! that are arrays ([`Array::slice_update_dynamic`], with which a compiled step appends to its
@@ -88,10 +97,12 @@ mod compile;
 pub mod coreai;
 #[cfg(feature = "coreml")]
 pub mod coreml;
+pub mod cpu;
 mod create;
 mod dtype;
 mod error;
 mod eval;
+mod export;
 mod external;
 pub mod fast;
 pub mod fft;
@@ -99,6 +110,7 @@ mod gate;
 mod io;
 mod kernel;
 mod layers;
+pub mod linalg;
 pub mod memory;
 pub mod metal;
 pub mod moe;
@@ -118,13 +130,18 @@ mod worker;
 
 pub use array::Array;
 pub use compile::Compiled;
+pub use cpu::on_cpu;
 pub use create::{meshgrid, Indexing};
-pub use dtype::{Dtype, Element};
+pub use dtype::{Bf16, Complex, Dtype, Element, F16};
 pub use error::{Error, Result};
 pub use eval::{async_eval, eval_all, synchronize};
+pub use export::{export_function, ImportedFunction};
 pub use external::page_size;
 pub use gate::Gate;
-pub use io::{load_safetensors, save_safetensors, version, weights_fingerprint};
+pub use io::{
+    load_npy, load_npy_bytes, load_npz, load_npz_bytes, load_safetensors, load_safetensors_bytes, save_npy,
+    save_safetensors, version, weights_fingerprint,
+};
 pub use layers::{Embedding, Linear};
 pub use ops::{
     addmm, conv1d, conv2d, conv3d, conv_general, conv_transpose1d, conv_transpose2d, conv_transpose3d, einsum,

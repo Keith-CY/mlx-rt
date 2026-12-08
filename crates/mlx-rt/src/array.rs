@@ -7,6 +7,8 @@ use crate::error::{check, install_handler, Error, Result};
 
 /// An n-dimensional array on the default device.
 ///
+/// Operations are built on the calling thread's GPU stream, except inside [`crate::on_cpu`].
+///
 /// Dropping it releases MLX's reference, and with the last reference the memory behind it. Cloning
 /// shares the data. Computation is lazy: nothing runs until [`Array::eval`] or a read such as
 /// [`Array::to_vec`] or [`Array::item`].
@@ -29,10 +31,18 @@ impl Array {
         Array::wrap(unsafe { sys::mlx_array_new() })
     }
 
-    /// Runs one mlx-c operation that writes its result through a pointer, on the default stream.
+    /// Runs one mlx-c operation that writes its result through a pointer, on the stream the
+    /// calling thread builds on: its GPU stream, or inside [`crate::on_cpu`] its CPU stream.
     pub(crate) fn build(op: impl FnOnce(*mut sys::mlx_array, sys::mlx_stream) -> i32) -> Result<Array> {
+        Array::build_on(Stream::current(), op)
+    }
+
+    /// Runs one mlx-c operation that writes its result through a pointer, on `stream`.
+    pub(crate) fn build_on(
+        stream: Stream,
+        op: impl FnOnce(*mut sys::mlx_array, sys::mlx_stream) -> i32,
+    ) -> Result<Array> {
         let mut out = Array::empty();
-        let stream = Stream::default_gpu();
         check(op(&mut out.raw, stream.raw))?;
         Ok(out)
     }
@@ -164,7 +174,12 @@ impl Array {
         let mut packed = false;
         check(unsafe { sys::_mlx_array_is_row_contiguous(&mut packed, self.raw) })?;
         if !packed {
-            let copy = Array::build(|res, s| unsafe { sys::mlx_contiguous(res, self.raw, false, s) })?;
+            // float64 is computed on the CPU alone, so its copy is made there wherever the caller is
+            let stream = match T::DTYPE == Dtype::Float64 && crate::cpu::available() {
+                true => Stream::default_cpu(),
+                false => Stream::current(),
+            };
+            let copy = Array::build_on(stream, |res, s| unsafe { sys::mlx_contiguous(res, self.raw, false, s) })?;
             copy.eval()?;
             return copy.read();
         }
@@ -271,13 +286,27 @@ pub(crate) struct Stream {
 }
 
 impl Stream {
+    /// The stream the calling thread builds its operations on: its GPU stream, or inside
+    /// [`crate::on_cpu`] its CPU stream.
+    pub(crate) fn current() -> Self {
+        match crate::cpu::scoped() {
+            true => Stream::default_cpu(),
+            false => Stream::default_gpu(),
+        }
+    }
+
+    /// The default GPU stream of the calling thread. The first one made in the process is MLX's
+    /// first use of the GPU, which loads the shader library: the embedded one has to be with MLX
+    /// by then, so this goes through `install_handler` like every other entry point.
     pub(crate) fn default_gpu() -> Self {
+        install_handler();
         Stream { raw: unsafe { sys::mlx_default_gpu_stream_new() } }
     }
 
     /// The default CPU stream of the calling thread, for the operations MLX has only there.
     #[cfg(feature = "cpu")]
     pub(crate) fn default_cpu() -> Self {
+        install_handler();
         Stream { raw: unsafe { sys::mlx_default_cpu_stream_new() } }
     }
 
@@ -287,6 +316,7 @@ impl Stream {
     /// streams belong to the thread that made them.
     #[cfg(not(feature = "cpu"))]
     pub(crate) fn default_cpu() -> Self {
+        install_handler();
         thread_local! {
             static CPU: Stream = Stream {
                 raw: unsafe {

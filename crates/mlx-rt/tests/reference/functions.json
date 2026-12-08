@@ -1,0 +1,45 @@
+{
+  "mlx_version": "0.32.5",
+  "cases": [
+    {
+      "name": "layer",
+      "op": "function",
+      "dtype": "float32",
+      "params": {
+        "file": "layer.mlxfn"
+      }
+    },
+    {
+      "name": "two_traces_first",
+      "op": "function",
+      "dtype": "float32",
+      "params": {
+        "file": "two_traces.mlxfn"
+      }
+    },
+    {
+      "name": "two_traces_second",
+      "op": "function",
+      "dtype": "float32",
+      "params": {
+        "file": "two_traces.mlxfn"
+      }
+    },
+    {
+      "name": "shapeless",
+      "op": "function",
+      "dtype": "float32",
+      "params": {
+        "file": "shapeless.mlxfn"
+      }
+    },
+    {
+      "name": "keywords",
+      "op": "function_named",
+      "dtype": "float32",
+      "params": {
+        "file": "keywords.mlxfn"
+      }
+    }
+  ]
+}

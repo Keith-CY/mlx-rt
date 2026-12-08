@@ -218,7 +218,7 @@ pub fn gated_delta_update(
     }
 
     let mut out = ArrayList::empty();
-    let stream = Stream::default_gpu();
+    let stream = Stream::current();
     check(unsafe {
         sys::mlx_fast_gated_delta_update(
             &mut out.raw,
