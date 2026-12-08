@@ -5,8 +5,8 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use mlx_rt::{
-    addmm, broadcast_arrays, gather_qqmm, inner, kron, meshgrid, outer, qqmm, tensordot, tensordot_axes, vecdot,
-    version, Array, Compiled, Dtype, Indexing, Quantization,
+    addmm, broadcast_arrays, gather_qqmm, inner, kron, meshgrid, outer, qqmm, random, tensordot, tensordot_axes,
+    vecdot, version, Array, Compiled, Dtype, Indexing, Quantization,
 };
 use serde_json::Value;
 
@@ -932,4 +932,152 @@ fn products_of_two_quantized_sides_refuse_what_they_cannot_multiply() {
     assert!(qqmm(x, w, None, Quantization::Mxfp8, Some((&one, &one))).is_err());
     let pair = Array::from_f32(&[1.0, 1.0], &[2]).unwrap();
     assert!(qqmm(x, w, None, Quantization::Nvfp4, Some((&pair, &one))).is_err());
+}
+
+// Random
+
+fn key_of(case: &Case<'_>) -> Array {
+    random::key(case.params["seed"].as_u64().unwrap()).unwrap()
+}
+
+#[test]
+fn draws_from_a_key_match_python() {
+    let reference = reference();
+    let cases = reference.cases("gumbel");
+    assert_eq!(cases.len(), 2);
+    for case in cases {
+        let out = random::gumbel(&ints(&case.params["shape"]), dtype_of(case.dtype), Some(&key_of(&case))).unwrap();
+        close(&case, "output", &out, 1.0, elementwise(&case));
+    }
+    let cases = reference.cases("truncated_normal");
+    assert_eq!(cases.len(), 2);
+    for case in cases {
+        let out = random::truncated_normal(
+            &ints(&case.params["shape"]),
+            dtype_of(case.dtype),
+            case.float("lower"),
+            case.float("upper"),
+            Some(&key_of(&case)),
+        )
+        .unwrap();
+        close(&case, "output", &out, 1.0, elementwise(&case));
+    }
+    for case in reference.cases("bernoulli") {
+        let out = random::bernoulli(&ints(&case.params["shape"]), case.float("p"), Some(&key_of(&case))).unwrap();
+        same(&case, "output", &out);
+    }
+    for case in reference.cases("bernoulli_each") {
+        same(&case, "output", &random::bernoulli_each(case.array("p"), Some(&key_of(&case))).unwrap());
+    }
+    let cases = reference.cases("randint");
+    assert_eq!(cases.len(), 3);
+    for case in cases {
+        let out = random::randint(
+            &ints(&case.params["shape"]),
+            dtype_of(case.dtype),
+            case.int("low"),
+            case.int("high"),
+            Some(&key_of(&case)),
+        )
+        .unwrap();
+        same(&case, "output", &out);
+    }
+    for case in reference.cases("permutation") {
+        same(&case, "output", &random::permutation(case.int("count"), Some(&key_of(&case))).unwrap());
+    }
+    let cases = reference.cases("shuffle");
+    assert_eq!(cases.len(), 2);
+    for case in cases {
+        let out = random::shuffle(case.array("x"), case.int("axis"), Some(&key_of(&case))).unwrap();
+        same(&case, "output", &out);
+    }
+}
+
+#[test]
+fn draws_have_the_properties_of_their_distributions() {
+    let key = random::key(11).unwrap();
+    let mean = |a: &Array| a.astype(Dtype::Float32).unwrap().mean(None, false).unwrap().item_f32().unwrap();
+
+    // 4096 draws of a coin of 0.3: within 0.05 of it five times in a trillion
+    let coins = random::bernoulli(&[64, 64], 0.3, Some(&key)).unwrap();
+    assert_eq!(coins.dtype(), Some(Dtype::Bool));
+    assert!((mean(&coins) - 0.3).abs() <= 0.05, "mean {}", mean(&coins));
+    assert_eq!(mean(&random::bernoulli(&[64], 0.0, Some(&key)).unwrap()), 0.0);
+    assert_eq!(mean(&random::bernoulli(&[64], 1.0, Some(&key)).unwrap()), 1.0);
+    let each = Array::from_f32(&[0.0, 1.0, 1.0, 0.0], &[2, 2]).unwrap();
+    let drawn = random::bernoulli_each(&each, Some(&key)).unwrap();
+    assert_eq!(drawn.to_vec::<bool>().unwrap(), [false, true, true, false]);
+
+    let dice = random::randint(&[64, 64], Dtype::Int32, -3, 4, Some(&key)).unwrap();
+    let values = dice.to_vec_i32().unwrap();
+    assert!(values.iter().all(|v| (-3..4).contains(v)));
+    for face in -3..4 {
+        assert!(values.contains(&face), "no {face} in 4096 draws of seven values");
+    }
+
+    let order = random::permutation(100, Some(&key)).unwrap();
+    assert_eq!(order.dtype(), Some(Dtype::Uint32));
+    let mut sorted = order.to_vec::<u32>().unwrap();
+    assert_ne!(sorted, (0..100).collect::<Vec<u32>>());
+    sorted.sort_unstable();
+    assert_eq!(sorted, (0..100).collect::<Vec<u32>>());
+    // shuffling is taking at that order
+    let x = Array::arange(0.0, 200.0, 1.0, Dtype::Float32).unwrap().reshape(&[100, 2]).unwrap();
+    let shuffled = random::shuffle(&x, 0, Some(&key)).unwrap();
+    assert_eq!(shuffled.to_vec_f32().unwrap(), x.take(&order, 0).unwrap().to_vec_f32().unwrap());
+
+    let cut = random::truncated_normal(&[64, 64], Dtype::Float32, -1.0, 0.5, Some(&key)).unwrap();
+    let values = cut.to_vec_f32().unwrap();
+    assert!(values.iter().all(|v| (-1.0..=0.5).contains(v)));
+    // the mean of a standard normal between -1 and 0.5
+    assert!((mean(&cut) + 0.2066).abs() <= 0.05, "mean {}", mean(&cut));
+
+    // the Gumbel distribution's mean is Euler's constant; 0.1 off is five standard errors
+    let noise = random::gumbel(&[64, 64], Dtype::Float32, Some(&key)).unwrap();
+    assert!((mean(&noise) - 0.5772).abs() <= 0.1, "mean {}", mean(&noise));
+    // the largest of logits plus Gumbel noise is a draw from their distribution
+    let logits = Array::from_f32(&[0.0, 2.0f32.ln(), 5.0f32.ln()], &[1, 3]).unwrap();
+    let noise = random::gumbel(&[4096, 3], Dtype::Float32, Some(&key)).unwrap();
+    let picks = logits.add(&noise).unwrap().argmax(Some(1), false).unwrap().to_vec::<u32>().unwrap();
+    let share = |index: u32| picks.iter().filter(|&&p| p == index).count() as f32 / 4096.0;
+    assert!((share(0) - 0.125).abs() <= 0.03 && (share(1) - 0.25).abs() <= 0.04 && (share(2) - 0.625).abs() <= 0.04);
+}
+
+#[test]
+fn a_key_decides_the_draw_and_no_key_draws_from_the_thread() {
+    let (key, other) = (random::key(5).unwrap(), random::key(6).unwrap());
+    let draw =
+        |key: Option<&Array>| random::randint(&[32], Dtype::Int32, 0, 1 << 20, key).unwrap().to_vec_i32().unwrap();
+    assert_eq!(draw(Some(&key)), draw(Some(&key)));
+    assert_ne!(draw(Some(&key)), draw(Some(&other)));
+    // without a key: the thread's sequence, which a seed restarts
+    random::seed(3).unwrap();
+    let (first, second) = (draw(None), draw(None));
+    assert_ne!(first, second);
+    random::seed(3).unwrap();
+    assert_eq!(draw(None), first);
+
+    let gumbel = |key: &Array| random::gumbel(&[16], Dtype::Float32, Some(key)).unwrap().to_vec_f32().unwrap();
+    assert_eq!(gumbel(&key), gumbel(&key));
+    assert_ne!(gumbel(&key), gumbel(&other));
+    let order = |key: &Array| random::permutation(16, Some(key)).unwrap().to_vec::<u32>().unwrap();
+    assert_eq!(order(&key), order(&key));
+    assert_ne!(order(&key), order(&other));
+}
+
+#[test]
+fn draws_refuse_element_types_and_keys_that_do_not_fit() {
+    let key = random::key(1).unwrap();
+    // integers are drawn as integers, floats as floats
+    assert!(random::randint(&[4], Dtype::Float32, 0, 4, Some(&key)).is_err());
+    assert!(random::gumbel(&[4], Dtype::Int32, Some(&key)).and_then(|a| a.eval()).is_err());
+    assert!(random::truncated_normal(&[4], Dtype::Int32, -1.0, 1.0, Some(&key)).is_err());
+    // probabilities are floating-point
+    let whole = Array::from_i32(&[0, 1], &[2]).unwrap();
+    assert!(random::bernoulli_each(&whole, Some(&key)).is_err());
+    // a key is two uint32 words
+    let not_a_key = Array::from_f32(&[1.0, 2.0], &[2]).unwrap();
+    assert!(random::gumbel(&[4], Dtype::Float32, Some(&not_a_key)).and_then(|a| a.eval()).is_err());
+    assert!(random::permutation(4, Some(&not_a_key)).and_then(|a| a.eval()).is_err());
+    assert!(random::shuffle(&whole, 1, Some(&key)).and_then(|a| a.eval()).is_err());
 }

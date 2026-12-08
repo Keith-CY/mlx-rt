@@ -1352,6 +1352,148 @@
         "mode": "mxfp8",
         "sorted": true
       }
+    },
+    {
+      "name": "gumbel_float32",
+      "op": "gumbel",
+      "dtype": "float32",
+      "params": {
+        "seed": 81,
+        "shape": [
+          4,
+          5
+        ]
+      }
+    },
+    {
+      "name": "truncated_normal_float32",
+      "op": "truncated_normal",
+      "dtype": "float32",
+      "params": {
+        "seed": 82,
+        "shape": [
+          6,
+          5
+        ],
+        "lower": -0.5,
+        "upper": 1.5
+      }
+    },
+    {
+      "name": "gumbel_float16",
+      "op": "gumbel",
+      "dtype": "float16",
+      "params": {
+        "seed": 83,
+        "shape": [
+          4,
+          5
+        ]
+      }
+    },
+    {
+      "name": "truncated_normal_float16",
+      "op": "truncated_normal",
+      "dtype": "float16",
+      "params": {
+        "seed": 84,
+        "shape": [
+          6,
+          5
+        ],
+        "lower": -0.5,
+        "upper": 1.5
+      }
+    },
+    {
+      "name": "bernoulli",
+      "op": "bernoulli",
+      "dtype": "bool",
+      "params": {
+        "seed": 85,
+        "shape": [
+          8,
+          8
+        ],
+        "p": 0.3
+      }
+    },
+    {
+      "name": "bernoulli_each",
+      "op": "bernoulli_each",
+      "dtype": "bool",
+      "params": {
+        "seed": 86
+      }
+    },
+    {
+      "name": "randint_int32",
+      "op": "randint",
+      "dtype": "int32",
+      "params": {
+        "seed": 88,
+        "shape": [
+          6,
+          7
+        ],
+        "low": -5,
+        "high": 20
+      }
+    },
+    {
+      "name": "randint_uint8",
+      "op": "randint",
+      "dtype": "uint8",
+      "params": {
+        "seed": 89,
+        "shape": [
+          6,
+          7
+        ],
+        "low": 0,
+        "high": 200
+      }
+    },
+    {
+      "name": "randint_int64",
+      "op": "randint",
+      "dtype": "int64",
+      "params": {
+        "seed": 90,
+        "shape": [
+          6,
+          7
+        ],
+        "low": 0,
+        "high": 50000
+      }
+    },
+    {
+      "name": "permutation",
+      "op": "permutation",
+      "dtype": "uint32",
+      "params": {
+        "seed": 91,
+        "count": 24
+      }
+    },
+    {
+      "name": "shuffle_axis_0",
+      "op": "shuffle",
+      "dtype": "float32",
+      "params": {
+        "seed": 92,
+        "axis": 0
+      }
+    },
+    {
+      "name": "shuffle_axis_1",
+      "op": "shuffle",
+      "dtype": "float32",
+      "params": {
+        "seed": 92,
+        "axis": 1
+      }
     }
   ]
 }

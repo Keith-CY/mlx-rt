@@ -663,6 +663,36 @@ def ops_products():
              output=mx.gather_qqmm(rows, packed, scales, rhs_indices=experts, mode=mode, sorted_indices=True))
 
 
+def ops_random():
+    """Draws with a key: the same key gives the same values in Python and here."""
+    for name, dtype in (("float32", mx.float32), ("float16", mx.float16)):
+        seed = next(seeds)
+        case(f"gumbel_{name}", "gumbel", name, {"seed": seed, "shape": [4, 5]},
+             output=mx.random.gumbel((4, 5), dtype=dtype, key=mx.random.key(seed)))
+        seed = next(seeds)
+        case(f"truncated_normal_{name}", "truncated_normal", name,
+             {"seed": seed, "shape": [6, 5], "lower": -0.5, "upper": 1.5},
+             output=mx.random.truncated_normal(-0.5, 1.5, (6, 5), dtype=dtype, key=mx.random.key(seed)))
+    seed = next(seeds)
+    case("bernoulli", "bernoulli", "bool", {"seed": seed, "shape": [8, 8], "p": 0.3},
+         output=mx.random.bernoulli(0.3, (8, 8), key=mx.random.key(seed)))
+    seed, p = next(seeds), mx.abs(uniform((5, 6)))
+    case("bernoulli_each", "bernoulli_each", "bool", {"seed": seed}, p=p,
+         output=mx.random.bernoulli(p, key=mx.random.key(seed)))
+    for name, low, high, dtype in (("int32", -5, 20, mx.int32), ("uint8", 0, 200, mx.uint8),
+                                   ("int64", 0, 50000, mx.int64)):
+        seed = next(seeds)
+        case(f"randint_{name}", "randint", name, {"seed": seed, "shape": [6, 7], "low": low, "high": high},
+             output=mx.random.randint(low, high, (6, 7), dtype=dtype, key=mx.random.key(seed)))
+    seed = next(seeds)
+    case("permutation", "permutation", "uint32", {"seed": seed, "count": 24},
+         output=mx.random.permutation(24, key=mx.random.key(seed)))
+    seed, x = next(seeds), normal((6, 4))
+    for axis in (0, 1):
+        case(f"shuffle_axis_{axis}", "shuffle", "float32", {"seed": seed, "axis": axis}, x=x,
+             output=mx.random.permutation(x, axis=axis, key=mx.random.key(seed)))
+
+
 def encoders():
     """The operations of vision and audio encoders, the layers of mlx.nn they make up, a small ViT
     block and a small Whisper-style front end, all with random inputs.
@@ -950,7 +980,7 @@ GROUPS = {
     "reference": [attention, norms, rope, softmax, quantized, gated_delta],
     "kernels": [metal_kernels],
     "moe": [moe],
-    "ops": [ops_indexing, ops_elementwise, ops_creation, ops_reductions, ops_products],
+    "ops": [ops_indexing, ops_elementwise, ops_creation, ops_reductions, ops_products, ops_random],
     "encoders": [encoders],
 }
 
