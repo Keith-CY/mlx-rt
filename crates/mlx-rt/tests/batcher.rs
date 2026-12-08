@@ -547,6 +547,176 @@ fn blocks_that_leave_memory_come_back_from_the_disk() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A directory of its own under the system's temporary directory, removed when dropped.
+struct Scratch(std::path::PathBuf);
+
+impl Scratch {
+    fn new(label: &str) -> Scratch {
+        let dir = std::env::temp_dir().join(format!("mlx-rt-batcher-{label}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        Scratch(dir)
+    }
+
+    /// The sizes of the tier's files whose names end with `suffix`.
+    fn sizes(&self, suffix: &str) -> Vec<u64> {
+        std::fs::read_dir(&self.0)
+            .unwrap()
+            .map(|entry| entry.unwrap())
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(suffix))
+            .map(|entry| entry.metadata().unwrap().len())
+            .collect()
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A batcher of [`Running`], whose tokens are right only if the state a prefix resumes from is
+/// the one kept at its end.
+fn start_running(options: BatcherOptions) -> (Worker, BatchHandle) {
+    let worker = Worker::spawn("batcher").unwrap();
+    let passes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let model = worker.own(move || Ok(Running { inside: false, prompt_passes: passes })).unwrap();
+    let handle = Batcher::spawn(&worker, model, options).unwrap();
+    (worker, handle)
+}
+
+/// One request alone: its tokens, checked, and how many of its prompt's tokens were cached.
+fn ask(handle: &BatchHandle, tokens: &[u32], count: usize) -> usize {
+    let mut generation = handle.submit(Request::new(tokens.to_vec(), count as u32)).unwrap();
+    let got: Vec<u32> = generation.by_ref().map(|t| t.unwrap()).collect();
+    assert_eq!(got, expected(tokens, count, None));
+    generation.cached().unwrap()
+}
+
+/// Runs `tokens` on a batcher of [`Running`] that ends afterwards, so that its cached blocks and
+/// snapshots are all in the files of `dir`.
+fn written_by_a_first_batcher(dir: &Scratch, tokens: &[u32], options: BatcherOptions) {
+    let disk = DiskTier::open(&dir.0, 1 << 24).unwrap();
+    let (worker, handle) = start_running(BatcherOptions { disk: Some(disk), ..options });
+    assert_eq!(ask(&handle, tokens, 3), 0);
+    drop(handle);
+    drop(worker);
+}
+
+#[test]
+fn a_prefix_longer_than_the_idle_pools_comes_back_from_the_disk() {
+    let dir = Scratch::new("grow");
+    // 12 full blocks of 8, and one snapshot, at the end of the twelfth: the prefix is resumed
+    // there or nowhere
+    let tokens = prompt(100, 3);
+    let options = || BatcherOptions { blocks: 4, max_blocks: 64, snapshot_every: None, ..small() };
+    written_by_a_first_batcher(&dir, &tokens, options());
+    assert_eq!(dir.sizes(".snapshot.safetensors").len(), 1);
+    // another batcher, whose pools start at 4 blocks: they grow for the 12 read back
+    let disk = DiskTier::open(&dir.0, 1 << 24).unwrap();
+    let (_worker, handle) = start_running(BatcherOptions { disk: Some(disk.clone()), ..options() });
+    let longer = [&tokens[..], &prompt(10, 4)[..]].concat();
+    assert_eq!(ask(&handle, &longer, 3), 96);
+    let stats = settled(&handle);
+    assert_eq!(stats.restored_blocks, 12, "{stats:?}");
+    assert!(stats.blocks >= 14, "{stats:?}");
+}
+
+#[test]
+fn a_prefix_that_cannot_be_installed_is_not_read() {
+    let dir = Scratch::new("refused");
+    let tokens = prompt(100, 3);
+    let options = || BatcherOptions { blocks: 4, max_blocks: 64, snapshot_every: None, ..small() };
+    written_by_a_first_batcher(&dir, &tokens, options());
+    // pools that end at 8 blocks: the prefix's one snapshot is at its twelfth, so nothing of it
+    // could be resumed, and nothing is read
+    let disk = DiskTier::open(&dir.0, 1 << 24).unwrap();
+    let (_worker, handle) = start_running(BatcherOptions { max_blocks: 8, disk: Some(disk.clone()), ..options() });
+    // 6 blocks: fits, and shares 5 blocks with the prefix, none of which ends at a snapshot
+    assert_eq!(ask(&handle, &tokens[..44], 3), 0);
+    // the whole prompt cannot run in 8 blocks; it fails without the files being read
+    let whole = handle.submit(Request::new(tokens.clone(), 3)).unwrap();
+    assert!(whole.into_iter().any(|t| t.is_err()));
+    assert_eq!(disk.bytes_read(), 0);
+    let stats = settled(&handle);
+    assert_eq!((stats.restored_blocks, stats.held), (0, 0), "{stats:?}");
+    // and the batcher carries on
+    assert_eq!(ask(&handle, &prompt(9, 2), 3), 0);
+}
+
+#[test]
+fn a_restore_reads_the_one_snapshot_it_resumes_from() {
+    let dir = Scratch::new("one-snapshot");
+    // a snapshot every 2 blocks: 6 in the prompt's 12 full blocks
+    let tokens = prompt(100, 1);
+    let options = || BatcherOptions { snapshot_every: Some(2), ..small() };
+    written_by_a_first_batcher(&dir, &tokens, options());
+    let (blocks, snapshots) = (dir.sizes(".block.safetensors"), dir.sizes(".snapshot.safetensors"));
+    assert!(blocks.len() >= 12 && snapshots.len() >= 6, "{} blocks, {} snapshots", blocks.len(), snapshots.len());
+    // files of one kind are of one size
+    let (block, snapshot) = (blocks[0], snapshots[0]);
+    assert!(blocks.iter().all(|&b| b == block) && snapshots.iter().all(|&s| s == snapshot));
+    let disk = DiskTier::open(&dir.0, 1 << 24).unwrap();
+    let (_worker, handle) = start_running(BatcherOptions { disk: Some(disk.clone()), ..options() });
+    // the whole prompt again: its 12 blocks, and the snapshot at the twelfth alone
+    let longer = [&tokens[..], &prompt(5, 6)[..]].concat();
+    assert_eq!(ask(&handle, &longer, 3), 96);
+    assert_eq!(disk.bytes_read(), 12 * block + snapshot);
+    // a prompt that shares its first 20 tokens resumes at 16: the blocks are in memory by now,
+    // and the snapshot at the second block is read then
+    let shared = [&tokens[..20], &prompt(9, 5)[..]].concat();
+    assert_eq!(ask(&handle, &shared, 3), 16);
+    assert_eq!(disk.bytes_read(), 12 * block + 2 * snapshot);
+    let stats = settled(&handle);
+    assert_eq!(stats.restored_blocks, 12, "{stats:?}");
+}
+
+#[test]
+fn blocks_given_back_for_the_cache_limit_come_back_from_the_disk() {
+    let dir = Scratch::new("trim");
+    let disk = DiskTier::open(&dir.0, 1 << 24).unwrap();
+    // 4 blocks kept in memory; every prompt is 5 blocks with what it generates
+    let options = BatcherOptions { cache_limit: Some(4 * BLOCK_BYTES), disk: Some(disk.clone()), ..small() };
+    let (_worker, handle) = start(options);
+    let first = prompt(40, 0);
+    assert_eq!(ask(&handle, &first, 3), 0);
+    for i in 1..5 {
+        assert_eq!(ask(&handle, &prompt(40, i), 3), 0);
+        assert!(settled(&handle).cached <= 4);
+    }
+    disk.flush();
+    // the idle batcher is woken when the files are written, and lets go of what it lent
+    let start = Instant::now();
+    while handle.stats().spilling_bytes > 0 {
+        assert!(start.elapsed() < Duration::from_secs(10), "still lent: {:?}", handle.stats());
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let stats = settled(&handle);
+    assert!(stats.spilled_blocks >= 16 && stats.unspilled == 0, "{stats:?}");
+    // the first prompt left memory for the limit four prompts ago: its 4 full blocks are read back
+    assert_eq!(ask(&handle, &first, 3), 32);
+    let stats = settled(&handle);
+    assert_eq!(stats.restored_blocks, 4, "{stats:?}");
+    assert!(stats.cached <= 4, "{stats:?}");
+}
+
+#[test]
+fn nothing_waits_for_the_disk_when_the_spill_limit_is_reached() {
+    let dir = Scratch::new("spill-limit");
+    let disk = DiskTier::open(&dir.0, 1 << 24).unwrap();
+    // no bytes may be on their way to the disk: what leaves memory is dropped as without a tier
+    let options =
+        BatcherOptions { cache_limit: Some(4 * BLOCK_BYTES), spill_limit: 0, disk: Some(disk.clone()), ..small() };
+    let (_worker, handle) = start(options);
+    for i in 0..5 {
+        assert_eq!(ask(&handle, &prompt(40, i), 3), 0);
+    }
+    disk.flush();
+    let stats = settled(&handle);
+    assert!(stats.unspilled > 0 && stats.spilled_blocks == 0 && stats.spilling_bytes == 0, "{stats:?}");
+    assert!(disk.is_empty());
+    assert_eq!(ask(&handle, &prompt(40, 0), 3), 0);
+}
+
 /// A batcher with a hook that records at which step each request first sampled.
 /// The steps at which requests first sampled, by request.
 type Seen = Arc<Mutex<Vec<(u64, u64)>>>;

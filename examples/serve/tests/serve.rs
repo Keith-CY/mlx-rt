@@ -1,6 +1,7 @@
 //! The server on the small models of the repository (random weights: the outputs are checked for
 //! shape, counts and determinism, not sense): every endpoint, streamed and not, a client that
-//! goes away in the middle of a stream, and images given to the small Gemma 4 model.
+//! goes away in the middle of a stream, a prefix read back from the disk cache, and images given to
+//! the small Gemma 4 model.
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::process::{Child, Command, Stdio};
@@ -204,6 +205,62 @@ fn a_client_that_goes_away_ends_its_request() {
     assert_eq!(status, 200, "{answer}");
     assert_eq!(answer["usage"]["completion_tokens"], 4);
     assert!(start.elapsed() < Duration::from_secs(20), "the next request waited {:?}", start.elapsed());
+}
+
+/// `/v1/stats`, polled until `ready` says yes (for up to 20 s).
+fn stats_when(server: &Server, ready: impl Fn(&Value) -> bool) -> Value {
+    let start = Instant::now();
+    loop {
+        let (_, text) = call(server, "GET", "/v1/stats", None).unwrap();
+        let stats: Value = serde_json::from_str(&text).unwrap();
+        if ready(&stats) {
+            return stats;
+        }
+        assert!(start.elapsed() < Duration::from_secs(20), "{stats}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_prefix_that_left_memory_comes_back_from_the_disk_cache() {
+    let dir = std::env::temp_dir().join(format!("mlx-rt-serve-disk-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    // 200 tokens (a byte each): 6 full blocks of 32
+    let prompt: String = (0..200).map(|i| char::from(b'a' + (i * 7 % 26) as u8)).collect();
+    let ask = json!({"prompt": prompt, "max_tokens": 8, "temperature": 0, "ignore_eos": true});
+    // without the option: the answer to compare with, and no tier in the counters
+    let plain = start(&[]);
+    let (status, expected) = post(&plain, "/v1/completions", ask.clone());
+    assert_eq!(status, 200, "{expected}");
+    assert!(stats_when(&plain, |_| true)["disk_files"].is_null());
+    drop(plain);
+    // a prefix cache too small for one block: everything leaves memory when its request ends
+    let options = ["--prefix-cache", "0.000001", "--disk-cache", dir.to_str().unwrap(), "--disk-cache-limit", "1"];
+    let server = start(&options);
+    let (status, first) = post(&server, "/v1/completions", ask.clone());
+    assert_eq!(status, 200, "{first}");
+    assert_eq!(first["usage"]["prompt_tokens_details"]["cached_tokens"], 0);
+    assert_eq!(first["choices"][0]["text"], expected["choices"][0]["text"]);
+    let written = |stats: &Value| {
+        stats["cached_blocks"] == 0 && stats["spilling_bytes"] == 0 && stats["disk_files"].as_u64() >= Some(7)
+    };
+    let stats = stats_when(&server, written);
+    assert_eq!(stats["unspilled"], 0, "{stats}");
+    // read back from the files: the same answer, the 6 blocks not read again
+    let (_, second) = post(&server, "/v1/completions", ask.clone());
+    assert_eq!(second["usage"]["prompt_tokens_details"]["cached_tokens"], 192);
+    assert_eq!(second["choices"][0]["text"], expected["choices"][0]["text"]);
+    let stats = stats_when(&server, |stats| stats["running"] == 0);
+    assert_eq!(stats["restored_blocks"], 6, "{stats}");
+    assert!(stats["disk_read_bytes"].as_u64() > Some(0), "{stats}");
+    drop(server);
+    // and after a restart with the same directory
+    let server = start(&options);
+    let (_, third) = post(&server, "/v1/completions", ask);
+    assert_eq!(third["usage"]["prompt_tokens_details"]["cached_tokens"], 192);
+    assert_eq!(third["choices"][0]["text"], expected["choices"][0]["text"]);
+    drop(server);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 fn base64(bytes: &[u8]) -> String {

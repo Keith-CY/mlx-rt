@@ -164,6 +164,33 @@ impl Array {
         Ok(unsafe { std::slice::from_raw_parts(data, self.len()) }.to_vec())
     }
 
+    /// The bytes of the array's values in row-major order, where MLX keeps them: the array that
+    /// holds them (this one's bytes viewed as uint8, or a copy when its elements are not laid out
+    /// in order), their address and their number. Evaluates. The bytes stay where they are, and
+    /// unchanged, for as long as the array returned is kept and nothing is computed from it: what
+    /// lets another thread read them while this one keeps the array.
+    pub(crate) fn bytes(&self) -> Result<(Array, *const u8, usize)> {
+        let mut bytes = self.view(Dtype::Uint8)?;
+        bytes.eval()?;
+        let mut packed = false;
+        check(unsafe { sys::_mlx_array_is_row_contiguous(&mut packed, bytes.raw) })?;
+        if !packed {
+            let copy = Array::build(|res, s| unsafe { sys::mlx_contiguous(res, bytes.raw, false, s) })?;
+            copy.eval()?;
+            bytes = copy;
+        }
+        let len = bytes.len();
+        if len == 0 {
+            return Ok((bytes, std::ptr::NonNull::<u8>::dangling().as_ptr().cast_const(), 0));
+        }
+        let data = <u8 as Element>::data(&bytes);
+        if data.is_null() {
+            check(1)?;
+            return Err(Error::new("MLX returned no data for an evaluated array"));
+        }
+        Ok((bytes, data, len))
+    }
+
     /// [`Array::to_vec`] for float32.
     pub fn to_vec_f32(&self) -> Result<Vec<f32>> {
         self.to_vec()

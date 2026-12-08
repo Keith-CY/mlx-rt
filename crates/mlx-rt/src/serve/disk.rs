@@ -1,19 +1,25 @@
 //! The disk tier: named blocks kept in files once they leave memory, found again by name.
 //!
-//! One safetensors file per block, `<name>.safetensors` (`<name>.state.safetensors` when it holds a
-//! snapshot of the recurrent layers' state too), with the model's fingerprint and a checksum of the
-//! data in the metadata. A thread of the tier writes and reads the files; the worker only copies a
-//! block's bytes out, and wraps the bytes read back as an array without copying them
-//! ([`Array::from_external`]). A file that fails its checksum or fingerprint, or that the codec
-//! cannot open, is a miss, and is removed. The directory has a size limit, the least recently used
-//! files going first, and its index is rebuilt from the file names when the tier is opened.
+//! Two safetensors files per block at most: `<name>.block.safetensors` with its keys and values,
+//! and, when a snapshot of the recurrent layers' state was kept at its end,
+//! `<name>.snapshot.safetensors` with that state alone, so that a prefix is read back with the one
+//! snapshot it resumes from and not with every snapshot on the way. Each has the model's
+//! fingerprint, the version of the format and a checksum of the data in its metadata. A thread of
+//! the tier writes and reads the files: the worker evaluates what is to be written and lends the
+//! tier's thread the bytes where they are, and wraps the bytes read back as an array without
+//! copying them ([`Array::from_external`]). A file that fails its checksum or fingerprint, that
+//! the codec cannot open, or that another version of the format wrote, is a miss, and is removed.
+//! The directory has a size limit, the least recently used files going first, and its index is
+//! rebuilt from the file names when the tier is opened; the files of the first version of the
+//! format (`<name>.safetensors`, `<name>.state.safetensors`) are removed then.
 use std::alloc::{alloc, dealloc, Layout};
 use std::collections::HashMap;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Sender};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread::JoinHandle;
 
 use crate::array::Array;
@@ -35,12 +41,110 @@ pub trait BlockCodec: Send + Sync {
 
 const CHECKSUM_KEY: [u64; 2] = [0x6b62_6c6f_636b_2d31, 0x0000_6469_736b_2d74];
 
+/// The version of the files' format, in their metadata: a file of another version is a miss.
+const FORMAT: &str = "2";
+
+/// Which of a block's two files.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Part {
+    /// The keys and values of the block
+    Block,
+    /// The state of the recurrent layers at the end of the block
+    State,
+}
+
+impl Part {
+    fn suffix(self) -> &'static str {
+        match self {
+            Part::Block => ".block.safetensors",
+            Part::State => ".snapshot.safetensors",
+        }
+    }
+
+    fn partial(self) -> &'static str {
+        match self {
+            Part::Block => ".block.partial",
+            Part::State => ".snapshot.partial",
+        }
+    }
+}
+
+/// The bytes of an evaluated array where MLX keeps them, read on the tier's thread while the
+/// worker keeps the array: see [`Lease`].
+pub(crate) struct Lent {
+    ptr: *const u8,
+    len: usize,
+}
+
+// SAFETY: the bytes are only read, and whoever made the `Lent` keeps them valid and unchanged
+// until the `Lease` sent with it is gone (`Lent::new`)
+unsafe impl Send for Lent {}
+
+impl Lent {
+    /// # Safety
+    ///
+    /// `ptr` must point to `len` bytes that stay valid and unchanged until every clone of the
+    /// [`Lease`] that travels with this value has been dropped.
+    pub unsafe fn new(ptr: *const u8, len: usize) -> Lent {
+        Lent { ptr, len }
+    }
+}
+
+/// The bytes of one array on their way to the disk.
+pub(crate) enum Bytes {
+    Owned(Vec<u8>),
+    Lent(Lent),
+}
+
+impl Bytes {
+    fn as_slice(&self) -> &[u8] {
+        match self {
+            Bytes::Owned(bytes) => bytes,
+            Bytes::Lent(lent) if lent.len == 0 => &[],
+            // SAFETY: valid and unchanged while the job that holds this holds its lease
+            Bytes::Lent(lent) => unsafe { std::slice::from_raw_parts(lent.ptr, lent.len) },
+        }
+    }
+}
+
+/// Held by every write of a batch whose bytes are lent; when the last is dropped, written or not,
+/// the lender is told and may let go of the arrays.
+pub(crate) struct Lease {
+    done: Box<dyn Fn() + Send + Sync>,
+}
+
+impl Lease {
+    /// A lease that calls `done` when its last clone is dropped, and what tells the lender, without
+    /// keeping the lease alive, whether that has happened.
+    pub fn new(done: impl Fn() + Send + Sync + 'static) -> (Arc<Lease>, LentWatch) {
+        let lease = Arc::new(Lease { done: Box::new(done) });
+        let watch = LentWatch(Arc::downgrade(&lease));
+        (lease, watch)
+    }
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        (self.done)();
+    }
+}
+
+/// Whether the writes of a batch are over: see [`Lease::new`].
+pub(crate) struct LentWatch(Weak<Lease>);
+
+impl LentWatch {
+    /// True once no write holds the lease any more: nothing reads the lent bytes from then on.
+    pub fn over(&self) -> bool {
+        self.0.strong_count() == 0
+    }
+}
+
 /// One array of a block on its way to the disk.
 pub(crate) struct Tensor {
     pub key: String,
     pub dtype: Dtype,
     pub shape: Vec<i32>,
-    pub bytes: Vec<u8>,
+    pub bytes: Bytes,
 }
 
 impl Tensor {
@@ -48,7 +152,7 @@ impl Tensor {
     pub fn of(key: String, array: &Array) -> Result<Tensor> {
         let dtype = array.dtype().ok_or_else(|| Error::new("an array of no element type"))?;
         let bytes = array.view(Dtype::Uint8)?.to_vec::<u8>()?;
-        Ok(Tensor { key, dtype, shape: array.shape().to_vec(), bytes })
+        Ok(Tensor { key, dtype, shape: array.shape().to_vec(), bytes: Bytes::Owned(bytes) })
     }
 }
 
@@ -169,11 +273,11 @@ fn hex(bytes: &[u8]) -> String {
 
 /// The safetensors bytes of a block.
 fn encode(name: &BlockName, fingerprint: [u8; 16], tensors: &[Tensor]) -> Result<Vec<u8>> {
-    let mut data = Vec::with_capacity(tensors.iter().map(|t| t.bytes.len()).sum());
+    let mut data = Vec::with_capacity(tensors.iter().map(|t| t.bytes.as_slice().len()).sum());
     let mut header = serde_json::Map::new();
     for tensor in tensors {
         let start = data.len();
-        data.extend_from_slice(&tensor.bytes);
+        data.extend_from_slice(tensor.bytes.as_slice());
         header.insert(
             tensor.key.clone(),
             serde_json::json!({
@@ -187,6 +291,7 @@ fn encode(name: &BlockName, fingerprint: [u8; 16], tensors: &[Tensor]) -> Result
         "__metadata__".into(),
         serde_json::json!({
             "name": name.hex(),
+            "format": FORMAT,
             "fingerprint": hex(&fingerprint),
             "checksum": hex(&siphash128(CHECKSUM_KEY, &data)),
         }),
@@ -215,6 +320,9 @@ fn parse_header(
         serde_json::from_slice(text).map_err(|e| bad(&e.to_string()))?;
     let metadata = header.get("__metadata__").ok_or_else(|| bad("no metadata"))?;
     let field = |key: &str| metadata.get(key).and_then(|v| v.as_str()).map(str::to_string);
+    if field("format").as_deref() != Some(FORMAT) {
+        return Err(bad("another version of the format"));
+    }
     if field("name").as_deref() != Some(name.hex().as_str()) {
         return Err(bad("another block's name"));
     }
@@ -304,13 +412,25 @@ fn header_size(bytes: &[u8]) -> Result<usize> {
 struct Entry {
     bytes: u64,
     tick: u64,
-    state: bool,
 }
 
 struct Index {
-    entries: HashMap<BlockName, Entry>,
+    entries: HashMap<(BlockName, Part), Entry>,
     total: u64,
     tick: u64,
+}
+
+impl Index {
+    fn forget(&mut self, dir: &Path, name: &BlockName, part: Part) {
+        if let Some(entry) = self.entries.remove(&(*name, part)) {
+            self.total -= entry.bytes;
+            let _ = fs::remove_file(path_of(dir, name, part));
+        }
+    }
+}
+
+fn path_of(dir: &Path, name: &BlockName, part: Part) -> PathBuf {
+    dir.join(format!("{}{}", name.hex(), part.suffix()))
 }
 
 struct Shared {
@@ -318,6 +438,8 @@ struct Shared {
     limit: u64,
     codec: Option<Arc<dyn BlockCodec>>,
     index: Mutex<Index>,
+    /// Bytes of the files read so far
+    read: AtomicU64,
 }
 
 impl Shared {
@@ -325,12 +447,15 @@ impl Shared {
         self.index.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn path(&self, name: &BlockName, state: bool) -> PathBuf {
-        let suffix = if state { ".state.safetensors" } else { ".safetensors" };
-        self.dir.join(format!("{}{suffix}", name.hex()))
+    fn path(&self, name: &BlockName, part: Part) -> PathBuf {
+        path_of(&self.dir, name, part)
     }
 
-    fn write(&self, name: &BlockName, fingerprint: [u8; 16], tensors: &[Tensor], state: bool) -> Result<()> {
+    fn has(&self, name: &BlockName, part: Part) -> bool {
+        self.index().entries.contains_key(&(*name, part))
+    }
+
+    fn write(&self, name: &BlockName, part: Part, fingerprint: [u8; 16], tensors: &[Tensor]) -> Result<()> {
         let mut bytes = encode(name, fingerprint, tensors)?;
         if let Some(codec) = &self.codec {
             bytes = codec.seal(bytes)?;
@@ -339,9 +464,9 @@ impl Shared {
         if size > self.limit {
             return Ok(());
         }
-        self.remove(name);
-        let path = self.path(name, state);
-        let partial = self.dir.join(format!("{}.partial", name.hex()));
+        self.remove(name, part);
+        let path = self.path(name, part);
+        let partial = self.dir.join(format!("{}{}", name.hex(), part.partial()));
         let written = (|| -> std::io::Result<()> {
             let mut file = fs::File::create(&partial)?;
             file.write_all(&bytes)?;
@@ -354,53 +479,72 @@ impl Shared {
         let mut index = self.index();
         index.tick += 1;
         let tick = index.tick;
-        index.entries.insert(*name, Entry { bytes: size, tick, state });
+        index.entries.insert((*name, part), Entry { bytes: size, tick });
         index.total += size;
-        // the least recently used first, until under the limit
+        // the least recently used first, until under the limit; a snapshot goes with its block
         while index.total > self.limit {
-            let Some((&oldest, _)) = index.entries.iter().min_by_key(|(_, e)| e.tick) else { break };
-            if let Some(entry) = index.entries.remove(&oldest) {
-                index.total -= entry.bytes;
-                let _ = fs::remove_file(self.path(&oldest, entry.state));
+            let Some((&(oldest, part), _)) = index.entries.iter().min_by_key(|(_, e)| e.tick) else { break };
+            index.forget(&self.dir, &oldest, part);
+            if part == Part::Block {
+                index.forget(&self.dir, &oldest, Part::State);
             }
         }
         Ok(())
     }
 
-    fn remove(&self, name: &BlockName) {
-        let mut index = self.index();
-        if let Some(entry) = index.entries.remove(name) {
-            index.total -= entry.bytes;
-            let _ = fs::remove_file(self.path(name, entry.state));
-        }
+    fn remove(&self, name: &BlockName, part: Part) {
+        self.index().forget(&self.dir, name, part);
     }
 
-    /// The block, or `None` (and the file removed when it was bad).
-    fn read(&self, name: &BlockName, fingerprint: [u8; 16]) -> Option<Loaded> {
-        let state = {
+    /// The file's arrays, or `None` (and the file removed when it was bad).
+    fn read(&self, name: &BlockName, part: Part, fingerprint: [u8; 16]) -> Option<Loaded> {
+        let bytes = {
             let mut index = self.index();
             index.tick += 1;
             let tick = index.tick;
-            let entry = index.entries.get_mut(name)?;
+            let entry = index.entries.get_mut(&(*name, part))?;
             entry.tick = tick;
-            entry.state
+            entry.bytes
         };
-        match read_file(&self.path(name, state), name, fingerprint, self.codec.as_deref()) {
-            Ok(loaded) => Some(loaded),
+        match read_file(&self.path(name, part), name, fingerprint, self.codec.as_deref()) {
+            Ok(loaded) => {
+                self.read.fetch_add(bytes, Ordering::Relaxed);
+                Some(loaded)
+            }
             Err(_) => {
-                self.remove(name);
+                self.remove(name, part);
                 None
             }
         }
     }
 }
 
-/// What a read of several blocks gives: one entry per name asked for, `None` for a miss.
-pub(crate) type Reply = Arc<Mutex<Option<Vec<Option<Loaded>>>>>;
+/// What a read for a prefix gives: an entry per block asked for, `None` for a miss and for every
+/// block after one (a prefix ends at its first missing block); and the snapshot asked for, `None`
+/// for a miss, when none was asked for, and when a block was missed.
+pub(crate) struct Restored {
+    pub blocks: Vec<Option<Loaded>>,
+    pub state: Option<Loaded>,
+}
+
+pub(crate) type Reply = Arc<Mutex<Option<Restored>>>;
 
 enum Job {
-    Write { name: BlockName, fingerprint: [u8; 16], tensors: Vec<Tensor>, state: bool },
-    Read { names: Vec<BlockName>, fingerprint: [u8; 16], reply: Reply, waker: Waker },
+    Write {
+        name: BlockName,
+        part: Part,
+        fingerprint: [u8; 16],
+        tensors: Vec<Tensor>,
+        /// Dropped once the write is over, whether the file was written or not
+        _lease: Option<Arc<Lease>>,
+    },
+    Read {
+        blocks: Vec<BlockName>,
+        state: Option<BlockName>,
+        fingerprint: [u8; 16],
+        reply: Reply,
+        waker: Waker,
+    },
     Flush(Sender<()>),
 }
 
@@ -436,10 +580,16 @@ impl std::fmt::Debug for DiskTier {
     }
 }
 
+/// The name in a file name of the first version of the format, which had one file per block.
+fn first_version(file: &str) -> bool {
+    let stem = file.strip_suffix(".state.safetensors").or_else(|| file.strip_suffix(".safetensors"));
+    stem.is_some_and(|stem| BlockName::from_hex(stem).is_some())
+}
+
 impl DiskTier {
     /// The tier in `dir`, made if it does not exist, holding at most `limit` bytes of files. The
     /// files already there are indexed, the most recently changed as the most recently used; files
-    /// left half written are removed.
+    /// left half written, and the files of an earlier version of the format, are removed.
     pub fn open(dir: impl AsRef<Path>, limit: u64) -> Result<DiskTier> {
         DiskTier::open_with(dir, limit, None)
     }
@@ -458,30 +608,29 @@ impl DiskTier {
         for entry in fs::read_dir(&dir).map_err(error)? {
             let entry = entry.map_err(error)?;
             let file = entry.file_name().to_string_lossy().into_owned();
-            if file.ends_with(".partial") {
-                let _ = fs::remove_file(entry.path());
+            let part = [Part::Block, Part::State].into_iter().find_map(|part| {
+                let name = BlockName::from_hex(file.strip_suffix(part.suffix())?)?;
+                Some((name, part))
+            });
+            let Some((name, part)) = part else {
+                if file.ends_with(".partial") || first_version(&file) {
+                    let _ = fs::remove_file(entry.path());
+                }
                 continue;
-            }
-            let (stem, state) = match file.strip_suffix(".state.safetensors") {
-                Some(stem) => (stem, true),
-                None => match file.strip_suffix(".safetensors") {
-                    Some(stem) => (stem, false),
-                    None => continue,
-                },
             };
-            let Some(name) = BlockName::from_hex(stem) else { continue };
             let Ok(metadata) = entry.metadata() else { continue };
             let changed = metadata.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
-            found.push((changed.unwrap_or_default(), name, metadata.len(), state));
+            found.push((changed.unwrap_or_default(), name, part == Part::State, metadata.len()));
         }
         found.sort();
         let mut index = Index { entries: HashMap::new(), total: 0, tick: 0 };
-        for (_, name, bytes, state) in found {
+        for (_, name, state, bytes) in found {
             index.tick += 1;
             index.total += bytes;
-            index.entries.insert(name, Entry { bytes, tick: index.tick, state });
+            let part = if state { Part::State } else { Part::Block };
+            index.entries.insert((name, part), Entry { bytes, tick: index.tick });
         }
-        let shared = Arc::new(Shared { dir, limit, codec, index: Mutex::new(index) });
+        let shared = Arc::new(Shared { dir, limit, codec, index: Mutex::new(index), read: AtomicU64::new(0) });
         let (jobs, receive) = channel::<Job>();
         let worker = shared.clone();
         let handle = std::thread::Builder::new()
@@ -489,13 +638,21 @@ impl DiskTier {
             .spawn(move || {
                 for job in receive {
                     match job {
-                        Job::Write { name, fingerprint, tensors, state } => {
+                        Job::Write { name, part, fingerprint, tensors, _lease } => {
                             // a block that cannot be written is one that will be recomputed
-                            let _ = worker.write(&name, fingerprint, &tensors, state);
+                            let _ = worker.write(&name, part, fingerprint, &tensors);
                         }
-                        Job::Read { names, fingerprint, reply, waker } => {
-                            let loaded = names.iter().map(|name| worker.read(name, fingerprint)).collect();
-                            *reply.lock().unwrap_or_else(PoisonError::into_inner) = Some(loaded);
+                        Job::Read { blocks, state, fingerprint, reply, waker } => {
+                            let mut whole = true;
+                            let mut read = |name: &BlockName, part: Part| {
+                                let loaded = if whole { worker.read(name, part, fingerprint) } else { None };
+                                whole = loaded.is_some();
+                                loaded
+                            };
+                            let blocks: Vec<Option<Loaded>> =
+                                blocks.iter().map(|name| read(name, Part::Block)).collect();
+                            let state = state.and_then(|name| read(&name, Part::State));
+                            *reply.lock().unwrap_or_else(PoisonError::into_inner) = Some(Restored { blocks, state });
                             waker.wake();
                         }
                         Job::Flush(done) => {
@@ -509,7 +666,7 @@ impl DiskTier {
         Ok(DiskTier { shared, thread: Arc::new(thread) })
     }
 
-    /// The number of block files.
+    /// The number of files: one per block, and one more for each that has a snapshot.
     pub fn len(&self) -> usize {
         self.shared.index().entries.len()
     }
@@ -518,15 +675,25 @@ impl DiskTier {
         self.len() == 0
     }
 
-    /// The bytes of the block files.
+    /// The bytes of the files.
     pub fn bytes(&self) -> u64 {
         self.shared.index().total
     }
 
-    /// Whether a file holds the block of that name: `Some(true)` if it holds a snapshot of the
-    /// state too.
+    /// The bytes of the files read back so far, the misses not counted.
+    pub fn bytes_read(&self) -> u64 {
+        self.shared.read.load(Ordering::Relaxed)
+    }
+
+    /// Whether a file holds the block of that name: `Some(true)` if another holds a snapshot of
+    /// the state at its end too.
     pub fn contains(&self, name: &BlockName) -> Option<bool> {
-        self.shared.index().entries.get(name).map(|e| e.state)
+        let index = self.shared.index();
+        index.entries.contains_key(&(*name, Part::Block)).then(|| index.entries.contains_key(&(*name, Part::State)))
+    }
+
+    pub(crate) fn has(&self, name: &BlockName, part: Part) -> bool {
+        self.shared.has(name, part)
     }
 
     /// Writes `arrays` as the block `name`, now, on this thread (the batcher writes on the tier's
@@ -534,22 +701,22 @@ impl DiskTier {
     pub fn save(&self, name: &BlockName, fingerprint: [u8; 16], arrays: &[Array]) -> Result<()> {
         let tensors =
             arrays.iter().enumerate().map(|(i, a)| Tensor::of(i.to_string(), a)).collect::<Result<Vec<_>>>()?;
-        self.shared.write(name, fingerprint, &tensors, false)
+        self.shared.write(name, Part::Block, fingerprint, &tensors)
     }
 
     /// The arrays [`DiskTier::save`] wrote as `name`, read now, on this thread. `None` when there is
     /// no such file, or it is not whole, or it was written for another fingerprint (it is removed
     /// then).
     pub fn load(&self, name: &BlockName, fingerprint: [u8; 16]) -> Result<Option<Vec<Array>>> {
-        let Some(loaded) = self.shared.read(name, fingerprint) else { return Ok(None) };
+        let Some(loaded) = self.shared.read(name, Part::Block, fingerprint) else { return Ok(None) };
         let mut arrays = loaded.arrays()?;
         arrays.sort_by_key(|(key, _)| key.parse::<usize>().unwrap_or(usize::MAX));
         Ok(Some(arrays.into_iter().map(|(_, a)| a).collect()))
     }
 
-    /// The path of the file of `name`, if there is one.
+    /// The path of the file of the block `name`, if there is one.
     pub fn path(&self, name: &BlockName) -> Option<PathBuf> {
-        self.contains(name).map(|state| self.shared.path(name, state))
+        self.has(name, Part::Block).then(|| self.shared.path(name, Part::Block))
     }
 
     /// Returns once the writes sent to the tier's thread so far are on the disk.
@@ -565,16 +732,184 @@ impl DiskTier {
         }
     }
 
-    /// Writes the block on the tier's thread.
-    pub(crate) fn write_later(&self, name: BlockName, fingerprint: [u8; 16], tensors: Vec<Tensor>, state: bool) {
-        self.send(Job::Write { name, fingerprint, tensors, state });
+    /// Writes one of a block's files on the tier's thread. With bytes that are lent, `lease` is
+    /// what tells their lender that the write is over.
+    pub(crate) fn write_later(
+        &self,
+        name: BlockName,
+        part: Part,
+        fingerprint: [u8; 16],
+        tensors: Vec<Tensor>,
+        lease: Option<Arc<Lease>>,
+    ) {
+        self.send(Job::Write { name, part, fingerprint, tensors, _lease: lease });
     }
 
-    /// Reads the blocks on the tier's thread; the wait is woken when the reply is in.
-    pub(crate) fn read_later(&self, names: Vec<BlockName>, fingerprint: [u8; 16]) -> (Reply, Wait) {
+    /// Reads the blocks, in order, and then the snapshot of `state` if one is asked for, on the
+    /// tier's thread; the wait is woken when the reply is in. Nothing is read after a miss.
+    pub(crate) fn read_later(
+        &self,
+        blocks: Vec<BlockName>,
+        state: Option<BlockName>,
+        fingerprint: [u8; 16],
+    ) -> (Reply, Wait) {
         let reply: Reply = Arc::new(Mutex::new(None));
         let (wait, waker) = Wait::new();
-        self.send(Job::Read { names, fingerprint, reply: reply.clone(), waker });
+        self.send(Job::Read { blocks, state, fingerprint, reply: reply.clone(), waker });
         (reply, wait)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::AtomicBool;
+
+    use super::*;
+
+    fn scratch(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("mlx-rt-disk-unit-{label}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        dir
+    }
+
+    fn tensor(key: &str, bytes: Bytes) -> Tensor {
+        let len = bytes.as_slice().len() as i32;
+        Tensor { key: key.into(), dtype: Dtype::Uint8, shape: vec![len], bytes }
+    }
+
+    const PRINT: [u8; 16] = [5; 16];
+
+    #[test]
+    fn lent_bytes_are_written_before_their_lender_is_told() {
+        let dir = scratch("lent");
+        let disk = DiskTier::open(&dir, 1 << 20).unwrap();
+        let data: Vec<u8> = (0..=255).collect();
+        let told = Arc::new(AtomicBool::new(false));
+        let (lease, watch) = Lease::new({
+            let (told, disk) = (told.clone(), disk.clone());
+            // by the time the lender is told, the file is in the index
+            move || told.store(disk.has(&BlockName([1; 16]), Part::State), Ordering::SeqCst)
+        });
+        for (name, part) in [(BlockName([1; 16]), Part::Block), (BlockName([1; 16]), Part::State)] {
+            let lent = unsafe { Lent::new(data.as_ptr(), data.len()) };
+            disk.write_later(name, part, PRINT, vec![tensor("kv.0", Bytes::Lent(lent))], Some(lease.clone()));
+        }
+        drop(lease);
+        disk.flush();
+        assert!(watch.over());
+        assert!(told.load(Ordering::SeqCst));
+        assert_eq!(disk.contains(&BlockName([1; 16])), Some(true));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_lease_ends_when_the_tier_cannot_take_the_write() {
+        let dir = scratch("gone");
+        let disk = DiskTier::open(&dir, 1 << 20).unwrap();
+        // the tier's thread has ended: the write is dropped where it is sent
+        disk.thread.jobs.lock().unwrap().take();
+        let (lease, watch) = Lease::new(|| {});
+        disk.write_later(BlockName([2; 16]), Part::Block, PRINT, Vec::new(), Some(lease));
+        assert!(watch.over());
+        // and a flush does not wait for a thread that is gone
+        disk.flush();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_read_stops_at_the_first_miss_and_reads_one_snapshot() {
+        let dir = scratch("read");
+        let disk = DiskTier::open(&dir, 1 << 20).unwrap();
+        let names: Vec<BlockName> = (1..=4).map(|n| BlockName([n; 16])).collect();
+        for (i, name) in names.iter().enumerate() {
+            if i != 2 {
+                disk.write_later(
+                    *name,
+                    Part::Block,
+                    PRINT,
+                    vec![tensor("kv.0", Bytes::Owned(vec![i as u8; 64]))],
+                    None,
+                );
+            }
+            disk.write_later(*name, Part::State, PRINT, vec![tensor("state.0", Bytes::Owned(vec![9; 128]))], None);
+        }
+        disk.flush();
+        assert_eq!(disk.len(), 7);
+        assert_eq!(disk.bytes_read(), 0);
+        // two blocks and the snapshot of the second: the snapshot of the first is not read
+        let (reply, _) = disk.read_later(names[..2].to_vec(), Some(names[1]), PRINT);
+        disk.flush();
+        let restored = reply.lock().unwrap().take().unwrap();
+        assert!(restored.blocks.iter().all(Option::is_some) && restored.state.is_some());
+        let whole = disk.bytes_read();
+        let block = fs::metadata(disk.path(&names[0]).unwrap()).unwrap().len();
+        let state = fs::metadata(path_of(&dir, &names[1], Part::State)).unwrap().len();
+        assert_eq!(whole, 2 * block + state);
+        // the third block has no file: the fourth and the snapshot are not read
+        let (reply, _) = disk.read_later(names.clone(), Some(names[3]), PRINT);
+        disk.flush();
+        let restored = reply.lock().unwrap().take().unwrap();
+        let found: Vec<bool> = restored.blocks.iter().map(Option::is_some).collect();
+        assert_eq!(found, [true, true, false, false]);
+        assert!(restored.state.is_none());
+        assert_eq!(disk.bytes_read(), whole + 2 * block);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn files_of_the_first_version_are_removed_and_other_versions_are_misses() {
+        let dir = scratch("versions");
+        fs::create_dir_all(&dir).unwrap();
+        let name = BlockName([7; 16]);
+        // the first version's two kinds of file, a file left half written, and somebody else's
+        for file in [format!("{}.safetensors", name.hex()), format!("{}.state.safetensors", name.hex())] {
+            fs::write(dir.join(file), b"old").unwrap();
+        }
+        fs::write(dir.join(format!("{}.block.partial", name.hex())), b"half").unwrap();
+        fs::write(dir.join("notes.safetensors"), b"not the tier's").unwrap();
+        let disk = DiskTier::open(&dir, 1 << 20).unwrap();
+        assert!(disk.is_empty());
+        let left: Vec<String> =
+            fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(left, ["notes.safetensors"]);
+        // a file that says another version in its metadata: a miss, and removed
+        disk.write_later(name, Part::Block, PRINT, vec![tensor("kv.0", Bytes::Owned(vec![1; 64]))], None);
+        disk.flush();
+        let path = disk.path(&name).unwrap();
+        let mut bytes = fs::read(&path).unwrap();
+        let field = b"\"format\":\"2\"";
+        let at = bytes.windows(field.len()).position(|w| w == field).expect("the format is in the metadata");
+        bytes[at + field.len() - 2] = b'3';
+        fs::write(&path, bytes).unwrap();
+        let (reply, _) = disk.read_later(vec![name], None, PRINT);
+        disk.flush();
+        assert!(reply.lock().unwrap().take().unwrap().blocks[0].is_none());
+        assert!(!path.exists() && disk.is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_snapshot_goes_with_its_block_under_the_size_limit() {
+        let dir = scratch("pair");
+        let probe = DiskTier::open(dir.join("probe"), 1 << 20).unwrap();
+        let write = |disk: &DiskTier, n: u8, part: Part| {
+            let key = if part == Part::Block { "kv.0" } else { "state.0" };
+            disk.write_later(BlockName([n; 16]), part, PRINT, vec![tensor(key, Bytes::Owned(vec![n; 256]))], None);
+            disk.flush();
+        };
+        write(&probe, 0, Part::Block);
+        write(&probe, 0, Part::State);
+        let pair = probe.bytes();
+        // room for one pair and one more file
+        let disk = DiskTier::open(dir.join("tier"), pair + pair / 2 + 8).unwrap();
+        write(&disk, 1, Part::Block);
+        write(&disk, 1, Part::State);
+        write(&disk, 2, Part::Block);
+        assert_eq!((disk.contains(&BlockName([1; 16])), disk.contains(&BlockName([2; 16]))), (Some(true), Some(false)));
+        // one more: the oldest file is the first block's, and its snapshot is of no use without it
+        write(&disk, 2, Part::State);
+        assert_eq!((disk.contains(&BlockName([1; 16])), disk.contains(&BlockName([2; 16]))), (None, Some(true)));
+        assert!(!disk.has(&BlockName([1; 16]), Part::State));
+        let _ = fs::remove_dir_all(&dir);
     }
 }
