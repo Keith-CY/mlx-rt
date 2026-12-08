@@ -856,6 +856,84 @@ impl PagedCache {
         }
     }
 
+    /// The keys and values of several blocks at once, gathered out of the pools into buffers of
+    /// their own: what [`PagedCache::read_block`] gives for each, stacked along a first axis in
+    /// the order of `blocks`. The batcher lends these to the disk tier, so that it holds no view
+    /// of the pools while they are written.
+    pub fn read_blocks(&self, blocks: &[u32]) -> Result<Vec<Array>> {
+        if blocks.is_empty() {
+            return Ok(Vec::new());
+        }
+        for &block in blocks {
+            self.check_block(block)?;
+        }
+        let numbers: Vec<i32> = blocks.iter().map(|&b| b as i32).collect();
+        let index = Array::from_i32(&numbers, &[numbers.len() as i32])?;
+        let mut arrays = Vec::new();
+        for pool in &self.pools {
+            if let Pool::Attention { keys, values } = pool {
+                for array in keys.arrays().into_iter().chain(values.arrays()) {
+                    arrays.push(array.take(&index, 0)?);
+                }
+            }
+        }
+        Ok(arrays)
+    }
+
+    /// Writes several blocks at once: `arrays[i]` is what [`PagedCache::read_block`] gave for
+    /// the block now numbered `blocks[i]`. One write per pool instead of one per block and pool.
+    /// An error, and nothing changes, when an array is missing or has another shape than the
+    /// pool's blocks.
+    pub fn write_blocks(&mut self, blocks: &[u32], arrays: &[Vec<Array>]) -> Result<()> {
+        if blocks.len() != arrays.len() {
+            return Err(Error::new("as many blocks as sets of arrays are written"));
+        }
+        if blocks.is_empty() {
+            return Ok(());
+        }
+        for &block in blocks {
+            self.check_block(block)?;
+        }
+        let shapes: Vec<Vec<i32>> = self
+            .pools
+            .iter()
+            .filter_map(|pool| match pool {
+                Pool::Attention { keys, values } => Some(keys.arrays().into_iter().chain(values.arrays())),
+                _ => None,
+            })
+            .flatten()
+            .map(|array| array.shape()[1..].to_vec())
+            .collect();
+        for given in arrays {
+            if given.len() != shapes.len() || given.iter().zip(&shapes).any(|(array, shape)| &array.shape() != shape) {
+                return Err(Error::new("a block's arrays are not those of the pools' layers"));
+            }
+        }
+        let numbers: Vec<i32> = blocks.iter().map(|&b| b as i32).collect();
+        let index = Array::from_i32(&numbers, &[numbers.len() as i32])?;
+        let mut at = 0;
+        for pool in &mut self.pools {
+            if let Pool::Attention { keys, values } = pool {
+                for target in keys.arrays_mut().into_iter().chain(values.arrays_mut()) {
+                    let dtype = target.dtype().ok_or_else(|| Error::new("a pool without an element type"))?;
+                    let mut shape = vec![1, 1];
+                    shape.extend(&shapes[at]);
+                    let pieces = arrays
+                        .iter()
+                        .map(|given| given[at].astype(dtype)?.reshape(&shape))
+                        .collect::<Result<Vec<Array>>>()?;
+                    let updates = match pieces.len() {
+                        1 => pieces[0].clone(),
+                        _ => concatenate(&pieces.iter().collect::<Vec<_>>(), 0)?,
+                    };
+                    *target = target.scatter(&[&index], &updates, &[0])?;
+                    at += 1;
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// A copy of one slot's state in every state layer, an array per entry: a snapshot to resume
     /// a prefix from.
     pub fn read_state(&self, slot: u32) -> Result<Vec<Array>> {
