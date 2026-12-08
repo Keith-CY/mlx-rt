@@ -1,0 +1,60 @@
+== one thread 1
+test a_prompt_in_pieces_matches_mlx_lm ... text_f32.safetensors: scores within 2.6480298
+thread 'a_prompt_in_pieces_matches_mlx_lm' (255763073) panicked at examples/gemma4/tests/text.rs:84:5:
+text_f32.safetensors: scores off by 2.6480298 (allowed 0.0001)
+test bfloat16_matches_mlx_lm ... text_bf16.safetensors: scores within 3.5546875
+thread 'bfloat16_matches_mlx_lm' (255763086) panicked at examples/gemma4/tests/text.rs:84:5:
+text_bf16.safetensors: scores off by 3.5546875 (allowed 0.5)
+test float32_matches_mlx_lm ... text_f32.safetensors: scores within 0.000008881092
+test result: FAILED. 1 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.19s
+== one thread 2
+test a_prompt_in_pieces_matches_mlx_lm ... text_f32.safetensors: scores within 3.205256
+thread 'a_prompt_in_pieces_matches_mlx_lm' (255763101) panicked at examples/gemma4/tests/text.rs:84:5:
+text_f32.safetensors: scores off by 3.205256 (allowed 0.0001)
+test bfloat16_matches_mlx_lm ... text_bf16.safetensors: scores within 3.5546875
+thread 'bfloat16_matches_mlx_lm' (255763120) panicked at examples/gemma4/tests/text.rs:84:5:
+text_bf16.safetensors: scores off by 3.5546875 (allowed 0.5)
+test float32_matches_mlx_lm ... text_f32.safetensors: scores within 0.000008881092
+test result: FAILED. 1 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.20s
+== one thread 3
+test a_prompt_in_pieces_matches_mlx_lm ... text_f32.safetensors: scores within 3.3626375
+thread 'a_prompt_in_pieces_matches_mlx_lm' (255763145) panicked at examples/gemma4/tests/text.rs:84:5:
+text_f32.safetensors: scores off by 3.3626375 (allowed 0.0001)
+test bfloat16_matches_mlx_lm ... text_bf16.safetensors: scores within 2.09375
+thread 'bfloat16_matches_mlx_lm' (255763163) panicked at examples/gemma4/tests/text.rs:84:5:
+text_bf16.safetensors: scores off by 2.09375 (allowed 0.5)
+test float32_matches_mlx_lm ... text_f32.safetensors: scores within 3.072868
+thread 'float32_matches_mlx_lm' (255763168) panicked at examples/gemma4/tests/text.rs:84:5:
+text_f32.safetensors: scores off by 3.072868 (allowed 0.0001)
+test result: FAILED. 0 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.19s
+== one thread 4
+test a_prompt_in_pieces_matches_mlx_lm ... text_f32.safetensors: scores within 2.6480298
+thread 'a_prompt_in_pieces_matches_mlx_lm' (255763175) panicked at examples/gemma4/tests/text.rs:84:5:
+text_f32.safetensors: scores off by 2.6480298 (allowed 0.0001)
+test bfloat16_matches_mlx_lm ... text_bf16.safetensors: scores within 3.5546875
+thread 'bfloat16_matches_mlx_lm' (255763189) panicked at examples/gemma4/tests/text.rs:84:5:
+text_bf16.safetensors: scores off by 3.5546875 (allowed 0.5)
+test float32_matches_mlx_lm ... text_f32.safetensors: scores within 3.072868
+thread 'float32_matches_mlx_lm' (255763199) panicked at examples/gemma4/tests/text.rs:84:5:
+text_f32.safetensors: scores off by 3.072868 (allowed 0.0001)
+test result: FAILED. 0 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.18s
+== one thread 5
+test a_prompt_in_pieces_matches_mlx_lm ... text_f32.safetensors: scores within 2.6480298
+thread 'a_prompt_in_pieces_matches_mlx_lm' (255763219) panicked at examples/gemma4/tests/text.rs:84:5:
+text_f32.safetensors: scores off by 2.6480298 (allowed 0.0001)
+test bfloat16_matches_mlx_lm ... text_bf16.safetensors: scores within 3.5546875
+thread 'bfloat16_matches_mlx_lm' (255763286) panicked at examples/gemma4/tests/text.rs:84:5:
+text_bf16.safetensors: scores off by 3.5546875 (allowed 0.5)
+test float32_matches_mlx_lm ... text_f32.safetensors: scores within 3.072868
+thread 'float32_matches_mlx_lm' (255763291) panicked at examples/gemma4/tests/text.rs:84:5:
+text_f32.safetensors: scores off by 3.072868 (allowed 0.0001)
+test result: FAILED. 0 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.19s
+== one thread 6
+test a_prompt_in_pieces_matches_mlx_lm ... text_f32.safetensors: scores within 3.205256
+thread 'a_prompt_in_pieces_matches_mlx_lm' (255763304) panicked at examples/gemma4/tests/text.rs:84:5:
+text_f32.safetensors: scores off by 3.205256 (allowed 0.0001)
+test bfloat16_matches_mlx_lm ... text_bf16.safetensors: scores within 3.5546875
+thread 'bfloat16_matches_mlx_lm' (255763318) panicked at examples/gemma4/tests/text.rs:84:5:
+text_bf16.safetensors: scores off by 3.5546875 (allowed 0.5)
+test float32_matches_mlx_lm ... text_f32.safetensors: scores within 0.000008881092
+test result: FAILED. 1 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.19s

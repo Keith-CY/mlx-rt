@@ -1,0 +1,99 @@
+{
+ "command": "bin/serve-main --model {model} --port {port} --snapshot-cache 0",
+ "turns": [
+  {
+   "conversation": 0,
+   "turn": 1,
+   "prompt_tokens": 2121,
+   "cached_tokens": 0,
+   "completion_tokens": 32,
+   "ttft_ms": 1979.0,
+   "error": null
+  },
+  {
+   "conversation": 0,
+   "turn": 2,
+   "prompt_tokens": 2226,
+   "cached_tokens": 0,
+   "completion_tokens": 32,
+   "ttft_ms": 2035.2,
+   "error": null
+  },
+  {
+   "conversation": 0,
+   "turn": 3,
+   "prompt_tokens": 2331,
+   "cached_tokens": 0,
+   "completion_tokens": 32,
+   "ttft_ms": 2112.5,
+   "error": null
+  },
+  {
+   "conversation": 0,
+   "turn": 4,
+   "prompt_tokens": 2436,
+   "cached_tokens": 0,
+   "completion_tokens": 32,
+   "ttft_ms": 2221.0,
+   "error": null
+  },
+  {
+   "conversation": 1,
+   "turn": 1,
+   "prompt_tokens": 2121,
+   "cached_tokens": 0,
+   "completion_tokens": 32,
+   "ttft_ms": 1923.0,
+   "error": null
+  },
+  {
+   "conversation": 1,
+   "turn": 2,
+   "prompt_tokens": 2226,
+   "cached_tokens": 0,
+   "completion_tokens": 32,
+   "ttft_ms": 2031.7,
+   "error": null
+  },
+  {
+   "conversation": 1,
+   "turn": 3,
+   "prompt_tokens": 2331,
+   "cached_tokens": 0,
+   "completion_tokens": 32,
+   "ttft_ms": 2137.0,
+   "error": null
+  },
+  {
+   "conversation": 1,
+   "turn": 4,
+   "prompt_tokens": 2436,
+   "cached_tokens": 0,
+   "completion_tokens": 32,
+   "ttft_ms": 2231.9,
+   "error": null
+  }
+ ],
+ "stats": {
+  "block_size": 32,
+  "blocks": 256,
+  "budget_bytes": 239143780352,
+  "budget_held_bytes": 5306489392,
+  "cached_blocks": 162,
+  "cached_tokens": 0,
+  "fitted_steps": 0,
+  "held_blocks": 0,
+  "mlx_active_bytes": 5377098236,
+  "mlx_cache_bytes": 11946012,
+  "mlx_peak_bytes": 5546629684,
+  "pool_bytes": 268435456,
+  "preempted": 0,
+  "prompt_token_bytes": 264480,
+  "running": 0,
+  "snapshot_bytes": 0,
+  "snapshots": 0,
+  "step_bytes": 101560612,
+  "steps": 321,
+  "waiting": 0
+ }
+}

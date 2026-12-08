@@ -1,0 +1,7 @@
+loaded in 0.9 s
+chinese: 24 prompt tokens; first token 100 (reference 100); 20 highest scores within 0.5312 (the reference's own spread 0.6562); 2 of 32 tokens agree, then a tie; 0.40 s; DIFFERENT
+  token 2: the reference's scores for its 108 and our 107 are 24.6250 and 24.5000 (a step is 0.125); ours 24.6250 and 24.6250
+  ours:      [100, 45518, 107, 818, 8098, 12090, 529, 5818, 568, 237839, 238179, 769, 107, 19765, 23974, 568, 237589, 76911, 769, 107, 185453, 236786, 37016, 625, 236761, 108, 140, 236829, 139, 236829, 3689, 563]
+  reference: [100, 45518, 108, 236829, 139, 47589, 236787, 669, 8098, 12090, 568, 237839, 238179, 769, 107, 236829, 139, 52240, 236787, 82983, 1806, 23974, 568, 237105, 237589, 76911, 33390, 769, 107, 236829, 139, 28040]
+english: 27 prompt tokens; first token 100 (reference 100); 20 highest scores within 0.0391 (the reference's own spread 1.2500); 32 of 32 tokens agree; 0.35 s; ok
+list: 31 prompt tokens; first token 100 (reference 100); 20 highest scores within 0.0312 (the reference's own spread 0.6719); 32 of 32 tokens agree; 0.36 s; ok
