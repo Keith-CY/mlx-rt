@@ -1,0 +1,2314 @@
+{
+  "mlx_version": "0.32.5",
+  "cases": [
+    {
+      "name": "masked_scatter",
+      "op": "masked_scatter",
+      "dtype": "float32",
+      "params": {}
+    },
+    {
+      "name": "masked_scatter_rows",
+      "op": "masked_scatter",
+      "dtype": "float32",
+      "params": {}
+    },
+    {
+      "name": "masked_scatter_scalar",
+      "op": "masked_scatter",
+      "dtype": "int32",
+      "params": {}
+    },
+    {
+      "name": "slice_dynamic_one_axis",
+      "op": "slice_dynamic",
+      "dtype": "float32",
+      "params": {
+        "axes": [
+          1
+        ],
+        "slice_size": [
+          3,
+          3,
+          4
+        ]
+      }
+    },
+    {
+      "name": "slice_dynamic_two_axes",
+      "op": "slice_dynamic",
+      "dtype": "float32",
+      "params": {
+        "axes": [
+          0,
+          1
+        ],
+        "slice_size": [
+          2,
+          2,
+          4
+        ]
+      }
+    },
+    {
+      "name": "slice_dynamic_last_axis",
+      "op": "slice_dynamic",
+      "dtype": "float32",
+      "params": {
+        "axes": [
+          -1
+        ],
+        "slice_size": [
+          3,
+          6,
+          2
+        ]
+      }
+    },
+    {
+      "name": "slice_update_dynamic_one_axis",
+      "op": "slice_update_dynamic",
+      "dtype": "float32",
+      "params": {
+        "axes": [
+          1
+        ]
+      }
+    },
+    {
+      "name": "slice_update_dynamic_two_axes",
+      "op": "slice_update_dynamic",
+      "dtype": "float32",
+      "params": {
+        "axes": [
+          0,
+          2
+        ]
+      }
+    },
+    {
+      "name": "slice_update_dynamic_fewer_dims",
+      "op": "slice_update_dynamic",
+      "dtype": "float32",
+      "params": {
+        "axes": [
+          1
+        ]
+      }
+    },
+    {
+      "name": "slice_update_add",
+      "op": "slice_update_with",
+      "dtype": "float32",
+      "params": {
+        "fn": "add",
+        "start": [
+          1,
+          0
+        ],
+        "stop": [
+          3,
+          6
+        ],
+        "step": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "name": "slice_update_prod",
+      "op": "slice_update_with",
+      "dtype": "float32",
+      "params": {
+        "fn": "prod",
+        "start": [
+          1,
+          0
+        ],
+        "stop": [
+          3,
+          6
+        ],
+        "step": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "name": "slice_update_max",
+      "op": "slice_update_with",
+      "dtype": "float32",
+      "params": {
+        "fn": "max",
+        "start": [
+          1,
+          0
+        ],
+        "stop": [
+          3,
+          6
+        ],
+        "step": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "name": "slice_update_min",
+      "op": "slice_update_with",
+      "dtype": "float32",
+      "params": {
+        "fn": "min",
+        "start": [
+          1,
+          0
+        ],
+        "stop": [
+          3,
+          6
+        ],
+        "step": [
+          1,
+          2
+        ]
+      }
+    },
+    {
+      "name": "roll_flat",
+      "op": "roll",
+      "dtype": "float32",
+      "params": {
+        "shifts": [
+          7
+        ],
+        "axes": null
+      }
+    },
+    {
+      "name": "roll_axis",
+      "op": "roll",
+      "dtype": "float32",
+      "params": {
+        "shifts": [
+          -2
+        ],
+        "axes": [
+          1
+        ]
+      }
+    },
+    {
+      "name": "roll_axes",
+      "op": "roll",
+      "dtype": "float32",
+      "params": {
+        "shifts": [
+          1,
+          -3
+        ],
+        "axes": [
+          0,
+          2
+        ]
+      }
+    },
+    {
+      "name": "diag_of_vector",
+      "op": "diag",
+      "dtype": "float32",
+      "params": {
+        "k": 1
+      }
+    },
+    {
+      "name": "diag_of_matrix",
+      "op": "diag",
+      "dtype": "float32",
+      "params": {
+        "k": -1
+      }
+    },
+    {
+      "name": "diagonal_above",
+      "op": "diagonal",
+      "dtype": "float32",
+      "params": {
+        "offset": 1,
+        "axis1": 0,
+        "axis2": 2
+      }
+    },
+    {
+      "name": "diagonal_main",
+      "op": "diagonal",
+      "dtype": "float32",
+      "params": {
+        "offset": 0,
+        "axis1": 1,
+        "axis2": 2
+      }
+    },
+    {
+      "name": "unstack",
+      "op": "unstack",
+      "dtype": "float32",
+      "params": {
+        "axis": 1,
+        "count": 4
+      }
+    },
+    {
+      "name": "broadcast_arrays",
+      "op": "broadcast_arrays",
+      "dtype": "float32",
+      "params": {
+        "count": 3
+      }
+    },
+    {
+      "name": "atleast_rank_0",
+      "op": "atleast",
+      "dtype": "float32",
+      "params": {}
+    },
+    {
+      "name": "atleast_rank_1",
+      "op": "atleast",
+      "dtype": "float32",
+      "params": {}
+    },
+    {
+      "name": "atleast_rank_2",
+      "op": "atleast",
+      "dtype": "float32",
+      "params": {}
+    },
+    {
+      "name": "atleast_rank_3",
+      "op": "atleast",
+      "dtype": "float32",
+      "params": {}
+    },
+    {
+      "name": "unary_log1p",
+      "op": "unary",
+      "dtype": "float32",
+      "params": {
+        "fn": "log1p"
+      }
+    },
+    {
+      "name": "unary_log2",
+      "op": "unary",
+      "dtype": "float32",
+      "params": {
+        "fn": "log2"
+      }
+    },
+    {
+      "name": "unary_log10",
+      "op": "unary",
+      "dtype": "float32",
+      "params": {
+        "fn": "log10"
+      }
+    },
+    {
+      "name": "unary_expm1",
+      "op": "unary",
+      "dtype": "float32",
+      "params": {
+        "fn": "expm1"
+      }
+    },
+    {
+      "name": "unary_sign",
+      "op": "unary",
+      "dtype": "float32",
+      "params": {
+        "fn": "sign"
+      }
+    },
+    {
+      "name": "unary_reciprocal",
+      "op": "unary",
+      "dtype": "float32",
+      "params": {
+        "fn": "reciprocal"
+      }
+    },
+    {
+      "name": "unary_trunc",
+      "op": "unary",
+      "dtype": "float32",
+      "params": {
+        "fn": "trunc"
+      }
+    },
+    {
+      "name": "unary_tan",
+      "op": "unary",
+      "dtype": "float32",
+      "params": {
+        "fn": "tan"
+      }
+    },
+    {
+      "name": "unary_sinh",
+      "op": "unary",
+      "dtype": "float32",
+      "params": {
+        "fn": "sinh"
+      }
+    },
+    {
+      "name": "unary_cosh",
+      "op": "unary",
+      "dtype": "float32",
+      "params": {
+        "fn": "cosh"
+      }
+    },
+    {
+      "name": "unary_arcsin",
+      "op": "unary",
+      "dtype": "float32",
+      "params": {
+        "fn": "arcsin"
+      }
+    },
+    {
+      "name": "unary_arccos",
+      "op": "unary",
+      "dtype": "float32",
+      "params": {
+        "fn": "arccos"
+      }
+    },
+    {
+      "name": "unary_arctan",
+      "op": "unary",
+      "dtype": "float32",
+      "params": {
+        "fn": "arctan"
+      }
+    },
+    {
+      "name": "unary_arcsinh",
+      "op": "unary",
+      "dtype": "float32",
+      "params": {
+        "fn": "arcsinh"
+      }
+    },
+    {
+      "name": "unary_arccosh",
+      "op": "unary",
+      "dtype": "float32",
+      "params": {
+        "fn": "arccosh"
+      }
+    },
+    {
+      "name": "unary_arctanh",
+      "op": "unary",
+      "dtype": "float32",
+      "params": {
+        "fn": "arctanh"
+      }
+    },
+    {
+      "name": "unary_erfinv",
+      "op": "unary",
+      "dtype": "float32",
+      "params": {
+        "fn": "erfinv"
+      }
+    },
+    {
+      "name": "unary_log1p_small",
+      "op": "unary",
+      "dtype": "float32",
+      "params": {
+        "fn": "log1p"
+      }
+    },
+    {
+      "name": "unary_expm1_small",
+      "op": "unary",
+      "dtype": "float32",
+      "params": {
+        "fn": "expm1"
+      }
+    },
+    {
+      "name": "unary_sinh_float16",
+      "op": "unary",
+      "dtype": "float16",
+      "params": {
+        "fn": "sinh"
+      }
+    },
+    {
+      "name": "unary_sign_int32",
+      "op": "unary",
+      "dtype": "int32",
+      "params": {
+        "fn": "sign"
+      }
+    },
+    {
+      "name": "arctan2",
+      "op": "binary",
+      "dtype": "float32",
+      "params": {
+        "fn": "arctan2"
+      }
+    },
+    {
+      "name": "logical_xor",
+      "op": "binary",
+      "dtype": "bool",
+      "params": {
+        "fn": "logical_xor"
+      }
+    },
+    {
+      "name": "special_isfinite",
+      "op": "special",
+      "dtype": "float32",
+      "params": {
+        "fn": "isfinite"
+      }
+    },
+    {
+      "name": "special_isposinf",
+      "op": "special",
+      "dtype": "float32",
+      "params": {
+        "fn": "isposinf"
+      }
+    },
+    {
+      "name": "special_isneginf",
+      "op": "special",
+      "dtype": "float32",
+      "params": {
+        "fn": "isneginf"
+      }
+    },
+    {
+      "name": "isclose_default",
+      "op": "isclose",
+      "dtype": "float32",
+      "params": {
+        "rtol": 1e-05,
+        "atol": 1e-08,
+        "equal_nan": false
+      }
+    },
+    {
+      "name": "isclose_loose",
+      "op": "isclose",
+      "dtype": "float32",
+      "params": {
+        "rtol": 0.01,
+        "atol": 0.001,
+        "equal_nan": true
+      }
+    },
+    {
+      "name": "isclose_all_close",
+      "op": "isclose",
+      "dtype": "float32",
+      "params": {
+        "rtol": 0.01,
+        "atol": 0.0,
+        "equal_nan": false
+      }
+    },
+    {
+      "name": "array_equal_same",
+      "op": "array_equal",
+      "dtype": "float32",
+      "params": {}
+    },
+    {
+      "name": "array_equal_one_differs",
+      "op": "array_equal",
+      "dtype": "float32",
+      "params": {}
+    },
+    {
+      "name": "array_equal_other_shape",
+      "op": "array_equal",
+      "dtype": "float32",
+      "params": {}
+    },
+    {
+      "name": "array_equal_nan",
+      "op": "array_equal",
+      "dtype": "float32",
+      "params": {}
+    },
+    {
+      "name": "divmod_float32",
+      "op": "divmod",
+      "dtype": "float32",
+      "params": {}
+    },
+    {
+      "name": "divmod_int32",
+      "op": "divmod",
+      "dtype": "int32",
+      "params": {}
+    },
+    {
+      "name": "eye_square",
+      "op": "eye",
+      "dtype": "float32",
+      "params": {
+        "n": 4,
+        "m": 4,
+        "k": 0
+      }
+    },
+    {
+      "name": "tri_square",
+      "op": "tri",
+      "dtype": "float32",
+      "params": {
+        "n": 4,
+        "m": 4,
+        "k": 0
+      }
+    },
+    {
+      "name": "eye_wide_above",
+      "op": "eye",
+      "dtype": "float32",
+      "params": {
+        "n": 3,
+        "m": 5,
+        "k": 1
+      }
+    },
+    {
+      "name": "tri_wide_above",
+      "op": "tri",
+      "dtype": "float32",
+      "params": {
+        "n": 3,
+        "m": 5,
+        "k": 1
+      }
+    },
+    {
+      "name": "eye_tall_below",
+      "op": "eye",
+      "dtype": "int32",
+      "params": {
+        "n": 5,
+        "m": 3,
+        "k": -2
+      }
+    },
+    {
+      "name": "tri_tall_below",
+      "op": "tri",
+      "dtype": "int32",
+      "params": {
+        "n": 5,
+        "m": 3,
+        "k": -2
+      }
+    },
+    {
+      "name": "eye_half",
+      "op": "eye",
+      "dtype": "float16",
+      "params": {
+        "n": 3,
+        "m": 3,
+        "k": 0
+      }
+    },
+    {
+      "name": "tri_half",
+      "op": "tri",
+      "dtype": "float16",
+      "params": {
+        "n": 3,
+        "m": 3,
+        "k": 0
+      }
+    },
+    {
+      "name": "identity",
+      "op": "identity",
+      "dtype": "float32",
+      "params": {
+        "n": 5
+      }
+    },
+    {
+      "name": "linspace_unit",
+      "op": "linspace",
+      "dtype": "float32",
+      "params": {
+        "start": 0.0,
+        "stop": 1.0,
+        "num": 11,
+        "endpoint": true
+      }
+    },
+    {
+      "name": "linspace_down",
+      "op": "linspace",
+      "dtype": "float32",
+      "params": {
+        "start": 3.0,
+        "stop": -2.5,
+        "num": 7,
+        "endpoint": true
+      }
+    },
+    {
+      "name": "linspace_one",
+      "op": "linspace",
+      "dtype": "float32",
+      "params": {
+        "start": 2.0,
+        "stop": 5.0,
+        "num": 1,
+        "endpoint": true
+      }
+    },
+    {
+      "name": "linspace_ints",
+      "op": "linspace",
+      "dtype": "int32",
+      "params": {
+        "start": 0.0,
+        "stop": 10.0,
+        "num": 5,
+        "endpoint": true
+      }
+    },
+    {
+      "name": "linspace_half",
+      "op": "linspace",
+      "dtype": "float16",
+      "params": {
+        "start": -1.0,
+        "stop": 1.0,
+        "num": 9,
+        "endpoint": true
+      }
+    },
+    {
+      "name": "linspace_open",
+      "op": "linspace",
+      "dtype": "float32",
+      "params": {
+        "start": 0.0,
+        "stop": 1.0,
+        "num": 7,
+        "endpoint": false
+      }
+    },
+    {
+      "name": "meshgrid_xy",
+      "op": "meshgrid",
+      "dtype": "float32",
+      "params": {
+        "sparse": false,
+        "indexing": "xy"
+      }
+    },
+    {
+      "name": "meshgrid_ij",
+      "op": "meshgrid",
+      "dtype": "float32",
+      "params": {
+        "sparse": false,
+        "indexing": "ij"
+      }
+    },
+    {
+      "name": "meshgrid_xy_sparse",
+      "op": "meshgrid",
+      "dtype": "float32",
+      "params": {
+        "sparse": true,
+        "indexing": "xy"
+      }
+    },
+    {
+      "name": "meshgrid_ij_sparse",
+      "op": "meshgrid",
+      "dtype": "float32",
+      "params": {
+        "sparse": true,
+        "indexing": "ij"
+      }
+    },
+    {
+      "name": "like_float16",
+      "op": "like",
+      "dtype": "float16",
+      "params": {}
+    },
+    {
+      "name": "like_int32",
+      "op": "like",
+      "dtype": "int32",
+      "params": {}
+    },
+    {
+      "name": "cumprod_axis_1",
+      "op": "scan",
+      "dtype": "float32",
+      "params": {
+        "fn": "cumprod",
+        "axis": 1,
+        "reverse": false,
+        "inclusive": true
+      }
+    },
+    {
+      "name": "cumprod_axis_0_reverse",
+      "op": "scan",
+      "dtype": "float32",
+      "params": {
+        "fn": "cumprod",
+        "axis": 0,
+        "reverse": true,
+        "inclusive": true
+      }
+    },
+    {
+      "name": "cumprod_axis_1_exclusive",
+      "op": "scan",
+      "dtype": "float32",
+      "params": {
+        "fn": "cumprod",
+        "axis": -1,
+        "reverse": false,
+        "inclusive": false
+      }
+    },
+    {
+      "name": "cummax_axis_1",
+      "op": "scan",
+      "dtype": "float32",
+      "params": {
+        "fn": "cummax",
+        "axis": 1,
+        "reverse": false,
+        "inclusive": true
+      }
+    },
+    {
+      "name": "cummax_axis_0_reverse",
+      "op": "scan",
+      "dtype": "float32",
+      "params": {
+        "fn": "cummax",
+        "axis": 0,
+        "reverse": true,
+        "inclusive": true
+      }
+    },
+    {
+      "name": "cummax_axis_1_exclusive",
+      "op": "scan",
+      "dtype": "float32",
+      "params": {
+        "fn": "cummax",
+        "axis": -1,
+        "reverse": false,
+        "inclusive": false
+      }
+    },
+    {
+      "name": "cummin_axis_1",
+      "op": "scan",
+      "dtype": "float32",
+      "params": {
+        "fn": "cummin",
+        "axis": 1,
+        "reverse": false,
+        "inclusive": true
+      }
+    },
+    {
+      "name": "cummin_axis_0_reverse",
+      "op": "scan",
+      "dtype": "float32",
+      "params": {
+        "fn": "cummin",
+        "axis": 0,
+        "reverse": true,
+        "inclusive": true
+      }
+    },
+    {
+      "name": "cummin_axis_1_exclusive",
+      "op": "scan",
+      "dtype": "float32",
+      "params": {
+        "fn": "cummin",
+        "axis": -1,
+        "reverse": false,
+        "inclusive": false
+      }
+    },
+    {
+      "name": "logcumsumexp_axis_1",
+      "op": "scan",
+      "dtype": "float32",
+      "params": {
+        "fn": "logcumsumexp",
+        "axis": 1,
+        "reverse": false,
+        "inclusive": true
+      }
+    },
+    {
+      "name": "logcumsumexp_axis_0_reverse",
+      "op": "scan",
+      "dtype": "float32",
+      "params": {
+        "fn": "logcumsumexp",
+        "axis": 0,
+        "reverse": true,
+        "inclusive": true
+      }
+    },
+    {
+      "name": "logcumsumexp_axis_1_exclusive",
+      "op": "scan",
+      "dtype": "float32",
+      "params": {
+        "fn": "logcumsumexp",
+        "axis": -1,
+        "reverse": false,
+        "inclusive": false
+      }
+    },
+    {
+      "name": "cumprod_int32",
+      "op": "scan",
+      "dtype": "int32",
+      "params": {
+        "fn": "cumprod",
+        "axis": 1,
+        "reverse": false,
+        "inclusive": true
+      }
+    },
+    {
+      "name": "median_all",
+      "op": "median",
+      "dtype": "float32",
+      "params": {
+        "axes": null,
+        "keep_dims": false
+      }
+    },
+    {
+      "name": "median_axis_1",
+      "op": "median",
+      "dtype": "float32",
+      "params": {
+        "axes": [
+          1
+        ],
+        "keep_dims": false
+      }
+    },
+    {
+      "name": "median_axis_2_keep",
+      "op": "median",
+      "dtype": "float32",
+      "params": {
+        "axes": [
+          2
+        ],
+        "keep_dims": true
+      }
+    },
+    {
+      "name": "median_axes_0_2",
+      "op": "median",
+      "dtype": "float32",
+      "params": {
+        "axes": [
+          0,
+          2
+        ],
+        "keep_dims": false
+      }
+    },
+    {
+      "name": "median_even_axis_1",
+      "op": "median",
+      "dtype": "float32",
+      "params": {
+        "axes": [
+          1
+        ],
+        "keep_dims": false
+      }
+    },
+    {
+      "name": "median_even_all",
+      "op": "median",
+      "dtype": "float32",
+      "params": {
+        "axes": null,
+        "keep_dims": true
+      }
+    },
+    {
+      "name": "median_int32",
+      "op": "median",
+      "dtype": "int32",
+      "params": {
+        "axes": [
+          1
+        ],
+        "keep_dims": false
+      }
+    },
+    {
+      "name": "median_nan",
+      "op": "median_nan",
+      "dtype": "float32",
+      "params": {}
+    },
+    {
+      "name": "count_nonzero_all",
+      "op": "count_nonzero",
+      "dtype": "float32",
+      "params": {
+        "axes": null,
+        "keep_dims": false
+      }
+    },
+    {
+      "name": "count_nonzero_axis_1",
+      "op": "count_nonzero",
+      "dtype": "float32",
+      "params": {
+        "axes": [
+          1
+        ],
+        "keep_dims": true
+      }
+    },
+    {
+      "name": "count_nonzero_axes_0_2",
+      "op": "count_nonzero",
+      "dtype": "float32",
+      "params": {
+        "axes": [
+          0,
+          2
+        ],
+        "keep_dims": false
+      }
+    },
+    {
+      "name": "diff_first",
+      "op": "diff",
+      "dtype": "float32",
+      "params": {
+        "n": 1,
+        "axis": -1
+      }
+    },
+    {
+      "name": "diff_second_axis_0",
+      "op": "diff",
+      "dtype": "float32",
+      "params": {
+        "n": 2,
+        "axis": 0
+      }
+    },
+    {
+      "name": "diff_none",
+      "op": "diff",
+      "dtype": "float32",
+      "params": {
+        "n": 0,
+        "axis": 1
+      }
+    },
+    {
+      "name": "diff_int32",
+      "op": "diff",
+      "dtype": "int32",
+      "params": {
+        "n": 1,
+        "axis": 1
+      }
+    },
+    {
+      "name": "trace_matrix",
+      "op": "trace",
+      "dtype": "float32",
+      "params": {
+        "offset": 0,
+        "axis1": 0,
+        "axis2": 1
+      }
+    },
+    {
+      "name": "trace_above",
+      "op": "trace",
+      "dtype": "float32",
+      "params": {
+        "offset": 1,
+        "axis1": 0,
+        "axis2": 1
+      }
+    },
+    {
+      "name": "trace_last_two",
+      "op": "trace",
+      "dtype": "float32",
+      "params": {
+        "offset": -1,
+        "axis1": 1,
+        "axis2": 2
+      }
+    },
+    {
+      "name": "trace_int32",
+      "op": "trace",
+      "dtype": "int32",
+      "params": {
+        "offset": 0,
+        "axis1": 0,
+        "axis2": 1
+      }
+    },
+    {
+      "name": "searchsorted_left",
+      "op": "searchsorted",
+      "dtype": "float32",
+      "params": {
+        "right": false
+      }
+    },
+    {
+      "name": "searchsorted_right",
+      "op": "searchsorted",
+      "dtype": "float32",
+      "params": {
+        "right": true
+      }
+    },
+    {
+      "name": "searchsorted_cdf",
+      "op": "searchsorted",
+      "dtype": "float32",
+      "params": {
+        "right": true
+      }
+    },
+    {
+      "name": "unique_exact",
+      "op": "unique",
+      "dtype": "int32",
+      "params": {
+        "size": 6
+      }
+    },
+    {
+      "name": "unique_padded",
+      "op": "unique",
+      "dtype": "int32",
+      "params": {
+        "size": 9
+      }
+    },
+    {
+      "name": "unique_padded_fill",
+      "op": "unique",
+      "dtype": "int32",
+      "params": {
+        "size": 9
+      }
+    },
+    {
+      "name": "unique_cut",
+      "op": "unique",
+      "dtype": "int32",
+      "params": {
+        "size": 4
+      }
+    },
+    {
+      "name": "unique_float32",
+      "op": "unique",
+      "dtype": "float32",
+      "params": {
+        "size": 12
+      }
+    },
+    {
+      "name": "tensordot_two",
+      "op": "tensordot",
+      "dtype": "float32",
+      "params": {
+        "axes": 2
+      }
+    },
+    {
+      "name": "tensordot_one",
+      "op": "tensordot",
+      "dtype": "float32",
+      "params": {
+        "axes": 1
+      }
+    },
+    {
+      "name": "tensordot_none",
+      "op": "tensordot",
+      "dtype": "float32",
+      "params": {
+        "axes": 0
+      }
+    },
+    {
+      "name": "tensordot_axes",
+      "op": "tensordot_axes",
+      "dtype": "float32",
+      "params": {
+        "axes_a": [
+          0,
+          2
+        ],
+        "axes_b": [
+          1,
+          0
+        ]
+      }
+    },
+    {
+      "name": "outer",
+      "op": "outer",
+      "dtype": "float32",
+      "params": {}
+    },
+    {
+      "name": "outer_flattened",
+      "op": "outer",
+      "dtype": "float32",
+      "params": {}
+    },
+    {
+      "name": "inner_vectors",
+      "op": "inner",
+      "dtype": "float32",
+      "params": {}
+    },
+    {
+      "name": "inner_batched",
+      "op": "inner",
+      "dtype": "float32",
+      "params": {}
+    },
+    {
+      "name": "vecdot_axis_1",
+      "op": "vecdot",
+      "dtype": "float32",
+      "params": {
+        "axis": 1
+      }
+    },
+    {
+      "name": "vecdot_last",
+      "op": "vecdot",
+      "dtype": "float32",
+      "params": {
+        "axis": -1
+      }
+    },
+    {
+      "name": "addmm",
+      "op": "addmm",
+      "dtype": "float32",
+      "params": {
+        "alpha": 1.0,
+        "beta": 1.0
+      }
+    },
+    {
+      "name": "addmm_scaled",
+      "op": "addmm",
+      "dtype": "float32",
+      "params": {
+        "alpha": 0.5,
+        "beta": -2.0
+      }
+    },
+    {
+      "name": "addmm_float16",
+      "op": "addmm",
+      "dtype": "float16",
+      "params": {
+        "alpha": 1.0,
+        "beta": 1.0
+      }
+    },
+    {
+      "name": "kron",
+      "op": "kron",
+      "dtype": "float32",
+      "params": {}
+    },
+    {
+      "name": "kron_ranks",
+      "op": "kron",
+      "dtype": "float32",
+      "params": {}
+    },
+    {
+      "name": "qqmm_nvfp4",
+      "op": "qqmm",
+      "dtype": "float32",
+      "params": {
+        "mode": "nvfp4",
+        "global": false
+      }
+    },
+    {
+      "name": "qqmm_mxfp4",
+      "op": "qqmm",
+      "dtype": "float32",
+      "params": {
+        "mode": "mxfp4",
+        "global": false
+      }
+    },
+    {
+      "name": "qqmm_mxfp8",
+      "op": "qqmm",
+      "dtype": "float32",
+      "params": {
+        "mode": "mxfp8",
+        "global": false
+      }
+    },
+    {
+      "name": "qqmm_nvfp4_global",
+      "op": "qqmm",
+      "dtype": "float32",
+      "params": {
+        "mode": "nvfp4",
+        "global": true
+      }
+    },
+    {
+      "name": "gather_qqmm_nvfp4",
+      "op": "gather_qqmm",
+      "dtype": "float32",
+      "params": {
+        "mode": "nvfp4",
+        "sorted": false
+      }
+    },
+    {
+      "name": "gather_qqmm_nvfp4_sorted",
+      "op": "gather_qqmm",
+      "dtype": "float32",
+      "params": {
+        "mode": "nvfp4",
+        "sorted": true
+      }
+    },
+    {
+      "name": "gather_qqmm_mxfp8",
+      "op": "gather_qqmm",
+      "dtype": "float32",
+      "params": {
+        "mode": "mxfp8",
+        "sorted": false
+      }
+    },
+    {
+      "name": "gather_qqmm_mxfp8_sorted",
+      "op": "gather_qqmm",
+      "dtype": "float32",
+      "params": {
+        "mode": "mxfp8",
+        "sorted": true
+      }
+    },
+    {
+      "name": "gumbel_float32",
+      "op": "gumbel",
+      "dtype": "float32",
+      "params": {
+        "seed": 81,
+        "shape": [
+          4,
+          5
+        ]
+      }
+    },
+    {
+      "name": "truncated_normal_float32",
+      "op": "truncated_normal",
+      "dtype": "float32",
+      "params": {
+        "seed": 82,
+        "shape": [
+          6,
+          5
+        ],
+        "lower": -0.5,
+        "upper": 1.5
+      }
+    },
+    {
+      "name": "gumbel_float16",
+      "op": "gumbel",
+      "dtype": "float16",
+      "params": {
+        "seed": 83,
+        "shape": [
+          4,
+          5
+        ]
+      }
+    },
+    {
+      "name": "truncated_normal_float16",
+      "op": "truncated_normal",
+      "dtype": "float16",
+      "params": {
+        "seed": 84,
+        "shape": [
+          6,
+          5
+        ],
+        "lower": -0.5,
+        "upper": 1.5
+      }
+    },
+    {
+      "name": "bernoulli",
+      "op": "bernoulli",
+      "dtype": "bool",
+      "params": {
+        "seed": 85,
+        "shape": [
+          8,
+          8
+        ],
+        "p": 0.3
+      }
+    },
+    {
+      "name": "bernoulli_each",
+      "op": "bernoulli_each",
+      "dtype": "bool",
+      "params": {
+        "seed": 86
+      }
+    },
+    {
+      "name": "randint_int32",
+      "op": "randint",
+      "dtype": "int32",
+      "params": {
+        "seed": 88,
+        "shape": [
+          6,
+          7
+        ],
+        "low": -5,
+        "high": 20
+      }
+    },
+    {
+      "name": "randint_uint8",
+      "op": "randint",
+      "dtype": "uint8",
+      "params": {
+        "seed": 89,
+        "shape": [
+          6,
+          7
+        ],
+        "low": 0,
+        "high": 200
+      }
+    },
+    {
+      "name": "randint_int64",
+      "op": "randint",
+      "dtype": "int64",
+      "params": {
+        "seed": 90,
+        "shape": [
+          6,
+          7
+        ],
+        "low": 0,
+        "high": 50000
+      }
+    },
+    {
+      "name": "permutation",
+      "op": "permutation",
+      "dtype": "uint32",
+      "params": {
+        "seed": 91,
+        "count": 24
+      }
+    },
+    {
+      "name": "shuffle_axis_0",
+      "op": "shuffle",
+      "dtype": "float32",
+      "params": {
+        "seed": 92,
+        "axis": 0
+      }
+    },
+    {
+      "name": "shuffle_axis_1",
+      "op": "shuffle",
+      "dtype": "float32",
+      "params": {
+        "seed": 92,
+        "axis": 1
+      }
+    },
+    {
+      "name": "relu6_float32",
+      "op": "activation",
+      "dtype": "float32",
+      "params": {
+        "fn": "relu6"
+      }
+    },
+    {
+      "name": "mish_float32",
+      "op": "activation",
+      "dtype": "float32",
+      "params": {
+        "fn": "mish"
+      }
+    },
+    {
+      "name": "hardswish_float32",
+      "op": "activation",
+      "dtype": "float32",
+      "params": {
+        "fn": "hardswish"
+      }
+    },
+    {
+      "name": "selu_float32",
+      "op": "activation",
+      "dtype": "float32",
+      "params": {
+        "fn": "selu"
+      }
+    },
+    {
+      "name": "log_sigmoid_float32",
+      "op": "activation",
+      "dtype": "float32",
+      "params": {
+        "fn": "log_sigmoid"
+      }
+    },
+    {
+      "name": "softsign_float32",
+      "op": "activation",
+      "dtype": "float32",
+      "params": {
+        "fn": "softsign"
+      }
+    },
+    {
+      "name": "relu6_float16",
+      "op": "activation",
+      "dtype": "float16",
+      "params": {
+        "fn": "relu6"
+      }
+    },
+    {
+      "name": "mish_float16",
+      "op": "activation",
+      "dtype": "float16",
+      "params": {
+        "fn": "mish"
+      }
+    },
+    {
+      "name": "hardswish_float16",
+      "op": "activation",
+      "dtype": "float16",
+      "params": {
+        "fn": "hardswish"
+      }
+    },
+    {
+      "name": "selu_float16",
+      "op": "activation",
+      "dtype": "float16",
+      "params": {
+        "fn": "selu"
+      }
+    },
+    {
+      "name": "log_sigmoid_float16",
+      "op": "activation",
+      "dtype": "float16",
+      "params": {
+        "fn": "log_sigmoid"
+      }
+    },
+    {
+      "name": "softsign_float16",
+      "op": "activation",
+      "dtype": "float16",
+      "params": {
+        "fn": "softsign"
+      }
+    },
+    {
+      "name": "relu6_bfloat16",
+      "op": "activation",
+      "dtype": "bfloat16",
+      "params": {
+        "fn": "relu6"
+      }
+    },
+    {
+      "name": "mish_bfloat16",
+      "op": "activation",
+      "dtype": "bfloat16",
+      "params": {
+        "fn": "mish"
+      }
+    },
+    {
+      "name": "hardswish_bfloat16",
+      "op": "activation",
+      "dtype": "bfloat16",
+      "params": {
+        "fn": "hardswish"
+      }
+    },
+    {
+      "name": "selu_bfloat16",
+      "op": "activation",
+      "dtype": "bfloat16",
+      "params": {
+        "fn": "selu"
+      }
+    },
+    {
+      "name": "log_sigmoid_bfloat16",
+      "op": "activation",
+      "dtype": "bfloat16",
+      "params": {
+        "fn": "log_sigmoid"
+      }
+    },
+    {
+      "name": "softsign_bfloat16",
+      "op": "activation",
+      "dtype": "bfloat16",
+      "params": {
+        "fn": "softsign"
+      }
+    },
+    {
+      "name": "leaky_relu_0.01_float32",
+      "op": "activation_with",
+      "dtype": "float32",
+      "params": {
+        "fn": "leaky_relu",
+        "number": 0.01
+      }
+    },
+    {
+      "name": "leaky_relu_0.2_float32",
+      "op": "activation_with",
+      "dtype": "float32",
+      "params": {
+        "fn": "leaky_relu",
+        "number": 0.2
+      }
+    },
+    {
+      "name": "elu_1.0_float32",
+      "op": "activation_with",
+      "dtype": "float32",
+      "params": {
+        "fn": "elu",
+        "number": 1.0
+      }
+    },
+    {
+      "name": "elu_0.7_float32",
+      "op": "activation_with",
+      "dtype": "float32",
+      "params": {
+        "fn": "elu",
+        "number": 0.7
+      }
+    },
+    {
+      "name": "celu_1.0_float32",
+      "op": "activation_with",
+      "dtype": "float32",
+      "params": {
+        "fn": "celu",
+        "number": 1.0
+      }
+    },
+    {
+      "name": "celu_1.6_float32",
+      "op": "activation_with",
+      "dtype": "float32",
+      "params": {
+        "fn": "celu",
+        "number": 1.6
+      }
+    },
+    {
+      "name": "softshrink_0.5_float32",
+      "op": "activation_with",
+      "dtype": "float32",
+      "params": {
+        "fn": "softshrink",
+        "number": 0.5
+      }
+    },
+    {
+      "name": "softshrink_1.25_float32",
+      "op": "activation_with",
+      "dtype": "float32",
+      "params": {
+        "fn": "softshrink",
+        "number": 1.25
+      }
+    },
+    {
+      "name": "hard_shrink_0.5_float32",
+      "op": "activation_with",
+      "dtype": "float32",
+      "params": {
+        "fn": "hard_shrink",
+        "number": 0.5
+      }
+    },
+    {
+      "name": "hard_shrink_2.0_float32",
+      "op": "activation_with",
+      "dtype": "float32",
+      "params": {
+        "fn": "hard_shrink",
+        "number": 2.0
+      }
+    },
+    {
+      "name": "step_0.0_float32",
+      "op": "activation_with",
+      "dtype": "float32",
+      "params": {
+        "fn": "step",
+        "number": 0.0
+      }
+    },
+    {
+      "name": "step_1.5_float32",
+      "op": "activation_with",
+      "dtype": "float32",
+      "params": {
+        "fn": "step",
+        "number": 1.5
+      }
+    },
+    {
+      "name": "hard_tanh_float32",
+      "op": "hard_tanh",
+      "dtype": "float32",
+      "params": {
+        "min_val": -1.0,
+        "max_val": 2.5
+      }
+    },
+    {
+      "name": "log_softmax_axis_1_float32",
+      "op": "along_axis",
+      "dtype": "float32",
+      "params": {
+        "fn": "log_softmax",
+        "axis": -1
+      }
+    },
+    {
+      "name": "softmin_axis_1_float32",
+      "op": "along_axis",
+      "dtype": "float32",
+      "params": {
+        "fn": "softmin",
+        "axis": -1
+      }
+    },
+    {
+      "name": "log_softmax_axis_0_float32",
+      "op": "along_axis",
+      "dtype": "float32",
+      "params": {
+        "fn": "log_softmax",
+        "axis": 0
+      }
+    },
+    {
+      "name": "softmin_axis_0_float32",
+      "op": "along_axis",
+      "dtype": "float32",
+      "params": {
+        "fn": "softmin",
+        "axis": 0
+      }
+    },
+    {
+      "name": "leaky_relu_0.01_float16",
+      "op": "activation_with",
+      "dtype": "float16",
+      "params": {
+        "fn": "leaky_relu",
+        "number": 0.01
+      }
+    },
+    {
+      "name": "leaky_relu_0.2_float16",
+      "op": "activation_with",
+      "dtype": "float16",
+      "params": {
+        "fn": "leaky_relu",
+        "number": 0.2
+      }
+    },
+    {
+      "name": "elu_1.0_float16",
+      "op": "activation_with",
+      "dtype": "float16",
+      "params": {
+        "fn": "elu",
+        "number": 1.0
+      }
+    },
+    {
+      "name": "elu_0.7_float16",
+      "op": "activation_with",
+      "dtype": "float16",
+      "params": {
+        "fn": "elu",
+        "number": 0.7
+      }
+    },
+    {
+      "name": "celu_1.0_float16",
+      "op": "activation_with",
+      "dtype": "float16",
+      "params": {
+        "fn": "celu",
+        "number": 1.0
+      }
+    },
+    {
+      "name": "celu_1.6_float16",
+      "op": "activation_with",
+      "dtype": "float16",
+      "params": {
+        "fn": "celu",
+        "number": 1.6
+      }
+    },
+    {
+      "name": "softshrink_0.5_float16",
+      "op": "activation_with",
+      "dtype": "float16",
+      "params": {
+        "fn": "softshrink",
+        "number": 0.5
+      }
+    },
+    {
+      "name": "softshrink_1.25_float16",
+      "op": "activation_with",
+      "dtype": "float16",
+      "params": {
+        "fn": "softshrink",
+        "number": 1.25
+      }
+    },
+    {
+      "name": "hard_shrink_0.5_float16",
+      "op": "activation_with",
+      "dtype": "float16",
+      "params": {
+        "fn": "hard_shrink",
+        "number": 0.5
+      }
+    },
+    {
+      "name": "hard_shrink_2.0_float16",
+      "op": "activation_with",
+      "dtype": "float16",
+      "params": {
+        "fn": "hard_shrink",
+        "number": 2.0
+      }
+    },
+    {
+      "name": "step_0.0_float16",
+      "op": "activation_with",
+      "dtype": "float16",
+      "params": {
+        "fn": "step",
+        "number": 0.0
+      }
+    },
+    {
+      "name": "step_1.5_float16",
+      "op": "activation_with",
+      "dtype": "float16",
+      "params": {
+        "fn": "step",
+        "number": 1.5
+      }
+    },
+    {
+      "name": "hard_tanh_float16",
+      "op": "hard_tanh",
+      "dtype": "float16",
+      "params": {
+        "min_val": -1.0,
+        "max_val": 2.5
+      }
+    },
+    {
+      "name": "log_softmax_axis_1_float16",
+      "op": "along_axis",
+      "dtype": "float16",
+      "params": {
+        "fn": "log_softmax",
+        "axis": -1
+      }
+    },
+    {
+      "name": "softmin_axis_1_float16",
+      "op": "along_axis",
+      "dtype": "float16",
+      "params": {
+        "fn": "softmin",
+        "axis": -1
+      }
+    },
+    {
+      "name": "log_softmax_axis_0_float16",
+      "op": "along_axis",
+      "dtype": "float16",
+      "params": {
+        "fn": "log_softmax",
+        "axis": 0
+      }
+    },
+    {
+      "name": "softmin_axis_0_float16",
+      "op": "along_axis",
+      "dtype": "float16",
+      "params": {
+        "fn": "softmin",
+        "axis": 0
+      }
+    },
+    {
+      "name": "leaky_relu_0.01_bfloat16",
+      "op": "activation_with",
+      "dtype": "bfloat16",
+      "params": {
+        "fn": "leaky_relu",
+        "number": 0.01
+      }
+    },
+    {
+      "name": "leaky_relu_0.2_bfloat16",
+      "op": "activation_with",
+      "dtype": "bfloat16",
+      "params": {
+        "fn": "leaky_relu",
+        "number": 0.2
+      }
+    },
+    {
+      "name": "elu_1.0_bfloat16",
+      "op": "activation_with",
+      "dtype": "bfloat16",
+      "params": {
+        "fn": "elu",
+        "number": 1.0
+      }
+    },
+    {
+      "name": "elu_0.7_bfloat16",
+      "op": "activation_with",
+      "dtype": "bfloat16",
+      "params": {
+        "fn": "elu",
+        "number": 0.7
+      }
+    },
+    {
+      "name": "celu_1.0_bfloat16",
+      "op": "activation_with",
+      "dtype": "bfloat16",
+      "params": {
+        "fn": "celu",
+        "number": 1.0
+      }
+    },
+    {
+      "name": "celu_1.6_bfloat16",
+      "op": "activation_with",
+      "dtype": "bfloat16",
+      "params": {
+        "fn": "celu",
+        "number": 1.6
+      }
+    },
+    {
+      "name": "softshrink_0.5_bfloat16",
+      "op": "activation_with",
+      "dtype": "bfloat16",
+      "params": {
+        "fn": "softshrink",
+        "number": 0.5
+      }
+    },
+    {
+      "name": "softshrink_1.25_bfloat16",
+      "op": "activation_with",
+      "dtype": "bfloat16",
+      "params": {
+        "fn": "softshrink",
+        "number": 1.25
+      }
+    },
+    {
+      "name": "hard_shrink_0.5_bfloat16",
+      "op": "activation_with",
+      "dtype": "bfloat16",
+      "params": {
+        "fn": "hard_shrink",
+        "number": 0.5
+      }
+    },
+    {
+      "name": "hard_shrink_2.0_bfloat16",
+      "op": "activation_with",
+      "dtype": "bfloat16",
+      "params": {
+        "fn": "hard_shrink",
+        "number": 2.0
+      }
+    },
+    {
+      "name": "step_0.0_bfloat16",
+      "op": "activation_with",
+      "dtype": "bfloat16",
+      "params": {
+        "fn": "step",
+        "number": 0.0
+      }
+    },
+    {
+      "name": "step_1.5_bfloat16",
+      "op": "activation_with",
+      "dtype": "bfloat16",
+      "params": {
+        "fn": "step",
+        "number": 1.5
+      }
+    },
+    {
+      "name": "hard_tanh_bfloat16",
+      "op": "hard_tanh",
+      "dtype": "bfloat16",
+      "params": {
+        "min_val": -1.0,
+        "max_val": 2.5
+      }
+    },
+    {
+      "name": "log_softmax_axis_1_bfloat16",
+      "op": "along_axis",
+      "dtype": "bfloat16",
+      "params": {
+        "fn": "log_softmax",
+        "axis": -1
+      }
+    },
+    {
+      "name": "softmin_axis_1_bfloat16",
+      "op": "along_axis",
+      "dtype": "bfloat16",
+      "params": {
+        "fn": "softmin",
+        "axis": -1
+      }
+    },
+    {
+      "name": "log_softmax_axis_0_bfloat16",
+      "op": "along_axis",
+      "dtype": "bfloat16",
+      "params": {
+        "fn": "log_softmax",
+        "axis": 0
+      }
+    },
+    {
+      "name": "softmin_axis_0_bfloat16",
+      "op": "along_axis",
+      "dtype": "bfloat16",
+      "params": {
+        "fn": "softmin",
+        "axis": 0
+      }
+    },
+    {
+      "name": "log_softmax_steep",
+      "op": "along_axis",
+      "dtype": "float32",
+      "params": {
+        "fn": "log_softmax",
+        "axis": -1
+      }
+    },
+    {
+      "name": "relu6_int32",
+      "op": "activation",
+      "dtype": "int32",
+      "params": {
+        "fn": "relu6"
+      }
+    },
+    {
+      "name": "hardswish_int32",
+      "op": "activation",
+      "dtype": "int32",
+      "params": {
+        "fn": "hardswish"
+      }
+    },
+    {
+      "name": "softsign_int32",
+      "op": "activation",
+      "dtype": "int32",
+      "params": {
+        "fn": "softsign"
+      }
+    },
+    {
+      "name": "leaky_relu_int32",
+      "op": "activation_with",
+      "dtype": "int32",
+      "params": {
+        "fn": "leaky_relu",
+        "number": 0.5
+      }
+    },
+    {
+      "name": "prelu_one_float32",
+      "op": "prelu",
+      "dtype": "float32",
+      "params": {}
+    },
+    {
+      "name": "prelu_one_float16",
+      "op": "prelu",
+      "dtype": "float16",
+      "params": {}
+    },
+    {
+      "name": "prelu_one_bfloat16",
+      "op": "prelu",
+      "dtype": "bfloat16",
+      "params": {}
+    },
+    {
+      "name": "prelu_per_channel",
+      "op": "prelu",
+      "dtype": "float32",
+      "params": {}
+    },
+    {
+      "name": "sinusoidal_defaults",
+      "op": "sinusoidal",
+      "dtype": "float32",
+      "params": {
+        "dims": 16,
+        "min_freq": 0.0001,
+        "max_freq": 1.0,
+        "scale": null,
+        "cos_first": false,
+        "full_turns": false
+      }
+    },
+    {
+      "name": "sinusoidal_times",
+      "op": "sinusoidal",
+      "dtype": "float32",
+      "params": {
+        "dims": 32,
+        "min_freq": 0.0001,
+        "max_freq": 1.0,
+        "scale": null,
+        "cos_first": false,
+        "full_turns": false
+      }
+    },
+    {
+      "name": "sinusoidal_two_dims",
+      "op": "sinusoidal",
+      "dtype": "float32",
+      "params": {
+        "dims": 2,
+        "min_freq": 0.0001,
+        "max_freq": 1.0,
+        "scale": null,
+        "cos_first": false,
+        "full_turns": false
+      }
+    },
+    {
+      "name": "sinusoidal_cos_first",
+      "op": "sinusoidal",
+      "dtype": "float32",
+      "params": {
+        "dims": 8,
+        "min_freq": 0.0001,
+        "max_freq": 1.0,
+        "scale": null,
+        "cos_first": true,
+        "full_turns": false
+      }
+    },
+    {
+      "name": "sinusoidal_full_turns",
+      "op": "sinusoidal",
+      "dtype": "float32",
+      "params": {
+        "dims": 8,
+        "min_freq": 0.0001,
+        "max_freq": 1.0,
+        "scale": 1.0,
+        "cos_first": false,
+        "full_turns": true
+      }
+    },
+    {
+      "name": "sinusoidal_frequencies",
+      "op": "sinusoidal",
+      "dtype": "float32",
+      "params": {
+        "dims": 64,
+        "min_freq": 1e-05,
+        "max_freq": 10.0,
+        "scale": 0.25,
+        "cos_first": false,
+        "full_turns": false
+      }
+    },
+    {
+      "name": "sinusoidal_float16_positions",
+      "op": "sinusoidal",
+      "dtype": "float32",
+      "params": {
+        "dims": 8,
+        "min_freq": 0.0001,
+        "max_freq": 1.0,
+        "scale": null,
+        "cos_first": false,
+        "full_turns": false
+      }
+    },
+    {
+      "name": "alibi_eight_heads",
+      "op": "alibi",
+      "dtype": "float32",
+      "params": {
+        "queries": 6,
+        "keys": 6,
+        "heads": 8,
+        "offset": 0
+      }
+    },
+    {
+      "name": "alibi_six_heads",
+      "op": "alibi",
+      "dtype": "float32",
+      "params": {
+        "queries": 5,
+        "keys": 7,
+        "heads": 6,
+        "offset": 0
+      }
+    },
+    {
+      "name": "alibi_one_head",
+      "op": "alibi",
+      "dtype": "float32",
+      "params": {
+        "queries": 4,
+        "keys": 4,
+        "heads": 1,
+        "offset": 0
+      }
+    },
+    {
+      "name": "alibi_offset",
+      "op": "alibi",
+      "dtype": "float32",
+      "params": {
+        "queries": 9,
+        "keys": 9,
+        "heads": 4,
+        "offset": 6
+      }
+    },
+    {
+      "name": "alibi_twelve_heads_float16",
+      "op": "alibi",
+      "dtype": "float16",
+      "params": {
+        "queries": 6,
+        "keys": 6,
+        "heads": 12,
+        "offset": 0
+      }
+    }
+  ]
+}

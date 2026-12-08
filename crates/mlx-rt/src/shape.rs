@@ -16,6 +16,19 @@ type Scatter = unsafe extern "C" fn(
     sys::mlx_stream,
 ) -> i32;
 
+type SliceWrite = unsafe extern "C" fn(
+    *mut sys::mlx_array,
+    sys::mlx_array,
+    sys::mlx_array,
+    *const i32,
+    usize,
+    *const i32,
+    usize,
+    *const i32,
+    usize,
+    sys::mlx_stream,
+) -> i32;
+
 impl Array {
     /// The same elements in row-major order under another shape. One dimension may be -1 and is
     /// then worked out from the others.
@@ -150,8 +163,33 @@ impl Array {
     /// is large or because it measures memory, calls `synchronize` between the evaluation of the
     /// array and the write.
     pub fn slice_update(&self, update: &Array, start: &[i32], stop: &[i32], step: &[i32]) -> Result<Array> {
+        self.slice_write(update, start, stop, step, sys::mlx_slice_update)
+    }
+
+    /// [`Array::slice_update`] that adds `update` to the elements of the slice instead of
+    /// replacing them: Python's `a[start:stop:step] += update`, as a new array.
+    pub fn slice_update_add(&self, update: &Array, start: &[i32], stop: &[i32], step: &[i32]) -> Result<Array> {
+        self.slice_write(update, start, stop, step, sys::mlx_slice_update_add)
+    }
+
+    /// [`Array::slice_update`] that multiplies the elements of the slice by `update`.
+    pub fn slice_update_prod(&self, update: &Array, start: &[i32], stop: &[i32], step: &[i32]) -> Result<Array> {
+        self.slice_write(update, start, stop, step, sys::mlx_slice_update_prod)
+    }
+
+    /// [`Array::slice_update`] that keeps the larger of each element of the slice and of `update`.
+    pub fn slice_update_max(&self, update: &Array, start: &[i32], stop: &[i32], step: &[i32]) -> Result<Array> {
+        self.slice_write(update, start, stop, step, sys::mlx_slice_update_max)
+    }
+
+    /// [`Array::slice_update`] that keeps the smaller of each element of the slice and of `update`.
+    pub fn slice_update_min(&self, update: &Array, start: &[i32], stop: &[i32], step: &[i32]) -> Result<Array> {
+        self.slice_write(update, start, stop, step, sys::mlx_slice_update_min)
+    }
+
+    fn slice_write(&self, update: &Array, start: &[i32], stop: &[i32], step: &[i32], op: SliceWrite) -> Result<Array> {
         Array::build(|res, s| unsafe {
-            sys::mlx_slice_update(
+            op(
                 res,
                 self.raw,
                 update.raw,
@@ -164,6 +202,71 @@ impl Array {
                 s,
             )
         })
+    }
+
+    /// A slice of fixed size at a position that is itself an array: along each axis of `axes` it
+    /// starts at the matching element of `start`, along every other axis at 0, and it has the
+    /// lengths `slice_size`, one per axis of this array.
+    ///
+    /// `start` is an integer array with one element per entry of `axes` (a scalar for one axis).
+    /// Because the position is a value and not part of the graph, a [`Compiled`](crate::Compiled)
+    /// function that takes it as an input is traced once and reads at any position afterwards,
+    /// where [`Array::slice`] with a new number would be traced again.
+    ///
+    /// A size larger than the array is an error. The position is not checked, since it is only
+    /// known when the slice is computed: negative positions do not count from the end, and a
+    /// slice that runs past the end of the array reads memory that is not the array's.
+    pub fn slice_dynamic(&self, start: &Array, axes: &[i32], slice_size: &[i32]) -> Result<Array> {
+        Array::build(|res, s| unsafe {
+            sys::mlx_slice_dynamic(
+                res,
+                self.raw,
+                start.raw,
+                axes.as_ptr(),
+                axes.len(),
+                slice_size.as_ptr(),
+                slice_size.len(),
+                s,
+            )
+        })
+    }
+
+    /// This array with `update` written at a position that is itself an array, as a new array:
+    /// the counterpart of [`Array::slice_dynamic`]. Along each axis of `axes` the write starts at
+    /// the matching element of `start`, along every other axis at 0; its extent is the shape of
+    /// `update`, which is converted to this array's element type. An `update` of fewer dimensions
+    /// is repeated along the leading axes it lacks (along those of `axes`, it is one position
+    /// long).
+    ///
+    /// This is how a compiled decoding step appends to a cache it was given whole: the step takes
+    /// the offset as an input and is traced once, not once per position. The buffer is reused as
+    /// for [`Array::slice_update`]. The position is not checked: a write that runs past the end of
+    /// the array writes to memory that is not the array's.
+    ///
+    /// ```
+    /// use mlx_rt::{Array, Dtype};
+    ///
+    /// let buffer = Array::zeros(&[2, 4], Dtype::Int32).unwrap();
+    /// let column = Array::from_i32(&[7, 8], &[2, 1]).unwrap();
+    /// let at = Array::from_i32(&[2], &[1]).unwrap();
+    /// let buffer = buffer.slice_update_dynamic(&column, &at, &[1]).unwrap();
+    /// assert_eq!(buffer.to_vec_i32().unwrap(), vec![0, 0, 7, 0, 0, 0, 8, 0]);
+    /// ```
+    pub fn slice_update_dynamic(&self, update: &Array, start: &Array, axes: &[i32]) -> Result<Array> {
+        Array::build(|res, s| unsafe {
+            sys::mlx_slice_update_dynamic(res, self.raw, update.raw, start.raw, axes.as_ptr(), axes.len(), s)
+        })
+    }
+
+    /// This array with the elements where `mask` is true replaced by the elements of `values`, in
+    /// row-major order: Python's `a[mask] = values`, as a new array.
+    ///
+    /// `mask` is a bool array whose shape is the beginning of this array's shape (all of it, to
+    /// pick single elements). `values` is converted to this array's element type; it has one entry
+    /// per true position of the mask, followed by the axes the mask does not cover, or broadcasts
+    /// to that. Entries of `values` beyond the number of true positions are not used.
+    pub fn masked_scatter(&self, mask: &Array, values: &Array) -> Result<Array> {
+        Array::build(|res, s| unsafe { sys::mlx_masked_scatter(res, self.raw, mask.raw, values.raw, s) })
     }
 
     /// [`Array::slice_update`] along one axis, with every other axis written whole: the
@@ -402,6 +505,65 @@ impl Array {
         Array::build(|res, s| unsafe { sys::mlx_triu(res, self.raw, k, s) })
     }
 
+    /// The elements moved `shift` positions along `axis`, those pushed off one end coming back
+    /// at the other; a negative shift moves them towards the start. With `axis` `None` the array
+    /// is rolled as if flattened, and keeps its shape.
+    pub fn roll(&self, shift: i32, axis: Option<i32>) -> Result<Array> {
+        Array::build(|res, s| unsafe {
+            match axis {
+                Some(axis) => sys::mlx_roll_axis(res, self.raw, &shift, 1, axis, s),
+                None => sys::mlx_roll(res, self.raw, &shift, 1, s),
+            }
+        })
+    }
+
+    /// [`Array::roll`] along several axes at once, by `shifts[i]` along `axes[i]`.
+    pub fn roll_axes(&self, shifts: &[i32], axes: &[i32]) -> Result<Array> {
+        if shifts.len() != axes.len() {
+            return Err(Error::new(format!("roll: {} shifts for {} axes", shifts.len(), axes.len())));
+        }
+        Array::build(|res, s| unsafe {
+            sys::mlx_roll_axes(res, self.raw, shifts.as_ptr(), shifts.len(), axes.as_ptr(), axes.len(), s)
+        })
+    }
+
+    /// Of a vector, the square matrix that has it on diagonal `k` and zeros elsewhere; of a
+    /// matrix, its diagonal `k` as a vector. `k` is 0 for the main diagonal, positive above it.
+    pub fn diag(&self, k: i32) -> Result<Array> {
+        Array::build(|res, s| unsafe { sys::mlx_diag(res, self.raw, k, s) })
+    }
+
+    /// The diagonal `offset` of the matrices that `axis1` and `axis2` span, as a new last axis;
+    /// the two axes are removed. `offset` is 0 for the main diagonal, positive above it.
+    pub fn diagonal(&self, offset: i32, axis1: i32, axis2: i32) -> Result<Array> {
+        Array::build(|res, s| unsafe { sys::mlx_diagonal(res, self.raw, offset, axis1, axis2, s) })
+    }
+
+    /// The slices along `axis`, each without that axis: the inverse of [`stack`].
+    pub fn unstack(&self, axis: i32) -> Result<Vec<Array>> {
+        let mut out = ArrayList::empty();
+        let stream = crate::array::Stream::default_gpu();
+        check(unsafe { sys::mlx_unstack_axis(&mut out.raw, self.raw, axis, stream.raw) })?;
+        out.arrays()
+    }
+
+    /// The array with at least one dimension: a scalar becomes shape `[1]`.
+    pub fn atleast_1d(&self) -> Result<Array> {
+        Array::build(|res, s| unsafe { sys::mlx_atleast_1d(res, self.raw, s) })
+    }
+
+    /// The array with at least two dimensions: a scalar becomes `[1, 1]`, a vector of `n`
+    /// elements `[1, n]`.
+    pub fn atleast_2d(&self) -> Result<Array> {
+        Array::build(|res, s| unsafe { sys::mlx_atleast_2d(res, self.raw, s) })
+    }
+
+    /// The array with at least three dimensions: a scalar becomes `[1, 1, 1]`, a vector of `n`
+    /// elements `[1, n, 1]`, a matrix `[m, n]` becomes `[m, n, 1]`.
+    pub fn atleast_3d(&self) -> Result<Array> {
+        Array::build(|res, s| unsafe { sys::mlx_atleast_3d(res, self.raw, s) })
+    }
+
     /// The same values in a buffer of their own, laid out in row-major order. A slice shares the
     /// buffer of the array it was cut from and keeps all of it alive; a cache that holds on to the
     /// last few positions of a long array copies them out with this.
@@ -443,6 +605,15 @@ pub fn concatenate(arrays: &[&Array], axis: i32) -> Result<Array> {
 pub fn stack(arrays: &[&Array], axis: i32) -> Result<Array> {
     let list = ArrayList::of(arrays);
     Array::build(|res, s| unsafe { sys::mlx_stack_axis(res, list.raw, axis, s) })
+}
+
+/// The arrays, each repeated to the shape they broadcast to together. No values are copied.
+pub fn broadcast_arrays(arrays: &[&Array]) -> Result<Vec<Array>> {
+    let list = ArrayList::of(arrays);
+    let mut out = ArrayList::empty();
+    let stream = crate::array::Stream::default_gpu();
+    check(unsafe { sys::mlx_broadcast_arrays(&mut out.raw, list.raw, stream.raw) })?;
+    out.arrays()
 }
 
 /// mlx-c's list of arrays, for the calls that take or return several. It holds its own references

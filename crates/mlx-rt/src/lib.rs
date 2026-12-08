@@ -67,6 +67,10 @@
 //! ([`gather_mm`] and [`gather_qmm`] underneath), and [`fast::MetalKernel`] runs a kernel of one's
 //! own.
 //!
+//! For a table too large to hold in memory of which a model reads a few rows at a time:
+//! [`StoredArrays`] and [`RowTable`] read chosen rows of an array, plain or quantized, from its
+//! safetensors file.
+//!
 //! For serving many sequences of a model at once: [`serve`] has a KV cache in blocks shared
 //! between sequences with a common prefix, and attention that reads it.
 //!
@@ -79,6 +83,14 @@
 //! bfloat16 and complex64 arrays; [`load_npy`] and [`load_npz`] read NumPy's files, and they and
 //! [`load_safetensors_bytes`] read from memory; [`ImportedFunction`] loads a function exported
 //! from Python MLX (`mx.export_function`) and [`export_function`] writes one.
+//!
+//! And the rest of what a model written with NumPy's vocabulary reaches for: writes at positions
+//! that are arrays ([`Array::slice_update_dynamic`], with which a compiled step appends to its
+//! cache without being traced again per position) or masks ([`Array::masked_scatter`]), the
+//! element-wise functions, creation ([`Array::eye`], [`Array::linspace`], [`meshgrid`]), scans
+//! and searches ([`Array::cumprod`], [`Array::median`], [`Array::searchsorted`],
+//! [`Array::unique`]), products ([`tensordot`], [`addmm`], [`qqmm`] for quantized activations) and
+//! the draws of [`random`]. Each is MLX's own operation, bound.
 mod array;
 mod compile;
 #[cfg(feature = "coreai")]
@@ -86,6 +98,7 @@ pub mod coreai;
 #[cfg(feature = "coreml")]
 pub mod coreml;
 pub mod cpu;
+mod create;
 mod dtype;
 mod error;
 mod eval;
@@ -111,12 +124,14 @@ mod quant;
 pub mod random;
 pub mod serve;
 mod shape;
+mod table;
 mod wait;
 mod worker;
 
 pub use array::Array;
 pub use compile::Compiled;
 pub use cpu::on_cpu;
+pub use create::{meshgrid, Indexing};
 pub use dtype::{Bf16, Complex, Dtype, Element, F16};
 pub use error::{Error, Result};
 pub use eval::{async_eval, eval_all, synchronize};
@@ -129,13 +144,14 @@ pub use io::{
 };
 pub use layers::{Embedding, Linear};
 pub use ops::{
-    conv1d, conv2d, conv3d, conv_general, conv_transpose1d, conv_transpose2d, conv_transpose3d, einsum, gather_mm,
-    segmented_mm, where_, ConvOptions,
+    addmm, conv1d, conv2d, conv3d, conv_general, conv_transpose1d, conv_transpose2d, conv_transpose3d, einsum,
+    gather_mm, inner, kron, outer, segmented_mm, tensordot, tensordot_axes, vecdot, where_, ConvOptions, Unique,
 };
 pub use params::{Parameters, Params, QuantizationConfig};
 pub use prefill::{ChunkSize, Chunker, Prefill};
-pub use quant::{dequantize, gather_qmm, quantize, quantized_matmul, Quantization};
-pub use shape::{concatenate, stack, Pad};
+pub use quant::{dequantize, gather_qmm, gather_qqmm, qqmm, quantize, quantized_matmul, Quantization};
+pub use shape::{broadcast_arrays, concatenate, stack, Pad};
+pub use table::{RowTable, Rows, StoredArrays};
 pub use wait::{Wait, Waker};
 pub use worker::{
     Cx, Owned, Priority, Ref, RefMut, Step, Task, TaskControl, TaskMemory, Ticket, Worker, WorkerOptions,

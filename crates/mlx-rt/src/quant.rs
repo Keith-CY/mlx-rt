@@ -165,3 +165,79 @@ pub fn gather_qmm(
         )
     })
 }
+
+/// `x @ W^T` with both sides quantized: `x` is packed on the fly, as `scheme` says, and multiplied
+/// by a packed matrix, which is what a model with quantized activations computes.
+///
+/// `w` is either already packed (uint32, as [`quantize`] returns it, with its `scales`) or a
+/// floating-point matrix `[out, in]` given with `scales` `None`, which is then packed on the fly
+/// too. `x` is `[..., in]` in float32, float16 or bfloat16, and the result `[..., out]` has its
+/// element type. The schemes are the float formats; [`Quantization::Affine`] is an error, since
+/// its biases have no place here.
+///
+/// `global_scales` are the per-tensor scales of `x` and of `w` (float32 scalars) that
+/// [`Quantization::Nvfp4`] can be used with, both or neither; a packed `w` has to have been packed
+/// with the same one.
+pub fn qqmm(
+    x: &Array,
+    w: &Array,
+    scales: Option<&Array>,
+    scheme: Quantization,
+    global_scales: Option<(&Array, &Array)>,
+) -> Result<Array> {
+    let (group_size, bits, mode) = scheme.raw();
+    let (global_x, global_w) = (global_scales.map(|g| g.0), global_scales.map(|g| g.1));
+    Array::build(|res, s| unsafe {
+        sys::mlx_qqmm(
+            res,
+            x.raw,
+            w.raw,
+            Array::raw_or_null(scales),
+            group_size,
+            bits,
+            mode.as_ptr(),
+            Array::raw_or_null(global_x),
+            Array::raw_or_null(global_w),
+            s,
+        )
+    })
+}
+
+/// [`qqmm`] over matrices picked by index, as [`gather_qmm`] is to [`quantized_matmul`]:
+/// `x[lhs_indices] @ W[rhs_indices]^T` with both sides quantized.
+///
+/// `x` is `[..., M, K]` and `w` a stack of matrices `[..., N, K]`, packed (with `scales`) or
+/// floating-point (`scales` `None`); the result has the shape of the indices followed by
+/// `[M, N]`. `None` for an index array stands for the batch positions in order. MLX computes this
+/// on the GPU only.
+#[allow(clippy::too_many_arguments)]
+pub fn gather_qqmm(
+    x: &Array,
+    w: &Array,
+    scales: Option<&Array>,
+    lhs_indices: Option<&Array>,
+    rhs_indices: Option<&Array>,
+    scheme: Quantization,
+    global_scales: Option<(&Array, &Array)>,
+    sorted_indices: bool,
+) -> Result<Array> {
+    let (group_size, bits, mode) = scheme.raw();
+    let (global_x, global_w) = (global_scales.map(|g| g.0), global_scales.map(|g| g.1));
+    Array::build(|res, s| unsafe {
+        sys::mlx_gather_qqmm(
+            res,
+            x.raw,
+            w.raw,
+            Array::raw_or_null(scales),
+            Array::raw_or_null(lhs_indices),
+            Array::raw_or_null(rhs_indices),
+            group_size,
+            bits,
+            mode.as_ptr(),
+            Array::raw_or_null(global_x),
+            Array::raw_or_null(global_w),
+            sorted_indices,
+            s,
+        )
+    })
+}

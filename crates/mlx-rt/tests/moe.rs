@@ -1,12 +1,17 @@
 //! Mixture-of-experts operations and helpers (`mlx_rt::moe`, `gather_mm`, `gather_qmm`, scatter
 //! and its kin) against the Python MLX of the pinned version and mlx-lm's `SwitchGLU`: the `moe`
 //! group of tools/make_reference.py.
+use std::collections::HashMap;
+
 use mlx_rt::moe::{sort_by_expert, top_k_route, SwitchLinear};
-use mlx_rt::{gather_mm, gather_qmm, segmented_mm, version, Array, Dtype, Quantization};
+use mlx_rt::{
+    gather_mm, gather_qmm, segmented_mm, version, Array, Dtype, Linear, Params, Quantization, QuantizationConfig,
+};
+use serde_json::Value;
 
 mod support;
 
-use support::{Case, Reference};
+use support::{hashed, packed_weights, small, Case, Reference};
 
 /// Sums of a few dozen products of values of the order of one, against the CPU's (the reference
 /// computes the products there): their size reaches the tens, where a float32 has a tenth of its
@@ -172,6 +177,7 @@ fn fp8_matches_python() {
 /// The (expert, weight) pairs of each row, by expert.
 fn pairs(experts: &Array, weights: &Array) -> Vec<Vec<(u32, f32)>> {
     let k = *experts.shape().last().unwrap() as usize;
+    let weights = weights.astype(Dtype::Float32).unwrap();
     let (e, w) = (u32s(&experts.astype(Dtype::Uint32).unwrap()), weights.to_vec_f32().unwrap());
     e.chunks(k)
         .zip(w.chunks(k))
@@ -285,9 +291,7 @@ fn sorted_and_unsorted_give_the_same_layer() {
 
 #[test]
 fn a_switch_linear_loads_from_a_checkpoint_and_checks_its_packing() {
-    use std::collections::HashMap;
-
-    use mlx_rt::{Parameters, Params, QuantizationConfig};
+    use mlx_rt::Parameters;
     let reference = reference();
     let get = |key: &str| reference.arrays.get(key).unwrap().clone();
     let scheme = Quantization::Affine { group_size: 64, bits: 4 };
@@ -321,4 +325,210 @@ fn a_switch_linear_loads_from_a_checkpoint_and_checks_its_packing() {
     let params =
         Params::new(HashMap::from([("dense.weight".to_string(), Array::zeros(&[4, 4], Dtype::Float32).unwrap())]));
     assert!(SwitchLinear::load(&params.sub("dense")).unwrap_err().message().contains("[experts, outputs, inputs]"));
+}
+
+/// A mixture-of-experts block as checkpoints have it: a plain router, a stack of quantized
+/// experts, and a shared expert behind a gate. mlx-lm's `Qwen2MoeSparseMoeBlock`, written with
+/// the helpers.
+struct Block {
+    router: Linear,
+    experts: [SwitchLinear; 3],
+    shared: [Linear; 3],
+    shared_gate: Linear,
+    per_token: i32,
+}
+
+/// How far a bfloat16 router score may be from the reference's: four units in the last place of
+/// the largest scores, which are between an eighth and a quarter.
+const SCORE_TOLERANCE_BFLOAT16: f32 = 4e-3;
+
+const PROJECTIONS: [&str; 3] = ["gate_proj", "up_proj", "down_proj"];
+
+impl Block {
+    /// The block the `moe_block` group of tools/make_reference.py describes, its weights made
+    /// again from the formula and read the way a checkpoint's are: by path, each layer packed as
+    /// the config says, the experts by its default and the others by entries of their own.
+    fn load(shape: &Value, dtype: Dtype) -> Block {
+        let int = |value: &Value| value.as_i64().unwrap() as i32;
+        let (experts, hidden) = (int(&shape["experts"]), int(&shape["hidden"]));
+        let mut arrays = HashMap::new();
+        let mut entries = serde_json::Map::new();
+        let router = &shape["router"];
+        arrays.insert(
+            "mlp.gate.weight".to_string(),
+            small(&[experts, hidden], int(&router["seed"]) as u32, int(&router["shift"]), dtype),
+        );
+        let mut packed = |path: String, part: &Value, seed: &Value, lead: &[i32], inputs: i32| {
+            let (bits, group) = (int(&part["bits"]), int(&part["group_size"]));
+            let (weight, scales, biases) =
+                packed_weights(lead, inputs, bits, group, int(seed) as u32, int(&part["shift"]), dtype);
+            arrays.insert(format!("{path}.weight"), weight);
+            arrays.insert(format!("{path}.scales"), scales);
+            arrays.insert(format!("{path}.biases"), biases);
+            entries.insert(path, serde_json::json!({"group_size": group, "bits": bits}));
+        };
+        for (part, inner, lead) in [("switch_mlp", "inner", Some(experts)), ("shared_expert", "shared", None)] {
+            let inner = int(&shape[inner]);
+            for (proj, (outputs, inputs)) in PROJECTIONS.iter().zip([(inner, hidden), (inner, hidden), (hidden, inner)])
+            {
+                let lead: Vec<i32> = lead.into_iter().chain([outputs]).collect();
+                packed(format!("mlp.{part}.{proj}"), &shape[part], &shape[part]["seeds"][proj], &lead, inputs);
+            }
+        }
+        let gate = &shape["shared_expert_gate"];
+        packed("mlp.shared_expert_gate".to_string(), gate, &gate["seed"], &[1], hidden);
+
+        // the config of a mixed-precision checkpoint: the experts' packing as the default, an
+        // entry for every other layer, and the same again under the older key
+        let experts_packing = &shape["switch_mlp"];
+        for proj in PROJECTIONS {
+            entries.remove(&format!("mlp.switch_mlp.{proj}"));
+        }
+        entries.insert("group_size".into(), experts_packing["group_size"].clone());
+        entries.insert("bits".into(), experts_packing["bits"].clone());
+        entries.insert("mode".into(), "affine".into());
+        let config = serde_json::json!({"quantization": entries.clone(), "quantization_config": entries}).to_string();
+        let params = Params::new(arrays).with_quantization(QuantizationConfig::from_config_json(&config).unwrap());
+        let mlp = params.sub("mlp");
+        let stack = |proj: &str| SwitchLinear::load(&mlp.sub("switch_mlp").sub(proj)).unwrap();
+        let dense = |proj: &str| Linear::load(&mlp.sub("shared_expert").sub(proj)).unwrap();
+        let block = Block {
+            router: Linear::load(&mlp.sub("gate")).unwrap(),
+            experts: PROJECTIONS.map(stack),
+            shared: PROJECTIONS.map(dense),
+            shared_gate: Linear::load(&mlp.sub("shared_expert_gate")).unwrap(),
+            per_token: int(&shape["per_token"]),
+        };
+        params.finish().unwrap();
+        block
+    }
+
+    /// The experts and weights of each token of `x`, `[..., hidden]`.
+    fn route(&self, x: &Array) -> mlx_rt::moe::Routing {
+        let scores = self.router.forward(x).unwrap().softmax_precise(-1).unwrap();
+        top_k_route(&scores, self.per_token, false).unwrap()
+    }
+
+    /// The block's output for `x`, `[..., hidden]`, with the routing given, its pairs sorted by
+    /// expert or not.
+    fn forward(&self, x: &Array, experts: &Array, weights: &Array, sort: bool) -> Array {
+        let silu = |g: &Array| g.mul(&g.sigmoid().unwrap()).unwrap();
+        let [gate, up, down] = &self.experts;
+        let glu = |x: &Array, idx: &Array, sorted: bool| {
+            let h = silu(&gate.forward(x, idx, sorted).unwrap()).mul(&up.forward(x, idx, sorted).unwrap()).unwrap();
+            down.forward(&h, idx, sorted).unwrap()
+        };
+        let x4 = x.expand_dims(-2).unwrap().expand_dims(-3).unwrap();
+        let y = if sort {
+            let sorted = sort_by_expert(experts).unwrap();
+            sorted.unsort(&glu(&sorted.rows(&x4).unwrap(), &sorted.experts, true)).unwrap()
+        } else {
+            glu(&x4, experts, false)
+        };
+        let y = y.squeeze_axes(&[-2]).unwrap().mul(&weights.expand_dims(-1).unwrap()).unwrap();
+        let y = y.sum(Some(-2), false).unwrap();
+        let [gate, up, down] = &self.shared;
+        let shared = down.forward(&silu(&gate.forward(x).unwrap()).mul(&up.forward(x).unwrap()).unwrap()).unwrap();
+        y.add(&self.shared_gate.forward(x).unwrap().sigmoid().unwrap().mul(&shared).unwrap()).unwrap()
+    }
+}
+
+#[test]
+fn the_weights_made_by_formula_are_the_reference_s() {
+    let reference = Reference::load("moe_block");
+    assert_eq!(reference.listing["mlx_version"].as_str().unwrap(), version().unwrap());
+    let count = 1 << 20;
+    let at = Array::arange(0.0, count as f64, 257.0, Dtype::Int32).unwrap();
+    let words = hashed(count, 7).take(&at, 0).unwrap();
+    assert_eq!(u32s(&words), u32s(reference.arrays.get("check_hashed").unwrap()));
+    // not all alike
+    let mut distinct = u32s(&words);
+    distinct.sort();
+    distinct.dedup();
+    assert!(distinct.len() > 4000);
+    let values = small(&[count as i32], 7, 6, Dtype::Bfloat16).take(&at, 0).unwrap();
+    let python = reference.arrays.get("check_small").unwrap();
+    assert_eq!(values.dtype(), python.dtype());
+    let f32s = |a: &Array| a.astype(Dtype::Float32).unwrap().to_vec_f32().unwrap();
+    assert_eq!(f32s(&values), f32s(python));
+}
+
+/// 256 experts of 2048 to 512 to 2048 features in 3 bits, 8 per token, a shared expert in 8 bits
+/// in groups of 128: three sequences of eight tokens and three of one, in float32 and bfloat16,
+/// each with its pairs sorted by expert and unsorted. The reference took tokens whose 8th score
+/// is well above the 9th in both types, so the experts routed to here are its experts.
+#[test]
+fn a_block_of_a_large_checkpoint_s_shapes_matches_mlx_lm() {
+    let reference = Reference::load("moe_block");
+    let mut seen = Vec::new();
+    for dtype in [Dtype::Float32, Dtype::Bfloat16] {
+        let name = if dtype == Dtype::Float32 { "float32" } else { "bfloat16" };
+        let cases: Vec<Case<'_>> = reference.cases("moe_block").into_iter().filter(|c| c.dtype == name).collect();
+        let shape = &cases[0].params["block"];
+        let block = Block::load(shape, dtype);
+        assert_eq!(block.experts[0].experts(), 256);
+        assert_eq!(block.experts[0].quantization(), Some(Quantization::Affine { group_size: 64, bits: 3 }));
+        assert_eq!(block.shared[2].quantization(), Some(Quantization::Affine { group_size: 128, bits: 8 }));
+        assert_eq!(block.shared_gate.quantization(), Some(Quantization::Affine { group_size: 64, bits: 8 }));
+        assert_eq!(block.router.quantization(), None);
+        // The outputs are of the order of ten. In float32 they are sums of 2048 products, computed
+        // in another order than the CPU's; in bfloat16 every layer's result is rounded to 8 bits.
+        let tolerance = if dtype == Dtype::Float32 { 1e-4 } else { 0.25 };
+        // A score is a softmax of sums of 2048 products. In float32 the sums are exact (the
+        // inputs and the router are whole multiples of powers of two); in bfloat16 the GPU's sums
+        // are a unit or two in the last place from the CPU's, a hundredth of a score each.
+        let score_tolerance = if dtype == Dtype::Float32 { 1e-6 } else { SCORE_TOLERANCE_BFLOAT16 };
+        let int = |value: &Value| value.as_i64().unwrap() as i32;
+        let inputs = &shape["x"];
+        let pool = small(
+            &[int(&inputs["pool"]), int(&shape["hidden"])],
+            int(&inputs["seed"]) as u32,
+            int(&inputs["shift"]),
+            dtype,
+        );
+        for case in cases {
+            let dims: Vec<i32> = case.params["shape"].as_array().unwrap().iter().map(int).collect();
+            let rows: Vec<i32> = case.params["rows"].as_array().unwrap().iter().map(int).collect();
+            let x =
+                pool.take(&Array::from_i32(&rows, &[rows.len() as i32]).unwrap(), 0).unwrap().reshape(&dims).unwrap();
+            let (experts, weights) = (case.array("experts"), case.array("weights"));
+            assert_eq!(experts.shape(), [dims[0], dims[1], 8]);
+            // The same experts with the same weights: in the reference the last score taken of
+            // every token is an eighth of itself or more above the first one left.
+            let clear = inputs["clear"].as_f64().unwrap() as f32;
+            assert!(clear >= 0.125 && case.float("gap") >= clear, "{}: a gap of {}", case.name, case.float("gap"));
+            let route = block.route(&x);
+            assert_eq!(route.weights.dtype(), Some(dtype));
+            let (ours, python) = (pairs(&route.experts, &route.weights), pairs(experts, weights));
+            assert_eq!(ours.len(), (dims[0] * dims[1]) as usize);
+            let mut score_apart = 0f32;
+            for (row, (a, b)) in ours.iter().zip(&python).enumerate() {
+                let experts = |row: &[(u32, f32)]| row.iter().map(|p| p.0).collect::<Vec<_>>();
+                assert_eq!(experts(a), experts(b), "{} token {row}", case.name);
+                score_apart = a.iter().zip(b).map(|(x, y)| (x.1 - y.1).abs()).fold(score_apart, f32::max);
+            }
+            println!(
+                "moe block | {} | scores from the reference {score_apart:e} | allowed {score_tolerance:e}",
+                case.name
+            );
+            assert!(score_apart <= score_tolerance, "{}: scores off by {score_apart}", case.name);
+            let sorted = block.forward(&x, experts, weights, true);
+            let unsorted = block.forward(&x, experts, weights, false);
+            case.compare("output", &sorted, tolerance);
+            case.compare("output", &unsorted, tolerance);
+            let apart = case.worst("output", &sorted).max(case.worst("output", &unsorted));
+            let between =
+                sorted.astype(Dtype::Float32).unwrap().sub(&unsorted.astype(Dtype::Float32).unwrap()).unwrap();
+            let between = between.abs().unwrap().max(None, false).unwrap().item_f32().unwrap();
+            let size = case.array("output").astype(Dtype::Float32).unwrap().abs().unwrap().max(None, false).unwrap();
+            println!(
+                "moe block | {} | largest output {:.2} | from the reference {apart:e} | sorted against unsorted {between:e}",
+                case.name,
+                size.item_f32().unwrap()
+            );
+            assert!(between <= tolerance, "{}: sorted and unsorted differ by {between}", case.name);
+            seen.push((name, dims[1]));
+        }
+    }
+    assert_eq!(seen, [("float32", 8), ("float32", 1), ("bfloat16", 8), ("bfloat16", 1)]);
 }

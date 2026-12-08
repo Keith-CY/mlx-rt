@@ -1,0 +1,291 @@
+{
+  "mlx_version": "0.32.5",
+  "cases": [
+    {
+      "name": "moe_block_prompt_float32",
+      "op": "moe_block",
+      "dtype": "float32",
+      "params": {
+        "rows": [
+          16,
+          24,
+          47,
+          71,
+          92,
+          106,
+          126,
+          133,
+          138,
+          162,
+          177,
+          188,
+          262,
+          274,
+          279,
+          309,
+          311,
+          315,
+          325,
+          327,
+          328,
+          337,
+          351,
+          353
+        ],
+        "shape": [
+          3,
+          8,
+          2048
+        ],
+        "gap": 0.1276746690273285,
+        "block": {
+          "experts": 256,
+          "per_token": 8,
+          "hidden": 2048,
+          "inner": 512,
+          "shared": 512,
+          "router": {
+            "seed": 11,
+            "shift": 12
+          },
+          "switch_mlp": {
+            "bits": 3,
+            "group_size": 64,
+            "shift": 13,
+            "seeds": {
+              "gate_proj": 21,
+              "up_proj": 31,
+              "down_proj": 41
+            }
+          },
+          "shared_expert": {
+            "bits": 8,
+            "group_size": 128,
+            "shift": 18,
+            "seeds": {
+              "gate_proj": 51,
+              "up_proj": 61,
+              "down_proj": 71
+            }
+          },
+          "shared_expert_gate": {
+            "bits": 8,
+            "group_size": 64,
+            "shift": 18,
+            "seed": 81
+          },
+          "x": {
+            "seed": 91,
+            "shift": 6,
+            "pool": 1024,
+            "clear": 0.125
+          }
+        }
+      }
+    },
+    {
+      "name": "moe_block_step_float32",
+      "op": "moe_block",
+      "dtype": "float32",
+      "params": {
+        "rows": [
+          359,
+          378,
+          399
+        ],
+        "shape": [
+          3,
+          1,
+          2048
+        ],
+        "gap": 0.1272919625043869,
+        "block": {
+          "experts": 256,
+          "per_token": 8,
+          "hidden": 2048,
+          "inner": 512,
+          "shared": 512,
+          "router": {
+            "seed": 11,
+            "shift": 12
+          },
+          "switch_mlp": {
+            "bits": 3,
+            "group_size": 64,
+            "shift": 13,
+            "seeds": {
+              "gate_proj": 21,
+              "up_proj": 31,
+              "down_proj": 41
+            }
+          },
+          "shared_expert": {
+            "bits": 8,
+            "group_size": 128,
+            "shift": 18,
+            "seeds": {
+              "gate_proj": 51,
+              "up_proj": 61,
+              "down_proj": 71
+            }
+          },
+          "shared_expert_gate": {
+            "bits": 8,
+            "group_size": 64,
+            "shift": 18,
+            "seed": 81
+          },
+          "x": {
+            "seed": 91,
+            "shift": 6,
+            "pool": 1024,
+            "clear": 0.125
+          }
+        }
+      }
+    },
+    {
+      "name": "moe_block_prompt_bfloat16",
+      "op": "moe_block",
+      "dtype": "bfloat16",
+      "params": {
+        "rows": [
+          16,
+          24,
+          47,
+          71,
+          92,
+          106,
+          126,
+          133,
+          138,
+          162,
+          177,
+          188,
+          262,
+          274,
+          279,
+          309,
+          311,
+          315,
+          325,
+          327,
+          328,
+          337,
+          351,
+          353
+        ],
+        "shape": [
+          3,
+          8,
+          2048
+        ],
+        "gap": 0.12666666507720947,
+        "block": {
+          "experts": 256,
+          "per_token": 8,
+          "hidden": 2048,
+          "inner": 512,
+          "shared": 512,
+          "router": {
+            "seed": 11,
+            "shift": 12
+          },
+          "switch_mlp": {
+            "bits": 3,
+            "group_size": 64,
+            "shift": 13,
+            "seeds": {
+              "gate_proj": 21,
+              "up_proj": 31,
+              "down_proj": 41
+            }
+          },
+          "shared_expert": {
+            "bits": 8,
+            "group_size": 128,
+            "shift": 18,
+            "seeds": {
+              "gate_proj": 51,
+              "up_proj": 61,
+              "down_proj": 71
+            }
+          },
+          "shared_expert_gate": {
+            "bits": 8,
+            "group_size": 64,
+            "shift": 18,
+            "seed": 81
+          },
+          "x": {
+            "seed": 91,
+            "shift": 6,
+            "pool": 1024,
+            "clear": 0.125
+          }
+        }
+      }
+    },
+    {
+      "name": "moe_block_step_bfloat16",
+      "op": "moe_block",
+      "dtype": "bfloat16",
+      "params": {
+        "rows": [
+          359,
+          378,
+          399
+        ],
+        "shape": [
+          3,
+          1,
+          2048
+        ],
+        "gap": 0.1315789520740509,
+        "block": {
+          "experts": 256,
+          "per_token": 8,
+          "hidden": 2048,
+          "inner": 512,
+          "shared": 512,
+          "router": {
+            "seed": 11,
+            "shift": 12
+          },
+          "switch_mlp": {
+            "bits": 3,
+            "group_size": 64,
+            "shift": 13,
+            "seeds": {
+              "gate_proj": 21,
+              "up_proj": 31,
+              "down_proj": 41
+            }
+          },
+          "shared_expert": {
+            "bits": 8,
+            "group_size": 128,
+            "shift": 18,
+            "seeds": {
+              "gate_proj": 51,
+              "up_proj": 61,
+              "down_proj": 71
+            }
+          },
+          "shared_expert_gate": {
+            "bits": 8,
+            "group_size": 64,
+            "shift": 18,
+            "seed": 81
+          },
+          "x": {
+            "seed": 91,
+            "shift": 6,
+            "pool": 1024,
+            "clear": 0.125
+          }
+        }
+      }
+    }
+  ]
+}

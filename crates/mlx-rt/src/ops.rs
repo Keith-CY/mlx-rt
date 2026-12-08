@@ -3,7 +3,7 @@ use mlx_rt_sys as sys;
 
 use crate::array::Array;
 use crate::dtype::Dtype;
-use crate::error::{c_string, Error, Result};
+use crate::error::{c_string, check, Error, Result};
 use crate::shape::ArrayList;
 
 type Unary = unsafe extern "C" fn(*mut sys::mlx_array, sys::mlx_array, sys::mlx_stream) -> i32;
@@ -12,6 +12,7 @@ type ReduceAll = unsafe extern "C" fn(*mut sys::mlx_array, sys::mlx_array, bool,
 type ReduceAxis = unsafe extern "C" fn(*mut sys::mlx_array, sys::mlx_array, i32, bool, sys::mlx_stream) -> i32;
 type ReduceAxes =
     unsafe extern "C" fn(*mut sys::mlx_array, sys::mlx_array, *const i32, usize, bool, sys::mlx_stream) -> i32;
+type Scan = unsafe extern "C" fn(*mut sys::mlx_array, sys::mlx_array, i32, bool, bool, sys::mlx_stream) -> i32;
 type Spread = unsafe extern "C" fn(*mut sys::mlx_array, sys::mlx_array, bool, i32, sys::mlx_stream) -> i32;
 type SpreadAxis = unsafe extern "C" fn(*mut sys::mlx_array, sys::mlx_array, i32, bool, i32, sys::mlx_stream) -> i32;
 
@@ -270,6 +271,151 @@ impl Array {
         self.unary(sys::mlx_imag)
     }
 
+    /// `log(1 + x)`, for `x` near zero. On the GPU MLX computes `x * log(1 + x) / ((1 + x) - 1)`,
+    /// which is as exact as that GPU's `log` is next to 1: for `x` about 1e-4, within 2e-7 of the
+    /// result on an Apple M6 and within 5e-3 on a virtual GPU. Below 6e-8 the result is `x`.
+    pub fn log1p(&self) -> Result<Array> {
+        self.unary(sys::mlx_log1p)
+    }
+
+    /// Logarithm to base 2.
+    pub fn log2(&self) -> Result<Array> {
+        self.unary(sys::mlx_log2)
+    }
+
+    /// Logarithm to base 10.
+    pub fn log10(&self) -> Result<Array> {
+        self.unary(sys::mlx_log10)
+    }
+
+    /// `exp(x) - 1`, accurate for `x` near zero.
+    pub fn expm1(&self) -> Result<Array> {
+        self.unary(sys::mlx_expm1)
+    }
+
+    /// -1, 0 or 1 by the sign of each element, in the same element type.
+    pub fn sign(&self) -> Result<Array> {
+        self.unary(sys::mlx_sign)
+    }
+
+    /// One over each element.
+    pub fn reciprocal(&self) -> Result<Array> {
+        self.unary(sys::mlx_reciprocal)
+    }
+
+    /// Each element with its fraction dropped (rounded towards zero), in the same element type.
+    pub fn trunc(&self) -> Result<Array> {
+        self.unary(sys::mlx_trunc)
+    }
+
+    /// Tangent, of radians.
+    pub fn tan(&self) -> Result<Array> {
+        self.unary(sys::mlx_tan)
+    }
+
+    /// Hyperbolic sine.
+    pub fn sinh(&self) -> Result<Array> {
+        self.unary(sys::mlx_sinh)
+    }
+
+    /// Hyperbolic cosine.
+    pub fn cosh(&self) -> Result<Array> {
+        self.unary(sys::mlx_cosh)
+    }
+
+    /// Inverse sine, in radians.
+    pub fn arcsin(&self) -> Result<Array> {
+        self.unary(sys::mlx_arcsin)
+    }
+
+    /// Inverse cosine, in radians.
+    pub fn arccos(&self) -> Result<Array> {
+        self.unary(sys::mlx_arccos)
+    }
+
+    /// Inverse tangent, in radians.
+    pub fn arctan(&self) -> Result<Array> {
+        self.unary(sys::mlx_arctan)
+    }
+
+    /// Inverse hyperbolic sine.
+    pub fn arcsinh(&self) -> Result<Array> {
+        self.unary(sys::mlx_arcsinh)
+    }
+
+    /// Inverse hyperbolic cosine.
+    pub fn arccosh(&self) -> Result<Array> {
+        self.unary(sys::mlx_arccosh)
+    }
+
+    /// Inverse hyperbolic tangent.
+    pub fn arctanh(&self) -> Result<Array> {
+        self.unary(sys::mlx_arctanh)
+    }
+
+    /// The inverse of the error function: [`Array::erf`] of the result is the element.
+    pub fn erfinv(&self) -> Result<Array> {
+        self.unary(sys::mlx_erfinv)
+    }
+
+    /// Where the elements are neither infinite nor not a number.
+    pub fn isfinite(&self) -> Result<Array> {
+        self.unary(sys::mlx_isfinite)
+    }
+
+    /// Where the elements are positive infinity.
+    pub fn isposinf(&self) -> Result<Array> {
+        self.unary(sys::mlx_isposinf)
+    }
+
+    /// Where the elements are negative infinity.
+    pub fn isneginf(&self) -> Result<Array> {
+        self.unary(sys::mlx_isneginf)
+    }
+
+    /// The angle, in radians, of the point whose vertical coordinate is this array's element and
+    /// whose horizontal coordinate is `other`'s: `atan(self / other)` in the right quadrant.
+    pub fn arctan2(&self, other: &Array) -> Result<Array> {
+        self.binary(other, sys::mlx_arctan2)
+    }
+
+    /// Element-wise exclusive or of two arrays taken as truth values.
+    pub fn logical_xor(&self, other: &Array) -> Result<Array> {
+        self.binary(other, sys::mlx_logical_xor)
+    }
+
+    /// The quotient rounded down and the remainder, as [`Array::floor_divide`] and
+    /// [`Array::remainder`] give them, from one operation.
+    pub fn divmod(&self, other: &Array) -> Result<(Array, Array)> {
+        let mut out = ArrayList::empty();
+        let stream = crate::array::Stream::default_gpu();
+        check(unsafe { sys::mlx_divmod(&mut out.raw, self.raw, other.raw, stream.raw) })?;
+        let mut parts = out.arrays()?.into_iter();
+        match (parts.next(), parts.next()) {
+            (Some(quotient), Some(remainder)) => Ok((quotient, remainder)),
+            _ => Err(Error::new("MLX returned fewer than two arrays from divmod")),
+        }
+    }
+
+    /// Where the elements are equal within a tolerance: `|a - b| <= atol + rtol * |b|`, as a
+    /// bool array. Python's defaults are `rtol` 1e-5 and `atol` 1e-8. Infinities of the same
+    /// sign are close; two values that are not numbers are close only with `equal_nan`.
+    pub fn isclose(&self, other: &Array, rtol: f64, atol: f64, equal_nan: bool) -> Result<Array> {
+        Array::build(|res, s| unsafe { sys::mlx_isclose(res, self.raw, other.raw, rtol, atol, equal_nan, s) })
+    }
+
+    /// Whether all elements are close, as [`Array::isclose`] defines it: one bool.
+    pub fn allclose(&self, other: &Array, rtol: f64, atol: f64, equal_nan: bool) -> Result<Array> {
+        Array::build(|res, s| unsafe { sys::mlx_allclose(res, self.raw, other.raw, rtol, atol, equal_nan, s) })
+    }
+
+    /// Whether the two arrays have the same shape and equal elements: one bool. Nothing is
+    /// broadcast, and arrays of different shapes are unequal rather than an error. With
+    /// `equal_nan`, values that are not numbers count as equal to each other.
+    pub fn array_equal(&self, other: &Array, equal_nan: bool) -> Result<Array> {
+        Array::build(|res, s| unsafe { sys::mlx_array_equal(res, self.raw, other.raw, equal_nan, s) })
+    }
+
     // The reductions work over one axis, or over the whole array when `axis` is `None`. With
     // `keep_dims` the reduced axes stay in the result with length one.
 
@@ -399,6 +545,111 @@ impl Array {
         Array::build(|res, s| unsafe { sys::mlx_cumsum_axis(res, self.raw, axis, reverse, inclusive, same_type, s) })
     }
 
+    /// Running product along `axis`; `reverse` and `inclusive` as for [`Array::cumsum`].
+    pub fn cumprod(&self, axis: i32, reverse: bool, inclusive: bool) -> Result<Array> {
+        let same_type = sys::mlx_optional_dtype { value: sys::mlx_dtype::MLX_FLOAT32, has_value: false };
+        Array::build(|res, s| unsafe { sys::mlx_cumprod_axis(res, self.raw, axis, reverse, inclusive, same_type, s) })
+    }
+
+    /// Running maximum along `axis`; `reverse` and `inclusive` as for [`Array::cumsum`].
+    pub fn cummax(&self, axis: i32, reverse: bool, inclusive: bool) -> Result<Array> {
+        self.scan(axis, reverse, inclusive, sys::mlx_cummax_axis)
+    }
+
+    /// Running minimum along `axis`; `reverse` and `inclusive` as for [`Array::cumsum`].
+    pub fn cummin(&self, axis: i32, reverse: bool, inclusive: bool) -> Result<Array> {
+        self.scan(axis, reverse, inclusive, sys::mlx_cummin_axis)
+    }
+
+    /// Running [`Array::logsumexp`] along `axis`: the logarithm of the running sum of the
+    /// exponentials, computed without overflow; `reverse` and `inclusive` as for
+    /// [`Array::cumsum`].
+    pub fn logcumsumexp(&self, axis: i32, reverse: bool, inclusive: bool) -> Result<Array> {
+        self.scan(axis, reverse, inclusive, sys::mlx_logcumsumexp_axis)
+    }
+
+    fn scan(&self, axis: i32, reverse: bool, inclusive: bool, op: Scan) -> Result<Array> {
+        Array::build(|res, s| unsafe { op(res, self.raw, axis, reverse, inclusive, s) })
+    }
+
+    /// The median of the elements: the middle one in sorted order, or the mean of the two in the
+    /// middle of an even number. The result is float32 for integer arrays. Not a number where any
+    /// element is.
+    pub fn median(&self, axis: Option<i32>, keep_dims: bool) -> Result<Array> {
+        self.reduce(axis, keep_dims, sys::mlx_median, sys::mlx_median_axis)
+    }
+
+    /// [`Array::median`] over several axes at once.
+    pub fn median_axes(&self, axes: &[i32], keep_dims: bool) -> Result<Array> {
+        self.reduce_axes(axes, keep_dims, sys::mlx_median_axes)
+    }
+
+    /// How many elements are not zero, as int32.
+    pub fn count_nonzero(&self, axis: Option<i32>, keep_dims: bool) -> Result<Array> {
+        self.reduce(axis, keep_dims, sys::mlx_count_nonzero, sys::mlx_count_nonzero_axis)
+    }
+
+    /// [`Array::count_nonzero`] over several axes at once.
+    pub fn count_nonzero_axes(&self, axes: &[i32], keep_dims: bool) -> Result<Array> {
+        self.reduce_axes(axes, keep_dims, sys::mlx_count_nonzero_axes)
+    }
+
+    /// The differences between neighbouring elements along `axis`, `a[i + 1] - a[i]`, taken `n`
+    /// times over; the axis gets shorter by `n`.
+    pub fn diff(&self, n: i32, axis: i32) -> Result<Array> {
+        Array::build(|res, s| unsafe { sys::mlx_diff(res, self.raw, n, axis, s) })
+    }
+
+    /// The sum of diagonal `offset` of the matrices that `axis1` and `axis2` span, in this
+    /// array's element type; `a.trace(0, 0, 1)` is the trace of a matrix.
+    pub fn trace(&self, offset: i32, axis1: i32, axis2: i32) -> Result<Array> {
+        let Some(dtype) = self.dtype() else {
+            return Err(Error::new("trace of an array of an element type that is not listed"));
+        };
+        Array::build(|res, s| unsafe { sys::mlx_trace_axes(res, self.raw, offset, axis1, axis2, dtype.raw(), s) })
+    }
+
+    /// For each element of `values`, the position in this array, a one-dimensional array in
+    /// ascending order, at which it would be inserted to keep the order, as uint32 in the shape of
+    /// `values`. Among elements equal to the value the position is before them, or after them
+    /// with `right`: the number of elements less than the value, or not greater than it.
+    pub fn searchsorted(&self, values: &Array, right: bool) -> Result<Array> {
+        let side = if right { c"right" } else { c"left" };
+        Array::build(|res, s| unsafe { sys::mlx_searchsorted(res, self.raw, values.raw, side.as_ptr(), s) })
+    }
+
+    /// The distinct values of the flattened array in ascending order, in a result of `size`
+    /// elements.
+    ///
+    /// The number of distinct values is only known once the array is computed, and a shape cannot
+    /// wait for that: the caller gives the size. When there are fewer distinct values the rest is
+    /// `fill_value` (the smallest value of the array when `None`); when there are more, the
+    /// largest are left out. [`Array::unique_all`] also gives the counts, which say how many
+    /// entries are real.
+    pub fn unique(&self, size: i32, fill_value: Option<&Array>) -> Result<Array> {
+        let mut parts = self.unique_parts(size, fill_value, false)?.into_iter();
+        parts.next().ok_or_else(|| Error::new("MLX returned no array from unique"))
+    }
+
+    /// [`Array::unique`] with, for each value, where it first occurs and how often, and for each
+    /// element of the array, which of the values it is.
+    pub fn unique_all(&self, size: i32, fill_value: Option<&Array>) -> Result<Unique> {
+        let mut parts = self.unique_parts(size, fill_value, true)?.into_iter();
+        match (parts.next(), parts.next(), parts.next(), parts.next()) {
+            (Some(values), Some(index), Some(inverse), Some(counts)) => Ok(Unique { values, index, inverse, counts }),
+            _ => Err(Error::new("MLX returned fewer than four arrays from unique")),
+        }
+    }
+
+    fn unique_parts(&self, size: i32, fill_value: Option<&Array>, all: bool) -> Result<Vec<Array>> {
+        let mut out = ArrayList::empty();
+        let stream = crate::array::Stream::default_gpu();
+        check(unsafe {
+            sys::mlx_unique(&mut out.raw, self.raw, size, all, all, all, Array::raw_or_null(fill_value), stream.raw)
+        })?;
+        out.arrays()
+    }
+
     /// The elements along `axis` in ascending order.
     pub fn sort(&self, axis: i32) -> Result<Array> {
         Array::build(|res, s| unsafe { sys::mlx_sort_axis(res, self.raw, axis, s) })
@@ -492,6 +743,21 @@ impl Array {
     }
 }
 
+/// What [`Array::unique_all`] gives: the distinct values of an array and how they relate to it.
+#[derive(Debug, Clone)]
+pub struct Unique {
+    /// The distinct values in ascending order, padded or cut to the size asked for
+    pub values: Array,
+    /// For each value, the position in the flattened array where it first occurs, as uint32; for
+    /// padding, the position of the smallest value
+    pub index: Array,
+    /// For each element of the array, the position of its value in `values`, as uint32 in the
+    /// array's shape; elements whose value was cut off point at the last entry
+    pub inverse: Array,
+    /// How often each value occurs, as int32; 0 for padding
+    pub counts: Array,
+}
+
 /// `x` where `condition` is true and `y` elsewhere; the three broadcast against each other.
 pub fn where_(condition: &Array, x: &Array, y: &Array) -> Result<Array> {
     Array::build(|res, s| unsafe { sys::mlx_where(res, condition.raw, x.raw, y.raw, s) })
@@ -503,6 +769,52 @@ pub fn einsum(subscripts: &str, operands: &[&Array]) -> Result<Array> {
     let subscripts = c_string(subscripts)?;
     let list = ArrayList::of(operands);
     Array::build(|res, s| unsafe { sys::mlx_einsum(res, subscripts.as_ptr(), list.raw, s) })
+}
+
+/// The product of two arrays summed over the last `axes` axes of `a` and the first `axes` of `b`,
+/// in order: 0 is the outer product, 1 the matrix product for matrices, 2 (Python's default) sums
+/// over two pairs of axes.
+pub fn tensordot(a: &Array, b: &Array, axes: i32) -> Result<Array> {
+    Array::build(|res, s| unsafe { sys::mlx_tensordot_axis(res, a.raw, b.raw, axes, s) })
+}
+
+/// The product of two arrays summed over the pairs of axes `axes_a[i]` of `a` and `axes_b[i]` of
+/// `b`, which must have equal lengths. The result has the remaining axes of `a` followed by those
+/// of `b`.
+pub fn tensordot_axes(a: &Array, b: &Array, axes_a: &[i32], axes_b: &[i32]) -> Result<Array> {
+    Array::build(|res, s| unsafe {
+        sys::mlx_tensordot(res, a.raw, b.raw, axes_a.as_ptr(), axes_a.len(), axes_b.as_ptr(), axes_b.len(), s)
+    })
+}
+
+/// The outer product of two vectors: element `[i, j]` is `a[i] * b[j]`. Arrays of more dimensions
+/// are flattened first.
+pub fn outer(a: &Array, b: &Array) -> Result<Array> {
+    Array::build(|res, s| unsafe { sys::mlx_outer(res, a.raw, b.raw, s) })
+}
+
+/// The inner product: of two vectors, the sum of the products of their elements; of arrays of more
+/// dimensions, that sum over their last axes, for every combination of the others.
+pub fn inner(a: &Array, b: &Array) -> Result<Array> {
+    Array::build(|res, s| unsafe { sys::mlx_inner(res, a.raw, b.raw, s) })
+}
+
+/// The dot product of the vectors along `axis`: the sum over that axis of the products of the
+/// elements, the other axes broadcast against each other. The first array's elements are
+/// conjugated when they are complex.
+pub fn vecdot(a: &Array, b: &Array, axis: i32) -> Result<Array> {
+    Array::build(|res, s| unsafe { sys::mlx_vecdot(res, a.raw, b.raw, axis, s) })
+}
+
+/// `alpha * (a @ b) + beta * c` as one operation: a linear layer's product and bias.
+pub fn addmm(c: &Array, a: &Array, b: &Array, alpha: f32, beta: f32) -> Result<Array> {
+    Array::build(|res, s| unsafe { sys::mlx_addmm(res, c.raw, a.raw, b.raw, alpha, beta, s) })
+}
+
+/// The Kronecker product: every element of `a` times the whole of `b`, laid out as blocks. For
+/// matrices `[m, n]` and `[p, q]` the result is `[m * p, n * q]`.
+pub fn kron(a: &Array, b: &Array) -> Result<Array> {
+    Array::build(|res, s| unsafe { sys::mlx_kron(res, a.raw, b.raw, s) })
 }
 
 /// One-dimensional convolution of `input`, shaped `[batch, length, channels]`, with `weight`,
