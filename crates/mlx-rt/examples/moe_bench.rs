@@ -9,7 +9,12 @@
 //! ```
 //!
 //! For each number of tokens it prints the median of many evaluated calls of the layer (routing
-//! included), unsorted and sorted.
+//! and, in the sorted column, the sorting included), unsorted and sorted.
+//!
+//! On Apple M5 and later the sorted column depends on the build: with
+//! `MACOSX_DEPLOYMENT_TARGET=26.2` MLX has its kernels for the GPU's neural accelerators, which the
+//! sorted products use from about a hundred tokens (see the README); without it, it is built for
+//! macOS 14.0 and has none.
 use std::time::{Duration, Instant};
 
 use mlx_rt::moe::{sort_by_expert, top_k_route, SwitchLinear};

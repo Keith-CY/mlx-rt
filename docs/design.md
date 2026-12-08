@@ -993,8 +993,10 @@ the gated delta recurrence. This milestone has five parts.
   - A toy layer of mlx-lm's `SwitchGLU` (8 experts, 2 per token, plain and 4- and 8-bit, 4 tokens
     unsorted and 40 sorted) matches mlx-lm to 2e-7.
   - Sorted against unsorted, at the shapes of Qwen3-30B-A3B's 4-bit conversion (128 experts of
-    2048 to 768 to 2048, 8 per token, routing included, bfloat16; median per evaluated call;
-    `crates/mlx-rt/examples/moe_bench.rs`; Apple M6, 32 GB):
+    2048 to 768 to 2048, 8 per token, bfloat16; the median of evaluated calls of the whole
+    layer: the routing, the sorting in the sorted column, the products and the weighted sum;
+    `crates/mlx-rt/examples/moe_bench.rs`; Apple M6, 32 GB; MLX built for macOS 14.0, the
+    default, so without its kernels for the GPU's neural accelerators):
 
     | Tokens | Unsorted | Sorted |
     |---|---|---|
@@ -1043,9 +1045,10 @@ the gated delta recurrence. This milestone has five parts.
     last place of the largest); outputs of up to 13 within 5.7e-6 of the CPU's in float32 and
     9.4e-2 in bfloat16 (three units in the last place at 4 to 8). Sorted and unsorted give the
     same bits. Nothing in the `moe` module had to change.
-  - Sorted against unsorted at those shapes (`moe_bench` prints both checkpoints' shapes now;
-    three runs, the range of their medians; Apple M6, 32 GB, the MLX of this revision, which is
-    not the one of the table above):
+  - Sorted against unsorted at those shapes (`moe_bench` prints both checkpoints' shapes now
+    and times what it timed before; three runs, the range of their medians; Apple M6, 32 GB;
+    built with `MACOSX_DEPLOYMENT_TARGET=26.2`, so with MLX's kernels for the GPU's neural
+    accelerators, which the build of the table above is without):
 
     | Tokens | 128 experts, 4 bits: unsorted | sorted | 256 experts, 3 bits: unsorted | sorted |
     |---|---|---|---|---|
@@ -1057,6 +1060,27 @@ the gated delta recurrence. This milestone has five parts.
     | 2048 | 281 ms | 15.4 ms | 152 ms | 12.8 to 13.0 ms |
 
     Sorting wins from 8 tokens at both.
+
+    The 128-expert columns are the layer of the first table, and their sorted times are shorter
+    than that table's from 128 tokens: two thirds of it there, a third at 2048 tokens (15.4 ms
+    against 42.9). The build is the whole difference. When the first table was measured MLX was
+    always built for macOS 14.0; what the example times, the `moe` module and the revision of
+    MLX are the same for both tables. `moe_bench` of the revision before this work and of this
+    one, each built both ways, the four programs in turns three times in one session with
+    nothing else computing (the sorted column of the 128-expert layer, the range of the three
+    medians):
+
+    | Tokens | Before, built for 14.0 | Before, for 26.2 | Now, built for 14.0 | Now, for 26.2 |
+    |---|---|---|---|---|
+    | 32 | 2.82 to 2.83 ms | 2.81 to 2.84 ms | 2.82 to 2.83 ms | 2.82 to 2.84 ms |
+    | 128 | 5.16 to 5.18 ms | 3.53 to 3.61 ms | 5.17 to 5.18 ms | 3.50 to 3.56 ms |
+    | 512 | 12.5 ms | 5.89 to 6.02 ms | 12.5 ms | 5.87 to 5.92 ms |
+    | 2048 | 42.9 to 43.0 ms | 15.2 ms | 42.9 to 43.0 ms | 15.2 to 15.3 ms |
+
+    Unsorted, 2048 tokens take 278 to 284 ms in all four: in this layer the kernels for the
+    neural accelerators change the sorted products only, and only from about a hundred tokens.
+    The 256-expert layer built for 14.0: sorted 6.71 to 6.73 ms at 128 tokens, 10.3 ms at 512
+    and 32.4 ms at 2048, its other times as in the table.
 
 **8c. What vision and audio encoders need.**
 
