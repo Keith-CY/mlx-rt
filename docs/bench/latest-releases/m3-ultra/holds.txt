@@ -48,3 +48,21 @@
 23:25:16 run:mlx-swift-0.33.1/workload-1-round-2:swift:1:50 start
 23:25:50 run:mlx-swift-0.33.1/workload-1-round-2:swift:1:50 rc=0
 2026-12-09 23:25:50 hold vision end: lowpowermode 0, load averages 5.40 5.33 4.37
+2026-12-09 23:54:32 hold vision-b start: lowpowermode 0, load averages 4.19 7.28 7.33
+23:54:32 run:vision-round-3:serve:5:45 start
+23:54:39 run:vision-round-3:serve:5:45 rc=0
+23:54:39 run:vision-round-3:mlx-vlm:5:70 start
+23:54:50 run:vision-round-3:mlx-vlm:5:70 rc=0
+23:54:50 run:vision-round-3:swift:5:45 start
+23:54:57 run:vision-round-3:swift:5:45 rc=0
+23:54:57 run:mlx-swift-0.33.0/workload-5-round-3:swift-old:5:45 start
+23:55:04 run:mlx-swift-0.33.0/workload-5-round-3:swift-old:5:45 rc=0
+23:55:04 run:mlx-swift-0.33.0/workload-5-round-4:swift-old:5:45 start
+23:55:10 run:mlx-swift-0.33.0/workload-5-round-4:swift-old:5:45 rc=0
+23:55:10 run:vision-round-4:swift:5:45 start
+23:55:18 run:vision-round-4:swift:5:45 rc=0
+23:55:18 run:vision-round-4:mlx-vlm:5:70 start
+23:55:27 run:vision-round-4:mlx-vlm:5:70 rc=0
+23:55:27 run:vision-round-4:serve:5:45 start
+23:55:33 run:vision-round-4:serve:5:45 rc=0
+2026-12-09 23:55:33 hold vision-b end: lowpowermode 0, load averages 5.06 6.95 7.20
