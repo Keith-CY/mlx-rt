@@ -114,7 +114,7 @@ Off by default, each for one thing a program may already use:
 |---|---|---|
 | `half` | `half::f16` and `half::bf16` as element types, beside the library's own `F16` and `Bf16` | `half` 2 |
 | `num-complex` | `num_complex::Complex<f32>` as an element type, beside the library's own `Complex` | `num-complex` 0.4 |
-| `npz-deflate` | `load_npz` for archives written with compression (`np.savez_compressed`) | `miniz_oxide` 0.9 |
+| `npz-deflate` | `load_npz` for archives written with compression (`np.savez_compressed`), and `save_npz_compressed` to write them | `miniz_oxide` 0.9 |
 
 Without them the library's only dependency is `serde_json`.
 

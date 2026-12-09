@@ -224,7 +224,15 @@ fn an_exporter_adds_traces_with_named_inputs_to_one_file() {
     let cases = reference.cases("named_traces");
     let scratch = Scratch::new("named-traces");
     let path = scratch.0.join("affine.mlxfn");
-    let exporter = Exporter::with_named(&path, affine(cases[0].array("bias").clone()), false).unwrap();
+    // the captured bias as a value: one still to be read from its file cannot be written
+    let bias = cases[0].array("bias").clone();
+    let unread = Exporter::with_named(&path, affine(bias.clone()), false).unwrap();
+    assert!(unread.trace_with(&[cases[0].array("x")], &[]).is_err());
+    drop(unread);
+    // that failed while the trace was being written: what is left is not a function
+    assert!(ImportedFunction::load(&path).is_err());
+    bias.eval().unwrap();
+    let exporter = Exporter::with_named(&path, affine(bias), false).unwrap();
     // before the first trace the file is a function that takes nothing
     let none = ImportedFunction::load(&path).unwrap();
     assert!(none.call(&[cases[0].array("x")]).is_err());

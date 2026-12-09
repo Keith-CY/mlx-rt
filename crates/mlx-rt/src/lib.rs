@@ -81,16 +81,20 @@
 //!
 //! And around the forward pass: [`F16`], [`Bf16`] and [`Complex`] are the host types of float16,
 //! bfloat16 and complex64 arrays; [`load_npy`] and [`load_npz`] read NumPy's files, and they and
-//! [`load_safetensors_bytes`] read from memory; [`ImportedFunction`] loads a function exported
-//! from Python MLX (`mx.export_function`) and [`export_function`] writes one.
+//! [`load_safetensors_bytes`] read from memory; [`save_npy`], [`save_npz`] and
+//! [`save_safetensors`] write them, to memory too ([`save_npy_bytes`], [`save_npz_bytes`],
+//! [`save_safetensors_bytes`]); [`ImportedFunction`] loads a function exported from Python MLX
+//! (`mx.export_function`), [`export_function`] writes one, and [`Exporter`] one that takes
+//! several kinds of input, by name too ([`export_function_with`]).
 //!
 //! And the rest of what a model written with NumPy's vocabulary reaches for: writes at positions
 //! that are arrays ([`Array::slice_update_dynamic`], with which a compiled step appends to its
 //! cache without being traced again per position) or masks ([`Array::masked_scatter`]), the
 //! element-wise functions, creation ([`Array::eye`], [`Array::linspace`], [`meshgrid`]), scans
 //! and searches ([`Array::cumprod`], [`Array::median`], [`Array::searchsorted`],
-//! [`Array::unique`]), products ([`tensordot`], [`addmm`], [`qqmm`] for quantized activations) and
-//! the draws of [`random`]. Each is MLX's own operation, bound.
+//! [`Array::unique`]), products ([`tensordot`], [`addmm`], [`qqmm`] for quantized activations,
+//! [`block_masked_mm`], [`Array::hadamard_transform`]) and the draws of [`random`]. Each is MLX's
+//! own operation, bound.
 mod array;
 mod compile;
 #[cfg(feature = "coreai")]
@@ -145,8 +149,9 @@ pub use io::{
 };
 pub use layers::{Embedding, Linear};
 pub use ops::{
-    addmm, block_masked_mm, conv1d, conv2d, conv3d, conv_general, conv_transpose1d, conv_transpose2d, conv_transpose3d, einsum,
-    gather_mm, inner, kron, outer, segmented_mm, tensordot, tensordot_axes, vecdot, where_, ConvOptions, Unique,
+    addmm, block_masked_mm, conv1d, conv2d, conv3d, conv_general, conv_transpose1d, conv_transpose2d, conv_transpose3d,
+    einsum, gather_mm, inner, kron, outer, segmented_mm, tensordot, tensordot_axes, vecdot, where_, ConvOptions,
+    Unique,
 };
 pub use params::{Parameters, Params, QuantizationConfig};
 pub use prefill::{ChunkSize, Chunker, Prefill};

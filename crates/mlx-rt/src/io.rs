@@ -520,10 +520,7 @@ pub fn save_safetensors(
 ///
 /// The order of the arrays in the file is MLX's and not a function of their names: the same
 /// arrays may give other bytes on another call, which hold the same file to a reader.
-pub fn save_safetensors_bytes(
-    arrays: &HashMap<String, Array>,
-    metadata: &HashMap<String, String>,
-) -> Result<Vec<u8>> {
+pub fn save_safetensors_bytes(arrays: &HashMap<String, Array>, metadata: &HashMap<String, String>) -> Result<Vec<u8>> {
     install_handler();
     let (array_map, text_map) = safetensors_maps(arrays, metadata)?;
     let writer = Writer::new()?;
@@ -685,7 +682,7 @@ unsafe extern "C" fn writer_free(sink: *mut c_void) {
 ///
 /// An existing file is replaced once the new one is complete. The path has to end in `.npz`, as
 /// [`save_npy`]'s in `.npy`. A name longer than 65531 bytes does not fit the format and is an
-/// error.
+/// error, and so is an empty name, which Python MLX would read back as `.npy`.
 pub fn save_npz(path: impl AsRef<Path>, arrays: &HashMap<String, Array>) -> Result<()> {
     save_npz_file(path.as_ref(), arrays, false)
 }
@@ -732,12 +729,7 @@ const ZIP_WIDE: u64 = 0xffff_ffff;
 
 /// Writes the `.npz` archive of `arrays` to `out`. With `wide`, every size, place and count is
 /// written the way archives past 4 GiB have them (zip64), whatever its value.
-fn write_npz<W: std::io::Write>(
-    mut out: W,
-    arrays: &HashMap<String, Array>,
-    compress: bool,
-    wide: bool,
-) -> Result<W> {
+fn write_npz<W: std::io::Write>(mut out: W, arrays: &HashMap<String, Array>, compress: bool, wide: bool) -> Result<W> {
     install_handler();
     if compress && !cfg!(feature = "npz-deflate") {
         return Err(Error::new("writing a compressed .npz file needs the `npz-deflate` cargo feature of mlx-rt"));
@@ -749,8 +741,11 @@ fn write_npz<W: std::io::Write>(
     let (mut at, mut directory, mut count) = (0u64, Vec::new(), 0u64);
     for name in names {
         let file = format!("{name}.npy");
-        if file.len() > 0xffff {
-            return Err(Error::new(format!("the name of an array is {} bytes long, more than a .npz file holds", name.len())));
+        if name.is_empty() || file.len() > 0xffff {
+            return Err(Error::new(format!(
+                "the name of an array is {} bytes long, where a .npz file holds names of 1 to 65531 bytes",
+                name.len()
+            )));
         }
         let plain = save_npy_bytes(&arrays[name])?;
         let (checksum, size) = (crc32(&plain), plain.len() as u64);

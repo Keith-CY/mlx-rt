@@ -1175,20 +1175,21 @@ Counts are of mlx-c functions bound by the safe crate (variants of one operation
 
 | mlx-c header | Bound | Of |
 |---|---|---|
-| `ops.h` | 216 | 267 |
+| `ops.h` | 218 | 267 |
 | `fast.h` (without CUDA) | 20 | 22 |
 | `random.h` | 13 | 19 |
 | `linalg.h` | 21 | 21 |
 | `fft.h` | 16 | 16 |
 | `memory.h` | 10 | 10 |
-| `io.h` | 5 | 10 |
+| `io.h` | 7 | 10 |
 | `transforms.h`, `compile.h` | 3 | 19 |
-| `export.h` | 5 | 12 |
+| `export.h` | 10 | 10 |
 | `distributed.h` | 0 | 8 |
 | `metal.h` | 2 | 5 |
 
-By area, against the Swift surface. "8a" to "8c" and "9", "10" are where a missing item is
-planned; "later" is missing and wanted, with no milestone yet.
+By area, against the Swift surface. "8a" to "8g" say where an item was done, and "9", "10" where
+a missing one is planned. The items this table once marked "later" (missing and wanted, with no
+milestone) are done in 8g.
 
 | Area | Have | Missing | Deliberately not, and why |
 |---|---|---|---|
@@ -1198,17 +1199,17 @@ planned; "later" is missing and wanted, with no milestone yet.
 | Shapes and indexing | `reshape`, `transpose`, `swap_axes`, `expand_dims`, `squeeze`, `split`, `concatenate`, `stack`, `broadcast_to`, `slice`, `slice_update`, `take`, `take_along_axis`, `repeat`, `tile`, `pad`, `tril`, `triu`, `contiguous`, `where_`; `put_along_axis`, `scatter*`, `gather`, `flatten`, `unflatten` (8b); `pad` modes, `as_strided`, `moveaxis`, `flip` (8c); `slice_dynamic`, `slice_update_dynamic` (offsets as arrays, so a compiled step does not retrace per position), `slice_update_add/prod/max/min`, `masked_scatter`, `roll`, `unstack`, `broadcast_arrays`, `diag`, `diagonal`, `atleast_1d/2d/3d` (8d) | | Swift's subscript sugar (`a[0..., .newAxis]`): Rust has no variadic subscripts, and the explicit forms say the same |
 | Host values | `bool`, the integers, `f32`, `f64` as element types; `F16`, `Bf16` and `Complex` for float16, bfloat16 and complex64, and the `half` and `num-complex` crates' types behind features (8f) | | |
 | Sorting and selection | `sort`, `argsort`, `topk`; `argpartition`, `partition` (8b); `searchsorted`, `unique` (with the size of the result given, as MLX has it) (8d) | | |
-| Products | `matmul`, `einsum`, `quantized_matmul`, `quantize`, `dequantize`; `gather_mm`, `gather_qmm`, `segmented_mm` (8b); `addmm`, `outer`, `inner`, `tensordot`, `vecdot`, `kron`, `qqmm`/`gather_qqmm` (quantized activations) (8d) | `block_masked_mm`, `hadamard_transform` (later) | |
+| Products | `matmul`, `einsum`, `quantized_matmul`, `quantize`, `dequantize`; `gather_mm`, `gather_qmm`, `segmented_mm` (8b); `addmm`, `outer`, `inner`, `tensordot`, `vecdot`, `kron`, `qqmm`/`gather_qqmm` (quantized activations) (8d); `block_masked_mm`, `hadamard_transform` (8g) | | |
 | Convolutions | `conv1d`; `conv2d`, `conv3d`, `conv_general`, `conv_transpose1d/2d/3d` (8c) | | |
 | `MLXFast` | attention (no mask, causal, array mask; with sinks, 8c), `rms_norm`, `layer_norm`, `rope` (integer offset; array offsets and custom frequencies, 8c), `gated_delta_update`; `metal_kernel` (8a) | a paged attention kernel, which no binding has (9, written with 8a) | `cuda_kernel` (not Apple silicon); `cross_entropy` (training) |
 | Random | `seed`, `key`, `split`, `normal`, `uniform`, `categorical`; `gumbel`, `bernoulli`, `randint`, `permutation`, `shuffle`, `truncated_normal` (8d) | | `laplace`, `multivariate_normal` (no inference use); Swift's process-wide default key (no process-wide mutable defaults: a key is passed) |
 | Linear algebra | `norm`, `l2_norm` (8c); all of `MLXLinalg` in the `linalg` module (8f): `inv`, `tri_inv`, `pinv`, `solve`, `solve_triangular`, `cholesky`, `cholesky_inv`, `qr`, `svd`, `singular_values`, `eigh`, `eigvalsh`, `eig`, `eigvals`, `lu`, `lu_factor`, `det`, `slogdet`, `cross`, `matrix_norm`; on the CPU where MLX has them only there | | |
 | FFT | `rfft`, `irfft`, `fft`, `ifft`, `hanning`, `hamming` (8c); `fft2`/`ifft2`/`rfft2`/`irfft2`, `fftn`/`ifftn`/`rfftn`/`irfftn`, `fftshift`/`ifftshift`, `fftfreq`/`rfftfreq`, `bartlett`, `blackman`, `stft`/`istft` (8f) | | |
 | `MLXNN` | `Linear`, `Embedding` (plain or quantized), `Params`, `Parameters`; `SwitchLinear` (8b); activations, normalisations, pooling, upsampling as functions (8c); the remaining activations of `mlx.nn` (`leaky_relu`, `elu`, `selu`, `celu`, `prelu`, `relu6`, `mish`, `hardswish`, `hard_tanh`, the shrinks, `softsign`, `log_sigmoid`, `log_softmax`, `softmin`, `step`), sinusoidal positional encoding and the ALiBi bias as functions (8d) | RoPE scaling variants as functions building frequencies for `rope` (when a second model needs the same one) | `Module` and its reflection, `Sequential`, `Dropout`, `BatchNorm` training statistics, `RNN`/`LSTM`/`GRU`, `MultiHeadAttention`, `Transformer`, losses, `MLXOptimizers`, `valueAndGrad`: training, or architecture, which is the engine author's (milestone 4) |
-| Transforms | `eval`, `eval_all`, `async_eval`, `Compiled` (and shapeless); `ImportedFunction` and `export_function` for functions exported from Python and back (8f) | an exporter that adds traces to one file call by call (`mlx_function_exporter`), and exporting a function with keyword arguments (later) | `grad`, `vjp`, `jvp`, `vmap`, custom functions (training) |
+| Transforms | `eval`, `eval_all`, `async_eval`, `Compiled` (and shapeless); `ImportedFunction` and `export_function` for functions exported from Python and back (8f); `Exporter`, which adds traces to one file call by call, and `export_function_with` and `Exporter::with_named` for functions with keyword arguments (8g) | | `grad`, `vjp`, `jvp`, `vmap`, custom functions (training) |
 | Devices and streams | a GPU stream per thread, `synchronize`; the thread's CPU stream inside `on_cpu` (8f) | | a process-wide default device or stream (Swift's `Device.withDefaultDevice` is scoped; Rust gets the same from `Worker`) |
 | Memory | all of `memory.h`, `held`, `recommended_working_set` | a memory budget across models and caches (9; Swift's `WiredMemoryManager` covers the wired limit only) | |
-| Input and output | safetensors load and save, with metadata; chosen rows of a stored array read from its file (8e); safetensors from memory, `.npy` load (path and memory) and save, `.npz` load (path and memory) (8f) | writing safetensors and `.npy` to memory, writing `.npz` (later) | GGUF (MLX built without it; checkpoints in safetensors) |
+| Input and output | safetensors load and save, with metadata; chosen rows of a stored array read from its file (8e); safetensors from memory, `.npy` load (path and memory) and save, `.npz` load (path and memory) (8f); safetensors and `.npy` to memory, `.npz` save (path and memory, stored or compressed) (8g) | | GGUF (MLX built without it; checkpoints in safetensors) |
 | Metal | `start_capture`/`stop_capture` for GPU traces and `device_info` (8f); the shader library from memory (10) | | |
 | Distributed | | | All of it for now: one machine. Revisited after 11 |
 
@@ -1219,7 +1220,7 @@ sinks; `sin`/`cos`; FFT. All but `slice_update_dynamic` are bound by 8a to 8c. `
 and `slice_update_dynamic`, the samplers' `gumbel`, `bernoulli` and `randint`, and the rest of
 the array operations an engine author meets when porting a model (the rows marked 8d above)
 followed, each checked against the Python MLX of the pinned version (the `ops` group of
-`tools/make_reference.py`, `tests/ops_reference.rs`); the counts and the table are as of that and of 8f.
+`tools/make_reference.py`, `tests/ops_reference.rs`); the counts and the table are as of that, of 8f and of 8g.
 What is left first is milestone 9's paged attention kernel. No item that Swift has and this library deliberately leaves out is needed to run a model
 forward; all are training, modules, or process-wide state. Size of 8d: S (the table, kept current
 by 10's upgrade job).
@@ -1327,11 +1328,11 @@ by 10's upgrade job).
   which adds `miniz_oxide`; without it they are an error that names the feature. The
   checksum of a compressed entry is verified; a stored entry's is not, since its bytes are
   not read here. Safetensors loads from memory too (`load_safetensors_bytes`).
-  Not done: writing `.npz`, and writing safetensors or `.npy` to memory.
+  Writing `.npz`, and writing safetensors or `.npy` to memory, came with 8g.
 - Exported functions. `ImportedFunction` loads a function that `mx.export_function` (Python),
   Swift or `export_function` here wrote, and calls it with positional and named arrays;
-  `export_function` writes one trace of a closure. Not done: the exporter that collects several
-  traces into one file, and exporting with named arguments. MLX gave the operations of an
+  `export_function` writes one trace of a closure. The exporter that collects several traces
+  into one file, and exporting with named arguments, came with 8g. MLX gave the operations of an
   imported function the first stream of their device in the process, which may belong to
   another thread, and a call from the loading thread then failed ("There is no Stream(gpu, n)
   in current thread"): `patches/mlx/0002-import-on-the-calling-threads-stream.patch` gives them

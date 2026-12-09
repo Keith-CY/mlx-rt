@@ -181,7 +181,10 @@ where
 /// should the export fail. After every [`Exporter::trace`] that returned `Ok` the file is whole
 /// and holds the traces so far; without one it is a function that takes no input of any kind.
 /// The file is closed when the exporter is dropped. An array the function captures is written
-/// once, however many traces use it.
+/// once, however many traces use it. It is written as its values only if it has them: one that
+/// is not evaluated yet goes into the file as the operations that would compute it, and one
+/// that is still to be read from a file (a weight just loaded) cannot be written at all, which
+/// fails the trace. Evaluate what the function captures before the first trace.
 ///
 /// # Traces
 ///
@@ -204,7 +207,8 @@ where
 /// MLX keeps a record of the trace it had begun, and comparing a later trace with that record
 /// reads memory that is not there (a crash, in the Python MLX of the same version), so this
 /// library does not let it come to that. A trace whose function failed wrote nothing: the file
-/// holds the traces before it.
+/// holds the traces before it. A trace that failed while it was being written (an operation MLX
+/// has no file form for, a full disk) leaves a file that is not a function any more.
 ///
 /// # Threads
 ///

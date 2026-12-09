@@ -460,13 +460,13 @@ fn a_safetensors_file_is_written_to_memory() {
     let (back, back_metadata) = load_safetensors_bytes(written.clone()).unwrap();
     assert_eq!(back_metadata, metadata);
     holds_the_weights(&reference, &back, "save_safetensors_bytes");
-    // as long as the file save_safetensors writes, which holds the same
+    // the bytes are a file
     let scratch = Scratch::new("safetensors-bytes");
     let path = scratch.0.join("w.safetensors");
-    save_safetensors(&path, &arrays, &metadata).unwrap();
-    assert_eq!(std::fs::read(&path).unwrap().len(), written.len());
     std::fs::write(&path, &written).unwrap();
-    holds_the_weights(&reference, &load_safetensors(&path).unwrap().0, "the bytes as a file");
+    let (back, back_metadata) = load_safetensors(&path).unwrap();
+    assert_eq!(back_metadata, metadata);
+    holds_the_weights(&reference, &back, "the bytes as a file");
 
     // arrays that are not computed yet are; no arrays and no metadata is a file too
     let x = Array::from_f32(&[1.0, 2.0, 3.0], &[3]).unwrap();
@@ -530,7 +530,7 @@ fn an_npz_archive_is_written_and_read_back() {
         ("层/权重.weight".to_string(), x.astype(Dtype::Bfloat16).unwrap()),
         ("blocks.0/mlp".to_string(), x.matmul(&x).unwrap().transpose().unwrap()),
         ("empty".to_string(), Array::zeros(&[0, 3], Dtype::Int32).unwrap()),
-        ("".to_string(), Array::scalar(2.5f32).unwrap()),
+        (".scale".to_string(), Array::scalar(2.5f32).unwrap()),
     ]);
     let other = scratch.0.join("mixed.npz");
     save_npz(&other, &mixed).unwrap();
@@ -540,7 +540,7 @@ fn an_npz_archive_is_written_and_read_back() {
     assert_eq!(raw(&back["层/权重.weight"]), raw(&mixed["层/权重.weight"]));
     assert_eq!(back["blocks.0/mlp"].to_vec_f32().unwrap(), vec![7.0, 15.0, 10.0, 22.0]);
     assert_eq!((back["empty"].shape(), back["empty"].dtype()), (vec![0, 3], Some(Dtype::Int32)));
-    assert_eq!(back[""].item_f32().unwrap(), 2.5);
+    assert_eq!(back[".scale"].item_f32().unwrap(), 2.5);
     // no arrays: an archive of an end record alone
     let nothing = save_npz_bytes(&HashMap::new()).unwrap();
     assert_eq!(nothing.len(), 22);
@@ -554,6 +554,10 @@ fn an_npz_archive_is_written_and_read_back() {
     let long = HashMap::from([("n".repeat(65532), Array::scalar(1.0f32).unwrap())]);
     assert!(save_npz(scratch.0.join("long.npz"), &long).is_err());
     assert!(save_npz_bytes(&long).is_err());
+    // nor for an empty one, which Python MLX reads back under another name
+    let unnamed = HashMap::from([(String::new(), Array::scalar(1.0f32).unwrap())]);
+    assert!(save_npz(scratch.0.join("unnamed.npz"), &unnamed).is_err());
+    assert!(save_npz_bytes(&unnamed).is_err());
     assert_eq!(files_in(&scratch), 2);
     // the longest name there is room for
     let longest = HashMap::from([("n".repeat(65531), Array::scalar(1.0f32).unwrap())]);

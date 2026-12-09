@@ -116,7 +116,7 @@ def main():
     x = mx.array([[1.0, 2.0], [3.0, 4.0]])
     archive(written / "mixed.npz",
             {"层/权重.weight": x.astype(mx.bfloat16), "blocks.0/mlp": (x @ x).T, "empty": mx.zeros((0, 3), mx.int32),
-             "": mx.array(2.5)}, numpy_reads=False)
+             ".scale": mx.array(2.5)}, numpy_reads=False)
 
     # exported functions: several traces, named inputs
     cases, arrays = listing("written")
