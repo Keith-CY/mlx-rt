@@ -1008,9 +1008,8 @@ the gated delta recurrence. This milestone has seven parts.
     | 2048 | 273 ms | 42.9 ms |
 
     Sorting wins from 8 tokens, which is 64 (token, expert) pairs: mlx-lm's threshold. Only one
-    GPU class has been measured so far. Whether public checkpoints have expert layouts that
-    `Params` cannot read (one tensor per expert, fused gate and up projections) is still open:
-    checkpoints converted by mlx-lm keep the experts stacked, which `SwitchLinear::load` reads.
+    GPU class has been measured so far. Which expert layouts public checkpoints have, and which
+    of them load, is answered below ("Expert layouts in public checkpoints").
   - Other packings. Mixed-precision conversions of large checkpoints pack their layers
     differently from one another: 3 bits for the stacks of experts, 4 to 8 bits for the layers
     that need more, groups of 32 and 128 beside the usual 64, each layer's packing an entry of its
@@ -1081,6 +1080,62 @@ the gated delta recurrence. This milestone has seven parts.
     neural accelerators change the sorted products only, and only from about a hundred tokens.
     The 256-expert layer built for 14.0: sorted 6.71 to 6.73 ms at 128 tokens, 10.3 ms at 512
     and 32.4 ms at 2048, its other times as in the table.
+  - Expert layouts in public checkpoints. The open question is settled: public checkpoints do
+    have expert layouts that `SwitchLinear::load` did not read, in MLX's own format as well, and
+    the library now reads them. Surveyed on 2026-12-09: 152 repositories on Hugging Face, 103 of
+    them conversions to MLX's format by 25 converters and 49 as published; 146 have experts, of
+    about 50 architectures by their `model_type`. Read without an account: listings, `config.json` and the headers of the
+    safetensors files, no weights. The repositories with their revisions, the scripts and one
+    row per repository are in `docs/bench/moe-layouts/`. What loading does with each layout was
+    read in mlx-lm 0.32.2 and in its main branch at 3c5fda5: most of its 43 model files with
+    stacked experts stack tensors stored per expert in `sanitize`, and those for Gemma 4,
+    Qwen3.5, Granite, Llama 4, GPT-OSS and Muse Spark halve an array that holds the gate and up
+    projections together. What its model code sees is a stack per projection whatever the file
+    has (DBRX's is the exception: it keeps a layer per expert).
+
+    | Layout of the expert matrices | Where | Reading it |
+    |---|---|---|
+    | One stack per projection, `[experts, outputs, inputs]`: `weight`, and for a packed stack `scales` and `biases` | 81 of the 98 conversions with experts (Qwen3, Qwen3.5 and 3.6, Qwen4, Qwen3-Next, Gemma 4, DeepSeek-V2 to V4, GPT-OSS, Llama 4, Granite 4.0-H, Phi-3.5-MoE, Kimi K2 to K3, GLM, MiniMax, LFM2, ERNIE 4.5, Mistral Small 4 and others); as published, Step-3.5-Flash | `SwitchLinear::load`, as it is. Every stack agrees with the packing `config.json` declares for it: affine at 2 to 8 bits in groups of 32, 64 and 128, mxfp4, nvfp4, by layer in mixed-precision conversions |
+    | The same with a scale per expert: nvfp4 stacks with a `global_scale` array `[experts]` and `global_scale` in their config entry | three conversions: `mlx-community/MiniMax-M3.1-Flash-Text-4bit`, `MiniMax-M3.1-Flash-oQ4e-mtp`, `Muse-Spark-Open-816B-A42B-oQ4e` | `SwitchLinear::load`, since this work; an error before |
+    | The gate and up projections as one packed stack, `[experts, 2 × inner, inputs]` | one conversion: `mlx-community/MiniMax-M3-4bit` | `SwitchLinear::load`; the model halves the output |
+    | One layer per expert: `experts.{e}.<projection>.weight` of `[outputs, inputs]`, packed ones with `scales` and `biases` each | ten conversions: Mixtral (six, one of them plain float16), OLMoE, Qwen1.5-MoE and DBRX at 4 bits, made before mlx-lm kept experts stacked; and `inferencerlabs/Kimi-K3.1-Pro-MLXse` in mxfp4, which keeps the experts of each layer in a file of their own. As published, 23 repositories in plain bfloat16 (Mixtral, Qwen3, Qwen3-Next, DeepSeek-V2, OLMoE, Phi-3.5-MoE, GLM-4.7-Flash, Kimi-Linear, LFM2, ERNIE 4.5, MiniMax-M3 and others) | `SwitchLinear::load_each`, new: it stacks them, packed or plain, without unpacking |
+    | A plain stack with the gate and up projections in one array | as published only: Qwen3.5, 3.6, 3.8 and Qwen4, Gemma 4, Granite 3.0 and 4.0-H (seven repositories, `[experts, 2 × inner, inputs]`); Llama 4 by mlx-lm's code, its repository being closed without an account (inputs first, the two side by side) | `split`, a transpose where needed, and `SwitchLinear::new`: the engine author's two lines, tested against mlx-lm's stacks |
+    | A packed format of the publisher's own | as published, 17 repositories: fp8 with scales of their own per block or group (DeepSeek-V3 and V3.2, Kimi-K2, MiniMax-M2.5 and M3, GLM-5.3-Flash, Mistral Small 4, this one with the gate and up projections in one array as well); mxfp4 as bytes with the gate's and the up projection's rows alternating (GPT-OSS); nvfp4 as bytes with `weight_scale` and a scalar `weight_scale_2` per expert (NVIDIA's packings of Qwen3.6, Gemma 4 and MiniMax-M3); other packings as integers or bytes (Kimi-K2.5 and K3, DeepSeek-V4 and V4.1, MiMo, AMD's packing of Muse Spark) | a transformation the engine author writes, as mlx-lm's `sanitize` does: `from_fp8`, `view` and arithmetic, then `SwitchLinear::new`, or `quantized` and `with_global_scale` where the packing is one MLX has |
+    | Packed as MLX packs, declared somewhere else than in `quantization` | three conversions: `inferencerlabs/Ling-3.1-flash-1019-MLX-Q6` (under `quantization_config` alone), and `mlx-community/DeepSeek-V4.1-Flash-1017-oQ4e-mtp` and `ddalcu/DeepSeek-V4.1-Flash-1017-MLX-Serve-iQ-MLX-3.0bpw` (under a key of their converter) | `SwitchLinear::load` with a `QuantizationConfig` the engine author builds (`with_layer`) |
+    | Not representable | the last of those three declares `quantize_input` for its experts: `SwitchLinear` does not quantize its input (`gather_qqmm` is the operation). `shinmegamiboson/Qwen4-35B-A3B-LookAtMyQuant-5.3-13.5GB` is in a format of its own, with code books | |
+
+    What changed in the library:
+    - `SwitchLinear::load_each` takes the subtrees of the experts and stacks them: each expert is
+      read and checked as `Linear::load` reads a dense layer, with the packing its own path has
+      in the config, and the packed arrays are stacked as they are (the packing runs along the
+      inputs, so the stack of packed matrices is the packed stack). Experts that are not all
+      plain or all packed the same way, of one shape, with a bias each or none, are refused by
+      the name of the first that differs. It serves the per-layer expert files of the Kimi K3.1
+      conversion too, read with `Params::load`; reading only the experts in use from such files
+      stays the engine's policy.
+    - A stack packed as nvfp4 with a scale per expert is read: `SwitchLinear::load` takes the
+      `global_scale` array when the checkpoint has one, the config's `global_scale` on an nvfp4
+      entry is no longer an error, `SwitchLinear::with_global_scale` builds one by hand, and
+      `gather_qmm_scaled` is the operation (MLX computes it on the GPU only). On a dense layer,
+      with another packing, or with another shape than one float32 per expert, it is an error;
+      so is a config that declares one the checkpoint does not have.
+    - `true` and `false` as a layer's entry in `quantization` are read (`false`: the layer is
+      not quantized; `true`: the default). Two of the surveyed conversions have hundreds of
+      `false` entries, for their normalization layers and routers
+      (`mlx-community/dots.llm1.inst-mixed-4-6bit`, `DeepSeek-Coder-V2-Lite-Instruct-4bit-AWQ`),
+      and `Params::from_dir` refused their `config.json` whole.
+
+    Tests (`tests/moe.rs`, the `moe_layouts` group of `tools/make_reference.py`; small random
+    layers written by Python MLX 0.32.5 and mlx-lm 0.32.2): experts stored one layer each, plain
+    in float16, in 4 bits, as mxfp4 and with a bias each, stacked by `load_each` into the arrays
+    mlx-lm's own Mixtral loading stacks, bit for bit, and giving `SwitchGLU`'s output to 1.3e-5;
+    a stack with the gate and up projections in one array, by rows and by columns, halved into
+    mlx-lm's stacks; an nvfp4 stack with a scale per expert as mlx-lm's `quantize_model` writes
+    it, config entry included, against the plain layer of the unpacked matrices on the CPU
+    (within 9.2e-5 on outputs of up to 172; equal to mlx-lm's own output on the GPU of an Apple
+    M3 Ultra, and 6.6e11 away without the scales). Not done: no checkpoint of the survey was
+    loaded, so "reads" rests on the headers and on these small layers; the five repositories
+    that need an account and one whose headers are not JSON were not read.
 
 **8c. What vision and audio encoders need.**
 

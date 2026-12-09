@@ -193,6 +193,11 @@ impl Params {
         self.store.borrow().quantization.for_path(&self.path)
     }
 
+    /// [`Params::quantization`] with what else the config declares for the layer.
+    pub(crate) fn declared(&self) -> Result<Option<Declared>> {
+        self.store.borrow().quantization.declared_for(&self.path)
+    }
+
     /// Ends the loading of this view's part of the tree: an error that lists the arrays at and
     /// below it that were neither taken nor ignored. A weight the model's code misnames, or one
     /// the code does not know about, fails here by name instead of being silently left out.
@@ -223,8 +228,22 @@ impl std::fmt::Debug for Params {
     }
 }
 
-/// One entry of a [`QuantizationConfig`]: a scheme, or why the entry cannot be used.
-type Entry = std::result::Result<Quantization, String>;
+/// What a config declares for a layer.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Declared {
+    pub(crate) scheme: Quantization,
+    /// The layer has a `global_scale` array as well: one scale for each matrix of a stack
+    pub(crate) global_scale: bool,
+}
+
+impl From<Quantization> for Declared {
+    fn from(scheme: Quantization) -> Declared {
+        Declared { scheme, global_scale: false }
+    }
+}
+
+/// One entry of a [`QuantizationConfig`]: what it declares, or why the entry cannot be used.
+type Entry = std::result::Result<Declared, String>;
 
 /// How the quantized layers of a checkpoint are packed: a default and the layers that differ
 /// from it, by path.
@@ -241,7 +260,10 @@ type Entry = std::result::Result<Quantization, String>;
 /// ```
 ///
 /// The numbers at the top are the default; every other key is the path of a layer with an entry
-/// of its own, as a mixed-precision conversion writes them. `mode` is `affine` when absent. A
+/// of its own, as a mixed-precision conversion writes them. Some conversions (earlier versions of
+/// mlx-lm's mixed-precision and AWQ conversions) write `true` or `false` for a path instead: `true`
+/// is the default, and `false` declares that the layer is not quantized, so that the default does
+/// not apply to it. `mode` is `affine` when absent. A
 /// group size or bit width that is absent is the mode's own, as in MLX's `nn.quantize`: 64 and 4
 /// for `affine`, 32 and 4 for `mxfp4`, 32 and 8 for `mxfp8`, 16 and 4 for `nvfp4`.
 ///
@@ -251,8 +273,13 @@ type Entry = std::result::Result<Quantization, String>;
 /// Not read, and an error when a layer that would need it is loaded, rather than at parse time
 /// (the layer may be in a part of the checkpoint the model ignores): a mode other than the four
 /// above; `mxfp4`, `mxfp8` or `nvfp4` with a group size or bit width other than their own;
-/// `global_scale` (a tensor-wide scale for `nvfp4`); `quantize_input` on a layer, or
+/// `global_scale` with a mode other than `nvfp4`; `quantize_input` on a layer, or
 /// `quantize_activations` at the top of the config (layers that quantize their input as well).
+///
+/// `global_scale` on an `nvfp4` entry declares that the layer was packed with one scale for each
+/// of its matrices beside the scales of their groups, kept in a `global_scale` array of the
+/// layer: a stack of experts has them ([`SwitchLinear::load`](crate::moe::SwitchLinear::load)
+/// reads the array); for a dense layer it is an error.
 /// The older `quantization_config` entry of checkpoints not written by MLX tools (AWQ, bitnet,
 /// compressed-tensors), which mlx-lm converts while loading, is not read either: such a
 /// checkpoint declares no quantization here, and loading a layer of it that has `scales` fails.
@@ -260,6 +287,8 @@ type Entry = std::result::Result<Quantization, String>;
 pub struct QuantizationConfig {
     default: Option<Entry>,
     layers: HashMap<String, Entry>,
+    /// The paths the config declares not quantized
+    plain: BTreeSet<String>,
 }
 
 impl QuantizationConfig {
@@ -270,13 +299,14 @@ impl QuantizationConfig {
 
     /// Every quantized layer packed the same way.
     pub fn uniform(scheme: Quantization) -> QuantizationConfig {
-        QuantizationConfig { default: Some(Ok(scheme)), layers: HashMap::new() }
+        QuantizationConfig { default: Some(Ok(scheme.into())), ..QuantizationConfig::default() }
     }
 
     /// Gives the layer at `path`, a full path from the root of the checkpoint, a scheme of its
     /// own.
     pub fn with_layer(mut self, path: &str, scheme: Quantization) -> QuantizationConfig {
-        self.layers.insert(path.to_string(), Ok(scheme));
+        self.plain.remove(path);
+        self.layers.insert(path.to_string(), Ok(scheme.into()));
         self
     }
 
@@ -292,14 +322,24 @@ impl QuantizationConfig {
         };
         let mut default = read_entry(entry)?;
         let mut layers = HashMap::new();
+        let mut plain = BTreeSet::new();
         for (key, value) in entry {
             if ENTRY_KEYS.contains(&key.as_str()) {
                 continue;
             }
-            let serde_json::Value::Object(layer) = value else {
-                return Err(Error::new(format!(
-                    "config.json: quantization.{key} is {value}, not the entry of a layer"
-                )));
+            let layer = match value {
+                serde_json::Value::Object(layer) => layer,
+                // the layer's own answer to "is it quantized": yes, as the default says, or no
+                serde_json::Value::Bool(true) => continue,
+                serde_json::Value::Bool(false) => {
+                    plain.insert(key.clone());
+                    continue;
+                }
+                _ => {
+                    return Err(Error::new(format!(
+                        "config.json: quantization.{key} is {value}, not the entry of a layer"
+                    )))
+                }
             };
             let scheme =
                 read_entry(layer).map_err(|e| Error::new(format!("{} (in the entry of {key})", e.message())))?;
@@ -310,16 +350,24 @@ impl QuantizationConfig {
             default = why.clone();
             layers.values_mut().for_each(|scheme| *scheme = why.clone());
         }
-        Ok(QuantizationConfig { default: Some(default), layers })
+        Ok(QuantizationConfig { default: Some(default), layers, plain })
     }
 
     /// The scheme of the layer at `path`: its own entry, or the default, or `None` when no
-    /// quantization is declared. An error if the entry that applies is one this library does not
-    /// read.
+    /// quantization is declared, for the checkpoint or (with `false` as its entry) for this
+    /// layer. An error if the entry that applies is one this library does not read.
     pub fn for_path(&self, path: &str) -> Result<Option<Quantization>> {
+        Ok(self.declared_for(path)?.map(|declared| declared.scheme))
+    }
+
+    /// [`QuantizationConfig::for_path`] with what else the entry declares.
+    pub(crate) fn declared_for(&self, path: &str) -> Result<Option<Declared>> {
+        if self.plain.contains(path) {
+            return Ok(None);
+        }
         match self.layers.get(path).or(self.default.as_ref()) {
             None => Ok(None),
-            Some(Ok(scheme)) => Ok(Some(*scheme)),
+            Some(Ok(declared)) => Ok(Some(*declared)),
             Some(Err(why)) => Err(Error::new(format!("the quantization of {path}: {why}"))),
         }
     }
@@ -347,14 +395,15 @@ fn read_entry(entry: &serde_json::Map<String, serde_json::Value>) -> Result<Entr
         Some(serde_json::Value::String(mode)) => mode.as_str(),
         Some(other) => return Err(Error::new(format!("config.json: quantization mode is {other}, not a name"))),
     };
-    if flag("global_scale") {
-        return Ok(Err(String::from("global_scale is set, and a tensor-wide scale is not read")));
+    let global_scale = flag("global_scale");
+    if global_scale && mode != "nvfp4" {
+        return Ok(Err(format!("global_scale is set with mode {mode}, and only nvfp4 has a scale for a whole matrix")));
     }
     if flag("quantize_input") {
         return Ok(Err(String::from("quantize_input is set, and layers that quantize their input are not read")));
     }
     // the float formats have one group size and bit width each
-    let fixed = |scheme: Quantization| -> Entry {
+    let fixed = |scheme: Quantization| -> std::result::Result<Quantization, String> {
         let (own_group, own_bits) = (scheme.group_size(), scheme.bits());
         if group_size.unwrap_or(own_group) != own_group || bits.unwrap_or(own_bits) != own_bits {
             return Err(format!(
@@ -365,13 +414,14 @@ fn read_entry(entry: &serde_json::Map<String, serde_json::Value>) -> Result<Entr
         }
         Ok(scheme)
     };
-    Ok(match mode {
+    let scheme = match mode {
         "affine" => Ok(Quantization::Affine { group_size: group_size.unwrap_or(64), bits: bits.unwrap_or(4) }),
         "mxfp4" => fixed(Quantization::Mxfp4),
         "mxfp8" => fixed(Quantization::Mxfp8),
         "nvfp4" => fixed(Quantization::Nvfp4),
         other => Err(format!("mode {other:?} is not one of affine, mxfp4, mxfp8, nvfp4")),
-    })
+    };
+    Ok(scheme.map(|scheme| Declared { scheme, global_scale }))
 }
 
 /// What holds arrays and can show each of them with its name.

@@ -1,0 +1,145 @@
+{
+  "mlx_version": "0.32.5",
+  "cases": [
+    {
+      "name": "per_expert_plain",
+      "op": "per_expert",
+      "dtype": "float32",
+      "params": {
+        "experts": 4,
+        "projections": {
+          "gate_proj": "w1",
+          "down_proj": "w2",
+          "up_proj": "w3"
+        }
+      }
+    },
+    {
+      "name": "per_expert_q4",
+      "op": "per_expert",
+      "dtype": "float32",
+      "params": {
+        "experts": 4,
+        "projections": {
+          "gate_proj": "w1",
+          "down_proj": "w2",
+          "up_proj": "w3"
+        },
+        "group_size": 64,
+        "bits": 4,
+        "mode": "affine"
+      }
+    },
+    {
+      "name": "per_expert_mxfp4",
+      "op": "per_expert",
+      "dtype": "float32",
+      "params": {
+        "experts": 4,
+        "projections": {
+          "gate_proj": "w1",
+          "down_proj": "w2",
+          "up_proj": "w3"
+        },
+        "group_size": 32,
+        "bits": 4,
+        "mode": "mxfp4"
+      }
+    },
+    {
+      "name": "per_expert_bias",
+      "op": "per_expert",
+      "dtype": "float32",
+      "params": {
+        "experts": 4,
+        "projections": {
+          "gate_proj": "gate_proj",
+          "down_proj": "down_proj",
+          "up_proj": "up_proj"
+        }
+      }
+    },
+    {
+      "name": "expert_scales_4",
+      "op": "expert_scales",
+      "dtype": "float32",
+      "params": {
+        "experts": 4,
+        "tokens": 4,
+        "weights": "expert_scales_4",
+        "quantization": {
+          "group_size": 16,
+          "bits": 4,
+          "mode": "nvfp4",
+          "experts.gate_proj": {
+            "group_size": 16,
+            "bits": 4,
+            "mode": "nvfp4",
+            "global_scale": true
+          },
+          "experts.up_proj": {
+            "group_size": 16,
+            "bits": 4,
+            "mode": "nvfp4",
+            "global_scale": true
+          },
+          "experts.down_proj": {
+            "group_size": 16,
+            "bits": 4,
+            "mode": "nvfp4",
+            "global_scale": true
+          }
+        }
+      }
+    },
+    {
+      "name": "expert_scales_40",
+      "op": "expert_scales",
+      "dtype": "float32",
+      "params": {
+        "experts": 4,
+        "tokens": 40,
+        "weights": "expert_scales_4",
+        "quantization": {
+          "group_size": 16,
+          "bits": 4,
+          "mode": "nvfp4",
+          "experts.gate_proj": {
+            "group_size": 16,
+            "bits": 4,
+            "mode": "nvfp4",
+            "global_scale": true
+          },
+          "experts.up_proj": {
+            "group_size": 16,
+            "bits": 4,
+            "mode": "nvfp4",
+            "global_scale": true
+          },
+          "experts.down_proj": {
+            "group_size": 16,
+            "bits": 4,
+            "mode": "nvfp4",
+            "global_scale": true
+          }
+        }
+      }
+    },
+    {
+      "name": "fused_rows",
+      "op": "fused",
+      "dtype": "float32",
+      "params": {
+        "experts": 4
+      }
+    },
+    {
+      "name": "fused_columns",
+      "op": "fused",
+      "dtype": "float32",
+      "params": {
+        "experts": 4
+      }
+    }
+  ]
+}

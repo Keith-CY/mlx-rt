@@ -155,7 +155,9 @@ pub use ops::{
 };
 pub use params::{Parameters, Params, QuantizationConfig};
 pub use prefill::{ChunkSize, Chunker, Prefill};
-pub use quant::{dequantize, gather_qmm, gather_qqmm, qqmm, quantize, quantized_matmul, Quantization};
+pub use quant::{
+    dequantize, gather_qmm, gather_qmm_scaled, gather_qqmm, qqmm, quantize, quantized_matmul, Quantization,
+};
 pub use shape::{broadcast_arrays, concatenate, stack, Pad};
 pub use table::{RowTable, Rows, StoredArrays};
 pub use wait::{Wait, Waker};
