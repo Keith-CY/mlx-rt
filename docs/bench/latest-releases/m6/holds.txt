@@ -1,0 +1,4 @@
+2026-12-09 21:00:45 hold r1a start: lowpowermode 0, load averages 9.60 8.00 4.90
+21:00:45 gate:round-1 start
+21:00:58 gate:round-1 rc=0
+21:00:58 run:round-1:serve:1,2,3,4:380 start
