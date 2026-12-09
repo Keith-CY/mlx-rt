@@ -1532,8 +1532,7 @@ by 10's upgrade job).
   a bound in time; fairness between requests of one priority beyond taking turns at admission;
   that a preempted request keeps its place.
 - Left out: speculative decoding (draft models, multi-token prediction heads; a later milestone
-  over the same interface); several adapters (LoRA) in one batch; quantized KV blocks (8 and 4
-  bits, with a dequantizing attention kernel; an open question below); splitting one model across
+  over the same interface); several adapters (LoRA) in one batch; splitting one model across
   workers or machines; any HTTP, chat template or tokenizer, which are the engine's (11).
 - Open questions. Is one mixed forward faster than a decode forward plus a prompt forward on
   Apple GPUs, and from which number of decode sequences? Which block size makes the paged decode
@@ -1541,7 +1540,8 @@ by 10's upgrade job).
   sequence)? Does `scatter` into a pool held once really stay in place inside a `Compiled` step?
   How often should hybrid models snapshot state, given that a snapshot of a 9B hybrid model's
   recurrent layers is on the order of tens of MB per sequence (to be measured)? Quantized KV: does a dequantizing kernel keep decode at
-  the same speed while halving the cache?
+  the same speed while halving the cache? (Answered in 9b: the kernel does, in 8 bits and in 4;
+  what 4 bits cost is in the answers, not in the speed.)
 - Tests. CI, on the small model of the repository made to implement `BatchModel` and on a
   fake model for the scheduling: batched greedy output equal to the output of each sequence alone
   for mixed prompt lengths; sequences joining and leaving at every step; a prefix hit giving the
@@ -1723,6 +1723,104 @@ by 10's upgrade job).
     (72.1–72.2 and 102.7–103.7 tok/s against 68.5–69.2 and 98.8–100.2 for this build right
     after it); in the second and third rounds this build was ahead by 0.4 to 1.5 tok/s in the
     round's median. The difference is inside what the rounds differ by.
+
+**9b. Keys and values in 8 and 4 bits.**
+
+- Goals. The KV cache in fewer bytes. A model holds `2 * kv_heads * head_dim` elements per
+  position and attention layer: 32 KiB a position in bfloat16 for the eight attention layers of
+  Qwen3.5-9B, 3 GiB for 100,000 positions. Milestone 9 left quantized blocks out; the third
+  memory pass of milestone 11 added 8 bits, and this adds 4, both behind one option that is off
+  by default and on the cache's interface as it is: a model still calls `attend`, and the blocks
+  are still named, shared between sequences, written to the disk tier and read back.
+- How others do it (public code and papers):
+  - mlx-lm, `QuantizedKVCache` (`mlx_lm/models/cache.py`, the same in 0.32.2 and on main at
+    3c5fda5): `mx.quantize` of the keys and of the values as they are appended, along the
+    head's features, one scale and one bias per position, head and group of 64 features, the
+    same bits for both (8 by default; `KVCache.to_quantized` defaults to 4). Attention is two
+    `mx.quantized_matmul` over the packed arrays (`quantized_scaled_dot_product_attention`),
+    without sinks. `--kv-bits`, `--kv-group-size`, and `--quantized-kv-start` (5000): the cache
+    stays plain until it holds that many positions. Its server serves one request at a time
+    with it.
+  - llama.cpp: `--cache-type-k` and `--cache-type-v` take a type each (`common/arg.cpp`:
+    f32, f16, bf16, q8_0, q4_0, q4_1, iq4_nl, q5_0, q5_1): the keys may be kept wider than the
+    values. Its `q4_0` and `q8_0` are blocks of 32 elements with one scale and no bias.
+  - KIVI (Liu et al., arXiv:2402.02750): keys quantized per channel (across positions), values
+    per token (across features), down to 2 bits, with the most recent positions kept in full
+    precision until a group of them is complete.
+  - KVQuant (Hooper et al., arXiv:2401.18079): per-channel quantization of the keys before the
+    rotary embedding, levels that are not evenly spaced, fitted offline on calibration data,
+    and outliers kept apart in full precision; under 4 bits.
+- The design chosen.
+  - **The scheme is mlx-lm's**: MLX's affine quantization (`Quantization::Affine { group_size,
+    bits }`, bits 8 or 4, groups of 32, 64 or 128 features), so that the gate has a reference
+    that packs the same way. An element is `scale * q + bias`, `q` of 8 or 4 bits packed four
+    or eight to a uint32 word, the first in the lowest bits; every position, key head and
+    group of features has a scale and a bias of its own, in the layer's element type. Per
+    position, a head of 256 features in bfloat16 takes 512 bytes plain, 272 in 8 bits and 144
+    in 4 with groups of 64 (0.53 and 0.28), 160 in 4 bits with groups of 32.
+  - **What the rounding takes.** The 256 or 16 levels of a group are a scale apart, start at
+    the end of the group's range that is further from zero, and include zero (MLX moves the
+    scale for that). An element is read within half a scale of what was written, or, at the
+    other end of the range, where the levels can stop short of it, within one scale: a 15th of
+    the group's range in 4 bits.
+  - **A position's packed form depends on that position alone**: not on its neighbours, not
+    on the step that wrote it, not on how the prompt was cut into pieces. That is what lets
+    the rest of the cache go unchanged: a block is complete when its positions are written,
+    a shared prefix's blocks are the same whoever wrote them, and a sequence alone gets the
+    tokens it gets in a batch. It is also why the keys are not quantized per channel, as KIVI
+    and KVQuant do: a scale across positions is known only when a group of positions is
+    complete, so the newest positions would have to be kept plain in a second pool and packed
+    later, and a block would be written twice.
+  - **Pools.** `PagedCache::with_quantization` makes each attention layer's key pool and value
+    pool three arrays: the packed elements `[blocks, kv_heads, block_size, head_dim * bits /
+    32]` uint32, the scales and the biases `[blocks, kv_heads, block_size, head_dim /
+    group_size]`. `attend` packs what the step writes (`quantize`, then one scatter per array).
+  - **The kernel.** The paged decode kernel has a second way of loading a key and a value,
+    chosen when the pools are packed: a lane reads its words and its group's scale and bias
+    and unpacks in float32 as it reads. The bits of the keys and of the values are two
+    template arguments of that one source; a lane's features are whole words, or a part of
+    one (a head of 128 features in 4 bits: a lane's four are half a word). Heads of 128, 256
+    and 512 features. The kernel for plain pools is the same source with the plain loading
+    and is not changed. Prompt chunks, `attend_selected` and heads the kernel does not take
+    gather the blocks and unpack them with `dequantize` before MLX's attention.
+  - **Keys in other bits than the values**, as llama.cpp allows:
+    `PagedCache::with_quantizations(keys, values)`, `BatcherOptions::key_quantization`, both
+    packed, with one group size.
+  - **Prefix cache, disk tier, snapshots.** A block is a list of arrays to the batcher and to
+    the disk tier; packed, a layer gives six. They are gathered, written and read as they are
+    packed, and the file format does not change. The batcher makes the bits (of the values,
+    and of the keys where they differ) and the group size part of the fingerprint, which is
+    part of a block's name: blocks packed in another way are never found, in memory or in a
+    directory another setting wrote. Snapshots are the state of `State` layers and are not
+    packed.
+  - `examples/serve`: `--kv-bits 8|4|off`, `--kv-group-size 32|64|128`, `--key-bits 8|4`.
+- Promised: with the option off nothing changes. With it on, attention reads the keys and
+  values as rounded above, and everything milestone 9 promises holds for that model: a
+  sequence's tokens are those it would get alone, and joins, leaves, preemption, prefix hits
+  and blocks that come back from the disk tier do not change them. Not promised: that the
+  answers are those of the model with a plain cache, or close to them by any measure; in 4
+  bits they are not (see Done). The option stays off by default.
+- Left out.
+  - Per-channel scales for the keys, uneven levels, calibration, outliers kept apart (KIVI,
+    KVQuant): each needs positions kept plain until a group is complete, or data from outside
+    the request.
+  - A plain part of the cache: the newest positions (KIVI) or the first ones (mlx-lm's
+    `--quantized-kv-start`).
+  - Keys or values plain beside the other packed; other bits than 8 and 4; the float formats
+    of `Quantization` (`Mxfp4`, `Nvfp4`), which have no bias.
+  - Packing blocks only when they leave memory for the disk tier.
+- Tests. `crates/mlx-rt/tests/paged.rs`: `attend` over steps that mix decoding sequences and
+  prompt chunks with the pools in 4 bits, in 8, and the keys in one and the values in the
+  other, against attention written out in float32 over the keys and values rounded the same
+  way, within 2e-5 (heads of 128 and 256 through the kernel, of 64 gathered; a window, sinks,
+  a soft cap); the kernel over packed pools against itself over the same pools unpacked by
+  MLX, in bfloat16, within 2e-2 (a lane's features half a word, a word, two words); what is
+  refused; the bound of the rounding above, on what the cache stored; packed blocks read and
+  written whole and several at once, their bytes. `tests/selected.rs`: a selection over
+  pools in 4 bits. `tests/batcher.rs`: blocks packed in 4 bits (and the keys in 8) leave
+  memory for the disk tier and come back in the same batcher and in a later one, and a
+  batcher that packs otherwise finds none of them.
+- Done. DONE_PLACEHOLDER
 
 ### 10. Shipping form
 
