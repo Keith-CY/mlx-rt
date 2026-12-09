@@ -22,6 +22,8 @@ checkpoint, its weights made by a formula instead of stored: tests/moe.rs), `ops
 operations beyond a forward pass, one function here per kind: tests/ops_reference.rs), `signal`
 (Fourier transforms over several axes and short-time transforms: tests/signal.rs), `host`
 (half-precision, bfloat16 and complex values read and written by the host: tests/host_types.rs),
+`moe_layouts` (experts stored one layer each or with their gate and up projections in one array, and
+the stacks mlx-lm makes of them: tests/moe.rs),
 `linalg` (`mx.linalg` and the CPU stream: tests/linalg.rs), `files` (`.npy` and `.npz` files, which
 it also writes, into tests/reference/files/: tests/files.rs) and `functions` (functions exported
 with `mx.export_function`, there too: tests/export.rs). Every random input comes from a fixed key,
@@ -1618,6 +1620,131 @@ def moe_block():
                  experts=inds.astype(mx.uint32), weights=scores, output=out)
 
 
+def moe_layouts():
+    """Experts as checkpoints store them when not as one stack per projection, and what mlx-lm
+    makes of them when it loads the checkpoint.
+
+    One layer each, as its checkpoint names the arrays, under `<case>.file.`; the stacks mlx-lm
+    builds from them under `<case>.stacked.`; and the output of mlx-lm's `SwitchGLU` with those
+    stacks, computed on the CPU as in `moe`.
+    """
+    import types
+    import mlx.nn as nn
+    import mlx.utils as mlx_utils
+    from mlx_lm.models import mixtral
+    from mlx_lm.models.switch_layers import SwitchGLU
+
+    cpu = mx.cpu
+    experts, hidden, inner, tokens = 4, 64, 64, 40
+    PROJECTIONS = ("gate_proj", "down_proj", "up_proj")
+
+    def run(name, layout, layer, file, stacked, **params):
+        x = normal((tokens, layer.gate_proj.input_dims))
+        inds = mx.random.randint(0, experts, (tokens, 2), key=mx.random.key(next(seeds))).astype(mx.uint32)
+        with mx.stream(cpu):
+            out = layer(x, inds)
+        roles = {f"file.{k}": v for k, v in file.items()} | {f"stacked.{k}": v for k, v in stacked.items()}
+        case(name, layout, "float32", {"experts": experts, **params}, x=x, experts=inds, output=out, **roles)
+
+    def glu(stacked, hidden=hidden, inner=inner, how=None, bias=False):
+        layer = SwitchGLU(hidden, inner, experts, bias=bias)
+        if how:
+            nn.quantize(layer, **how)
+        layer.load_weights(list(stacked.items()), strict=True)
+        return layer
+
+    # One linear layer per expert, as conversions of Mixtral made before mlx-lm kept the experts
+    # stacked name them: plain in float16, packed in 4 bits, and packed as mxfp4. mlx-lm's Mixtral
+    # stacks them when it loads the checkpoint (`Model.sanitize`).
+    model = types.SimpleNamespace(args=types.SimpleNamespace(
+        tie_word_embeddings=False, num_hidden_layers=1, num_local_experts=experts))
+    for label, how in (("plain", None), ("q4", {"group_size": 64, "bits": 4, "mode": "affine"}),
+                       ("mxfp4", {"group_size": 32, "bits": 4, "mode": "mxfp4"})):
+        file = {}
+        for e in range(experts):
+            for proj, (outs, ins) in (("w1", (inner, hidden)), ("w2", (hidden, inner)), ("w3", (inner, hidden))):
+                linear = nn.Linear(ins, outs, bias=False)
+                linear.weight = normal((outs, ins), mx.float16) * 0.25
+                if how:
+                    linear = nn.QuantizedLinear.from_linear(linear, **how)
+                for key, value in linear.parameters().items():
+                    file[f"experts.{e}.{proj}.{key}"] = value
+        sanitized = mixtral.Model.sanitize(
+            model, {f"model.layers.0.block_sparse_moe.{k}": v for k, v in file.items()})
+        stacked = {k.removeprefix("model.layers.0.block_sparse_moe.switch_mlp."): v for k, v in sanitized.items()}
+        assert len(stacked) == 3 * len(linear.parameters()), sorted(stacked)
+        run(f"per_expert_{label}", "per_expert", glu(stacked, how=how), file, stacked,
+            projections={"gate_proj": "w1", "down_proj": "w2", "up_proj": "w3"}, **(how or {}))
+
+    # the same with a bias vector for each expert's layers, stacked as the weights are
+    small_hidden, small_inner = 32, 16
+    file, stacked = {}, {}
+    for proj in PROJECTIONS:
+        outs, ins = (small_hidden, small_inner) if proj == "down_proj" else (small_inner, small_hidden)
+        for e in range(experts):
+            file[f"experts.{e}.{proj}.weight"] = normal((outs, ins)) * 0.25
+            file[f"experts.{e}.{proj}.bias"] = normal((outs,))
+        for key in ("weight", "bias"):
+            stacked[f"{proj}.{key}"] = mx.stack([file[f"experts.{e}.{proj}.{key}"] for e in range(experts)])
+    run("per_expert_bias", "per_expert", glu(stacked, small_hidden, small_inner, bias=True), file, stacked,
+        projections={p: p for p in PROJECTIONS})
+
+    # Packed as nvfp4 with a scale for each expert's matrix beside the scales of its groups, as
+    # mlx-lm's conversion packs stacks of experts when asked to (`quantize_model` with
+    # `global_scale`): each stack has a `global_scale` array, and the config an entry that says so.
+    # The experts differ in size by powers of two, so that their scales do. MLX computes with such
+    # scales on the GPU only; the reference output is the plain layer of the unpacked matrices on
+    # the CPU, and mlx-lm's own output on the GPU is kept beside it.
+    from mlx_lm.utils import quantize_model
+    mx.random.seed(next(seeds))
+    layer = SwitchGLU(hidden, inner, experts)
+    sizes = (2.0 ** mx.arange(-2, experts - 2))[:, None, None]
+    for proj in PROJECTIONS:
+        module = getattr(layer, proj)
+        module.weight = normal(module.weight.shape) * 0.25 * sizes
+    _, config = quantize_model(layer, {}, group_size=16, bits=4, mode="nvfp4", global_scale=True)
+    file = {f"experts.{k}": v for k, v in mlx_utils.tree_flatten(layer.parameters()) if v is not None}
+    assert sorted(k.rpartition(".")[2] for k in file) == sorted(["weight", "scales", "global_scale"] * 3), sorted(file)
+    unpacked = {}
+    for proj in PROJECTIONS:
+        module = getattr(layer, proj)
+        unpacked[f"{proj}.weight"] = mx.stack([
+            mx.dequantize(module.weight[e], module.scales[e], group_size=16, bits=4, mode="nvfp4",
+                          global_scale=module.global_scale[e], dtype=mx.float32)
+            for e in range(experts)])
+    plain = glu(unpacked)
+    for tokens_here in (4, 40):
+        x = normal((tokens_here, hidden))
+        inds = mx.random.randint(0, experts, (tokens_here, 2), key=mx.random.key(next(seeds))).astype(mx.uint32)
+        with mx.stream(cpu):
+            out = plain(x, inds)
+        stored = {f"file.{k}": v for k, v in file.items()} if tokens_here == 4 else {}
+        case(f"expert_scales_{tokens_here}", "expert_scales", "float32",
+             {"experts": experts, "tokens": tokens_here, "weights": "expert_scales_4",
+              "quantization": {f"experts.{k}" if isinstance(v, dict) else k: v
+                               for k, v in config["quantization"].items()}},
+             x=x, experts=inds, output=out, output_mlx_lm=layer(x, inds), **stored)
+
+    # The gate and up projections of every expert in one array, the gate's rows first, beside a
+    # stack of down projections: the layout of the checkpoints of Qwen3.5's and Gemma 4's
+    # mixture-of-experts models as published. mlx-lm halves the array along its rows
+    # (`gemma4_text.Model.sanitize`, `qwen3_5_moe.Model.sanitize`).
+    file = {"experts.gate_up_proj": normal((experts, 2 * small_inner, small_hidden), mx.bfloat16) * 0.25,
+            "experts.down_proj": normal((experts, small_hidden, small_inner), mx.bfloat16) * 0.25}
+    gate, up = map(mx.contiguous, mx.split(file["experts.gate_up_proj"], 2, axis=-2))
+    stacked = {"gate_proj.weight": gate, "up_proj.weight": up, "down_proj.weight": file["experts.down_proj"]}
+    run("fused_rows", "fused", glu(stacked, small_hidden, small_inner), file, stacked)
+
+    # The same two projections side by side along the last axis of matrices stored inputs first,
+    # as Llama 4's checkpoints have them (`llama4.Model.sanitize`).
+    file = {"experts.gate_up_proj": normal((experts, small_hidden, 2 * small_inner), mx.bfloat16) * 0.25,
+            "experts.down_proj": normal((experts, small_inner, small_hidden), mx.bfloat16) * 0.25}
+    gate, up = mx.split(file["experts.gate_up_proj"], 2, axis=-1)
+    stacked = {"gate_proj.weight": mx.swapaxes(gate, 1, 2), "up_proj.weight": mx.swapaxes(up, 1, 2),
+               "down_proj.weight": mx.swapaxes(file["experts.down_proj"], 1, 2)}
+    run("fused_columns", "fused", glu(stacked, small_hidden, small_inner), file, stacked)
+
+
 GROUPS = {
     "reference": [attention, norms, rope, softmax, quantized, gated_delta],
     "kernels": [metal_kernels],
@@ -1631,6 +1758,7 @@ GROUPS = {
     "functions": [functions],
     "quant": [quant],
     "moe_block": [moe_block],
+    "moe_layouts": [moe_layouts],
 }
 
 
