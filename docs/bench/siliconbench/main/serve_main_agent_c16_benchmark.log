@@ -1,0 +1,17 @@
+Framework: serve_main
+Model: Qwen3
+Endpoint: http://localhost:53740
+
+--- Concurrency: 16 ---
+  Warming up (3 requests)...
+  Warmup error: 400, message='Bad Request', url='http://localhost:53740/v1/chat/completions'
+  Warmup error: 400, message='Bad Request', url='http://localhost:53740/v1/chat/completions'
+  Warmup error: 400, message='Bad Request', url='http://localhost:53740/v1/chat/completions'
+  Running 100 requests at concurrency 16...
+  99/100 requests FAILED
+    > 400, message='Bad Request', url='http://localhost:53740/v1/chat/completions'
+  TTFT avg: 5301.3ms | Throughput avg: 110.7 tok/s | Output: 17.2 tok/s | ITL avg: 9.0ms | Wall: 6.3s | FAILED: 99
+
+Total benchmark duration: 6.3s
+Results saved to: res-main/serve_main_agent_c16.json
+Outputs saved to: res-main/serve_main_agent_c16_outputs.jsonl (1 records)

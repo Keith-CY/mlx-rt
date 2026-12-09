@@ -100,7 +100,7 @@ It writes one line to standard error when it listens (the model is loaded by the
 ## The gaps, and what was done about each
 
 Found by reading the script and mlx-lm's server (0.32.2, `mlx_lm/server.py`), and by running the
-script against the server as it was on main (BASELINE).
+script against the server as it was on main ([below](#on-main)).
 
 | What the benchmark sends or reads | mlx-lm's server | `mlx-rt-serve` before | Now |
 |---|---|---|---|
@@ -131,3 +131,36 @@ interface a response has `tool_calls` only for a request that had `tools`. So th
 what the model wrote, in `content`, and does not read tool calls out of it: nothing in the
 benchmark depends on that reading, and its counts depend on the text staying where it is.
 Reading them for requests that do carry `tools` is not written.
+
+mlx-lm's server does read them out, and under the script that shows: in the agent split 52 of
+its 100 answers at concurrency 1 are a tool call alone (finish reason `tool_calls`, no `content`),
+and the script counts each as a failed request ("silent failure"); in the others the text before
+the tool call is all the script sees, while its token count includes the call. Its agent lines
+below are therefore over 48 requests, or fewer, and its decode rate there divides tokens that
+include the calls by the time after the first text.
+
+### On main
+
+The script against the server as it was on main (e69110b, the same build settings), agent split
+at concurrency 16: 99 of 100 requests and the 3 warm-ups failed with 400, the 99 that carry
+earlier tool calls; the one that does not was answered. `/v1/models` named the model `Qwen3`, and
+SIGTERM ended the process by the signal (status -15). Raw results in
+[`bench/siliconbench/main/`](bench/siliconbench/main/). The chat split was not run on main.
+
+## The prompts, token for token
+
+`template_reference.py compare` renders every request of both prompt files as mlx-lm's server
+does (`process_message_content`, then the tokenizer's `apply_chat_template` from transformers
+5.27.0 with `enable_thinking=False`) and asks the running server for the same request's tokens
+(`POST /tokenize`): 200 of 200 requests equal, 561,167 prompt tokens
+([`template_comparison.json`](bench/siliconbench/template_comparison.json)). The test
+`the_chat_template_is_rendered_as_transformers_renders_it` does the same in CI on a small
+template with tools, earlier tool calls, non-ASCII text and keys out of order.
+
+## A long prompt
+
+One request of 65,536 prompt tokens (synthetic text) and 16 tokens out, on the server with its
+defaults: answered in 71.9 s, finish reason `length`; the footprint went from 4.96 GiB to 14.03 GiB
+(2,049 blocks of 32 tokens held, 128 snapshots of the model's state, 6.3 GiB of them), nothing
+preempted, within the default budget of 222.7 GiB ([`long_prompt.json`](bench/siliconbench/long_prompt.json)).
+No request of the benchmark is longer than 10,087 tokens.
