@@ -1591,7 +1591,10 @@ arguments, and writing files to memory and as `.npz`.
     answer that stopped there keeps the snapshot before. A model that keeps states inside a
     piece gives each row's own copy, made where its recurrence reaches the place kept: MLX runs
     the operations that nothing else reads last, so a copy taken at the end of the step would
-    hold every layer's state at that place for the whole batch through the step.
+    hold every layer's state at that place for the whole batch through the step. A step that
+    runs no model is not measured: an idle batcher's copy of the pools made smaller would
+    otherwise count as a decoding step. The pools grow and shrink one array at a time, each copy
+    evaluated before the next is made, so that the old and new pools are not both held whole.
   - **Disk tier, optional.** Given a directory, named blocks that leave memory are written there
     rather than dropped, and found there by name: on every way out of memory (taken by an
     allocation, given back for the prefix-cache limit, the snapshot limit or the budget, or
@@ -1683,7 +1686,9 @@ arguments, and writing files to memory and as `.npz`.
   kernel as fast as MLX's attention on a contiguous cache (the target: within 5 % for one
   sequence)? Does `scatter` into a pool held once really stay in place inside a `Compiled` step?
   How often should hybrid models snapshot state, given that a snapshot of a 9B hybrid model's
-  recurrent layers is on the order of tens of MB per sequence (to be measured)? Quantized KV: does a dequantizing kernel keep decode at
+  recurrent layers is on the order of tens of MB per sequence (measured in the fourth memory
+  pass: 50 MiB for Qwen3.5-9B, where the keys and values of the 512 tokens between two snapshots
+  are 16 MiB, so that the snapshots are most of what the prefix cache keeps)? Quantized KV: does a dequantizing kernel keep decode at
   the same speed while halving the cache? (Answered in 9b: yes within 1 %, in 8 bits and in 4;
   what 4 bits cost is in the answers, not in the speed.)
 - Tests. CI, on the small model of the repository made to implement `BatchModel` and on a
