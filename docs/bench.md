@@ -2481,7 +2481,7 @@ bits and the values in 4. Off by default. The design, its sources and what is pr
 of keys and values in bfloat16, 17,408 in 8 bits, 9,216 in 4 and 13,312 with the keys in 8 and
 the values in 4.
 
-Apple M3 Ultra 256 GB, macOS 26.4.1, one session on 2026-12-09 between 16:00 and SESSION_END in
+Apple M3 Ultra 256 GB, macOS 26.4.1, one session on 2026-12-09 between 16:00 and 16:31 in
 holds of the machine's GPU ([`holds.txt`](bench/kv-4-bits/holds.txt)); 1b7a6c5 built with the
 `size` profile and `MACOSX_DEPLOYMENT_TARGET=26.2`, mlx-lm 0.32.2 with mlx 0.32.5, the model
 files and the harness of [Setup](#setup). Other users' programs ran on the machine throughout,
@@ -2501,7 +2501,28 @@ token that differs, from 1, counted with the model's tokenizer.
 | mlx-lm, `--kv-bits 8` | 2 of 3; prompt 2 at token 10 | – |
 | mlx-lm, `--kv-bits 4` | 1 of 3; prompt 1 at token 20, prompt 2 at token 10 | – |
 
-GATE_SCORES
+The gate ran twice, half an hour apart, and every server gave the same answers both times.
+Where an answer leaves its reference's, the reference's own scores of the two tokens
+([`gate-bf16.json`](bench/kv-4-bits/gate-bf16.json), [`gate-kv8.json`](bench/kv-4-bits/gate-kv8.json),
+[`gate-kv4.json`](bench/kv-4-bits/gate-kv4.json); a step of bfloat16 is 0.125 at these scores):
+
+| Where | the reference's token and the other | apart by |
+|---|---|---:|
+| prompt 2, token 10, in bfloat16 and 8 bits against mlx-lm in bfloat16 | "A", "To" | 0.0 |
+| prompt 2, token 10, serve in 8 bits against mlx-lm in 8 bits | "To", "A" | 0.125 |
+| prompt 2, token 29, serve in 8 bits against mlx-lm in bfloat16 | " from", " and" | 0.125 |
+| prompt 1, token 20, 4 bits (serve, mlx-lm) against mlx-lm in bfloat16 | " it", " the" | 0.25 |
+| prompt 3, token 11, serve in 4 bits against mlx-lm in bfloat16 | "$,", "$" | 0.125 |
+| prompt 2, token 2, serve with keys in 8 bits and values in 4 against mlx-lm in bfloat16 | " tide", " horizon" | 0.25 |
+| prompt 2, token 21, serve in 4 bits against mlx-lm in 4 bits | " deep", " endless" | 0.125 |
+| prompt 3, token 11, serve in 4 bits against mlx-lm in 4 bits | "$,", "$" | 0.375 |
+| prompt 2, token 27, serve in 4 bits in groups of 32 against mlx-lm in 4 bits | " sigh", " song" | 0.125 |
+
+Every one of them is a place where the reference's two best tokens are close: none is further
+apart than three steps of bfloat16. Milestone 4's rule takes one step as a tie. By it the gate
+passes in bfloat16 and in 8 bits, as before, and fails in 4 bits by one prompt either way:
+against mlx-lm in bfloat16 by the first (two steps), against mlx-lm in 4 bits by the third
+(three steps).
 
 What the table says:
 
@@ -2586,7 +2607,10 @@ there for a caller who has measured that its own task bears it; it stays off, an
 `examples/serve` chooses it.
 
 Files: [`kv-4-bits/`](bench/kv-4-bits/). `round-<round>-<setting>.json` (`bf16`, `kv8`, `kv4`,
-`k8v4`), each with its command; GATE_FILES
+`k8v4`), each with its command; `gate-bf16.json` (every server against mlx-lm in bfloat16),
+`gate-kv8.json` and `gate-kv4.json` (against mlx-lm with those bits), from the gate's second run,
+whose report has the scores at the right tokens (the harness named them wrongly until this
+change); `first-gate-*.json`, the first run, the same answers; `paged_bench.txt`; `holds.txt`.
 
 ```sh
 mlx-rt-serve --model <dir> --port <port> --kv-bits 4                # keys and values in 4 bits, groups of 64
@@ -2629,10 +2653,11 @@ python -m mlx_lm server --model <dir> --port <port> --kv-bits 4 --kv-group-size 
   what a small bound costs with several conversations open is not measured either. And whether
   a share of the budget suits a large one (on the second machine a 32nd is 7.0 GiB, and the pool
   held 2.5 × the run's tokens).
-- The third memory pass on the second machine: one usable round. What keys and values in 8 bits
-  cost there at 8 clients (1 to 8 % in that round), why the cache sized by the steps does not
-  show in the peak there, and mlx-lm's scores with the 8-bit cache at the token where serve's
-  answer differs on that machine. Main's defaults were measured there since (7.72 GiB in two
+- The third memory pass on the second machine: one usable round. Why the cache sized by the
+  steps does not show in the peak there. (What keys and values in 8 bits cost there at 8
+  clients, 1 to 8 % in that round, read about 1 % in two later rounds, and mlx-lm's scores
+  with the 8-bit cache at the token where serve's answer differs are one step of bfloat16
+  apart: [Keys and values in 4 bits](#keys-and-values-in-4-bits).) Main's defaults were measured there since (7.72 GiB in two
   rounds); the build before the pass read 7.75 and 8.36 GiB with the same pool, snapshots and
   budget, and why its footprint moves by 0.6 GiB between runs is not found.
 - The second machine against the Swift server: it ran there in the sessions of the old table,
@@ -2673,6 +2698,10 @@ python -m mlx_lm server --model <dir> --port <port> --kv-bits 4 --kv-group-size 
   1.0: mlx-lm's own bfloat16 scores on a GPU and on the CPU differ by 0.64. The corrected tests
   have not been run on that machine
   ([Gemma 4 on the second machine](#gemma-4-on-the-second-machine)).
+- Keys and values in 4 bits: answers at a long context, where the saving would count, and a
+  task measure in place of the gate's 32 tokens; whether reading a piece of a prompt over its
+  own plain keys, as mlx-lm does, keeps more of the answers; scales per channel for the keys.
+  None tried.
 - Reusing a prompt with an image: a prefix hit never ends inside an image's tokens (it would
   split the span that attends both ways), and the batcher names no block after the first one that
   ends inside them. So a conversation about an image reads the image, and everything after it,

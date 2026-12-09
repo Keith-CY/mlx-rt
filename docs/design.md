@@ -1835,8 +1835,10 @@ by 10's upgrade job).
     differ in all three prompts (from tokens 20, 10 and 11); against mlx-lm with the same 4
     bits, in two of three (from tokens 21 and 11). mlx-lm's own 4-bit answers differ from its
     bfloat16 ones in two of three. Keys in 8 bits with values in 4, and groups of 32, do not
-    bring the answers back. In 8 bits the one difference is the bfloat16 tie of the gate, as
-    without packing.
+    bring the answers back. Every difference is at a token where the reference's two best
+    scores are within three steps of bfloat16; by milestone 4's rule of one step, 4 bits fail
+    by one prompt against either reference. In 8 bits the one difference is the bfloat16 tie
+    of the gate, as without packing.
   - serve and mlx-lm differ in when they pack: mlx-lm after a forward pass, so that a prompt's
     tokens (or a piece's) read each other's keys and values plain and the answer's first
     token is the plain model's; serve before the step reads, so that every token reads

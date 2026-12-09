@@ -17,5 +17,5 @@
 2026-12-09 16:17:29 round 2 kv8 end load { 8.79 12.90 16.15 }
 2026-12-09 16:17:29 round 2 bf16 start load { 8.79 12.90 16.15 }
 2026-12-09 16:19:50 round 2 bf16 end load { 8.58 11.69 15.19 }
-2026-12-09 16:19:50 all holds done
-2026-12-09 16:20:00 yielding from line      625
+2026-12-09 16:30:00 gate again start load { 3.00 9.24 13.25 }
+2026-12-09 16:30:26 gate again end load { 3.41 8.85 12.99 }
