@@ -728,8 +728,9 @@ struct Engine {
     prompt_tokens_measured: usize,
     /// MLX's cache limit as last set
     mlx_cache_limit: usize,
-    /// The kind of the step being run, for MLX's cache limit
-    step_kind: StepKind,
+    /// The kind of the step being run, for MLX's cache limit; none for a step that runs no model,
+    /// which is not measured
+    step_kind: Option<StepKind>,
 }
 
 /// The kinds of step MLX's cache is sized for ([`BatcherOptions::fit_mlx_cache`]), from the
@@ -934,7 +935,7 @@ impl Engine {
             prompt_tokens: 0,
             prompt_tokens_measured: 0,
             mlx_cache_limit: 0,
-            step_kind: StepKind::Decode,
+            step_kind: None,
         })
     }
 
@@ -957,8 +958,14 @@ impl Engine {
         let (peak, after) = (memory::peak()?, memory::active()?);
         self.stats.mlx_peak = self.stats.mlx_peak.max(peak);
         let need = peak.saturating_sub(before.max(after));
+        let Some(kind) = self.step_kind else {
+            // no model ran: what such a step takes is the copy of pools made smaller when idle,
+            // which the cache is emptied of at once
+            *inbox.stats.lock().unwrap_or_else(PoisonError::into_inner) = self.stats.clone();
+            return out;
+        };
         self.stats.step_bytes = self.stats.step_bytes.max(need);
-        let by_kind = match self.step_kind {
+        let by_kind = match kind {
             StepKind::Decode => &mut self.stats.decode_step_bytes,
             StepKind::Prompt => &mut self.stats.prompt_step_bytes,
             StepKind::Lone => &mut self.stats.lone_step_bytes,
@@ -985,7 +992,7 @@ impl Engine {
     /// at their end. A kind not measured yet gets the most any step has taken, as one limit for
     /// all did.
     fn fit_cache(&mut self, kind: StepKind) -> Result<()> {
-        self.step_kind = kind;
+        self.step_kind = Some(kind);
         if !self.fit_mlx_cache {
             return Ok(());
         }
@@ -1013,7 +1020,7 @@ impl Engine {
         let handles = self.intake(inbox);
         self.drop_cancelled();
         self.settle_spills();
-        self.step_kind = StepKind::Decode;
+        self.step_kind = None;
         if let Some(mut ahead) = self.ahead.take() {
             self.take_deferred(&mut ahead)?;
             // the next decoding step built on the tokens of the last, before they are read
@@ -1033,6 +1040,9 @@ impl Engine {
         self.set_priority(inbox);
         let pieces = self.plan()?;
         if pieces.is_empty() {
+            // a step that runs no model is not measured, even when it read the tokens of one sent
+            // ahead
+            self.step_kind = None;
             self.publish(inbox);
             if self.running.is_empty() && self.waiting.is_empty() && self.loading.is_empty() && handles == 0 {
                 // the cached blocks leave memory with the batcher: to the disk, if there is one

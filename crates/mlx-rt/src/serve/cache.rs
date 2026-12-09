@@ -858,8 +858,10 @@ impl PagedCache {
         self.blocks.oldest_cached(count)
     }
 
-    /// Makes the pools `blocks` blocks long, copying what they hold: done between steps, as it
-    /// puts a second copy of the pools in memory while it runs.
+    /// Makes the pools `blocks` blocks long, copying what they hold, one array at a time: each
+    /// copy is made at once, and the array it copies goes, so that no more than one array is
+    /// there twice, where copies left to the next step would all be made in it beside the arrays
+    /// they copy.
     pub fn grow(&mut self, blocks: u32) -> Result<()> {
         let before = self.capacity();
         if blocks <= before {
@@ -872,6 +874,7 @@ impl PagedCache {
                 shape[0] = extra;
                 let dtype = array.dtype().ok_or_else(|| Error::new("a pool without an element type"))?;
                 *array = concatenate(&[array, &Array::zeros(&shape, dtype)?], 0)?;
+                array.eval()?;
             }
         }
         self.blocks.grow(blocks);
@@ -882,7 +885,8 @@ impl PagedCache {
     /// `blocks` or more to free numbers below it, and copying what is left into new pools so that
     /// the old ones' memory goes. Returns the moves, `(from, to)`, for the block tables of the
     /// sequences that hold them. An error, and nothing changes, when more than `blocks` blocks are
-    /// in use. Done between steps: it puts a copy of what stays next to the pools while it runs.
+    /// in use. Done between steps, one array at a time as [`Self::grow`]: a copy of what stays of
+    /// an array is next to it while it runs.
     pub fn shrink(&mut self, blocks: u32) -> Result<Vec<(u32, u32)>> {
         if blocks == 0 || blocks >= self.capacity() {
             return Ok(Vec::new());
@@ -906,6 +910,7 @@ impl PagedCache {
                 }
                 // a gather: a new buffer of what stays, not a view of the old one
                 *array = array.take(&keep, 0)?;
+                array.eval()?;
             }
         }
         Ok(moves)

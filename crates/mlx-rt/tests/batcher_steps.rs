@@ -88,6 +88,30 @@ impl BatchModel for Stateful {
     }
 }
 
+/// That model with a second layer of keys and values, of 256 KiB a token, that it does not read
+/// or write: pools of 2 MiB a block of 8, which only making them larger or smaller copies.
+struct Roomy;
+
+const ROOMY_HEAD: i32 = 32 * 1024;
+const ROOMY_BLOCK_BYTES: usize = 8 * 2 * ROOMY_HEAD as usize * 4;
+
+impl BatchModel for Roomy {
+    fn layers(&self) -> Vec<LayerCache> {
+        vec![
+            attention(),
+            LayerCache::Attention { kv_heads: 1, head_dim: ROOMY_HEAD, dtype: Dtype::Float32, window: None },
+        ]
+    }
+
+    fn fingerprint(&self) -> [u8; 16] {
+        [13; 16]
+    }
+
+    fn forward(&self, _cx: &mut Cx<'_>, batch: &Batch, cache: &mut CacheView<'_>) -> Result<Array> {
+        summing(batch, cache, None)
+    }
+}
+
 /// A hook that changes nothing: with it, no step is sent ahead of its tokens.
 struct Unchanged;
 
@@ -171,4 +195,34 @@ fn a_snapshot_of_generated_tokens_is_not_held_beside_the_one_it_replaces() {
         drop(handle);
         drop(worker);
     }
+}
+
+#[test]
+fn pools_made_smaller_when_idle_are_not_a_step() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let worker = Worker::spawn("batcher").unwrap();
+    let model = worker.own(|| Ok(Roomy)).unwrap();
+    // pools of 16 blocks to start with, and no prefix cache: once the request has ended, no block
+    // is in use, and the idle batcher makes the pools grown for it 16 blocks long again
+    let options = BatcherOptions {
+        block_size: 8,
+        blocks: 16,
+        cache_limit: Some(0),
+        fit_mlx_cache: true,
+        ..BatcherOptions::default()
+    };
+    let handle = Batcher::spawn(&worker, model, options).unwrap();
+    let tokens: Vec<u32> = (0..300u32).map(|i| (i * 7 + 3) % VOCABULARY as u32).collect();
+    let got: Vec<u32> = handle.submit(Request::new(tokens, 8)).unwrap().map(|t| t.unwrap()).collect();
+    assert_eq!(got.len(), 8);
+    let start = Instant::now();
+    let mut stats = handle.stats();
+    while stats.blocks != 16 && start.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(1));
+        stats = handle.stats();
+    }
+    assert_eq!(stats.blocks, 16, "the pools were not made smaller: {stats:?}");
+    // making them smaller copied the 16 blocks kept (32 MiB): not counted as a decoding step's,
+    // which MLX's cache would keep room for
+    assert!(stats.decode_step_bytes < 16 * ROOMY_BLOCK_BYTES / 2, "{stats:?}");
 }
