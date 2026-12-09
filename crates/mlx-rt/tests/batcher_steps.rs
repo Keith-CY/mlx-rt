@@ -130,8 +130,8 @@ fn mlx_cache_follows_the_kind_of_step() {
     // a first piece of 8 tokens, lone steps of 64 and 28, then 40 tokens decoded
     let tokens: Vec<u32> = (0..100u32).map(|i| (i * 7 + 3) % VOCABULARY as u32).collect();
     // (the tokens are those of `tests/batcher.rs`'s model: checked there)
-    let got = handle.submit(Request::new(tokens, 40)).unwrap().map(|t| t.unwrap()).count();
-    assert_eq!(got, 40);
+    let got: Vec<u32> = handle.submit(Request::new(tokens, 40)).unwrap().map(|t| t.unwrap()).collect();
+    assert_eq!(got.len(), 40);
     let stats = settled(&handle);
     // a lone step of 64 tokens made a buffer of 64 MiB, the first piece one of 8, a decoding step
     // one of 1
@@ -159,8 +159,8 @@ fn a_snapshot_of_generated_tokens_is_not_held_beside_the_one_it_replaces() {
         mlx_rt::memory::reset_peak().unwrap();
         handle.reset_peak();
         // a prompt of 4 tokens and 40 out: snapshots of generated tokens at 8, 16, 24, 32 and 40
-        let got = handle.submit(Request::new(vec![1, 2, 3, 4], 40)).unwrap().map(|t| t.unwrap()).count();
-        assert_eq!(got, 40);
+        let got: Vec<u32> = handle.submit(Request::new(vec![1, 2, 3, 4], 40)).unwrap().map(|t| t.unwrap()).collect();
+        assert_eq!(got.len(), 40);
         let stats = settled(&handle);
         // the last one is kept
         assert_eq!((stats.snapshots, stats.snapshot_bytes), (1, STATE_BYTES), "hook: {with_hook}, {stats:?}");
