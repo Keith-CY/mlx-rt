@@ -441,7 +441,9 @@ fn run() -> Result<(), Failure> {
     )?;
     let name = options.name.clone().unwrap_or_else(|| {
         let model = options.model.canonicalize().unwrap_or(options.model.clone());
-        model.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "model".into())
+        // a directory by its whole name (`Qwen3.5-9B-4bit` has no extension), a file without its own
+        let name = if model.is_dir() { model.file_name() } else { model.file_stem() };
+        name.map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "model".into())
     });
     let state = Arc::new(State {
         batcher,
