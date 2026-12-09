@@ -429,6 +429,9 @@ mlx-vlm: [Gemma 4 on the second machine](#gemma-4-on-the-second-machine).
 
 Files: [`bench/vision/second-machine/`](bench/vision/second-machine/).
 
+Workload 5 with mlx-vlm 0.8.4 and the Swift server on mlx-swift 0.33.1, on both machines, with
+main at e69110b: [The other servers at their latest releases](#the-other-servers-at-their-latest-releases).
+
 ### The tower's norms of queries, keys and values
 
 In each of the tower's 27 layers the queries, keys and values are normalized head by head
@@ -1881,7 +1884,9 @@ median and 595 ms at the 95th percentile, 130.7 tok/s at 4 clients, 168.6 tok/s 
 a time per output token of 15.7 ms at the 95th percentile, turn 4 after 158.5 and 157.1 ms (0.070
 × its cold time), and a peak at 8 clients of 7.72 GiB when the server ran workload 3 only. The
 Swift server did not run in that session, so its column was not measured again and the table is
-left as it was: see [Second machine, measured again](#second-machine-measured-again).
+left as it was: see [Second machine, measured again](#second-machine-measured-again). All three
+servers ran on this machine again on 2026-12-09, the other two at their latest releases:
+[The other servers at their latest releases](#the-other-servers-at-their-latest-releases).
 
 Against the thresholds, each line against the better of the other two (time per output token
 against mlx-lm's, which batches, as on the first machine); size is the same executable. The
@@ -2986,7 +2991,9 @@ same executable of e69110b (SHA-256 `8080535b1a8a17ac96c7d2d77254b11adbe7fbeb4d4
 - Tokens per second at 8 clients between sessions: the same code read 107.5 tok/s in one session
   and 104.0 in another, mlx-lm 93.0 and 92.8; the threshold, 1.15 ×, lies between them. Within
   one later session main read 107.2, 107.0, 104.3, 103.0 and 104.3 tok/s in five runs of workload
-  3 (mlx-lm not run): the same spread inside a session.
+  3 (mlx-lm not run): the same spread inside a session. On 2026-12-09, in one session with
+  mlx-lm in turns, 105.6 and 108.1 against 92.0 and 93.0: 1.148 × and 1.162 ×, the line between
+  two rounds.
 - The peak of main at 8 clients takes one of two values: 7.55, 7.33, 7.30, 7.54 and 7.30 GiB in
   five runs of workload 3 in one session, with the same pools, snapshots, budget and MLX's active
   memory in all five to 0.02 GiB. Where the other 0.24 GiB of footprint is, is not found.
@@ -3009,11 +3016,12 @@ same executable of e69110b (SHA-256 `8080535b1a8a17ac96c7d2d77254b11adbe7fbeb4d4
   apart: [Keys and values in 4 bits](#keys-and-values-in-4-bits).) Main's defaults were measured there since (7.72 GiB in two
   rounds); the build before the pass read 7.75 and 8.36 GiB with the same pool, snapshots and
   budget, and why its footprint moves by 0.6 GiB between runs is not found.
-- The second machine against the Swift server: it ran there in the sessions of the old table,
-  of the decode step and of workload 5 and not in the later one, so main's peak memory and
-  start-up, and Gemma 4's time to first token with the tower's norms, have no figure against it
-  on that machine. Nor has main as it is now, with the first-piece rule and the third memory
-  pass together, been measured there; and mlx-lm did not run workload 2 in the later session.
+- The second machine against the Swift server: run there again on 2026-12-09, with main at
+  e69110b (the first-piece rule and the third memory pass together) and mlx-lm on all four
+  workloads ([The other servers at their latest releases](#the-other-servers-at-their-latest-releases)). The lines missed
+  there: tokens per second at 8 clients (1.00 ×), turn 4 in absolute time (1.09 × and 1.07 ×),
+  and peak memory (1.64 × the Swift server's, with the pool at 2.50 × the run's tokens in a
+  server that ran workloads 1 and 2 first).
 - Turn 4 on the second machine: 158.5 and 157.1 ms on main against mlx-lm's 126.2 and 126.4,
   1.26 × and 1.24 ×, and 1.09 × with the first-piece rule's yield points. Its pass of 100 tokens
   is four of MLX's tiles of 32 rows where turns 2 and 3 are three (126 to 128 ms); the rows after
@@ -3021,13 +3029,15 @@ same executable of e69110b (SHA-256 `8080535b1a8a17ac96c7d2d77254b11adbe7fbeb4d4
   ([kernel-paths.md](kernel-paths.md), candidate 10), not tried in serve.
 - Prompt steps cut to the budget's room (`fit_steps`): not yet run with a budget the requests
   go over, so what it saves is not shown.
-- Gemma 4's time to first token on the Apple M3 Ultra 256 GB is 1.05 times the Swift server's
-  with the tower's attention change; MLX's kernel for the neural accelerators is not used there,
-  and the tower's norms on MLX's kernel gain nothing there (520.3 and 520.6 ms against 520.8 and
-  520.9), though one norm is 0.07 ms faster on that GPU: where the 6 ms of 81 norms go is not
-  looked into. What is left to look at: the 15 ms by which serve is behind the Swift server on a
-  text prompt of the same length, which the tower does not explain, and the tower's attention on
-  the ordinary kernel.
+- Gemma 4's time to first token on the Apple M3 Ultra 256 GB was 1.05 times the Swift server's
+  (mlx-swift 0.33.0) with the tower's attention change; on 2026-12-09 main reads 496.5 to 497.6
+  ms, 0.98 to 0.99 times the better of mlx-vlm 0.8.4 and the Swift server on mlx-swift 0.33.1,
+  and level with the Swift server on 0.33.0 (497.4 to 498.0). MLX's kernel for the neural
+  accelerators is not used there, and the tower's norms on MLX's kernel gain nothing there
+  (520.3 and 520.6 ms against 520.8 and 520.9), though one norm is 0.07 ms faster on that GPU:
+  where the 6 ms of 81 norms go is not looked into. What is left to look at: the 15 ms by which
+  serve was behind the Swift server on a text prompt of the same length (on the first machine),
+  which the tower does not explain, and the tower's attention on the ordinary kernel.
 - Gemma 4's `--check` takes its reference from one machine: against the committed reference all
   three prompts fail on the second machine (0.52 to 1.07 where 0.25 is allowed), because
   mlx-lm's own scores differ between the two machines by up to 1.06. A reference per machine, or
@@ -3035,8 +3045,8 @@ same executable of e69110b (SHA-256 `8080535b1a8a17ac96c7d2d77254b11adbe7fbeb4d4
 - The Chinese prompt of that check on the second machine: 0.53 from a reference made on that
   machine, where the other two prompts are within 0.04 and the same prompt is within 0.125 on
   the first machine. Not explained.
-- Workload 5 on the second machine has no run of mlx-vlm, and none of the Swift server since
-  the tower's change alone. The image gate ran there since: main gives mlx-vlm's three answers.
+- Workload 5 on the second machine ran with mlx-vlm and the Swift server on 2026-12-09, and the
+  image gate gives mlx-vlm's three answers there ([The other servers at their latest releases](#the-other-servers-at-their-latest-releases)).
   Gemma 4's toy text tests (`float32_matches_mlx_lm`, `bfloat16_matches_mlx_lm` and
   `a_prompt_in_pieces_matches_mlx_lm` in `examples/gemma4/tests/text.rs`) failed on that machine
   in most runs and passed on CI. Their prompt held a token outside the toy model's vocabulary
