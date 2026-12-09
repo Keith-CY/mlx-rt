@@ -242,10 +242,8 @@ fn run_steps_kept(
     let (heads, kv_heads, block) = (8, 2, 16);
     let layer = LayerCache::Attention { kv_heads, head_dim: dim, dtype: Dtype::Float32, window: options.window };
     let key_quantization = key_quantization.or(quantization);
-    let mut cache = PagedCache::new(vec![layer], block, 64, 4)
-        .unwrap()
-        .with_quantizations(key_quantization, quantization)
-        .unwrap();
+    let mut cache =
+        PagedCache::new(vec![layer], block, 64, 4).unwrap().with_quantizations(key_quantization, quantization).unwrap();
     let kept = |a: Array, quantization: Option<Quantization>| match quantization {
         None => a,
         Some(q) => {

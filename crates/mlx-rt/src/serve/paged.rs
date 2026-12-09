@@ -419,7 +419,9 @@ pub fn paged_attention_kv(
         }
         let values = values.shape();
         if values != pool {
-            return Err(Error::new(format!("paged attention: keys of a pool {pool:?} and values of a pool {values:?}")));
+            return Err(Error::new(format!(
+                "paged attention: keys of a pool {pool:?} and values of a pool {values:?}"
+            )));
         }
     }
     let dtype = keys.dtype().ok_or_else(|| Error::new("paged attention: a pool without an element type"))?;
