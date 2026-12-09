@@ -2131,6 +2131,25 @@ arguments, and writing files to memory and as `.npz`.
     adapters loaded that will matter.
   - Loading and unloading over HTTP in `examples/serve` (vLLM's `/v1/load_lora_adapter`):
     the library does it; the example takes its adapters at start.
+- Tests. `crates/mlx-rt/tests/lora.rs`, against arrays mlx-lm 0.32.2 computed
+  (`tools/make_reference.py lora`): one adapter for every row is `LoRALinear` and `DoRALinear`
+  over plain weights, weights in 4 bits and in 8, with float32 and bfloat16 inputs, flat and
+  with a sequence axis (within 5e-5 of the largest value in float32, 2e-2 in bfloat16); a
+  batch whose rows use six adapters of three ranks, LoRA and DoRA, and none, is each row as
+  it comes out alone, and its rows without an adapter are the bits of `Linear`; adapters
+  removed while references to them remain, and after; a directory as mlx-lm's trainer writes
+  it and the same adapter as PEFT lays it out, against mlx-lm's `load_adapters`; every error
+  above, by its text. `tests/lora_batcher.rs`, on a model whose answer says which adapter a
+  row had: twelve requests with four adapters joining and leaving share the steps and get
+  their own answers; a prefix is found by a request with its adapter and by no other, with
+  none, or with another salt; adapters loaded and unloaded between the steps of running
+  requests. `examples/qwen35/tests/adapters.rs`, on the small Qwen3.5 model: requests with a
+  LoRA adapter on every linear layer, with a DoRA adapter, and with none, decoded together by
+  the batcher, get the tokens and the scores mlx-lm's model gets with each adapter loaded
+  (`tools/adapter_reference.py`; within 1e-4 in float32, 5e-2 in bfloat16, as the tests of
+  9 allow), and a model with adapters loaded and unused gives the bits of one without.
+  `examples/serve/tests/serve.rs`: adapters as models of `/v1/models`, chosen by `model`,
+  alone and at once, the prefix cache per adapter, and 404 for a name that is neither.
 
 
 ### 10. Shipping form
