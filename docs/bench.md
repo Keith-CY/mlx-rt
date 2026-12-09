@@ -2732,14 +2732,14 @@ of the same round, per adapter; and the peak footprint during the workload. Valu
 
 - MLX holds each adapter's arrays and nothing more: 82.5, 165.4 and 660.7 MiB per adapter of
   rank 8, 16 and 64, which is `rank × (inputs + outputs) × 4` bytes summed over the 248 layers,
-  10.3 MiB a unit of rank for this model in float32. Half of it, in bfloat16, is left out in
-  the design.
+  10.3 MiB a unit of rank for this model in float32. Cast to bfloat16 they would take half;
+  the design leaves that out (9d).
 - The process's footprint grows by 1.13 times that, at every rank. What the other eighth is, is
   not found.
 - Before 1aab088, eight adapters of rank 16 left the footprint at 10.57 GiB before the first
   request, 5.14 GiB over the server without them, for 1.29 GiB of arrays: inserting an adapter
   rebuilds the stacks of its rank, and the stacks before it stayed in MLX's cache. The peak at 8
-  clients was the same as now, 9.18 GiB ([`before-1aab088-r16.json`](bench/adapters/before-1aab088-r16.json)).
+  clients was about what it is now, 9.18 GiB against 9.11 to 9.25 ([`before-1aab088-r16.json`](bench/adapters/before-1aab088-r16.json)).
   Emptying MLX's cache once the adapters are loaded is that commit.
 
 **Where the time of two or more adapters goes.** `gather_timing.py` times one low-rank product
@@ -2769,8 +2769,8 @@ to outputs); ranges over ranks 8, 16 and 64 and over two and eight adapters in t
   grid is one threadgroup of 64 threads for each tile of 16 rows by 64 outputs, each walking the
   whole of the inputs 16 at a time. A shrink has as many outputs as the rank, so its tiles are
   one wide, and the 8 rows of a step against a stack of eight adapters are at most 8
-  threadgroups, each a loop of 256 steps over 4096 inputs or of 768 over 12288: the time of that
-  loop, however many adapters the rows use.
+  threadgroups, each a loop of 256 steps over 4096 inputs or of 768 over 12288, and the product takes
+  about that loop's time however many adapters the rows use.
 - With many rows (8192, the pieces of 8 prompts) the same route is the fastest of the three
   ways, which is why prompts cost 1.2 to 1.3 times where decoding costs 7.
 - In the model a step's 248 products come one after another; in the table they run side by
@@ -2779,7 +2779,7 @@ to outputs); ranges over ranks 8, 16 and 64 and over two and eight adapters in t
 
 **What this says.** Loading adapters costs their memory and nothing else, and requests without
 an adapter run at main's speed. Steps whose rows use one adapter cost 1.6 times the time per
-output token, about what MLX's two extra products a layer cost; Steps whose rows
+output token, about what MLX's two extra products a layer cost. Steps whose rows
 use two adapters or more cost 7 times, with two as with eight: that is not the design's aim (a
 step of several adapters should cost about what a step of one does), and today a server running
 requests of several adapters together is slower than one running them one after the other. The
