@@ -2100,11 +2100,20 @@ arguments, and writing files to memory and as `.npz`.
   - *The KV cache and prefix hashes.* Keys and values computed under an adapter are not those
     of the base model. An adapter has a key: a 128-bit hash of the bytes of its file, of the
     names of its layers, their scales and whether it is DoRA. The batcher hashes the
-    request's adapter key into the name of its first block, beside the model's fingerprint
-    and the salt, so every block and snapshot of the request, in memory and in the disk
-    tier, belongs to that adapter. A request without an adapter hashes nothing more than
-    before: the names of existing caches on disk do not change. The same file loaded twice,
-    or in a later process, has the same key and finds its blocks.
+    request's adapter key into the name of each of its blocks, beside the model's
+    fingerprint and the salt, and a block's name has its parent's in it: every block and
+    snapshot of the request, in memory and in the disk tier, belongs to that adapter. A
+    request without an adapter hashes nothing more than before: the names of existing caches
+    on disk do not change. The key is of the contents, not of a name or of the adapter's
+    number in its set: the same file loaded twice, or in a later process, has the same key
+    and finds its blocks, and another file loaded later under the same name does not. An
+    adapter built from arrays (`Adapter::new`) is named by the key its caller gives it.
+  - *Whose adapter.* The numbers of loaded adapters come from one sequence for the process,
+    so a reference to an adapter of another model's set is no adapter of this one: the set
+    refuses it (`adapter ... is not loaded`) where a number per set would have run the
+    request with another adapter under the first one's key. The step fails, as a step whose
+    model fails does; handing a batcher the references of its own model's set is the
+    engine's part.
 
 - Promised. A row without an adapter gets from an `AdaptedLinear` the bits `Linear` gives
   the same batch. A row with an adapter gets what it gets alone with that adapter, up to the
@@ -2112,8 +2121,9 @@ arguments, and writing files to memory and as `.npz`.
   batching. A prefix is found only by requests with the same adapter (by content), salt and
   model. An adapter in use is not unloaded. What does not fit is an error that names the
   array: a layer the model does not have (with the nearest path it does have), shapes that
-  are not the layer's, one matrix without the other, magnitudes without DoRA and the
-  reverse, a rank other than the configuration's, PEFT options that are not read.
+  are not the layer's, elements that are not floating-point numbers of 16 or 32 bits, one
+  matrix without the other, magnitudes without DoRA and the reverse, a rank other than the
+  configuration's, PEFT options that are not read.
 - Not promised. That an adapted model's answers are mlx-lm's to the bit (the DoRA gain is
   computed once and in float32; products are gathered). Any bound on the time to load an
   adapter: stacks of its rank are rebuilt.
@@ -2139,11 +2149,13 @@ arguments, and writing files to memory and as `.npz`.
   it comes out alone, and its rows without an adapter are the bits of `Linear`; adapters
   removed while references to them remain, and after; a directory as mlx-lm's trainer writes
   it and the same adapter as PEFT lays it out, against mlx-lm's `load_adapters`; every error
-  above, by its text. `tests/lora_batcher.rs`, on a model whose answer says which adapter a
+  above, by its text; the number of another set's adapter, refused. `tests/lora_batcher.rs`, on a model whose answer says which adapter a
   row had: twelve requests with four adapters joining and leaving share the steps and get
   their own answers; a prefix is found by a request with its adapter and by no other, with
-  none, or with another salt; adapters loaded and unloaded between the steps of running
-  requests. `examples/qwen35/tests/adapters.rs`, on the small Qwen3.5 model: requests with a
+  none, or with another salt; blocks written to the disk tier under an adapter are found by
+  a later batcher's adapter of the same values (another object, another number) and not by
+  an adapter of other values, by none, or by another; adapters loaded and unloaded between
+  the steps of running requests. `examples/qwen35/tests/adapters.rs`, on the small Qwen3.5 model: requests with a
   LoRA adapter on every linear layer, with a DoRA adapter, and with none, decoded together by
   the batcher, get the tokens and the scores mlx-lm's model gets with each adapter loaded
   (`tools/adapter_reference.py`; within 1e-4 in float32, 5e-2 in bfloat16, as the tests of
