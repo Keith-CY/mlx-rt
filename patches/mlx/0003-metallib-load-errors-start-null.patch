@@ -1,0 +1,12 @@
+--- a/mlx/backend/metal/device.cpp
++++ b/mlx/backend/metal/device.cpp
+@@ -267,7 +267,8 @@
+     return lib;
+   }
+ 
+-  NS::Error* error[6];
++  // Not every one of these is tried in every build, and all are read on failure
++  NS::Error* error[6] = {};
+   MTL::Library* lib;
+   // First try the colocated mlx.metallib
+   std::tie(lib, error[0]) = load_colocated_library(device, "mlx");
