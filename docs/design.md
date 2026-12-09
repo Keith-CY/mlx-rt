@@ -2211,7 +2211,7 @@ arguments, and writing files to memory and as `.npz`.
     round. Of the gate's three answers of 32 tokens, prompt lookup gives the three of the
     server without proposals and the draft model two: the poem parts at its 7th token, where
     mlx-lm's own scores of the two tokens are one step of bfloat16 apart; so are they, or equal,
-    at the three places in the stories where they could be read. A step
+    at the four places in the stories where they could be read. A step
     with proposed tokens rounds its scores otherwise, and after the first such step the
     sequence's state carries that on.
   - What this leaves: the mechanism holds, and pays where proposals are right. With these

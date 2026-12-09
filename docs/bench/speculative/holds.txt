@@ -22,3 +22,5 @@
 2026-12-09 22:06:00 more serve-lookup-3 end load { 12.03 4.16 3.62 }
 2026-12-09 22:06:00 more serve-lookup-min3 start load { 12.03 4.16 3.62 }
 2026-12-09 22:06:54 more serve-lookup-min3 end load { 10.40 5.39 4.14 }
+2026-12-09 22:30:05 stories again start load { 1.85 1.87 2.27 }
+2026-12-09 22:31:04 stories again end load { 2.25 1.98 2.28 }

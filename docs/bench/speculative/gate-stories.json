@@ -481,33 +481,36 @@
     ]
    },
    {
-    "token": 41,
+    "token": 40,
     "reference": [
-     "ep",
-     0.0
+     " se",
+     -0.875
     ],
-    "other": null,
-    "difference": null,
+    "other": [
+     " settle",
+     -0.875
+    ],
+    "difference": 0.0,
     "candidates": [
      [
-      "ep",
-      0.0
+      " se",
+      -0.875
      ],
      [
-      "ethe",
-      -9.5
+      " settle",
+      -0.875
      ],
      [
-      "ar",
-      -11.25
+      " soak",
+      -2.875
      ],
      [
-      "cede",
-      -11.875
+      " fill",
+      -4.125
      ],
      [
-      "eping",
-      -12.0
+      " perme",
+      -4.75
      ]
     ]
    },

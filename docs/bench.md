@@ -2629,11 +2629,11 @@ default): the best next tokens of a second, smaller checkpoint. The draft model 
 `mlx-community/Qwen3.5-0.8B-4bit` (public, revision da28692: 24 layers of 1024 features, 4-bit
 weights, 0.63 GB, the model's tokenizer and vocabulary). Its output layer is its embedding
 table, which `examples/qwen35` reads since this change; alone, its answers to the gate's three
-prompts are mlx-lm's in two, and in the third they part where mlx-lm's scores of the two
-tokens are half a step of bfloat16 apart
+prompts are mlx-lm's in two, and in the third they part at the 20th token, where mlx-lm's
+scores of the two tokens are 0.0625 apart
 ([`gate-draft-alone.json`](bench/speculative/gate-draft-alone.json)).
 
-Apple M3 Ultra 256 GB, macOS 26.4.1, one session on 2026-12-09 between 21:01 and 22:07 in
+Apple M3 Ultra 256 GB, macOS 26.4.1, one session on 2026-12-09 between 21:01 and 22:31 in
 holds of the machine's GPU ([`holds.txt`](bench/speculative/holds.txt)); ab3ded7 built with
 the `size` profile and `MACOSX_DEPLOYMENT_TARGET=26.2`, mlx-lm 0.32.2 with mlx 0.32.5, the
 model files and the harness of [Setup](#setup). Two rounds of workloads 1, 6 and 3 for the
@@ -2677,14 +2677,17 @@ close they were ([`gate-mlx-lm.json`](bench/speculative/gate-mlx-lm.json),
 | story 3, token 58, prompt lookup | " mercy", " relief" | 0.125 |
 | story 3, token 82, draft model | " verg", " law" | 0.125 |
 | story 4, token 95, prompt lookup | " left", " always" | 0.0 |
+| story 4, token 41, draft model | " se" (of "seep"), " settle" | 0.0 |
 
-For the other six of the ten stories there is no such reference: the three servers had all
+The stories' gate ran twice, with the same answers; the second run's report is the one kept
+(the first named the token after the one where the last pair parts). For the other six of the
+ten stories there is no such reference: the three servers had all
 left mlx-lm's text earlier (at its 36th, 41st and 2nd token in stories 1, 2 and 5, each a
 place where mlx-lm's two best scores are 0.125 apart), and the answers with proposals part
 from the one without later, on a text mlx-lm did not write. Every place that could be
-measured is within one step of bfloat16, milestone 4's rule for a tie. That is the same
-reservation as for a step with more sequences in it (milestone 9), met far more often: of
-ten stories of 256 tokens none came through without such a place.
+measured is within one step of bfloat16, milestone 4's rule for a tie. It is the
+reservation milestone 9 makes for a step with more sequences in it, and free text meets it
+every time: of ten stories of 256 tokens none came through without such a place.
 
 **One stream.**
 
