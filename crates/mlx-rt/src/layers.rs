@@ -17,6 +17,8 @@ pub(crate) struct Packing {
     pub(crate) scales: Array,
     /// The affine scheme has them, the float formats do not
     pub(crate) biases: Option<Array>,
+    /// One scale for each matrix of a stack packed as nvfp4, when the stack was packed with them
+    pub(crate) global_scale: Option<Array>,
     pub(crate) scheme: Quantization,
 }
 
@@ -60,7 +62,32 @@ impl Matrix {
                 scales.shape()
             )));
         }
-        Ok(Matrix { weight, packing: Some(Packing { scales, biases, scheme }) })
+        Ok(Matrix { weight, packing: Some(Packing { scales, biases, global_scale: None, scheme }) })
+    }
+
+    /// The packed stack with the scale each of its matrices was packed with, beside the scales
+    /// of its groups: one float32 element per matrix. Only a stack packed as nvfp4 has them.
+    pub(crate) fn with_global_scale(mut self, scale: Array, what: &str) -> Result<Matrix> {
+        let wrong = |why: String| Error::new(format!("the global scale of {what}: {why}"));
+        let shape = self.weight.shape();
+        let Some(packing) = self.packing.as_mut() else {
+            return Err(wrong(String::from("the matrices are not packed")));
+        };
+        if packing.scheme != Quantization::Nvfp4 {
+            return Err(wrong(format!("only Nvfp4 has one, and the matrices are packed as {:?}", packing.scheme)));
+        }
+        if shape.len() < 3 {
+            return Err(wrong(format!("it is read for a stack of experts only, and the weight has shape {shape:?}")));
+        }
+        if scale.dtype() != Some(Dtype::Float32) || scale.shape() != shape[..shape.len() - 2] {
+            return Err(wrong(format!(
+                "it has shape {:?} and elements of {:?}, not one float32 for each matrix of a weight of shape {shape:?}",
+                scale.shape(),
+                scale.dtype()
+            )));
+        }
+        packing.global_scale = Some(scale);
+        Ok(self)
     }
 
     /// The matrix of the subtree `params`: `weight`, and when there is a `scales` array the
@@ -71,10 +98,19 @@ impl Matrix {
             return Ok(Matrix { weight, packing: None });
         };
         let what = params.path();
-        let scheme = params.quantization()?.ok_or_else(|| {
+        let declared = params.declared()?.ok_or_else(|| {
             Error::new(format!("{what} has scales, so it is quantized, but no quantization was declared for it"))
         })?;
-        Matrix::packed(weight, scales, params.take_optional("biases"), scheme, what)
+        let matrix = Matrix::packed(weight, scales, params.take_optional("biases"), declared.scheme, what)?;
+        // as with the scales, the checkpoint says whether there is one; a config that declares
+        // one the checkpoint does not have is an error
+        match params.take_optional("global_scale") {
+            Some(scale) => matrix.with_global_scale(scale, what),
+            None if declared.global_scale => Err(Error::new(format!(
+                "config.json declares a global_scale for {what}, and the checkpoint has no {what}.global_scale"
+            ))),
+            None => Ok(matrix),
+        }
     }
 
     /// `x @ W^T`
@@ -114,6 +150,9 @@ impl Parameters for Matrix {
             visit("scales", &packing.scales);
             if let Some(biases) = &packing.biases {
                 visit("biases", biases);
+            }
+            if let Some(scale) = &packing.global_scale {
+                visit("global_scale", scale);
             }
         }
     }

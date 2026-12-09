@@ -4,6 +4,8 @@
 #
 #   src/array.cpp   C++ against MLX: arrays over memory MLX does not own, with a report of
 #                   whether MLX copied it (mlx/rt/array.h)
+#   src/export.cpp  an exporter for a function with keyword arguments, which mlx-c does not
+#                   offer (mlx/rt/export.h)
 #   src/fft.cpp     MLX's short-time Fourier transforms, which mlx-c does not offer (mlx/rt/fft.h)
 #   src/metal.cpp   MLX's shader library from bytes in memory rather than a file (mlx/rt/metal.h),
 #                   over patches/mlx/0001-metallib-from-memory.patch
@@ -23,8 +25,8 @@ option(MLX_RT_COREAI "Declare the Core AI bridge of the runtime layer (built by 
 
 set(MLX_RT_DIR ${CMAKE_CURRENT_LIST_DIR})
 
-target_sources(mlxc PRIVATE ${MLX_RT_DIR}/src/array.cpp ${MLX_RT_DIR}/src/fft.cpp
-                             ${MLX_RT_DIR}/src/metal.cpp)
+target_sources(mlxc PRIVATE ${MLX_RT_DIR}/src/array.cpp ${MLX_RT_DIR}/src/export.cpp
+                             ${MLX_RT_DIR}/src/fft.cpp ${MLX_RT_DIR}/src/metal.cpp)
 target_include_directories(mlxc PUBLIC $<BUILD_INTERFACE:${MLX_RT_DIR}>)
 
 if(MLX_RT_COREML)

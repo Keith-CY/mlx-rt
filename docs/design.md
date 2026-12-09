@@ -826,7 +826,7 @@ Today the library has what a dense decoder-only text model needs (milestone 2 an
 found missing): about 75 of mlx-c's 267 operation functions and 5 of its fast functions. Mixture-of-
 experts models, vision-language models and audio models need more, and some of what they need is
 not an operation at all but a kernel that the model's authors wrote themselves, as mlx-lm did for
-the gated delta recurrence. This milestone has five parts.
+the gated delta recurrence. This milestone has seven parts.
 
 **8a. Custom Metal kernels from Rust.**
 
@@ -1008,9 +1008,8 @@ the gated delta recurrence. This milestone has five parts.
     | 2048 | 273 ms | 42.9 ms |
 
     Sorting wins from 8 tokens, which is 64 (token, expert) pairs: mlx-lm's threshold. Only one
-    GPU class has been measured so far. Whether public checkpoints have expert layouts that
-    `Params` cannot read (one tensor per expert, fused gate and up projections) is still open:
-    checkpoints converted by mlx-lm keep the experts stacked, which `SwitchLinear::load` reads.
+    GPU class has been measured so far. Which expert layouts public checkpoints have, and which
+    of them load, is answered below ("Expert layouts in public checkpoints").
   - Other packings. Mixed-precision conversions of large checkpoints pack their layers
     differently from one another: 3 bits for the stacks of experts, 4 to 8 bits for the layers
     that need more, groups of 32 and 128 beside the usual 64, each layer's packing an entry of its
@@ -1081,6 +1080,62 @@ the gated delta recurrence. This milestone has five parts.
     neural accelerators change the sorted products only, and only from about a hundred tokens.
     The 256-expert layer built for 14.0: sorted 6.71 to 6.73 ms at 128 tokens, 10.3 ms at 512
     and 32.4 ms at 2048, its other times as in the table.
+  - Expert layouts in public checkpoints. The open question is settled: public checkpoints do
+    have expert layouts that `SwitchLinear::load` did not read, in MLX's own format as well, and
+    the library now reads them. Surveyed on 2026-12-09: 152 repositories on Hugging Face, 103 of
+    them conversions to MLX's format by 25 converters and 49 as published; 146 have experts, of
+    about 50 architectures by their `model_type`. Read without an account: listings, `config.json` and the headers of the
+    safetensors files, no weights. The repositories with their revisions, the scripts and one
+    row per repository are in `docs/bench/moe-layouts/`. What loading does with each layout was
+    read in mlx-lm 0.32.2 and in its main branch at 3c5fda5: most of its 43 model files with
+    stacked experts stack tensors stored per expert in `sanitize`, and those for Gemma 4,
+    Qwen3.5, Granite, Llama 4, GPT-OSS and Muse Spark halve an array that holds the gate and up
+    projections together. What its model code sees is a stack per projection whatever the file
+    has (DBRX's is the exception: it keeps a layer per expert).
+
+    | Layout of the expert matrices | Where | Reading it |
+    |---|---|---|
+    | One stack per projection, `[experts, outputs, inputs]`: `weight`, and for a packed stack `scales` and `biases` | 81 of the 98 conversions with experts (Qwen3, Qwen3.5 and 3.6, Qwen4, Qwen3-Next, Gemma 4, DeepSeek-V2 to V4, GPT-OSS, Llama 4, Granite 4.0-H, Phi-3.5-MoE, Kimi K2 to K3, GLM, MiniMax, LFM2, ERNIE 4.5, Mistral Small 4 and others); as published, Step-3.5-Flash | `SwitchLinear::load`, as it is. Every stack agrees with the packing `config.json` declares for it: affine at 2 to 8 bits in groups of 32, 64 and 128, mxfp4, nvfp4, by layer in mixed-precision conversions |
+    | The same with a scale per expert: nvfp4 stacks with a `global_scale` array `[experts]` and `global_scale` in their config entry | three conversions: `mlx-community/MiniMax-M3.1-Flash-Text-4bit`, `MiniMax-M3.1-Flash-oQ4e-mtp`, `Muse-Spark-Open-816B-A42B-oQ4e` | `SwitchLinear::load`, since this work; an error before |
+    | The gate and up projections as one packed stack, `[experts, 2 × inner, inputs]` | one conversion: `mlx-community/MiniMax-M3-4bit` | `SwitchLinear::load`; the model halves the output |
+    | One layer per expert: `experts.{e}.<projection>.weight` of `[outputs, inputs]`, packed ones with `scales` and `biases` each | ten conversions: Mixtral (six, one of them plain float16), OLMoE, Qwen1.5-MoE and DBRX at 4 bits, made before mlx-lm kept experts stacked; and `inferencerlabs/Kimi-K3.1-Pro-MLXse` in mxfp4, which keeps the experts of each layer in a file of their own. As published, 23 repositories in plain bfloat16 (Mixtral, Qwen3, Qwen3-Next, DeepSeek-V2, OLMoE, Phi-3.5-MoE, GLM-4.7-Flash, Kimi-Linear, LFM2, ERNIE 4.5, MiniMax-M3 and others) | `SwitchLinear::load_each`, new: it stacks them, packed or plain, without unpacking |
+    | A plain stack with the gate and up projections in one array | as published only: Qwen3.5, 3.6, 3.8 and Qwen4, Gemma 4, Granite 3.0 and 4.0-H (seven repositories, `[experts, 2 × inner, inputs]`); Llama 4 by mlx-lm's code, its repository being closed without an account (inputs first, the two side by side) | `split`, a transpose where needed, and `SwitchLinear::new`: the engine author's two lines, tested against mlx-lm's stacks |
+    | A packed format of the publisher's own | as published, 17 repositories: fp8 with scales of their own per block or group (DeepSeek-V3 and V3.2, Kimi-K2, MiniMax-M2.5 and M3, GLM-5.3-Flash, Mistral Small 4, this one with the gate and up projections in one array as well); mxfp4 as bytes with the gate's and the up projection's rows alternating (GPT-OSS); nvfp4 as bytes with `weight_scale` and a scalar `weight_scale_2` per expert (NVIDIA's packings of Qwen3.6, Gemma 4 and MiniMax-M3); other packings as integers or bytes (Kimi-K2.5 and K3, DeepSeek-V4 and V4.1, MiMo, AMD's packing of Muse Spark) | a transformation the engine author writes, as mlx-lm's `sanitize` does: `from_fp8`, `view` and arithmetic, then `SwitchLinear::new`, or `quantized` and `with_global_scale` where the packing is one MLX has |
+    | Packed as MLX packs, declared somewhere else than in `quantization` | three conversions: `inferencerlabs/Ling-3.1-flash-1019-MLX-Q6` (under `quantization_config` alone), and `mlx-community/DeepSeek-V4.1-Flash-1017-oQ4e-mtp` and `ddalcu/DeepSeek-V4.1-Flash-1017-MLX-Serve-iQ-MLX-3.0bpw` (under a key of their converter) | `SwitchLinear::load` with a `QuantizationConfig` the engine author builds (`with_layer`) |
+    | Not representable | the last of those three declares `quantize_input` for its experts: `SwitchLinear` does not quantize its input (`gather_qqmm` is the operation). `shinmegamiboson/Qwen4-35B-A3B-LookAtMyQuant-5.3-13.5GB` is in a format of its own, with code books | |
+
+    What changed in the library:
+    - `SwitchLinear::load_each` takes the subtrees of the experts and stacks them: each expert is
+      read and checked as `Linear::load` reads a dense layer, with the packing its own path has
+      in the config, and the packed arrays are stacked as they are (the packing runs along the
+      inputs, so the stack of packed matrices is the packed stack). Experts that are not all
+      plain or all packed the same way, of one shape, with a bias each or none, are refused by
+      the name of the first that differs. It serves the per-layer expert files of the Kimi K3.1
+      conversion too, read with `Params::load`; reading only the experts in use from such files
+      stays the engine's policy.
+    - A stack packed as nvfp4 with a scale per expert is read: `SwitchLinear::load` takes the
+      `global_scale` array when the checkpoint has one, the config's `global_scale` on an nvfp4
+      entry is no longer an error, `SwitchLinear::with_global_scale` builds one by hand, and
+      `gather_qmm_scaled` is the operation (MLX computes it on the GPU only). On a dense layer,
+      with another packing, or with another shape than one float32 per expert, it is an error;
+      so is a config that declares one the checkpoint does not have.
+    - `true` and `false` as a layer's entry in `quantization` are read (`false`: the layer is
+      not quantized; `true`: the default). Two of the surveyed conversions have hundreds of
+      `false` entries, for their normalization layers and routers
+      (`mlx-community/dots.llm1.inst-mixed-4-6bit`, `DeepSeek-Coder-V2-Lite-Instruct-4bit-AWQ`),
+      and `Params::from_dir` refused their `config.json` whole.
+
+    Tests (`tests/moe.rs`, the `moe_layouts` group of `tools/make_reference.py`; small random
+    layers written by Python MLX 0.32.5 and mlx-lm 0.32.2): experts stored one layer each, plain
+    in float16, in 4 bits, as mxfp4 and with a bias each, stacked by `load_each` into the arrays
+    mlx-lm's own Mixtral loading stacks, bit for bit, and giving `SwitchGLU`'s output to 1.3e-5;
+    a stack with the gate and up projections in one array, by rows and by columns, halved into
+    mlx-lm's stacks; an nvfp4 stack with a scale per expert as mlx-lm's `quantize_model` writes
+    it, config entry included, against the plain layer of the unpacked matrices on the CPU
+    (within 9.2e-5 on outputs of up to 172; equal to mlx-lm's own output on the GPU of an Apple
+    M3 Ultra, and 6.6e11 away without the scales). Not done: no checkpoint of the survey was
+    loaded, so "reads" rests on the headers and on these small layers; the five repositories
+    that need an account and one whose headers are not JSON were not read.
 
 **8c. What vision and audio encoders need.**
 
@@ -1175,20 +1230,21 @@ Counts are of mlx-c functions bound by the safe crate (variants of one operation
 
 | mlx-c header | Bound | Of |
 |---|---|---|
-| `ops.h` | 216 | 267 |
+| `ops.h` | 218 | 267 |
 | `fast.h` (without CUDA) | 20 | 22 |
 | `random.h` | 13 | 19 |
 | `linalg.h` | 21 | 21 |
 | `fft.h` | 16 | 16 |
 | `memory.h` | 10 | 10 |
-| `io.h` | 5 | 10 |
+| `io.h` | 7 | 10 |
 | `transforms.h`, `compile.h` | 3 | 19 |
-| `export.h` | 5 | 12 |
+| `export.h` | 10 | 10 |
 | `distributed.h` | 0 | 8 |
 | `metal.h` | 2 | 5 |
 
-By area, against the Swift surface. "8a" to "8c" and "9", "10" are where a missing item is
-planned; "later" is missing and wanted, with no milestone yet.
+By area, against the Swift surface. "8a" to "8g" say where an item was done, and "9", "10" where
+a missing one is planned. The items this table once marked "later" (missing and wanted, with no
+milestone) are done in 8g.
 
 | Area | Have | Missing | Deliberately not, and why |
 |---|---|---|---|
@@ -1198,17 +1254,17 @@ planned; "later" is missing and wanted, with no milestone yet.
 | Shapes and indexing | `reshape`, `transpose`, `swap_axes`, `expand_dims`, `squeeze`, `split`, `concatenate`, `stack`, `broadcast_to`, `slice`, `slice_update`, `take`, `take_along_axis`, `repeat`, `tile`, `pad`, `tril`, `triu`, `contiguous`, `where_`; `put_along_axis`, `scatter*`, `gather`, `flatten`, `unflatten` (8b); `pad` modes, `as_strided`, `moveaxis`, `flip` (8c); `slice_dynamic`, `slice_update_dynamic` (offsets as arrays, so a compiled step does not retrace per position), `slice_update_add/prod/max/min`, `masked_scatter`, `roll`, `unstack`, `broadcast_arrays`, `diag`, `diagonal`, `atleast_1d/2d/3d` (8d) | | Swift's subscript sugar (`a[0..., .newAxis]`): Rust has no variadic subscripts, and the explicit forms say the same |
 | Host values | `bool`, the integers, `f32`, `f64` as element types; `F16`, `Bf16` and `Complex` for float16, bfloat16 and complex64, and the `half` and `num-complex` crates' types behind features (8f) | | |
 | Sorting and selection | `sort`, `argsort`, `topk`; `argpartition`, `partition` (8b); `searchsorted`, `unique` (with the size of the result given, as MLX has it) (8d) | | |
-| Products | `matmul`, `einsum`, `quantized_matmul`, `quantize`, `dequantize`; `gather_mm`, `gather_qmm`, `segmented_mm` (8b); `addmm`, `outer`, `inner`, `tensordot`, `vecdot`, `kron`, `qqmm`/`gather_qqmm` (quantized activations) (8d) | `block_masked_mm`, `hadamard_transform` (later) | |
+| Products | `matmul`, `einsum`, `quantized_matmul`, `quantize`, `dequantize`; `gather_mm`, `gather_qmm`, `segmented_mm` (8b); `addmm`, `outer`, `inner`, `tensordot`, `vecdot`, `kron`, `qqmm`/`gather_qqmm` (quantized activations) (8d); `block_masked_mm`, `hadamard_transform` (8g) | | |
 | Convolutions | `conv1d`; `conv2d`, `conv3d`, `conv_general`, `conv_transpose1d/2d/3d` (8c) | | |
 | `MLXFast` | attention (no mask, causal, array mask; with sinks, 8c), `rms_norm`, `layer_norm`, `rope` (integer offset; array offsets and custom frequencies, 8c), `gated_delta_update`; `metal_kernel` (8a) | a paged attention kernel, which no binding has (9, written with 8a) | `cuda_kernel` (not Apple silicon); `cross_entropy` (training) |
 | Random | `seed`, `key`, `split`, `normal`, `uniform`, `categorical`; `gumbel`, `bernoulli`, `randint`, `permutation`, `shuffle`, `truncated_normal` (8d) | | `laplace`, `multivariate_normal` (no inference use); Swift's process-wide default key (no process-wide mutable defaults: a key is passed) |
 | Linear algebra | `norm`, `l2_norm` (8c); all of `MLXLinalg` in the `linalg` module (8f): `inv`, `tri_inv`, `pinv`, `solve`, `solve_triangular`, `cholesky`, `cholesky_inv`, `qr`, `svd`, `singular_values`, `eigh`, `eigvalsh`, `eig`, `eigvals`, `lu`, `lu_factor`, `det`, `slogdet`, `cross`, `matrix_norm`; on the CPU where MLX has them only there | | |
 | FFT | `rfft`, `irfft`, `fft`, `ifft`, `hanning`, `hamming` (8c); `fft2`/`ifft2`/`rfft2`/`irfft2`, `fftn`/`ifftn`/`rfftn`/`irfftn`, `fftshift`/`ifftshift`, `fftfreq`/`rfftfreq`, `bartlett`, `blackman`, `stft`/`istft` (8f) | | |
 | `MLXNN` | `Linear`, `Embedding` (plain or quantized), `Params`, `Parameters`; `SwitchLinear` (8b); activations, normalisations, pooling, upsampling as functions (8c); the remaining activations of `mlx.nn` (`leaky_relu`, `elu`, `selu`, `celu`, `prelu`, `relu6`, `mish`, `hardswish`, `hard_tanh`, the shrinks, `softsign`, `log_sigmoid`, `log_softmax`, `softmin`, `step`), sinusoidal positional encoding and the ALiBi bias as functions (8d) | RoPE scaling variants as functions building frequencies for `rope` (when a second model needs the same one) | `Module` and its reflection, `Sequential`, `Dropout`, `BatchNorm` training statistics, `RNN`/`LSTM`/`GRU`, `MultiHeadAttention`, `Transformer`, losses, `MLXOptimizers`, `valueAndGrad`: training, or architecture, which is the engine author's (milestone 4) |
-| Transforms | `eval`, `eval_all`, `async_eval`, `Compiled` (and shapeless); `ImportedFunction` and `export_function` for functions exported from Python and back (8f) | an exporter that adds traces to one file call by call (`mlx_function_exporter`), and exporting a function with keyword arguments (later) | `grad`, `vjp`, `jvp`, `vmap`, custom functions (training) |
+| Transforms | `eval`, `eval_all`, `async_eval`, `Compiled` (and shapeless); `ImportedFunction` and `export_function` for functions exported from Python and back (8f); `Exporter`, which adds traces to one file call by call, and `export_function_with` and `Exporter::with_named` for functions with keyword arguments (8g) | | `grad`, `vjp`, `jvp`, `vmap`, custom functions (training) |
 | Devices and streams | a GPU stream per thread, `synchronize`; the thread's CPU stream inside `on_cpu` (8f) | | a process-wide default device or stream (Swift's `Device.withDefaultDevice` is scoped; Rust gets the same from `Worker`) |
 | Memory | all of `memory.h`, `held`, `recommended_working_set` | a memory budget across models and caches (9; Swift's `WiredMemoryManager` covers the wired limit only) | |
-| Input and output | safetensors load and save, with metadata; chosen rows of a stored array read from its file (8e); safetensors from memory, `.npy` load (path and memory) and save, `.npz` load (path and memory) (8f) | writing safetensors and `.npy` to memory, writing `.npz` (later) | GGUF (MLX built without it; checkpoints in safetensors) |
+| Input and output | safetensors load and save, with metadata; chosen rows of a stored array read from its file (8e); safetensors from memory, `.npy` load (path and memory) and save, `.npz` load (path and memory) (8f); safetensors and `.npy` to memory, `.npz` save (path and memory, stored or compressed) (8g) | | GGUF (MLX built without it; checkpoints in safetensors) |
 | Metal | `start_capture`/`stop_capture` for GPU traces and `device_info` (8f); the shader library from memory (10) | | |
 | Distributed | | | All of it for now: one machine. Revisited after 11 |
 
@@ -1219,7 +1275,7 @@ sinks; `sin`/`cos`; FFT. All but `slice_update_dynamic` are bound by 8a to 8c. `
 and `slice_update_dynamic`, the samplers' `gumbel`, `bernoulli` and `randint`, and the rest of
 the array operations an engine author meets when porting a model (the rows marked 8d above)
 followed, each checked against the Python MLX of the pinned version (the `ops` group of
-`tools/make_reference.py`, `tests/ops_reference.rs`); the counts and the table are as of that and of 8f.
+`tools/make_reference.py`, `tests/ops_reference.rs`); the counts and the table are as of that, of 8f and of 8g.
 What is left first is milestone 9's paged attention kernel. No item that Swift has and this library deliberately leaves out is needed to run a model
 forward; all are training, modules, or process-wide state. Size of 8d: S (the table, kept current
 by 10's upgrade job).
@@ -1327,11 +1383,11 @@ by 10's upgrade job).
   which adds `miniz_oxide`; without it they are an error that names the feature. The
   checksum of a compressed entry is verified; a stored entry's is not, since its bytes are
   not read here. Safetensors loads from memory too (`load_safetensors_bytes`).
-  Not done: writing `.npz`, and writing safetensors or `.npy` to memory.
+  Writing `.npz`, and writing safetensors or `.npy` to memory, came with 8g.
 - Exported functions. `ImportedFunction` loads a function that `mx.export_function` (Python),
   Swift or `export_function` here wrote, and calls it with positional and named arrays;
-  `export_function` writes one trace of a closure. Not done: the exporter that collects several
-  traces into one file, and exporting with named arguments. MLX gave the operations of an
+  `export_function` writes one trace of a closure. The exporter that collects several traces
+  into one file, and exporting with named arguments, came with 8g. MLX gave the operations of an
   imported function the first stream of their device in the process, which may belong to
   another thread, and a call from the loading thread then failed ("There is no Stream(gpu, n)
   in current thread"): `patches/mlx/0002-import-on-the-calling-threads-stream.patch` gives them
@@ -1341,6 +1397,82 @@ by 10's upgrade job).
 - Tests against Python MLX 0.32.5 (`tools/make_reference.py`, groups `signal`, `host`, `linalg`,
   `files`, `functions`), and error cases for each group; `tests/no_cpu.rs` for the build
   without the CPU backend. Size of 8f: M.
+
+**8g. What the gap list had left for later.**
+
+The three rows of 8d's table that were marked "later": two products, the exporter with keyword
+arguments, and writing files to memory and as `.npz`.
+
+- Products. `block_masked_mm` and `Array::hadamard_transform`, bound from mlx-c.
+  - `block_masked_mm` is a matrix product with whole blocks of 32 by 32 or 64 by 64 elements
+    left out: of the left side, of the right side, of the result, one mask element per block. A
+    bool mask keeps or drops its blocks; a mask of numbers multiplies them. On the CPU MLX has
+    it for float32 alone (another type is an error when the result is evaluated); on the GPU
+    for float16 as well.
+  - `hadamard_transform` is along the last axis, for lengths `m * 2^k` with `m` of 1, 12, 20 or
+    28. Another length is an error when the result is evaluated, not when the operation is
+    built. float16 and bfloat16 are kept; whole numbers become float32.
+  - Against Python MLX 0.32.5 on the CPU (the `products` group, 23 cases; the float16 product
+    from the same values as float32, rounded): the masked product within 5.2e-6 of its size,
+    on the GPU and on the CPU (whose sums differ between machines as the GPU's do), the
+    transform equal in float32 on both and within 1.5e-3 of its size in float16.
+- The exporter. `Exporter` is `mx.exporter`: it traces its function once per kind of input and
+  adds each trace to one file. `Exporter::new` is mlx-c's exporter. mlx-c 0.8.0 makes an exporter
+  from a function of positional arguments only, and the keyword arguments of
+  `mlx_function_exporter_apply_kwargs` are then inputs of the trace that the function is never
+  given; so the runtime layer has one function, `mlx_rt_function_exporter_new_kwargs`
+  (`runtime/src/export.cpp`), for `Exporter::with_named`. `export_function_with` is mlx-c's
+  `mlx_export_function_kwargs`. A function with named inputs is a closure over the positional
+  inputs and a map of the named ones. What was learned:
+  - A trace that fails finishes the exporter. MLX records a trace's kind before it runs the
+    function and keeps the record when the function fails; the next trace with as many inputs is
+    compared with that empty record, which reads out of bounds (Python MLX 0.32.5 crashes on
+    it). `Exporter` returns an error for every trace after a failed one instead. A repetition of
+    a kind it has is refused by MLX before anything is recorded, and the exporter goes on.
+  - The file is created, or emptied, when the exporter is made, and is whole after every
+    trace: MLX rewrites the count of traces in its header each time. A trace whose function
+    failed writes nothing; one that fails while it is written leaves a file that does not load.
+  - Captured arrays have to be evaluated first. One that is not goes into the file as the
+    operations that compute it, and one still to be read from a file (a weight just loaded)
+    fails the trace: MLX has no file form for the read.
+  - How MLX tells traces apart. It compares a new trace with an earlier one input by input,
+    the named inputs after the positional ones in the order of their names, and requires only
+    that the earlier trace's names are among the new one's. So after a positional trace of two
+    inputs, a trace of one input and one named input of the same types and shapes is refused
+    as a repetition; in the other order both are in the file and each call finds its own. For
+    the same reason a loaded function takes the last positional inputs of a trace under any
+    names. Both are documented and tested as they are.
+  - Not bound: the text MLX can store with an exported function (`metadata` of the C++
+    `exporter`, which mlx-c does not pass on or read back), and exporting to a callback instead
+    of a file.
+- Files to memory. `save_npy_bytes` and `save_safetensors_bytes` give MLX a writer over a
+  vector (`mlx_save_writer`, `mlx_save_safetensors_writer`), so the bytes are MLX's own: a
+  `.npy` file is byte for byte Python's, and so is a safetensors file of one array. With several
+  arrays the order of the arrays in a safetensors file is that of MLX's hash map and differs from
+  one call to another and between a file and memory (the map is copied once more on the way to
+  a file); what a reader finds is the same. The bytes are a copy of the values.
+- `.npz`. MLX writes archives only in Python, with `zipfile`, so `save_npz` and
+  `save_npz_bytes` write the archive here, about 100 lines beside the reader of 8f: each array
+  as MLX's `.npy` bytes, stored, in the order of the names, with the format's first date, so
+  that the same arrays give the same bytes; sizes, places and counts that do not fit 32 bits
+  in the zip64 layout; to a file beside the path that takes the path's place when it is
+  complete. `save_npz_compressed` deflates each array and needs the `npz-deflate` feature, as
+  reading such an archive does. One array's file at a time is in memory. An empty name is
+  refused: Python MLX reads `.npy` back as the name `.npy`. No test writes 4 GiB, so the zip64
+  layout is tested forced, on a small archive.
+- Tests. Against Python MLX 0.32.5: the groups `products` and `written` of
+  `tools/make_reference.py` (the second holds a safetensors file of one array and a function
+  with optional keyword arguments exported with `mx.exporter` for four kinds of input, which
+  the tests export again themselves and compare with what Python computed); the functions of
+  `functions` exported here with several traces and with named inputs; the bytes of `.npy`
+  files. In the other direction `tools/read_written.py` has Python MLX and NumPy read what the
+  tests wrote (they leave it in the directory `MLX_RT_WRITTEN_DIR` names): the `.npy` and
+  safetensors bytes, the archives stored, compressed, in the zip64 layout and with names
+  outside ASCII, checksums included, and the three exported functions, loaded with
+  `mx.import_function` and called. It is run by hand, since CI has no Python MLX; the tests ran
+  on an Apple M3 Ultra with 256 GB and Python read their files on an Apple M1 Max with 64 GB,
+  with equal arrays and results throughout. Error cases for each function, and
+  `tests/no_cpu.rs` for the build without the CPU backend. Size of 8g: S.
 
 ### 9. Serving runtime: continuous batching and KV/memory
 
