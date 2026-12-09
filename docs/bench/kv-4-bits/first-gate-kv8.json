@@ -1,0 +1,67 @@
+{
+ "answers": {
+  "mlx-lm-kv8": [
+   "The sky appears blue primarily due to a phenomenon called **Rayleigh scattering**.\n\nHere is how it works:\n\n1.  **Sunlight Composition**: Sun",
+   "The tide rolls in with silver grace,\nTo wash the shore and claim its place.\nA deep blue breath, a endless song,\nWhere drifting clouds",
+   "To calculate $17 \\times 23$, we can use the **distributive property** of multiplication. This method breaks down one of the numbers"
+  ],
+  "serve-kv8": [
+   "The sky appears blue primarily due to a phenomenon called **Rayleigh scattering**.\n\nHere is how it works:\n\n1.  **Sunlight Composition**: Sun",
+   "The tide rolls in with silver grace,\nA shifting mask upon the face\nOf endless blue and shifting gray,\nThat steals the breath and takes the day",
+   "To calculate $17 \\times 23$, we can use the **distributive property** of multiplication. This method breaks down one of the numbers"
+  ]
+ },
+ "prompt_tokens": {
+  "mlx-lm-kv8": [
+   18,
+   20,
+   27
+  ],
+  "serve-kv8": [
+   18,
+   20,
+   27
+  ]
+ },
+ "equal": {
+  "mlx-lm-kv8": true,
+  "serve-kv8": false
+ },
+ "parted": {
+  "serve-kv8": [
+   null,
+   {
+    "token": 1,
+    "reference": [
+     "Ġtide",
+     -1.0
+    ],
+    "other": null,
+    "difference": null,
+    "candidates": [
+     [
+      "Ġtide",
+      -1.0
+     ],
+     [
+      "Ġhorizon",
+      -1.375
+     ],
+     [
+      "Ġocean",
+      -2.125
+     ],
+     [
+      "Ġwaves",
+      -3.0
+     ],
+     [
+      "Ġblue",
+      -3.25
+     ]
+    ]
+   },
+   null
+  ]
+ }
+}

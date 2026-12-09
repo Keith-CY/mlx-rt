@@ -1,0 +1,447 @@
+{
+ "answers": {
+  "mlx-lm": [
+   "The sky appears blue primarily due to a phenomenon called **Rayleigh scattering**.\n\nHere is how it works:\n\n1.  **Sunlight Composition**: Sun",
+   "The tide rolls in with silver grace,\nA shifting mask upon the face\nOf endless blue and shifting gray,\nThat steals the breath from day to day",
+   "To calculate $17 \\times 23$, we can use the **distributive property** of multiplication. This method breaks down one of the numbers"
+  ],
+  "serve": [
+   "The sky appears blue primarily due to a phenomenon called **Rayleigh scattering**.\n\nHere is how it works:\n\n1.  **Sunlight Composition**: Sun",
+   "The tide rolls in with silver grace,\nTo wash the shore and claim its place.\nA deep blue breath, a endless song,\nWhere drifting clouds",
+   "To calculate $17 \\times 23$, we can use the **distributive property** of multiplication. This method breaks down one of the numbers"
+  ],
+  "serve-kv8": [
+   "The sky appears blue primarily due to a phenomenon called **Rayleigh scattering**.\n\nHere is how it works:\n\n1.  **Sunlight Composition**: Sun",
+   "The tide rolls in with silver grace,\nA shifting mask upon the face\nOf endless blue and shifting gray,\nThat steals the breath and takes the day",
+   "To calculate $17 \\times 23$, we can use the **distributive property** of multiplication. This method breaks down one of the numbers"
+  ],
+  "serve-kv4": [
+   "The sky appears blue primarily due to a phenomenon called **Rayleigh scattering**.\n\nHere is how the process works:\n\n1.  **Sunlight Composition**:",
+   "The tide rolls in with silver grace,\nTo wash the shore and claim its place.\nA endless blue, a deep embrace,\nWhere time and t",
+   "To calculate $17 \\times 23$ step by step, we can use the **distributive property** of multiplication. This method breaks down"
+  ],
+  "serve-k8v4": [
+   "The sky appears blue primarily due to a phenomenon called **Rayleigh scattering**.\n\nHere is how the process works:\n\n1.  **Sunlight Composition**:",
+   "The horizon bleeds in shades of blue,\nWhere sky and water meet and two\nBecome one endless, rolling sheet,\nA silent, shifting, living",
+   "To calculate $17 \\times 23$ step by step, we can use the **distributive property** of multiplication. This method breaks down"
+  ],
+  "mlx-lm-kv8": [
+   "The sky appears blue primarily due to a phenomenon called **Rayleigh scattering**.\n\nHere is how it works:\n\n1.  **Sunlight Composition**: Sun",
+   "The tide rolls in with silver grace,\nTo wash the shore and claim its place.\nA deep blue breath, a endless song,\nWhere drifting clouds",
+   "To calculate $17 \\times 23$, we can use the **distributive property** of multiplication. This method breaks down one of the numbers"
+  ],
+  "mlx-lm-kv4": [
+   "The sky appears blue primarily due to a phenomenon called **Rayleigh scattering**.\n\nHere is how the process works:\n\n1.  **Sunlight Composition**:",
+   "The tide rolls in with silver grace,\nTo wash the shore and claim its place.\nA deep blue breath, a endless sigh,\nBeneath",
+   "To calculate $17 \\times 23$, we can use the **distributive property** of multiplication. This method breaks down one of the numbers"
+  ]
+ },
+ "prompt_tokens": {
+  "mlx-lm": [
+   18,
+   20,
+   27
+  ],
+  "serve": [
+   18,
+   20,
+   27
+  ],
+  "serve-kv8": [
+   18,
+   20,
+   27
+  ],
+  "serve-kv4": [
+   18,
+   20,
+   27
+  ],
+  "serve-k8v4": [
+   18,
+   20,
+   27
+  ],
+  "mlx-lm-kv8": [
+   18,
+   20,
+   27
+  ],
+  "mlx-lm-kv4": [
+   18,
+   20,
+   27
+  ]
+ },
+ "equal": {
+  "mlx-lm": true,
+  "serve": false,
+  "serve-kv8": false,
+  "serve-kv4": false,
+  "serve-k8v4": false,
+  "mlx-lm-kv8": false,
+  "mlx-lm-kv4": false
+ },
+ "parted": {
+  "serve": [
+   null,
+   {
+    "token": 1,
+    "reference": [
+     "Ġtide",
+     -1.125
+    ],
+    "other": null,
+    "difference": null,
+    "candidates": [
+     [
+      "Ġtide",
+      -1.125
+     ],
+     [
+      "Ġhorizon",
+      -1.375
+     ],
+     [
+      "Ġocean",
+      -2.25
+     ],
+     [
+      "Ġwaves",
+      -3.25
+     ],
+     [
+      "Ġblue",
+      -3.375
+     ]
+    ]
+   },
+   null
+  ],
+  "serve-kv8": [
+   null,
+   {
+    "token": 1,
+    "reference": [
+     "Ġtide",
+     -1.125
+    ],
+    "other": null,
+    "difference": null,
+    "candidates": [
+     [
+      "Ġtide",
+      -1.125
+     ],
+     [
+      "Ġhorizon",
+      -1.375
+     ],
+     [
+      "Ġocean",
+      -2.25
+     ],
+     [
+      "Ġwaves",
+      -3.25
+     ],
+     [
+      "Ġblue",
+      -3.375
+     ]
+    ]
+   },
+   null
+  ],
+  "serve-kv4": [
+   {
+    "token": 1,
+    "reference": [
+     "Ġsky",
+     0.0
+    ],
+    "other": null,
+    "difference": null,
+    "candidates": [
+     [
+      "Ġsky",
+      0.0
+     ],
+     [
+      "Ġblue",
+      -5.875
+     ],
+     [
+      "Ġreason",
+      -6.0
+     ],
+     [
+      "Ġprimary",
+      -7.25
+     ],
+     [
+      "Ġcolor",
+      -9.5
+     ]
+    ]
+   },
+   {
+    "token": 1,
+    "reference": [
+     "Ġtide",
+     -1.125
+    ],
+    "other": null,
+    "difference": null,
+    "candidates": [
+     [
+      "Ġtide",
+      -1.125
+     ],
+     [
+      "Ġhorizon",
+      -1.375
+     ],
+     [
+      "Ġocean",
+      -2.25
+     ],
+     [
+      "Ġwaves",
+      -3.25
+     ],
+     [
+      "Ġblue",
+      -3.375
+     ]
+    ]
+   },
+   {
+    "token": 1,
+    "reference": [
+     "Ġcalculate",
+     -0.25
+    ],
+    "other": null,
+    "difference": null,
+    "candidates": [
+     [
+      "Ġcalculate",
+      -0.25
+     ],
+     [
+      "Ġfind",
+      -2.25
+     ],
+     [
+      "Ġsolve",
+      -9.125
+     ],
+     [
+      "Ġmultiply",
+      -10.75
+     ],
+     [
+      "Ġexplain",
+      -11.0
+     ]
+    ]
+   }
+  ],
+  "serve-k8v4": [
+   {
+    "token": 1,
+    "reference": [
+     "Ġsky",
+     0.0
+    ],
+    "other": null,
+    "difference": null,
+    "candidates": [
+     [
+      "Ġsky",
+      0.0
+     ],
+     [
+      "Ġblue",
+      -5.875
+     ],
+     [
+      "Ġreason",
+      -6.0
+     ],
+     [
+      "Ġprimary",
+      -7.25
+     ],
+     [
+      "Ġcolor",
+      -9.5
+     ]
+    ]
+   },
+   {
+    "token": 1,
+    "reference": [
+     "Ġtide",
+     -1.125
+    ],
+    "other": null,
+    "difference": null,
+    "candidates": [
+     [
+      "Ġtide",
+      -1.125
+     ],
+     [
+      "Ġhorizon",
+      -1.375
+     ],
+     [
+      "Ġocean",
+      -2.25
+     ],
+     [
+      "Ġwaves",
+      -3.25
+     ],
+     [
+      "Ġblue",
+      -3.375
+     ]
+    ]
+   },
+   {
+    "token": 1,
+    "reference": [
+     "Ġcalculate",
+     -0.25
+    ],
+    "other": null,
+    "difference": null,
+    "candidates": [
+     [
+      "Ġcalculate",
+      -0.25
+     ],
+     [
+      "Ġfind",
+      -2.25
+     ],
+     [
+      "Ġsolve",
+      -9.125
+     ],
+     [
+      "Ġmultiply",
+      -10.75
+     ],
+     [
+      "Ġexplain",
+      -11.0
+     ]
+    ]
+   }
+  ],
+  "mlx-lm-kv8": [
+   null,
+   {
+    "token": 1,
+    "reference": [
+     "Ġtide",
+     -1.125
+    ],
+    "other": null,
+    "difference": null,
+    "candidates": [
+     [
+      "Ġtide",
+      -1.125
+     ],
+     [
+      "Ġhorizon",
+      -1.375
+     ],
+     [
+      "Ġocean",
+      -2.25
+     ],
+     [
+      "Ġwaves",
+      -3.25
+     ],
+     [
+      "Ġblue",
+      -3.375
+     ]
+    ]
+   },
+   null
+  ],
+  "mlx-lm-kv4": [
+   {
+    "token": 1,
+    "reference": [
+     "Ġsky",
+     0.0
+    ],
+    "other": null,
+    "difference": null,
+    "candidates": [
+     [
+      "Ġsky",
+      0.0
+     ],
+     [
+      "Ġblue",
+      -5.875
+     ],
+     [
+      "Ġreason",
+      -6.0
+     ],
+     [
+      "Ġprimary",
+      -7.25
+     ],
+     [
+      "Ġcolor",
+      -9.5
+     ]
+    ]
+   },
+   {
+    "token": 1,
+    "reference": [
+     "Ġtide",
+     -1.125
+    ],
+    "other": null,
+    "difference": null,
+    "candidates": [
+     [
+      "Ġtide",
+      -1.125
+     ],
+     [
+      "Ġhorizon",
+      -1.375
+     ],
+     [
+      "Ġocean",
+      -2.25
+     ],
+     [
+      "Ġwaves",
+      -3.25
+     ],
+     [
+      "Ġblue",
+      -3.375
+     ]
+    ]
+   },
+   null
+  ]
+ }
+}

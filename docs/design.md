@@ -1540,7 +1540,7 @@ by 10's upgrade job).
   sequence)? Does `scatter` into a pool held once really stay in place inside a `Compiled` step?
   How often should hybrid models snapshot state, given that a snapshot of a 9B hybrid model's
   recurrent layers is on the order of tens of MB per sequence (to be measured)? Quantized KV: does a dequantizing kernel keep decode at
-  the same speed while halving the cache? (Answered in 9b: the kernel does, in 8 bits and in 4;
+  the same speed while halving the cache? (Answered in 9b: yes within 1 %, in 8 bits and in 4;
   what 4 bits cost is in the answers, not in the speed.)
 - Tests. CI, on the small model of the repository made to implement `BatchModel` and on a
   fake model for the scheduling: batched greedy output equal to the output of each sequence alone
@@ -1820,7 +1820,33 @@ by 10's upgrade job).
   pools in 4 bits. `tests/batcher.rs`: blocks packed in 4 bits (and the keys in 8) leave
   memory for the disk tier and come back in the same batcher and in a later one, and a
   batcher that packs otherwise finds none of them.
-- Done. DONE_PLACEHOLDER
+- Done. As sketched; the numbers are in [bench.md](bench.md#keys-and-values-in-4-bits), Apple
+  M3 Ultra 256 GB, Qwen3.5 9B in 4-bit weights, bfloat16 against 8 and 4 bits in one session.
+  - **Speed: the same.** One stream decodes at 114.3 to 116.9 tok/s in all three, each at both
+    ends of the range in one round or the other; 8 clients at 175.6 to 177.2 tok/s, with a
+    time per output token 0.1 to 0.2 ms (1 %) longer at the median with a packed cache, 8 bits
+    and 4 alike. The kernel alone reads packed blocks of long sequences in 0.9 to 1.2 times
+    the time of plain ones and of 512 positions in up to 1.4 times, 4 bits as 8.
+  - **Memory: what the arithmetic says.** The keys and values of 10,240 positions take 0.313
+    GiB plain, 0.166 in 8 bits and 0.088 in 4. In the benchmark's run at 8 clients that is
+    0.15 and 0.22 GiB of a server that holds 6.5 to 6.7 GiB, the rest being weights, state
+    and snapshots.
+  - **The gate: 4 bits do not pass it.** Against mlx-lm in bfloat16 the 32 greedy tokens
+    differ in all three prompts (from tokens 20, 10 and 11); against mlx-lm with the same 4
+    bits, in two of three (from tokens 21 and 11). mlx-lm's own 4-bit answers differ from its
+    bfloat16 ones in two of three. Keys in 8 bits with values in 4, and groups of 32, do not
+    bring the answers back. In 8 bits the one difference is the bfloat16 tie of the gate, as
+    without packing.
+  - serve and mlx-lm differ in when they pack: mlx-lm after a forward pass, so that a prompt's
+    tokens (or a piece's) read each other's keys and values plain and the answer's first
+    token is the plain model's; serve before the step reads, so that every token reads
+    rounded keys and values and a sequence's tokens do not depend on how its prompt was cut.
+    Reading a piece's own keys plain as mlx-lm does would take rounding out of the reading of
+    a prompt, at the price of that promise; it is not tried.
+  - What this leaves: 4 bits are for a caller who has measured its own task with them. The
+    schemes that keep answers at 4 bits and under in the papers (scales per channel for the
+    keys, outliers kept apart, a plain part) are the ones left out above.
+
 
 ### 10. Shipping form
 

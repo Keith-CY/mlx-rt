@@ -2470,6 +2470,130 @@ Not measured: a prompt that arrives while its prefix is still on its way to the 
 and is read in full), several restores at once, a directory at its size limit, and a disk slower
 than this machine's.
 
+## Keys and values in 4 bits
+
+`--kv-bits 4` packs the keys and values of the batcher's cache in 4 bits where `--kv-bits 8`
+packs them in 8 (the [third memory pass](#peak-memory-third-pass-mlxs-cache-sized-by-the-steps-snapshots-bounded-keys-and-values-in-8-bits)):
+MLX's affine quantization along a head's features, 16 levels for each group of 64 features of
+each position, as mlx-lm's `--kv-bits 4` packs them; `--key-bits 8` with it keeps the keys in 8
+bits and the values in 4. Off by default. The design, its sources and what is promised are in
+[design.md](design.md), 9b. Per position Qwen3.5-9B's eight attention layers hold 32,768 bytes
+of keys and values in bfloat16, 17,408 in 8 bits, 9,216 in 4 and 13,312 with the keys in 8 and
+the values in 4.
+
+Apple M3 Ultra 256 GB, macOS 26.4.1, one session on 2026-12-09 between 16:00 and SESSION_END in
+holds of the machine's GPU ([`holds.txt`](bench/kv-4-bits/holds.txt)); 1b7a6c5 built with the
+`size` profile and `MACOSX_DEPLOYMENT_TARGET=26.2`, mlx-lm 0.32.2 with mlx 0.32.5, the model
+files and the harness of [Setup](#setup). Other users' programs ran on the machine throughout,
+more than in the earlier sessions: its load averages read 8.6 to 26.6 between the runs.
+
+**Correctness gate: 4 bits do not pass it.** Greedy answers of 32 tokens to the three prompts,
+each server started for it. Where an answer leaves the reference's is the number of the first
+token that differs, from 1, counted with the model's tokenizer.
+
+| Server | against mlx-lm in bfloat16 | against mlx-lm with the same `--kv-bits` |
+|---|---|---|
+| serve, bfloat16 | 2 of 3; prompt 2 at token 10 ("A", serve "To") | – |
+| serve, `--kv-bits 8` | 2 of 3; prompt 2 at token 29 | 2 of 3; prompt 2 at token 10 ("To", serve "A") |
+| serve, `--kv-bits 4` | **0 of 3**; at tokens 20, 10 and 11 | **1 of 3**; prompt 2 at token 21, prompt 3 at token 11 |
+| serve, `--kv-bits 4 --key-bits 8` | **0 of 3**; at tokens 20, 2 and 11 | 1 of 3 against mlx-lm's 4 bits; prompt 2 at token 2, prompt 3 at token 11 |
+| serve, `--kv-bits 4 --kv-group-size 32` | – | 1 of 3 against mlx-lm's 4 bits in groups of 64; prompt 2 at token 27, prompt 3 at token 11 |
+| mlx-lm, `--kv-bits 8` | 2 of 3; prompt 2 at token 10 | – |
+| mlx-lm, `--kv-bits 4` | 1 of 3; prompt 1 at token 20, prompt 2 at token 10 | – |
+
+GATE_SCORES
+
+What the table says:
+
+- In bfloat16 and in 8 bits the one difference is at the 10th token of the second prompt, the
+  two candidates of [the gate's](#correctness-gate) bfloat16 tie ("To" and "A"), and it falls
+  either way: in this session mlx-lm in bfloat16 wrote "A" and serve "To", the reverse of the
+  earlier sessions on this machine, and with 8 bits each server wrote what the other wrote in
+  bfloat16.
+- In 4 bits the answers are other answers. Against mlx-lm in bfloat16 serve differs in all
+  three prompts, at tokens 20 ("Here is how the process works" for "Here is how it works"), 10
+  and 11 ("step by step" put in after "$17 \\times 23$"); mlx-lm's own 4 bits differ from its
+  bfloat16 in two, at tokens 20 and 10, with the same words in the first. Against mlx-lm's 4
+  bits serve agrees in the first prompt and differs in the other two. The answers stay fluent
+  and on the question in every case; they are not the model's answers with a plain cache.
+- Keeping the keys in 8 bits does not bring the answers back: the second prompt leaves at its
+  second token ("The horizon" for "The tide"; mlx-lm's bfloat16 scores of the two are 0.25
+  apart there), the other two differ where plain 4 bits do. Groups of 32 do not either.
+- serve and mlx-lm do not read a prompt the same way with a packed cache, which is one reason
+  their 4-bit answers differ. mlx-lm packs the cache after each forward pass
+  (`maybe_quantize_kv_cache` in `generate.py`): the tokens of a prompt, or of one piece of it,
+  attend over each other's plain keys and values, and the first token of the answer comes from
+  that pass. serve packs what a step writes before the step reads it, so every token reads
+  rounded keys and values, those of its own piece included, and what a sequence gets does not
+  depend on how its prompt was cut into pieces. In 8 bits the gate does not show the
+  difference; in 4 it may be what it shows, and that was not separated from the other
+  differences between the two (the pieces a prompt is read in, the kernels).
+
+**Rates and peak memory.** Workloads 1 and 3 on a server started for each setting, five runs
+each, two rounds, the second in the reverse order. One value per round.
+
+| Setting | 1. decode, tok/s (median) | 1. time per token, ms | 1. prefill of 4096 tokens, tok/s | 3. 8 clients, tok/s (median) | 3. 8 clients, time per output token, ms (median; p95) | 3. 4 clients, tok/s | keys and values of the 10,240 positions, GiB | the KV and state pool, GiB | held in the budget, GiB | MLX's peak, GiB | peak footprint at 8 clients, GiB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| bfloat16 (the default) | 115.4, 116.9 | 8.67, 8.55 | 1179, 1179 | 177.2, 176.8 | 15.71, 15.70; 15.78, 15.85 | 137.3, 137.9 | 0.313 | 0.705 | 6.72 | 7.29, 7.29 | 8.05, 8.04 |
+| `--kv-bits 8` | 115.8, 114.8 | 8.63, 8.71 | 1178, 1180 | 175.6, 176.9 | 15.92, 15.83; 16.10, 15.86 | 136.7, 136.9 | 0.166 | 0.559 | 6.58 | 7.18, 7.18 | 8.01, 7.92 |
+| `--kv-bits 4` | 114.3, 116.9 | 8.75, 8.56 | 1175, 1181 | 176.2, 176.9 | 15.81, 15.84; 16.03, 15.87 | 137.2, 137.7 | 0.088 | 0.480 | 6.50 | 7.10, 7.10 | 7.83, 7.88 |
+| `--kv-bits 4 --key-bits 8` | 116.0, 114.5 | 8.62, 8.74 | 1178, 1178 | 175.9, 176.7 | 15.89, 15.86; 16.33, 16.08 | 137.3, 136.9 | 0.127 | 0.520 | 6.54 | 7.14, 7.14 | 7.58, 7.58 |
+
+- Decoding costs the same in all four: 114.3 to 116.9 tok/s for one stream, with each setting
+  at both ends of that range in one round or the other, and 175.6 to 177.2 tok/s at 8 clients.
+  The time per output token at 8 clients reads 0.1 to 0.2 ms more at the median with a packed
+  cache than without (15.81 to 15.92 ms against 15.70 and 15.71), and at the 95th percentile
+  0.3 to 0.5 ms more in the first round and 0.0 to 0.2 in the second: about 1 % at the median,
+  the same for 8 bits and for 4, and smaller than what the rounds differ by at the 95th
+  percentile. The 8-bit cache, which one earlier round on this machine read 1 to 8 % slower at
+  8 clients, is at that 1 % here.
+- The keys and values of the run's 10,240 positions take 0.313 GiB in bfloat16, 0.166 in 8
+  bits and 0.088 in 4: 0.53 and 0.28 of bfloat16, as the bytes per position say. That is
+  0.08 GiB less than 8 bits in a run whose server holds 6.5 GiB, most of it the weights
+  (4.69 GiB), the snapshots (1.32 GiB) and the state of the eight sequences (0.39 GiB), none
+  of which the option touches. MLX's peak follows: 7.29, 7.18 and 7.10 GiB.
+- The peak footprint reads 8.05 and 8.04 GiB in bfloat16, 8.01 and 7.92 in 8 bits, 7.83 and
+  7.88 in 4, and 7.58 twice with the keys in 8 bits and the values in 4, which holds more than
+  plain 4 bits does. The footprint of this server takes one of two values a quarter of a GiB
+  apart with the same arrays ([Open questions](#open-questions)); the order of the last two
+  rows is that, not the option. What the option saves at the peak of this workload is what the
+  pool says, 0.15 GiB in 8 bits and 0.22 in 4.
+- Where 4 bits would count is a long context: 100,000 positions of this model are 3.05 GiB of
+  keys and values in bfloat16, 1.62 in 8 bits and 0.86 in 4. No workload of this harness holds
+  such a context, and none was run.
+- In every run of workload 3 one stream ended before its 256 tokens, as in the earlier
+  sessions: at 221 tokens in bfloat16 and in 8 bits, at 210 in 4 bits, at 192 with the keys in
+  8 bits and the values in 4 (the notes of the files).
+
+**The kernel alone.** `paged_bench --quick`, one attention layer's decode step in bfloat16 in
+blocks of 32, in the gate's hold with the machine's load average at 25
+([`paged_bench.txt`](bench/kv-4-bits/paged_bench.txt)). Over 16 query heads and 4 key heads
+of 256 features, 4 bits read 0.93 to 1.05 times the time of 8 bits in ten of eleven shapes
+and 1.14 in one (4 sequences of 2048 positions); against the plain blocks the packed ones
+read 0.95 to 1.19 times, and 1.27 to 1.40 times for one and four sequences of 512 positions
+(0.043 ms plain, 0.060 in 8 bits and 0.056 in 4 for one). Over 32 and 8 heads of 128
+features, where a lane's four features are half a word in 4 bits, 4 bits read 0.93 to 1.08
+times 8 bits, but 1.25 for one sequence of 512 positions (0.040 ms against 0.032); against
+plain, 0.89 to 1.22 from 2048 positions on. A decode step of the whole model shows none of
+it (the table above).
+
+Tests: the 61 tests of `paged`, `selected`, `batcher`, `disk` and `selected_batcher` pass on
+this machine, those of the 4-bit blocks among them.
+
+What this says: 4 bits cost nothing in speed and save what the arithmetic says, and the answers
+of this model change in every prompt of the gate, in mlx-lm as well as here. The option is
+there for a caller who has measured that its own task bears it; it stays off, and nothing in
+`examples/serve` chooses it.
+
+Files: [`kv-4-bits/`](bench/kv-4-bits/). `round-<round>-<setting>.json` (`bf16`, `kv8`, `kv4`,
+`k8v4`), each with its command; GATE_FILES
+
+```sh
+mlx-rt-serve --model <dir> --port <port> --kv-bits 4                # keys and values in 4 bits, groups of 64
+mlx-rt-serve --model <dir> --port <port> --kv-bits 4 --key-bits 8   # the keys in 8 bits
+python -m mlx_lm server --model <dir> --port <port> --kv-bits 4 --kv-group-size 64 --quantized-kv-start 0   # the gate's reference for 4 bits
+```
+
 ## Open questions
 
 - The size of a lone step by machine: the M3 Ultra reads fastest in pieces of 2048 tokens, the M6
