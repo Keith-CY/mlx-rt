@@ -1104,7 +1104,6 @@ impl PagedCache {
     pub fn take_kept(&mut self) -> Result<Vec<(u32, usize, Vec<Array>)>> {
         let mut kept = std::mem::take(&mut self.kept);
         kept.sort_by_key(|k| (k.slot, k.at, k.layer));
-        let first = Array::from_i32(&[0], &[1])?;
         let mut states = Vec::new();
         for group in kept.chunk_by(|a, b| (a.slot, a.at) == (b.slot, b.at)) {
             let mut arrays = Vec::new();
@@ -1115,8 +1114,7 @@ impl PagedCache {
                     return Err(Error::new(format!("a state kept without the one of layer {layer}")));
                 };
                 for (array, shape) in k.arrays.iter().zip(&pool.shapes) {
-                    // a gather: a buffer of its own, not a view that keeps the step's array
-                    arrays.push(array.take(&first, 0)?.reshape(shape)?);
+                    arrays.push(array.reshape(shape)?);
                 }
             }
             states.push((group[0].slot, group[0].at, arrays));
@@ -1625,7 +1623,10 @@ impl CacheView<'_> {
     /// Keeps the state of layer `layer` for span `span` after `after` of its tokens, one of the
     /// span's [`Span::keep`]: one array per entry of the layer's shapes, `[1, ...shape]`, as a row
     /// of what [`CacheView::set_state`] takes. The batcher takes it as a snapshot of the sequence
-    /// there ([`PagedCache::take_kept`]).
+    /// there ([`PagedCache::take_kept`]) as it is given: a view of one row of a larger array would
+    /// hold all of it. A model gives each in buffers of its own, made as the part of the step that
+    /// ends there does and best read by the rest of the step, so that they are not left to the
+    /// step's end with the larger array held until then.
     pub fn keep_state(&mut self, layer: usize, span: usize, after: usize, states: Vec<Array>) -> Result<()> {
         let Some(Pool::State(pool)) = self.cache.pools.get(layer) else {
             return Err(Error::new(format!("layer {layer} has no state")));
