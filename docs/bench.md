@@ -29,6 +29,21 @@ main with all of them, measured in one session at full power, is in
 
   mlx-swift-lm 3.33.0 has no batched generation: `tools/bench/swift-server` runs one request at a
   time and queues the others. Its lines under concurrency measure that, not a weakness of MLX.
+
+  These are the versions of the first sessions. Measured again on 2026-12-09 with the latest
+  release of each
+  ([The other servers at their latest releases](#the-other-servers-at-their-latest-releases)):
+
+  | Server | Version on 2026-12-09 |
+  |---|---|
+  | serve | mlx-rt e69110b (main; MLX 0.32.5 at its pinned commit cfc675e with the patches of `patches/`), the `size` profile without MLX's CPU backend, `MACOSX_DEPLOYMENT_TARGET=26.2`, Xcode 26.5, Rust 1.97.1; the same executable on both machines |
+  | mlx-lm | mlx-lm 0.32.2, mlx 0.32.5 (no newer release of either), Python 3.12, in a new environment |
+  | swift | mlx-swift-lm 3.33.0 (no newer release), mlx-swift 0.33.1, swift-transformers 1.4.0, swift-huggingface 1.0.2, each pinned exactly in `tools/bench/swift-server/Package.swift`; built on each machine with its Xcode (27.2 and 26.5) |
+  | mlx-vlm (workload 5) | mlx-vlm 0.8.4, mlx 0.32.5, in a new environment |
+
+  mlx-swift 0.33.0 vendored MLX 0.32.4 and 0.33.1 vendors 0.32.5: before it the Swift server ran
+  an older MLX than the other two. mlx-swift-lm still has no batched generation, released or on
+  its main branch, so the Swift server still runs one request at a time.
 - Harness: `tools/bench/bench.py` (Python standard library and `tokenizers`), run from mlx-lm's
   environment. Greedy decoding, output lengths fixed by `max_tokens` with prompts that ask the
   model to count (checked against the usage figures), one warm-up per workload, medians and 95th
