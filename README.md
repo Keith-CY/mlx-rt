@@ -122,8 +122,10 @@ Without them the library's only dependency is `serde_json`.
 
 The C interface under the Rust API (all of [mlx-c](https://github.com/ml-explore/mlx-c), plus the
 runtime layer's `mlx_rt_*` functions) is also packed as one dynamic library, for programs in any
-language that can call C. Each GitHub release has
-`mlx-rt-dylib-<version>-mlx-<commit>-macos14.0-arm64.tar.gz` with its SHA-256 beside it:
+language that can call C. The release workflow attaches it to each GitHub release as
+`mlx-rt-dylib-<version>-mlx-<commit>-macos14.0-arm64.tar.gz`, with its SHA-256 in a file beside
+it (no release has been made yet; `tools/pack_dylib.sh` builds the same package from a prebuilt
+core):
 
 ```
 lib/libmlxrt.<version>.dylib      MLX, mlx-c and the runtime layer in one image, shader library inside
@@ -230,8 +232,7 @@ print(Array(UnsafeBufferPointer(start: mlx_array_data_float32(gram), count: 4)))
 With CMake: `find_package(mlxrt <version> EXACT CONFIG)` with `CMAKE_PREFIX_PATH` at the unpacked
 package, then `target_link_libraries(program PRIVATE mlxrt::mlxrt)`. The same programs at full
 length, with a safetensors file, a compiled function and a function exported and imported, are
-the library's tests: `dylib/tests/`. `tools/pack_dylib.sh` builds the package from a prebuilt
-core.
+the library's tests: `dylib/tests/`.
 
 ## Core ML and the Neural Engine
 
