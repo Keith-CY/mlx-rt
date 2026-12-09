@@ -2315,6 +2315,89 @@ arguments, and writing files to memory and as `.npz`.
       in its place. There is no function that reports the library's own version at run time
       (`MLXRT_VERSION` is in the header, `mlx_version` gives MLX's); adding one changes the
       runtime layer.
+    - Size. 21,725,600 bytes as the release workflow links it (Xcode 16.4), 21,599,392 with
+      Xcode 26.5; 5.9 MB as the archive. From the linker's map: MLX 79 %, the shader library
+      18 %, mlx-c 2.6 %, the runtime layer 0.3 %. `examples/size`, which holds what one
+      program reaches, is 17.1 MB: every function of the C interface costs 4.6 MB more than
+      that subset. `size-budget.toml` has it as `dylib_bytes`, checked by the release
+      workflow like the executable's. Linking it from the core archive takes 5 seconds.
+    - Symbols, as built (`nm`, `otool -hv`, `dyld_info` on the release workflow's library):
+      - 711 exported symbols, all C functions; no C++ symbol is exported, and the image does
+        not have the flag (`WEAK_DEFINES`) by which dyld joins weak definitions of several
+        images into one. MLX's templates, inline functions and type information inside the
+        library are therefore not shared with, or replaced by, those of another image.
+      - It defines no Objective-C class (the Core ML bridge uses Core ML's), so it adds no
+        class name another image could also define.
+      - It does bind to weak symbols of other libraries, as any C++ library does
+        (`BINDS_TO_WEAK`; the 224 C++ symbols it imports are libc++'s): a program that
+        replaces `operator new` replaces it for this library too.
+      - The names it exports are mlx-c's. In a process that also holds mlx-c from elsewhere
+        (`libmlxc.dylib`, or a second version of this library) there are two `mlx_add`.
+        With the two-level namespace, which this library and programs linked today use, a
+        reference goes to the library it was linked against, and `dlsym` on a handle looks
+        in that library; `dlsym(RTLD_DEFAULT, ...)` and a program linked with
+        `-flat_namespace` get whichever was loaded first. Python's `ctypes` opens a library
+        with `RTLD_LOCAL`.
+      - **Not promised: this library in one process with a second copy of MLX** (Python's
+        `mlx` package, another version of this library, a program with MLX linked
+        statically). The facts above say the two would not share symbols; they would be two
+        MLX runtimes, each with its own allocator, memory limit, streams and error handler
+        on the one GPU, and a handle of one is not a handle of the other. None of that was
+        run.
+    - Tests (`dylib/tests/`, run by `run.sh` from an unpacked package with the library copied
+      alone into an empty directory and the package moved away). The same program in C
+      (`cc` with `pkg-config`, and through the CMake config file), Python (`ctypes`, standard
+      library only) and Swift (`swiftc` with the module map): the default device is the GPU;
+      a 2x3 matrix times its transpose and the sum of that; the shader library came from the
+      library's own bytes; `w x + b` with `w` and `b` from a safetensors file, its int32
+      tensor and its metadata; a function compiled (`mlx_compile`) and called twice; the
+      function exported to a file, imported and called; a product of mismatched shapes that
+      comes back as an error value with the program's own handler; a function of the runtime
+      layer. Every number is compared with the value worked out by hand. Then the three
+      programs at once, the three programs of the README's section (taken from the README by
+      `readme_snippets.py`), and a version the CMake config file must refuse.
+    - Where it ran: the library the release workflow built on macOS 15 for 14.0.
+
+      | macOS | Machine | C, Python, Swift, the three at once |
+      |---|---|---|
+      | 26.4.1 | Apple M3 Ultra 256 GB | pass (`docs/bench/dylib/tests-m3-ultra.txt`); so does a library linked there with Xcode 26.5 |
+
+      On the M3 Ultra `pkg-config` was a stand-in that reads the `.pc` file, since the
+      machine has none; the real one runs on the hosted runners. Not covered: macOS 14 on any
+      machine, for the reason given above for the executables; a program other than these
+      (no model was run through the library); Core ML through the library (its functions are
+      exported and checked by name only; the Rust tests exercise the same objects).
+    - Load time on the M3 Ultra, macOS 26.4.1 (`dylib/tests/load_time.c` opens the library
+      by path and adds two arrays on the GPU; `dylib/tests/hosts.sh` puts the program and the
+      library in directories of chosen path lengths; three series,
+      `docs/bench/dylib/hosts-m3-ultra.txt`), ms:
+
+      | The process | `dlopen` | first evaluation | `dlopen` to the first array |
+      |---|---:|---:|---:|
+      | the first one: a new copy of the library, the program in a directory with a path of a length not used before | 460–472 | 155–175 | 616–647 |
+      | the same again (two more) | 4–8 | 11–15 | 15–22 |
+      | the same program, another new copy of the library in a directory with a path of another length | 473–481 | 18–19 | 491–499 |
+      | that again | 4–10 | 12–14 | 17–22 |
+      | the program copied to another directory of the same length | 5–8 | 11–15 | 19–20 |
+      | the program copied to a directory with a path of another length | 7–8 | 151–226 | 158–234 |
+      | that again | 7–8 | 14–15 | 21–23 |
+
+      - The first `dlopen` of a new copy of the file takes about 470 ms and every later one
+        4 to 10 ms, whichever program opens it. What the system does in that time was not
+        measured; checking the signature of 21.7 MB of code that it has not seen is the
+        likely part. A library installed once pays it once.
+      - Metal's kernel cache goes by the host program, not by the library. Section 10's
+        finding for executables carries over as it stands: the compiled source of a kernel
+        is found by a process whose executable lies in a directory with a path as long as
+        that of the executable that compiled it. Moving the library changed nothing (18 ms
+        against 11 to 15); moving the program to a directory of another length compiled the
+        kernel again (151 to 226 ms), once. So each host program of a different directory
+        length pays the first stage once per kernel: `python3` in one place, a C program in
+        another. Their kernels still go to the same files of the user's cache, as for any
+        program without a bundle identifier. An application bundle as the host was not
+        tried, here or there.
+      - Both costs are per kernel or per file, not per process: after them a process has its
+        first array 12 to 38 ms after `dlopen`.
 
 ### 11. Reference engine and public benchmarks
 

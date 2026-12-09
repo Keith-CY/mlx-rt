@@ -1,0 +1,30 @@
+== series with padding 41
+host directory: 82 characters; library directory: 85 characters
+first process: host and library in new directories                            dlopen 472.0 ms, first evaluation 155.3 ms, second 0.48 ms, dlopen to the first array 627.3 ms
+the same again                                                                dlopen 4.1 ms, first evaluation 11.2 ms, second 0.52 ms, dlopen to the first array 15.3 ms
+the same again                                                                dlopen 8.1 ms, first evaluation 14.0 ms, second 0.93 ms, dlopen to the first array 22.1 ms
+same host, the library's copy in a directory with a path of another length    dlopen 472.5 ms, first evaluation 18.0 ms, second 0.46 ms, dlopen to the first array 490.5 ms
+the same again                                                                dlopen 9.7 ms, first evaluation 12.1 ms, second 0.53 ms, dlopen to the first array 21.8 ms
+another host directory of the same length, first library                      dlopen 7.6 ms, first evaluation 11.2 ms, second 1.94 ms, dlopen to the first array 18.8 ms
+a host directory with a path of another length, first library                 dlopen 7.3 ms, first evaluation 150.5 ms, second 0.50 ms, dlopen to the first array 157.8 ms
+the same again                                                                dlopen 7.9 ms, first evaluation 15.0 ms, second 0.49 ms, dlopen to the first array 22.9 ms
+== series with padding 53
+host directory: 94 characters; library directory: 97 characters
+first process: host and library in new directories                            dlopen 460.1 ms, first evaluation 155.8 ms, second 0.51 ms, dlopen to the first array 615.9 ms
+the same again                                                                dlopen 7.9 ms, first evaluation 14.3 ms, second 0.55 ms, dlopen to the first array 22.2 ms
+the same again                                                                dlopen 4.0 ms, first evaluation 13.9 ms, second 0.51 ms, dlopen to the first array 17.9 ms
+same host, the library's copy in a directory with a path of another length    dlopen 481.4 ms, first evaluation 18.0 ms, second 0.47 ms, dlopen to the first array 499.3 ms
+the same again                                                                dlopen 3.8 ms, first evaluation 13.0 ms, second 2.89 ms, dlopen to the first array 16.8 ms
+another host directory of the same length, first library                      dlopen 6.2 ms, first evaluation 13.3 ms, second 0.45 ms, dlopen to the first array 19.5 ms
+a host directory with a path of another length, first library                 dlopen 7.6 ms, first evaluation 154.5 ms, second 0.47 ms, dlopen to the first array 162.1 ms
+the same again                                                                dlopen 7.2 ms, first evaluation 14.1 ms, second 0.45 ms, dlopen to the first array 21.4 ms
+== series with padding 67
+host directory: 108 characters; library directory: 111 characters
+first process: host and library in new directories                            dlopen 471.7 ms, first evaluation 175.3 ms, second 0.48 ms, dlopen to the first array 647.0 ms
+the same again                                                                dlopen 7.3 ms, first evaluation 14.6 ms, second 1.81 ms, dlopen to the first array 21.9 ms
+the same again                                                                dlopen 7.3 ms, first evaluation 11.0 ms, second 0.93 ms, dlopen to the first array 18.3 ms
+same host, the library's copy in a directory with a path of another length    dlopen 478.2 ms, first evaluation 19.0 ms, second 0.55 ms, dlopen to the first array 497.2 ms
+the same again                                                                dlopen 7.8 ms, first evaluation 14.3 ms, second 0.46 ms, dlopen to the first array 22.2 ms
+another host directory of the same length, first library                      dlopen 4.8 ms, first evaluation 14.5 ms, second 1.16 ms, dlopen to the first array 19.2 ms
+a host directory with a path of another length, first library                 dlopen 8.1 ms, first evaluation 225.5 ms, second 0.49 ms, dlopen to the first array 233.6 ms
+the same again                                                                dlopen 8.0 ms, first evaluation 14.1 ms, second 0.90 ms, dlopen to the first array 22.1 ms
