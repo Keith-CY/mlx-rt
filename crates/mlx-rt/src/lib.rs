@@ -144,7 +144,7 @@ pub use io::{
 };
 pub use layers::{Embedding, Linear};
 pub use ops::{
-    addmm, conv1d, conv2d, conv3d, conv_general, conv_transpose1d, conv_transpose2d, conv_transpose3d, einsum,
+    addmm, block_masked_mm, conv1d, conv2d, conv3d, conv_general, conv_transpose1d, conv_transpose2d, conv_transpose3d, einsum,
     gather_mm, inner, kron, outer, segmented_mm, tensordot, tensordot_axes, vecdot, where_, ConvOptions, Unique,
 };
 pub use params::{Parameters, Params, QuantizationConfig};

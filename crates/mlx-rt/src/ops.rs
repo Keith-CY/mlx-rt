@@ -817,6 +817,63 @@ pub fn kron(a: &Array, b: &Array) -> Result<Array> {
     Array::build(|res, s| unsafe { sys::mlx_kron(res, a.raw, b.raw, s) })
 }
 
+/// The matrix product `a @ b` with whole blocks of `block_size` by `block_size` elements left
+/// out, for matrices that are sparse by blocks: `mx.block_masked_mm`.
+///
+/// For `a` of shape `[.., m, k]` and `b` of shape `[.., k, n]`, a mask has one element per block,
+/// the last block of an axis being the smaller one when the axis is not a multiple of
+/// `block_size`:
+///
+/// - `mask_lhs`, `[.., ceil(m / block_size), ceil(k / block_size)]`: the blocks of `a` that are
+///   read; the others count as zero.
+/// - `mask_rhs`, `[.., ceil(k / block_size), ceil(n / block_size)]`: the same for `b`.
+/// - `mask_out`, `[.., ceil(m / block_size), ceil(n / block_size)]`: the blocks of the result
+///   that are computed; the others are zero.
+///
+/// A bool mask keeps the blocks where it is true. A mask of another element type is converted to
+/// the result's and multiplies its blocks. Masks broadcast over the leading axes. Without any
+/// mask this is [`Array::matmul`].
+///
+/// `block_size` has to be 32 or 64, and the product a real floating-point type; a vector on
+/// either side is a matrix of one row or one column, as in `matmul`, and its masks have that
+/// axis left out.
+pub fn block_masked_mm(
+    a: &Array,
+    b: &Array,
+    block_size: i32,
+    mask_out: Option<&Array>,
+    mask_lhs: Option<&Array>,
+    mask_rhs: Option<&Array>,
+) -> Result<Array> {
+    Array::build(|res, s| unsafe {
+        sys::mlx_block_masked_mm(
+            res,
+            a.raw,
+            b.raw,
+            block_size,
+            Array::raw_or_null(mask_out),
+            Array::raw_or_null(mask_lhs),
+            Array::raw_or_null(mask_rhs),
+            s,
+        )
+    })
+}
+
+impl Array {
+    /// The Walsh-Hadamard transform along the last axis: the array times the Hadamard matrix of
+    /// that axis's length `n` (Sylvester's, as `scipy.linalg.hadamard` builds it, for a power of
+    /// two), times `scale`. `None` is `1 / sqrt(n)`, which makes the transform orthonormal and
+    /// its own inverse.
+    ///
+    /// The result is float32 unless the array is float16 or bfloat16, which are kept. MLX has the
+    /// transform for `n = m * 2^k` with `m` of 1, 12, 20 or 28; another length, or a float64
+    /// array, is an error when the result is evaluated, and an empty array is one here.
+    pub fn hadamard_transform(&self, scale: Option<f32>) -> Result<Array> {
+        let scale = sys::mlx_optional_float { value: scale.unwrap_or(0.0), has_value: scale.is_some() };
+        Array::build(|res, s| unsafe { sys::mlx_hadamard_transform(res, self.raw, scale, s) })
+    }
+}
+
 /// One-dimensional convolution of `input`, shaped `[batch, length, channels]`, with `weight`,
 /// shaped `[out_channels, kernel, channels / groups]`. The channels are the last axis, not the
 /// second as in PyTorch.
