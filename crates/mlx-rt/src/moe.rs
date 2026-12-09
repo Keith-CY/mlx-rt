@@ -37,10 +37,11 @@
 //! ```
 use crate::array::Array;
 use crate::error::{Error, Result};
-use crate::layers::Matrix;
+use crate::layers::{Matrix, Packing};
 use crate::ops::gather_mm;
 use crate::params::{Parameters, Params};
 use crate::quant::{gather_qmm, Quantization};
+use crate::shape::stack;
 
 /// The experts picked for each token, and their weights.
 #[derive(Debug)]
@@ -111,6 +112,11 @@ impl Sorted {
     }
 }
 
+/// How a matrix is packed, for an error.
+fn packed_as(scheme: Option<Quantization>) -> String {
+    scheme.map_or_else(|| String::from("plain"), |scheme| format!("packed as {scheme:?}"))
+}
+
 /// A stack of linear layers, one per expert, applied to each token with the experts it was routed
 /// to: what [`Linear`](crate::Linear) is to a dense layer. The matrices are `[experts, outputs,
 /// inputs]`, plain or quantized as the checkpoint has them, with an optional bias
@@ -152,6 +158,87 @@ impl SwitchLinear {
             )));
         }
         Ok(SwitchLinear { matrix, bias: params.take_optional("bias") })
+    }
+
+    /// The layer of a checkpoint that stores every expert as a linear layer of its own, the
+    /// experts stacked in the order given: `experts[e]` is the subtree of expert `e`, with a
+    /// `weight` of shape `[outputs, inputs]`, a `bias` if the experts have one, and `scales` and
+    /// `biases` if they are quantized.
+    ///
+    /// Checkpoints as their authors publish them often have this layout, and so do conversions
+    /// made before mlx-lm stacked the experts (of Mixtral, OLMoE and Qwen1.5-MoE, among others),
+    /// which mlx-lm stacks when it loads them:
+    ///
+    /// ```no_run
+    /// # use mlx_rt::moe::SwitchLinear;
+    /// # use mlx_rt::{Params, Result};
+    /// # fn load(layer: &Params) -> Result<SwitchLinear> {
+    /// // model.layers.3.block_sparse_moe.experts.{0..8}.w1.{weight,scales,biases}
+    /// let experts: Vec<Params> = (0..8).map(|e| layer.sub("block_sparse_moe.experts").sub(e).sub("w1")).collect();
+    /// SwitchLinear::load_each(&experts)
+    /// # }
+    /// ```
+    ///
+    /// Each expert is read and checked as [`Linear::load`](crate::Linear::load) reads a dense
+    /// layer, with the packing the checkpoint's config declares for its own path. Packed
+    /// matrices are stacked as they are, without unpacking: the packing runs along the inputs, so
+    /// the stack is what packing the stacked matrices would have given. That takes experts that
+    /// are all plain or all packed the same way, of one shape, with a bias each or none; anything
+    /// else is an error that names the first expert that differs.
+    ///
+    /// The stack is a new array: when it is evaluated, the experts are read from the file and
+    /// copied into it, and the arrays read are released.
+    pub fn load_each(experts: &[Params]) -> Result<SwitchLinear> {
+        let Some(first) = experts.first() else {
+            return Err(Error::new("SwitchLinear::load_each: no experts"));
+        };
+        let mut matrices = Vec::with_capacity(experts.len());
+        let mut biases = Vec::with_capacity(experts.len());
+        for params in experts {
+            let matrix = Matrix::load(params)?;
+            if matrix.weight.ndim() != 2 {
+                return Err(Error::new(format!(
+                    "{}.weight has shape {:?}, not [outputs, inputs]",
+                    params.path(),
+                    matrix.weight.shape()
+                )));
+            }
+            matrices.push(matrix);
+            biases.push(params.take_optional("bias"));
+        }
+        let differs = |params: &Params, what: String| {
+            Error::new(format!("{} {what}, unlike {}: the experts cannot be one stack", params.path(), first.path()))
+        };
+        // the shapes of packed arrays follow from the scheme and the weight's shape
+        let (scheme, shape) = (matrices[0].scheme(), matrices[0].weight.shape());
+        for ((matrix, bias), params) in matrices.iter().zip(&biases).zip(experts) {
+            if matrix.scheme() != scheme {
+                return Err(differs(params, format!("is {}", packed_as(matrix.scheme()))));
+            }
+            if matrix.weight.shape() != shape {
+                return Err(differs(params, format!("has a weight of shape {:?}", matrix.weight.shape())));
+            }
+            if bias.is_some() != biases[0].is_some() {
+                return Err(differs(params, String::from(if bias.is_some() { "has a bias" } else { "has no bias" })));
+            }
+        }
+        let weight = stack(&matrices.iter().map(|m| &m.weight).collect::<Vec<_>>(), 0)?;
+        let matrix = match scheme {
+            None => Matrix { weight, packing: None },
+            Some(scheme) => {
+                // every expert passed the checks of a packed matrix: all have biases, or none has
+                let packings: Vec<&Packing> = matrices.iter().filter_map(|m| m.packing.as_ref()).collect();
+                let scales = stack(&packings.iter().map(|p| &p.scales).collect::<Vec<_>>(), 0)?;
+                let group_biases: Vec<&Array> = packings.iter().filter_map(|p| p.biases.as_ref()).collect();
+                let group_biases = if group_biases.is_empty() { None } else { Some(stack(&group_biases, 0)?) };
+                Matrix::packed(weight, scales, group_biases, scheme, "the stack of experts")?
+            }
+        };
+        let bias = match biases[0] {
+            Some(_) => Some(stack(&biases.iter().flatten().collect::<Vec<_>>(), 0)?),
+            None => None,
+        };
+        Ok(SwitchLinear { matrix, bias })
     }
 
     /// `x @ W[e]^T + b[e]` for each expert `e` in `experts`.
