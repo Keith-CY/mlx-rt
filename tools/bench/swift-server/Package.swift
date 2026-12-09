@@ -8,14 +8,18 @@ let package = Package(
     name: "swift-server",
     platforms: [.macOS(.v14)],
     dependencies: [
+        // exact versions, the latest released on 2026-12-09 (docs/bench.md, Setup). mlx-swift is
+        // named here only to pin it: mlx-swift-lm 3.33.0 takes any 0.33.x.
         .package(url: "https://github.com/ml-explore/mlx-swift-lm", exact: "3.33.0"),
-        .package(url: "https://github.com/huggingface/swift-huggingface", from: "0.9.0"),
-        .package(url: "https://github.com/huggingface/swift-transformers", from: "1.3.0"),
+        .package(url: "https://github.com/ml-explore/mlx-swift", exact: "0.33.1"),
+        .package(url: "https://github.com/huggingface/swift-huggingface", exact: "1.0.2"),
+        .package(url: "https://github.com/huggingface/swift-transformers", exact: "1.4.0"),
     ],
     targets: [
         .executableTarget(
             name: "swift-server",
             dependencies: [
+                .product(name: "MLX", package: "mlx-swift"),
                 .product(name: "MLXLLM", package: "mlx-swift-lm"),
                 .product(name: "MLXVLM", package: "mlx-swift-lm"),
                 .product(name: "MLXLMCommon", package: "mlx-swift-lm"),
