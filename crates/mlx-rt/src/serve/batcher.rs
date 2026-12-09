@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use crate::array::Array;
 use crate::dtype::Dtype;
 use crate::error::{Error, Result};
-use crate::eval::{async_eval, eval_all};
+use crate::eval::{async_eval, eval_all, synchronize};
 use crate::memory;
 use crate::prefill::{ChunkSize, Chunker};
 use crate::quant::Quantization;
@@ -955,6 +955,12 @@ impl Engine {
         memory::reset_peak()?;
         self.prompt_tokens = 0;
         let out = self.step_inner(model, cx, inbox);
+        if self.step_kind.is_some() && self.ahead.is_none() {
+            // what the step's work used is let go of once Metal reports it complete, on a thread
+            // of its own: until then it would count as kept. With no step in flight, waiting for
+            // that costs nothing the step did not already wait for.
+            synchronize()?;
+        }
         let (peak, after) = (memory::peak()?, memory::active()?);
         self.stats.mlx_peak = self.stats.mlx_peak.max(peak);
         let need = peak.saturating_sub(before.max(after));
