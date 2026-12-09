@@ -1,0 +1,65 @@
+{%- macro shown(value) %}
+    {%- if value is mapping or (value is sequence and value is not string) %}
+        {{- value | tojson }}
+    {%- else %}
+        {{- value | string }}
+    {%- endif %}
+{%- endmacro %}
+{% if tools %}
+<system>
+tools:
+    {% for tool in tools %}
+{{ tool | tojson }}
+    {% endfor %}
+{{ tools | tojson(indent=2) }}
+    {% if messages[0].role == 'system' %}
+
+{{ messages[0].content | trim }}
+    {% endif %}
+</system>
+{% elif messages[0].role == 'system' %}
+<system>{{ messages[0].content | trim }}</system>
+{% endif %}
+{%- set ns = namespace(last_user=-1) %}
+{%- for message in messages[::-1] %}
+    {%- if ns.last_user < 0 and message.role == 'user' %}
+        {%- set ns.last_user = (messages | length - 1) - loop.index0 %}
+    {%- endif %}
+{%- endfor %}
+{%- for message in messages %}
+    {%- if message.role == 'user' %}
+        {{- '<user>' + message.content + '</user>\n' }}
+    {%- elif message.role == 'assistant' %}
+        {{- '<assistant' ~ (' last' if loop.index0 > ns.last_user else '') ~ '>' + message.content }}
+        {%- if message.tool_calls %}
+            {%- for tool_call in message.tool_calls %}
+                {%- if tool_call.function is defined %}
+                    {%- set tool_call = tool_call.function %}
+                {%- endif %}
+                {{- '\n<call ' + tool_call.name + '>\n' }}
+                {%- if tool_call.arguments is defined %}
+                    {%- for name, value in tool_call.arguments | items %}
+                        {{- name + '=' + shown(value) + '\n' }}
+                    {%- endfor %}
+                {%- endif %}
+                {{- '</call>' }}
+            {%- endfor %}
+        {%- endif %}
+        {{- '</assistant>\n' }}
+    {%- elif message.role == 'tool' %}
+        {%- if loop.previtem and loop.previtem.role != 'tool' %}
+            {{- '<user>' }}
+        {%- endif %}
+        {{- '\n<result>' + message.content + '</result>' }}
+        {%- if loop.last or loop.nextitem.role != 'tool' %}
+            {{- '</user>\n' }}
+        {%- endif %}
+    {%- endif %}
+{%- endfor %}
+{%- if add_generation_prompt %}
+    {{- '<assistant>' }}
+    {%- if enable_thinking is defined and enable_thinking is false %}
+        {{- '<think></think>' }}
+    {%- endif %}
+    {{- ' flags ' }}{{ enable_thinking }} {{ none }} {{ 1.5 }} {{ 0.00001 }} {{ [1, 'a', true, none, {'k': 2.0}] }}
+{%- endif %}

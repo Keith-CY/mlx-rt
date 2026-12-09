@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! mlx-rt-serve --model <directory> [--host 127.0.0.1] [--port 8080] [--name <model id>]
-//!              [--max-sequences 16] [--block-size 32]
+//!              [--api-key <key>] [--max-sequences 16] [--block-size 32]
 //!              [--memory-budget <GiB>] [--prefix-cache <GiB>] [--mlx-cache steps]
 //!              [--snapshot-every 16] [--snapshot-cache <GiB>] [--step-ms 300]
 //!              [--alone-step-ms 1000] [--prompt-share even] [--together-ms 20] [--kv-bits 8|4]
@@ -67,15 +67,33 @@
 //! first). `--together-ms` is how close in time prompts submitted together are, to finish together
 //! ([`BatcherOptions::together`]; 0 for none).
 //!
+//! `--name` (or `--served-model-name`) is the id `/v1/models` lists and responses carry; a request's
+//! `model` is not checked, since one model is served. With `--api-key`, every endpoint but
+//! `/health` answers 401 unless the request has `Authorization: Bearer <key>`. A line on standard
+//! error says when the server listens (`mlx-rt-serve: <name> on http://<host>:<port> ...`): the
+//! model is loaded by then. SIGTERM and SIGINT end the process with status 0; requests that are
+//! running are cut off.
+//!
 //! Endpoints: `GET /v1/models`, `POST /v1/completions`, `POST /v1/chat/completions`, `GET
-//! /health`, `GET /v1/stats` with the batcher's counters (blocks, bytes of the pools) and MLX's
-//! (active, cache, peak), and `POST /v1/stats/reset-peak`, which starts MLX's peak again. Both
-//! generation endpoints stream with `"stream": true` (server-sent events, ended by `data:
-//! [DONE]`); every response, streamed or not, has `usage`. What a request may set:
+//! /health`, `POST /tokenize` (the token ids of a `prompt`, or of `messages` through the chat
+//! template as a chat request would have them: `{"count", "tokens"}`), `GET /v1/stats` with the
+//! batcher's counters (blocks, bytes of the pools) and MLX's (active, cache, peak), and `POST
+//! /v1/stats/reset-peak`, which starts MLX's peak again. Both generation endpoints stream with
+//! `"stream": true` (server-sent events, ended by `data: [DONE]`); every response, streamed or
+//! not, has `usage`: in a stream on the chunk with the finish reason, or, when the request has
+//! `"stream_options": {"include_usage": true}`, on a chunk of its own after it with no choices,
+//! as the OpenAI interface has it. More requests than `--max-sequences` at once wait their turn;
+//! none is refused for that. What a request may set:
 //! `max_tokens` (or `max_completion_tokens`), `temperature`, `top_p`, `top_k`, `min_p`, `seed`,
 //! `presence_penalty`, `repetition_penalty`, `stop` (strings), `ignore_eos`, and for chat
 //! `chat_template_kwargs` (for Qwen3.5, `{"enable_thinking": false}`). A prompt of
 //! `/v1/completions` is a string or a list of token ids. A client that goes away ends its request.
+//!
+//! Chat messages go to the model's own template as mlx-lm's server gives them to it (see
+//! `text.rs`): system messages, earlier turns, assistant messages with `tool_calls` (their
+//! `arguments` a string of JSON, as the OpenAI interface has them, or an object) and `tool`
+//! messages, and the request's `tools`. What the model answers is sent as it wrote it: a tool
+//! call is text in `content`, in the model's own format.
 //!
 //! Images, for a model with a vision tower: a chat message's `content` may be a list of parts,
 //! `{"type": "text", "text": ...}` and `{"type": "image_url", "image_url": {"url": ...}}` with a
@@ -85,14 +103,16 @@
 //! batcher's worker, go with the request: the image's tokens see each other, and its blocks are
 //! named by a hash of its pixels.
 //!
-//! What is not here: tool calls and structured output beyond passing `tools` to the template;
-//! `n` > 1; log probabilities; images by `http` URL or file path; audio and video.
+//! What is not here: the model's tool calls read into `tool_calls` of the response, `tool_choice`
+//! and structured output (`tools` and earlier calls are only shown to the model); `n` > 1; log
+//! probabilities; images by `http` URL or file path; audio and video.
 mod models;
 mod text;
 
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -107,7 +127,7 @@ use serde_json::{json, Value};
 use tiny_http::{Header, Method, Request, Response, Server};
 
 use crate::models::Eyes;
-use crate::text::{Detokenizer, Failure, Text};
+use crate::text::{Detokenizer, Failure, Json, Text};
 
 struct Options {
     model: PathBuf,
@@ -115,6 +135,8 @@ struct Options {
     host: String,
     port: u16,
     name: Option<String>,
+    /// What `Authorization: Bearer` must carry; `None` for no check
+    api_key: Option<String>,
     max_sequences: usize,
     block_size: i32,
     /// Bytes; `None` for no budget
@@ -171,6 +193,7 @@ fn options() -> Result<Options, Failure> {
         host: "127.0.0.1".into(),
         port: 8080,
         name: None,
+        api_key: None,
         max_sequences: BatcherOptions::default().max_sequences,
         block_size: BatcherOptions::default().block_size,
         memory_budget: None,
@@ -199,7 +222,8 @@ fn options() -> Result<Options, Failure> {
             "--tokenizer" => parsed.tokenizer = Some(PathBuf::from(value()?)),
             "--host" => parsed.host = value()?,
             "--port" => parsed.port = value()?.parse()?,
-            "--name" => parsed.name = Some(value()?),
+            "--name" | "--served-model-name" => parsed.name = Some(value()?),
+            "--api-key" => parsed.api_key = Some(value()?).filter(|key| !key.is_empty()),
             "--max-sequences" => parsed.max_sequences = value()?.parse()?,
             "--block-size" => parsed.block_size = value()?.parse()?,
             "--memory-budget" => budget = Some(gib(&flag, &value()?)?),
@@ -320,6 +344,7 @@ struct State {
     block_size: i32,
     text: Text,
     name: String,
+    api_key: Option<String>,
     created: u64,
     budget: Option<MemoryBudget>,
     worker: Worker,
@@ -331,7 +356,27 @@ fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
+/// Set by SIGTERM and SIGINT: the server stops.
+static STOP: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn stop(_signal: i32) {
+    STOP.store(true, Ordering::SeqCst);
+}
+
+extern "C" {
+    fn signal(signal: i32, handler: extern "C" fn(i32)) -> usize;
+    fn _exit(status: i32) -> !;
+}
+
+const SIGINT: i32 = 2;
+const SIGTERM: i32 = 15;
+
 fn main() -> ExitCode {
+    // SAFETY: `stop` only stores to an atomic, which a signal handler may do
+    unsafe {
+        signal(SIGTERM, stop);
+        signal(SIGINT, stop);
+    }
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -403,6 +448,7 @@ fn run() -> Result<(), Failure> {
         block_size: options.block_size,
         text,
         name,
+        api_key: options.api_key.clone(),
         created: now(),
         budget,
         worker,
@@ -427,11 +473,19 @@ fn run() -> Result<(), Failure> {
             None => String::new(),
         }
     );
-    for request in server.incoming_requests() {
-        let state = state.clone();
-        std::thread::spawn(move || handle(&state, request));
+    while !STOP.load(Ordering::SeqCst) {
+        // a request wakes this at once; the time is how often the signal's flag is looked at
+        if let Some(request) = server.recv_timeout(Duration::from_millis(50))? {
+            let state = state.clone();
+            std::thread::spawn(move || handle(&state, request));
+        }
     }
-    Ok(())
+    eprintln!("mlx-rt-serve: stopped by a signal");
+    // Without the destructors of the process's statics: the worker and the requests' threads are
+    // still running, and MLX's device must not go away under them. The system takes the memory
+    // and the socket back.
+    // SAFETY: ends the process; nothing after it runs
+    unsafe { _exit(0) }
 }
 
 fn json_response(status: u16, body: &Value) -> Response<std::io::Cursor<Vec<u8>>> {
@@ -450,6 +504,12 @@ fn handle(state: &State, mut request: Request) {
     let reply = |request: Request, status: u16, body: Value| {
         let _ = request.respond(json_response(status, &body));
     };
+    if url != "/health" && !authorized(state, &request) {
+        let body = error_body("a valid API key is needed: Authorization: Bearer <key>", "authentication_error");
+        let response = json_response(401, &body).with_header(Header::from_bytes("WWW-Authenticate", "Bearer").unwrap());
+        let _ = request.respond(response);
+        return;
+    }
     match (method, url.as_str()) {
         (Method::Get, "/health") => reply(request, 200, json!({"status": "ok"})),
         // the batcher's counters as of its last step (not an OpenAI endpoint)
@@ -497,13 +557,12 @@ fn handle(state: &State, mut request: Request) {
             200,
             json!({"object": "list", "data": [{"id": state.name, "object": "model", "created": state.created, "owned_by": "mlx-rt"}]}),
         ),
-        (Method::Post, "/v1/completions") | (Method::Post, "/v1/chat/completions") => {
-            let chat = url.ends_with("chat/completions");
-            let mut body = String::new();
-            if let Err(e) = request.as_reader().read_to_string(&mut body) {
+        (Method::Post, "/v1/completions") | (Method::Post, "/v1/chat/completions") | (Method::Post, "/tokenize") => {
+            let mut text = String::new();
+            if let Err(e) = request.as_reader().read_to_string(&mut text) {
                 return reply(request, 400, error_body(&format!("reading the body: {e}"), "invalid_request_error"));
             }
-            let body: Value = match serde_json::from_str(&body) {
+            let body: Value = match serde_json::from_str(&text) {
                 Ok(v) => v,
                 Err(e) => {
                     return reply(
@@ -513,13 +572,30 @@ fn handle(state: &State, mut request: Request) {
                     )
                 }
             };
-            match prepare(state, &body, chat) {
+            // the prompt of a chat request, when it has `messages`; of a completion otherwise
+            let chat = match url.as_str() {
+                "/tokenize" => body.get("messages").is_some(),
+                _ => url.ends_with("chat/completions"),
+            };
+            match prepare(state, &body, &text, chat) {
+                Ok(job) if url == "/tokenize" => {
+                    reply(request, 200, json!({"count": job.prompt.len(), "tokens": job.prompt}))
+                }
                 Ok(job) => generate(state, request, job),
                 Err(e) => reply(request, 400, error_body(&e.to_string(), "invalid_request_error")),
             }
         }
         _ => reply(request, 404, error_body("not found", "not_found_error")),
     }
+}
+
+/// Whether a request may be served: no key was set, or it carries the key.
+fn authorized(state: &State, request: &Request) -> bool {
+    let Some(key) = &state.api_key else { return true };
+    request.headers().iter().any(|header| {
+        header.field.equiv("Authorization")
+            && header.value.as_str().strip_prefix("Bearer ").is_some_and(|given| given.trim() == key)
+    })
 }
 
 /// Images, each with the index in the prompt of its first soft token.
@@ -529,6 +605,8 @@ type Placed = Vec<(usize, Prepared)>;
 struct Job {
     chat: bool,
     stream: bool,
+    /// The usage on a chunk of its own, after the one with the finish reason
+    usage_chunk: bool,
     prompt: Vec<u32>,
     max_tokens: u32,
     stops: Vec<String>,
@@ -539,21 +617,22 @@ struct Job {
 
 /// The messages with every `image_url` part made an `image` part, as chat templates take them,
 /// and the URLs of the images in order.
-fn image_parts(messages: &Value) -> Result<(Value, Vec<String>), Failure> {
+fn image_parts(messages: &Json) -> Result<(Json, Vec<String>), Failure> {
     let mut urls = Vec::new();
     let mut messages = messages.clone();
     for message in messages.as_array_mut().ok_or("`messages` is a list")? {
-        let Some(parts) = message.get_mut("content").and_then(Value::as_array_mut) else { continue };
+        let Some(parts) = message.get_mut("content").and_then(Json::as_array_mut) else { continue };
         for part in parts {
-            match part.get("type").and_then(Value::as_str) {
+            match part.get("type").and_then(Json::as_str) {
                 Some("text") | Some("image") => {}
                 Some("image_url") => {
-                    let url = match &part["image_url"] {
-                        Value::String(url) => url.clone(),
-                        entry => entry["url"].as_str().ok_or("an `image_url` part without a URL")?.to_string(),
+                    let url = match part.get("image_url") {
+                        Some(Json::String(url)) => Some(url.as_str()),
+                        Some(entry) => entry.get("url").and_then(Json::as_str),
+                        None => None,
                     };
-                    urls.push(url);
-                    *part = json!({"type": "image"});
+                    urls.push(url.ok_or("an `image_url` part without a URL")?.to_string());
+                    *part = Json::Object(vec![("type".to_string(), Json::String("image".to_string()))]);
                 }
                 other => return Err(format!("a content part of type {other:?}: text and image_url are read").into()),
             }
@@ -625,12 +704,16 @@ fn expand_images(
     Ok((expanded, placed))
 }
 
-fn prepare(state: &State, body: &Value, chat: bool) -> Result<Job, Failure> {
+/// `text` is the body as it came: what goes to the chat template is read from it again with the
+/// keys of its objects in their order.
+fn prepare(state: &State, body: &Value, text: &str, chat: bool) -> Result<Job, Failure> {
     let mut images = Vec::new();
     let prompt = if chat {
-        let messages = body.get("messages").ok_or("`messages` is needed")?;
-        let (messages, urls) = image_parts(messages)?;
-        let prompt = state.text.chat_prompt(&messages, body.get("tools"), body.get("chat_template_kwargs"))?;
+        let ordered = Json::parse(text)?;
+        let messages = ordered.get("messages").ok_or("`messages` is needed")?;
+        let (mut messages, urls) = image_parts(messages)?;
+        text::template_messages(&mut messages)?;
+        let prompt = state.text.chat_prompt(&messages, ordered.get("tools"), ordered.get("chat_template_kwargs"))?;
         let prompt = state.text.encode(&prompt)?;
         if urls.is_empty() {
             prompt
@@ -689,6 +772,7 @@ fn prepare(state: &State, body: &Value, chat: bool) -> Result<Job, Failure> {
     Ok(Job {
         chat,
         stream: body.get("stream").and_then(Value::as_bool).unwrap_or(false),
+        usage_chunk: body.pointer("/stream_options/include_usage").and_then(Value::as_bool).unwrap_or(false),
         prompt,
         max_tokens: max_tokens as u32,
         stops,
@@ -873,8 +957,16 @@ fn generate(state: &State, request: Request, mut job: Job) {
     let rest = detok.finish(&state.text).unwrap_or_default();
     let finish = if detok.stopped || generation.finish() == Some(&Finish::Stop) { "stop" } else { "length" };
     let cached = generation.cached().unwrap_or(0);
-    let last = shaped(state, &job, &id, &rest, Some(finish), Some(usage(prompt_tokens, completion, cached)), true);
-    if send(&last) && chunk(b"data: [DONE]\n\n") {
+    let usage = usage(prompt_tokens, completion, cached);
+    let sent = if job.usage_chunk {
+        // as the OpenAI interface has it with `include_usage`: the usage alone, with no choices
+        let mut alone = shaped(state, &job, &id, "", None, Some(usage), true);
+        alone["choices"] = json!([]);
+        send(&shaped(state, &job, &id, &rest, Some(finish), None, true)) && send(&alone)
+    } else {
+        send(&shaped(state, &job, &id, &rest, Some(finish), Some(usage), true))
+    };
+    if sent && chunk(b"data: [DONE]\n\n") {
         // the last chunk: an empty one
         chunk(b"");
     }
