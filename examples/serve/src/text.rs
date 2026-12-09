@@ -160,7 +160,8 @@ pub fn template_messages(messages: &mut Json) -> Result<(), Failure> {
                 continue;
             };
             if let Some(text) = arguments.as_str().filter(|text| !text.is_empty()) {
-                *arguments = Json::parse(text).map_err(|e| format!("the arguments of a tool call are not JSON: {e}"))?;
+                *arguments =
+                    Json::parse(text).map_err(|e| format!("the arguments of a tool call are not JSON: {e}"))?;
             }
         }
     }
