@@ -2360,6 +2360,9 @@ arguments, and writing files to memory and as `.npz`.
 
       | macOS | Machine | C, Python, Swift, the three at once |
       |---|---|---|
+      | 15.8.2 | GitHub-hosted runner `macos-15`: Apple M1 (Virtual), paravirtual GPU; Swift 6.1.2 | pass |
+      | 26.7.2 | GitHub-hosted runner `macos-26`, the same kind of machine; Swift 6.3.3 | pass |
+      | 27.0.1 | GitHub-hosted runner `xcode-27`, the same kind of machine; Swift 6.4 | pass |
       | 26.4.1 | Apple M3 Ultra 256 GB | pass (`docs/bench/dylib/tests-m3-ultra.txt`); so does a library linked there with Xcode 26.5 |
 
       On the M3 Ultra `pkg-config` was a stand-in that reads the `.pc` file, since the
