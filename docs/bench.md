@@ -2967,11 +2967,11 @@ the rounds of the three servers; in the second hold 0.33.0 twice between the rou
 
 - On Qwen3.5 the two releases decode at the same rate and 0.33.1 prefills 1 % slower. On
   Gemma 4 with an image 0.33.1 is a third slower to decode: 66.6 to 79.3 tok/s in its 30 runs,
-  114.1 to 118.2 in 0.33.0's 20; and 1 to 5 % slower to its first token: the rate falls between two patch releases of mlx-swift. Python's
-  mlx 0.32.5 under mlx-vlm and serve's MLX 0.32.5 (its pinned commit with the patches of
-  `patches/`) decode the same model on this machine at 119 and 112 tok/s, so it is not MLX
-  0.32.5's kernels alone. Where in mlx-swift 0.33.1, or in mlx-swift-lm's Gemma 4 on it, the
-  rate goes was not looked into.
+  114.1 to 118.2 in 0.33.0's 20; and 1 to 5 % slower to its first token: the rate falls between
+  two patch releases of mlx-swift. Python's mlx 0.32.5 under mlx-vlm and serve's MLX 0.32.5 (its
+  pinned commit with the patches of `patches/`) decode the same model on this machine at 119 and
+  112 tok/s, so it is not MLX 0.32.5's kernels alone. Where in mlx-swift 0.33.1, or in
+  mlx-swift-lm's Gemma 4 on it, the rate goes was not looked into.
 - On Qwen3.5 the Swift server reads 112.3 to 114.1 tok/s with either release here, where the
   earlier sessions on this machine read 117.3 to 117.9 with 0.33.0: the 3 % is not mlx-swift's
   0.33.1. The earlier builds took swift-transformers and swift-huggingface at whatever version
@@ -3010,9 +3010,9 @@ workload 5 and then for workload 1:
 ### Start-up with the latest releases
 
 Each run of the harness starts its server once, so each round of workloads 1 to 4 has one start
-of each server on Qwen3.5. On the M6 two more rounds of starts alone (the harness's smoke
-workload, in the hold of workload 5, the second in the reverse order) follow the second round's
-start of serve at 0.84 s. To the first token, s:
+of each server on Qwen3.5. Because serve's start in the M6's second round took 0.84 s, two more
+rounds of starts alone followed there (the harness's smoke workload, in the hold of workload 5,
+the second round in the reverse order). To the first token, s:
 
 | Machine, round | serve | mlx-lm | swift | serve against mlx-lm | against swift |
 |---|---:|---:|---:|---:|---:|
@@ -3034,8 +3034,8 @@ start of serve at 0.84 s. To the first token, s:
 - serve starts in 0.30 to 0.34 s on both machines (apart from round 2 on the M6), where main
   took 0.60 to 0.66 s on the M6 and 0.77 to 0.79 s on the M3 Ultra in the earlier sessions
   ([Start-up](#start-up), [Qwen3.5 on main, beside mlx-lm](#qwen35-on-main-beside-mlx-lm)).
-  mlx-lm 0.32.2's starts read 1.21 to 1.76 s, within what its starts read in the earlier
-  sessions (1.21 to 2.45 s on the M6, 1.58 to 1.62 s on the M3 Ultra).
+  mlx-lm 0.32.2's starts read 1.21 to 1.76 s, about what they read in the earlier sessions
+  (1.21 to 2.45 s on the M6, 1.58 to 1.62 s on the M3 Ultra).
 
 ### Against the thresholds, with the latest releases
 
@@ -3092,16 +3092,16 @@ the same hold, that comparison is the one to read.
 - **The Swift server, mlx-swift 0.33.0 to 0.33.1.** On the M3 Ultra, Gemma 4 with an image
   decodes at 71 to 78 tok/s, where it decoded at 116.9 in the earlier session's first round and
   at 117.3 to 117.8 on 0.33.0 in the same holds, and its first token comes 1 to 5 % later (501
-  to 522 ms, against 497.4 to 498.0 on 0.33.0 in the same holds and 498.3 before). On the M6 neither moves with the release (0.99 × in one
-  hold). This is the one change of a release that moves a line: on the M3 Ultra the Vision line
-  is met against the Swift server on 0.33.1 and mlx-vlm 0.8.4, and serve is level with the
-  Swift server on 0.33.0. On Qwen3.5 the Swift server decodes 2 to 3 % below the earlier
-  sessions on both machines (31.0 tok/s on the M6 where it read 31.4 to 31.8, 113.9 and 114.0 on
-  the M3 Ultra where 117.3 to 117.9), and 0.33.0 does the same in the same holds, so it is not
-  the release. Its peak at 8 clients is 5.77 and 5.79 GiB on the M6 where it was 5.96 to 5.98,
-  and 6.19 and 6.18 on the M3 Ultra where 6.21; 0.33.0 did not run workload 3 here, so whether
-  the 0.2 GiB on the M6 is the release is not known. What it ships is 34.4 MB on the M6 where
-  it was 31.0, its shader bundle 5.47 MB where 4.70.
+  to 522 ms, against 497.4 to 498.0 on 0.33.0 in the same holds and 498.3 before). On the M6
+  neither moves with the release (0.99 × in one hold). This is the one change of a release that
+  moves a line: on the M3 Ultra the Vision line is met against the Swift server on 0.33.1 and
+  mlx-vlm 0.8.4, and serve is level with the Swift server on 0.33.0. On Qwen3.5 the Swift server
+  decodes 2 to 3 % below the earlier sessions on both machines (31.0 tok/s on the M6 where it
+  read 31.4 to 31.8, 113.9 and 114.0 on the M3 Ultra where 117.3 to 117.9), and 0.33.0 does the
+  same in the same holds, so it is not the release. Its peak at 8 clients is 5.77 and 5.79 GiB
+  on the M6 where it was 5.96 to 5.98, and 6.19 and 6.18 on the M3 Ultra where 6.21; 0.33.0 did
+  not run workload 3 here, so whether the 0.2 GiB on the M6 is the release is not known. What it
+  ships is 34.4 MB on the M6 where it was 31.0, its shader bundle 5.47 MB where 4.70.
 - **mlx-lm, the same release (0.32.2 with mlx 0.32.5) in a new environment**, reads what it read
   before within a few percent: on the M6 decode 30.1 and 30.3 tok/s (30.5), prefill 950 and 948
   (950), 92.0 and 93.0 tok/s at 8 clients (91.5, and 93.0 in a later session), turn 4 after
@@ -3121,16 +3121,18 @@ the same hold, that comparison is the one to read.
   turn 4 after 123.4 and 122.9 ms (133.4), Gemma 4's first token after 662.6 and 671.5 ms (671.1
   to 673.7), decode 30.9 and 31.1 tok/s (31.9) and prefill 1146 and 1118 (1194), lower in this
   session as the other two servers' are. It starts in 0.30 to 0.34 s on both machines (apart
-  from one start of 0.84 s on the M6), where it took 0.60 to 0.79 s. Its peak at 8 clients is higher than in the earlier sessions' runs because
-  workload 3 ran here after workloads 1 and 2 in the same server
-  ([above](#workloads-1-to-4-apple-m6-32-gb)).
+  from one start of 0.84 s on the M6), where it took 0.60 to 0.79 s. Its peak at 8 clients on
+  the M6, 7.33 and 7.38 GiB, is above main's 6.86 and 6.91 in a server that ran workload 3 only,
+  because workload 3 ran here after workloads 1 and 2
+  ([above](#workloads-1-to-4-apple-m6-32-gb)); on the M3 Ultra, 10.17 and 10.14 GiB, it is below
+  the table's 10.83 in a server that ran workloads 1 and 2 first as here.
 - **The lines whose verdict changed.** The M3 Ultra's Vision line, from missed (1.05 ×) to met
-  against the latest releases (0.98 to 0.99 ×). The M6's start-up against the Swift server,
-  from missed (1.75 × and 1.96 ×) to met in three rounds of four. On the M3 Ultra decode,
-  prefill and 4 clients, missed in the table's run, are met, as they were with main's changes
-  in the sessions since. The M6's peak memory is missed by more (1.27 × where 1.15 × and 1.16
-  ×), for the two reasons above. Tokens per second at 8 clients on the M6 is on the line again,
-  1.148 × and 1.162 × in two rounds, as it was between two sessions before.
+  against the latest releases (0.98 to 0.99 ×). The M6's start-up against the Swift server, from
+  missed (1.75 × and 1.96 ×) to met in three rounds of four. On the M3 Ultra decode, prefill and
+  4 clients, missed in the table's run, are met, as they were with main's changes in the
+  sessions since. The M6's peak memory is missed by more (1.27 × where 1.15 × and 1.16 ×), for
+  the two reasons above. Tokens per second at 8 clients on the M6 is on the line again, 1.148 ×
+  and 1.162 × in two rounds, as it was between two sessions before.
 
 ### Files
 
@@ -3192,10 +3194,11 @@ the M3 Ultra (built from an export without git history): both are the same execu
   budget, and why its footprint moves by 0.6 GiB between runs is not found.
 - The second machine against the Swift server: run there again on 2026-12-09, with main at
   e69110b (the first-piece rule and the third memory pass together) and mlx-lm on all four
-  workloads ([The other servers at their latest releases](#the-other-servers-at-their-latest-releases)). The lines missed
-  there: tokens per second at 8 clients (1.00 ×), turn 4 in absolute time (1.09 × and 1.07 ×),
-  and peak memory (1.64 × the Swift server's, with the pool at 2.50 × the run's tokens in a
-  server that ran workloads 1 and 2 first).
+  workloads ([The other servers at their latest
+  releases](#the-other-servers-at-their-latest-releases)). The lines missed there: tokens per
+  second at 8 clients (1.00 ×), turn 4 in absolute time (1.09 × and 1.07 ×), and peak memory
+  (1.64 × the Swift server's, with the pool at 2.50 × the run's tokens in a server that ran
+  workloads 1 and 2 first).
 - Turn 4 on the second machine: 158.5 and 157.1 ms on main against mlx-lm's 126.2 and 126.4,
   1.26 × and 1.24 ×, and 1.09 × with the first-piece rule's yield points. Its pass of 100 tokens
   is four of MLX's tiles of 32 rows where turns 2 and 3 are three (126 to 128 ms); the rows after
@@ -3220,17 +3223,17 @@ the M3 Ultra (built from an export without git history): both are the same execu
   machine, where the other two prompts are within 0.04 and the same prompt is within 0.125 on
   the first machine. Not explained.
 - Workload 5 on the second machine ran with mlx-vlm and the Swift server on 2026-12-09, and the
-  image gate gives mlx-vlm's three answers there ([The other servers at their latest releases](#the-other-servers-at-their-latest-releases)).
-  Gemma 4's toy text tests (`float32_matches_mlx_lm`, `bfloat16_matches_mlx_lm` and
-  `a_prompt_in_pieces_matches_mlx_lm` in `examples/gemma4/tests/text.rs`) failed on that machine
-  in most runs and passed on CI. Their prompt held a token outside the toy model's vocabulary
-  (2364 of 256), and a lookup past the embedding table reads whatever memory follows it, which
-  differs from run to run. With references made for a prompt inside it the float32 test and the
-  prompt in pieces passed there ten times of ten and the bfloat16 test failed by 0.609 where 0.5
-  was allowed. The prompt and the references are corrected since, and the bfloat16 allowance is
-  1.0: mlx-lm's own bfloat16 scores on a GPU and on the CPU differ by 0.64. The corrected tests
-  have not been run on that machine
-  ([Gemma 4 on the second machine](#gemma-4-on-the-second-machine)).
+  image gate gives mlx-vlm's three answers there ([The other servers at their latest
+  releases](#the-other-servers-at-their-latest-releases)). Gemma 4's toy text tests
+  (`float32_matches_mlx_lm`, `bfloat16_matches_mlx_lm` and `a_prompt_in_pieces_matches_mlx_lm`
+  in `examples/gemma4/tests/text.rs`) failed on that machine in most runs and passed on CI.
+  Their prompt held a token outside the toy model's vocabulary (2364 of 256), and a lookup past
+  the embedding table reads whatever memory follows it, which differs from run to run. With
+  references made for a prompt inside it the float32 test and the prompt in pieces passed there
+  ten times of ten and the bfloat16 test failed by 0.609 where 0.5 was allowed. The prompt and
+  the references are corrected since, and the bfloat16 allowance is 1.0: mlx-lm's own bfloat16
+  scores on a GPU and on the CPU differ by 0.64. The corrected tests have not been run on that
+  machine ([Gemma 4 on the second machine](#gemma-4-on-the-second-machine)).
 - Keys and values in 4 bits: answers at a long context, where the saving would count, and a
   task measure in place of the gate's 32 tokens; whether reading a piece of a prompt over its
   own plain keys, as mlx-lm does, keeps more of the answers; scales per channel for the keys.
