@@ -1,0 +1,53 @@
+{
+ "server": "swift",
+ "command": "dd-old/Build/Products/Release/swift-server --model {model} --port {port}",
+ "version": "swift",
+ "model": "gemma-4-26b-a4b-it-4bit",
+ "machine": "Apple M3 Ultra 256 GB, macOS 26.4.1",
+ "runs": 5,
+ "workloads": {
+  "5": {
+   "ttft_s": {
+    "median": 0.49736562464386225,
+    "p95": 0.4984391001984477,
+    "n": 5,
+    "values": [
+     0.49736562464386225,
+     0.4969246657565236,
+     0.4972651256248355,
+     0.4987033335492015,
+     0.49738216679543257
+    ]
+   },
+   "decode_tok_s": {
+    "median": 117.79924971068753,
+    "p95": 118.19631139132304,
+    "n": 5,
+    "values": [
+     118.22893061951575,
+     117.43955793161457,
+     117.79924971068753,
+     118.0658344785522,
+     117.54573101840568
+    ]
+   },
+   "prompt_tokens": [
+    344,
+    344,
+    344,
+    344,
+    344
+   ],
+   "seconds": 5.056341625750065
+  }
+ },
+ "notes": [
+  "workload 5: 42 tokens out where 128 were asked for",
+  "workload 5: 44 tokens out where 128 were asked for",
+  "workload 5: 47 tokens out where 128 were asked for"
+ ],
+ "startup": {
+  "models_s": 0.6396748749539256,
+  "first_token_s": 0.7588624581694603
+ }
+}

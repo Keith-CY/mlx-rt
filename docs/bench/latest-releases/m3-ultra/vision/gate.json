@@ -1,0 +1,37 @@
+{
+ "answers": {
+  "mlx-vlm": [
+   "This image is an abstract composition of geometric shapes in green, yellow, white, and black set against a dark purple and blue gradient background.",
+   "The picture contains the following shapes and colors:\n\n**Shapes:**\n*   **Rectangles/Squares:** A large green rectangle on the left and a blue",
+   "There is 1 disc in this image, located at {\"point\": [458, 71]}."
+  ],
+  "serve": [
+   "This image is an abstract composition of geometric shapes in green, yellow, white, and black set against a dark purple and blue gradient background.",
+   "The picture contains the following shapes and colors:\n\n**Shapes:**\n*   **Rectangles/Squares:** A large green rectangle on the left and a blue",
+   "There is 1 disc in this image, located at {\"point\": [458, 71]}."
+  ]
+ },
+ "prompt_tokens": {
+  "mlx-vlm": [
+   288,
+   290,
+   294
+  ],
+  "serve": [
+   288,
+   290,
+   294
+  ]
+ },
+ "equal": {
+  "mlx-vlm": true,
+  "serve": true
+ },
+ "parted": {
+  "serve": [
+   null,
+   null,
+   null
+  ]
+ }
+}
