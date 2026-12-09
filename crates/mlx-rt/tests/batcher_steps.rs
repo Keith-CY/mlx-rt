@@ -153,7 +153,8 @@ fn a_snapshot_of_generated_tokens_is_not_held_beside_the_one_it_replaces() {
         let worker = Worker::spawn("batcher").unwrap();
         let model = worker.own(|| Ok(Stateful)).unwrap();
         let hook: Option<Box<dyn LogitsHook>> = with_hook.then(|| Box::new(Unchanged) as Box<dyn LogitsHook>);
-        let options = BatcherOptions { block_size: 8, blocks: 32, fit_mlx_cache: true, hook, ..BatcherOptions::default() };
+        let options =
+            BatcherOptions { block_size: 8, blocks: 32, fit_mlx_cache: true, hook, ..BatcherOptions::default() };
         let handle = Batcher::spawn(&worker, model, options).unwrap();
         mlx_rt::memory::reset_peak().unwrap();
         handle.reset_peak();

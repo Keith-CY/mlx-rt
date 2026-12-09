@@ -1979,7 +1979,8 @@ impl Engine {
             let s = &self.running[p.sequence];
             s.snapshot_at.filter(|&at| at == s.cached + p.tokens).map(|at| (p.sequence, at))
         });
-        let inside = pieces.iter().flat_map(|p| self.running[p.sequence].keep_at.iter().map(move |&at| (p.sequence, at)));
+        let inside =
+            pieces.iter().flat_map(|p| self.running[p.sequence].keep_at.iter().map(move |&at| (p.sequence, at)));
         let making: Vec<(usize, usize)> = ends.chain(inside).collect();
         self.make_snapshot_room(&making)?;
         let decoding = pieces.iter().take_while(|p| p.tokens == 1 && self.running[p.sequence].decoding()).count();
