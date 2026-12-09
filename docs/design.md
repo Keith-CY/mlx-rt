@@ -826,7 +826,7 @@ Today the library has what a dense decoder-only text model needs (milestone 2 an
 found missing): about 75 of mlx-c's 267 operation functions and 5 of its fast functions. Mixture-of-
 experts models, vision-language models and audio models need more, and some of what they need is
 not an operation at all but a kernel that the model's authors wrote themselves, as mlx-lm did for
-the gated delta recurrence. This milestone has five parts.
+the gated delta recurrence. This milestone has seven parts.
 
 **8a. Custom Metal kernels from Rust.**
 
@@ -1358,9 +1358,9 @@ arguments, and writing files to memory and as `.npz`.
     28. Another length is an error when the result is evaluated, not when the operation is
     built. float16 and bfloat16 are kept; whole numbers become float32.
   - Against Python MLX 0.32.5 on the CPU (the `products` group, 23 cases; the float16 product
-    from the same values as float32, rounded): the masked product within 4.8e-6 of its size on
-    the GPU and equal on the CPU, the transform equal in float32 on both and within 1.5e-3 of
-    its size in float16.
+    from the same values as float32, rounded): the masked product within 5.2e-6 of its size,
+    on the GPU and on the CPU (whose sums differ between machines as the GPU's do), the
+    transform equal in float32 on both and within 1.5e-3 of its size in float16.
 - The exporter. `Exporter` is `mx.exporter`: it traces its function once per kind of input and
   adds each trace to one file. `Exporter::new` is mlx-c's exporter. mlx-c 0.8.0 makes an exporter
   from a function of positional arguments only, and the keyword arguments of

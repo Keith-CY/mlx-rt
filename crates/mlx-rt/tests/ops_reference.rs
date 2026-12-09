@@ -886,9 +886,10 @@ fn block_masked_products_match_python() {
         if !mlx_rt::cpu::available() {
             continue;
         }
-        // on the CPU, where the reference was computed, MLX has the product for float32 alone
+        // on the CPU, where the reference was computed, MLX has the product for float32 alone;
+        // the CPU's sums differ from one machine to another as the GPU's do
         match case.dtype {
-            "float32" => close(&case, "output", &mlx_rt::on_cpu(product).unwrap(), 1.0, ELEMENTWISE),
+            "float32" => close(&case, "output", &mlx_rt::on_cpu(product).unwrap(), 1.0, PRODUCTS),
             _ => assert!(mlx_rt::on_cpu(|| product()?.eval()).is_err(), "{}", case.name),
         }
     }
