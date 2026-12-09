@@ -202,11 +202,16 @@ pub struct BatcherOptions {
     /// first: a step never waits for the disk. 1 GiB by default; counted in the budget. The
     /// blocks still cached when the batcher ends are all written, a part at a time.
     pub spill_limit: usize,
-    /// Keys and values packed in 8 bits (`Quantization::Affine { group_size, bits: 8 }`, group
-    /// sizes 32, 64 or 128), about half the bytes of bfloat16: see
-    /// [`PagedCache::with_quantization`]. The model's outputs change. `None` (the default): kept
-    /// in the element type the model gives.
+    /// Keys and values packed in 8 or 4 bits (`Quantization::Affine { group_size, bits }`, group
+    /// sizes 32, 64 or 128), about a half or a quarter of the bytes of bfloat16: see
+    /// [`PagedCache::with_quantization`]. The model's outputs change, in 4 bits far more than in
+    /// 8: nothing is promised of them but that they are those of attention over the keys and
+    /// values as rounded. `None` (the default): kept in the element type the model gives.
     pub kv_quantization: Option<Quantization>,
+    /// With `kv_quantization`: the keys packed in other bits than the values, with the same group
+    /// size (keys in 8 bits and values in 4: [`PagedCache::with_quantizations`]). `None` (the
+    /// default): as the values.
+    pub key_quantization: Option<Quantization>,
     /// For models with per-sequence state: the most bytes of snapshots kept, those of blocks that
     /// running sequences hold included; beyond it the least recently used snapshots go (their
     /// blocks stay). A step takes no more snapshots than the limit holds, and under one
@@ -247,6 +252,7 @@ impl Default for BatcherOptions {
             disk: None,
             spill_limit: 1 << 30,
             kv_quantization: None,
+            key_quantization: None,
             snapshot_limit: None,
             fit_mlx_cache: false,
             fit_steps: true,
@@ -531,6 +537,9 @@ impl Batcher {
     pub fn spawn<M: BatchModel>(worker: &Worker, model: Owned<M>, options: BatcherOptions) -> Result<BatchHandle> {
         if options.block_size <= 0 || options.max_sequences == 0 || options.blocks == 0 {
             return Err(Error::new("a batcher with blocks of no positions, no sequences or no blocks"));
+        }
+        if options.key_quantization.is_some() && options.kv_quantization.is_none() {
+            return Err(Error::new("a batcher with key_quantization and no kv_quantization"));
         }
         let mut chunker = Some((Chunker::new(options.step)?, options.alone.map(Chunker::new).transpose()?));
         let inbox = Arc::new(Inbox {
@@ -834,14 +843,19 @@ impl Engine {
         let layers = model.layers();
         let has_state = layers.iter().any(|l| matches!(l, LayerCache::State { .. }));
         let slots = options.max_sequences as u32;
+        let key_quantization = options.key_quantization.or(options.kv_quantization);
         let cache = PagedCache::new(layers, options.block_size, options.blocks, slots)?
-            .with_quantization(options.kv_quantization)?;
+            .with_quantizations(key_quantization, options.kv_quantization)?;
         // blocks packed in another way are other blocks
         let mut fingerprint = model.fingerprint();
         if let Some(Quantization::Affine { group_size, bits }) = options.kv_quantization {
             fingerprint[0] ^= bits as u8;
             fingerprint[1] ^= group_size as u8;
             fingerprint[2] ^= 0x5a;
+            let key_bits = key_quantization.map_or(bits, Quantization::bits);
+            if key_bits != bits {
+                fingerprint[3] ^= key_bits as u8;
+            }
         }
         Ok(Engine {
             cache,

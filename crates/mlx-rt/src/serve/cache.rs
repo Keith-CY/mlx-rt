@@ -393,16 +393,17 @@ impl Pool {
 }
 
 /// The keys or the values of one attention layer, `[blocks, kv_heads, block_size, head_dim]`:
-/// in the layer's element type, or packed in 8 bits ([`PagedCache::with_quantization`]).
+/// in the layer's element type, or packed in 8 or 4 bits ([`PagedCache::with_quantization`]).
 enum Kv {
     Plain(Array),
-    /// `packed` `[blocks, kv_heads, block_size, head_dim / 4]` uint32; `scales` and `biases`
-    /// `[blocks, kv_heads, block_size, head_dim / group_size]` in the layer's element type
+    /// `packed` `[blocks, kv_heads, block_size, head_dim * bits / 32]` uint32; `scales` and
+    /// `biases` `[blocks, kv_heads, block_size, head_dim / group_size]` in the layer's element type
     Packed {
         packed: Array,
         scales: Array,
         biases: Array,
         group_size: i32,
+        bits: i32,
     },
 }
 
@@ -426,6 +427,7 @@ impl Kv {
                 scales: zeros(head_dim / q.group_size(), dtype)?,
                 biases: zeros(head_dim / q.group_size(), dtype)?,
                 group_size: q.group_size(),
+                bits: q.bits(),
             },
         })
     }
@@ -447,8 +449,8 @@ impl Kv {
     fn paged(&self) -> PagedKv<'_> {
         match self {
             Kv::Plain(pool) => PagedKv::Plain(pool),
-            Kv::Packed { packed, scales, biases, group_size } => {
-                PagedKv::Packed { packed, scales, biases, group_size: *group_size }
+            Kv::Packed { packed, scales, biases, group_size, bits } => {
+                PagedKv::Packed { packed, scales, biases, group_size: *group_size, bits: *bits }
             }
         }
     }
@@ -459,9 +461,9 @@ impl Kv {
         let new = new.astype(dtype)?;
         let parts = match self {
             Kv::Plain(_) => vec![new],
-            Kv::Packed { group_size, .. } => {
+            Kv::Packed { group_size, bits, .. } => {
                 let (packed, scales, biases) =
-                    quantize(&new, Quantization::Affine { group_size: *group_size, bits: 8 })?;
+                    quantize(&new, Quantization::Affine { group_size: *group_size, bits: *bits })?;
                 let biases = biases.ok_or_else(|| Error::new("affine quantization without biases"))?;
                 vec![packed, scales, biases]
             }
@@ -484,11 +486,11 @@ impl Kv {
         };
         match self {
             Kv::Plain(pool) => rows(pool),
-            Kv::Packed { packed, scales, biases, group_size } => dequantize(
+            Kv::Packed { packed, scales, biases, group_size, bits } => dequantize(
                 &rows(packed)?,
                 &rows(scales)?,
                 Some(&rows(biases)?),
-                Quantization::Affine { group_size: *group_size, bits: 8 },
+                Quantization::Affine { group_size: *group_size, bits: *bits },
             ),
         }
     }
@@ -497,11 +499,11 @@ impl Kv {
     fn gather(&self, table: &Array) -> Result<Array> {
         match self {
             Kv::Plain(pool) => pool.take(table, 0),
-            Kv::Packed { packed, scales, biases, group_size } => dequantize(
+            Kv::Packed { packed, scales, biases, group_size, bits } => dequantize(
                 &packed.take(table, 0)?,
                 &scales.take(table, 0)?,
                 Some(&biases.take(table, 0)?),
-                Quantization::Affine { group_size: *group_size, bits: 8 },
+                Quantization::Affine { group_size: *group_size, bits: *bits },
             ),
         }
     }
@@ -602,7 +604,9 @@ pub struct PagedCache {
     pools: Vec<Pool>,
     blocks: Blocks,
     slots: u32,
+    /// How the values are packed, and the keys
     quantization: Option<Quantization>,
+    key_quantization: Option<Quantization>,
     /// States the model kept inside spans ([`CacheView::keep_state`]), until
     /// [`PagedCache::take_kept`]
     kept: Vec<Kept>,
@@ -635,7 +639,7 @@ impl PagedCache {
             }
         }
         let pools: Result<Vec<Pool>> =
-            layers.iter().map(|layer| make_pool(layer, block_size, blocks as i32, slots as i32, None)).collect();
+            layers.iter().map(|layer| make_pool(layer, block_size, blocks as i32, slots as i32, None, None)).collect();
         Ok(PagedCache {
             block_size,
             layers,
@@ -643,30 +647,56 @@ impl PagedCache {
             blocks: Blocks::new(blocks),
             slots,
             quantization: None,
+            key_quantization: None,
             kept: Vec::new(),
         })
     }
 
-    /// The cache with the keys and values of its attention layers packed in 8 bits, as MLX's
+    /// The cache with the keys and values of its attention layers packed in 8 or 4 bits, as MLX's
     /// affine quantization packs them along the head's features with a scale and a bias per
-    /// group of `group_size` (`Quantization::Affine { group_size, bits: 8 }`, what mlx-lm's
-    /// `QuantizedKVCache` keeps with `kv_bits=8`). A block takes `(8 + 2 * 16 / group_size) / 16`
-    /// of the bytes of bfloat16: 0.53 with groups of 64. What is written is rounded to 256 levels
-    /// per group, so attention reads keys and values close to those written but not equal: the
-    /// model's outputs change. Decoding sequences read the packed blocks in the paged kernel when
-    /// [`paged::supports_packed`] allows; prompt chunks unpack the blocks they gather. Made empty,
-    /// as [`PagedCache::new`] makes it.
+    /// group of `group_size` (`Quantization::Affine { group_size, bits }`, what mlx-lm's
+    /// `QuantizedKVCache` keeps with `kv_bits=8` or `kv_bits=4`). A block takes
+    /// `(bits + 2 * 16 / group_size) / 16` of the bytes of bfloat16: 0.53 in 8 bits and 0.28 in 4
+    /// with groups of 64, 0.31 in 4 bits with groups of 32. What is written is rounded to 256
+    /// or 16 levels per group, a 255th or a 15th of the group's range apart: an element is read
+    /// within half a level of what was written, or within one level at the end of the range
+    /// nearer zero, where MLX's levels can stop short of it (one of them is zero). Attention
+    /// reads keys and values close to those written but not equal: the model's outputs change,
+    /// in 4 bits far more than in 8. A
+    /// position's packed form depends on that position's keys and values alone, not on its
+    /// neighbours or on the step that wrote it. Decoding sequences read the packed blocks in the
+    /// paged kernel when [`paged::supports_packed_bits`] allows; prompt chunks unpack the blocks
+    /// they gather. Made empty, as [`PagedCache::new`] makes it.
     pub fn with_quantization(self, quantization: Option<Quantization>) -> Result<PagedCache> {
-        let Some(q) = quantization else { return Ok(self) };
-        if !matches!(q, Quantization::Affine { bits: 8, group_size } if [32, 64, 128].contains(&group_size)) {
+        self.with_quantizations(quantization, quantization)
+    }
+
+    /// [`PagedCache::with_quantization`] with the keys packed in other bits than the values (keys
+    /// in 8 bits and values in 4, say): both packed, with one group size, or neither.
+    pub fn with_quantizations(self, keys: Option<Quantization>, values: Option<Quantization>) -> Result<PagedCache> {
+        let (k, v) = match (keys, values) {
+            (None, None) => return Ok(self),
+            (Some(k), Some(v)) => (k, v),
+            _ => return Err(Error::new("keys and values are both packed or both plain")),
+        };
+        for q in [k, v] {
+            if !matches!(q, Quantization::Affine { bits: 4 | 8, group_size } if [32, 64, 128].contains(&group_size)) {
+                return Err(Error::new(format!(
+                    "keys and values are packed in 8 or 4 bits with groups of 32, 64 or 128, not as {q:?}"
+                )));
+            }
+        }
+        if k.group_size() != v.group_size() {
             return Err(Error::new(format!(
-                "keys and values are packed in 8 bits with groups of 32, 64 or 128, not as {q:?}"
+                "keys in groups of {} and values in groups of {}",
+                k.group_size(),
+                v.group_size()
             )));
         }
         for layer in &self.layers {
             if let LayerCache::Attention { head_dim, .. } = layer {
-                if head_dim % q.group_size() != 0 {
-                    return Err(Error::new(format!("heads of {head_dim} features in groups of {}", q.group_size())));
+                if head_dim % v.group_size() != 0 {
+                    return Err(Error::new(format!("heads of {head_dim} features in groups of {}", v.group_size())));
                 }
             }
         }
@@ -674,14 +704,20 @@ impl PagedCache {
         let pools: Result<Vec<Pool>> = self
             .layers
             .iter()
-            .map(|layer| make_pool(layer, self.block_size, capacity, self.slots as i32, Some(q)))
+            .map(|layer| make_pool(layer, self.block_size, capacity, self.slots as i32, Some(k), Some(v)))
             .collect();
-        Ok(PagedCache { pools: pools?, quantization: Some(q), ..self })
+        Ok(PagedCache { pools: pools?, quantization: Some(v), key_quantization: Some(k), ..self })
     }
 
-    /// How the keys and values are packed, if they are.
+    /// How the values are packed, if they are; the keys too unless
+    /// [`PagedCache::key_quantization`] says otherwise.
     pub fn quantization(&self) -> Option<Quantization> {
         self.quantization
+    }
+
+    /// How the keys are packed, if they are.
+    pub fn key_quantization(&self) -> Option<Quantization> {
+        self.key_quantization
     }
 
     pub fn block_size(&self) -> i32 {
@@ -708,14 +744,16 @@ impl PagedCache {
             .iter()
             .map(|layer| match layer {
                 LayerCache::Attention { kv_heads, head_dim, dtype, .. } => {
-                    let position = match self.quantization {
+                    let position = |quantization: Option<Quantization>| match quantization {
                         None => *head_dim as usize * dtype.size(),
                         Some(q) => {
                             let groups = (*head_dim / q.group_size()) as usize;
                             *head_dim as usize * q.bits() as usize / 8 + 2 * groups * dtype.size()
                         }
                     };
-                    2 * (*kv_heads as usize) * (self.block_size as usize) * position
+                    (*kv_heads as usize)
+                        * (self.block_size as usize)
+                        * (position(self.key_quantization) + position(self.quantization))
                 }
                 LayerCache::Rows { shape, dtype, every } => {
                     (self.block_size / every) as usize * shape.iter().product::<i32>() as usize * dtype.size()
@@ -1138,11 +1176,12 @@ fn make_pool(
     block_size: i32,
     blocks: i32,
     slots: i32,
+    key_quantization: Option<Quantization>,
     quantization: Option<Quantization>,
 ) -> Result<Pool> {
     Ok(match layer {
         LayerCache::Attention { kv_heads, head_dim, dtype, .. } => Pool::Attention {
-            keys: Kv::zeros(blocks, *kv_heads, block_size, *head_dim, *dtype, quantization)?,
+            keys: Kv::zeros(blocks, *kv_heads, block_size, *head_dim, *dtype, key_quantization)?,
             values: Kv::zeros(blocks, *kv_heads, block_size, *head_dim, *dtype, quantization)?,
         },
         LayerCache::State { shapes, dtype } => Pool::State(States::new(shapes, *dtype, slots as u32)),
@@ -1299,10 +1338,11 @@ impl CacheView<'_> {
                 true => queries.clone(),
                 false => queries.range(0, ..decoding as i32)?,
             };
-            let kernel = match key_pool {
+            let reads = |pool: &Kv| match pool {
                 Kv::Plain(_) => paged::supports(head_dim),
-                Kv::Packed { group_size, .. } => paged::supports_packed(head_dim, *group_size),
+                Kv::Packed { group_size, bits, .. } => paged::supports_packed_bits(head_dim, *group_size, *bits),
             };
+            let kernel = reads(key_pool) && reads(value_pool);
             match kernel {
                 true => {
                     let (Some(tables), Some(lengths)) = (&step.decode_tables, &step.decode_lengths) else {

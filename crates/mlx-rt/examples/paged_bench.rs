@@ -8,7 +8,7 @@
 //! cargo run --release -p mlx-rt --example paged_bench -- --quick   # blocks of 32 only, no gather
 //! ```
 //!
-//! With `--quick`, the blocks of 32 are also read packed in 8 bits (`paged_attention_kv` with
+//! With `--quick`, the blocks of 32 are also read packed in 8 and in 4 bits (`paged_attention_kv` with
 //! MLX's affine quantization in groups of 64), for the KV cache of `BatcherOptions::kv_quantization`.
 //!
 //! Two head layouts: 16 query heads and 4 key heads of 256 (the attention layers of Qwen3.5), and
@@ -49,7 +49,7 @@ fn main() -> Result<()> {
     let quick = std::env::args().any(|a| a == "--quick");
     let blocks: &[i32] = if quick { &[32] } else { &[16, 32, 64] };
     match quick {
-        true => println!("heads/kv/dim | sequences | positions | contiguous | paged 32 | paged 32, 8 bits"),
+        true => println!("heads/kv/dim | sequences | positions | contiguous | paged 32 | paged 32, 8 bits | paged 32, 4 bits"),
         false => println!("heads/kv/dim | sequences | positions | contiguous | paged 16 | paged 32 | paged 64 | gather 32 + attention"),
     }
     for (heads, kv_heads, dim) in [(16, 4, 256), (32, 8, 128)] {
@@ -68,7 +68,7 @@ fn main() -> Result<()> {
 
                 let mut paged = Vec::new();
                 let mut gather = 0.0;
-                let mut packed = 0.0;
+                let mut packed = [0.0; 2];
                 for &block in blocks {
                     let per = length / block;
                     // the blocks of every sequence in the pool, interleaved: sequence r's block j
@@ -96,17 +96,17 @@ fn main() -> Result<()> {
                     paged.push(time(20, &|| {
                         paged_attention(&queries, &key_pool, &value_pool, &tables, &lengths, length, &options)
                     })?);
-                    if quick {
-                        let scheme = Quantization::Affine { group_size: 64, bits: 8 };
+                    for (at, bits) in [8, 4].into_iter().enumerate().filter(|_| quick) {
+                        let scheme = Quantization::Affine { group_size: 64, bits };
                         let (kq, ks, kb) = quantize(&key_pool, scheme)?;
                         let (vq, vs, vb) = quantize(&value_pool, scheme)?;
                         let (kb, vb) = (kb.expect("affine biases"), vb.expect("affine biases"));
                         eval_all(&[&kq, &ks, &kb, &vq, &vs, &vb])?;
-                        packed = time(20, &|| {
+                        packed[at] = time(20, &|| {
                             paged_attention_kv(
                                 &queries,
-                                PagedKv::Packed { packed: &kq, scales: &ks, biases: &kb, group_size: 64 },
-                                PagedKv::Packed { packed: &vq, scales: &vs, biases: &vb, group_size: 64 },
+                                PagedKv::Packed { packed: &kq, scales: &ks, biases: &kb, group_size: 64, bits },
+                                PagedKv::Packed { packed: &vq, scales: &vs, biases: &vb, group_size: 64, bits },
                                 &tables,
                                 &lengths,
                                 length,
@@ -135,10 +135,13 @@ fn main() -> Result<()> {
                 if quick {
                     println!(
                         "{heads}/{kv_heads}/{dim} | {rows} | {length} | {contiguous:.3} ms | {:.3} ms ({:.2}) | \
-                         {packed:.3} ms ({:.2})",
+                         {:.3} ms ({:.2}) | {:.3} ms ({:.2})",
                         paged[0],
                         paged[0] / contiguous,
-                        packed / contiguous
+                        packed[0],
+                        packed[0] / contiguous,
+                        packed[1],
+                        packed[1] / contiguous
                     );
                     continue;
                 }

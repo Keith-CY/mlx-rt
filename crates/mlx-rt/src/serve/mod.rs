@@ -40,7 +40,7 @@ pub use cache::{Attend, Batch, BatchSequence, CacheView, LayerCache, PagedCache,
 pub use disk::{BlockCodec, DiskTier};
 pub use name::{BlockName, NameKeys};
 pub use paged::{
-    paged_attention, paged_attention_kv, supports as paged_supports, supports_packed as paged_supports_packed, PagedKv,
-    PagedOptions,
+    paged_attention, paged_attention_kv, supports as paged_supports, supports_packed as paged_supports_packed,
+    supports_packed_bits as paged_supports_packed_bits, PagedKv, PagedOptions,
 };
 pub use sample::Sampling;
