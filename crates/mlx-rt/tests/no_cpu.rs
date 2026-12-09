@@ -10,8 +10,9 @@ use std::path::Path;
 
 use mlx_rt::linalg::{self, MatrixNorm, Triangle};
 use mlx_rt::{
-    load_npy, load_npy_bytes, load_npz, load_safetensors, load_safetensors_bytes, on_cpu, save_npy, save_safetensors,
-    Array, Dtype,
+    block_masked_mm, load_npy, load_npy_bytes, load_npz, load_npz_bytes, load_safetensors, load_safetensors_bytes,
+    on_cpu, save_npy, save_npy_bytes, save_npz, save_npz_bytes, save_safetensors, save_safetensors_bytes, Array, Dtype,
+    Exporter, ImportedFunction,
 };
 
 fn read_and_square(path: &Path) -> Vec<f32> {
@@ -55,6 +56,40 @@ fn files_from_memory_and_npy_files_are_read_without_the_cpu_backend() {
     let reference = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/reference/files/numpy.npz");
     let archive = load_npz(reference).unwrap();
     assert_eq!(archive["ids"].to_vec::<i64>().unwrap(), vec![0, 1, 2, 3, 4, 5, 6]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn files_are_written_to_memory_and_functions_exported_without_the_cpu_backend() {
+    let dir = std::env::temp_dir().join(format!("mlx-rt-no-cpu-written-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let w = Array::from_f32(&[1.0, 2.0, 3.0, 4.0], &[2, 2]).unwrap();
+    let squared = HashMap::from([("w".to_string(), w.matmul(&w).unwrap())]);
+    let expected = vec![7.0, 10.0, 15.0, 22.0];
+    let back = load_npy_bytes(save_npy_bytes(&squared["w"]).unwrap()).unwrap();
+    assert_eq!(back.to_vec_f32().unwrap(), expected);
+    let (back, _) = load_safetensors_bytes(save_safetensors_bytes(&squared, &HashMap::new()).unwrap()).unwrap();
+    assert_eq!(back["w"].to_vec_f32().unwrap(), expected);
+    let archive = dir.join("w.npz");
+    save_npz(&archive, &squared).unwrap();
+    assert_eq!(load_npz(&archive).unwrap()["w"].to_vec_f32().unwrap(), expected);
+    assert_eq!(load_npz_bytes(save_npz_bytes(&squared).unwrap()).unwrap()["w"].to_vec_f32().unwrap(), expected);
+
+    let path = dir.join("square.mlxfn");
+    let exporter = Exporter::new(&path, |inputs| Ok(vec![inputs[0].matmul(&inputs[0])?]), false).unwrap();
+    exporter.trace(&[&w]).unwrap();
+    exporter.trace(&[&Array::ones(&[3, 3], Dtype::Float32).unwrap()]).unwrap();
+    drop(exporter);
+    let square = ImportedFunction::load(&path).unwrap();
+    assert_eq!(square.call(&[&w]).unwrap()[0].to_vec_f32().unwrap(), expected);
+
+    // the products of 8g run on the GPU
+    let ones = Array::ones(&[32, 32], Dtype::Float32).unwrap();
+    let none = Array::from_slice(&[false], &[1, 1]).unwrap();
+    let masked = block_masked_mm(&ones, &ones, 32, Some(&none), None, None).unwrap();
+    assert_eq!(masked.sum(None, false).unwrap().item_f32().unwrap(), 0.0);
+    let x = Array::from_f32(&[1.0, 2.0, 3.0, 4.0], &[4]).unwrap();
+    assert_eq!(x.hadamard_transform(Some(1.0)).unwrap().to_vec_f32().unwrap(), vec![10.0, -2.0, -4.0, 0.0]);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
