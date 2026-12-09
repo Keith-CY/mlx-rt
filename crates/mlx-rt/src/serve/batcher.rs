@@ -22,6 +22,7 @@ use super::cache::{Batch, BatchSequence, CacheView, LayerCache, PagedCache};
 use super::disk::{Bytes, DiskTier, Lease, Lent, LentWatch, Part, Reply, Restored, Tensor};
 use super::name::{BlockName, NameKeys};
 use super::sample::{sample, Row, Sampling};
+use super::speculate::{Ask, Speculation};
 
 /// What a model implements to be run by a [`Batcher`].
 ///
@@ -89,10 +90,14 @@ pub struct Request {
     /// cached prefix
     pub cache_salt: Option<[u8; 16]>,
     pub media: Vec<Media>,
+    /// The most tokens proposed for the request that one step checks, in a batcher with
+    /// [`BatcherOptions::speculation`]: 0 (the default) for none. The request's tokens are the
+    /// same either way ([`Speculation`]).
+    pub speculate: u32,
 }
 
 impl Request {
-    /// Greedy, at [`Priority::Normal`], no stop sequence, no salt, no media.
+    /// Greedy, at [`Priority::Normal`], no stop sequence, no salt, no media, no speculation.
     pub fn new(tokens: Vec<u32>, max_tokens: u32) -> Request {
         Request {
             tokens,
@@ -102,6 +107,7 @@ impl Request {
             priority: Priority::Normal,
             cache_salt: None,
             media: Vec::new(),
+            speculate: 0,
         }
     }
 }
@@ -231,6 +237,11 @@ pub struct BatcherOptions {
     /// far ([`BatchStats::prompt_token_bytes`]); at least 16. On by default; while the budget has
     /// room for the largest step it changes nothing.
     pub fit_steps: bool,
+    /// Speculative decoding: a proposer of next tokens for the decoding sequences of requests
+    /// that ask for it ([`Request::speculate`]), each proposal checked by the model in the step
+    /// that reads it. `None` (the default): every sequence reads one token a step. See
+    /// [`Speculation`] for what is promised and what a request's speculation costs the others.
+    pub speculation: Option<Speculation>,
 }
 
 impl Default for BatcherOptions {
@@ -256,6 +267,7 @@ impl Default for BatcherOptions {
             snapshot_limit: None,
             fit_mlx_cache: false,
             fit_steps: true,
+            speculation: None,
         }
     }
 }
@@ -442,6 +454,13 @@ pub struct BatchStats {
     /// microseconds, in all and the most at once
     pub spill_micros: u64,
     pub spill_micros_max: u64,
+    /// With [`BatcherOptions::speculation`]: how many times a sequence read proposed tokens in a
+    /// step, how many tokens were proposed in all, and how many of them were accepted. A
+    /// sequence gets `(accepted + verified) / verified` tokens per step in which it reads
+    /// proposed tokens.
+    pub verified: u64,
+    pub proposed: u64,
+    pub accepted: u64,
 }
 
 /// Sends requests to a [`Batcher`] from any thread. `Clone` and `Send`. The batcher ends once
@@ -610,6 +629,10 @@ struct Sequence {
     submitted: Instant,
     /// The block its last snapshot of generated tokens ends, replaced by the next
     generated_snapshot: Option<BlockName>,
+    /// [`Request::speculate`]
+    speculate: u32,
+    /// The tokens proposed to follow its last, for the step being planned
+    proposal: Vec<u32>,
 }
 
 impl Sequence {
@@ -714,6 +737,9 @@ struct Engine {
     prompt_tokens_measured: usize,
     /// MLX's cache limit as last set
     mlx_cache_limit: usize,
+    speculation: Option<Speculation>,
+    /// Requests that left the running set since the proposer was last told
+    gone: Vec<u64>,
 }
 
 /// A request whose prefix is being read from the disk tier.
@@ -812,10 +838,15 @@ fn bytes_of(arrays: &[Array]) -> usize {
 /// first for one step.
 const MAX_YIELDS: u32 = 8;
 
+/// A state the model kept inside a span: the slot, the position after the tokens it has seen,
+/// and the arrays ([`PagedCache::take_kept`]).
+type Kept = (u32, usize, Vec<Array>);
+
 /// One sequence's part of a step.
 struct Piece {
     /// Index in `running`
     sequence: usize,
+    /// How many tokens it reads: for a decoding sequence, its last token and the proposed ones
     tokens: usize,
 }
 
@@ -903,6 +934,8 @@ impl Engine {
             prompt_tokens: 0,
             prompt_tokens_measured: 0,
             mlx_cache_limit: 0,
+            speculation: options.speculation.filter(|s| s.max_tokens > 0 && s.step_tokens > 0),
+            gone: Vec::new(),
         })
     }
 
@@ -965,6 +998,7 @@ impl Engine {
         self.give_back()?;
         self.admit();
         self.set_priority(inbox);
+        self.propose(cx)?;
         let pieces = self.plan()?;
         if pieces.is_empty() {
             self.publish(inbox);
@@ -1019,10 +1053,11 @@ impl Engine {
         }
         let start = Instant::now();
         self.prompt_tokens = pieces.iter().filter(|p| !self.running[p.sequence].decoding()).map(|p| p.tokens).sum();
+        // a piece of a prompt, not the proposed tokens of a decoding sequence
+        let prompt = pieces.iter().any(|p| p.tokens > 1 && !self.running[p.sequence].decoding());
         let outcome = self.run(model, cx, &pieces);
-        let prompt = pieces.iter().any(|p| p.tokens > 1);
         match outcome {
-            Ok(tokens) => self.finish_step(&pieces, &tokens)?,
+            Ok((tokens, kept)) => self.finish_step(&pieces, &tokens, kept)?,
             Err(error) if error.is_cancelled() => return Err(error),
             Err(error) => self.fail_running(&error),
         }
@@ -1047,7 +1082,7 @@ impl Engine {
             (std::mem::take(&mut state.incoming), state.handles)
         };
         for Incoming { id, submitted, request, events, cancel } in incoming {
-            let Request { tokens, max_tokens, stop, sampling, priority, cache_salt, media } = request;
+            let Request { tokens, max_tokens, stop, sampling, priority, cache_salt, media, speculate } = request;
             let bad_media = media.iter().any(|m| m.start as usize + m.len as usize > tokens.len());
             let sequence = Sequence {
                 id,
@@ -1074,6 +1109,8 @@ impl Engine {
                 tried_disk: false,
                 submitted,
                 generated_snapshot: None,
+                speculate,
+                proposal: Vec::new(),
             };
             if bad_media {
                 sequence.send(Event::Failed(Error::new("media beyond the end of the prompt")));
@@ -1122,7 +1159,81 @@ impl Engine {
         }
         sequence.names.clear();
         sequence.cached = 0;
+        sequence.proposal.clear();
+        if self.speculation.is_some() && sequence.speculate > 0 {
+            self.gone.push(sequence.id);
+        }
         sequence
+    }
+
+    /// Whether the batcher checks proposed tokens at all: not with a logits hook, which sees
+    /// every token before the next is picked, nor for a model with per-sequence state that does
+    /// not keep it inside a span (the state after the last accepted token would be lost).
+    fn speculating(&self) -> bool {
+        self.speculation.is_some() && self.hook.is_none() && (!self.has_state || self.keeps_inside)
+    }
+
+    /// Asks the proposer for the next tokens of the decoding sequences whose requests allow it,
+    /// and keeps what it gives in [`Sequence::proposal`] for the step being planned: per
+    /// sequence no more than its request, [`Speculation::max_tokens`] and its `max_tokens` leave,
+    /// and over all no more than [`Speculation::step_tokens`], the most urgent first and those
+    /// of one priority in turn.
+    fn propose(&mut self, cx: &mut Cx<'_>) -> Result<()> {
+        let speculating = self.speculating();
+        let steps = self.stats.steps as usize;
+        let Engine { speculation, running, gone, .. } = self;
+        let Some(speculation) = speculation.as_mut() else { return Ok(()) };
+        if !gone.is_empty() {
+            speculation.proposer.ended(cx, gone);
+            gone.clear();
+        }
+        if !speculating {
+            return Ok(());
+        }
+        // the order of `plan`: most urgent first, then as they came
+        running.sort_by_key(|s| (s.priority.line(), s.id));
+        let mut asking: Vec<(usize, usize)> = Vec::new();
+        for (i, s) in running.iter().enumerate() {
+            // the last token a request may get is read by no step: one fewer than what is left
+            let left = (s.max_tokens as usize).saturating_sub(s.generated + 1);
+            let most = (s.speculate as usize).min(speculation.max_tokens).min(speculation.step_tokens).min(left);
+            if s.decoding() && s.slot.is_some() && most > 0 {
+                asking.push((i, most));
+            }
+        }
+        if asking.is_empty() {
+            return Ok(());
+        }
+        // those of one priority in turn: each run of them starts one further at every step
+        let mut start = 0;
+        while start < asking.len() {
+            let line = running[asking[start].0].priority.line();
+            let run = asking[start..].iter().take_while(|&&(i, _)| running[i].priority.line() == line).count();
+            asking[start..start + run].rotate_left(steps % run);
+            start += run;
+        }
+        let proposals = {
+            let asks: Vec<Ask<'_>> = asking
+                .iter()
+                .map(|&(i, most)| {
+                    let s = &running[i];
+                    Ask { request: s.id, tokens: &s.tokens, prompt: s.tokens.len() - s.generated, most }
+                })
+                .collect();
+            match speculation.proposer.propose(cx, &asks) {
+                Ok(proposals) => proposals,
+                Err(error) if error.is_cancelled() => return Err(error),
+                // a step without proposed tokens
+                Err(_) => return Ok(()),
+            }
+        };
+        let mut left = speculation.step_tokens;
+        for (&(i, most), mut proposal) in asking.iter().zip(proposals) {
+            proposal.truncate(most.min(left));
+            left -= proposal.len();
+            running[i].proposal = proposal;
+        }
+        Ok(())
     }
 
     /// Moves waiting requests into the running set, most urgent first, as far as there are slots.
@@ -1652,15 +1763,28 @@ impl Engine {
             if self.running[i].decoding() {
                 match self.reserve(i, 1)? {
                     Reserved::Yes => {
+                        // the proposed tokens it has blocks for, without anyone being preempted
+                        let proposed = match self.running[i].proposal.len() {
+                            0 => 0,
+                            proposed => self.reserve_proposed(i, proposed)?,
+                        };
                         // no snapshots under a limit smaller than one
                         let snapshots = self.has_state && self.most_snapshots() > 0;
+                        let has_state = self.has_state;
                         let s = &mut self.running[i];
-                        if snapshots && s.ends_block(0, self.block_size as usize) {
+                        s.proposal.truncate(proposed);
+                        if proposed > 0 {
+                            // the state after each token: the one after the last accepted token
+                            // is the sequence's, and one at the end of a block is a snapshot
+                            if has_state {
+                                s.keep_at = (s.cached + 1..=s.cached + proposed).collect();
+                            }
+                        } else if snapshots && s.ends_block(0, self.block_size as usize) {
                             s.snapshot_at = Some(s.cached + 1);
                         }
-                        pieces.push(Piece { sequence: i, tokens: 1 })
+                        pieces.push(Piece { sequence: i, tokens: 1 + proposed })
                     }
-                    Reserved::No => {}
+                    Reserved::No => self.running[i].proposal.clear(),
                     Reserved::Preempted(index) => {
                         pieces.retain(|p| p.sequence != index);
                         // indices after the removed one moved down
@@ -1678,7 +1802,10 @@ impl Engine {
             }
             i += 1;
         }
-        let decoding = pieces.len();
+        // those that read one token first, then those with proposed tokens, the fewest first:
+        // spans of one length next to each other
+        pieces.sort_by_key(|p| p.tokens);
+        let decoding: usize = pieces.iter().map(|p| p.tokens).sum();
         // one request, reading its prompt, and nothing else: nobody waits for the step's end.
         // Not for its first piece: those that arrive with it are not here yet
         self.lone_step = self.alone.is_some()
@@ -1892,6 +2019,28 @@ impl Engine {
         Ok(Reserved::Yes)
     }
 
+    /// Blocks for up to `proposed` more positions of running sequence `index` after the one its
+    /// last token takes: free or cached blocks, or pools made larger, but nobody is preempted
+    /// and nothing is waited for. Returns how many of the positions have a block.
+    fn reserve_proposed(&mut self, index: usize, proposed: usize) -> Result<usize> {
+        let size = self.block_size as usize;
+        let end = self.running[index].cached + 1 + proposed;
+        let needed = end.div_ceil(size);
+        while self.running[index].table.len() < needed {
+            let missing = needed - self.running[index].table.len();
+            self.make_room(missing)?;
+            if let Some(block) = self.cache.allocate() {
+                self.running[index].table.push(block);
+                continue;
+            }
+            if !matches!(self.grow(missing as u32, Level::Cached)?, Growth::Grown) {
+                break;
+            }
+        }
+        let held = self.running[index].table.len() * size;
+        Ok(proposed - end.saturating_sub(held).min(proposed))
+    }
+
     fn preempt(&mut self, index: usize) {
         let sequence = self.running.remove(index);
         let sequence = self.let_go(sequence);
@@ -1900,9 +2049,10 @@ impl Engine {
     }
 
     /// Builds the step's batch or batches, runs the model and picks the tokens. Returns a token per
-    /// sampling piece, in the order of `pieces`.
-    fn run<M: BatchModel>(&mut self, model: &M, cx: &mut Cx<'_>, pieces: &[Piece]) -> Result<Vec<u32>> {
-        let decoding = pieces.iter().take_while(|p| p.tokens == 1 && self.running[p.sequence].decoding()).count();
+    /// sampling piece, in the order of `pieces`, and one per token of a piece with proposed
+    /// tokens; and the states the model kept inside those pieces, by slot and position.
+    fn run<M: BatchModel>(&mut self, model: &M, cx: &mut Cx<'_>, pieces: &[Piece]) -> Result<(Vec<u32>, Vec<Kept>)> {
+        let decoding = pieces.iter().take_while(|p| self.running[p.sequence].decoding()).count();
         let groups: Vec<&[Piece]> = match self.mixed || decoding == 0 || decoding == pieces.len() {
             true => vec![pieces],
             false => vec![&pieces[..decoding], &pieces[decoding..]],
@@ -1921,11 +2071,16 @@ impl Engine {
             }
             logits.push(out);
         }
-        let samples: Vec<usize> = pieces
-            .iter()
-            .filter(|p| self.running[p.sequence].cached + p.tokens == self.running[p.sequence].tokens.len())
-            .map(|p| p.sequence)
-            .collect();
+        // the rows of the logits: the sequence of each, and how many proposed tokens it comes after
+        let mut samples: Vec<(usize, usize)> = Vec::new();
+        for piece in pieces {
+            let s = &self.running[piece.sequence];
+            if s.decoding() && piece.tokens > 1 {
+                samples.extend((0..piece.tokens).map(|after| (piece.sequence, after)));
+            } else if s.cached + piece.tokens == s.tokens.len() {
+                samples.push((piece.sequence, 0));
+            }
+        }
         // snapshots of state taken in the same evaluation as the step that makes them: those the
         // model kept inside the pieces, and those at the end of a piece; no more than the snapshot
         // limit holds, which would be given back at the end of the step
@@ -1940,10 +2095,17 @@ impl Engine {
             }
         }
         let mut snapshots = Vec::new();
+        let mut kept: Vec<Kept> = Vec::new();
         for (slot, at, state) in self.cache.take_kept()? {
-            let index = pieces.iter().map(|p| p.sequence).find(|&i| self.running[i].slot == Some(slot));
-            if let Some(index) = index.filter(|&i| self.running[i].keep_at.contains(&at)) {
-                snapshots.push((index, at, state));
+            let Some(piece) = pieces.iter().find(|p| self.running[p.sequence].slot == Some(slot)) else { continue };
+            let s = &self.running[piece.sequence];
+            if !s.keep_at.contains(&at) {
+                continue;
+            }
+            match s.decoding() && piece.tokens > 1 {
+                // which of them is of use is known with the tokens
+                true => kept.push((slot, at, state)),
+                false => snapshots.push((piece.sequence, at, state)),
             }
         }
         // of those kept inside the pieces, the last ones the limit has room for
@@ -1961,15 +2123,33 @@ impl Engine {
             if let Some(hook) = self.hook.as_mut() {
                 let rows: Vec<HookRow> = samples
                     .iter()
-                    .map(|&i| HookRow { request: self.running[i].id, generated: self.running[i].generated })
+                    .map(|&(i, after)| HookRow {
+                        request: self.running[i].id,
+                        generated: self.running[i].generated + after,
+                    })
                     .collect();
                 logits = hook.logits(&rows, logits)?;
             }
+            // a row after proposed tokens is picked as if they were the sequence's: the same
+            // index for the draw, and for the penalties the tokens seen with them
+            let seen: Vec<Option<Vec<u32>>> = samples
+                .iter()
+                .map(|&(i, after)| {
+                    let s = &self.running[i];
+                    let penalties = s.sampling.repetition_penalty.is_some() || s.sampling.presence_penalty.is_some();
+                    (after > 0 && penalties).then(|| [&s.tokens[..], &s.proposal[..after]].concat())
+                })
+                .collect();
             let rows: Vec<Row<'_>> = samples
                 .iter()
-                .map(|&i| {
+                .zip(&seen)
+                .map(|(&(i, after), seen)| {
                     let s = &self.running[i];
-                    Row { sampling: &s.sampling, index: s.tokens.len() as u64, seen: &s.tokens }
+                    Row {
+                        sampling: &s.sampling,
+                        index: (s.tokens.len() + after) as u64,
+                        seen: seen.as_deref().unwrap_or(&s.tokens),
+                    }
                 })
                 .collect();
             sampled = Some(sample(&logits, &rows)?);
@@ -1982,8 +2162,8 @@ impl Engine {
             self.keep_snapshot(index, at, state);
         }
         match sampled {
-            Some(tokens) => tokens.to_vec::<u32>(),
-            None => Ok(Vec::new()),
+            Some(tokens) => Ok((tokens.to_vec::<u32>()?, kept)),
+            None => Ok((Vec::new(), kept)),
         }
     }
 
@@ -2055,15 +2235,28 @@ impl Engine {
                 let part = rows.range(0, (from - start) as i32..(to - start) as i32)?;
                 embeddings.push((from - range.start, part));
             }
+            // a decoding sequence's last token and the tokens proposed after it
+            let proposed = s.decoding() && piece.tokens > 1;
+            let read: Vec<u32>;
+            let tokens = match proposed {
+                true => {
+                    read = [&s.tokens[s.cached..], &s.proposal[..piece.tokens - 1]].concat();
+                    &read[..]
+                }
+                false => &s.tokens[range.clone()],
+            };
             batch.push(BatchSequence {
-                tokens: &s.tokens[range.clone()],
+                tokens,
                 position: s.cached as i32,
                 table: &s.table,
                 slot: s.slot.ok_or_else(|| Error::new("a running sequence without a slot"))?,
                 fresh: s.fresh,
-                sample: range.end == s.tokens.len(),
+                sample: proposed || range.end == s.tokens.len(),
                 bidirectional: &bidirectional,
             })?;
+            if proposed {
+                batch.sample_every(batch.spans().len() - 1)?;
+            }
             if !s.keep_at.is_empty() {
                 let after: Vec<usize> = s.keep_at.iter().map(|&at| at - s.cached).collect();
                 batch.keep_state(batch.spans().len() - 1, &after)?;
@@ -2162,6 +2355,10 @@ impl Engine {
         if !self.waiting.is_empty() || self.hook.is_some() || self.running.len() != ahead.ids.len() {
             return Ok(None);
         }
+        // a proposer is asked with the tokens of the step before, once they are read
+        if self.speculating() && self.running.iter().any(|s| s.speculate > 0) {
+            return Ok(None);
+        }
         if !self.loading.is_empty() || self.asked.request.lock().unwrap_or_else(PoisonError::into_inner).is_some() {
             // prefixes read from the disk to install, or memory to give back, first
             return Ok(None);
@@ -2220,26 +2417,72 @@ impl Engine {
                 self.keep_snapshot(index, at, state);
             }
         }
-        self.finish_step(&pieces, &tokens)
+        self.finish_step(&pieces, &tokens, Vec::new())
     }
 
     /// After the step: positions counted, full blocks named, tokens handed out, finished sequences
-    /// let go of.
-    fn finish_step(&mut self, pieces: &[Piece], tokens: &[u32]) -> Result<()> {
+    /// let go of. A piece with proposed tokens has a token per token it read: the sequence gets
+    /// them up to and including the first that is not the proposed token after it, and only the
+    /// positions of the tokens it got stay in its cache; `kept` has the states the model kept
+    /// inside such pieces.
+    fn finish_step(&mut self, pieces: &[Piece], tokens: &[u32], kept: Vec<Kept>) -> Result<()> {
         let size = self.block_size as usize;
         let mut tokens = tokens.iter();
-        let mut ended = Vec::new();
+        let mut ended: Vec<(usize, std::result::Result<Finish, Error>)> = Vec::new();
+        // snapshots at block ends among accepted positions, and whether a state was put back
+        let mut snapshots: Vec<(usize, usize, Vec<Array>)> = Vec::new();
+        let mut restored = false;
         for piece in pieces {
             let index = piece.sequence;
-            let samples = self.running[index].cached + piece.tokens == self.running[index].tokens.len();
-            {
-                let s = &mut self.running[index];
-                s.cached += piece.tokens;
-                s.fresh = false;
-                s.read = true;
-                s.snapshot_at = None;
-                s.keep_at.clear();
+            let s = &self.running[index];
+            let proposed = match s.decoding() && piece.tokens > 1 {
+                true => piece.tokens - 1,
+                false => 0,
+            };
+            let samples = proposed > 0 || s.cached + piece.tokens == s.tokens.len();
+            // what the sequence gets
+            let mut out: Vec<u32> = Vec::new();
+            if samples {
+                let picked: Vec<u32> = tokens.by_ref().take(1 + proposed).copied().collect();
+                if picked.len() != 1 + proposed {
+                    return Err(Error::new("fewer tokens than sampling sequences"));
+                }
+                let accepted = (0..proposed).take_while(|&i| picked[i] == s.proposal[i]).count();
+                out.extend(&picked[..=accepted]);
+                if proposed > 0 {
+                    self.stats.verified += 1;
+                    self.stats.proposed += proposed as u64;
+                    self.stats.accepted += accepted as u64;
+                }
             }
+            let s = &mut self.running[index];
+            let before = s.cached;
+            let mut finish = None;
+            let mut handed = 0;
+            for &token in &out {
+                s.tokens.push(token);
+                s.generated += 1;
+                handed += 1;
+                s.send(Event::Token(token));
+                let generated = &s.tokens[s.tokens.len() - s.generated..];
+                if s.stop.iter().any(|stop| !stop.is_empty() && generated.ends_with(stop)) {
+                    finish = Some(Finish::Stop);
+                } else if s.generated >= s.max_tokens as usize {
+                    finish = Some(Finish::Length);
+                }
+                if finish.is_some() {
+                    break;
+                }
+            }
+            // of proposed tokens, the positions of those handed out stay: the last token handed
+            // out is the one the next step reads
+            let read = if proposed > 0 { handed } else { piece.tokens };
+            s.cached += read;
+            s.fresh = false;
+            s.read = true;
+            s.snapshot_at = None;
+            s.keep_at.clear();
+            s.proposal.clear();
             // name the blocks that are full now
             loop {
                 let s = &self.running[index];
@@ -2254,27 +2497,65 @@ impl Engine {
                 }
                 self.running[index].names.push(name);
             }
-            if !samples {
+            if let Some(finish) = &finish {
+                ended.push((index, Ok(finish.clone())));
+            }
+            if proposed == 0 || !self.has_state {
                 continue;
             }
-            let token = *tokens.next().ok_or_else(|| Error::new("fewer tokens than sampling sequences"))?;
-            let s = &mut self.running[index];
-            s.tokens.push(token);
-            s.generated += 1;
-            s.send(Event::Token(token));
-            let generated = &s.tokens[s.tokens.len() - s.generated..];
-            if s.stop.iter().any(|stop| !stop.is_empty() && generated.ends_with(stop)) {
-                ended.push((index, Finish::Stop));
-            } else if s.generated >= s.max_tokens as usize {
-                ended.push((index, Finish::Length));
+            // the state as it was after the last token that stays: the step's own after all of
+            // them, or one the model kept inside the span
+            let Some(slot) = self.running[index].slot else { continue };
+            let at = before + read;
+            let state_at = |engine: &Engine, at: usize| -> Result<Vec<Array>> {
+                match at == before + piece.tokens {
+                    true => engine.cache.read_state(slot),
+                    false => kept
+                        .iter()
+                        .find(|k| k.0 == slot && k.1 == at)
+                        .map(|k| k.2.clone())
+                        .ok_or_else(|| Error::new(format!("the model kept no state at position {at} of a span"))),
+                }
+            };
+            // a snapshot at the last end of a block among the positions that stay
+            let block_end = at / size * size;
+            let snapshot = match block_end > before && self.most_snapshots() > 0 {
+                true => state_at(self, block_end).map(Some),
+                false => Ok(None),
+            };
+            let put_back = match read < piece.tokens && finish.is_none() {
+                true => state_at(self, at).and_then(|state| self.cache.write_state(slot, &state)).map(|_| true),
+                false => Ok(false),
+            };
+            match (snapshot, put_back) {
+                (Ok(snapshot), Ok(put_back)) => {
+                    restored |= put_back;
+                    snapshots.extend(snapshot.map(|state| (index, block_end, state)));
+                }
+                (Err(error), _) | (_, Err(error)) => {
+                    ended.retain(|(ended, _)| *ended != index);
+                    ended.push((index, Err(error)));
+                }
             }
+        }
+        drop(kept);
+        if restored || !snapshots.is_empty() {
+            let mut arrays = self.cache.state_arrays();
+            arrays.extend(snapshots.iter().flat_map(|(_, _, state)| state.iter()));
+            eval_all(&arrays)?;
+        }
+        for (index, at, state) in snapshots {
+            self.keep_snapshot(index, at, state);
         }
         // from the back, so the indices stay right
         ended.sort_by_key(|&(index, _)| std::cmp::Reverse(index));
         for (index, finish) in ended {
             let sequence = self.running.remove(index);
             let sequence = self.let_go(sequence);
-            sequence.send(Event::End(finish));
+            sequence.send(match finish {
+                Ok(finish) => Event::End(finish),
+                Err(error) => Event::Failed(error),
+            });
         }
         self.prune_snapshots();
         self.trim()
