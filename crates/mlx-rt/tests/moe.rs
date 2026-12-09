@@ -327,6 +327,123 @@ fn a_switch_linear_loads_from_a_checkpoint_and_checks_its_packing() {
     assert!(SwitchLinear::load(&params.sub("dense")).unwrap_err().message().contains("[experts, outputs, inputs]"));
 }
 
+/// The arrays a case of the `moe_layouts` group stores under `<case>.<part>.`, by their names in
+/// the checkpoint.
+fn part(case: &Case<'_>, part: &str) -> HashMap<String, Array> {
+    let prefix = format!("{}.{part}.", case.name);
+    let arrays = &case.reference.arrays;
+    arrays.iter().filter_map(|(k, v)| Some((k.strip_prefix(&prefix)?.to_string(), v.clone()))).collect()
+}
+
+/// How a case of the `moe_layouts` group packs its layers.
+fn declared(case: &Case<'_>) -> QuantizationConfig {
+    match case.params.get("mode").and_then(Value::as_str) {
+        Some("mxfp4") => QuantizationConfig::uniform(Quantization::Mxfp4),
+        _ => match case.params.get("bits").and_then(Value::as_i64) {
+            Some(bits) => QuantizationConfig::uniform(Quantization::Affine {
+                group_size: case.int("group_size"),
+                bits: bits as i32,
+            }),
+            None => QuantizationConfig::none(),
+        },
+    }
+}
+
+/// Requires the arrays of `layer` to be the ones mlx-lm stacked for `proj`, bit for bit.
+fn assert_stacked(case: &Case<'_>, proj: &str, layer: &SwitchLinear) {
+    use mlx_rt::Parameters;
+    let stacked = part(case, "stacked");
+    let mut names = Vec::new();
+    layer.parameters(&mut |name, array| {
+        let expected = &stacked[&format!("{proj}.{name}")];
+        assert_eq!(array.shape(), expected.shape(), "{}: {proj}.{name}", case.name);
+        assert_eq!(array.dtype(), expected.dtype(), "{}: {proj}.{name}", case.name);
+        assert!(array.array_equal(expected, false).unwrap().item::<bool>().unwrap(), "{}: {proj}.{name}", case.name);
+        names.push(format!("{proj}.{name}"));
+    });
+    let of_proj = stacked.keys().filter(|k| k.starts_with(&format!("{proj}."))).count();
+    assert_eq!(names.len(), of_proj, "{}: {names:?}", case.name);
+}
+
+/// Checkpoints that store every expert as a layer of its own, as conversions of Mixtral made
+/// before mlx-lm kept the experts stacked do: plain, packed in 4 bits, packed as mxfp4, and plain
+/// with a bias per expert. The stacks are the ones mlx-lm's own loading builds, and the layer
+/// gives the output of mlx-lm's `SwitchGLU` on them.
+#[test]
+fn experts_stored_one_layer_each_are_stacked_as_mlx_lm_stacks_them() {
+    let reference = Reference::load("moe_layouts");
+    assert_eq!(reference.listing["mlx_version"].as_str().unwrap(), version().unwrap());
+    let mut seen = Vec::new();
+    for case in reference.cases("per_expert") {
+        let count = case.int("experts");
+        let params = Params::new(part(&case, "file")).with_quantization(declared(&case));
+        let load = |proj: &str| {
+            let name = case.params["projections"][proj].as_str().unwrap();
+            let experts: Vec<Params> = (0..count).map(|e| params.sub("experts").sub(e).sub(name)).collect();
+            let layer = SwitchLinear::load_each(&experts).unwrap();
+            assert_eq!(layer.experts(), count);
+            assert_stacked(&case, proj, &layer);
+            layer
+        };
+        let (gate, up, down) = (load("gate_proj"), load("up_proj"), load("down_proj"));
+        params.finish().unwrap();
+        let out = switch_glu(&gate, &up, &down, case.array("x"), case.array("experts"));
+        case.compare("output", &out.astype(Dtype::Float32).unwrap(), PRODUCTS);
+        seen.push((case.name.to_string(), gate.quantization()));
+    }
+    seen.sort_by(|a, b| a.0.cmp(&b.0));
+    let affine = Quantization::Affine { group_size: 64, bits: 4 };
+    assert_eq!(
+        seen,
+        [
+            ("per_expert_bias".to_string(), None),
+            ("per_expert_mxfp4".to_string(), Some(Quantization::Mxfp4)),
+            ("per_expert_plain".to_string(), None),
+            ("per_expert_q4".to_string(), Some(affine)),
+        ]
+    );
+}
+
+/// Experts that cannot be one stack are refused by name: packed differently from one another,
+/// of different shapes, some with a bias and some without, or already a stack.
+#[test]
+fn experts_that_differ_are_not_stacked() {
+    let w = |outs: i32, seed: u32| small(&[outs, 64], seed, 6, Dtype::Float32);
+    let packed = |arrays: &mut HashMap<String, Array>, path: &str, scheme: Quantization, seed: u32| {
+        let (weight, scales, biases) = mlx_rt::quantize(&w(8, seed), scheme).unwrap();
+        arrays.insert(format!("{path}.weight"), weight);
+        arrays.insert(format!("{path}.scales"), scales);
+        arrays.extend(biases.map(|biases| (format!("{path}.biases"), biases)));
+    };
+    let (four, eight) =
+        (Quantization::Affine { group_size: 64, bits: 4 }, Quantization::Affine { group_size: 64, bits: 8 });
+    let mut arrays = HashMap::new();
+    packed(&mut arrays, "mixed.0.up", four, 1);
+    packed(&mut arrays, "mixed.1.up", eight, 2);
+    packed(&mut arrays, "half.0.up", four, 3);
+    arrays.insert("half.1.up.weight".to_string(), w(8, 4));
+    arrays.insert("shapes.0.up.weight".to_string(), w(8, 5));
+    arrays.insert("shapes.1.up.weight".to_string(), w(4, 6));
+    arrays.insert("bias.0.up.weight".to_string(), w(8, 7));
+    arrays.insert("bias.1.up.weight".to_string(), w(8, 8));
+    arrays.insert("bias.1.up.bias".to_string(), Array::zeros(&[8], Dtype::Float32).unwrap());
+    arrays.insert("stack.0.up.weight".to_string(), Array::zeros(&[2, 8, 64], Dtype::Float32).unwrap());
+    let config = QuantizationConfig::uniform(four).with_layer("mixed.1.up", eight);
+    let params = Params::new(arrays).with_quantization(config);
+    let refused = |name: &str, count: i32| {
+        let experts: Vec<Params> = (0..count).map(|e| params.sub(name).sub(e).sub("up")).collect();
+        SwitchLinear::load_each(&experts).unwrap_err().message().to_string()
+    };
+    let mixed = refused("mixed", 2);
+    assert!(mixed.contains("mixed.1.up is packed as Affine { group_size: 64, bits: 8 }, unlike mixed.0.up"), "{mixed}");
+    assert!(refused("half", 2).contains("half.1.up is plain, unlike half.0.up"));
+    assert!(refused("shapes", 2).contains("shapes.1.up has a weight of shape [4, 64], unlike shapes.0.up"));
+    assert!(refused("bias", 2).contains("bias.1.up has a bias, unlike bias.0.up"));
+    assert!(refused("stack", 1).contains("stack.0.up.weight has shape [2, 8, 64], not [outputs, inputs]"));
+    assert!(refused("missing", 1).contains("the checkpoint has no array named missing.0.up.weight"));
+    assert!(SwitchLinear::load_each(&[]).is_err());
+}
+
 /// A mixture-of-experts block as checkpoints have it: a plain router, a stack of quantized
 /// experts, and a shared expert behind a gate. mlx-lm's `Qwen2MoeSparseMoeBlock`, written with
 /// the helpers.

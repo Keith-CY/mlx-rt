@@ -1618,6 +1618,75 @@ def moe_block():
                  experts=inds.astype(mx.uint32), weights=scores, output=out)
 
 
+def moe_layouts():
+    """Experts as checkpoints store them when not as one stack per projection, and what mlx-lm
+    makes of them when it loads the checkpoint.
+
+    One layer each, as its checkpoint names the arrays, under `<case>.file.`; the stacks mlx-lm
+    builds from them under `<case>.stacked.`; and the output of mlx-lm's `SwitchGLU` with those
+    stacks, computed on the CPU as in `moe`.
+    """
+    import types
+    import mlx.nn as nn
+    from mlx_lm.models import mixtral
+    from mlx_lm.models.switch_layers import SwitchGLU
+
+    cpu = mx.cpu
+    experts, hidden, inner, tokens = 8, 64, 128, 40
+
+    def run(name, layout, layer, file, stacked, **params):
+        x = normal((tokens, hidden))
+        inds = mx.random.randint(0, experts, (tokens, 2), key=mx.random.key(next(seeds))).astype(mx.uint32)
+        with mx.stream(cpu):
+            out = layer(x, inds)
+        roles = {f"file.{k}": v for k, v in file.items()} | {f"stacked.{k}": v for k, v in stacked.items()}
+        case(name, layout, "float32", {"experts": experts, **params}, x=x, experts=inds, output=out, **roles)
+
+    def glu(stacked, bias=False):
+        layer = SwitchGLU(hidden, inner, experts, bias=bias)
+        if any(k.endswith(".scales") for k in stacked):
+            how = {"group_size": 64, "bits": 4, "mode": "mxfp4" if not any(k.endswith(".biases") for k in stacked) else "affine"}
+            if how["mode"] == "mxfp4":
+                how["group_size"] = 32
+            nn.quantize(layer, **how)
+        layer.load_weights(list(stacked.items()), strict=True)
+        return layer
+
+    # One linear layer per expert, as conversions of Mixtral made before mlx-lm kept the experts
+    # stacked name them: plain in float16, packed in 4 bits, and packed as mxfp4. mlx-lm's Mixtral
+    # stacks them when it loads the checkpoint (`Model.sanitize`).
+    model = types.SimpleNamespace(args=types.SimpleNamespace(
+        tie_word_embeddings=False, num_hidden_layers=1, num_local_experts=experts))
+    for label, how in (("plain", None), ("q4", {"group_size": 64, "bits": 4}),
+                       ("mxfp4", {"group_size": 32, "bits": 4, "mode": "mxfp4"})):
+        file = {}
+        for e in range(experts):
+            for proj, (outs, ins) in (("w1", (inner, hidden)), ("w2", (hidden, inner)), ("w3", (inner, hidden))):
+                linear = nn.Linear(ins, outs, bias=False)
+                linear.weight = normal((outs, ins), mx.float16) * 0.25
+                if how:
+                    linear = nn.QuantizedLinear.from_linear(linear, **how)
+                for key, value in linear.parameters().items():
+                    file[f"experts.{e}.{proj}.{key}"] = value
+        sanitized = mixtral.Model.sanitize(
+            model, {f"model.layers.0.block_sparse_moe.{k}": v for k, v in file.items()})
+        stacked = {k.removeprefix("model.layers.0.block_sparse_moe.switch_mlp."): v for k, v in sanitized.items()}
+        assert len(stacked) == 3 * len(linear.parameters()), sorted(stacked)
+        run(f"per_expert_{label}", "per_expert", glu(stacked), file, stacked,
+            projections={"gate_proj": "w1", "down_proj": "w2", "up_proj": "w3"}, **(how or {}))
+
+    # the same with a bias vector for each expert's layers, stacked as the weights are
+    file, stacked = {}, {}
+    for proj, (outs, ins) in (("gate_proj", (inner, hidden)), ("down_proj", (hidden, inner)), ("up_proj", (inner, hidden))):
+        for e in range(experts):
+            file[f"experts.{e}.{proj}.weight"] = normal((outs, ins)) * 0.25
+            file[f"experts.{e}.{proj}.bias"] = normal((outs,))
+        for key in ("weight", "bias"):
+            stacked[f"{proj}.{key}"] = mx.stack([file[f"experts.{e}.{proj}.{key}"] for e in range(experts)])
+    run("per_expert_bias", "per_expert", glu(stacked, bias=True), file, stacked,
+        projections={p: p for p in ("gate_proj", "down_proj", "up_proj")})
+
+
 GROUPS = {
     "reference": [attention, norms, rope, softmax, quantized, gated_delta],
     "kernels": [metal_kernels],
@@ -1631,6 +1700,7 @@ GROUPS = {
     "functions": [functions],
     "quant": [quant],
     "moe_block": [moe_block],
+    "moe_layouts": [moe_layouts],
 }
 
 
