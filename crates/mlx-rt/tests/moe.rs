@@ -416,7 +416,9 @@ fn fused_gate_and_up_projections_are_halved_with_split() {
     for case in reference.cases("fused") {
         let params = Params::new(part(&case, "file")).sub("experts");
         let (halves, down) = match case.name {
-            "fused_rows" => (params.take("gate_up_proj").unwrap().split(2, -2).unwrap(), params.take("down_proj").unwrap()),
+            "fused_rows" => {
+                (params.take("gate_up_proj").unwrap().split(2, -2).unwrap(), params.take("down_proj").unwrap())
+            }
             "fused_columns" => {
                 let halves = params.take("gate_up_proj").unwrap().split(2, -1).unwrap();
                 let halves = halves.iter().map(|half| half.swap_axes(1, 2).unwrap()).collect();
