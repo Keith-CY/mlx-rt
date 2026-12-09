@@ -163,10 +163,10 @@ def level(args):
 def table(args):
     rows = []
     for path in sorted(Path(args.directory).glob("*_c*.json")):
-        if path.name.endswith("_memory.json"):
+        data = json.loads(path.read_text())
+        if "concurrency_results" not in data:
             continue
         name, split, concurrency = path.stem.rsplit("_", 2)
-        data = json.loads(path.read_text())
         memory = Path(str(path)[: -len(".json")] + "_memory.json")
         peak = json.loads(memory.read_text())["peak_footprint_bytes"] if memory.exists() else None
         for result in data["concurrency_results"]:
