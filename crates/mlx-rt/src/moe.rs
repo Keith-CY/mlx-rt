@@ -70,8 +70,8 @@ pub fn top_k_route(scores: &Array, k: i32, normalize: bool) -> Result<Routing> {
 
 /// The (token, expert) pairs of a routing in the order of their experts, as mlx-lm sorts them
 /// when a call has many tokens (a prompt chunk): with the pairs of each expert next to each other,
-/// [`gather_mm`] and [`gather_qmm`](crate::gather_qmm) with `sorted_indices` read each expert's weights once. For a
-/// decode step it is not worth it.
+/// [`gather_mm`] and [`gather_qmm`](crate::gather_qmm) with `sorted_indices` read each expert's
+/// weights once. For a decode step it is not worth it.
 #[derive(Debug)]
 pub struct Sorted {
     /// `[pairs]`, uint32: the position of each sorted pair among the flattened pairs
@@ -183,7 +183,8 @@ impl SwitchLinear {
     /// # use mlx_rt::{Params, Result};
     /// # fn load(layer: &Params) -> Result<SwitchLinear> {
     /// // model.layers.3.block_sparse_moe.experts.{0..8}.w1.{weight,scales,biases}
-    /// let experts: Vec<Params> = (0..8).map(|e| layer.sub("block_sparse_moe.experts").sub(e).sub("w1")).collect();
+    /// let moe = layer.sub("block_sparse_moe.experts");
+    /// let experts: Vec<Params> = (0..8).map(|e| moe.sub(e).sub("w1")).collect();
     /// SwitchLinear::load_each(&experts)
     /// # }
     /// ```

@@ -1132,8 +1132,8 @@ the gated delta recurrence. This milestone has five parts.
     a stack with the gate and up projections in one array, by rows and by columns, halved into
     mlx-lm's stacks; an nvfp4 stack with a scale per expert as mlx-lm's `quantize_model` writes
     it, config entry included, against the plain layer of the unpacked matrices on the CPU
-    (within 9.2e-5 on outputs of up to hundreds; equal to mlx-lm's own output on the GPU of an
-    Apple M3 Ultra, and 1e11 away without the scales). Not done: no checkpoint of the survey was
+    (within 9.2e-5 on outputs of up to 172; equal to mlx-lm's own output on the GPU of an Apple
+    M3 Ultra, and 6.6e11 away without the scales). Not done: no checkpoint of the survey was
     loaded, so "reads" rests on the headers and on these small layers; the five repositories
     that need an account and one whose headers are not JSON were not read.
 
