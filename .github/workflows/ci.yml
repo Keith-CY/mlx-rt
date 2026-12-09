@@ -381,8 +381,9 @@ jobs:
   # GPU is a paravirtual Metal device, so this shows what each system's Metal accepts, not what a
   # GPU's driver does. macOS 14 is not here: GitHub retired its image in November 2026.
   #
-  # Each also times a kernel compiled at run time, in a first process and in later ones
-  # (tools/kernel_cache.sh): the machine is new, so Metal's cache starts empty.
+  # Each also times a kernel compiled at run time, in a first process and in later ones, from
+  # the same directory and from others (tools/kernel_cache.sh): the machine is new, so Metal's
+  # cache starts empty. The times go to the job summary; nothing is asserted about them.
   systems:
     name: built for 14.0, on ${{ matrix.os }}
     needs: [check, size]
@@ -419,7 +420,9 @@ jobs:
 
       - name: A kernel compiled at run time, by process
         run: |
-          tools/kernel_cache.sh "$RUNNER_TEMP/systems/kernel_cache_bench" "" 2 2>&1 | tee "$RUNNER_TEMP/kernels.txt"
+          xcrun swiftc -O tools/metal_stages.swift -o "$RUNNER_TEMP/metal_stages"
+          tools/kernel_cache.sh "$RUNNER_TEMP/systems/kernel_cache_bench" "" 2 "$RUNNER_TEMP/metal_stages" 2>&1 \
+            | tee "$RUNNER_TEMP/kernels.txt"
           {
             echo "### Built for macOS 14.0, on ${{ matrix.os }} ($(sw_vers -productVersion))"
             echo '```'
