@@ -748,23 +748,43 @@ GATE_IMAGES = [
 ]
 
 
-def parted(reference, answer, logprobs):
+def piece_text(model):
+    """What a token named in a server's log probabilities reads as. mlx-lm names a token as the
+    vocabulary writes it ("Ġtide" for " tide"); a name that is not a vocabulary entry is taken as
+    text already."""
+    try:
+        from tokenizers import Tokenizer
+
+        tokenizer = Tokenizer.from_file(str(pathlib.Path(model) / "tokenizer.json"))
+    except Exception:  # no tokenizer to ask: the names as they are
+        return lambda token: token
+
+    def text(token):
+        number = tokenizer.token_to_id(token)
+        return token if number is None else tokenizer.decode([number], skip_special_tokens=False)
+
+    return text
+
+
+def parted(reference, answer, logprobs, text=lambda token: token):
     """Where `answer` leaves the reference's answer, from the reference's log probabilities: the
     token it picked there, and the candidate the other answer goes on with, if it is among them.
-    The difference of two log probabilities is the difference of the two scores."""
-    text = ""
+    The difference of two log probabilities is the difference of the two scores. `text` gives what
+    a token of the log probabilities reads as."""
+    read = ""
     for at, step in enumerate((logprobs or {}).get("content") or []):
-        if not answer.startswith(text + step["token"]):
-            rest = answer[len(text) :]
-            other = next((c for c in step.get("top_logprobs") or [] if c["token"] and rest.startswith(c["token"])), None)
+        if not answer.startswith(read + text(step["token"])):
+            rest = answer[len(read) :]
+            candidates = [(text(c["token"]), c["logprob"]) for c in step.get("top_logprobs") or []]
+            other = max((c for c in candidates if c[0] and rest.startswith(c[0])), key=lambda c: len(c[0]), default=None)
             return {
                 "token": at,
-                "reference": [step["token"], step["logprob"]],
-                "other": other and [other["token"], other["logprob"]],
-                "difference": other and step["logprob"] - other["logprob"],
-                "candidates": [[c["token"], c["logprob"]] for c in step.get("top_logprobs") or []],
+                "reference": [text(step["token"]), step["logprob"]],
+                "other": other and list(other),
+                "difference": other and step["logprob"] - other[1],
+                "candidates": [list(c) for c in candidates],
             }
-        text += step["token"]
+        read += text(step["token"])
     return None
 
 
@@ -808,13 +828,16 @@ def gate(args):
         finally:
             server.stop()
     first = args.server[0]
+    text = piece_text(args.model)
     report = {
         "answers": answers,
         "prompt_tokens": prompt_tokens,
         "equal": {n: answers[n] == answers[first] for n in answers},
         "parted": {
             n: [
-                parted(theirs, ours, lp) if ours != theirs and isinstance(ours, str) and isinstance(theirs, str) else None
+                parted(theirs, ours, lp, text)
+                if ours != theirs and isinstance(ours, str) and isinstance(theirs, str)
+                else None
                 for ours, theirs, lp in zip(answers[n], answers[first], logprobs)
             ]
             for n in answers
