@@ -408,7 +408,7 @@ fn what_the_config_asks_for_and_is_not_read_is_an_error_for_the_layer_that_needs
         r#"{"quantization": {"bits": 0}}"#,
         r#"{"quantization": {"group_size": 64.5}}"#,
         r#"{"quantization": {"mode": 4}}"#,
-        r#"{"quantization": {"bits": 4, "model.head": true}}"#,
+        r#"{"quantization": {"bits": 4, "model.head": 3}}"#,
         r#"{"quantization": {"bits": 4, "model.head": {"bits": -4}}}"#,
     ] {
         let failed = QuantizationConfig::from_config_json(text).unwrap_err();

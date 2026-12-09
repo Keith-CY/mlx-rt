@@ -77,9 +77,7 @@ impl Matrix {
             return Err(wrong(format!("only Nvfp4 has one, and the matrices are packed as {:?}", packing.scheme)));
         }
         if shape.len() < 3 {
-            return Err(wrong(format!(
-                "it is read for a stack of experts only, and the weight has shape {shape:?}"
-            )));
+            return Err(wrong(format!("it is read for a stack of experts only, and the weight has shape {shape:?}")));
         }
         if scale.dtype() != Some(Dtype::Float32) || scale.shape() != shape[..shape.len() - 2] {
             return Err(wrong(format!(

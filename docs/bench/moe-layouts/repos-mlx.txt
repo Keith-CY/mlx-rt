@@ -93,3 +93,11 @@ rapid-mlx/Ling-3.0-tiny-MLX-4bit
 inferencerlabs/Ling-3.1-flash-1019-MLX-Q6
 hermitdave/Ling-3.2-air-MLX-RCO-4.62bpw
 mlx-community/flint-mixed-3-4bit
+mlx-community/Muse-Spark-Open-816B-A42B-4bit
+mlx-community/Muse-Spark-Open-816B-A42B-oQ4e
+staccs/Muse-Spark-Open-816B-A42B-lecore-mlx
+mlx-community/MiniMax-M3-4bit
+mlx-community/MiniMax-M3.1-Flash-Text-4bit
+mlx-community/MiniMax-M3.1-Flash-oQ4e-mtp
+mlx-community/Qwen3.6-35B-A3B-nvfp4
+mlx-community/Qwen3.5-397B-A17B-nvfp4

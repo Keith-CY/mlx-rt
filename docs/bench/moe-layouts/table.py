@@ -1,7 +1,7 @@
 """One row per surveyed repository: how its expert matrices are laid out and packed, and what
 reading them with the library takes.
 
-usage: python3 table.py results.jsonl > table.md
+usage: python3 table.py results.jsonl repos-published.txt > table.md
 
 "What it takes" follows from the layout and from survey.py's check of each layer's arrays against
 the packing config.json declares for it; no weights were loaded."""
@@ -40,6 +40,8 @@ def packings(r, experts):
             continue
         e = p["entry"] or {}
         how = f"{e.get('mode') or 'affine'} {e.get('bits') or '-'}/{e.get('group_size') or '-'}" if p["entry"] else "undeclared"
+        if e.get("global_scale"):
+            how += " with a scale per expert"
         key = (how, p["verdict"])
         out[key] = out.get(key, 0) + p["count"]
     return out
@@ -63,7 +65,9 @@ def takes(r, found, ex, rest):
         return "packed, in a format of the converter's own"
     if "one layer per expert" in found:
         steps.append("`SwitchLinear::load_each`")
-    if "stacked, gate and up in one array" in found:
+    if "stacked, gate and up in one array" in found and "U32" in found["stacked, gate and up in one array"][2]:
+        steps.append("`SwitchLinear::load`, the two projections as one stack whose output the model halves")
+    elif "stacked, gate and up in one array" in found:
         steps.append("`split`, then `SwitchLinear::new`")
     elif "stacked" in found and "one layer per expert" not in found:
         steps.append("`SwitchLinear::load`")
@@ -72,6 +76,7 @@ def takes(r, found, ex, rest):
     return ", ".join(steps)
 
 
+published = set(open(sys.argv[2]).read().split()) if len(sys.argv) > 2 else set()
 rows = []
 for line in open(sys.argv[1]):
     r = json.loads(line)
@@ -81,11 +86,11 @@ for line in open(sys.argv[1]):
     if not found:
         continue
     ex, rest = packings(r, True), packings(r, False)
-    fmt = (r.get("metadata") or {}).get("format") or "-"
+    fmt = "as published" if r["repo"] in published else "MLX conversion"
     layout = "; ".join(f"{k}: `{n}` {s} {d}" for k, (n, s, d) in sorted(found.items()))
     rows.append((kind, f"{r['repo']} @ `{r['revision'][:10]}`", fmt, layout, cell(ex), cell(rest), takes(r, found, ex, rest)))
 
-print("| Architecture | Repository and revision | Format | Expert matrices | Packing of the experts | Packing of the other layers | Reading the experts takes |")
+print("| Architecture | Repository and revision | Kind | Expert matrices | Packing of the experts | Packing of the other layers | Reading the experts takes |")
 print("|---|---|---|---|---|---|---|")
-for row in sorted(rows, key=lambda row: (row[0].lower(), row[2] == "mlx", row[1].lower())):
+for row in sorted(rows, key=lambda row: (row[0].lower(), row[2] != "as published", row[1].lower())):
     print("| " + " | ".join(row) + " |")

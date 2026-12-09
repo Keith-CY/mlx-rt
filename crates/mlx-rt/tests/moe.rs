@@ -455,7 +455,8 @@ fn a_stack_packed_with_a_scale_per_expert_is_read_with_its_scales() {
     let first = &cases[0];
     let config = serde_json::json!({ "quantization": first.params["quantization"] }).to_string();
     assert!(config.contains(r#""global_scale":true"#), "{config}");
-    let file = || Params::new(part(first, "file")).with_quantization(QuantizationConfig::from_config_json(&config).unwrap());
+    let file =
+        || Params::new(part(first, "file")).with_quantization(QuantizationConfig::from_config_json(&config).unwrap());
     let params = file();
     let load = |proj: &str| SwitchLinear::load(&params.sub("experts").sub(proj)).unwrap();
     let (gate, up, down) = (load("gate_proj"), load("up_proj"), load("down_proj"));
@@ -468,8 +469,14 @@ fn a_stack_packed_with_a_scale_per_expert_is_read_with_its_scales() {
     let params = file();
     let bare = |proj: &str| {
         let view = params.sub("experts").sub(proj);
-        SwitchLinear::quantized(view.take("weight").unwrap(), view.take("scales").unwrap(), None, None, Quantization::Nvfp4)
-            .unwrap()
+        SwitchLinear::quantized(
+            view.take("weight").unwrap(),
+            view.take("scales").unwrap(),
+            None,
+            None,
+            Quantization::Nvfp4,
+        )
+        .unwrap()
     };
     let (bare_gate, bare_up, bare_down) = (bare("gate_proj"), bare("up_proj"), bare("down_proj"));
 
@@ -478,13 +485,18 @@ fn a_stack_packed_with_a_scale_per_expert_is_read_with_its_scales() {
         let (x, experts) = (case.array("x"), case.array("experts"));
         let out = switch_glu(&gate, &up, &down, x, experts);
         // MLX multiplies by the packed matrices in the element type of the input, float32, and
-        // the reference by the matrices unpacked to float32
-        case.compare("output", &out, PRODUCTS);
+        // the reference by the matrices unpacked to float32. The experts differ in size by powers
+        // of two, and the outputs of the largest reach the hundreds.
+        let largest = case.array("output").abs().unwrap().max(None, false).unwrap().item_f32().unwrap();
+        case.compare("output", &out, PRODUCTS * largest.max(1.0));
         let from_mlx_lm = case.worst("output_mlx_lm", &out);
         let without = case.worst("output", &switch_glu(&bare_gate, &bare_up, &bare_down, x, experts));
-        println!("moe | {} | from mlx-lm on its GPU {from_mlx_lm:e} | without the scales {without:e}", case.name);
-        assert!(from_mlx_lm <= 1e-2, "{}: {from_mlx_lm} from mlx-lm's output", case.name);
-        assert!(without > 0.1, "{}: the scales of the experts change nothing ({without})", case.name);
+        println!(
+            "moe | {} | largest output {largest:.1} | from mlx-lm on its GPU {from_mlx_lm:e} | without the scales {without:e}",
+            case.name
+        );
+        assert!(from_mlx_lm <= 1e-2 * largest.max(1.0), "{}: {from_mlx_lm} from mlx-lm's output", case.name);
+        assert!(without > largest, "{}: the scales of the experts change nothing ({without})", case.name);
         seen.push(case.int("tokens"));
     }
     seen.sort();

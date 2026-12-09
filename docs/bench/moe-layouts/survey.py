@@ -91,12 +91,20 @@ def declared(quant, path):
     return {k: v for k, v in quant.items() if k in ENTRY_KEYS}, "default"
 
 
-def check(entry, weight, scales, biases):
+def check(entry, weight, scales, biases, global_scale):
     """Whether a layer's arrays can be what the entry says: the rule of the library's loaders."""
     if entry is None:
         return "no quantization declared"
-    if entry.get("global_scale"):
-        return "global_scale"
+    if entry.get("global_scale") and (entry.get("mode") or "affine") != "nvfp4":
+        return "global_scale with a mode other than nvfp4"
+    if entry.get("global_scale") and global_scale is None:
+        return "global_scale declared, no such array"
+    if global_scale is not None:
+        # one float32 for each matrix of a stack packed as nvfp4
+        if (entry.get("mode") or "affine") != "nvfp4" or len(weight["shape"]) < 3:
+            return "global_scale on a layer that is not a stack packed as nvfp4"
+        if global_scale["dtype"] != "F32" or global_scale["shape"] != weight["shape"][:-2]:
+            return "global_scale of another shape or type"
     if entry.get("quantize_input"):
         return "quantize_input"
     mode = entry.get("mode") or "affine"
@@ -192,7 +200,7 @@ def survey(repo, revision=None):
             packing[(pattern(path), "scales without weight", "none", "null", "")] += 1
             continue
         entry, source = declared(quant, path.rpartition(":")[2])
-        verdict = check(entry, weight, scales, tensors.get(path + ".biases"))
+        verdict = check(entry, weight, scales, tensors.get(path + ".biases"), tensors.get(path + ".global_scale"))
         ratio = f"{weight['shape'][-1] * 32}/{scales['shape'][-1]}"
         key = (pattern(path), verdict, source, json.dumps(entry, sort_keys=True), f"{scales['dtype']} {len(weight['shape'])}d {ratio}")
         packing[key] += 1
