@@ -9,6 +9,8 @@
 //!              [--alone-step-ms 1000] [--prompt-share even] [--together-ms 20] [--kv-bits 8|4]
 //!              [--kv-group-size 64] [--key-bits 8|4] [--disk-cache <directory>]
 //!              [--disk-cache-limit 16]
+//!              [--draft-model <directory>] [--prompt-lookup on] [--num-draft-tokens <n>]
+//!              [--prompt-lookup-max 3] [--prompt-lookup-min 2] [--draft-step-tokens 32]
 //! ```
 //!
 //! The model directory is a checkpoint in MLX's format: `config.json`, the `.safetensors` files,
@@ -57,6 +59,20 @@
 //! dropped as without the option. What is still in memory when the server is stopped is not
 //! written. Off by default: prompts become files, readable by whoever can read the directory.
 //!
+//! Speculative decoding ([`BatcherOptions::speculation`]), off by default: tokens are proposed
+//! for a decoding request and checked by the model in one forward pass, which gives the request
+//! every proposed token up to the first that is not the model's own choice. The answers are
+//! those without it; what changes is how many forward passes they take. `--draft-model
+//! <directory>` proposes with a second, smaller checkpoint of the same vocabulary, loaded
+//! beside the model (mlx-lm's `--draft-model`); `--prompt-lookup on` proposes what followed the
+//! last `--prompt-lookup-max` (3) down to `--prompt-lookup-min` (2) tokens where they occurred
+//! earlier in the request's own prompt and output, without a second model; one or the other.
+//! `--num-draft-tokens` is how many tokens are proposed for a request at a step (mlx-lm's name;
+//! 3 by default with a draft model, 10 with prompt lookup, 16 at most), which a request may
+//! lower, or set to 0 for none, with `num_draft_tokens` in its body. `--draft-step-tokens` (32)
+//! bounds the proposed tokens of one step over all requests. The draft model's forward passes
+//! run inside the batcher's steps: every request waits for them.
+//!
 //! `--step-ms` is the time a step that reads prompts aims at (the batcher's
 //! [`ChunkSize::Target`]): what a decoding sequence waits for its next token while prompts are
 //! read beside it. `--alone-step-ms` is the time a step aims at while one request is all there is
@@ -73,7 +89,8 @@
 //! generation endpoints stream with `"stream": true` (server-sent events, ended by `data:
 //! [DONE]`); every response, streamed or not, has `usage`. What a request may set:
 //! `max_tokens` (or `max_completion_tokens`), `temperature`, `top_p`, `top_k`, `min_p`, `seed`,
-//! `presence_penalty`, `repetition_penalty`, `stop` (strings), `ignore_eos`, and for chat
+//! `presence_penalty`, `repetition_penalty`, `stop` (strings), `ignore_eos`, `num_draft_tokens`
+//! (with speculative decoding), and for chat
 //! `chat_template_kwargs` (for Qwen3.5, `{"enable_thinking": false}`). A prompt of
 //! `/v1/completions` is a string or a list of token ids. A client that goes away ends its request.
 //!
@@ -99,7 +116,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use gemma4::image::{ImageOptions, Prepared};
 use gemma4::vision::VisionConfig;
 use mlx_rt::serve::{
-    BatchHandle, Batcher, BatcherOptions, DiskTier, Finish, Media, MemoryBudget, PromptShare, Request as Generate,
+    BatchHandle, Batcher, BatcherOptions, DiskTier, Draft, DraftOptions, Finish, Media, MemoryBudget, PromptLookup,
+    PromptShare, Request as Generate, Speculation,
     Sampling,
 };
 use mlx_rt::{memory, ChunkSize, Error, Owned, Priority, Quantization, Step, Worker};
@@ -143,9 +161,19 @@ struct Options {
     disk_cache: Option<PathBuf>,
     /// Bytes of its files
     disk_cache_limit: usize,
+    /// The checkpoint of a draft model that proposes tokens
+    draft_model: Option<PathBuf>,
+    /// Tokens proposed from the request's own tokens, by its last `max` down to `min` tokens
+    prompt_lookup: Option<PromptLookup>,
+    /// Tokens proposed for a request at a step
+    num_draft_tokens: u32,
+    /// Tokens proposed at a step over all requests
+    draft_step_tokens: usize,
 }
 
 const GIB: f64 = (1u64 << 30) as f64;
+/// The most tokens proposed for a request at a step, whatever `--num-draft-tokens` says
+const MAX_DRAFT_TOKENS: u32 = 16;
 /// The default of `--disk-cache-limit`
 const DISK_CACHE_LIMIT: usize = 16 << 30;
 /// The default of `--prefix-cache`, and of MLX's cache until a step has been measured, as shares of
@@ -188,7 +216,12 @@ fn options() -> Result<Options, Failure> {
         together: BatcherOptions::default().together,
         disk_cache: None,
         disk_cache_limit: DISK_CACHE_LIMIT,
+        draft_model: None,
+        prompt_lookup: None,
+        num_draft_tokens: 0,
+        draft_step_tokens: 32,
     };
+    let (mut lookup, mut lookup_sizes, mut draft_tokens) = (false, PromptLookup::default(), None);
     let (mut kv_bits, mut key_bits, mut kv_group_size) = (None, None, 64);
     let (mut budget, mut prefix, mut mlx_cache) = (None, None, None);
     let mut args = std::env::args().skip(1);
@@ -277,6 +310,16 @@ fn options() -> Result<Options, Failure> {
             }
             "--together-ms" => parsed.together = Duration::from_millis(value()?.parse()?),
             "--disk-cache" => parsed.disk_cache = Some(PathBuf::from(value()?)),
+            "--draft-model" => parsed.draft_model = Some(PathBuf::from(value()?)),
+            "--prompt-lookup" => match value()?.as_str() {
+                "on" => lookup = true,
+                "off" => lookup = false,
+                _ => return Err("--prompt-lookup is on or off".into()),
+            },
+            "--prompt-lookup-max" => lookup_sizes.max_ngram = value()?.parse()?,
+            "--prompt-lookup-min" => lookup_sizes.min_ngram = value()?.parse()?,
+            "--num-draft-tokens" => draft_tokens = Some(value()?.parse::<u32>()?),
+            "--draft-step-tokens" => parsed.draft_step_tokens = value()?.parse()?,
             "--disk-cache-limit" => {
                 parsed.disk_cache_limit =
                     gib(&flag, &value()?)?.ok_or("--disk-cache-limit is a number of GiB above 0")?
@@ -289,6 +332,20 @@ fn options() -> Result<Options, Failure> {
     }
     if key_bits.is_some() && kv_bits.is_none() {
         return Err("--key-bits needs --kv-bits".into());
+    }
+    if lookup && parsed.draft_model.is_some() {
+        return Err("--draft-model and --prompt-lookup on are not combined".into());
+    }
+    if lookup {
+        if lookup_sizes.min_ngram == 0 || lookup_sizes.min_ngram > lookup_sizes.max_ngram {
+            return Err("--prompt-lookup-min is between 1 and --prompt-lookup-max".into());
+        }
+        parsed.prompt_lookup = Some(lookup_sizes);
+    }
+    // mlx-lm's default with a draft model; the prompt lookup's own
+    parsed.num_draft_tokens = draft_tokens.unwrap_or(if lookup { 10 } else { 3 }).min(MAX_DRAFT_TOKENS);
+    if !lookup && parsed.draft_model.is_none() {
+        parsed.num_draft_tokens = 0;
     }
     parsed.kv_quantization = kv_bits.map(|bits| Quantization::Affine { group_size: kv_group_size, bits });
     parsed.key_quantization = key_bits.map(|bits| Quantization::Affine { group_size: kv_group_size, bits });
@@ -325,6 +382,14 @@ struct State {
     worker: Worker,
     vision: Option<Vision>,
     disk: Option<DiskTier>,
+    /// Tokens proposed for a request at a step, unless it asks for fewer; 0 without speculation
+    num_draft_tokens: u32,
+}
+
+/// The size of the vocabulary a checkpoint directory's `config.json` gives, if it does.
+fn vocabulary(dir: &std::path::Path) -> Option<u64> {
+    let config: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("config.json")).ok()?).ok()?;
+    config["text_config"]["vocab_size"].as_u64().or(config["vocab_size"].as_u64())
 }
 
 fn now() -> u64 {
@@ -365,11 +430,39 @@ fn run() -> Result<(), Failure> {
     // the tokenizer's failure first, as when it was read first
     let text = text.join().map_err(|_| "the tokenizer's thread panicked")??;
     let (model, vision) = loaded?;
+    let budget = options.memory_budget.map(MemoryBudget::new);
+    let speculation = match (&options.draft_model, &options.prompt_lookup) {
+        (Some(dir), _) => {
+            // a draft model picks tokens of its own vocabulary: it has to be the model's
+            if let (Some(model), Some(draft)) = (vocabulary(&options.model), vocabulary(dir)) {
+                if model != draft {
+                    return Err(format!("the draft model has a vocabulary of {draft} tokens, the model {model}").into());
+                }
+            }
+            let path = dir.clone();
+            let draft = worker
+                .spawn_task(Priority::Normal, move |cx| Ok(Step::Done(cx.own(models::load(&path)?.0))))
+                .wait()?;
+            let draft_options = DraftOptions {
+                block_size: options.block_size,
+                max_sequences: options.max_sequences,
+                budget: budget.clone(),
+                ..DraftOptions::default()
+            };
+            Some(Speculation::new(Draft::new(draft, draft_options)))
+        }
+        (None, Some(lookup)) => Some(Speculation::new(lookup.clone())),
+        (None, None) => None,
+    }
+    .map(|speculation| Speculation {
+        max_tokens: MAX_DRAFT_TOKENS as usize,
+        step_tokens: options.draft_step_tokens,
+        ..speculation
+    });
     let disk = match &options.disk_cache {
         Some(dir) => Some(DiskTier::open(dir, options.disk_cache_limit as u64)?),
         None => None,
     };
-    let budget = options.memory_budget.map(MemoryBudget::new);
     // the budget follows the system's memory pressure for as long as the server runs
     let _pressure = budget.as_ref().map(MemoryBudget::watch_system_pressure).transpose()?;
     let batcher = Batcher::spawn(
@@ -391,6 +484,7 @@ fn run() -> Result<(), Failure> {
             fit_steps: options.fit_steps,
             together: options.together,
             disk: disk.clone(),
+            speculation,
             ..Default::default()
         },
     )?;
@@ -408,6 +502,7 @@ fn run() -> Result<(), Failure> {
         worker,
         vision,
         disk,
+        num_draft_tokens: options.num_draft_tokens,
     });
     let server = Server::http((options.host.as_str(), options.port)).map_err(|e| format!("listening: {e}"))?;
     let shown = |bytes: Option<usize>| bytes.map_or("off".to_string(), |b| format!("{:.1} GiB", b as f64 / GIB));
@@ -481,6 +576,10 @@ fn handle(state: &State, mut request: Request) {
                     "unspilled": stats.unspilled, "restored_blocks": stats.restored_blocks,
                     "spilling_bytes": stats.spilling_bytes,
                     "spill_micros": stats.spill_micros, "spill_micros_max": stats.spill_micros_max,
+                    // speculative decoding: the steps of requests that read proposed tokens,
+                    // the tokens proposed and those accepted
+                    "verified": stats.verified, "proposed_tokens": stats.proposed,
+                    "accepted_tokens": stats.accepted,
                 }),
             )
         }
@@ -535,6 +634,8 @@ struct Job {
     sampling: Sampling,
     stop_ids: Vec<u32>,
     images: Placed,
+    /// Tokens proposed for it at a step
+    num_draft_tokens: u32,
 }
 
 /// The messages with every `image_url` part made an `image` part, as chat templates take them,
@@ -695,6 +796,10 @@ fn prepare(state: &State, body: &Value, chat: bool) -> Result<Job, Failure> {
         sampling,
         stop_ids,
         images,
+        num_draft_tokens: body
+            .get("num_draft_tokens")
+            .and_then(Value::as_u64)
+            .map_or(state.num_draft_tokens, |n| (n as u32).min(state.num_draft_tokens)),
     })
 }
 
@@ -764,6 +869,7 @@ fn generate(state: &State, request: Request, mut job: Job) {
     submit.sampling = job.sampling.clone();
     submit.stop = job.stop_ids.iter().map(|&id| vec![id]).collect();
     submit.priority = Priority::Normal;
+    submit.speculate = job.num_draft_tokens;
     for (start, image) in std::mem::take(&mut job.images) {
         match media(state, start, image) {
             Ok(media) => submit.media.push(media),

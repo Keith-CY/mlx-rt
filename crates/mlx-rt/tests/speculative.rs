@@ -12,8 +12,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use mlx_rt::serve::{
-    Ask, Attend, Batch, BatchHandle, BatchModel, BatchStats, Batcher, BatcherOptions, CacheView, DiskTier, HookRow,
-    LayerCache, LogitsHook, PromptLookup, Proposer, Request, Sampling, Speculation,
+    Ask, Attend, Batch, BatchHandle, BatchModel, BatchStats, Batcher, BatcherOptions, CacheView, DiskTier, Draft,
+    DraftOptions, HookRow, LayerCache, LogitsHook, PromptLookup, Proposer, Request, Sampling, Speculation,
 };
 use mlx_rt::{concatenate, Array, ChunkSize, Cx, Dtype, Quantization, Result, Worker};
 
@@ -35,6 +35,8 @@ struct Toy {
     peaked: bool,
     /// The most tokens a step without a prompt read beyond one per sequence
     extra: Arc<AtomicUsize>,
+    /// Another model: after a sum that is a multiple of four, the token after the right one
+    skewed: bool,
 }
 
 impl Toy {
@@ -47,7 +49,12 @@ impl Toy {
 
     /// One row of scores per row of `sums`, the token `sum mod vocabulary` the highest.
     fn scores(&self, sums: &Array) -> Result<Array> {
-        let next = sums.reshape(&[-1, 1])?;
+        let mut next = sums.reshape(&[-1, 1])?;
+        if self.skewed {
+            let four = Array::scalar(4.0f32)?;
+            let rest = next.sub(&next.div(&four)?.floor()?.mul(&four)?)?;
+            next = next.add(&rest.eq(&Array::scalar(0.0f32)?)?.astype(Dtype::Float32)?)?;
+        }
         let next = next.sub(&next.div(&Array::scalar(VOCABULARY as f32)?)?.floor()?.mul_scalar(VOCABULARY as f32)?)?;
         let ids = Array::arange(0.0, VOCABULARY as f64, 1.0, Dtype::Float32)?.reshape(&[1, VOCABULARY])?;
         ids.eq(&next)?.astype(Dtype::Float32)?.mul_scalar(if self.peaked { 30.0 } else { 1.0 })
@@ -217,7 +224,7 @@ fn rig_with(kind: Kind, peaked: bool, pattern: Option<Pattern>, step_tokens: usi
     let worker = Worker::spawn("speculative").unwrap();
     let extra = Arc::new(AtomicUsize::new(0));
     let counted = extra.clone();
-    let model = worker.own(move || Ok(Toy { kind, peaked, extra: counted })).unwrap();
+    let model = worker.own(move || Ok(Toy { kind, peaked, extra: counted, skewed: false })).unwrap();
     let answers: Answers = Arc::new(Mutex::new(HashMap::new()));
     let ended = Arc::new(Mutex::new(Vec::new()));
     let speculation = pattern.map(|pattern| Speculation {
@@ -599,7 +606,7 @@ fn prompt_lookup_proposes_what_followed_before() {
     for kind in [Kind::Attention(32), Kind::State { inside: true }] {
         let worker = Worker::spawn("lookup").unwrap();
         let extra = Arc::new(AtomicUsize::new(0));
-        let model = worker.own(move || Ok(Toy { kind, peaked: true, extra })).unwrap();
+        let model = worker.own(move || Ok(Toy { kind, peaked: true, extra, skewed: false })).unwrap();
         let options = BatcherOptions { speculation: Some(Speculation::new(PromptLookup::default())), ..small() };
         let handle = Batcher::spawn(&worker, model, options).unwrap();
         let tokens = vec![1u32];
@@ -617,5 +624,201 @@ fn prompt_lookup_proposes_what_followed_before() {
         assert!(stats.steps < 62 + 30, "{kind:?}: {stats:?}");
         drop(handle);
         drop(worker);
+    }
+}
+
+/// What the skewed model gives for a sequence: its next `count` tokens, each from the sum of the
+/// tokens before it.
+fn skewed(tokens: &[u32], count: usize) -> Vec<u32> {
+    let mut sum: u64 = tokens.iter().map(|&t| t as u64).sum();
+    let mut out = Vec::new();
+    for _ in 0..count {
+        let next = ((sum + (sum % 4 == 0) as u64) % VOCABULARY as u64) as u32;
+        out.push(next);
+        sum += next as u64;
+    }
+    out
+}
+
+/// A proposer whose proposals are counted when they are not what its model gives for the
+/// sequence asked about: a draft model whose cache or state is not where the sequence ends
+/// proposes something else.
+struct Checked<P: Proposer> {
+    inner: P,
+    skewed: bool,
+    wrong: Arc<AtomicUsize>,
+    proposed: Arc<AtomicUsize>,
+}
+
+impl<P: Proposer> Proposer for Checked<P> {
+    fn propose(&mut self, cx: &mut Cx<'_>, asks: &[Ask<'_>]) -> Result<Vec<Vec<u32>>> {
+        let proposals = self.inner.propose(cx, asks)?;
+        for (ask, proposal) in asks.iter().zip(&proposals) {
+            let right = match self.skewed {
+                true => skewed(ask.tokens, proposal.len()),
+                false => expected(ask.tokens, proposal.len()),
+            };
+            if proposal.len() > ask.most || *proposal != right {
+                self.wrong.fetch_add(1, Ordering::SeqCst);
+            }
+            self.proposed.fetch_add(proposal.len(), Ordering::SeqCst);
+        }
+        Ok(proposals)
+    }
+
+    fn ended(&mut self, cx: &mut Cx<'_>, requests: &[u64]) {
+        self.inner.ended(cx, requests)
+    }
+}
+
+struct DraftRig {
+    handle: BatchHandle,
+    wrong: Arc<AtomicUsize>,
+    proposed: Arc<AtomicUsize>,
+    _worker: Worker,
+}
+
+/// A batcher of a [`Toy`] of `kind` with a draft model of `draft`, the same model or the skewed
+/// one, whose proposals are checked against what it should give.
+fn draft_rig(kind: Kind, draft: Kind, is_skewed: bool, peaked: bool, options: DraftOptions) -> DraftRig {
+    let worker = Worker::spawn("draft").unwrap();
+    let extra = Arc::new(AtomicUsize::new(0));
+    let (first, second) = (extra.clone(), extra);
+    let model = worker.own(move || Ok(Toy { kind, peaked, extra: first, skewed: false })).unwrap();
+    let small_model =
+        worker.own(move || Ok(Toy { kind: draft, peaked: true, extra: second, skewed: is_skewed })).unwrap();
+    let (wrong, proposed) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let proposer = Checked {
+        inner: Draft::new(small_model, options),
+        skewed: is_skewed,
+        wrong: wrong.clone(),
+        proposed: proposed.clone(),
+    };
+    let speculation = Some(Speculation { proposer: Box::new(proposer), max_tokens: 24, step_tokens: 64 });
+    let handle = Batcher::spawn(&worker, model, BatcherOptions { speculation, ..small() }).unwrap();
+    DraftRig { handle, wrong, proposed, _worker: worker }
+}
+
+fn draft_options() -> DraftOptions {
+    DraftOptions { block_size: 8, blocks: 4, max_blocks: 256, max_sequences: 16, catch_up: 16, budget: None }
+}
+
+impl DraftRig {
+    fn settled(&self) -> BatchStats {
+        let start = Instant::now();
+        loop {
+            let stats = self.handle.stats();
+            if (stats.running == 0 && stats.steps > 0) || start.elapsed() > Duration::from_secs(10) {
+                return stats;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+}
+
+/// A draft model that is the model itself proposes what the model picks: everything is accepted,
+/// through the draft model's own cache and state, read in pieces of 16 tokens and put back after
+/// every call. One that is another model is right where the two agree.
+#[test]
+fn a_draft_model_proposes_its_own_next_tokens() {
+    let drafts = [Kind::Attention(32), Kind::Attention(16), Kind::State { inside: false }, Kind::State { inside: true }];
+    for kind in [Kind::Attention(32), Kind::State { inside: true }] {
+        for draft in drafts {
+            for is_skewed in [false, true] {
+                let rig = draft_rig(kind, draft, is_skewed, true, draft_options());
+                for (i, speculate) in [1u32, 2, 5, 12].into_iter().enumerate() {
+                    // prompts shorter and longer than what the draft model reads in a call
+                    let tokens = prompt(3 + 23 * i, 2 + i as u32);
+                    let mut request = Request::new(tokens.clone(), 60);
+                    request.speculate = speculate;
+                    let got: Vec<u32> = rig.handle.submit(request).unwrap().map(|t| t.unwrap()).collect();
+                    assert_eq!(got, expected(&tokens, 60), "{kind:?} {draft:?} {is_skewed} {speculate}");
+                }
+                let stats = rig.settled();
+                let label = format!("{kind:?} {draft:?} skewed {is_skewed}: {stats:?}");
+                assert_eq!(rig.wrong.load(Ordering::SeqCst), 0, "{label}");
+                assert_eq!(rig.proposed.load(Ordering::SeqCst) as u64, stats.proposed, "{label}");
+                assert!(stats.proposed > 100, "{label}");
+                match is_skewed {
+                    false => assert_eq!(stats.accepted, stats.proposed, "{label}"),
+                    true => assert!(stats.accepted > 0 && stats.accepted < stats.proposed, "{label}"),
+                }
+            }
+        }
+    }
+}
+
+/// Requests that join and leave, some cancelled, with a draft model for all of them; and a
+/// model that draws its tokens, so that the draft model's best tokens are mostly not accepted
+/// and it goes back after every call.
+#[test]
+fn a_draft_model_follows_many_requests() {
+    for (kind, draft) in [(Kind::Attention(32), Kind::State { inside: false }), (Kind::State { inside: true }, Kind::Attention(32))]
+    {
+        for peaked in [true, false] {
+            // room for 6 requests in the draft model's cache: the others get no proposals
+            let options = DraftOptions { max_sequences: 6, ..draft_options() };
+            let rig = Arc::new(draft_rig(kind, draft, false, peaked, options));
+            let mut threads = Vec::new();
+            for i in 0..12usize {
+                let rig = rig.clone();
+                threads.push(std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(3 * i as u64));
+                    let tokens = prompt(1 + i * 9, i as u32);
+                    let count = 9 + (i * 5) % 31;
+                    let mut request = Request::new(tokens.clone(), if i % 4 == 3 { 1000 } else { count as u32 });
+                    request.speculate = [0, 3, 7][i % 3];
+                    if !peaked {
+                        request.sampling = Sampling::temperature(1.0, i as u64);
+                    }
+                    let mut generation = rig.handle.submit(request).unwrap();
+                    let got: Vec<u32> = generation.by_ref().take(count).map(|t| t.unwrap()).collect();
+                    // one in four is dropped here, mid-generation
+                    drop(generation);
+                    match peaked {
+                        true => assert_eq!(got, expected(&tokens, count), "{kind:?} request {i}"),
+                        false => assert_eq!(got.len(), count, "{kind:?} request {i}"),
+                    }
+                }));
+            }
+            for thread in threads {
+                thread.join().unwrap();
+            }
+            let start = Instant::now();
+            while rig.handle.stats().held > 0 && start.elapsed() < Duration::from_secs(5) {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            let stats = rig.settled();
+            let label = format!("{kind:?} peaked {peaked}: {stats:?}");
+            assert_eq!((stats.running, stats.waiting, stats.held), (0, 0, 0), "{label}");
+            assert_eq!(rig.wrong.load(Ordering::SeqCst), 0, "{label}");
+            assert!(stats.proposed > 50, "{label}");
+            match peaked {
+                true => assert_eq!(stats.accepted, stats.proposed, "{label}"),
+                false => assert!(stats.accepted < stats.proposed, "{label}"),
+            }
+        }
+    }
+}
+
+/// The same draws with a draft model as without: a request that draws its tokens gets them.
+#[test]
+fn a_draft_model_changes_no_drawn_token() {
+    for kind in [Kind::Attention(32), Kind::State { inside: true }] {
+        let plain = rig_with(kind, false, None, 64, small());
+        let rig = draft_rig(kind, Kind::Attention(32), false, false, draft_options());
+        for seed in 0..4u64 {
+            let tokens = prompt(20 + seed as usize, 4);
+            let run = |handle: &BatchHandle, speculate: u32| -> Vec<u32> {
+                let mut request = Request::new(tokens.clone(), 50);
+                request.sampling = Sampling { top_k: Some(4), ..Sampling::temperature(1.0, seed) };
+                request.speculate = speculate;
+                handle.submit(request).unwrap().map(|t| t.unwrap()).collect()
+            };
+            assert_eq!(run(&rig.handle, 4), run(&plain.handle, 0), "{kind:?} seed {seed}");
+        }
+        let stats = rig.settled();
+        assert!(stats.proposed > 100 && stats.accepted < stats.proposed, "{kind:?}: {stats:?}");
+        assert_eq!(rig.wrong.load(Ordering::SeqCst), 0, "{kind:?}");
     }
 }

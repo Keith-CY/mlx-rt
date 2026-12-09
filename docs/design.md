@@ -1663,9 +1663,10 @@ arguments, and writing files to memory and as `.npz`.
   by the batcher does not pass its budget except by one step's worth of new blocks. Not promised:
   a bound in time; fairness between requests of one priority beyond taking turns at admission;
   that a preempted request keeps its place.
-- Left out: speculative decoding (draft models, multi-token prediction heads; a later milestone
-  over the same interface); several adapters (LoRA) in one batch; splitting one model across
-  workers or machines; any HTTP, chat template or tokenizer, which are the engine's (11).
+- Left out: multi-token prediction heads (speculative decoding with proposals looked up in the
+  sequence or made by a draft model is 9c); several adapters (LoRA) in one batch; splitting one
+  model across workers or machines; any HTTP, chat template or tokenizer, which are the
+  engine's (11).
 - Open questions. Is one mixed forward faster than a decode forward plus a prompt forward on
   Apple GPUs, and from which number of decode sequences? Which block size makes the paged decode
   kernel as fast as MLX's attention on a contiguous cache (the target: within 5 % for one
@@ -1980,6 +1981,177 @@ arguments, and writing files to memory and as `.npz`.
   - What this leaves: 4 bits are for a caller who has measured its own task with them. The
     schemes that keep answers at 4 bits and under in the papers (scales per channel for the
     keys, outliers kept apart, a plain part) are the ones left out above.
+
+**9c. Speculative decoding.**
+
+- Goals. More than one token of a sequence from one forward pass of the model, where the next
+  tokens can be guessed: a decoding step is bound by reading the weights once, and reading them
+  for five tokens of one sequence costs little more than for one. Milestone 9 left this out as a
+  later milestone over the same interface: the batcher asks something for the next tokens of a
+  decoding sequence, reads them in one step with the sequence's last token, and keeps those the
+  model would have picked itself. What proposes is not the batcher's: tokens looked up in the
+  sequence, a smaller model, a prediction head. Off by default, and with it on a request's
+  tokens are those it gets without it.
+- How others do it (public code, read at the commits named; papers):
+
+  | | What proposes | How a proposal is checked | The cache after a rejection | With batching |
+  |---|---|---|---|---|
+  | mlx-lm (`generate.py`, `speculative_generate_step`; the same at 0.32.2 and on main at 3c5fda5) | A draft model, one forward pass per token, with the request's sampler; `--draft-model`, `--num-draft-tokens` (3 on the command line, 2 in the function) | One pass of the model over the last token and the draft tokens, each place sampled, then token equality (`if tn != dtn: break`): the argmax when greedy, the sampled token otherwise; no acceptance by probabilities | `trim_prompt_cache` of both caches by the tokens not accepted. A cache that cannot be trimmed is refused: Qwen3.5's layers with a recurrent state (`ArraysCache`) make the model one mlx-lm does not decode speculatively | None: the server serves a request with a draft model alone (`is_batchable = draft_model is None`) |
+  | mlx-vlm (main at 4a59281, `speculative/`) | A draft model, or a head that reads the model's hidden states (`--draft-kind mtp`, `eagle3`, `dflash`); for Qwen3.5 the checkpoint's multi-token prediction head, `block_size - 1` tokens (2) | Up to the first token that is not the model's choice at its place, greedy or sampled alike | A transaction on the cache: KV trimmed; for the recurrent layers the state after every token of the checking pass is recorded and the one at the accepted length kept | Yes, the rows cut to the earliest rejection among them: its batch cache is one rectangle |
+  | llama.cpp (master at 756aea7, `common/speculative.cpp`, the server) | A draft model (`--spec-draft-model`, `--spec-draft-n-max` 3, stopped where its own probability falls under `--spec-draft-p-min`); heads on the model's hidden states (MTP, EAGLE3, others); several n-gram look-ups in the sequence or in a pool shared by the slots (`--spec-type ngram-*`); they can be chained | Equality with the token the model samples; with a temperature and a draft that gives probabilities, the rejection rule of the papers (accept with min(1, p/q), else draw from the normalized max(0, p - q)) | The positions after the accepted ones removed from the sequence (`seq_rm`); a model whose memory cannot do that (recurrent) is checkpointed before the check and, on a partial acceptance, restored and the accepted tokens read again | The draft runs for all slots in one batch of its own context; the tokens to check join the model's shared batch, `1 + n` per slot |
+  | vLLM (main at 4145bc3, `vllm/v1/worker/gpu/spec_decode`, the scheduler) | N-gram look-up in the prompt and output on the GPU (the longest match of `prompt_lookup_min` to `_max` tokens, the latest of them), a draft model, heads on the model's hidden states (EAGLE, MTP, others); `num_speculative_tokens` | Greedy: the model's argmax. Sampled: the rejection rule, a proposal without probabilities counting as certain (accepted with the model's probability of it) | Nothing is undone: the request's count of computed tokens is lowered by the rejected ones, and their slots in its blocks are written over by the next step | Every decoding request is scheduled with `1 + K` tokens against the step's token budget |
+
+  The rejection rule is Leviathan et al. (arXiv:2211.17192) and Chen et al. (arXiv:2302.01318):
+  with the model's distribution p and the draft's q, a token drawn from q is kept with
+  probability min(1, p/q) and otherwise replaced by a draw from the normalized max(0, p - q),
+  which leaves the output distributed as p. Prompt lookup is Saxena's `prompt-lookup-decoding`
+  (the continuation of the first earlier match of the last 3 tokens, then 2, then 1; 10 tokens).
+
+  What carries over. vLLM's handling of the cache is the paged cache's own: positions beyond a
+  sequence's length are not part of it. mlx-vlm's recorded states are what a hybrid model needs,
+  and the batcher has them already: a model can keep its state at places inside a span
+  (`Span::keep`, made for snapshots). What does not: the rejection rule needs the draft's
+  probabilities and gives the model's distribution, not the request's tokens; here a draw is a
+  function of the seed and the token's index (9), so the token drawn at a place is known
+  whatever was read before it, and a proposal can be compared with it exactly.
+- The design chosen.
+  - **A proposer is asked, the batcher checks.** `BatcherOptions::speculation` holds a
+    `Proposer`: at every step it is given the decoding sequences whose requests allow it
+    (`Request::speculate`, the most tokens per step; 0 by default) with their tokens so far, and
+    answers with the tokens it expects next, any number up to what was asked, none where it has
+    nothing. It runs on the batcher's worker inside the step. Nothing it answers can change a
+    token: it decides how many forward passes a request takes.
+  - **The check is one span.** A sequence with `k` proposed tokens reads `1 + k` tokens in the
+    step, its last token and the proposed ones, as one span that samples at every token
+    (`Span::every`, `Batch::sample_every`): `Batch::sample_rows` lists every row of it, so a
+    model that makes its logits from the hidden states at those rows needs no change. The
+    token picked at row `j` is compared with the proposed token `j + 1`; the sequence gets the
+    picked tokens up to and including the first that differs: `1 + accepted` tokens, the model's
+    own choice at every place.
+  - **Attention reads such a span through the paged kernel**, a row per token: the block table
+    of the sequence for each, and a length that ends at the token itself. The step writes all
+    its keys before it reads, so a row sees the proposed tokens before it and not those after.
+    It is the kernel a decoding sequence is read by without proposals, not the gathered blocks
+    of a prompt chunk: no copy of the sequence's keys, and the same arithmetic as the plain step.
+  - **Sampled output is checked the same way, not by the rejection rule.** Row `j` is picked
+    with the request's own sampler at the index the token will have (and, for the penalties,
+    with the proposed tokens before it counted as seen). A draw depends on the seed and that
+    index alone, so it is the token the request gets without speculation, and it is accepted
+    as a proposal exactly when the two are equal. Sampled output is therefore the same tokens,
+    not only the same distribution; the price is that a proposer's guess is accepted less often
+    than under the rejection rule, which accepts a likely token even where the draw would have
+    been another.
+  - **The paged cache drops nothing: rejected positions were never in the sequence.** The
+    proposed tokens' keys and values are written at the positions after the sequence's length,
+    in blocks of its own: blocks beyond its last full one are held by it alone (9), taken from
+    the free and cached ones or from pools made larger, never by preempting a sequence. After
+    the step its length grows by the tokens it got; what lies beyond is written over by the
+    next step, which writes before it reads. Packed in 8 or 4 bits it is the same: a position's
+    packed form is its own (9b). A block is named, and so shared, kept for later requests,
+    counted for the prefix cache or written to the disk tier, only when the sequence's length
+    passes its end: a name is a hash of accepted tokens, and a named block holds accepted
+    positions only. Rows kept beside the keys (9a) follow the keys: a row of a group that ends
+    beyond the length is not the sequence's yet.
+  - **State is put back to the last accepted token.** Layers with a state per sequence read
+    the whole span, so after it their state is that after the last proposed token. The batcher
+    asks the model for the state after each token of the span (`Span::keep`, as for snapshots
+    inside a prompt) and, when not all were accepted, writes back the one after the last token
+    that stays. Those states are not computed for nothing: they are what the recurrence passes
+    through, and only the one put back is copied. Snapshots at block ends are taken from the
+    same states, for accepted positions only. A model with state that does not keep it inside
+    a span (`BatchModel::keeps_state_inside` false) is not speculated.
+  - **In a step with the others.** The spans with proposed tokens stand with the decoding
+    sequences, before the prompt chunks; they come out of the step's token budget, so a step
+    with proposals reads that many fewer prompt tokens and aims at the same length. A step of
+    decoding sequences and proposals alone has no yield points, like a decoding step
+    (`Batch::has_prompt` does not count such a span). The proposed tokens of a step are bounded
+    over all sequences (`Speculation::step_tokens`, 32) and per sequence
+    (`Speculation::max_tokens`, 16, and the request's own number), given to the most urgent
+    requests first and to those of one priority in turn.
+  - **What one request's speculation may cost the others**, each bounded:
+    - Rows: at most `step_tokens` more tokens in a step, each a row of every matrix product
+      and of the attention kernel. Measured below.
+    - Steps are no longer sent ahead: without speculation the batcher builds a decoding step
+      on the tokens of the one before while it runs (9); a proposer needs those tokens, so
+      while any running request allows proposals every step waits for the last one's tokens.
+    - The proposer's own time, inside the step. Looking up tokens is microseconds. A draft
+      model's passes are not: `most` forward passes of the draft model per step, and up to
+      `DraftOptions::catch_up` (256) prompt tokens of it per step and request while it is
+      behind.
+    - Memory: for a model with state, the states after each proposed token are alive until
+      the step's tokens are read, `k` states per sequence (for Qwen3.5-9B 50 MiB each); blocks
+      for the proposed positions, at most `ceil(k / block_size)` per sequence beyond what it
+      would hold; the draft model's weights and its own cache.
+    - Nobody is preempted for proposed tokens. They can take a cached block of an earlier
+      request sooner than the sequence would have, or one it would not have needed had it
+      ended first: at most `ceil(k / block_size)` blocks per sequence.
+  - **Proposers in the library.** `PromptLookup`: the longest run of the sequence's last
+    tokens (3 down to 2 by default) that occurs earlier in it, prompt and output alike, at its
+    latest occurrence; what followed it is proposed (vLLM's choice of match; the first match and
+    a run of one token, as in the original, propose more and are right less often). `Draft<M>`:
+    a second `BatchModel` on the same worker with a paged cache of its own. Per step it reads,
+    in one pass for all sequences, what they hold that it has not read, then picks its best next
+    tokens in `most - 1` further passes of one token per sequence, each on the token ids of the
+    pass before as an array not yet computed, so that all of them are one evaluation; then its
+    state goes back to the end of what the sequence holds (`PagedCache::hold_state`,
+    `restore_state`: the arrays as the pass left them, no copy), and its guesses' positions are
+    written over by the next call. A draft model with a recurrent state therefore needs nothing
+    beyond `BatchModel`.
+- API.
+
+  ```rust
+  pub trait Proposer: Send + 'static {
+      /// for each ask, up to `ask.most` tokens expected to follow `ask.tokens`
+      fn propose(&mut self, cx: &mut Cx<'_>, asks: &[Ask<'_>]) -> Result<Vec<Vec<u32>>>;
+      fn ended(&mut self, cx: &mut Cx<'_>, requests: &[u64]) {}   // their sequences left
+  }
+  pub struct Ask<'a> { pub request: u64, pub tokens: &'a [u32], pub prompt: usize, pub most: usize }
+  pub struct Speculation { pub proposer: Box<dyn Proposer>, pub max_tokens: usize, pub step_tokens: usize }
+  pub struct PromptLookup { pub max_ngram: usize, pub min_ngram: usize }
+  pub struct Draft<M: BatchModel> { .. }      // Draft::new(Owned<M>, DraftOptions)
+  pub struct BatcherOptions { .., pub speculation: Option<Speculation> }
+  pub struct Request { .., pub speculate: u32 }
+  pub struct Span { .., pub every: bool }     // a row of the logits per token
+  impl Batch { pub fn sample_every(&mut self, span: usize) -> Result<()>; }
+  pub struct BatchStats { .., pub verified: u64, pub proposed: u64, pub accepted: u64 }
+  ```
+
+  `examples/serve`: `--draft-model <directory>` and `--num-draft-tokens` (mlx-lm's names; 3 by
+  default), `--prompt-lookup on` with `--prompt-lookup-max` and `--prompt-lookup-min` (vLLM's
+  names; 10 tokens by default), `--draft-step-tokens`; a request's `num_draft_tokens` lowers
+  its own number, to 0 for none; `/v1/stats` has `verified`, `proposed_tokens` and
+  `accepted_tokens`.
+- Promised: with the option off, or a request's number 0, nothing changes. With it on, a
+  request's tokens are those it gets without it, greedy or drawn with the same seed, under
+  milestone 9's own promise: up to the rounding of products whose kernel depends on the number
+  of rows of a step (a step with proposed tokens has more rows, as a step with more sequences
+  has). Joins, leaves, preemption, prefix hits, packed blocks and blocks that come back from the
+  disk tier do not change that. No block that is named, shared, cached or written to a file
+  holds a position of a token that was not accepted, and no snapshot is of a state that read
+  one. A request's proposed tokens preempt nobody and are at most `step_tokens` rows of a step.
+  Not promised: that speculation is faster, for the request or for the others (see Done); that
+  a proposer is asked at every step; a share of the step's proposed tokens beyond taking turns.
+- Left out.
+  - A prediction head. The layout is public: `mlx-community/Qwen3.5-9B-MTP-4bit` (222dfd2)
+    is the head of the 9B checkpoint alone, 31 arrays: a linear layer over the concatenated
+    token embedding and hidden state, each normed, one full-attention decoder layer, a final
+    norm, the model's own embedding table and output layer; mlx-vlm runs it and proposes 2
+    tokens with it. mlx-lm drops the `mtp.*` arrays and has no reference for it. A head reads
+    the model's hidden state at the last accepted token, which `BatchModel::forward` does not
+    hand out (it returns logits), and keeps a KV cache of its own that follows the accepted
+    tokens. So it needs one more thing of the interface (the hidden states at the sampled rows,
+    given to the proposer) and a reference to check the head against (mlx-vlm's, which the
+    Gemma 4 example already uses for its vision tower). Not done in this milestone.
+  - The rejection rule for sampled output (accepting by probabilities): it would accept more
+    of a draft model's tokens at a temperature, and give tokens that depend on the proposer.
+  - A draft model on another worker. The trait allows it (a proposer may ask whoever it
+    likes), but a step would wait for the other worker; a proposer that answers from what
+    another worker finished earlier, late by a step, is the form that would not block.
+  - Proposers chained (look up first, draft where nothing is found), a draft that stops where
+    its own probability is low (llama.cpp's `p-min`), a number of tokens that follows the
+    acceptance rate.
+  - Speculation with a `LogitsHook`: a hook sees every token before the next is picked.
+  - Embeddings of images for a draft model: it reads the placeholder tokens as they are.
 
 
 ### 10. Shipping form
