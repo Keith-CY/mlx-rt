@@ -9,6 +9,7 @@
 //! This is `mx.compile` of the Python API (`mlx_compile` in mlx-c), with a Rust closure as the
 //! function.
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::marker::PhantomData;
 use std::mem::ManuallyDrop;
@@ -18,6 +19,7 @@ use mlx_rt_sys as sys;
 
 use crate::array::{Array, Stream};
 use crate::error::{check, install_handler, Error, Result};
+use crate::io::ArrayMap;
 use crate::shape::ArrayList;
 use crate::worker::panic_text;
 
@@ -202,11 +204,19 @@ unsafe extern "C" fn trampoline(
     input: sys::mlx_vector_array,
     payload: *mut c_void,
 ) -> i32 {
-    let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<()> {
+    traced(res, || {
         let function = &*(payload as *const Function);
         // mlx-c frees its list after the call; the arrays taken out of it are references of ours
         let inputs = ManuallyDrop::new(ArrayList { raw: input }).arrays()?;
-        let outputs = function(&inputs)?;
+        function(&inputs)
+    })
+}
+
+/// Runs the function of a trace and puts its results into `res`: 0, or non-zero with the reason
+/// left in [`FAILURE`], a panic included.
+unsafe fn traced(res: *mut sys::mlx_vector_array, function: impl FnOnce() -> Result<Vec<Array>>) -> i32 {
+    let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<()> {
+        let outputs = function()?;
         let handles: Vec<sys::mlx_array> = outputs.iter().map(|array| array.raw).collect();
         check(sys::mlx_vector_array_set_data(res, handles.as_ptr(), handles.len()))
     }));
@@ -228,5 +238,53 @@ unsafe extern "C" fn trampoline(
 unsafe extern "C" fn release(payload: *mut c_void) {
     let function = Box::from_raw(payload as *mut Function);
     // what the closure captured may panic in its drop; that stays on this side too
+    let _ = catch_unwind(AssertUnwindSafe(move || drop(function)));
+}
+
+/// A function of positional and named inputs, as it is handed to MLX.
+pub(crate) type NamedFunction = Box<dyn Fn(&[Array], &HashMap<String, Array>) -> Result<Vec<Array>>>;
+
+/// An mlx-c closure with keyword arguments, freed on drop.
+pub(crate) struct NamedClosure(pub(crate) sys::mlx_closure_kwargs);
+
+impl NamedClosure {
+    pub(crate) fn of(function: NamedFunction) -> Result<NamedClosure> {
+        let payload = Box::into_raw(Box::new(function));
+        // MLX owns the payload from here on, as in `Closure::of`
+        let raw = unsafe {
+            sys::mlx_closure_kwargs_new_func_payload(Some(named_trampoline), payload.cast(), Some(named_release))
+        };
+        let closure = NamedClosure(raw);
+        if closure.0.ctx.is_null() {
+            check(1)?;
+            return Err(Error::new("MLX returned no closure"));
+        }
+        Ok(closure)
+    }
+}
+
+impl Drop for NamedClosure {
+    fn drop(&mut self) {
+        unsafe { sys::mlx_closure_kwargs_free(self.0) };
+    }
+}
+
+/// [`trampoline`] for a function with named inputs. The list and the map stay mlx-c's.
+unsafe extern "C" fn named_trampoline(
+    res: *mut sys::mlx_vector_array,
+    input: sys::mlx_vector_array,
+    named: sys::mlx_map_string_to_array,
+    payload: *mut c_void,
+) -> i32 {
+    traced(res, || {
+        let function = &*(payload as *const NamedFunction);
+        let inputs = ManuallyDrop::new(ArrayList { raw: input }).arrays()?;
+        let named = ManuallyDrop::new(ArrayMap { raw: named }).entries()?;
+        function(&inputs, &named)
+    })
+}
+
+unsafe extern "C" fn named_release(payload: *mut c_void) {
+    let function = Box::from_raw(payload as *mut NamedFunction);
     let _ = catch_unwind(AssertUnwindSafe(move || drop(function)));
 }

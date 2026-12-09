@@ -108,6 +108,15 @@ impl Case<'_> {
     }
 }
 
+/// Leaves `bytes` under `name` in the directory the environment variable `MLX_RT_WRITTEN_DIR`
+/// names, when it names one: the files the tests wrote, for tools/read_written.py to have
+/// Python MLX and NumPy read back.
+pub fn keep(name: &str, bytes: &[u8]) {
+    if let Some(dir) = std::env::var_os("MLX_RT_WRITTEN_DIR") {
+        std::fs::write(std::path::Path::new(&dir).join(name), bytes).unwrap();
+    }
+}
+
 /// `count` uint32 words, each a function of its position and `seed` alone: `hashed` of
 /// tools/make_reference.py, in integer operations that wrap, so that weights the reference made
 /// from them are made again here instead of stored.

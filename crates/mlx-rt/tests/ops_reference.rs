@@ -1,13 +1,13 @@
 //! The array operations beyond a transformer's forward pass against the Python MLX of the pinned
-//! version: the `ops` group of tools/make_reference.py. For each operation, what Python computes
-//! from the same inputs, what a small case gives by hand, and what is an error.
+//! version: the `ops` and `products` groups of tools/make_reference.py. For each operation, what
+//! Python computes from the same inputs, what a small case gives by hand, and what is an error.
 use std::cell::Cell;
 use std::rc::Rc;
 
 use mlx_rt::nn::{self, SinusoidalOptions};
 use mlx_rt::{
-    addmm, broadcast_arrays, gather_qqmm, inner, kron, meshgrid, outer, qqmm, random, tensordot, tensordot_axes,
-    vecdot, version, Array, Compiled, Dtype, Indexing, Quantization,
+    addmm, block_masked_mm, broadcast_arrays, gather_qqmm, inner, kron, meshgrid, outer, qqmm, random, tensordot,
+    tensordot_axes, vecdot, version, Array, Compiled, Dtype, Indexing, Quantization,
 };
 use serde_json::Value;
 
@@ -860,6 +860,148 @@ fn products_by_hand_and_what_they_refuse() {
     assert!(vecdot(&Array::scalar(1.0f32).unwrap(), &u, 0).is_err());
     assert!(addmm(&u, &a, &v, 1.0, 1.0).is_err());
     assert!(addmm(&v, &a, &b, 1.0, 1.0).is_err());
+}
+
+/// `block_masked_mm` and `hadamard_transform` have a group of their own, `products`.
+fn block_products() -> Reference {
+    let reference = Reference::load("products");
+    assert_eq!(reference.listing["mlx_version"].as_str().unwrap(), version().unwrap());
+    reference
+}
+
+#[test]
+fn block_masked_products_match_python() {
+    let reference = block_products();
+    let cases = reference.cases("block_masked_mm");
+    assert_eq!(cases.len(), 9);
+    for case in cases {
+        let mask = |role: &str| reference.arrays.get(&format!("{}.{role}", case.name));
+        let masks = [mask("mask_out"), mask("mask_lhs"), mask("mask_rhs")];
+        assert!(masks.iter().any(Option::is_some), "{}", case.name);
+        let product =
+            || block_masked_mm(case.array("a"), case.array("b"), case.int("block_size"), masks[0], masks[1], masks[2]);
+        // float16 sums of up to 64 products: a few units in the last place at their size
+        let tolerance = if case.dtype == "float16" { 1e-2 } else { PRODUCTS };
+        close(&case, "output", &product().unwrap(), 1.0, tolerance);
+        if !mlx_rt::cpu::available() {
+            continue;
+        }
+        // on the CPU, where the reference was computed, MLX has the product for float32 alone;
+        // the CPU's sums differ from one machine to another as the GPU's do
+        match case.dtype {
+            "float32" => close(&case, "output", &mlx_rt::on_cpu(product).unwrap(), 1.0, PRODUCTS),
+            _ => assert!(mlx_rt::on_cpu(|| product()?.eval()).is_err(), "{}", case.name),
+        }
+    }
+}
+
+#[test]
+fn block_masked_products_by_hand_and_what_they_refuse() {
+    let ones = Array::ones(&[64, 64], Dtype::Float32).unwrap();
+    let grid = |values: &[bool]| Array::from_slice(values, &[2, 2]).unwrap();
+    // the four blocks of 32 by 32 of a result, by their first elements
+    let corners = |out: Array| -> Vec<f32> {
+        let values = out.to_vec_f32().unwrap();
+        // every element of a block equals its first here
+        for (at, value) in values.iter().enumerate() {
+            let (row, column) = (at / 64, at % 64);
+            assert_eq!(*value, values[(row / 32) * 32 * 64 + (column / 32) * 32], "{row}, {column}");
+        }
+        vec![values[0], values[32], values[32 * 64], values[32 * 64 + 32]]
+    };
+    let masked = |out: Option<&Array>, lhs: Option<&Array>, rhs: Option<&Array>| {
+        corners(block_masked_mm(&ones, &ones, 32, out, lhs, rhs).unwrap())
+    };
+    let diagonal = grid(&[true, false, false, true]);
+    // blocks of the result that are not computed are zero
+    assert_eq!(masked(Some(&diagonal), None, None), [64.0, 0.0, 0.0, 64.0]);
+    // a block of the left side that is left out counts as zeros: half of a row's 64 products
+    let upper_right = grid(&[true, false, true, true]);
+    assert_eq!(masked(None, Some(&upper_right), None), [32.0, 32.0, 64.0, 64.0]);
+    assert_eq!(masked(None, None, Some(&upper_right)), [64.0, 32.0, 64.0, 32.0]);
+    assert_eq!(masked(Some(&diagonal), Some(&upper_right), Some(&upper_right)), [32.0, 0.0, 0.0, 32.0]);
+    // masks of numbers multiply their blocks
+    let halves = Array::from_f32(&[0.5, 1.0, 1.0, 2.0], &[2, 2]).unwrap();
+    assert_eq!(masked(Some(&halves), None, None), [32.0, 64.0, 64.0, 128.0]);
+    assert_eq!(masked(None, Some(&halves), None), [48.0, 48.0, 96.0, 96.0]);
+    // one element for every block of 64, a mask broadcast over two products
+    let pair = Array::ones(&[2, 64, 64], Dtype::Float32).unwrap();
+    let whole = Array::from_slice(&[false], &[1, 1]).unwrap();
+    let out = block_masked_mm(&pair, &ones, 64, Some(&whole), None, None).unwrap();
+    assert_eq!(out.shape(), vec![2, 64, 64]);
+    assert_eq!(out.sum(None, false).unwrap().item_f32().unwrap(), 0.0);
+    // without a mask it is the matrix product, whatever the block size
+    let plain = block_masked_mm(&ones, &ones, 7, None, None, None).unwrap();
+    assert_eq!(plain.to_vec_f32().unwrap(), ones.matmul(&ones).unwrap().to_vec_f32().unwrap());
+
+    // block sizes other than 32 and 64, whole numbers, sides and masks that do not fit
+    assert!(block_masked_mm(&ones, &ones, 16, Some(&diagonal), None, None).is_err());
+    assert!(block_masked_mm(&ones, &ones, 0, Some(&diagonal), None, None).is_err());
+    let whole_numbers = Array::ones(&[64, 64], Dtype::Int32).unwrap();
+    assert!(block_masked_mm(&whole_numbers, &whole_numbers, 32, Some(&diagonal), None, None).is_err());
+    let narrow = Array::ones(&[32, 64], Dtype::Float32).unwrap();
+    assert!(block_masked_mm(&ones, &narrow, 32, Some(&diagonal), None, None).is_err());
+    let three = Array::from_slice(&[true; 9], &[3, 3]).unwrap();
+    assert!(block_masked_mm(&ones, &ones, 32, Some(&three), None, None).is_err());
+    assert!(block_masked_mm(&ones, &ones, 32, None, Some(&three), None).is_err());
+    assert!(block_masked_mm(&Array::scalar(1.0f32).unwrap(), &ones, 32, Some(&diagonal), None, None).is_err());
+    // and the thread computes afterwards
+    assert_eq!(masked(Some(&diagonal), None, None), [64.0, 0.0, 0.0, 64.0]);
+}
+
+#[test]
+fn hadamard_transforms_match_python() {
+    let reference = block_products();
+    let cases = reference.cases("hadamard_transform");
+    assert_eq!(cases.len(), 14);
+    for case in cases {
+        let scale = case.params["scale"].as_f64().map(|scale| scale as f32);
+        let transform = || case.array("x").hadamard_transform(scale);
+        // sums of up to 1024 terms; in the 16-bit types a unit in the last place at 2 to 4
+        let tolerance = match case.dtype {
+            "float32" => 1e-5,
+            "float16" => 4e-3,
+            _ => 2e-2,
+        };
+        close(&case, "output", &transform().unwrap(), 1.0, tolerance);
+        if mlx_rt::cpu::available() {
+            close(&case, "output", &mlx_rt::on_cpu(transform).unwrap(), 1.0, tolerance);
+        }
+    }
+}
+
+#[test]
+fn hadamard_transforms_by_hand_and_what_they_refuse() {
+    let x = Array::from_f32(&[1.0, 2.0, 3.0, 4.0], &[4]).unwrap();
+    // the rows of the matrix of 4: + + + +, + - + -, + + - -, + - - +
+    assert_eq!(x.hadamard_transform(Some(1.0)).unwrap().to_vec_f32().unwrap(), [10.0, -2.0, -4.0, 0.0]);
+    // the default scale is 1 / sqrt(4), with which the transform is its own inverse
+    let once = x.hadamard_transform(None).unwrap();
+    assert_eq!(once.to_vec_f32().unwrap(), [5.0, -1.0, -2.0, 0.0]);
+    assert_eq!(once.hadamard_transform(None).unwrap().to_vec_f32().unwrap(), [1.0, 2.0, 3.0, 4.0]);
+    // along the last axis, each row on its own
+    let rows = Array::from_f32(&[1.0, 1.0, 1.0, -1.0], &[2, 2]).unwrap();
+    assert_eq!(rows.hadamard_transform(Some(1.0)).unwrap().to_vec_f32().unwrap(), [2.0, 0.0, 0.0, 2.0]);
+    // the element type: the 16-bit floats are kept, whole numbers become float32
+    for dtype in [Dtype::Float16, Dtype::Bfloat16] {
+        assert_eq!(x.astype(dtype).unwrap().hadamard_transform(None).unwrap().dtype(), Some(dtype));
+    }
+    let whole = Array::from_slice(&[1i32, 2, 3, 4], &[4]).unwrap().hadamard_transform(Some(1.0)).unwrap();
+    assert_eq!((whole.dtype(), whole.to_vec_f32().unwrap()), (Some(Dtype::Float32), vec![10.0, -2.0, -4.0, 0.0]));
+    // a single value is only scaled
+    let single = Array::scalar(3.0f32).unwrap();
+    assert_eq!(single.hadamard_transform(Some(2.0)).unwrap().item_f32().unwrap(), 6.0);
+    assert_eq!(single.hadamard_transform(None).unwrap().item_f32().unwrap(), 3.0);
+
+    // an empty array is refused at once; a length MLX has no transform for when it is evaluated
+    assert!(Array::zeros(&[0, 4], Dtype::Float32).unwrap().hadamard_transform(None).is_err());
+    for length in [3, 6, 36] {
+        let odd = Array::ones(&[2, length], Dtype::Float32).unwrap().hadamard_transform(None).unwrap();
+        assert_eq!(odd.shape(), vec![2, length]);
+        assert!(odd.eval().is_err(), "{length}");
+    }
+    // and the thread computes afterwards
+    assert_eq!(x.hadamard_transform(Some(1.0)).unwrap().to_vec_f32().unwrap(), [10.0, -2.0, -4.0, 0.0]);
 }
 
 fn float_scheme(mode: &str) -> Quantization {

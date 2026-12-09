@@ -1,0 +1,11 @@
+docs/bench/kernel-cache/directories.sh, Apple M6 32 GB, macOS 27.0.1: three runs in new temporary
+directories, one in a directory under the home directory.
+
+compiled in q/x1: 38.14 ms; then | q/x1 2.31 | q/x2 2.80 | q/z1 2.86 | r/x1 2.88 | qq/x 3.00 | q/x12 37.96 | q/x1/sub 32.47
+compiled in q/x12: 28.54 ms; then | q/x1 28.50 | q/x2 1.63 | q/z1 1.84 | r/x1 1.81 | qq/x 1.77 | q/x12 1.75 | q/x1/sub 27.43
+compiled in q/x1: 32.87 ms; then | q/x1 1.82 | q/x2 2.85 | q/z1 2.84 | r/x1 2.81 | qq/x 3.36 | q/x12 37.23 | q/x1/sub 41.45
+compiled in q/x12: 35.07 ms; then | q/x1 28.68 | q/x2 1.99 | q/z1 1.91 | r/x1 1.98 | qq/x 1.84 | q/x12 1.90 | q/x1/sub 28.98
+compiled in q/x1: 31.36 ms; then | q/x1 1.80 | q/x2 2.79 | q/z1 2.76 | r/x1 3.24 | qq/x 2.83 | q/x12 35.39 | q/x1/sub 32.72
+compiled in q/x12: 28.04 ms; then | q/x1 28.23 | q/x2 1.84 | q/z1 1.73 | r/x1 1.96 | qq/x 1.90 | q/x12 1.95 | q/x1/sub 28.48
+compiled in q/x1: 30.29 ms; then | q/x1 1.93 | q/x2 2.81 | q/z1 2.81 | r/x1 2.84 | qq/x 4.01 | q/x12 33.27 | q/x1/sub 32.83
+compiled in q/x12: 28.51 ms; then | q/x1 27.41 | q/x2 2.12 | q/z1 2.07 | r/x1 1.83 | qq/x 2.02 | q/x12 1.95 | q/x1/sub 28.74

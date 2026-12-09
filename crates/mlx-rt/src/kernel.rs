@@ -126,6 +126,11 @@ impl Default for Launch<'_> {
 /// [`MetalKernel::call`]. So is a threadgroup larger than the kernel allows. What `call` checks
 /// itself: the number of inputs and of outputs, the grid and threadgroup sizes, and the names.
 ///
+/// What a first run costs depends on whether the machine has seen the source before: Metal keeps
+/// what it compiles on disk, for the user, so a kernel that took tens of milliseconds in the
+/// first process takes about one in the next (measured in `examples/kernel_cache_bench.rs`; see
+/// milestone 10 of `docs/design.md` for what is found again by whom).
+///
 /// [`MetalKernel::compilations`] counts the instantiations this kernel has asked for, so that an
 /// engine can tell a kernel that is compiled again at every step, because a template argument
 /// follows the sequence length for instance. Two kernels of the same name and body share MLX's

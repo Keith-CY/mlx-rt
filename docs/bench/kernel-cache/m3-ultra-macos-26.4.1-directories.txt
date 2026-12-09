@@ -1,0 +1,5 @@
+docs/bench/kernel-cache/directories.sh, Apple M3 Ultra 256 GB, macOS 26.4.1: one run in a new
+temporary directory.
+
+compiled in q/x1: 35.43 ms; then | q/x1 1.99 | q/x2 1.94 | q/z1 1.77 | r/x1 1.92 | qq/x 4.01 | q/x12 33.83 | q/x1/sub 29.41
+compiled in q/x12: 28.81 ms; then | q/x1 32.17 | q/x2 1.82 | q/z1 1.86 | r/x1 1.84 | qq/x 1.79 | q/x12 2.15 | q/x1/sub 33.12

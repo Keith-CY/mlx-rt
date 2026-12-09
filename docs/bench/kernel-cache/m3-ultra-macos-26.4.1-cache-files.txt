@@ -1,0 +1,5 @@
+written under the user's cache directory during the runs (bytes, path below it):
+48021504	com.apple.metal/16777235_179/functions.data
+724460	com.apple.metal/16777235_179/functions.list
+545876	com.apple.metal/32024/libraries.list
+387727360	com.apple.metal/32024/libraries.data

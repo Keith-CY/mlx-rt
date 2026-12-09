@@ -1,0 +1,19 @@
+docs/bench/kernel-cache/first-token.sh: examples/size (profile size, on the prebuilt core for macOS
+14.0), the time from the program's start to the first token of the small model, from copies in
+directories with paths of lengths not used before. One run per machine.
+
+Apple M6 32 GB, macOS 27.0.1:
+first_directory_with_a_path_of_a_length_unused:                    2051.8 ms
+first_directory_with_a_path_of_a_length_unused:                    28.9 ms
+other_directory_with_a_path_as_long_as_the_one:                    40.3 ms
+third_directory_with_a_path_of_yet_another_length_not_used_before: 2100.6 ms
+third_directory_with_a_path_of_yet_another_length_not_used_before: 26.6 ms
+first_directory_with_a_path_of_a_length_unused:                    26.3 ms
+
+Apple M3 Ultra 256 GB, macOS 26.4.1:
+first_directory_with_a_path_of_a_length_unused:                    2145.6 ms
+first_directory_with_a_path_of_a_length_unused:                    35.7 ms
+other_directory_with_a_path_as_long_as_the_one:                    58.0 ms
+third_directory_with_a_path_of_yet_another_length_not_used_before: 2150.7 ms
+third_directory_with_a_path_of_yet_another_length_not_used_before: 40.4 ms
+first_directory_with_a_path_of_a_length_unused:                    38.5 ms

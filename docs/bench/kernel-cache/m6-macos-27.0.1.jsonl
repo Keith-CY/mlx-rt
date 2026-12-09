@@ -1,0 +1,42 @@
+{"step": "new", "exe": "bench", "gpu": "Apple M6", "library": "data", "salt": 439240, "gpu_first": 22.29, "kernel_first": 103.79, "kernel_second": 0.31, "same_source": 0.16, "other_source": 41.53, "process": 168.59}
+{"step": "next-process", "exe": "bench", "gpu": "Apple M6", "library": "data", "salt": 439240, "gpu_first": 15.02, "kernel_first": 0.37, "kernel_second": 0.10, "same_source": 0.11, "other_source": 0.33, "process": 16.43}
+{"step": "one-character", "exe": "bench", "gpu": "Apple M6", "library": "data", "salt": 439245, "gpu_first": 16.51, "kernel_first": 88.48, "kernel_second": 0.19, "same_source": 0.19, "other_source": 44.62, "process": 150.80}
+{"step": "other-name", "exe": "other_name", "gpu": "Apple M6", "library": "data", "salt": 439240, "gpu_first": 22.46, "kernel_first": 0.64, "kernel_second": 0.16, "same_source": 0.17, "other_source": 0.49, "process": 25.25}
+{"step": "other-executable", "exe": "second", "gpu": "Apple M6", "library": "data", "salt": 439240, "gpu_first": 22.72, "kernel_first": 0.73, "kernel_second": 0.17, "same_source": 0.14, "other_source": 0.42, "process": 26.05}
+{"step": "same-length-directory", "exe": "bench", "gpu": "Apple M6", "library": "data", "salt": 439240, "gpu_first": 22.08, "kernel_first": 0.64, "kernel_second": 0.17, "same_source": 0.16, "other_source": 0.49, "process": 24.58}
+{"step": "other-directory", "exe": "bench", "gpu": "Apple M6", "library": "data", "salt": 439240, "gpu_first": 22.83, "kernel_first": 53.68, "kernel_second": 0.14, "same_source": 0.17, "other_source": 29.41, "process": 106.79}
+{"step": "other-directory-again", "exe": "bench", "gpu": "Apple M6", "library": "data", "salt": 439240, "gpu_first": 11.98, "kernel_first": 0.35, "kernel_second": 0.12, "same_source": 0.10, "other_source": 0.33, "process": 13.44}
+{"step": "one-character-again", "exe": "bench", "gpu": "Apple M6", "library": "data", "salt": 439245, "gpu_first": 11.43, "kernel_first": 0.39, "kernel_second": 0.12, "same_source": 0.13, "other_source": 0.33, "process": 12.91}
+{"step": "stages-new", "gpu": "Apple M6", "salt": 671300, "library_first": 32.92, "pipeline_first": 15.76, "library_again": 0.03, "pipeline_again": 0.06}
+{"step": "stages-next-process", "gpu": "Apple M6", "salt": 671300, "library_first": 1.67, "pipeline_first": 1.73, "library_again": 0.02, "pipeline_again": 0.06}
+{"step": "stages-same-length-directory", "gpu": "Apple M6", "salt": 671300, "library_first": 2.71, "pipeline_first": 3.01, "library_again": 0.03, "pipeline_again": 0.10}
+{"step": "stages-other-directory", "gpu": "Apple M6", "salt": 671300, "library_first": 32.27, "pipeline_first": 1.85, "library_again": 0.04, "pipeline_again": 0.07}
+{"step": "stages-other-directory-again", "gpu": "Apple M6", "salt": 671300, "library_first": 1.90, "pipeline_first": 1.79, "library_again": 0.02, "pipeline_again": 0.05}
+{"step": "new", "exe": "bench", "gpu": "Apple M6", "library": "data", "salt": 810550, "gpu_first": 11.96, "kernel_first": 67.41, "kernel_second": 0.10, "same_source": 0.13, "other_source": 35.81, "process": 115.92}
+{"step": "next-process", "exe": "bench", "gpu": "Apple M6", "library": "data", "salt": 810550, "gpu_first": 12.51, "kernel_first": 0.41, "kernel_second": 0.12, "same_source": 0.12, "other_source": 0.40, "process": 14.15}
+{"step": "one-character", "exe": "bench", "gpu": "Apple M6", "library": "data", "salt": 810555, "gpu_first": 11.59, "kernel_first": 70.14, "kernel_second": 0.13, "same_source": 0.12, "other_source": 36.65, "process": 119.13}
+{"step": "other-name", "exe": "other_name", "gpu": "Apple M6", "library": "data", "salt": 810550, "gpu_first": 11.97, "kernel_first": 0.38, "kernel_second": 0.12, "same_source": 0.13, "other_source": 0.32, "process": 13.43}
+{"step": "other-executable", "exe": "second", "gpu": "Apple M6", "library": "data", "salt": 810550, "gpu_first": 11.83, "kernel_first": 0.42, "kernel_second": 0.10, "same_source": 0.10, "other_source": 0.28, "process": 14.52}
+{"step": "same-length-directory", "exe": "bench", "gpu": "Apple M6", "library": "data", "salt": 810550, "gpu_first": 11.51, "kernel_first": 0.34, "kernel_second": 0.09, "same_source": 0.10, "other_source": 0.31, "process": 12.84}
+{"step": "other-directory", "exe": "bench", "gpu": "Apple M6", "library": "data", "salt": 810550, "gpu_first": 12.11, "kernel_first": 54.82, "kernel_second": 0.13, "same_source": 0.11, "other_source": 31.55, "process": 99.22}
+{"step": "other-directory-again", "exe": "bench", "gpu": "Apple M6", "library": "data", "salt": 810550, "gpu_first": 12.01, "kernel_first": 0.36, "kernel_second": 0.13, "same_source": 0.11, "other_source": 0.30, "process": 13.44}
+{"step": "one-character-again", "exe": "bench", "gpu": "Apple M6", "library": "data", "salt": 810555, "gpu_first": 11.58, "kernel_first": 0.41, "kernel_second": 0.15, "same_source": 0.12, "other_source": 0.36, "process": 13.11}
+{"step": "stages-new", "gpu": "Apple M6", "salt": 113890, "library_first": 27.46, "pipeline_first": 16.72, "library_again": 0.02, "pipeline_again": 0.06}
+{"step": "stages-next-process", "gpu": "Apple M6", "salt": 113890, "library_first": 1.84, "pipeline_first": 1.92, "library_again": 0.02, "pipeline_again": 0.05}
+{"step": "stages-same-length-directory", "gpu": "Apple M6", "salt": 113890, "library_first": 1.66, "pipeline_first": 1.74, "library_again": 0.02, "pipeline_again": 0.05}
+{"step": "stages-other-directory", "gpu": "Apple M6", "salt": 113890, "library_first": 28.32, "pipeline_first": 1.83, "library_again": 0.03, "pipeline_again": 0.09}
+{"step": "stages-other-directory-again", "gpu": "Apple M6", "salt": 113890, "library_first": 1.93, "pipeline_first": 1.74, "library_again": 0.02, "pipeline_again": 0.05}
+{"step": "new", "exe": "bench", "gpu": "Apple M6", "library": "data", "salt": 206700, "gpu_first": 12.61, "kernel_first": 73.43, "kernel_second": 0.14, "same_source": 0.14, "other_source": 35.17, "process": 122.01}
+{"step": "next-process", "exe": "bench", "gpu": "Apple M6", "library": "data", "salt": 206700, "gpu_first": 11.95, "kernel_first": 0.39, "kernel_second": 0.13, "same_source": 0.12, "other_source": 0.32, "process": 13.44}
+{"step": "one-character", "exe": "bench", "gpu": "Apple M6", "library": "data", "salt": 206705, "gpu_first": 11.98, "kernel_first": 68.29, "kernel_second": 0.14, "same_source": 0.12, "other_source": 38.01, "process": 119.06}
+{"step": "other-name", "exe": "other_name", "gpu": "Apple M6", "library": "data", "salt": 206700, "gpu_first": 12.95, "kernel_first": 0.41, "kernel_second": 0.13, "same_source": 0.10, "other_source": 0.30, "process": 14.43}
+{"step": "other-executable", "exe": "second", "gpu": "Apple M6", "library": "data", "salt": 206700, "gpu_first": 12.33, "kernel_first": 0.37, "kernel_second": 0.15, "same_source": 0.14, "other_source": 0.38, "process": 15.45}
+{"step": "same-length-directory", "exe": "bench", "gpu": "Apple M6", "library": "data", "salt": 206700, "gpu_first": 12.34, "kernel_first": 0.37, "kernel_second": 0.10, "same_source": 0.15, "other_source": 0.36, "process": 13.86}
+{"step": "other-directory", "exe": "bench", "gpu": "Apple M6", "library": "data", "salt": 206700, "gpu_first": 12.00, "kernel_first": 52.92, "kernel_second": 0.12, "same_source": 0.14, "other_source": 31.55, "process": 97.25}
+{"step": "other-directory-again", "exe": "bench", "gpu": "Apple M6", "library": "data", "salt": 206700, "gpu_first": 12.49, "kernel_first": 0.40, "kernel_second": 0.14, "same_source": 0.14, "other_source": 0.29, "process": 14.01}
+{"step": "one-character-again", "exe": "bench", "gpu": "Apple M6", "library": "data", "salt": 206705, "gpu_first": 12.71, "kernel_first": 0.36, "kernel_second": 0.17, "same_source": 0.14, "other_source": 0.32, "process": 14.20}
+{"step": "stages-new", "gpu": "Apple M6", "salt": 316720, "library_first": 28.15, "pipeline_first": 16.55, "library_again": 0.03, "pipeline_again": 0.06}
+{"step": "stages-next-process", "gpu": "Apple M6", "salt": 316720, "library_first": 1.94, "pipeline_first": 1.81, "library_again": 0.02, "pipeline_again": 0.05}
+{"step": "stages-same-length-directory", "gpu": "Apple M6", "salt": 316720, "library_first": 1.86, "pipeline_first": 1.78, "library_again": 0.02, "pipeline_again": 0.05}
+{"step": "stages-other-directory", "gpu": "Apple M6", "salt": 316720, "library_first": 28.12, "pipeline_first": 1.93, "library_again": 0.03, "pipeline_again": 0.05}
+{"step": "stages-other-directory-again", "gpu": "Apple M6", "salt": 316720, "library_first": 1.98, "pipeline_first": 1.77, "library_again": 0.02, "pipeline_again": 0.06}
