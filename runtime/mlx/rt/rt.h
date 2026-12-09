@@ -9,6 +9,7 @@
 
 #include "mlx/c/mlx.h"
 #include "mlx/rt/array.h"
+#include "mlx/rt/export.h"
 #include "mlx/rt/fft.h"
 #include "mlx/rt/metal.h"
 #ifdef MLX_RT_COREML

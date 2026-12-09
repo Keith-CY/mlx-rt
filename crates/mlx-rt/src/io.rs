@@ -1,5 +1,5 @@
 //! Reading and writing arrays: weights in the safetensors format, and NumPy's `.npy` and `.npz`
-//! files, from a path or from bytes in memory.
+//! files, from and to a path or bytes in memory.
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
@@ -9,7 +9,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use mlx_rt_sys as sys;
 
@@ -76,6 +76,16 @@ pub fn save_npy(path: impl AsRef<Path>, array: &Array) -> Result<()> {
     }
     let file = c_path(path)?;
     check(unsafe { sys::mlx_save(file.as_ptr(), array.raw) })
+}
+
+/// [`save_npy`] into memory: the bytes of the `.npy` file of one array, which is evaluated
+/// first. They are what [`save_npy`] writes to a file, for sending, for putting into an archive
+/// or for [`load_npy_bytes`]. The bytes are a copy: for a while the values are held twice.
+pub fn save_npy_bytes(array: &Array) -> Result<Vec<u8>> {
+    install_handler();
+    let writer = Writer::new()?;
+    check(unsafe { sys::mlx_save_writer(writer.raw, array.raw) })?;
+    Ok(writer.into_bytes())
 }
 
 /// The arrays of a NumPy `.npz` file (`np.savez`, `mx.savez`) by name: a zip archive of `.npy`
@@ -500,6 +510,32 @@ pub fn save_safetensors(
         return Err(Error::new(format!("{} does not end in .safetensors", path.display())));
     }
     let file = c_path(path)?;
+    let (array_map, text_map) = safetensors_maps(arrays, metadata)?;
+    check(unsafe { sys::mlx_save_safetensors(file.as_ptr(), array_map.raw, text_map.raw) })
+}
+
+/// [`save_safetensors`] into memory: the bytes of the safetensors file of the arrays, which are
+/// evaluated first, and the metadata, for sending or for [`load_safetensors_bytes`]. The bytes
+/// are a copy: for a while the values are held twice.
+///
+/// The order of the arrays in the file is MLX's and not a function of their names: the same
+/// arrays may give other bytes on another call, which hold the same file to a reader.
+pub fn save_safetensors_bytes(
+    arrays: &HashMap<String, Array>,
+    metadata: &HashMap<String, String>,
+) -> Result<Vec<u8>> {
+    install_handler();
+    let (array_map, text_map) = safetensors_maps(arrays, metadata)?;
+    let writer = Writer::new()?;
+    check(unsafe { sys::mlx_save_safetensors_writer(writer.raw, array_map.raw, text_map.raw) })?;
+    Ok(writer.into_bytes())
+}
+
+/// The arrays and the metadata of a safetensors file as mlx-c's maps.
+fn safetensors_maps(
+    arrays: &HashMap<String, Array>,
+    metadata: &HashMap<String, String>,
+) -> Result<(ArrayMap, TextMap)> {
     let array_map = ArrayMap::new();
     for (name, array) in arrays {
         let name = c_string(name)?;
@@ -510,7 +546,317 @@ pub fn save_safetensors(
         let (key, value) = (c_string(key)?, c_string(value)?);
         check(unsafe { sys::mlx_map_string_to_string_insert(text_map.raw, key.as_ptr(), value.as_ptr()) })?;
     }
-    check(unsafe { sys::mlx_save_safetensors(file.as_ptr(), array_map.raw, text_map.raw) })
+    Ok((array_map, text_map))
+}
+
+/// What MLX writes, kept in memory: the bytes so far and the position of the next write.
+#[derive(Default)]
+struct Sink {
+    written: Mutex<(Vec<u8>, usize)>,
+}
+
+impl Sink {
+    fn written(&self) -> MutexGuard<'_, (Vec<u8>, usize)> {
+        // nothing panics while it is held
+        self.written.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+/// A [`Sink`] as an mlx-c writer. mlx-c holds one reference to the sink and this handle another.
+struct Writer {
+    raw: sys::mlx_io_writer,
+    sink: Arc<Sink>,
+}
+
+impl Writer {
+    fn new() -> Result<Writer> {
+        let table = sys::mlx_io_vtable {
+            is_open: Some(writer_is_open),
+            good: Some(writer_is_open),
+            tell: Some(writer_tell),
+            seek: Some(writer_seek),
+            read: Some(writer_read),
+            read_at_offset: Some(writer_read_at),
+            write: Some(writer_write),
+            label: Some(writer_label),
+            free: Some(writer_free),
+        };
+        let sink = Arc::new(Sink::default());
+        let shared = Arc::into_raw(sink.clone());
+        let raw = unsafe { sys::mlx_io_writer_new(shared.cast_mut().cast(), table) };
+        if raw.ctx.is_null() {
+            // mlx-c made nothing that would free it
+            drop(unsafe { Arc::from_raw(shared) });
+            check(1)?;
+            return Err(Error::new("MLX returned no writer"));
+        }
+        Ok(Writer { raw, sink })
+    }
+
+    /// What was written.
+    fn into_bytes(self) -> Vec<u8> {
+        std::mem::take(&mut self.sink.written().0)
+    }
+}
+
+impl Drop for Writer {
+    fn drop(&mut self) {
+        unsafe { sys::mlx_io_writer_free(self.raw) };
+    }
+}
+
+/// # Safety
+/// For all of these: `sink` is the pointer [`Writer::new`] gave mlx-c, alive until
+/// `writer_free`, and `data` points to `n` bytes.
+unsafe extern "C" fn writer_is_open(_sink: *mut c_void) -> bool {
+    true
+}
+
+unsafe extern "C" fn writer_tell(sink: *mut c_void) -> usize {
+    (*sink.cast::<Sink>()).written().1
+}
+
+unsafe extern "C" fn writer_seek(sink: *mut c_void, offset: i64, whence: c_int) -> c_int {
+    let mut written = (*sink.cast::<Sink>()).written();
+    let from = match whence {
+        0 => 0,
+        1 => written.1 as i64,
+        2 => written.0.len() as i64,
+        _ => return -1,
+    };
+    match from.checked_add(offset).map(usize::try_from) {
+        Some(Ok(to)) => {
+            written.1 = to;
+            0
+        }
+        _ => -1,
+    }
+}
+
+unsafe extern "C" fn writer_read(_sink: *mut c_void, _data: *mut c_char, _n: usize) -> usize {
+    0
+}
+
+unsafe extern "C" fn writer_read_at(_sink: *mut c_void, _data: *mut c_char, _n: usize, _offset: usize) -> usize {
+    0
+}
+
+/// All `n` bytes at the position, over what is there and past its end, or none when there is no
+/// memory for them: MLX takes anything less than `n` as a failure.
+unsafe extern "C" fn writer_write(sink: *mut c_void, data: *const c_char, n: usize) -> usize {
+    if n == 0 {
+        return 0;
+    }
+    let mut written = (*sink.cast::<Sink>()).written();
+    let (bytes, at) = &mut *written;
+    let Some(end) = at.checked_add(n) else { return 0 };
+    if end > bytes.len() {
+        if bytes.try_reserve(end - bytes.len()).is_err() {
+            return 0;
+        }
+        // a position past the end leaves zeros between
+        bytes.resize((*at).max(bytes.len()), 0);
+    }
+    let data = std::slice::from_raw_parts(data.cast::<u8>(), n);
+    let over = (bytes.len() - *at).min(n);
+    bytes[*at..*at + over].copy_from_slice(&data[..over]);
+    bytes.extend_from_slice(&data[over..]);
+    *at = end;
+    n
+}
+
+unsafe extern "C" fn writer_label(_sink: *mut c_void) -> *const c_char {
+    c"memory".as_ptr()
+}
+
+unsafe extern "C" fn writer_free(sink: *mut c_void) {
+    drop(Arc::from_raw(sink.cast::<Sink>().cast_const()));
+}
+
+/// Writes the arrays, evaluating them first, to a NumPy `.npz` file, for [`load_npz`], NumPy's
+/// `np.load` and Python MLX's `mx.load`: a zip archive with one `.npy` file per array, named by
+/// the array's name with `.npy` added, as `np.savez` and `mx.savez` write it.
+///
+/// The arrays are stored without compression, in the order of their names, each as
+/// [`save_npy_bytes`] gives it, and the same arrays give the same bytes on every call: the
+/// archive carries no time (its files are dated 1 January 1980, the first day the format has).
+/// Archives and arrays past 4 GiB are written in the zip64 layout. One array's file at a time is
+/// held in memory.
+///
+/// An existing file is replaced once the new one is complete. The path has to end in `.npz`, as
+/// [`save_npy`]'s in `.npy`. A name longer than 65531 bytes does not fit the format and is an
+/// error.
+pub fn save_npz(path: impl AsRef<Path>, arrays: &HashMap<String, Array>) -> Result<()> {
+    save_npz_file(path.as_ref(), arrays, false)
+}
+
+/// [`save_npz`] into memory: the archive's bytes, for sending or for [`load_npz_bytes`].
+pub fn save_npz_bytes(arrays: &HashMap<String, Array>) -> Result<Vec<u8>> {
+    write_npz(Vec::new(), arrays, false, false)
+}
+
+/// [`save_npz`] with each array's file compressed (deflate), as `np.savez_compressed` and
+/// `mx.savez_compressed` write it. It needs the `npz-deflate` cargo feature, and is an error
+/// that says so without it.
+pub fn save_npz_compressed(path: impl AsRef<Path>, arrays: &HashMap<String, Array>) -> Result<()> {
+    save_npz_file(path.as_ref(), arrays, true)
+}
+
+/// [`save_npz_compressed`] into memory.
+pub fn save_npz_compressed_bytes(arrays: &HashMap<String, Array>) -> Result<Vec<u8>> {
+    write_npz(Vec::new(), arrays, true, false)
+}
+
+/// Writes the archive to a file beside `path` and puts it in `path`'s place when it is complete.
+fn save_npz_file(path: &Path, arrays: &HashMap<String, Array>, compress: bool) -> Result<()> {
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    if path.extension().is_none_or(|e| e != "npz") {
+        return Err(Error::new(format!("{} does not end in .npz", path.display())));
+    }
+    let failed = |e: std::io::Error| Error::new(format!("{}: {e}", path.display()));
+    let mut beside = path.as_os_str().to_owned();
+    beside.push(format!(".{}-{}.tmp", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed)));
+    let beside = PathBuf::from(beside);
+    let file = File::create(&beside).map_err(failed)?;
+    let written = write_npz(std::io::BufWriter::new(file), arrays, compress, false)
+        .and_then(|out| out.into_inner().map_err(|e| failed(e.into_error())))
+        .and_then(|_| std::fs::rename(&beside, path).map_err(failed));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&beside);
+    }
+    written
+}
+
+/// The largest value of a 32-bit field of a zip archive; it also stands for "in the zip64 field".
+const ZIP_WIDE: u64 = 0xffff_ffff;
+
+/// Writes the `.npz` archive of `arrays` to `out`. With `wide`, every size, place and count is
+/// written the way archives past 4 GiB have them (zip64), whatever its value.
+fn write_npz<W: std::io::Write>(
+    mut out: W,
+    arrays: &HashMap<String, Array>,
+    compress: bool,
+    wide: bool,
+) -> Result<W> {
+    install_handler();
+    if compress && !cfg!(feature = "npz-deflate") {
+        return Err(Error::new("writing a compressed .npz file needs the `npz-deflate` cargo feature of mlx-rt"));
+    }
+    let failed = |e: std::io::Error| Error::new(format!("writing a .npz file: {e}"));
+    let mut names: Vec<&String> = arrays.keys().collect();
+    names.sort();
+    // where the next byte goes, and the archive's directory, written after the files
+    let (mut at, mut directory, mut count) = (0u64, Vec::new(), 0u64);
+    for name in names {
+        let file = format!("{name}.npy");
+        if file.len() > 0xffff {
+            return Err(Error::new(format!("the name of an array is {} bytes long, more than a .npz file holds", name.len())));
+        }
+        let plain = save_npy_bytes(&arrays[name])?;
+        let (checksum, size) = (crc32(&plain), plain.len() as u64);
+        let stored = if compress { deflate(&plain) } else { plain };
+        let packed = stored.len() as u64;
+        // a name outside ASCII is marked as UTF-8
+        let flags: u16 = if file.is_ascii() { 0 } else { 0x0800 };
+        let method: u16 = if compress { 8 } else { 0 };
+        let narrow = |value: u64, wide: bool| if wide { ZIP_WIDE as u32 } else { value as u32 };
+        // method, time (midnight), date (1 January 1980), checksum
+        let mut common = Vec::with_capacity(12);
+        common.extend_from_slice(&method.to_le_bytes());
+        common.extend_from_slice(&[0, 0, 0x21, 0]);
+        common.extend_from_slice(&checksum.to_le_bytes());
+
+        // the file's own header: its sizes in the zip64 field when either does not fit
+        let wide_sizes = wide || size >= ZIP_WIDE || packed >= ZIP_WIDE;
+        let extra: Vec<u8> = match wide_sizes {
+            true => [&[1u8, 0, 16, 0][..], &size.to_le_bytes(), &packed.to_le_bytes()].concat(),
+            false => Vec::new(),
+        };
+        let needed: u16 = if wide_sizes { 45 } else { 20 };
+        let mut header = vec![0x50, 0x4b, 0x03, 0x04];
+        header.extend_from_slice(&needed.to_le_bytes());
+        header.extend_from_slice(&flags.to_le_bytes());
+        header.extend_from_slice(&common);
+        header.extend_from_slice(&narrow(packed, wide_sizes).to_le_bytes());
+        header.extend_from_slice(&narrow(size, wide_sizes).to_le_bytes());
+        header.extend_from_slice(&(file.len() as u16).to_le_bytes());
+        header.extend_from_slice(&(extra.len() as u16).to_le_bytes());
+        header.extend_from_slice(file.as_bytes());
+        header.extend_from_slice(&extra);
+        out.write_all(&header).map_err(failed)?;
+        out.write_all(&stored).map_err(failed)?;
+
+        // its entry in the directory: in the zip64 field, in this order, what does not fit
+        let wide_place = wide || at >= ZIP_WIDE;
+        let mut extra = Vec::new();
+        for (value, wide) in [(size, wide_sizes), (packed, wide_sizes), (at, wide_place)] {
+            if wide {
+                extra.extend_from_slice(&value.to_le_bytes());
+            }
+        }
+        if !extra.is_empty() {
+            extra.splice(0..0, [1u8, 0, extra.len() as u8, 0]);
+        }
+        let needed: u16 = if wide_sizes || wide_place { 45 } else { 20 };
+        // made by this version of the format on Unix, where the file's mode is kept
+        directory.extend_from_slice(&[0x50, 0x4b, 0x01, 0x02, needed as u8, 3]);
+        directory.extend_from_slice(&needed.to_le_bytes());
+        directory.extend_from_slice(&flags.to_le_bytes());
+        directory.extend_from_slice(&common);
+        directory.extend_from_slice(&narrow(packed, wide_sizes).to_le_bytes());
+        directory.extend_from_slice(&narrow(size, wide_sizes).to_le_bytes());
+        directory.extend_from_slice(&(file.len() as u16).to_le_bytes());
+        directory.extend_from_slice(&(extra.len() as u16).to_le_bytes());
+        // no comment, the first disk, no internal attributes
+        directory.extend_from_slice(&[0; 6]);
+        // a regular file that its owner writes and everyone reads
+        directory.extend_from_slice(&(0o100644u32 << 16).to_le_bytes());
+        directory.extend_from_slice(&narrow(at, wide_place).to_le_bytes());
+        directory.extend_from_slice(file.as_bytes());
+        directory.extend_from_slice(&extra);
+
+        at += header.len() as u64 + packed;
+        count += 1;
+    }
+    let (start, size) = (at, directory.len() as u64);
+    out.write_all(&directory).map_err(failed)?;
+    let mut end = Vec::new();
+    let wide_end = wide || count >= 0xffff || size >= ZIP_WIDE || start >= ZIP_WIDE;
+    if wide_end {
+        // the zip64 end record, and the locator that says where it is
+        end.extend_from_slice(&[0x50, 0x4b, 0x06, 0x06]);
+        end.extend_from_slice(&44u64.to_le_bytes());
+        end.extend_from_slice(&[45, 3, 45, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        end.extend_from_slice(&count.to_le_bytes());
+        end.extend_from_slice(&count.to_le_bytes());
+        end.extend_from_slice(&size.to_le_bytes());
+        end.extend_from_slice(&start.to_le_bytes());
+        end.extend_from_slice(&[0x50, 0x4b, 0x06, 0x07, 0, 0, 0, 0]);
+        end.extend_from_slice(&(start + size).to_le_bytes());
+        end.extend_from_slice(&1u32.to_le_bytes());
+    }
+    // the end record: one disk, and what fits of the count, the directory's size and its place
+    let few = if wide || count >= 0xffff { 0xffff } else { count as u16 };
+    end.extend_from_slice(&[0x50, 0x4b, 0x05, 0x06, 0, 0, 0, 0]);
+    end.extend_from_slice(&few.to_le_bytes());
+    end.extend_from_slice(&few.to_le_bytes());
+    end.extend_from_slice(&(if wide { ZIP_WIDE } else { size.min(ZIP_WIDE) } as u32).to_le_bytes());
+    end.extend_from_slice(&(if wide { ZIP_WIDE } else { start.min(ZIP_WIDE) } as u32).to_le_bytes());
+    end.extend_from_slice(&[0, 0]);
+    out.write_all(&end).map_err(failed)?;
+    Ok(out)
+}
+
+/// A file's bytes as a deflate stream, at the level NumPy's `savez_compressed` uses.
+#[cfg(feature = "npz-deflate")]
+fn deflate(plain: &[u8]) -> Vec<u8> {
+    miniz_oxide::deflate::compress_to_vec(plain, 6)
+}
+
+/// Not reached: [`write_npz`] refuses to compress without the feature.
+#[cfg(not(feature = "npz-deflate"))]
+fn deflate(plain: &[u8]) -> Vec<u8> {
+    plain.to_vec()
 }
 
 /// The `.safetensors` files of a directory, in the order of their names. A directory without one
@@ -681,8 +1027,19 @@ impl ArrayMap {
         ArrayMap { raw: unsafe { sys::mlx_map_string_to_array_new() } }
     }
 
+    /// A map of `named`, with references of its own to the arrays. Of two entries with one name
+    /// the later one is kept.
+    pub(crate) fn of(named: &[(&str, &Array)]) -> Result<Self> {
+        let map = ArrayMap::new();
+        for (name, array) in named {
+            let name = c_string(name)?;
+            check(unsafe { sys::mlx_map_string_to_array_insert(map.raw, name.as_ptr(), array.raw) })?;
+        }
+        Ok(map)
+    }
+
     /// Every entry, each array as a new handle that outlives the map.
-    fn entries(&self) -> Result<HashMap<String, Array>> {
+    pub(crate) fn entries(&self) -> Result<HashMap<String, Array>> {
         /// Frees mlx-c's iterator on every way out of the loop.
         struct Walk(sys::mlx_map_string_to_array_iterator);
         impl Drop for Walk {
@@ -879,6 +1236,31 @@ mod tests {
         // only the weight files count
         dir.file("tokenizer.json", b"{}");
         assert_eq!(both, weights_fingerprint(&dir.0).unwrap());
+    }
+
+    /// The layout of archives past 4 GiB, which no test writes at its real size: forced, and
+    /// read back. With `MLX_RT_WRITTEN_DIR` set the archive is left there for
+    /// tools/read_written.py, which has Python read it.
+    #[test]
+    fn an_archive_in_the_zip64_layout_is_read_back() {
+        let arrays = HashMap::from([
+            ("a".to_string(), Array::from_f32(&[1.0, 2.0, 3.0], &[3]).unwrap()),
+            ("b/c".to_string(), Array::from_slice(&[7i64, 8], &[2, 1]).unwrap()),
+        ]);
+        let wide = write_npz(Vec::new(), &arrays, false, true).unwrap();
+        let narrow = write_npz(Vec::new(), &arrays, false, false).unwrap();
+        // per file 20 bytes more in its header and 28 in the directory, and the 76 of the zip64
+        // end record and its locator
+        assert_eq!(wide.len(), narrow.len() + 2 * (20 + 28) + 76);
+        if let Some(dir) = std::env::var_os("MLX_RT_WRITTEN_DIR") {
+            std::fs::write(Path::new(&dir).join("zip64.npz"), &wide).unwrap();
+        }
+        for archive in [wide, narrow] {
+            let back = load_npz_bytes(archive).unwrap();
+            assert_eq!(back.len(), 2);
+            assert_eq!(back["a"].to_vec_f32().unwrap(), vec![1.0, 2.0, 3.0]);
+            assert_eq!((back["b/c"].shape(), back["b/c"].to_vec::<i64>().unwrap()), (vec![2, 1], vec![7, 8]));
+        }
     }
 
     #[test]

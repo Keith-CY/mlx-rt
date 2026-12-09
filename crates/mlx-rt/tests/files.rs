@@ -1,17 +1,22 @@
 //! NumPy's `.npy` and `.npz` files, and safetensors files from memory: the files that
 //! tools/make_reference.py had NumPy and Python MLX write (tests/reference/files/), read here
-//! from their paths and from their bytes, against what they hold (the `files` group).
+//! from their paths and from their bytes, against what they hold (the `files` group). And the
+//! other way: the same arrays written here, to files and to memory, against the bytes Python
+//! wrote where those are a function of the contents (`.npy`, a safetensors file of one array:
+//! the `written` group) and read back here; with `MLX_RT_WRITTEN_DIR` set, what was written is
+//! left there for tools/read_written.py, which has Python read it.
 use std::collections::HashMap;
 use std::path::PathBuf;
 
 use mlx_rt::{
     load_npy, load_npy_bytes, load_npz, load_npz_bytes, load_safetensors, load_safetensors_bytes, save_npy,
-    save_safetensors, Array, Bf16, Complex, Dtype, F16,
+    save_npy_bytes, save_npz, save_npz_bytes, save_npz_compressed, save_npz_compressed_bytes, save_safetensors,
+    save_safetensors_bytes, Array, Bf16, Complex, Dtype, F16,
 };
 
 mod support;
 
-use support::{Case, Reference};
+use support::{keep, Case, Reference};
 
 const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/reference");
 
@@ -387,4 +392,203 @@ fn bytes_that_are_not_a_safetensors_file_are_an_error() {
     header[8] = b'[';
     assert!(load_safetensors_bytes(header).is_err());
     assert!(!load_safetensors_bytes(whole).unwrap().0.is_empty());
+}
+
+/// The arrays of the reference's archives, by name.
+fn weights(reference: &Reference) -> HashMap<String, Array> {
+    let named = |case: Case<'_>| (case.params["key"].as_str().unwrap().to_string(), case.array("output").clone());
+    reference.cases("npz").into_iter().map(named).collect()
+}
+
+/// The number of files in a directory.
+fn files_in(scratch: &Scratch) -> usize {
+    std::fs::read_dir(&scratch.0).unwrap().count()
+}
+
+#[test]
+fn an_array_is_saved_to_memory_as_python_saves_it() {
+    // byte for byte the files Python MLX wrote for the same arrays
+    let wide = load_npy(file("mlx_float32.npy")).unwrap();
+    let written = save_npy_bytes(&wide).unwrap();
+    assert_eq!(written, bytes("mlx_float32.npy"));
+    keep("float32.npy", &written);
+    let brain = load_npy(file("mlx_bfloat16.npy")).unwrap();
+    assert_eq!(save_npy_bytes(&brain).unwrap(), bytes("mlx_bfloat16.npy"));
+    // and what save_npy writes to a file: the result of a computation, a view, other element
+    // types, a single value
+    let scratch = Scratch::new("npy-bytes");
+    let path = scratch.0.join("out.npy");
+    let arrays = [
+        wide.transpose().unwrap().astype(Dtype::Bfloat16).unwrap(),
+        wide.add(&wide).unwrap().slice(&[0, 1, 0], &[2, 3, 4], &[1, 1, 2]).unwrap(),
+        Array::from_slice(&[true, false, true], &[3]).unwrap(),
+        Array::from_slice(&[Complex { re: 1.0, im: -2.0 }], &[1, 1]).unwrap(),
+        Array::scalar(7i64).unwrap(),
+    ];
+    for array in &arrays {
+        let written = save_npy_bytes(array).unwrap();
+        save_npy(&path, array).unwrap();
+        assert_eq!(written, std::fs::read(&path).unwrap());
+        assert_eq!(raw(&load_npy_bytes(written).unwrap()), raw(array));
+    }
+    // an array without elements
+    let empty = Array::zeros(&[0, 3], Dtype::Float32).unwrap();
+    let back = load_npy_bytes(save_npy_bytes(&empty).unwrap()).unwrap();
+    assert_eq!((back.shape(), back.dtype()), (vec![0, 3], Some(Dtype::Float32)));
+    // on another thread, and the same bytes there
+    let elsewhere = std::thread::spawn(|| save_npy_bytes(&load_npy(file("mlx_float32.npy")).unwrap()).unwrap());
+    assert_eq!(elsewhere.join().unwrap(), bytes("mlx_float32.npy"));
+}
+
+#[test]
+fn a_safetensors_file_is_written_to_memory() {
+    let written_reference = Reference::load("written");
+    let case = &written_reference.cases("safetensors")[0];
+    let one = HashMap::from([("w".to_string(), case.array("w").clone())]);
+    let text = |(key, value): (&String, &serde_json::Value)| (key.clone(), value.as_str().unwrap().to_string());
+    let metadata: HashMap<String, String> = case.params["metadata"].as_object().unwrap().iter().map(text).collect();
+    assert_eq!(metadata.len(), 1);
+    // one array and its metadata: byte for byte the file Python MLX wrote
+    assert_eq!(save_safetensors_bytes(&one, &metadata).unwrap(), bytes("one.safetensors"));
+
+    // several arrays of several element types: the order in the file is MLX's, so what is
+    // compared is what a reader finds
+    let reference = reference();
+    let arrays = weights(&reference);
+    let written = save_safetensors_bytes(&arrays, &metadata).unwrap();
+    keep("weights.safetensors", &written);
+    let (back, back_metadata) = load_safetensors_bytes(written.clone()).unwrap();
+    assert_eq!(back_metadata, metadata);
+    holds_the_weights(&reference, &back, "save_safetensors_bytes");
+    // as long as the file save_safetensors writes, which holds the same
+    let scratch = Scratch::new("safetensors-bytes");
+    let path = scratch.0.join("w.safetensors");
+    save_safetensors(&path, &arrays, &metadata).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap().len(), written.len());
+    std::fs::write(&path, &written).unwrap();
+    holds_the_weights(&reference, &load_safetensors(&path).unwrap().0, "the bytes as a file");
+
+    // arrays that are not computed yet are; no arrays and no metadata is a file too
+    let x = Array::from_f32(&[1.0, 2.0, 3.0], &[3]).unwrap();
+    let computed = HashMap::from([("sum".to_string(), x.add(&x).unwrap()), ("x".to_string(), x)]);
+    let (back, none) = load_safetensors_bytes(save_safetensors_bytes(&computed, &HashMap::new()).unwrap()).unwrap();
+    assert_eq!(back["sum"].to_vec_f32().unwrap(), vec![2.0, 4.0, 6.0]);
+    assert!(none.is_empty());
+    let nothing = save_safetensors_bytes(&HashMap::new(), &HashMap::new()).unwrap();
+    assert!(load_safetensors_bytes(nothing).unwrap().0.is_empty());
+    // a name or a text that cannot be passed on is an error
+    let bad = HashMap::from([("a\0b".to_string(), Array::scalar(1.0f32).unwrap())]);
+    assert!(save_safetensors_bytes(&bad, &HashMap::new()).is_err());
+    let bad_text = HashMap::from([("key".to_string(), "a\0b".to_string())]);
+    assert!(save_safetensors_bytes(&computed, &bad_text).is_err());
+    // on another thread
+    let elsewhere = std::thread::spawn(|| {
+        let arrays = HashMap::from([("w".to_string(), Array::from_f32(&[1.0, 2.0], &[2]).unwrap())]);
+        let written = save_safetensors_bytes(&arrays, &HashMap::new()).unwrap();
+        load_safetensors_bytes(written).unwrap().0["w"].to_vec_f32().unwrap()
+    });
+    assert_eq!(elsewhere.join().unwrap(), vec![1.0, 2.0]);
+}
+
+#[test]
+fn an_npz_archive_is_written_and_read_back() {
+    let reference = reference();
+    let arrays = weights(&reference);
+    let scratch = Scratch::new("npz");
+    let path = scratch.0.join("w.npz");
+    save_npz(&path, &arrays).unwrap();
+    holds_the_weights(&reference, &load_npz(&path).unwrap(), "save_npz");
+    let written = save_npz_bytes(&arrays).unwrap();
+    holds_the_weights(&reference, &load_npz_bytes(written.clone()).unwrap(), "save_npz_bytes");
+    // the file and the bytes are one archive, the same on every call
+    assert_eq!(std::fs::read(&path).unwrap(), written);
+    assert_eq!(save_npz_bytes(&arrays).unwrap(), written);
+    keep("weights.npz", &written);
+
+    // an array is in the archive as the .npy file it is alone: after a header of 30 bytes and
+    // its name, before a directory entry of 46 bytes and the name, and an end record of 22
+    let npy = bytes("mlx_float32.npy");
+    let wide = HashMap::from([("wide".to_string(), load_npy(file("mlx_float32.npy")).unwrap())]);
+    let single = save_npz_bytes(&wide).unwrap();
+    assert_eq!(single.len(), 30 + 8 + npy.len() + 46 + 8 + 22);
+    assert_eq!(&single[..4], b"PK\x03\x04");
+    assert_eq!(&single[30..38], b"wide.npy");
+    assert_eq!(single[38..38 + npy.len()], npy[..]);
+
+    // the file is replaced by a complete one: arrays that are still to be read from the
+    // archive at the path are, before it goes
+    let lazily = load_npz(&path).unwrap();
+    save_npz(&path, &lazily).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), written);
+    drop(lazily);
+    assert_eq!(files_in(&scratch), 1);
+
+    // names outside ASCII and with a path in them, bfloat16, a computed array, one without
+    // elements, a single value
+    let x = Array::from_f32(&[1.0, 2.0, 3.0, 4.0], &[2, 2]).unwrap();
+    let mixed = HashMap::from([
+        ("层/权重.weight".to_string(), x.astype(Dtype::Bfloat16).unwrap()),
+        ("blocks.0/mlp".to_string(), x.matmul(&x).unwrap().transpose().unwrap()),
+        ("empty".to_string(), Array::zeros(&[0, 3], Dtype::Int32).unwrap()),
+        ("".to_string(), Array::scalar(2.5f32).unwrap()),
+    ]);
+    let other = scratch.0.join("mixed.npz");
+    save_npz(&other, &mixed).unwrap();
+    keep("mixed.npz", &std::fs::read(&other).unwrap());
+    let back = load_npz(&other).unwrap();
+    assert_eq!(back.len(), 4);
+    assert_eq!(raw(&back["层/权重.weight"]), raw(&mixed["层/权重.weight"]));
+    assert_eq!(back["blocks.0/mlp"].to_vec_f32().unwrap(), vec![7.0, 15.0, 10.0, 22.0]);
+    assert_eq!((back["empty"].shape(), back["empty"].dtype()), (vec![0, 3], Some(Dtype::Int32)));
+    assert_eq!(back[""].item_f32().unwrap(), 2.5);
+    // no arrays: an archive of an end record alone
+    let nothing = save_npz_bytes(&HashMap::new()).unwrap();
+    assert_eq!(nothing.len(), 22);
+    assert!(load_npz_bytes(nothing).unwrap().is_empty());
+
+    // a path that does not end in .npz, a directory that is not there, a name the format has
+    // no room for: errors that leave nothing behind
+    assert!(save_npz(scratch.0.join("w"), &arrays).is_err());
+    assert!(save_npz(scratch.0.join("w.npy"), &arrays).is_err());
+    assert!(save_npz(scratch.0.join("missing/w.npz"), &arrays).is_err());
+    let long = HashMap::from([("n".repeat(65532), Array::scalar(1.0f32).unwrap())]);
+    assert!(save_npz(scratch.0.join("long.npz"), &long).is_err());
+    assert!(save_npz_bytes(&long).is_err());
+    assert_eq!(files_in(&scratch), 2);
+    // the longest name there is room for
+    let longest = HashMap::from([("n".repeat(65531), Array::scalar(1.0f32).unwrap())]);
+    let back = load_npz_bytes(save_npz_bytes(&longest).unwrap()).unwrap();
+    assert_eq!(back.keys().next().unwrap().len(), 65531);
+    // on another thread
+    let elsewhere = std::thread::spawn(|| {
+        let arrays = HashMap::from([("w".to_string(), Array::from_f32(&[1.0, 2.0], &[2]).unwrap())]);
+        load_npz_bytes(save_npz_bytes(&arrays).unwrap()).unwrap()["w"].to_vec_f32().unwrap()
+    });
+    assert_eq!(elsewhere.join().unwrap(), vec![1.0, 2.0]);
+}
+
+#[test]
+fn compressed_archives_are_written_with_the_feature() {
+    let reference = reference();
+    let arrays = weights(&reference);
+    let scratch = Scratch::new("npz-compressed");
+    let path = scratch.0.join("w.npz");
+    let (to_path, to_bytes) = (save_npz_compressed(&path, &arrays), save_npz_compressed_bytes(&arrays));
+    if !cfg!(feature = "npz-deflate") {
+        assert!(to_path.unwrap_err().message().contains("npz-deflate"));
+        assert!(to_bytes.unwrap_err().message().contains("npz-deflate"));
+        assert_eq!(files_in(&scratch), 0);
+        return;
+    }
+    to_path.unwrap();
+    let written = to_bytes.unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), written);
+    keep("weights_compressed.npz", &written);
+    holds_the_weights(&reference, &load_npz(&path).unwrap(), "save_npz_compressed");
+    holds_the_weights(&reference, &load_npz_bytes(written).unwrap(), "save_npz_compressed_bytes");
+    // values that repeat take less room than stored
+    let zeros = HashMap::from([("zeros".to_string(), Array::zeros(&[4096], Dtype::Float32).unwrap())]);
+    let (packed, stored) = (save_npz_compressed_bytes(&zeros).unwrap(), save_npz_bytes(&zeros).unwrap());
+    assert!(packed.len() * 20 < stored.len(), "{} against {}", packed.len(), stored.len());
+    assert_eq!(load_npz_bytes(packed).unwrap()["zeros"].to_vec_f32().unwrap(), vec![0.0; 4096]);
 }

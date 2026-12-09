@@ -24,8 +24,10 @@ operations beyond a forward pass, one function here per kind: tests/ops_referenc
 (half-precision, bfloat16 and complex values read and written by the host: tests/host_types.rs),
 `linalg` (`mx.linalg` and the CPU stream: tests/linalg.rs), `files` (`.npy` and `.npz` files, which
 it also writes, into tests/reference/files/: tests/files.rs), `functions` (functions exported
-with `mx.export_function`, there too: tests/export.rs) and `products` (`block_masked_mm` and
-`hadamard_transform`: tests/ops_reference.rs). Every random input comes from a fixed key,
+with `mx.export_function`, there too: tests/export.rs), `products` (`block_masked_mm` and
+`hadamard_transform`: tests/ops_reference.rs) and `written` (a safetensors file and an exported
+function that the tests write again themselves: tests/files.rs, tests/export.rs; what the tests
+wrote is read back in Python by tools/read_written.py). Every random input comes from a fixed key,
 counted from 1 in each group, so a second run on the same machine writes the same values and a
 new group leaves the others as they were.
 """
@@ -1457,6 +1459,45 @@ def block_products():
     hadamard("hadamard_one", f32, normal((5, 1)))
 
 
+def written():
+    """What the tests of writing files compare with, in tests/reference/files/: a safetensors file
+    of one array (with one array the bytes of the file are a function of its contents), and a
+    function with optional keyword arguments exported for four kinds of input with `mx.exporter`,
+    which the tests export again themselves."""
+    out = OUT / "files"
+    out.mkdir(exist_ok=True)
+    w = normal((2, 3))
+    metadata = {"made": "by Python MLX"}
+    mx.save_safetensors(str(out / "one.safetensors"), {"w": w}, metadata)
+    case("one", "safetensors", "float32", {"file": "one.safetensors", "metadata": metadata}, w=w)
+
+    bias = normal((3,))
+    # as values, as in `functions`
+    mx.eval(bias)
+
+    def affine(x, scale=None, shift=None):
+        y = x + bias
+        if scale is not None:
+            y = y * scale
+        if shift is not None:
+            y = y + shift
+        return y
+
+    x, wide = normal((2, 3)), normal((4, 2, 3))
+    scale, shift, wide_shift = mx.array(0.5), normal((3,)), normal((2, 3))
+    traces = (("plain", x, {}), ("scaled", x, {"scale": scale}), ("both", x, {"scale": scale, "shift": shift}),
+              ("wide", wide, {"shift": wide_shift}))
+    with mx.exporter(str(out / "named_traces.mlxfn"), affine) as exporter:
+        for _, first, named in traces:
+            exporter(first, **named)
+    for name, first, named in traces:
+        with mx.stream(mx.cpu):
+            result = affine(first, **named)
+            mx.eval(result)
+        case(f"named_traces_{name}", "named_traces", "float32", {"file": "named_traces.mlxfn", "named": sorted(named)},
+             x=first, bias=bias, output=result, **named)
+
+
 # The affine packings of public mixed-precision checkpoints (bits, group size): 3 bits for the
 # bulk, 4 to 8 for the layers that need more, groups of 32 and 128 beside the usual 64. 1 and 2
 # bits are the rest of what MLX packs.
@@ -1688,6 +1729,7 @@ GROUPS = {
     "functions": [functions],
     "quant": [quant],
     "products": [block_products],
+    "written": [written],
     "moe_block": [moe_block],
 }
 

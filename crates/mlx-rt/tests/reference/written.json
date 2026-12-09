@@ -1,0 +1,59 @@
+{
+  "mlx_version": "0.32.5",
+  "cases": [
+    {
+      "name": "one",
+      "op": "safetensors",
+      "dtype": "float32",
+      "params": {
+        "file": "one.safetensors",
+        "metadata": {
+          "made": "by Python MLX"
+        }
+      }
+    },
+    {
+      "name": "named_traces_plain",
+      "op": "named_traces",
+      "dtype": "float32",
+      "params": {
+        "file": "named_traces.mlxfn",
+        "named": []
+      }
+    },
+    {
+      "name": "named_traces_scaled",
+      "op": "named_traces",
+      "dtype": "float32",
+      "params": {
+        "file": "named_traces.mlxfn",
+        "named": [
+          "scale"
+        ]
+      }
+    },
+    {
+      "name": "named_traces_both",
+      "op": "named_traces",
+      "dtype": "float32",
+      "params": {
+        "file": "named_traces.mlxfn",
+        "named": [
+          "scale",
+          "shift"
+        ]
+      }
+    },
+    {
+      "name": "named_traces_wide",
+      "op": "named_traces",
+      "dtype": "float32",
+      "params": {
+        "file": "named_traces.mlxfn",
+        "named": [
+          "shift"
+        ]
+      }
+    }
+  ]
+}

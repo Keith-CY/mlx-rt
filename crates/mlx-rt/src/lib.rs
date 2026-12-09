@@ -135,12 +135,13 @@ pub use create::{meshgrid, Indexing};
 pub use dtype::{Bf16, Complex, Dtype, Element, F16};
 pub use error::{Error, Result};
 pub use eval::{async_eval, eval_all, synchronize};
-pub use export::{export_function, ImportedFunction};
+pub use export::{export_function, export_function_with, Exporter, ImportedFunction};
 pub use external::page_size;
 pub use gate::Gate;
 pub use io::{
     load_npy, load_npy_bytes, load_npz, load_npz_bytes, load_safetensors, load_safetensors_bytes, save_npy,
-    save_safetensors, version, weights_fingerprint,
+    save_npy_bytes, save_npz, save_npz_bytes, save_npz_compressed, save_npz_compressed_bytes, save_safetensors,
+    save_safetensors_bytes, version, weights_fingerprint,
 };
 pub use layers::{Embedding, Linear};
 pub use ops::{
