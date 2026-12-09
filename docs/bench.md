@@ -2533,7 +2533,7 @@ What the table says:
   bfloat16.
 - In 4 bits the answers are other answers. Against mlx-lm in bfloat16 serve differs in all
   three prompts, at tokens 20 ("Here is how the process works" for "Here is how it works"), 10
-  and 11 ("step by step" put in after "$17 \\times 23$"); mlx-lm's own 4 bits differ from its
+  and 11 ("step by step" put in after "$17 \times 23$"); mlx-lm's own 4 bits differ from its
   bfloat16 in two, at tokens 20 and 10, with the same words in the first. Against mlx-lm's 4
   bits serve agrees in the first prompt and differs in the other two. The answers stay fluent
   and on the question in every case; they are not the model's answers with a plain cache.
