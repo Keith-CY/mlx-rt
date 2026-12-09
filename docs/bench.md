@@ -496,10 +496,10 @@ follows "Before" is from the earlier sessions: the Swift server on mlx-swift 0.3
 | Throughput at 4 clients | ≥ 1.0 × | **[2026-12-09](#the-other-servers-at-their-latest-releases)**: 71.9 and 73.4 against mlx-lm's 65.0 and 65.8, 1.11 × and 1.12 ×. Before: 71.3 against 68.3 (mlx-lm): 1.04 ×. Main in the [later session at full power](#main-measured-again-at-full-power): 75.0, 75.0, 71.9, 73.5 and 71.9 in five runs of workload 3; mlx-lm was not run on workload 3 there (65.3 to 68.3 in the sessions above) | 2026-12-09: met. Before: met |
 | Throughput at 8 clients | ≥ 1.15 ×, time per output token ≤ 1.0 × | **[2026-12-09](#the-other-servers-at-their-latest-releases)**: 105.6 and 108.1 tok/s against mlx-lm's 92.0 and 93.0, 1.148 × and 1.162 ×; time per output token at the 95th percentile 47.3 and 45.9 ms against 47.9 and 47.2, 0.99 × and 0.97 ×. Before: Time per output token at the 95th percentile: 46.9 and 46.8 ms against 47.9 ms (mlx-lm) in one session, 0.98 ×, with [prompts submitted together read at one pace](#8-clients-prompts-that-arrive-together-read-together) (51.6 ms without it, 1.08 ×; main 66.5 ms in an earlier session, 1.41 ×; the run in the table above 67.1 against 45.7 ms, 1.47 ×). Tokens per second: 107.5 against 93.0 in one session, 1.16 ×, with prompts read together; in the later session 103.5 and 100.5 against 92.8, 1.12 × and 1.08 × (104.0 and 103.6 without the pacing, 1.12 ×; main in the first session 104.6, 1.12 ×; the run above 104.0 against 91.5, 1.14 ×). Main in the [later session at full power](#main-measured-again-at-full-power), five runs of workload 3: 107.2, 107.0, 104.3, 103.0 and 104.3 tok/s, and 45.2, 45.4, 45.8, 46.5 and 45.6 ms at the 95th percentile; mlx-lm was not run on workload 3 there (91.5 to 94.6 tok/s and 45.7 to 47.9 ms in the sessions above), so neither clause is decided again | 2026-12-09: time per output token met; tokens per second missed in the first round (1.148 ×), met in the second. Before: time per output token met; tokens per second met in one session, missed in the next |
 | Prefix reuse | turn 4 ≤ 0.2 × its cold time, and no slower than the others | **[2026-12-09](#the-other-servers-at-their-latest-releases)**: 0.058 × and 0.057 × its cold time; 123.4 and 122.9 ms against mlx-lm's 159.5 and 159.4, 0.77 ×. Before: 0.06 × and 133.4 ms against 159.7 ms (mlx-lm) in one session, 0.84 ×, with [the next turn resumed after the answer](#prefix-reuse-where-the-next-turn-resumes) (main in the same session 0.08 × and 178.8 ms, 1.12 ×; the run in the table above 0.08 × and 178 against 158 ms). Main in the [later session at full power](#main-measured-again-at-full-power): 133.4, 132.5 and 132.1 ms in three runs, 0.065 ×, 0.060 × and 0.061 ×; mlx-lm was not run on workload 4 there | 2026-12-09: met. Before: met |
-| Vision (Gemma 4) | time to first token ≤ 1.0 × | 825 ms against 710 ms (swift): 1.16 × (1.02 × mlx-vlm's 807). With the tower's attention on MLX's kernel for the neural accelerators, in a later session with the machine in Low Power Mode: 1185 ms against 1207 (swift) and 1187 against 1200, 0.98 × and 0.99 × (before the change in that session 1.11 × and 1.12 ×). At full power with that and the decode change: 701.5 ms against 704.2 (swift) and 706.3 against 705.8, 0.996 × and 1.001 × (before the changes in that session 1.17 ×). On the Apple M3 Ultra 256 GB, with the tower's change: 523.9 ms against 498.3, 1.05 ×. With [the tower's norms on MLX's RMS norm kernel](#the-towers-norms-of-queries-keys-and-values) as well, at full power: 672.3 ms against 703.6 (swift) and 671.1 against 704.9, 0.956 × and 0.952 ×; on the second machine the norms' change does not move it, 520.3 and 520.6 ms against 520.8 and 520.9 before it in [one later session](#gemma-4-on-the-second-machine), in which the Swift server did not run | met at full power with the norms' change; missed on the second machine in its one session with the Swift server |
+| Vision (Gemma 4) | time to first token ≤ 1.0 × | **[2026-12-09](#the-other-servers-at-their-latest-releases)**: 662.6 and 671.5 ms against the Swift server on mlx-swift 0.33.1 (695.0 and 695.1) and mlx-vlm 0.8.4 (809.8 and 814.9): 0.953 × and 0.966 ×; the Swift server on mlx-swift 0.33.0 in the same hold 710.1 and 710.9 ms. Before: 825 ms against 710 ms (swift): 1.16 × (1.02 × mlx-vlm's 807). With the tower's attention on MLX's kernel for the neural accelerators, in a later session with the machine in Low Power Mode: 1185 ms against 1207 (swift) and 1187 against 1200, 0.98 × and 0.99 × (before the change in that session 1.11 × and 1.12 ×). At full power with that and the decode change: 701.5 ms against 704.2 (swift) and 706.3 against 705.8, 0.996 × and 1.001 × (before the changes in that session 1.17 ×). On the Apple M3 Ultra 256 GB, with the tower's change: 523.9 ms against 498.3, 1.05 ×. With [the tower's norms on MLX's RMS norm kernel](#the-towers-norms-of-queries-keys-and-values) as well, at full power: 672.3 ms against 703.6 (swift) and 671.1 against 704.9, 0.956 × and 0.952 ×; on the second machine the norms' change does not move it, 520.3 and 520.6 ms against 520.8 and 520.9 before it in [one later session](#gemma-4-on-the-second-machine), in which the Swift server did not run | 2026-12-09: met (on the second machine as well). Before: met at full power with the norms' change; missed on the second machine in its one session with the Swift server |
 | Peak memory | ≤ 1.0 ×, and the KV cache within 10 % of the bytes of its tokens | **[2026-12-09](#the-other-servers-at-their-latest-releases)**: 7.33 and 7.38 GiB against the Swift server's 5.77 and 5.79, 1.27 ×, missed, in servers that ran workloads 1 and 2 before workload 3 (MLX's cache, sized by the largest step, 0.90 and 0.92 GiB); 0.60 × mlx-lm's 12.28. Pool: 1.00 × and 1.05 × the bytes of the run's tokens. Before, against mlx-swift 0.33.0: 7.16 GiB (second run 7.14) against 12.16 (mlx-lm; 12.44 in its second session): 0.59 ×, met; against 5.96 (swift, one request at a time): 1.20 ×, missed. With MLX's cache sized by the steps, the default since the [third pass](#peak-memory-third-pass-mlxs-cache-sized-by-the-steps-snapshots-bounded-keys-and-values-in-8-bits): 6.49 to 6.56 GiB in four runs of workload 3, 1.09 to 1.10 × (its base 6.55 to 7.04 in the same session), still missed; with `--snapshot-cache 0.1`, not a default, 5.85 to 5.93 GiB, 0.98 to 0.99 ×. Pool: 1.00 × the bytes of the run's tokens, all of its blocks held by the running requests, met. With the snapshots of generated tokens of [Prefix reuse](#prefix-reuse-where-the-next-turn-resumes): 7.54 GiB, 0.61 × and 1.26 × (without the third pass's changes). The two together, as main is now, in the [later session at full power](#main-measured-again-at-full-power), two rounds against the Swift server's 5.98 and 5.96 GiB in the same rounds: 6.86 and 6.91 GiB with the defaults, 1.15 × and 1.16 × (main before the third pass 7.33 and 7.30, 1.23 × and 1.22 ×), still missed; 6.24 and 6.31 GiB with `--snapshot-cache 0.1`, 1.04 × and 1.06 ×, no longer under; 5.75 and 5.74 GiB with `--snapshot-cache 0`, 0.96 ×, with no prefix resumed at all. The third pass's 1.09 to 1.10 × and 0.98 to 0.99 × were on a base without the snapshots of generated tokens. Pool: 1.00 × the bytes of the run's tokens in every run. mlx-lm was not run on workload 3 there | 2026-12-09: missed against swift (1.27 ×); the KV clause met. Before: missed against swift only, with the defaults |
 | Size | ≤ 0.5 × the Swift server's, ≤ 0.1 × mlx-lm's environment | **[2026-12-09](#the-other-servers-at-their-latest-releases)**: serve with Gemma 4 (e69110b), 12.7 MB, against the Swift server on mlx-swift 0.33.1 built with Xcode 27.2 (34.4 MB with its resource bundles) and mlx-lm's new environment (498.9 MB): 0.37 × and 0.026 ×; built with Xcode 26.5 the Swift server is 60.2 MB (0.21 ×). Before: without MLX's CPU backend, as serve is built: 11.9 MB, 0.38 × and 0.030 ×; with it (the library's default features): 22.7 MB, 0.73 × and 0.057 × (the first run's build 0.74 × and 0.058 ×) | 2026-12-09: met. Before: met without the CPU backend; with it, half met |
-| Start-up to first token | ≤ 0.5 × mlx-lm's, ≤ 1.0 × the Swift server's | 0.35 × and 0.77 ×. In the [later session at full power](#main-measured-again-at-full-power), one start each: main 0.62 and 0.66 s against mlx-lm's 1.27 and 1.28 s in one hold, 0.49 × and 0.52 ×; 0.64 and 0.66 s against the Swift server's 0.36 and 0.34 s, 1.75 × and 1.96 × | met in the first session; in the later one at the threshold against mlx-lm and missed against swift |
+| Start-up to first token | ≤ 0.5 × mlx-lm's, ≤ 1.0 × the Swift server's | **[2026-12-09](#the-other-servers-at-their-latest-releases)**: one start a run in four rounds, serve 0.34, 0.84, 0.33 and 0.30 s against mlx-lm's 1.42, 1.21, 1.28 and 1.25 s: 0.24 ×, 0.69 ×, 0.26 × and 0.24 ×; against the Swift server's 4.04 s (its first start after the build), 0.32, 0.33 and 0.33 s: 0.08 ×, 2.58 ×, 0.997 × and 0.92 × ([Start-up with the latest releases](#start-up-with-the-latest-releases)). Before: 0.35 × and 0.77 ×. In the [later session at full power](#main-measured-again-at-full-power), one start each: main 0.62 and 0.66 s against mlx-lm's 1.27 and 1.28 s in one hold, 0.49 × and 0.52 ×; 0.64 and 0.66 s against the Swift server's 0.36 and 0.34 s, 1.75 × and 1.96 × | 2026-12-09: met in three rounds of four; missed against both in the second, where serve took 0.84 s. Before: met in the first session; in the later one at the threshold against mlx-lm and missed against swift |
 
 The design asks for a base or Pro chip and a Max or Ultra chip. These are the base chip's results;
 the Max or Ultra chip's are in [Second machine](#second-machine-apple-m3-ultra-256-gb).
@@ -2783,22 +2783,28 @@ installed into new environments, the same packages on both machines
 
 On each machine, in one session: the correctness gate; two rounds of workloads 1 to 4, each
 server started once a round and running the four workloads, in the order serve, mlx-lm, the
-Swift server and the reverse in the second round; then the image gate and two rounds of
-workload 5, the same way with mlx-vlm in mlx-lm's place. Five runs each, one warm-up. The ratios
+Swift server and the reverse in the second round; then the image gate and rounds of workload 5
+(two on the M6, four on the M3 Ultra), the same way with mlx-vlm in mlx-lm's place. Five runs each, one warm-up. The ratios
 are serve's against the better of the other two in the same round, and for time per output
 token against mlx-lm's, the other server that batches. `pmset` read `lowpowermode 0` at the
 start and the end of every hold of a machine (`holds.txt` of each machine).
 
 - **Apple M6 32 GB** (macOS 27.0.1, Xcode 27.2): workloads 1 to 4 in four holds from 21:00 to
-  22:05, machine time ([`m6/holds.txt`](bench/latest-releases/m6/holds.txt)); workload 5 in
-  one hold later. The desktop session's programs ran as in the earlier sessions (load averages
-  2.0 to 2.6 between the holds); this session's download of the Gemma 4 checkpoint was stopped
-  for the length of each hold.
-- **Apple M3 Ultra 256 GB** (macOS 26.4.1, Xcode 26.5): workloads 1 to 4 in two holds, 21:44
-  to 22:02 and 22:43 to 23:01 ([`m3-ultra/holds.txt`](bench/latest-releases/m3-ultra/holds.txt));
-  workload 5 in a hold at 23:21. Other users' programs ran on the machine, as in the earlier
-  sessions: in the hold of workload 5 a virtual machine took 3 to 8 of the CPU's cores and drew
-  its display on the GPU.
+  22:05, machine time ([`m6/holds.txt`](bench/latest-releases/m6/holds.txt)); the image gate,
+  workload 5, the Swift server's two builds and two rounds of starts in one hold from 23:05 to
+  23:13. The desktop session's programs ran as in the earlier sessions (load averages 1.8 to 2.7
+  at the starts and ends of the holds, apart from 9.6 at the start of the first); this session's
+  download of the Gemma 4 checkpoint was stopped for the length of each hold of workloads 1 to 4
+  and had ended before the last. At the start of the last hold another user's model server was
+  running (15 % of the memory); it had ended by the end of the hold, and the two rounds of
+  workload 5 read alike.
+- **Apple M3 Ultra 256 GB** (macOS 26.4.1, Xcode 26.5): workloads 1 to 4 in two holds, 21:44 to
+  22:02 and 22:43 to 23:01 ([`m3-ultra/holds.txt`](bench/latest-releases/m3-ultra/holds.txt));
+  the image gate, two rounds of workload 5 and the Swift server's two builds in a hold from
+  23:21 to 23:25, two more rounds of workload 5 and of the build on mlx-swift 0.33.0 from 23:54
+  to 23:55. Other users' programs ran on the machine, as in the earlier sessions: in the first
+  hold of workload 5 a virtual machine took 3 to 8 of the CPU's cores and drew its display on
+  the GPU, in the second less than one.
 
 Every run completed, and none is left out.
 
@@ -2888,7 +2894,31 @@ server (`MLXVLM` of mlx-swift-lm 3.33.0 on mlx-swift 0.33.1), every other round 
 order. Each cell holds the rounds in order. The model ends its answer after 41 to 48 tokens in
 every server, as before; decode is over the tokens that came.
 
-<!-- latest-releases: workload 5 on the M6 -->
+**Apple M6 32 GB.** The image gate
+([`m6/vision/gate.json`](bench/latest-releases/m6/vision/gate.json)): the second and the third
+answers are equal to mlx-vlm's to the end and the first parts at its third token (" features"
+where mlx-vlm has " is", both −0.75 in mlx-vlm's log probabilities: a tie), the answers of
+[the tower's norms](#the-towers-norms-of-queries-keys-and-values) against mlx-vlm 0.8.3; the
+prompt token counts are equal (288, 290 and 294). Both rounds in one hold.
+
+| Measure | mlx-vlm | serve | swift | serve against the better of the other two |
+|---|---:|---:|---:|---|
+| 5. time to first token, ms (median) | 809.8, 814.9 | 662.6, 671.5 | 695.0, 695.1 | 0.953 ×, 0.966 × (swift) |
+| 5. time to first token, ms (p95) | 812.6, 815.8 | 664.9, 675.7 | 697.0, 698.7 | |
+| 5. decode after the image, tok/s (median) | 57.8, 57.6 | 57.0, 56.8 | 55.6, 55.5 | 0.985 ×, 0.985 × (mlx-vlm) |
+| start-up to `/v1/models`, s | 0.75, 0.84 | 1.46, 1.23 | 1.49, 1.40 | |
+| start-up to the first token, s | 3.53, 3.22 | 1.78, 1.58 | 2.86, 1.67 | |
+
+- Time to first token is 0.953 × and 0.966 × the Swift server's: met, as in the session of
+  [the tower's norms](#the-towers-norms-of-queries-keys-and-values) (0.956 × and 0.952 ×
+  against mlx-swift 0.33.0). serve reads 662.6 and 671.5 ms there where it read 671.1 to 673.7
+  before, the Swift server 695.0 and 695.1 where it read 703.6 and 704.9 on 0.33.0, mlx-vlm
+  809.8 and 814.9 where 0.8.3 read 810.1 and 811.4.
+- Decode after the image is 0.985 × mlx-vlm's and ahead of the Swift server's.
+- The starts of this hold, 15.3 GB of weights on a machine of 32 GB, took 1.2 to 1.5 s to
+  `/v1/models` for serve and the Swift server, where the M3 Ultra's took 0.49 to 0.76 s;
+  whether the weights were still in the file cache was not checked. The start-up line is
+  Qwen3.5's ([below](#start-up-with-the-latest-releases)).
 
 **Apple M3 Ultra 256 GB.** The image gate
 ([`m3-ultra/vision/gate.json`](bench/latest-releases/m3-ultra/vision/gate.json)): serve's three
@@ -2951,26 +2981,170 @@ the rounds of the three servers; in the second hold 0.33.0 twice between the rou
   first token, and 2.15 s for 0.33.0's first start on Qwen3.5 after it; the later starts 0.38
   to 0.86 s.
 
-<!-- latest-releases: A/B on the M6 -->
+**Apple M6 32 GB** (Xcode 27.2; the same `Package.resolved` for each build as on the M3 Ultra),
+after the rounds of workload 5 in the same hold, in the order 0.33.1, 0.33.0, 0.33.0, 0.33.1 for
+workload 5 and then for workload 1:
 
-<!-- latest-releases: start-up -->
+| Measure | mlx-swift 0.33.0 | mlx-swift 0.33.1 | 0.33.1 against 0.33.0 |
+|---|---:|---:|---|
+| 5. time to first token, ms (median) | 710.1, 710.9 | 703.3, 706.1 (and 695.0, 695.1 in the rounds above) | 0.99 × |
+| 5. decode after the image, tok/s (median) | 55.6, 55.4 | 54.9, 54.9 (and 55.6, 55.5) | 0.99 × |
+| 1. decode, tok/s (median) | 30.7, 30.7 | 30.5, 30.8 (and 31.0, 31.0 in the rounds of workloads 1 to 4) | 1.00 × |
+| 1. prefill of 4096 tokens, tok/s (median) | 991, 999 | 955, 976 (and 1053, 1040) | 0.96 ×, 0.98 × |
 
-<!-- latest-releases: thresholds -->
+- On this machine mlx-swift 0.33.1 does not slow Gemma 4 down: decode after the image is 0.99 ×
+  0.33.0's, and the first token comes 1 % sooner. The third lost on the M3 Ultra is that
+  machine's (an M3-generation GPU, macOS 26.4.1, a build with Xcode 26.5), not the release's on
+  every Mac.
+- Qwen3.5 decodes at the same rate on both releases. Prefill reads 0.96 × and 0.98 × with 0.33.1
+  in this hold, and lower for both builds than in the rounds of workloads 1 to 4 an hour before
+  (1053 and 1040); the five runs of each build overlap (946 to 1047 tok/s against 976 to 1067).
+- The first start of the 0.33.0 build took 4.98 s to its first token on Gemma 4 and 1.73 s on
+  Qwen3.5.
+- In some of the Swift server's runs of workload 1, with either release, the first of the five
+  decode runs reads far above the rest (173 to 176 tok/s on the M6 where the rest read 30.4 to
+  31.0, 650 on the M3 Ultra where they read 113 to 114), its 256 tokens arriving bunched; the
+  files of the earlier sessions have the same (177.8 to 180.6 on the M6). The medians are over
+  the five runs and do not move with it.
 
-<!-- latest-releases: what moved -->
+### Start-up with the latest releases
+
+Each run of the harness starts its server once, so each round of workloads 1 to 4 has one start
+of each server on Qwen3.5. On the M6 two more rounds of starts alone (the harness's smoke
+workload, in the hold of workload 5, the second in the reverse order) follow the second round's
+start of serve at 0.84 s. To the first token, s:
+
+| Machine, round | serve | mlx-lm | swift | serve against mlx-lm | against swift |
+|---|---:|---:|---:|---:|---:|
+| Apple M6 32 GB, 1 | 0.34 | 1.42 | 4.04 | 0.24 × | 0.08 × |
+| 2 | 0.84 | 1.21 | 0.32 | 0.69 × | 2.58 × |
+| 3 (starts alone) | 0.33 | 1.28 | 0.33 | 0.26 × | 0.997 × |
+| 4 (starts alone) | 0.30 | 1.25 | 0.33 | 0.24 × | 0.92 × |
+| Apple M3 Ultra 256 GB, 1 | 0.32 | 1.76 | 4.07 | 0.18 × | 0.08 × |
+| 2 | 0.34 | 1.55 | 0.38 | 0.22 × | 0.88 × |
+
+- The line asks for at most 0.5 × mlx-lm's and at most 1.0 × the Swift server's. On the M3 Ultra
+  it is met in both rounds. On the M6 it is met in rounds 1, 3 and 4 (at the line against the
+  Swift server in round 3) and missed against both in round 2, where serve took 0.77 s to
+  `/v1/models` against 0.24 to 0.26 s in the other three; what held it is not known.
+- A new Swift build's first start is slow: 4.04 and 4.07 s on Qwen3.5 for the build on
+  mlx-swift 0.33.1, 4.98 and 4.03 s on Gemma 4 for the one on 0.33.0 (and that one's first start
+  on Qwen3.5 after it 1.73 and 2.15 s). Its other starts on Qwen3.5 took 0.32 to 0.41 s, and one
+  0.91 s on the M6. The comparisons of round 1 against the Swift server are with its first start.
+- serve starts in 0.30 to 0.34 s on both machines (apart from round 2 on the M6), where main
+  took 0.60 to 0.66 s on the M6 and 0.77 to 0.79 s on the M3 Ultra in the earlier sessions
+  ([Start-up](#start-up), [Qwen3.5 on main, beside mlx-lm](#qwen35-on-main-beside-mlx-lm)).
+  mlx-lm 0.32.2's starts read 1.21 to 1.76 s, within what its starts read in the earlier
+  sessions (1.21 to 2.45 s on the M6, 1.58 to 1.62 s on the M3 Ultra).
+
+### Against the thresholds, with the latest releases
+
+Each line of the design against the better of the other two in the same round (time per output
+token against mlx-lm's), every round's figure: two rounds, four of workload 5 on the M3 Ultra,
+four of start-up on the M6. The full lines, with the earlier sessions' figures, are in
+[Against the thresholds](#against-the-thresholds) and in
+[the second machine's](#second-machine-apple-m3-ultra-256-gb).
+
+**Apple M6 32 GB**
+
+| Measure | serve | the better of the other two | ratio | threshold | |
+|---|---|---|---|---|---|
+| Correctness gate | two of three answers equal, the third parts at one bfloat16 step | mlx-lm 0.32.2 | | milestone 4's rule | met |
+| Image gate | two of three equal, the first parts at a tie | mlx-vlm 0.8.4 | | milestone 4's rule | met |
+| Decode, tok/s | 30.9, 31.1 | swift 31.0, 31.0 | 1.00 ×, 1.00 × | ≥ 0.98 × | met |
+| Prefill, tok/s | 1146, 1118 | swift 1053, 1040 | 1.09 ×, 1.08 × | ≥ 0.98 × | met |
+| Time to first token under concurrency, p95, ms | 604, 588 | mlx-lm 25350, 24885 | 0.024 ×, 0.024 × | ≤ 0.5 ×, under 1 s | met |
+| 4 clients, tok/s | 71.9, 73.4 | mlx-lm 65.0, 65.8 | 1.11 ×, 1.12 × | ≥ 1.0 × | met |
+| 8 clients, tok/s | 105.6, 108.1 | mlx-lm 92.0, 93.0 | 1.148 ×, 1.162 × | ≥ 1.15 × | missed in round 1, met in round 2 |
+| 8 clients, time per output token, p95, ms | 47.3, 45.9 | mlx-lm 47.9, 47.2 | 0.99 ×, 0.97 × | ≤ 1.0 × | met |
+| Turn 4, ms (/ its cold time) | 123.4, 122.9 (0.058, 0.057) | mlx-lm 159.5, 159.4 | 0.77 ×, 0.77 × | ≤ 0.2 of cold; ≤ 1.0 × | met |
+| Vision, time to first token, ms | 662.6, 671.5 | swift 695.0, 695.1 | 0.953 ×, 0.966 × | ≤ 1.0 × | met |
+| Peak at 8 clients, GiB | 7.33, 7.38 | swift 5.77, 5.79 | 1.27 ×, 1.27 × | ≤ 1.0 × | missed |
+| KV pool / the run's tokens | 1.00, 1.05 | | | within 10 % | met |
+| Size, MB | 12.7 | swift 34.4; mlx-lm's environment 498.9 | 0.37 ×; 0.026 × | ≤ 0.5 ×; ≤ 0.1 × | met |
+| Start-up to the first token, s | 0.34, 0.84, 0.33, 0.30 | mlx-lm 1.42, 1.21, 1.28, 1.25; swift 4.04, 0.32, 0.33, 0.33 | 0.24 ×, 0.69 ×, 0.26 ×, 0.24 ×; 0.08 ×, 2.58 ×, 0.997 ×, 0.92 × | ≤ 0.5 ×; ≤ 1.0 × | met in rounds 1, 3 and 4; missed in round 2 |
+
+**Apple M3 Ultra 256 GB**
+
+| Measure | serve | the better of the other two | ratio | threshold | |
+|---|---|---|---|---|---|
+| Correctness gate | two of three answers equal, the third parts at a tie | mlx-lm 0.32.2 | | milestone 4's rule | met |
+| Image gate | three of three equal | mlx-vlm 0.8.4 | | milestone 4's rule | met |
+| Decode, tok/s | 118.0, 117.1 | swift 114.0, 113.9 | 1.04 ×, 1.03 × | ≥ 0.98 × | met |
+| Prefill, tok/s | 1179, 1179 | mlx-lm 1178, 1178 | 1.00 ×, 1.00 × | ≥ 0.98 × | met |
+| Time to first token under concurrency, p95, ms | 683, 605 | swift 19017; mlx-lm 19763 | 0.036 ×, 0.031 × | ≤ 0.5 ×, under 1 s | met |
+| 4 clients, tok/s | 136.3, 136.2 | mlx-lm 132.9, 133.0 | 1.03 ×, 1.02 × | ≥ 1.0 × | met |
+| 8 clients, tok/s | 177.4, 178.0 | mlx-lm 177.7, 177.6 | 1.00 ×, 1.00 × | ≥ 1.15 × | missed |
+| 8 clients, time per output token, p95, ms | 16.0, 15.8 | mlx-lm 20.7, 18.9 | 0.77 ×, 0.84 × | ≤ 1.0 × | met |
+| Turn 4, ms (/ its cold time) | 137.3, 134.6 (0.066, 0.065) | mlx-lm 125.5, 125.6 | 1.09 ×, 1.07 × | ≤ 0.2 of cold; ≤ 1.0 × | half: the share of cold met, slower than mlx-lm |
+| Vision, time to first token, ms | 497.4, 497.3, 496.5, 497.6 | mlx-vlm 506.6, 507.2, 506.3; swift 501.4 | 0.98 ×, 0.98 ×, 0.98 ×, 0.99 × | ≤ 1.0 × | met (1.00 × against swift on mlx-swift 0.33.0) |
+| Peak at 8 clients, GiB | 10.17, 10.14 | swift 6.19, 6.18 | 1.64 ×, 1.64 × | ≤ 1.0 × | missed |
+| KV pool / the run's tokens | 2.50, 2.50 | | | within 10 % | missed (a server that ran workloads 1 and 2 first) |
+| Size, MB | 12.7 | swift 60.2; mlx-lm's environment 498.4 | 0.21 ×; 0.026 × | ≤ 0.5 ×; ≤ 0.1 × | met |
+| Start-up to the first token, s | 0.32, 0.34 | mlx-lm 1.76, 1.55; swift 4.07, 0.38 | 0.18 ×, 0.22 ×; 0.08 ×, 0.88 × | ≤ 0.5 ×; ≤ 1.0 × | met |
+
+### What moved since the earlier sessions
+
+Each figure beside the earlier sessions' on the same machine. Those are other sessions, so a
+few percent either way can be the session's; where the two releases of the Swift server ran in
+the same hold, that comparison is the one to read.
+
+- **The Swift server, mlx-swift 0.33.0 to 0.33.1.** On the M3 Ultra, Gemma 4 with an image
+  decodes at 71 to 78 tok/s, where it decoded at 116.9 in the earlier session's first round and
+  at 117.3 to 117.8 on 0.33.0 in the same holds, and its first token comes 1 to 5 % later (501
+  to 522 ms, against 497.4 to 498.0 on 0.33.0 in the same holds and 498.3 before). On the M6 neither moves with the release (0.99 × in one
+  hold). This is the one change of a release that moves a line: on the M3 Ultra the Vision line
+  is met against the Swift server on 0.33.1 and mlx-vlm 0.8.4, and serve is level with the
+  Swift server on 0.33.0. On Qwen3.5 the Swift server decodes 2 to 3 % below the earlier
+  sessions on both machines (31.0 tok/s on the M6 where it read 31.4 to 31.8, 113.9 and 114.0 on
+  the M3 Ultra where 117.3 to 117.9), and 0.33.0 does the same in the same holds, so it is not
+  the release. Its peak at 8 clients is 5.77 and 5.79 GiB on the M6 where it was 5.96 to 5.98,
+  and 6.19 and 6.18 on the M3 Ultra where 6.21; 0.33.0 did not run workload 3 here, so whether
+  the 0.2 GiB on the M6 is the release is not known. What it ships is 34.4 MB on the M6 where
+  it was 31.0, its shader bundle 5.47 MB where 4.70.
+- **mlx-lm, the same release (0.32.2 with mlx 0.32.5) in a new environment**, reads what it read
+  before within a few percent: on the M6 decode 30.1 and 30.3 tok/s (30.5), prefill 950 and 948
+  (950), 92.0 and 93.0 tok/s at 8 clients (91.5, and 93.0 in a later session), turn 4 after
+  159.5 ms (158), a peak of 12.28 GiB (12.16 and 12.44); on the M3 Ultra decode 95.9 and 97.4
+  (97.8 to 98.2), prefill 1178 (1176 to 1178), 177.7 and 177.6 tok/s at 8 clients (176.5), turn
+  4 after 125.5 ms (126), a peak of 12.85 GiB (14.04 in the table's session, 12.84 and 12.90 in
+  the later one). Its environment is 498.9 MB where it was 398.3, with its dependencies at their
+  current releases; the old environment's list was not kept, so what grew is not broken down.
+- **mlx-vlm 0.8.3 to 0.8.4** moves nothing on the M6: Gemma 4's first token after 809.8 and
+  814.9 ms (810.1 and 811.4), decode 57.8 and 57.6 tok/s (58.2 and 57.9). On the M3 Ultra its
+  server answers in a new environment (fastapi 0.166.0, opentelemetry-api 1.46.1), so workload 5
+  has an mlx-vlm column there for the first time: 504.9 to 507.2 ms, 118.6 to 119.3 tok/s.
+- **serve, main at e69110b** where the earlier sessions measured older builds (not a version of
+  the comparison, but in every ratio). On the M3 Ultra prefill reads 1179 tok/s (1092 and 1093
+  on 65524c6), 177.4 and 178.0 tok/s at 8 clients (168.6), turn 4 after 137.3 and 134.6 ms
+  (158.5 and 157.1), Gemma 4's first token after 496.5 to 497.6 ms (520.3 and 520.6). On the M6
+  turn 4 after 123.4 and 122.9 ms (133.4), Gemma 4's first token after 662.6 and 671.5 ms (671.1
+  to 673.7), decode 30.9 and 31.1 tok/s (31.9) and prefill 1146 and 1118 (1194), lower in this
+  session as the other two servers' are. It starts in 0.30 to 0.34 s on both machines (apart
+  from one start of 0.84 s on the M6), where it took 0.60 to 0.79 s. Its peak at 8 clients is higher than in the earlier sessions' runs because
+  workload 3 ran here after workloads 1 and 2 in the same server
+  ([above](#workloads-1-to-4-apple-m6-32-gb)).
+- **The lines whose verdict changed.** The M3 Ultra's Vision line, from missed (1.05 ×) to met
+  against the latest releases (0.98 to 0.99 ×). The M6's start-up against the Swift server,
+  from missed (1.75 × and 1.96 ×) to met in three rounds of four. On the M3 Ultra decode,
+  prefill and 4 clients, missed in the table's run, are met, as they were with main's changes
+  in the sessions since. The M6's peak memory is missed by more (1.27 × where 1.15 × and 1.16
+  ×), for the two reasons above. Tokens per second at 8 clients on the M6 is on the line again,
+  1.148 × and 1.162 × in two rounds, as it was between two sessions before.
 
 ### Files
 
 [`bench/latest-releases/`](bench/latest-releases/), a directory a machine: `round-1/` and
 `round-2/` (workloads 1 to 4, one file a server; the correctness gate in `round-1/gate.json`),
 `vision/gate.json` and `vision/round-<n>/` (workload 5), `mlx-swift-0.33.0/` and
-`mlx-swift-0.33.1/` (the Swift server's two builds, `workload-<w>-round-<n>/`), `holds.txt` (when
-each run ran, with `pmset` and the load averages at the start and the end of each hold) and
-`environment/` (the Python packages, the Swift packages' `Package.resolved`, the toolchains).
-serve's files name its executable `bin/mlx-rt-serve`; their `version` field reads 1d7ba43 on the
-M6 (the commit of this branch that pins the Swift server's packages, over serve's sources at
-e69110b) and is empty on the M3 Ultra (built from an export without git history): both are the
-same executable of e69110b (SHA-256 `8080535b1a8a17ac96c7d2d77254b11adbe7fbeb4d480c285a6cc959774011f6`).
+`mlx-swift-0.33.1/` (the Swift server's two builds, `workload-<w>-round-<n>/`), on the M6
+`start-up-round-3/` and `start-up-round-4/` (starts alone), `holds.txt` (when each run ran, with
+`pmset` and the load averages at the start and the end of each hold) and `environment/` (the
+Python packages, the Swift packages' `Package.resolved`, the toolchains). serve's files name its
+executable `bin/mlx-rt-serve`; their `version` field reads 1d7ba43 on the M6 (the commit of this
+branch that pins the Swift server's packages, over serve's sources at e69110b) and is empty on
+the M3 Ultra (built from an export without git history): both are the same executable of e69110b
+(SHA-256 `8080535b1a8a17ac96c7d2d77254b11adbe7fbeb4d480c285a6cc959774011f6`).
 
 ## Open questions
 
