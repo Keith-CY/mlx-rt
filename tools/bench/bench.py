@@ -444,6 +444,10 @@ class Stats:
                     "mlx_cache_bytes",
                     "mlx_peak_bytes",
                     "step_bytes",
+                    "decode_step_bytes",
+                    "prompt_step_bytes",
+                    "lone_step_bytes",
+                    "mlx_cache_limit_bytes",
                     "prompt_token_bytes",
                     "fitted_steps",
                 )
@@ -609,6 +613,12 @@ def workload_3(port, prompts, runs, notes, footprint):
                 # the kernel's maximum in each run, which a sample every 50 ms can miss
                 out["kernel_peak_footprint_bytes"] = max(p for p in kernel_peaks if p)
                 out["kernel_peak_footprint_runs"] = kernel_peaks
+            if footprint:
+                # RUSAGE_INFO_V4: ri_lifetime_max_phys_footprint, the 29th field: the most since the
+                # server started, which in a server that ran this workload alone is its peak
+                lifetime = footprint.fields(4, 28)
+                if lifetime:
+                    out["lifetime_peak_footprint_bytes"] = lifetime[0]
     return out
 
 

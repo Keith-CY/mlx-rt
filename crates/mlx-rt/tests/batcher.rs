@@ -1130,3 +1130,38 @@ fn the_next_turn_resumes_after_the_answer_it_continues() {
         drop(worker);
     }
 }
+
+#[test]
+fn an_answer_that_stops_before_a_block_end_keeps_its_snapshot_before() {
+    // with steps sent ahead of their tokens, and without (a hook needs every token first)
+    for ahead in [true, false] {
+        let worker = Worker::spawn("batcher").unwrap();
+        let passes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let model = worker.own(move || Ok(Running { inside: true, prompt_passes: passes })).unwrap();
+        let hook: Option<Box<dyn LogitsHook>> = match ahead {
+            true => None,
+            false => Some(Box::new(FirstSample { steps: 0, seen: Arc::new(Mutex::new(Vec::new())) })),
+        };
+        let options = BatcherOptions { step: ChunkSize::Fixed(64), hook, ..small() };
+        let handle = Batcher::spawn(&worker, model, options).unwrap();
+        // a prompt of 20 tokens and an answer that stops at its twelfth token, at position 31: the
+        // step that would read it ends the block at 32, and one sent ahead is built before the
+        // stop is known
+        let first = prompt(20, 3);
+        let all = expected(&first, 13, None);
+        let stop = all[10..12].to_vec();
+        assert!(!all[..11].windows(2).any(|w| w == stop.as_slice()));
+        let mut request = Request::new(first.clone(), 13);
+        request.stop = vec![stop];
+        let answer: Vec<u32> = handle.submit(request).unwrap().map(|t| t.unwrap()).collect();
+        assert_eq!(answer, all[..12], "ahead: {ahead}");
+        // the next turn resumes after the answer's snapshot at 24
+        let next = [&first[..], &answer[..], &prompt(6, 7)[..]].concat();
+        let mut generation = handle.submit(Request::new(next.clone(), 3)).unwrap();
+        let got: Vec<u32> = generation.by_ref().map(|t| t.unwrap()).collect();
+        assert_eq!(got, expected(&next, 3, None), "ahead: {ahead}");
+        assert_eq!(generation.cached(), Some(24), "ahead: {ahead}");
+        drop(handle);
+        drop(worker);
+    }
+}
