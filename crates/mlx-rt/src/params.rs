@@ -241,7 +241,10 @@ type Entry = std::result::Result<Quantization, String>;
 /// ```
 ///
 /// The numbers at the top are the default; every other key is the path of a layer with an entry
-/// of its own, as a mixed-precision conversion writes them. `mode` is `affine` when absent. A
+/// of its own, as a mixed-precision conversion writes them. Some conversions (earlier versions of
+/// mlx-lm's mixed-precision and AWQ conversions) write `true` or `false` for a path instead: `true`
+/// is the default, and `false` declares that the layer is not quantized, so that the default does
+/// not apply to it. `mode` is `affine` when absent. A
 /// group size or bit width that is absent is the mode's own, as in MLX's `nn.quantize`: 64 and 4
 /// for `affine`, 32 and 4 for `mxfp4`, 32 and 8 for `mxfp8`, 16 and 4 for `nvfp4`.
 ///
@@ -260,6 +263,8 @@ type Entry = std::result::Result<Quantization, String>;
 pub struct QuantizationConfig {
     default: Option<Entry>,
     layers: HashMap<String, Entry>,
+    /// The paths the config declares not quantized
+    plain: BTreeSet<String>,
 }
 
 impl QuantizationConfig {
@@ -270,12 +275,13 @@ impl QuantizationConfig {
 
     /// Every quantized layer packed the same way.
     pub fn uniform(scheme: Quantization) -> QuantizationConfig {
-        QuantizationConfig { default: Some(Ok(scheme)), layers: HashMap::new() }
+        QuantizationConfig { default: Some(Ok(scheme)), ..QuantizationConfig::default() }
     }
 
     /// Gives the layer at `path`, a full path from the root of the checkpoint, a scheme of its
     /// own.
     pub fn with_layer(mut self, path: &str, scheme: Quantization) -> QuantizationConfig {
+        self.plain.remove(path);
         self.layers.insert(path.to_string(), Ok(scheme));
         self
     }
@@ -292,14 +298,24 @@ impl QuantizationConfig {
         };
         let mut default = read_entry(entry)?;
         let mut layers = HashMap::new();
+        let mut plain = BTreeSet::new();
         for (key, value) in entry {
             if ENTRY_KEYS.contains(&key.as_str()) {
                 continue;
             }
-            let serde_json::Value::Object(layer) = value else {
-                return Err(Error::new(format!(
-                    "config.json: quantization.{key} is {value}, not the entry of a layer"
-                )));
+            let layer = match value {
+                serde_json::Value::Object(layer) => layer,
+                // the layer's own answer to "is it quantized": yes, as the default says, or no
+                serde_json::Value::Bool(true) => continue,
+                serde_json::Value::Bool(false) => {
+                    plain.insert(key.clone());
+                    continue;
+                }
+                _ => {
+                    return Err(Error::new(format!(
+                        "config.json: quantization.{key} is {value}, not the entry of a layer"
+                    )))
+                }
             };
             let scheme =
                 read_entry(layer).map_err(|e| Error::new(format!("{} (in the entry of {key})", e.message())))?;
@@ -310,13 +326,16 @@ impl QuantizationConfig {
             default = why.clone();
             layers.values_mut().for_each(|scheme| *scheme = why.clone());
         }
-        Ok(QuantizationConfig { default: Some(default), layers })
+        Ok(QuantizationConfig { default: Some(default), layers, plain })
     }
 
     /// The scheme of the layer at `path`: its own entry, or the default, or `None` when no
-    /// quantization is declared. An error if the entry that applies is one this library does not
-    /// read.
+    /// quantization is declared, for the checkpoint or (with `false` as its entry) for this
+    /// layer. An error if the entry that applies is one this library does not read.
     pub fn for_path(&self, path: &str) -> Result<Option<Quantization>> {
+        if self.plain.contains(path) {
+            return Ok(None);
+        }
         match self.layers.get(path).or(self.default.as_ref()) {
             None => Ok(None),
             Some(Ok(scheme)) => Ok(Some(*scheme)),

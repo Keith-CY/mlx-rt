@@ -321,6 +321,33 @@ fn the_quantization_entry_gives_a_default_and_layers_of_their_own() {
         assert_eq!(config.for_path("layer").unwrap(), None);
     }
 
+    // `true` and `false` instead of an entry, as some conversions write them for the layers their
+    // rule was asked about: the default, and not quantized
+    let config = QuantizationConfig::from_config_json(
+        r#"{"quantization": {"group_size": 64, "bits": 4, "model.norm": false, "model.head": true,
+            "model.embed": {"bits": 8}}}"#,
+    )
+    .unwrap();
+    assert_eq!(config.for_path("model.norm").unwrap(), None);
+    assert_eq!(config.for_path("model.head").unwrap(), Some(FOUR_BITS));
+    assert_eq!(config.for_path("model.embed").unwrap(), Some(EIGHT_BITS));
+    assert_eq!(config.for_path("model.other").unwrap(), Some(FOUR_BITS));
+    // a layer declared plain that has scales all the same is refused when it is loaded
+    let (weight, scales, biases) = quantize(&normal(&[4, 64], 3), FOUR_BITS).unwrap();
+    let arrays = HashMap::from([
+        ("model.norm.weight".to_string(), weight),
+        ("model.norm.scales".to_string(), scales),
+        ("model.norm.biases".to_string(), biases.unwrap()),
+    ]);
+    let refused = Linear::load(&Params::new(arrays).with_quantization(config).sub("model.norm")).err().unwrap();
+    assert!(refused.message().contains("no quantization was declared for it"), "{refused}");
+    // anything else in the place of an entry is malformed
+    for odd in ["3", "\"affine\"", "[4]", "null"] {
+        let text = format!(r#"{{"quantization": {{"bits": 4, "model.head": {odd}}}}}"#);
+        let error = QuantizationConfig::from_config_json(&text).unwrap_err();
+        assert!(error.message().contains("not the entry of a layer"), "{error}");
+    }
+
     // built by hand
     let config = QuantizationConfig::uniform(FOUR_BITS).with_layer("head", EIGHT_BITS);
     assert_eq!(config.for_path("head").unwrap(), Some(EIGHT_BITS));
