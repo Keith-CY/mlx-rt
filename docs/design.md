@@ -2523,12 +2523,16 @@ arguments, and writing files to memory and as `.npz`.
     and mlx-lm's server, which reads them out, has 51 or 52 of the agent split's 100 requests
     counted as failed for it. The prompts of both splits are mlx-lm's token for token (200 of
     200). Answers at concurrency 1: chat 64 of 100 equal to mlx-lm's, the others parting where
-    mlx-lm's scores of the two tokens are within one bfloat16 step but one (two steps); TODO_DESIGN_AGENT
-    Every level of both splits at 1, 8 and 16 had no failed request. Chat at 8 and 16: 1.69 and
-    1.86 times mlx-lm's output rate, first tokens 4.0 and 3.0 times sooner, a half and a third of
-    its footprint. Agent at 16, missed against it: the time to first token, 50.6 s on average
-    and 156.8 s at the 99th percentile against 21.9 and 76.4 s, from the even share of prompt
-    tokens among 16 long prompts waiting; TODO_DESIGN_SHORTEST
+    mlx-lm's scores of the two tokens are within one bfloat16 step but one (two steps); agent 28
+    of the 48 mlx-lm's server sends text for, the other 20 within one step, and 48 of the other
+    52 equal to mlx-lm's `generate`. Each server against itself at 8 and 16 parts about as often.
+    No request of `examples/serve` failed at any level of either split. Chat at 1: decode 1.20
+    times mlx-lm's; at 8 and 16: 1.69 and 1.86 times its output rate, first tokens 4.0 and 3.0
+    times sooner, a half and a third of its footprint. Agent: prompts are most of the work and
+    neither server reads them faster for having more at once; the footprint is a half and a
+    third of mlx-lm's at 8 and 16, but the time to first token at 16 is worse than mlx-lm's,
+    50.6 s on average and 156.8 s at the 99th percentile against 21.9 and 76.4 s, from the even
+    share of a step's prompt tokens among 16 long prompts waiting. TODO_DESIGN_SHORTEST
   - Not done: workload 5 on the second machine against the Swift server with the tower's norms,
     and against mlx-vlm; a check of the text model that holds on both machines.
 

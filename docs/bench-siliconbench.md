@@ -49,8 +49,9 @@ four slots; no request is that long.
 - Machine: Apple M3 Ultra 256 GB, macOS 26.4.1. Other users' programs run on it; the two servers
   were measured in turns, level by level, in sessions of under 20 minutes, on 2026-12-09 and 10.
 - Model: `mlx-community/Qwen3.5-9B-4bit`, one directory for both servers.
-- `mlx-rt-serve`: this branch, the `size` profile without MLX's CPU backend, MLX 0.32.5, Rust
-  1.97.1, Xcode 26.5, `MACOSX_DEPLOYMENT_TARGET=26.2`. Defaults: 16 sequences at once, the memory
+- `mlx-rt-serve`: the server of this change (its sources as of commit f0b465a; the commits after
+  it change tools and documents only), the `size` profile without MLX's CPU backend, MLX 0.32.5,
+  Rust 1.97.1, Xcode 26.5, `MACOSX_DEPLOYMENT_TARGET=26.2`. Defaults: 16 sequences at once, the memory
   budget the GPU recommends.
 - mlx-lm's server: mlx-lm 0.32.2 with mlx 0.32.5 and transformers 5.27.0 on Python 3.14.7, the
   version this repository's references are made with, started as the benchmark's
@@ -152,9 +153,9 @@ mlx-lm's server does read them out, and under the script that shows: in the agen
 its 100 answers at concurrency 1 have no text (finish reason `tool_calls` in those the script
 lists; 51 of the same 52 are a tool call alone from `mlx-rt-serve` and from mlx-lm's own
 `generate`), and the script counts each as a failed request ("silent failure"); in the others
-the text before the tool call is all the script sees, while its token count includes the call. Its agent lines
-below are therefore over 48 requests, or fewer, and its decode rate there divides tokens that
-include the calls by the time after the first text.
+the text before the tool call is all the script sees, while its token count includes the call.
+Its agent lines below are therefore over 48 or 49 requests, and its decode rate there divides
+tokens that include the calls by the time after the first text.
 
 ### On main
 
@@ -225,9 +226,9 @@ of mlx-lm's server to compare with, so they are compared with mlx-lm's own greed
 tool calls left in the text): 48 of 52 identical. Of the 4 others, mlx-lm's scores are equal in 2
 and one step apart in 1; in the fourth (`a077_vlong_bfcl_v3`) mlx-lm's answer ends after
 `</function>`, where `mlx-rt-serve` writes the two tokens of `\n</tool_call>` first (mlx-lm's
-score of the end of the turn there was not read). One of the 52 (`a085_long_clawsbench`) has no text
-from mlx-lm's server but text from mlx-lm's `generate` and from `mlx-rt-serve`: mlx-lm's two ways
-of running the model part there.
+score of the end of the turn there was not read). One of the 52 (`a085_long_clawsbench`) has
+no text from mlx-lm's server but text from mlx-lm's `generate` and from `mlx-rt-serve`: mlx-lm's
+two ways of running the model part there.
 
 Neither server gives the same answers at 8 or 16 as at 1, and they differ from themselves about
 as often as from each other: a batch of several sequences can take other kernels and sum in
@@ -313,4 +314,4 @@ count in chunks (16 of the chat answers are). For mlx-lm's agent lines the tool 
   `content` (it has no `reasoning_content`); the script times both alike, but its outputs file
   would have the thinking as the answer.
 - `benchmark.py` records `framework_version` as null for this server: its version probes know
-  only the engines it installs. The commit is in this page.
+  only the engines it installs. The commit is under Setup.
