@@ -14,8 +14,9 @@ file. A pull request raises the budget only by changing the file, with the reaso
 description.
 
 With --dylib the file is the dynamic library (tools/pack_dylib.sh, which writes its map too) and
-the budget is `dylib_bytes`. The shader library is a section of its own there and is found in
-the map, so --metallib-bytes is not given.
+the budget is `dylib_bytes`. The shader library is a section of its own there
+(__TEXT,__mlx_metallib), which the map counts as the linker's: its size is read from the file,
+so --metallib-bytes is not given.
 """
 
 import argparse
@@ -51,9 +52,6 @@ def classify(path, names):
     if path == "linker synthesized":
         return "linker and system stubs"
     library, member = split(path)
-    if library.endswith(".metallib"):
-        # the dynamic library's section made from the file (ld -sectcreate)
-        return "shader library (embedded)"
     if library == "init.o":
         return "the dynamic library's initializer"
     if library.endswith(".tbd") or library.endswith(".dylib"):
@@ -116,6 +114,19 @@ def text_segment(executable):
     return 0
 
 
+def section_size(binary, name):
+    """The size of the section `name` of a Mach-O file, 0 if it has none."""
+    loads = subprocess.run(["otool", "-l", binary], capture_output=True, text=True, check=True).stdout
+    found = False
+    for line in loads.splitlines():
+        words = line.split()
+        if len(words) == 2 and words[0] == "sectname":
+            found = words[1] == name
+        elif len(words) == 2 and words[0] == "size" and found:
+            return int(words[1], 16)
+    return 0
+
+
 def read_budget(path):
     budget = {}
     with open(path) as text:
@@ -148,6 +159,12 @@ def main():
     if args.metallib_bytes:
         parts["Rust"] = parts.get("Rust", 0) - args.metallib_bytes
         parts["shader library (embedded)"] = args.metallib_bytes
+    if args.dylib:
+        # the section the linker made from the shader library's file (ld -sectcreate)
+        metallib = section_size(args.executable, "__mlx_metallib")
+        if metallib:
+            parts["linker and system stubs"] = parts.get("linker and system stubs", 0) - metallib
+            parts["shader library (embedded)"] = metallib
     mapped = sum(parts.values())
 
     what = "dynamic library" if args.dylib else "executable"
