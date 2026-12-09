@@ -2162,6 +2162,41 @@ arguments, and writing files to memory and as `.npz`.
   9 allow), and a model with adapters loaded and unused gives the bits of one without.
   `examples/serve/tests/serve.rs`: adapters as models of `/v1/models`, chosen by `model`,
   alone and at once, the prefix cache per adapter, and 404 for a name that is neither.
+- Done. As sketched; the numbers are in
+  [bench.md](bench.md#adapters-chosen-per-request-workload-7), Apple M3 Ultra 256 GB, Qwen3.5 9B
+  in 4-bit weights, eight random adapters on all 248 linear layers, main's server run beside
+  this one in the same rounds.
+  - **Loaded and unused, or none: main's speed.** One stream decodes at 116.9 to 117.0 tok/s on
+    main, on this server without adapters and with eight of rank 16 loaded and none asked for;
+    8 clients get 176.9 to 177.6 tok/s, the time per output token 15.75 to 15.90 ms at the
+    median, main the slowest of the three by 0.15 ms. The unused adapters cost their memory.
+  - **One adapter for all the rows of a step: 1.57 times the time per output token** at 8
+    clients (24.8 ms against 15.8; 0.77 times the tokens per second). The two products a
+    layer adds, a scale and a sum, 248 times a step: about 36 µs a layer, near what MLX's two
+    products take alone.
+  - **Two adapters or more in a step: 7 times** (114.1 ms with two, 109.7 with eight; 0.30
+    times the tokens per second), so that 8 clients on several adapters get less than one
+    stream alone. Prompts cost 1.16 to 1.29 times. The rank (8, 16, 64) changes little.
+  - **Why several are slow: MLX's sorted gather over few rows.** `gather_mm` with sorted
+    indices and one row per index goes to MLX's `gather_mm_rhs`, whose grid is one threadgroup
+    for each tile of 16 rows by 64 outputs, walking all the inputs. A shrink to a rank of 8 to
+    64 is one tile wide, so a decoding step's 8 rows are at most 8 threadgroups, each a loop
+    over 4096 or 12288 inputs, and the product takes that loop's time with two adapters as
+    with eight: 88 to 290 µs alone, where the same rows against each adapter's `A` laid
+    `[rank, inputs]`, as MLX's gathered matrix-vector product, take 5 to 13. For a prompt's
+    rows (8192) the sorted gather is the fastest of the ways tried. Laying `A` that way and
+    choosing the product by the length of a run of rows is the next step; it is not in this
+    change.
+  - **Memory: the arrays.** MLX holds 82.5, 165.4 and 660.7 MiB per adapter of rank 8, 16 and
+    64 (10.3 MiB a unit of rank for this model in float32), and the process's footprint 1.13
+    times that. Before MLX's cache was emptied after loading, eight adapters of rank 16 left
+    the footprint 5.1 GiB over a server without them.
+  - **The gate.** A public adapter trained with mlx-lm for this checkpoint
+    (`jjjhenriksen/Qwen3.5-9B-MLX-research-qa-lora-experimental` at e674eed: rank 16, the last
+    block's seven layers) and a random LoRA adapter on every layer give mlx-lm's greedy answers
+    with the same adapter in all three prompts of the gate; a random DoRA adapter in two, and in
+    the third from a token where mlx-lm's two best scores are equal. The model without the
+    adapter answers otherwise in two or three of the prompts for each.
 
 
 ### 10. Shipping form

@@ -1,0 +1,29 @@
+# The holds of the machine's GPU, with its load averages (1, 5, 15 minutes). serve-base and serve-r16 at 22:19 to 22:30 are
+# before-1aab088-*.json (5a7240b); serve-r8 and serve-r64 at 23:10 to 23:21 are round-1-r8.json and round-1-r64.json;
+# serve-<server>-<round> are round-<round>-<server>.json.
+2026-12-09 22:19:30 start serve-base load { 1.49 1.91 2.75 }
+2026-12-09 22:20:41 end serve-base
+2026-12-09 22:20:41 start serve-r16 load { 1.87 1.95 2.70 }
+2026-12-09 22:30:02 end serve-r16
+2026-12-09 23:10:01 start serve-r8 load { 1.66 1.84 1.94 }
+2026-12-09 23:15:47 end serve-r8
+2026-12-09 23:15:47 start serve-r64 load { 2.88 2.53 2.22 }
+2026-12-09 23:21:42 end serve-r64
+2026-12-09 23:55:49 tests at 1aab088 load { 4.47 6.73 7.12 }
+2026-12-09 23:58:00 tests end
+2026-12-09 23:58:00 gate public load { 7.99 8.21 7.72 }
+2026-12-09 23:58:07 gate lora load { 7.59 8.12 7.69 }
+2026-12-09 23:58:15 gate dora load { 7.20 8.02 7.66 }
+2026-12-09 23:58:25 gather_timing load { 6.62 7.87 7.61 }
+2026-12-09 23:58:34 end
+2026-12-10 00:21:24 start serve-main-1 load { 1.82 3.00 4.44 }
+2026-12-10 00:23:48 end serve-main-1
+2026-12-10 00:23:48 start serve-none-1 load { 1.62 2.55 4.04 }
+2026-12-10 00:26:10 end serve-none-1
+2026-12-10 00:26:10 start serve-unused-1 load { 2.75 2.67 3.86 }
+2026-12-10 00:28:32 end serve-unused-1
+2026-12-10 00:28:32 start serve-r16-1 load { 3.50 2.85 3.73 }
+2026-12-10 00:34:22 end serve-r16-1
+2026-12-10 00:34:22 start serve-base-1 load { 2.60 2.69 3.35 }
+2026-12-10 00:35:06 end serve-base-1
+2026-12-10 00:35:06 round 1 done
