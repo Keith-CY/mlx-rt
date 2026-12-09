@@ -47,7 +47,7 @@ four slots; no request is that long.
 ## Setup
 
 - Machine: Apple M3 Ultra 256 GB, macOS 26.4.1. Other users' programs run on it; the two servers
-  were measured in turns, level by level, in sessions of under 20 minutes.
+  were measured in turns, level by level, in sessions of under 20 minutes, on 2026-12-09 and 10.
 - Model: `mlx-community/Qwen3.5-9B-4bit`, one directory for both servers.
 - `mlx-rt-serve`: this branch, the `size` profile without MLX's CPU backend, MLX 0.32.5, Rust
   1.97.1, Xcode 26.5, `MACOSX_DEPLOYMENT_TARGET=26.2`. Defaults: 16 sequences at once, the memory
@@ -88,7 +88,7 @@ py/bin/python tools/bench/siliconbench_answers.py gaps answers.json --model <dir
 # the agent split: tool calls out of both sides, as mlx-lm's server sends them
 py/bin/python tools/bench/siliconbench_answers.py compare res/serve_agent_c1_outputs.jsonl \
     res/mlx_lm_agent_c1_outputs.jsonl --tokenizer <dir> --without-tool-calls --out answers_agent.json
-# and mlx-lm's own greedy answers for the requests its server answered with a tool call alone
+# and mlx-lm's own greedy answers for the requests its server sent no text for
 py/bin/python tools/bench/siliconbench_answers.py generate --model <dir> --prompts agent_benchmark_prompts.json \
     --missing-from res/mlx_lm_agent_c1_outputs.jsonl --out res/mlx_lm_generate_agent_outputs.jsonl
 ```
@@ -107,8 +107,11 @@ mlx-rt-serve --model {model_path} --served-model-name {model} --host 127.0.0.1 -
 ```
 
 It writes one line to standard error when it listens (the model is loaded by then), answers
-`GET /health` and `GET /v1/models`, and ends with status 0 on SIGTERM. `benchmark.py` sends no
-`Authorization` header, so under it the server runs without `--api-key`.
+`GET /health` and `GET /v1/models` (whose one id is `{model}`), and ends with status 0 on SIGTERM
+or SIGINT. The `model` of a request is not checked. `benchmark.py` sends no `Authorization`
+header, so under it the server runs without `--api-key`; with it, every endpoint but `/health`
+asks for `Authorization: Bearer {key}`. Nothing else needs setting for this benchmark: the
+defaults run 16 sequences at once (`--max-sequences`) within the memory the GPU recommends.
 
 ## The gaps, and what was done about each
 
@@ -117,7 +120,7 @@ script against the server as it was on main ([below](#on-main)).
 
 | What the benchmark sends or reads | mlx-lm's server | `mlx-rt-serve` before | Now |
 |---|---|---|---|
-| Earlier tool calls in `messages`: an assistant message with `content: null` and `tool_calls` whose `arguments` are a string of JSON; `tool` messages with `tool_call_id` (every request of the agent split) | Turns `null` into the empty string and reads the arguments into an object (`process_message_content`), then renders the model's own template | The string went to the template as it was; the template goes through the arguments one by one and failed on a string: 400 | The same two steps as mlx-lm, then the model's own template. A string that is not JSON is a 400 |
+| Earlier tool calls in `messages`: an assistant message with `content: null` and `tool_calls` whose `arguments` are a string of JSON; `tool` messages with `tool_call_id` (99 of the agent split's 100 requests) | Turns `null` into the empty string and reads the arguments into an object (`process_message_content`), then renders the model's own template | The string went to the template as it was; the template goes through the arguments one by one and failed on a string: 400 | The same two steps as mlx-lm, then the model's own template. A string that is not JSON is a 400 |
 | Rendering of the template (transformers' Jinja environment) | `trim_blocks`, `lstrip_blocks`; `tojson` as `json.dumps` (`", "` and `": "`, non-ASCII and `<>&'` as they are, keys in the given order); values written as Python writes them | minijinja's defaults: blocks not trimmed, `tojson` compact with keys sorted and HTML characters escaped, `true`/`none` for `True`/`None`; a request's objects lost the order of their keys when read | As transformers, checked against it (below). The request's objects keep their order on the way to the template |
 | Tools | None sent by the benchmark (the agent split describes its tools in the system message). mlx-lm passes `tools` to the template | Passed to the template, written by minijinja's `tojson` | Passed to the template, written as transformers writes them |
 | `chat_template_kwargs: {"enable_thinking": false}` | Passed to the template | The same | Unchanged |
@@ -146,9 +149,10 @@ benchmark depends on that reading, and its counts depend on the text staying whe
 Reading them for requests that do carry `tools` is not written.
 
 mlx-lm's server does read them out, and under the script that shows: in the agent split 52 of
-its 100 answers at concurrency 1 are a tool call alone (finish reason `tool_calls`, no `content`),
-and the script counts each as a failed request ("silent failure"); in the others the text before
-the tool call is all the script sees, while its token count includes the call. Its agent lines
+its 100 answers at concurrency 1 have no text (finish reason `tool_calls` in those the script
+lists; 51 of the same 52 are a tool call alone from `mlx-rt-serve` and from mlx-lm's own
+`generate`), and the script counts each as a failed request ("silent failure"); in the others
+the text before the tool call is all the script sees, while its token count includes the call. Its agent lines
 below are therefore over 48 requests, or fewer, and its decode rate there divides tokens that
 include the calls by the time after the first text.
 
@@ -196,7 +200,7 @@ a tie. At the scores where these answers part (17 to 29) one step is 0.125.
 | chat | mlx-lm's server at 8 against itself at 1 | 62 of 100 | 3 to 185, median 39 |
 | chat | mlx-lm's server at 16 against itself at 1 | 66 of 100 | 3 to 150, median 33 |
 | agent | `mlx-rt-serve` against mlx-lm's server, both at 1, tool calls taken out of both | 28 of 48 | 2 to 254, median 53 |
-| agent | `mlx-rt-serve` at 1 against mlx-lm's `generate`, the 52 requests mlx-lm's server answered with a tool call alone | TODO_GEN |
+| agent | `mlx-rt-serve` at 1 against mlx-lm's `generate`, on the 52 requests mlx-lm's server sent no text for | 48 of 52 | 7 to 13, median 12 |
 | agent | `mlx-rt-serve` at 8 against itself at 1 | 78 of 100 | 0 to 138, median 41 |
 | agent | `mlx-rt-serve` at 16 against itself at 1 | 75 of 100 | 2 to 179, median 23 |
 | agent | mlx-lm's server at 8 against itself at 1 | 23 of 48 | 1 to 254, median 53 |
@@ -211,7 +215,19 @@ probabilities). In 35 of the 36 the two tokens are mlx-lm's two best; in the oth
 mlx-lm's scores here come from reading the prompt and the common tokens in one pass, not as its
 server read them, so a tie there may fall either way in the server.
 
-TODO_AGENT_GAPS
+Agent, `mlx-rt-serve` against mlx-lm's server at 1: mlx-lm's server sends text for 48 of the
+100 requests, the text before a tool call where there is one; `mlx-rt-serve`'s answers are
+compared with their tool calls taken out too. Of the 20 that part, mlx-lm's scores of the two
+tokens are equal in 7 and one step apart in 13; in 18 the two tokens are mlx-lm's two best, in
+the other 2 three tokens are within one step. For the other 52 requests the script has no answer
+of mlx-lm's server to compare with, so they are compared with mlx-lm's own greedy answers
+(`siliconbench_answers.py generate`: mlx-lm 0.32.2's `stream_generate`, one request at a time,
+tool calls left in the text): 48 of 52 identical. Of the 4 others, mlx-lm's scores are equal in 2
+and one step apart in 1; in the fourth (`a077_vlong_bfcl_v3`) mlx-lm's answer ends after
+`</function>`, where `mlx-rt-serve` writes the two tokens of `\n</tool_call>` first (mlx-lm's
+score of the end of the turn there was not read). One of the 52 (`a085_long_clawsbench`) has no text
+from mlx-lm's server but text from mlx-lm's `generate` and from `mlx-rt-serve`: mlx-lm's two ways
+of running the model part there.
 
 Neither server gives the same answers at 8 or 16 as at 1, and they differ from themselves about
 as often as from each other: a batch of several sequences can take other kernels and sum in
@@ -244,7 +260,7 @@ requests; "Output" is all output tokens of the level over its wall time.
 | agent | 16 | `mlx-rt-serve` | 0 of 100 | 50616.0 | 156813.2 | 3.6 | 17.6 | 281.5 | 71.61 | 465.1 | 16.85 |
 
 mlx-lm's agent lines are over the 48 or 49 requests it answered with text: the requests it
-answered with a tool call alone are failures to the script and out of its averages (but not out
+sent no text for (its tool calls) are failures to the script and out of its averages (but not out
 of the level's wall time), and its token counts include the calls, which the script never sees.
 Read the agent lines side by side with that in mind.
 
@@ -281,9 +297,10 @@ count in chunks (16 of the chat answers are). For mlx-lm's agent lines the tool 
 
 ## What is not covered
 
-- SiliconBench's other parts: its correctness track, its other engines (llama.cpp, vllm-metal,
-  oMLX and others), its other models and machines, its report scripts, and its own memory figure
-  (a tool that watches the whole machine's GPU memory). Only `benchmark.py`, against two servers.
+- SiliconBench's other parts: its fidelity part (a classification task checked against a
+  reference run on another vendor's GPU), its other engines (llama.cpp, vllm-metal, oMLX and
+  others), its other models and machines, its report scripts, and its own memory figure (a tool
+  that watches the whole machine's GPU memory). Only `benchmark.py`, against two servers.
 - One model, one machine, one run per level: no spread between runs is measured, and the machine
   was shared. A difference of a few percent between the two servers is within what such a run
   can show.
