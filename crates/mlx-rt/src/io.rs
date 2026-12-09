@@ -680,9 +680,10 @@ unsafe extern "C" fn writer_free(sink: *mut c_void) {
 /// Archives and arrays past 4 GiB are written in the zip64 layout. One array's file at a time is
 /// held in memory.
 ///
-/// An existing file is replaced once the new one is complete. The path has to end in `.npz`, as
-/// [`save_npy`]'s in `.npy`. A name longer than 65531 bytes does not fit the format and is an
-/// error, and so is an empty name, which Python MLX would read back as `.npy`.
+/// An existing file is replaced once the new one is complete (through a link, the file it
+/// points to). The path has to end in `.npz`, as [`save_npy`]'s in `.npy`. A name longer than
+/// 65531 bytes does not fit the format and is an error, and so is an empty name, which Python
+/// MLX would read back as `.npy`.
 pub fn save_npz(path: impl AsRef<Path>, arrays: &HashMap<String, Array>) -> Result<()> {
     save_npz_file(path.as_ref(), arrays, false)
 }
@@ -711,6 +712,8 @@ fn save_npz_file(path: &Path, arrays: &HashMap<String, Array>, compress: bool) -
         return Err(Error::new(format!("{} does not end in .npz", path.display())));
     }
     let failed = |e: std::io::Error| Error::new(format!("{}: {e}", path.display()));
+    // as MLX's own saves do: the file a link points to is replaced, not the link
+    let path = &std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let mut beside = path.as_os_str().to_owned();
     beside.push(format!(".{}-{}.tmp", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed)));
     let beside = PathBuf::from(beside);

@@ -1343,6 +1343,82 @@ by 10's upgrade job).
   `files`, `functions`), and error cases for each group; `tests/no_cpu.rs` for the build
   without the CPU backend. Size of 8f: M.
 
+**8g. What the gap list had left for later.**
+
+The three rows of 8d's table that were marked "later": two products, the exporter with keyword
+arguments, and writing files to memory and as `.npz`.
+
+- Products. `block_masked_mm` and `Array::hadamard_transform`, bound from mlx-c.
+  - `block_masked_mm` is a matrix product with whole blocks of 32 by 32 or 64 by 64 elements
+    left out: of the left side, of the right side, of the result, one mask element per block. A
+    bool mask keeps or drops its blocks; a mask of numbers multiplies them. On the CPU MLX has
+    it for float32 alone (another type is an error when the result is evaluated); on the GPU
+    for float16 as well.
+  - `hadamard_transform` is along the last axis, for lengths `m * 2^k` with `m` of 1, 12, 20 or
+    28. Another length is an error when the result is evaluated, not when the operation is
+    built. float16 and bfloat16 are kept; whole numbers become float32.
+  - Against Python MLX 0.32.5 on the CPU (the `products` group, 23 cases; the float16 product
+    from the same values as float32, rounded): the masked product within 4.8e-6 of its size on
+    the GPU and equal on the CPU, the transform equal in float32 on both and within 1.5e-3 of
+    its size in float16.
+- The exporter. `Exporter` is `mx.exporter`: it traces its function once per kind of input and
+  adds each trace to one file. `Exporter::new` is mlx-c's exporter. mlx-c 0.8.0 makes an exporter
+  from a function of positional arguments only, and the keyword arguments of
+  `mlx_function_exporter_apply_kwargs` are then inputs of the trace that the function is never
+  given; so the runtime layer has one function, `mlx_rt_function_exporter_new_kwargs`
+  (`runtime/src/export.cpp`), for `Exporter::with_named`. `export_function_with` is mlx-c's
+  `mlx_export_function_kwargs`. A function with named inputs is a closure over the positional
+  inputs and a map of the named ones. What was learned:
+  - A trace that fails finishes the exporter. MLX records a trace's kind before it runs the
+    function and keeps the record when the function fails; the next trace with as many inputs is
+    compared with that empty record, which reads out of bounds (Python MLX 0.32.5 crashes on
+    it). `Exporter` returns an error for every trace after a failed one instead. A repetition of
+    a kind it has is refused by MLX before anything is recorded, and the exporter goes on.
+  - The file is created, or emptied, when the exporter is made, and is whole after every
+    trace: MLX rewrites the count of traces in its header each time. A trace whose function
+    failed writes nothing; one that fails while it is written leaves a file that does not load.
+  - Captured arrays have to be evaluated first. One that is not goes into the file as the
+    operations that compute it, and one still to be read from a file (a weight just loaded)
+    fails the trace: MLX has no file form for the read.
+  - How MLX tells traces apart. It compares a new trace with an earlier one input by input,
+    the named inputs after the positional ones in the order of their names, and requires only
+    that the earlier trace's names are among the new one's. So after a positional trace of two
+    inputs, a trace of one input and one named input of the same types and shapes is refused
+    as a repetition; in the other order both are in the file and each call finds its own. For
+    the same reason a loaded function takes the last positional inputs of a trace under any
+    names. Both are documented and tested as they are.
+  - Not bound: the text MLX can store with an exported function (`metadata` of the C++
+    `exporter`, which mlx-c does not pass on or read back), and exporting to a callback instead
+    of a file.
+- Files to memory. `save_npy_bytes` and `save_safetensors_bytes` give MLX a writer over a
+  vector (`mlx_save_writer`, `mlx_save_safetensors_writer`), so the bytes are MLX's own: a
+  `.npy` file is byte for byte Python's, and so is a safetensors file of one array. With several
+  arrays the order of the arrays in a safetensors file is that of MLX's hash map and differs from
+  one call to another and between a file and memory (the map is copied once more on the way to
+  a file); what a reader finds is the same. The bytes are a copy of the values.
+- `.npz`. MLX writes archives only in Python, with `zipfile`, so `save_npz` and
+  `save_npz_bytes` write the archive here, about 100 lines beside the reader of 8f: each array
+  as MLX's `.npy` bytes, stored, in the order of the names, with the format's first date, so
+  that the same arrays give the same bytes; sizes, places and counts that do not fit 32 bits
+  in the zip64 layout; to a file beside the path that takes the path's place when it is
+  complete. `save_npz_compressed` deflates each array and needs the `npz-deflate` feature, as
+  reading such an archive does. One array's file at a time is in memory. An empty name is
+  refused: Python MLX reads `.npy` back as the name `.npy`. No test writes 4 GiB, so the zip64
+  layout is tested forced, on a small archive.
+- Tests. Against Python MLX 0.32.5: the groups `products` and `written` of
+  `tools/make_reference.py` (the second holds a safetensors file of one array and a function
+  with optional keyword arguments exported with `mx.exporter` for four kinds of input, which
+  the tests export again themselves and compare with what Python computed); the functions of
+  `functions` exported here with several traces and with named inputs; the bytes of `.npy`
+  files. In the other direction `tools/read_written.py` has Python MLX and NumPy read what the
+  tests wrote (they leave it in the directory `MLX_RT_WRITTEN_DIR` names): the `.npy` and
+  safetensors bytes, the archives stored, compressed, in the zip64 layout and with names
+  outside ASCII, checksums included, and the three exported functions, loaded with
+  `mx.import_function` and called. It is run by hand, since CI has no Python MLX; the tests ran
+  on an Apple M3 Ultra with 256 GB and Python read their files on an Apple M1 Max with 64 GB,
+  with equal arrays and results throughout. Error cases for each function, and
+  `tests/no_cpu.rs` for the build without the CPU backend. Size of 8g: S.
+
 ### 9. Serving runtime: continuous batching and KV/memory
 
 - Goals. One model on one `Worker` serving many sequences at once: sequences join and leave at

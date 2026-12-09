@@ -522,6 +522,14 @@ fn an_npz_archive_is_written_and_read_back() {
     assert_eq!(std::fs::read(&path).unwrap(), written);
     drop(lazily);
     assert_eq!(files_in(&scratch), 1);
+    // through a link, the file it points to is the one replaced
+    let link = scratch.0.join("link.npz");
+    std::os::unix::fs::symlink(&path, &link).unwrap();
+    let one = HashMap::from([("one".to_string(), Array::scalar(1.0f32).unwrap())]);
+    save_npz(&link, &one).unwrap();
+    assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+    assert_eq!(load_npz(&path).unwrap()["one"].item_f32().unwrap(), 1.0);
+    std::fs::remove_file(&link).unwrap();
 
     // names outside ASCII and with a path in them, bfloat16, a computed array, one without
     // elements, a single value
