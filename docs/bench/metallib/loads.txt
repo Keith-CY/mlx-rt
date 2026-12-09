@@ -1,0 +1,23 @@
+What Metal answers to newLibraryWithData: for libraries built for other systems
+(tools/metallib_load.swift). The small libraries are one compute function,
+
+    kernel void tiny(device float* y [[buffer(0)]], uint3 p [[thread_position_in_grid]]) { y[p.x] = 1.0f; }
+
+built with `xcrun -sdk macosx metal -mmacosx-version-min=<target> tiny.metal -o tiny-<target>.metallib`
+and no `-std`: Xcode 26.5 for the targets up to 26.5, Xcode 27.2 for 27.0 and 27.2. The columns
+"platform", "Metal" and "AIR" are what `xcrun metal-readobj --all` reads from each library.
+
+library                platform  Metal  AIR   Apple M3 Ultra, macOS 26.4.1     Apple M6, macOS 27.0.1
+mlx.metallib (core)    14.0      3.1    2.6   410 functions                    410 functions
+tiny-13.0.metallib     13.0      3.0    2.5   1 function                       -
+tiny-14.0.metallib     14.0      3.1    2.6   1 function                       1 function
+tiny-15.0.metallib     15.0      3.2    2.7   1 function                       -
+tiny-26.0.metallib     26.0      4.0    2.8   1 function                       1 function
+tiny-26.4.metallib     26.4      4.0    2.8   1 function                       -
+tiny-26.5.metallib     26.5      4.0    2.8   1 function                       -
+tiny-27.0.metallib     27.0      4.1    2.9   refused (1)                      1 function
+tiny-27.2.metallib     27.2      4.1    2.9   refused (1)                      1 function
+
+(1) "This library is using language version 4.1 which is not supported on this OS."
+"-": not run. The library for 26.5 was taken by macOS 26.4.1: what was refused is the language
+version, not the platform version of the header.
