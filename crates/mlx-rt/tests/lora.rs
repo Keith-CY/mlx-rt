@@ -424,7 +424,8 @@ fn what_does_not_fit_is_an_error_that_names_the_array() {
     assert!(error.contains("blocks.0.proj.lora_a has element type Int32"), "{error}");
     let error = message(Adapter::new([0; 16]).lora("blocks.0.proj", a.clone(), whole(&b), 1.0));
     assert!(error.contains("blocks.0.proj.lora_b has element type Int32"), "{error}");
-    let error = message(Adapter::new([0; 16]).dora("blocks.0.proj", a.clone(), b.clone(), whole(&normal(&[6], 4)), 1.0));
+    let error =
+        message(Adapter::new([0; 16]).dora("blocks.0.proj", a.clone(), b.clone(), whole(&normal(&[6], 4)), 1.0));
     assert!(error.contains("blocks.0.proj.m has element type Int32"), "{error}");
 
     // a layer the model does not have
@@ -448,7 +449,8 @@ fn what_does_not_fit_is_an_error_that_names_the_array() {
     // number, and this set's is not the other's
     let other = AdapterSet::new();
     let _same_path = other.linear("blocks.0.proj", Linear::new(normal(&[6, 8], 1), None)).unwrap();
-    let foreign = other.insert(Adapter::new([1; 16]).lora("blocks.0.proj", a.clone(), b.clone(), 2.0).unwrap()).unwrap();
+    let foreign =
+        other.insert(Adapter::new([1; 16]).lora("blocks.0.proj", a.clone(), b.clone(), 2.0).unwrap()).unwrap();
     assert_ne!(foreign.id(), loaded.id());
     let error = set.rows(&[None, Some(foreign.id())]).unwrap_err();
     assert!(error.message().contains(&format!("adapter {} is not loaded", foreign.id())), "{error}");
