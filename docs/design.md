@@ -2512,6 +2512,23 @@ arguments, and writing files to memory and as `.npz`.
     mlx-lm's scores on the machine it was made on, and they differ between the two machines by
     up to 1.06. Against a reference made on that machine two prompts pass (0.04 and 0.03) and the
     Chinese one is 0.53 off, not explained.
+  - A third-party benchmark: `examples/serve` as one engine under SiliconBench's `benchmark.py`
+    (arXiv 2609.19169, run unmodified; `docs/bench-siliconbench.md`), beside mlx-lm's server,
+    on the second machine. What it needed, read from the script and from mlx-lm's server: the
+    chat template rendered as transformers renders it (blocks trimmed, `tojson` as `json.dumps`,
+    values as Python writes them, keys in the request's order) with earlier tool calls' arguments
+    read from strings of JSON, without which main refused 99 of the agent split's 100 requests;
+    `stream_options.include_usage`; `POST /tokenize`; `--api-key`, `--served-model-name`; status 0
+    on SIGTERM. The model's tool calls stay text in `content`: the script records only `content`,
+    and mlx-lm's server, which reads them out, has 51 or 52 of the agent split's 100 requests
+    counted as failed for it. The prompts of both splits are mlx-lm's token for token (200 of
+    200). Answers at concurrency 1: chat 64 of 100 equal to mlx-lm's, the others parting where
+    mlx-lm's scores of the two tokens are within one bfloat16 step but one (two steps); TODO_DESIGN_AGENT
+    Every level of both splits at 1, 8 and 16 had no failed request. Chat at 8 and 16: 1.69 and
+    1.86 times mlx-lm's output rate, first tokens 4.0 and 3.0 times sooner, a half and a third of
+    its footprint. Agent at 16, missed against it: the time to first token, 50.6 s on average
+    and 156.8 s at the 99th percentile against 21.9 and 76.4 s, from the even share of prompt
+    tokens among 16 long prompts waiting; TODO_DESIGN_SHORTEST
   - Not done: workload 5 on the second machine against the Swift server with the tower's norms,
     and against mlx-vlm; a check of the text model that holds on both machines.
 

@@ -81,11 +81,24 @@ py/bin/python tools/bench/siliconbench.py table res
 py/bin/python examples/serve/tools/template_reference.py compare --model <dir> \
     --server http://127.0.0.1:8080 --prompts chat_benchmark_prompts.json --prompts agent_benchmark_prompts.json
 
-# the answers of two runs
+# the answers of two runs, and mlx-lm's scores where they part
 py/bin/python tools/bench/siliconbench_answers.py compare res/serve_chat_c1_outputs.jsonl \
     res/mlx_lm_chat_c1_outputs.jsonl --tokenizer <dir> --out answers.json
 py/bin/python tools/bench/siliconbench_answers.py gaps answers.json --model <dir> --prompts chat_benchmark_prompts.json
+# the agent split: tool calls out of both sides, as mlx-lm's server sends them
+py/bin/python tools/bench/siliconbench_answers.py compare res/serve_agent_c1_outputs.jsonl \
+    res/mlx_lm_agent_c1_outputs.jsonl --tokenizer <dir> --without-tool-calls --out answers_agent.json
+# and mlx-lm's own greedy answers for the requests its server answered with a tool call alone
+py/bin/python tools/bench/siliconbench_answers.py generate --model <dir> --prompts agent_benchmark_prompts.json \
+    --missing-from res/mlx_lm_agent_c1_outputs.jsonl --out res/mlx_lm_generate_agent_outputs.jsonl
 ```
+
+`benchmark.py` downloads the prompt files from the Hub at the revision it pins; `--prompts`
+gives it a local copy. The raw results in [`bench/siliconbench/`](bench/siliconbench/), per
+server, split and level: `benchmark.py`'s result file (`machine.host` emptied), its outputs file
+(the answers), what it printed, and the footprint samples; the answer comparisons as
+`answers_*.json` (the token ids where the answers part and mlx-lm's scores there; the texts are
+in the outputs files).
 
 For another harness, the server is started as
 
@@ -175,7 +188,36 @@ common tokens and reads its scores of the two tokens. Milestone 4's rule for bfl
 ([design.md](design.md)) counts a parting where the two scores are within one bfloat16 step as
 a tie. At the scores where these answers part (17 to 29) one step is 0.125.
 
-TODO_ANSWERS
+| Split | Compared | Identical | Where the others part (token) |
+|---|---|---|---|
+| chat | `mlx-rt-serve` against mlx-lm's server, both at 1 | 64 of 100 | 3 to 220, median 50 |
+| chat | `mlx-rt-serve` at 8 against itself at 1 | 61 of 100 | 3 to 122, median 33 |
+| chat | `mlx-rt-serve` at 16 against itself at 1 | 59 of 100 | 4 to 220, median 35 |
+| chat | mlx-lm's server at 8 against itself at 1 | 62 of 100 | 3 to 185, median 39 |
+| chat | mlx-lm's server at 16 against itself at 1 | 66 of 100 | 3 to 150, median 33 |
+| agent | `mlx-rt-serve` against mlx-lm's server, both at 1, tool calls taken out of both | 28 of 48 | 2 to 254, median 53 |
+| agent | `mlx-rt-serve` at 1 against mlx-lm's `generate`, the 52 requests mlx-lm's server answered with a tool call alone | TODO_GEN |
+| agent | `mlx-rt-serve` at 8 against itself at 1 | 78 of 100 | 0 to 138, median 41 |
+| agent | `mlx-rt-serve` at 16 against itself at 1 | 75 of 100 | 2 to 179, median 23 |
+| agent | mlx-lm's server at 8 against itself at 1 | 23 of 48 | 1 to 254, median 53 |
+| agent | mlx-lm's server at 16 against itself at 1 | 28 of 48 | 2 to 139, median 53 |
+
+Chat, `mlx-rt-serve` against mlx-lm's server at 1: of the 36 answers that part, mlx-lm's scores
+of the two tokens at the parting place are equal in 14, one step apart (0.125) in 21 and two
+steps apart (0.25) in one (`p062_long_out256`, at its 128th token: " Second" 18.375 against
+" Race" 18.625; `mlx-rt-serve`'s own scores there were not read: it does not give log
+probabilities). In 35 of the 36 the two tokens are mlx-lm's two best; in the other
+(`p037_medium_out256`) three tokens are within one step and `mlx-rt-serve` took the third.
+mlx-lm's scores here come from reading the prompt and the common tokens in one pass, not as its
+server read them, so a tie there may fall either way in the server.
+
+TODO_AGENT_GAPS
+
+Neither server gives the same answers at 8 or 16 as at 1, and they differ from themselves about
+as often as from each other: a batch of several sequences can take other kernels and sum in
+another order than one sequence (both servers batch), and greedy decoding turns the first
+difference at a near tie into a different text. The answers of mlx-lm's server at 8 and 16 are
+compared over the requests it answered with text at both levels.
 
 ## Numbers
 
@@ -186,9 +228,56 @@ files, and the peak footprint of the server process. "Throughput" is the script'
 one request (its tokens after the first over the time after its first text), averaged over
 requests; "Output" is all output tokens of the level over its wall time.
 
-TODO_TABLE
+| Split | Concurrency | Server | Failed | TTFT avg (ms) | TTFT p99 (ms) | Throughput avg (tok/s) | Output (tok/s) | ITL avg (ms) | Latency p50 (s) | Wall (s) | Peak footprint (GiB) |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| chat | 1 | mlx-lm | 0 of 100 | 833.2 | 2967.5 | 97.9 | 51.8 | 10.2 | 1.13 | 175.7 | 8.42 |
+| chat | 1 | `mlx-rt-serve` | 0 of 100 | 805.6 | 2976.1 | 117.1 | 57.2 | 8.5 | 1.00 | 156.7 | 7.96 |
+| chat | 8 | mlx-lm | 0 of 100 | 5619.7 | 12987.2 | 10.6 | 50.8 | 94.6 | 12.58 | 176.8 | 20.37 |
+| chat | 8 | `mlx-rt-serve` | 0 of 100 | 1392.5 | 7823.3 | 13.1 | 85.8 | 76.1 | 6.66 | 103.8 | 9.82 |
+| chat | 16 | mlx-lm | 0 of 100 | 8282.2 | 18297.7 | 4.5 | 50.2 | 221.9 | 23.71 | 176.9 | 41.33 |
+| chat | 16 | `mlx-rt-serve` | 0 of 100 | 2803.4 | 14785.8 | 7.3 | 93.4 | 137.0 | 12.82 | 95.4 | 12.46 |
+| agent | 1 | mlx-lm | 52 of 100 | 4171.4 | 8996.4 | 112.3 | 15.0 | 8.9 | 5.59 | 445.1 | 11.05 |
+| agent | 1 | `mlx-rt-serve` | 0 of 100 | 3755.1 | 8679.1 | 110.7 | 17.9 | 9.0 | 4.34 | 447.6 | 8.30 |
+| agent | 8 | mlx-lm | 51 of 100 | 14546.9 | 25926.8 | 3.8 | 14.9 | 262.3 | 48.41 | 452.7 | 28.63 |
+| agent | 8 | `mlx-rt-serve` | 0 of 100 | 13902.1 | 51928.4 | 4.5 | 20.3 | 224.1 | 27.22 | 403.2 | 13.67 |
+| agent | 16 | mlx-lm | 51 of 100 | 21935.3 | 76378.1 | 1.7 | 14.2 | 603.9 | 105.69 | 482.4 | 48.56 |
+| agent | 16 | `mlx-rt-serve` | 0 of 100 | 50616.0 | 156813.2 | 3.6 | 17.6 | 281.5 | 71.61 | 465.1 | 16.85 |
 
-TODO_NUMBERS
+mlx-lm's agent lines are over the 48 or 49 requests it answered with text: the requests it
+answered with a tool call alone are failures to the script and out of its averages (but not out
+of the level's wall time), and its token counts include the calls, which the script never sees.
+Read the agent lines side by side with that in mind.
+
+- Chat at 1: `mlx-rt-serve` decodes a request at 117.1 tok/s against 97.9 (1.20 times; the
+  same ratio as workload 1 of [bench.md](bench.md) on this machine), first tokens alike (805.6
+  against 833.2 ms on average).
+- Chat at 8 and 16: 85.8 and 93.4 tok/s of output against 50.8 and 50.2, the level done in 103.8
+  and 95.4 s against 176.8 and 176.9; first tokens after 1.39 and 2.80 s on average against 5.62
+  and 8.28 s; peak footprint 9.82 and 12.46 GiB against 20.37 and 41.33. mlx-lm's server batches
+  this model (its caches have `merge`), but its output rate on this split stays where it is at 1;
+  why was not looked into.
+- Agent at 1: alike but for the failures (decode 110.7 against 112.3 tok/s, first token 3.76
+  against 4.17 s); prompts are 4,618 tokens on average and reading them is most of the level.
+- Agent at 8 and 16: every request answered, the level in 403.2 and 465.1 s against 447.6 at 1
+  (the level's prompt tokens over its wall time: 1,145 and 993 tok/s against 1,032). Reading
+  the prompts is the level, and it is not faster with more of them at once: neither server's
+  level is much shorter at 8 or 16 than at 1. The time between tokens is shorter than mlx-lm's
+  (224.1 and 281.5 ms against 262.3 and 603.9) and the footprint much lower (13.67 and 16.85 GiB
+  against 28.63 and 48.56). The time to first token is not better: at 8, 13.9 s on average
+  against mlx-lm's 14.5 s over its 49, but 51.9 s at the 99th percentile against 25.9 s; at 16,
+  50.6 s on average against 21.9 s and 156.8 s at the 99th percentile against 76.4 s, the
+  slowest request taking 203 s of the script's limit of 300. This follows from the batcher's
+  default for prompts (`PromptShare::Even`, chosen in milestone 11 for the time per output token
+  at 8 clients): the prompts waiting share each step's prompt tokens evenly, so with 16 prompts
+  of several thousand tokens waiting, a prompt's first token comes when most of the others are
+  read too, and in a closed loop, where each answered request is replaced at once, a long prompt
+  keeps sharing with new arrivals (not measured request by request). TODO_SHORTEST
+
+The script's warning that a server "bundles multiple tokens per SSE delta" (13 to 19 of 100
+requests, for both servers) is not about bundling here: the usage's completion tokens count the
+end-of-turn token, which has no text, so an answer of under 20 tokens is over 5 % short of its
+count in chunks (16 of the chat answers are). For mlx-lm's agent lines the tool calls add to it
+(20 of its 48 or 49, at 3.2 to 3.5 times).
 
 ## What is not covered
 
