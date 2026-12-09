@@ -565,10 +565,8 @@ impl GatedDelta {
                         let mut rows = Vec::with_capacity(batch as usize);
                         for row in 0..batch {
                             let index = Array::from_i32(&[row], &[1])?;
-                            let state = DeltaState {
-                                conv: Some(conv.take(&index, 0)?),
-                                memory: Some(after.take(&index, 0)?),
-                            };
+                            let state =
+                                DeltaState { conv: Some(conv.take(&index, 0)?), memory: Some(after.take(&index, 0)?) };
                             rows.push(state);
                         }
                         if batch > 1 {

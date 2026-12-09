@@ -1579,7 +1579,19 @@ arguments, and writing files to memory and as `.npz`.
     The system's memory pressure (`DISPATCH_SOURCE_TYPE_MEMORYPRESSURE`, a public API that needs
     no privilege) lowers the budget's limit: on a warning, cached blocks go down to the low-water
     mark; on critical, `Background` sequences are preempted too. MLX's own limits stay what they
-    are, one for the process (milestone 3).
+    are, one for the process (milestone 3). MLX's cache of free buffers is outside the budget;
+    `fit_mlx_cache` bounds it by what the batcher's steps take, measured by MLX's peak, per kind
+    of step (decoding only, reading prompts, a prompt read alone): before each step the limit is
+    the most a step of its kind or a smaller one has taken, so that between the steps that read
+    prompts the cache keeps what decoding takes, not what the largest lone step took. A step
+    that keeps snapshots of the state lets go first of what keeping them lets go of after it:
+    the snapshot of generated tokens that each one replaces, and what the snapshot and prefix
+    cache limits give back with the new ones counted. In a decoding step built on the tokens of
+    the step before, those at block ends are taken once that step has been read, so that an
+    answer that stopped there keeps the snapshot before. A model that keeps states inside a
+    piece gives each row's own copy, made where its recurrence reaches the place kept: MLX runs
+    the operations that nothing else reads last, so a copy taken at the end of the step would
+    hold every layer's state at that place for the whole batch through the step.
   - **Disk tier, optional.** Given a directory, named blocks that leave memory are written there
     rather than dropped, and found there by name: on every way out of memory (taken by an
     allocation, given back for the prefix-cache limit, the snapshot limit or the budget, or
