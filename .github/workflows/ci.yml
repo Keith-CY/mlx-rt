@@ -17,7 +17,9 @@
 # - Anything the Neural Engine does: the tests named `ane_*` are ignored here, and the Core ML
 #   measurements (crates/mlx-rt/examples/coreml_bench.rs) are built but not run.
 # - Speed, release builds, the minimum supported Rust version (the runner's stable is used), and
-#   macOS versions other than the runner's.
+#   macOS versions other than the runners': the last job runs what the first two built on every
+#   hosted image (macOS 15, 26 and 27), and nothing here runs on macOS 14, for which GitHub has
+#   no hosted image any more.
 #
 # The build downloads sources at configure time (MLX fetches metal-cpp, nlohmann/json and fmt), so
 # a failed download fails the job; running it again is the remedy.
@@ -125,6 +127,14 @@ jobs:
           (cd "$RUNNER_TEMP/alone" && ./metallib --nocapture)
           for file in "${hidden[@]}"; do mv "$file.away" "$file"; done
 
+      # for the `systems` job: the same test binary on the other macOS images
+      - uses: actions/upload-artifact@v4
+        with:
+          name: systems-metallib
+          path: ${{ runner.temp }}/alone/metallib
+          retention-days: 7
+          if-no-files-found: error
+
       # The library without the Core ML bridge (`default-features = false`) builds, without warnings
       - name: Without Core ML
         run: cargo clippy -p mlx-rt --all-targets --no-default-features -- -D warnings
@@ -180,6 +190,27 @@ jobs:
           test -f "$out/size.map" && test -f "$binary"
           echo "SIZE_MAP=$out/size.map" >> "$GITHUB_ENV"
           echo "SIZE_BIN=$binary" >> "$GITHUB_ENV"
+
+      # For the `systems` job, which runs them on the other macOS images: the executable, the
+      # small model, and the timing of a kernel compiled at run time
+      # (crates/mlx-rt/examples/kernel_cache_bench.rs). `minos` is the macOS they are built for.
+      - name: Executables for the other systems
+        run: |
+          cargo build --profile size -p mlx-rt --example kernel_cache_bench
+          mkdir "$RUNNER_TEMP/systems"
+          cp "$SIZE_BIN" target/size/examples/kernel_cache_bench "$RUNNER_TEMP/systems/"
+          cp examples/qwen35/tests/reference/tiny_bf16.safetensors "$RUNNER_TEMP/systems/"
+          for file in size kernel_cache_bench; do
+            vtool -show-build "$RUNNER_TEMP/systems/$file" | grep -E "minos|sdk"
+            vtool -show-build "$RUNNER_TEMP/systems/$file" | grep -q "minos 14.0"
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: systems-size
+          path: ${{ runner.temp }}/systems
+          retention-days: 7
+          if-no-files-found: error
 
       - name: Links only the system
         run: |
@@ -343,3 +374,55 @@ jobs:
       - name: Cache statistics
         if: always()
         run: if command -v sccache > /dev/null; then sccache --show-stats; fi
+
+  # What the jobs above built on macOS 15, for macOS 14.0, run on every macOS image GitHub hosts
+  # for Apple silicon: Metal must take the shader library from the bytes inside the program
+  # (`newLibraryWithData:`) on each. Nothing is compiled here. The machines are virtual and their
+  # GPU is a paravirtual Metal device, so this shows what each system's Metal accepts, not what a
+  # GPU's driver does. macOS 14 is not here: GitHub retired its image in November 2026.
+  #
+  # Each also times a kernel compiled at run time, in a first process and in later ones
+  # (tools/kernel_cache.sh): the machine is new, so Metal's cache starts empty.
+  systems:
+    name: built for 14.0, on ${{ matrix.os }}
+    needs: [check, size]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26, xcode-27]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: systems-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/systems
+
+      - name: The system
+        run: |
+          sw_vers
+          sysctl -n machdep.cpu.brand_string
+          system_profiler SPDisplaysDataType | grep -E "Chipset Model|Metal" || true
+
+      - name: The shader library from the program's bytes
+        run: |
+          cd "$RUNNER_TEMP/systems"
+          chmod +x metallib size kernel_cache_bench
+          ls -la
+          ./metallib --nocapture
+          ./size tiny_bf16.safetensors | tee run.txt
+          ./size tiny_bf16.safetensors | tee -a run.txt
+          test "$(grep -c "shader library from data" run.txt)" = 2
+
+      - name: A kernel compiled at run time, by process
+        run: |
+          tools/kernel_cache.sh "$RUNNER_TEMP/systems/kernel_cache_bench" "" 2 2>&1 | tee "$RUNNER_TEMP/kernels.txt"
+          {
+            echo "### Built for macOS 14.0, on ${{ matrix.os }} ($(sw_vers -productVersion))"
+            echo '```'
+            cat "$RUNNER_TEMP/systems/run.txt" "$RUNNER_TEMP/kernels.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
