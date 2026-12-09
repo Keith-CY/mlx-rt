@@ -7,7 +7,7 @@
 21:54:09 run:round-1:mlx-lm:1,2,3,4:340 rc=0
 21:54:09 run:round-1:swift:1,2,3,4:505 start
 22:02:17 run:round-1:swift:1,2,3,4:505 rc=0
-(the end of hold round-1 was not logged: its last run ended at 22:02:17; a download of this session, of the Gemma 4 checkpoint, was running on the machine until about 21:48, during serve's run)
+(the end of hold round-1 was not logged: its last run ended at 22:02:17; a download of this session, of the Gemma 4 checkpoint, ended at 21:45:01, during the gate, before serve's run)
 2026-12-09 22:43:55 hold round-2 start: lowpowermode 0, load averages 1.65 1.95 2.03
 22:43:55 run:round-2:swift:1,2,3,4:505 start
 22:52:07 run:round-2:swift:1,2,3,4:505 rc=0

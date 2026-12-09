@@ -2715,7 +2715,118 @@ on 2026-12-09):
 - mlx-vlm, one commit since 0.8.4 (speaker identities in diarization); swift-transformers, one
   (a README entry).
 
-<!-- latest-releases: results -->
+### How it was measured
+
+The method of [Setup](#setup) and [Vision](#vision-gemma-4-with-an-image-workload-5): the same
+harness, prompts, commands and model files (`mlx-community/Qwen3.5-9B-4bit`; for workload 5
+`mlx-community/gemma-4-26b-a4b-it-4bit` at revision `0d77464eeb233a2da68ebf9d7dc4edaac7db956d`,
+each shard checked against its SHA-256 on the Hub). serve is one executable for both machines:
+e69110b (main), the `size` profile without MLX's CPU backend, `MACOSX_DEPLOYMENT_TARGET=26.2`,
+Xcode 26.5, Rust 1.97.1, 12,744,656 bytes with Gemma 4 in it. The Swift server is built on each
+machine from `tools/bench/swift-server` with that machine's Xcode. mlx-lm and mlx-vlm are
+installed into new environments, the same packages on both machines
+([`environment/`](bench/latest-releases/m3-ultra/environment/)).
+
+On each machine, in one session: the correctness gate; two rounds of workloads 1 to 4, each
+server started once a round and running the four workloads, in the order serve, mlx-lm, the
+Swift server and the reverse in the second round; then the image gate and two rounds of
+workload 5, the same way with mlx-vlm in mlx-lm's place. Five runs each, one warm-up. The ratios
+are serve's against the better of the other two in the same round, and for time per output
+token against mlx-lm's, the other server that batches. `pmset` read `lowpowermode 0` at the
+start and the end of every hold of a machine (`holds.txt` of each machine).
+
+- **Apple M6 32 GB** (macOS 27.0.1, Xcode 27.2): workloads 1 to 4 in four holds from 21:00 to
+  22:05, machine time ([`m6/holds.txt`](bench/latest-releases/m6/holds.txt)); workload 5 in
+  one hold later. The desktop session's programs ran as in the earlier sessions (load averages
+  2.0 to 2.6 between the holds); this session's download of the Gemma 4 checkpoint was stopped
+  for the length of each hold.
+- **Apple M3 Ultra 256 GB** (macOS 26.4.1, Xcode 26.5): workloads 1 to 4 in two holds, 21:44
+  to 22:02 and 22:43 to 23:01 ([`m3-ultra/holds.txt`](bench/latest-releases/m3-ultra/holds.txt));
+  workload 5 in a hold at 23:21. Other users' programs ran on the machine, as in the earlier
+  sessions: in the hold of workload 5 a virtual machine took 3 to 8 of the CPU's cores and drew
+  its display on the GPU.
+
+Every run completed, and none is left out.
+
+### Workloads 1 to 4, Apple M6 32 GB
+
+Each cell is the two rounds' medians; mlx-lm 0.32.2 with mlx 0.32.5, the Swift server on
+mlx-swift-lm 3.33.0 and mlx-swift 0.33.1, serve e69110b.
+
+| Measure | mlx-lm | serve | swift | serve against the better of the other two |
+|---|---:|---:|---:|---|
+| 1. decode, tok/s (median) | 30.1, 30.3 | 30.9, 31.1 | 31.0, 31.0 | 0.996 ×, 1.002 × (swift) |
+| 1. prefill of 4096 tokens, tok/s (median) | 950, 948 | 1146, 1118 | 1053, 1040 | 1.088 ×, 1.075 × (swift) |
+| 2. time to first token of the short request, ms (median) | 678, 651 | 505, 510 | 29597, 29776 | 0.745 ×, 0.783 × (mlx-lm) |
+| 2. time to first token of the short request, ms (p95) | 25350, 24885 | 604, 588 | 30650, 30838 | 0.024 ×, 0.024 × (mlx-lm) |
+| 3. 4 clients, output tok/s (median) | 65.0, 65.8 | 71.9, 73.4 | 27.8, 27.7 | 1.106 ×, 1.116 × (mlx-lm) |
+| 3. 4 clients, time per output token, ms (p95) | 42.8, 42.1 | 42.4, 41.1 | 32.5, 32.5 | 0.990 ×, 0.977 × (mlx-lm) |
+| 3. 8 clients, output tok/s (median) | 92.0, 93.0 | 105.6, 108.1 | 27.4, 27.4 | 1.148 ×, 1.162 × (mlx-lm) |
+| 3. 8 clients, time per output token, ms (p95) | 47.9, 47.2 | 47.3, 45.9 | 33.0, 33.1 | 0.987 ×, 0.972 × (mlx-lm) |
+| 3. peak footprint at 8 clients, GiB | 12.28, 12.28 | 7.33, 7.38 | 5.77, 5.79 | 1.270 ×, 1.274 × (swift) |
+| 3. KV pool / bytes of the run's tokens | – | 1.00, 1.05 | – | |
+| 4. turn 4 time to first token, ms (median) | 159.5, 159.4 | 123.4, 122.9 | 2525, 2550 | 0.774 ×, 0.771 × (mlx-lm) |
+| 4. the same prompt cold, ms (median) | 2562, 2561 | 2141, 2165 | 2527, 2547 | |
+| 4. turn 4 / cold (median) | 0.062, 0.062 | 0.058, 0.057 | 1.003, 1.002 | |
+| start-up to `/v1/models`, s | 0.51, 0.49 | 0.26, 0.77 | 1.97, 0.26 | |
+| start-up to the first token, s | 1.42, 1.21 | 0.34, 0.84 | 4.04, 0.32 | |
+
+- Decode is level with the Swift server's (1.00 × in both rounds), prefill 1.09 × and 1.08 × it.
+- At 8 clients serve reads 1.148 × mlx-lm's tokens per second in the first round and 1.162 × in
+  the second: the line of 1.15 × falls between the two rounds, as it fell between two sessions
+  before ([8 clients](#8-clients-prompts-that-arrive-together-read-together)). Its time per
+  output token is 0.99 × and 0.97 × mlx-lm's at the 95th percentile, every stream of a run at
+  the same pace.
+- The peak at 8 clients is 7.33 and 7.38 GiB, 1.27 × the Swift server's 5.77 and 5.79. In these
+  runs workload 3 follows workloads 1 and 2 in the same server: the largest step the batcher
+  measured is 0.89 and 0.90 GiB, where the fresh servers of
+  [Peak memory with the third pass on main](#peak-memory-with-the-third-pass-on-main) read 0.60,
+  and MLX's cache, sized by it, reached 0.90 and 0.92 GiB, where it reached 0.62 there; the pool
+  (0.71 GiB), the snapshots (0.74) and what the budget held (6.13 and 6.15) are what they were
+  there. The pool is 1.00 × and 1.05 × the bytes of the run's tokens (320 and 336 blocks, 320
+  held by the running requests), within the 10 % of the line.
+- One stream of the Swift server's workload 3 ends at 98 tokens in both rounds (the model's end
+  token); its rates count the tokens that arrived. serve's and mlx-lm's streams all ran to 256.
+
+### Workloads 1 to 4, Apple M3 Ultra 256 GB
+
+The same versions.
+
+| Measure | mlx-lm | serve | swift | serve against the better of the other two |
+|---|---:|---:|---:|---|
+| 1. decode, tok/s (median) | 95.9, 97.4 | 118.0, 117.1 | 114.0, 113.9 | 1.036 ×, 1.028 × (swift) |
+| 1. prefill of 4096 tokens, tok/s (median) | 1178, 1178 | 1179, 1179 | 1156, 1157 | 1.001 ×, 1.001 × (mlx-lm) |
+| 2. time to first token of the short request, ms (median) | 9459, 9449 | 504, 504 | 15678, 15678 | 0.053 ×, 0.053 × (mlx-lm) |
+| 2. time to first token of the short request, ms (p95) | 19772, 19763 | 683, 605 | 19017, 22675 | 0.036 × (swift), 0.031 × (mlx-lm) |
+| 3. 4 clients, output tok/s (median) | 132.9, 133.0 | 136.3, 136.2 | 81.4, 81.3 | 1.026 ×, 1.024 × (mlx-lm) |
+| 3. 4 clients, time per output token, ms (p95) | 18.8, 17.0 | 14.6, 14.6 | 8.8, 8.8 | 0.776 ×, 0.858 × (mlx-lm) |
+| 3. 8 clients, output tok/s (median) | 177.7, 177.6 | 177.4, 178.0 | 81.4, 81.4 | 0.999 ×, 1.002 × (mlx-lm) |
+| 3. 8 clients, time per output token, ms (p95) | 20.7, 18.9 | 16.0, 15.8 | 8.8, 8.8 | 0.772 ×, 0.835 × (mlx-lm) |
+| 3. peak footprint at 8 clients, GiB | 12.85, 12.85 | 10.17, 10.14 | 6.19, 6.18 | 1.644 ×, 1.642 × (swift) |
+| 3. KV pool / bytes of the run's tokens | – | 2.50, 2.50 | – | |
+| 4. turn 4 time to first token, ms (median) | 125.5, 125.6 | 137.3, 134.6 | 2197, 2196 | 1.094 ×, 1.072 × (mlx-lm) |
+| 4. the same prompt cold, ms (median) | 2090, 2090 | 2073, 2071 | 2197, 2196 | |
+| 4. turn 4 / cold (median) | 0.060, 0.060 | 0.066, 0.065 | 1.000, 1.000 | |
+| start-up to `/v1/models`, s | 0.76, 0.72 | 0.27, 0.29 | 1.28, 0.34 | |
+| start-up to the first token, s | 1.76, 1.55 | 0.32, 0.34 | 4.07, 0.38 | |
+
+- Decode is 1.04 × and 1.03 × the Swift server's, prefill 1.00 × mlx-lm's, the better of the
+  two there (the Swift server 1156 and 1157).
+- At 8 clients serve reads 1.00 × mlx-lm's tokens per second, where the line asks for 1.15 ×,
+  and 0.77 × and 0.84 × its time per output token at the 95th percentile.
+- Turn 4's first token comes after 137.3 and 134.6 ms against mlx-lm's 125.5 and 125.6, 1.09 ×
+  and 1.07 ×, at 0.066 and 0.065 of its cold time.
+- The peak at 8 clients is 10.17 and 10.14 GiB, 1.64 × the Swift server's and 0.79 × mlx-lm's.
+  The pool is 2.50 × the bytes of the run's tokens: 800 blocks, of which the running requests
+  hold 320 and the rest are kept from workloads 1 and 2, with 3.14 GiB of snapshots and 9.01
+  GiB held in the budget, as in the server of
+  [Second machine, measured again](#second-machine-measured-again) that ran workloads 1 and 2
+  first (9.97 GiB, 2.50 ×). On this machine the budget is 222.7 GiB, and the shares of it that
+  bound what is kept are not reached in a run of this length.
+- In all three servers one stream of workload 3 ends at 220 or 221 tokens (the model's end
+  token).
+
+<!-- latest-releases: workload 5 -->
 
 ## Open questions
 
