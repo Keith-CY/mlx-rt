@@ -1930,10 +1930,11 @@ by 10's upgrade job).
       compilation is cached too.
     - What the exception costs a whole model (`docs/bench/kernel-cache/first-token.sh`):
       `examples/size` run from a directory with a path of a length not used before took
-      2.05 s to the first token of the small model on the M6 and 2.15 s on the M3 Ultra,
-      because every kernel MLX compiles just in time went through the first stage again. Its
-      next run took 29 and 36 ms, and a copy in another directory of that length 40 and
-      58 ms. A machine that has never run the program pays this and the second stage.
+      2.05 s to the first token of the small model on the M6 and 2.15 s on the M3 Ultra, as
+      it would if every kernel MLX compiles just in time went through the first stage again
+      (which stage the time went to was not measured there). Its next run took 29 and 36 ms,
+      and a copy in another directory of that length 40 and 58 ms. A machine that has never
+      run the program pays this and the second stage.
     - On the hosted runners (macOS 15.8.2, 26.7.2 and 27.0.1; virtual machines that had
       never run the program) the pattern is the same: 77 to 173 ms for a new source, 6 to
       18 ms in the next process, 64 to 113 ms from a directory with a path of another
