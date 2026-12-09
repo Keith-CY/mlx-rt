@@ -2633,6 +2633,90 @@ mlx-rt-serve --model <dir> --port <port> --kv-bits 4 --key-bits 8   # the keys i
 python -m mlx_lm server --model <dir> --port <port> --kv-bits 4 --kv-group-size 64 --quantized-kv-start 0   # the gate's reference for 4 bits
 ```
 
+## The other servers at their latest releases
+
+The other columns of [Results](#results) and of [Second machine](#second-machine-apple-m3-ultra-256-gb)
+are runs of mlx-swift-lm 3.33.0 on mlx-swift 0.33.0, mlx-lm 0.32.2 and mlx-vlm 0.8.3, and most of
+the sections since measured serve alone or beside one of them. This section is all three servers
+again in one session a machine, on 2026-12-09, with the other two at the latest release of
+everything they are made of, and serve at main.
+
+### What was released, and what it could move
+
+The latest releases on 2026-12-09, from each project's releases and tags on GitHub and from PyPI:
+
+| | measured until now | latest release | |
+|---|---|---|---|
+| mlx-swift-lm | 3.33.0 | 3.33.0 (2026-11-17) | no newer release |
+| mlx-swift | 0.33.0 | 0.33.1 (2026-12-07) | vendors MLX 0.32.5 (cfc675e) and mlx-c 663004b, where 0.33.0 vendored MLX 0.32.4 (36969c0) and mlx-c 0.8.0 |
+| swift-transformers | 1.4.0 | 1.4.0 (2026-11-02) | no newer release |
+| swift-huggingface | not pinned (`from: "0.9.0"`) | 1.0.2 (2026-12-08) | the server loads a directory and downloads nothing |
+| mlx-lm | 0.32.2 | 0.32.2 (2026-10-16) | no newer release |
+| mlx (Python) | 0.32.5 | 0.32.5 (2026-11-25) | no newer release |
+| mlx-vlm | 0.8.3 | 0.8.4 (2026-12-07) | |
+
+So of the three servers only the Swift one runs other code than before, and what changed under
+it is MLX: until mlx-swift 0.33.1 the Swift server ran MLX 0.32.4 while serve and mlx-lm ran
+0.32.5. The comparison of the earlier sections was between two versions of MLX as well as
+between three servers; from here all three run MLX 0.32.5 (serve its pinned commit cfc675e with
+the three patches of `patches/`, mlx-lm and mlx-vlm the wheel, the Swift server mlx-swift's
+copy).
+
+What is in those releases that could move a line here:
+
+- **MLX 0.32.4 to 0.32.5, now under the Swift server** (mlx-swift 0.33.1's release notes name the
+  range). For the 4-bit affine products that are most of a Qwen3.5 or Gemma 4 step: staged
+  `affine_qmm_t_nax` kernels with split-k (#4682) and `affine_qmv_nax` (#4781) for GPUs with
+  neural accelerators, which is prefill and decode on the M6; `qmv_mma` for 3 to 16 rows (#4712,
+  #4787) and its use on the M3 Ultra (#4827), wider `qmv_wide` row tiles (#4728). For Qwen3.5's
+  recurrent layers: `g` and `beta` kept in float32 in `gated_delta_update` (#4760) and a fix of
+  its 4D gate indexing (#4791). For attention: sliding window attention (#4734, which Gemma 4's
+  local layers can use), a fused kernel for causal heads of 256 with 512 to 1023 queries
+  (#4893), split kernels for a few rows (#4723). Any of these can move the Swift server's decode
+  and prefill in either direction on either machine; none changes what serve or mlx-lm run.
+- **mlx-swift 0.33.1 itself**: bfloat16 scalars made without an `AsType` node in the graph
+  (#534), which removes a node from every operation that mixes a Swift scalar with a bfloat16
+  array; an optional weight for `rmsNorm` (#524); the `JACCL` package trait, on by default, left
+  on here. Its default features were not changed for the benchmark.
+- **mlx-vlm 0.8.3 to 0.8.4**: seven commits. Attention sinks with a quantized KV cache
+  (Inkling 2), Gemma 3 and 3n's start token, a MiniCPM router's biases, an embedding model's
+  processor, memory profiling of list-backed quantized caches, wired memory for distributed
+  workers. Nothing in Gemma 4's path or in the server's generation loop but an import; no line
+  here is expected to move from it.
+- **mlx-swift-lm has no batched generation**, in 3.33.0 or on its main branch: there is no
+  generation call that takes more than one prompt (`generate` and `ChatSession` take one input),
+  so `tools/bench/swift-server` still runs one request at a time and queues the others, and its
+  lines under concurrency measure that. Its `main.swift` is unchanged.
+
+Not released, and not measured here (each project's main branch since its last release, read
+on 2026-12-09):
+
+- mlx-swift-lm, 64 commits since 3.33.0. Two are marked "Batching" (#772, #773: masks, rotary
+  positions and attention scaling per row of a batch in the models), which is groundwork and not
+  a call to generate for several requests. For decode: the KV cache's state settled every 256
+  steps instead of every step (#851), SwiGLU as one compiled kernel in the Llama and Qwen3 MLPs
+  and then in the other models (#854, #863). For Gemma 4: a compiled GeGLU, a fused top-k for
+  the router and a direct reduction in prefill for the mixture of experts (#865), and the image's
+  attention both ways on a warm cache (#813). For prefix reuse, in `ChatSession` and not in
+  `generate`, which the benchmark's server calls: a checkpoint before the reply (#716), at the
+  end of the system segment (#845), and the cache kept for text turns after an image (#827,
+  #873).
+- MLX, 87 commits since 0.32.5 (its main is 0.33.0 in development): an int8 path for affine
+  `quantized_matmul` on the neural accelerators (#4802), a faster `gated_delta_fused_nax` kernel
+  (#5074), 32×32 tiles in the GEMM for few rows (#4961), fusion in the compiler (#4953), a
+  `state_at` output of `gated_delta_update` (#4922), smaller tiles for the vector attention
+  kernel with heads over 256 (#4941). These would reach all three servers, serve when its pin
+  moves.
+- mlx-swift, one commit since 0.33.1 (a fix of `compile` with a state array, #536).
+- mlx-lm, 26 commits since 0.32.2: a rewritten server ("Server V2", #2040) and an Anthropic
+  API (#2066), `/v1/models` answering after the cache scan (#1965), log probabilities read only
+  when asked for (#1950). The server is what workloads 2 to 4 measure, so these could move
+  mlx-lm's lines when released.
+- mlx-vlm, one commit since 0.8.4 (speaker identities in diarization); swift-transformers, one
+  (a README entry).
+
+<!-- latest-releases: results -->
+
 ## Open questions
 
 - The size of a lone step by machine: the M3 Ultra reads fastest in pieces of 2048 tokens, the M6
