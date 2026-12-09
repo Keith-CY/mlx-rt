@@ -82,7 +82,10 @@ pub struct Speculation {
     /// The most proposed tokens a step reads over all its sequences, the most urgent requests
     /// served first and those of one priority in turn: 32 by default. They come out of the
     /// step's tokens ([`BatcherOptions::step`](super::BatcherOptions::step)): a step with
-    /// proposed tokens reads that many fewer prompt tokens.
+    /// proposed tokens reads that many fewer prompt tokens. While some request is reading its
+    /// prompt, a step reads no more proposed tokens than half of what it has for prompts once
+    /// every decoding sequence has its one token: the proposals of one request slow the reading
+    /// of another's prompt to half at worst, however small the step is.
     pub step_tokens: usize,
 }
 

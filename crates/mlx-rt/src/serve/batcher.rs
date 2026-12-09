@@ -1176,11 +1176,13 @@ impl Engine {
     /// Asks the proposer for the next tokens of the decoding sequences whose requests allow it,
     /// and keeps what it gives in [`Sequence::proposal`] for the step being planned: per
     /// sequence no more than its request, [`Speculation::max_tokens`] and its `max_tokens` leave,
-    /// and over all no more than [`Speculation::step_tokens`], the most urgent first and those
-    /// of one priority in turn.
+    /// and over all no more than [`Speculation::step_tokens`] (while a prompt is being read, no
+    /// more than half of the step's tokens that prompts would get), the most urgent first and
+    /// those of one priority in turn.
     fn propose(&mut self, cx: &mut Cx<'_>) -> Result<()> {
         let speculating = self.speculating();
         let steps = self.stats.steps as usize;
+        let size = self.chunker.size();
         let Engine { speculation, running, gone, .. } = self;
         let Some(speculation) = speculation.as_mut() else { return Ok(()) };
         if !gone.is_empty() {
@@ -1203,6 +1205,20 @@ impl Engine {
         }
         if asking.is_empty() {
             return Ok(());
+        }
+        // while a prompt is being read, proposed tokens take no more than half of what the step
+        // has for prompts: a request's proposals slow the reading of another's prompt, and
+        // never stop it
+        let mut left = speculation.step_tokens;
+        if running.iter().any(|s| !s.decoding()) {
+            let decoding = running.iter().filter(|s| s.decoding()).count();
+            left = left.min(size.saturating_sub(decoding) / 2);
+        }
+        if left == 0 {
+            return Ok(());
+        }
+        for (_, most) in &mut asking {
+            *most = (*most).min(left);
         }
         // those of one priority in turn: each run of them starts one further at every step
         let mut start = 0;
@@ -1227,7 +1243,6 @@ impl Engine {
                 Err(_) => return Ok(()),
             }
         };
-        let mut left = speculation.step_tokens;
         for (&(i, most), mut proposal) in asking.iter().zip(proposals) {
             proposal.truncate(most.min(left));
             left -= proposal.len();

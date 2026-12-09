@@ -381,6 +381,43 @@ fn a_step_reads_no_more_proposed_tokens_than_its_bound() {
     assert_eq!(stats.accepted, stats.proposed, "{stats:?}");
 }
 
+/// A step smaller than what is proposed: the prompt of another request is still read, at half
+/// the step at least, while the first request's proposals are accepted one after the other.
+#[test]
+fn proposed_tokens_leave_half_a_step_to_prompts() {
+    let options = BatcherOptions { step: ChunkSize::Fixed(8), ..small() };
+    let rig = Arc::new(rig_with(Kind::Attention(32), true, Some(Pattern::All), 64, options));
+    let long = prompt(5, 1);
+    let answer = rig.knows(&long, 900);
+    let mut request = Request::new(long.clone(), 900);
+    request.speculate = 20;
+    let mut generation = rig.handle.submit(request).unwrap();
+    let mut got: Vec<u32> = generation.by_ref().take(30).map(|t| t.unwrap()).collect();
+    // a prompt of 60 tokens beside it: 3 tokens of it a step (half of the 7 the step has left),
+    // 20 steps or so, in which the first request gets 4 tokens each
+    let other = prompt(60, 2);
+    let expected_other = rig.knows(&other, 3);
+    let second = {
+        let (rig, other) = (rig.clone(), other.clone());
+        std::thread::spawn(move || rig.run(&other, 3, 0))
+    };
+    let mut before = None;
+    for token in generation.by_ref() {
+        got.push(token.unwrap());
+        if before.is_none() && second.is_finished() {
+            before = Some(got.len());
+        }
+    }
+    assert_eq!(second.join().unwrap(), expected_other);
+    assert_eq!(got, answer);
+    let before = before.expect("the second request ended only after the first");
+    assert!(before < 600, "the second request ended when the first had {before} of its 900 tokens");
+    let stats = rig.settled();
+    assert_eq!(stats.accepted, stats.proposed, "{stats:?}");
+    // and with nothing else to read, a step has more proposed tokens than the step's size
+    assert!(rig.extra.load(Ordering::SeqCst) >= 16, "{} proposed tokens in a step", rig.extra.load(Ordering::SeqCst));
+}
+
 #[test]
 fn proposed_tokens_preempt_nobody() {
     // 8 blocks of 8 and no more: two requests of 20 and 10 tokens that end at 31 and 21
