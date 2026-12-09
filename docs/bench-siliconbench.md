@@ -164,3 +164,47 @@ defaults: answered in 71.9 s, finish reason `length`; the footprint went from 4.
 (2,049 blocks of 32 tokens held, 128 snapshots of the model's state, 6.3 GiB of them), nothing
 preempted, within the default budget of 222.7 GiB ([`long_prompt.json`](bench/siliconbench/long_prompt.json)).
 No request of the benchmark is longer than 10,087 tokens.
+
+## Answers
+
+Greedy decoding, so two servers that compute the same scores give the same text; where they part,
+the question is whether they part at a near tie. `siliconbench_answers.py compare` reads two
+outputs files of `benchmark.py`, compares the answers request by request, and for those that
+part gives the first token where they do; `gaps` then runs mlx-lm's model on the prompt and the
+common tokens and reads its scores of the two tokens. Milestone 4's rule for bfloat16 rounding
+([design.md](design.md)) counts a parting where the two scores are within one bfloat16 step as
+a tie. At the scores where these answers part (17 to 29) one step is 0.125.
+
+TODO_ANSWERS
+
+## Numbers
+
+Apple M3 Ultra 256 GB, one run per level, the two servers in turns with a fresh server each
+time; other users' programs were running on the machine (load averages of 1 to 9 at the starts
+of the levels, in the hold logs of the run). The columns are `benchmark.py`'s, from its result
+files, and the peak footprint of the server process. "Throughput" is the script's decode rate of
+one request (its tokens after the first over the time after its first text), averaged over
+requests; "Output" is all output tokens of the level over its wall time.
+
+TODO_TABLE
+
+TODO_NUMBERS
+
+## What is not covered
+
+- SiliconBench's other parts: its correctness track, its other engines (llama.cpp, vllm-metal,
+  oMLX and others), its other models and machines, its report scripts, and its own memory figure
+  (a tool that watches the whole machine's GPU memory). Only `benchmark.py`, against two servers.
+- One model, one machine, one run per level: no spread between runs is measured, and the machine
+  was shared. A difference of a few percent between the two servers is within what such a run
+  can show.
+- mlx-lm's server at the release this repository's references use (0.32.2 from PyPI), not its
+  main branch as the benchmark's install script takes it, and on Python 3.14, not 3.12.
+- The model's tool calls read into `tool_calls` (see above): `mlx-rt-serve` still sends them as
+  text in `content`, and `tool_choice` and structured output are not read. A client that wants
+  them parsed has to parse the model's format itself.
+- Thinking on: the benchmark turns it off. With it on, `mlx-rt-serve` sends the thinking in
+  `content` (it has no `reasoning_content`); the script times both alike, but its outputs file
+  would have the thinking as the answer.
+- `benchmark.py` records `framework_version` as null for this server: its version probes know
+  only the engines it installs. The commit is in this page.

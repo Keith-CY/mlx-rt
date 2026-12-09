@@ -13,6 +13,9 @@ the same machine as the other two; the runs of the memory sections are in
 main with all of them, measured in one session at full power, is in
 [Main, measured again at full power](#main-measured-again-at-full-power).
 
+The same server as one engine under a third-party benchmark, SiliconBench, beside mlx-lm's server
+(what it needed, the answers compared, the numbers): [bench-siliconbench.md](bench-siliconbench.md).
+
 ## Setup
 
 - Machine: Apple M6 32 GB (a base chip), macOS 27.0.1, Xcode 27.2. Other users' programs were
