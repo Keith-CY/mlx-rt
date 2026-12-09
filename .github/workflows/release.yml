@@ -103,7 +103,8 @@ jobs:
 
       # The dynamic library, linked from the archive just packed: one image with only the headers'
       # C functions exported (the script checks the exports against the headers and against
-      # bindgen's functions, and fails on a difference)
+      # bindgen's functions, and fails on a difference). Its size and what it is made of go to the
+      # job summary; the job fails 5 % over `dylib_bytes` in size-budget.toml.
       - name: Dynamic library
         if: matrix.features == 'coreml'
         run: |
@@ -120,7 +121,7 @@ jobs:
             echo '```'
             echo
             python3 tools/size_report.py "$RUNNER_TEMP"/dylib-unpacked/*/lib/libmlxrt.[0-9]*.dylib "$RUNNER_TEMP"/dylib/*.map \
-              --dylib
+              --dylib --budget size-budget.toml
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v4

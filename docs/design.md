@@ -2031,9 +2031,66 @@ arguments, and writing files to memory and as `.npz`.
   layer adds it: the C interface here is a superset of mlx-c's. Targets: a patch release of MLX in
   this library within 3 days, a minor release within 14 days, unless a test fails, in which case
   the pull request says what failed.
+- **A dynamic library for other languages.** The C interface as one file,
+  `libmlxrt.<version>.dylib`, for programs that are not Rust: MLX, mlx-c and the runtime layer
+  in one image, linked from the prebuilt core archive (nothing of MLX is compiled again), with
+  the shader library as a section of the image. The name is not `libmlx` or `libmlxc`, which
+  are what MLX's and mlx-c's own shared builds install. Choices, and where they come from:
+  - *What it exports.* The C functions its headers declare and nothing else. The list is made
+    from the headers (`tools/dylib_symbols.py`) and given to the linker
+    (`-exported_symbols_list`), which fails on a listed function no object defines and treats
+    every other global symbol as hidden; after the link the library's exports are compared
+    with the list, both ways, and the list with the functions bindgen found in the same
+    headers. onnxruntime builds its library with a generated list in the same way
+    (`cmake/onnxruntime.cmake`, `tools/ci_build/gen_def.py`); mlx-c's own shared build
+    (`BUILD_SHARED_LIBS`) exports whatever the compiler makes global.
+  - *Install name and versions.* `@rpath/libmlxrt.<version>.dylib`, the whole version in the
+    name, with `current_version` and `compatibility_version` both the crate's version. No
+    binary compatibility is promised between versions (below), so a program linked against
+    one version must not load another by accident, and the name is what makes that so: the
+    linker's manual still says dyld refuses a library whose compatibility version is older
+    than the program's, but the code that would do it is not in the dyld Apple publishes today
+    (`dyld/JustInTimeLoader.cpp` is handed the version and does not compare it), so the
+    version numbers alone are not relied on. onnxruntime and llama.cpp name theirs by a major
+    version (`@rpath/libonnxruntime.1.dylib`, `@rpath/libllama.1.dylib`), which is right for a
+    library that promises a stable interface within it. `@rpath` because the package has no
+    fixed place: Apple's guidance is a run-path-relative install name and a run path in the
+    program ([Embedding nonstandard code structures in a
+    bundle](https://developer.apple.com/documentation/xcode/embedding-nonstandard-code-structures-in-a-bundle),
+    `dyld(1)`).
+  - *One build.* arm64, built for macOS 14.0, with the CPU backend and the Core ML bridge (the
+    `coreml` core archive). Without the Core AI bridge: the archives are built without it, as
+    it needs the macOS 27 SDK.
+  - *The shader library.* The linker puts `mlx.metallib` into the image
+    (`-sectcreate __TEXT __mlx_metallib`); the library's one source file of its own
+    (`dylib/init.c`) is an initializer that finds the section in its own image and hands it to
+    MLX with `mlx_rt_metal_set_library_data`, the mechanism the Rust library uses with
+    `include_bytes!`. A program can still give other bytes, or none, before its first
+    operation on the GPU.
+  - *The package.* `lib/` (the library, a symbolic link `libmlxrt.dylib` for `-lmlxrt`,
+    `pkgconfig/mlxrt.pc`, `cmake/mlxrt/`), `include/` (`mlxrt.h`, which says what the build
+    has; mlx-c's headers without its private C++ ones; the runtime layer's; a module map for
+    Swift), the list of exported symbols, `MANIFEST` and the licenses of MLX and mlx-c, in one
+    directory named like the archive. The `.pc` file and the CMake config file find the
+    package from their own place (`${pcfiledir}`, `CMAKE_CURRENT_LIST_DIR`), so it works
+    wherever it is unpacked; the CMake file defines an imported target with `IMPORTED_SONAME`
+    set, as CMake asks for a library whose install name starts with `@rpath/`, and its version
+    file accepts the exact version only. llama.cpp's and onnxruntime's packages were read for
+    this: llama.cpp's macOS archive is its build's `bin` directory without headers, and
+    onnxruntime's `.pc` and CMake files name `/usr/local` and an include directory the tarball
+    does not have.
+  - *Signing.* Ad hoc, which is what arm64 code needs to run and what the linker applies by
+    itself; `codesign --sign -` once more after the link. Not notarized: that needs a
+    Developer ID, and Apple's notary service takes disk images, installer packages and zip
+    archives, not a `.tar.gz`, and cannot staple a ticket to a bare library. A copy downloaded
+    with a browser is quarantined; one fetched with `curl` is not. llama.cpp's and
+    onnxruntime's release libraries are signed ad hoc too.
+  - *Release.* `mlx-rt-dylib-<version>-mlx-<commit>-macos14.0-arm64.tar.gz` and a `.sha256`
+    file beside it, attached by the release workflow next to the core archives.
 - Left out: universal binaries (Intel Macs have no MLX GPU backend); iOS and visionOS targets
-  (later); a dynamic library for other languages (the C interface exists; packaging it is not
-  this milestone); publishing the prebuilt archives anywhere but GitHub releases.
+  (later); a C interface for the serving runtime (below); publishing the prebuilt archives or
+  the dynamic library anywhere but GitHub releases (Homebrew, PyPI, a Swift package: a later
+  step).
 - The questions this milestone started with, and where they stand (the measurements are under
   "Done"). Does Metal's `newLibraryWithData:` accept MLX's library on every macOS from 14 on? On
   15, 26 and 27 it does, and what Metal checks says it should on 14; macOS 14 itself has not been
@@ -2044,7 +2101,9 @@ arguments, and writing files to memory and as `.npz`.
 - Tests. CI: the release workflow on pull requests that touch it (built, not published); a job
   that builds with `MLX_RT_PREBUILT_DIR` pointing at those archives and runs the tests; the source
   fallback when the archive's hash does not match; the tests run from a copy of the test binary in
-  an empty directory, with no shader library beside it; the `otool` check; the size job. Real Mac:
+  an empty directory, with no shader library beside it; the `otool` check; the size job; the
+  dynamic library built, its exports checked, and loaded from C, Python and Swift on every
+  hosted macOS image. Real Mac:
   first-use compilation costs with and without JIT. Size: M.
 - Done. Shader library from memory: `patches/mlx/0001-metallib-from-memory.patch` adds
   `metal::set_metallib_data` and `get_metallib_origin`, the runtime layer wraps them
@@ -2207,8 +2266,55 @@ arguments, and writing files to memory and as `.npz`.
   - MLX upgrades: daily rather than weekly, so that the 3-day target for patch releases can
     hold. Pull requests opened with the workflow's token start no workflows of their own, so
     the upgrade workflow starts CI and the release workflow on its branch.
-  - Not done here: offering the MLX patch upstream; the first GitHub release with archives,
-    and the hashes it gives for `prebuilt.txt`.
+  - **The dynamic library** (`tools/pack_dylib.sh`, `tools/dylib_symbols.py`, `dylib/`, the
+    `dylib` job of the release workflow).
+    - What the C interface is, and so what the library exports: 711 functions, counted from
+      the headers by the script and equal to what bindgen finds in them.
+
+      | Header | Functions | What |
+      |---|---:|---|
+      | `mlx/c/ops.h` | 267 | the operations |
+      | `mlx/c/array.h`, `vector.h`, `map.h`, `string.h`, `optional.h` | 141 | arrays and the containers the other functions take |
+      | `mlx/c/closure.h`, `transforms.h`, `transforms_impl.h`, `compile.h` | 57 | functions as values, gradients, `mx.compile` |
+      | `mlx/c/fast.h`, `linalg.h`, `fft.h`, `random.h` | 89 | attention, norms, custom Metal kernels, decompositions, FFT, sampling |
+      | `mlx/c/io.h`, `io_types.h`, `export.h` | 42 | safetensors, `.npy`, readers and writers, exported and imported functions |
+      | `mlx/c/stream.h`, `device.h`, `memory.h`, `metal.h`, `error.h`, `version.h`, `graph_utils.h` | 66 | streams, devices, memory limits, the error handler |
+      | `mlx/c/distributed.h`, `distributed_group.h`, `cuda.h` | 18 | declared by mlx-c and exported; MLX is built here without a distributed backend and without CUDA (and without GGUF, which the 16 `mlx_*gguf*` functions of `io.h` and `io_types.h` are for). What they do when called was not tried |
+      | `mlx/rt/array.h` | 7 | arrays over memory MLX does not own, hand-over reports, the Metal buffer and command queue under an array |
+      | `mlx/rt/coreml.h` | 19 | Core ML models on MLX arrays: load, inputs in place, outputs into our memory, start and poll a prediction |
+      | `mlx/rt/fft.h`, `export.h`, `metal.h` | 5 | `stft` and `istft`, the exporter with keyword arguments, the shader library from memory |
+
+      Not in the library, though the runtime layer has it: the Core AI bridge
+      (`mlx/rt/coreai.h`, 19 functions with its Swift side), which the release's core is
+      built without.
+    - What is not reachable from C, because it is written in Rust in `mlx-rt` and has no C
+      functions:
+
+      | In Rust only | What a program in another language has instead |
+      |---|---|
+      | The scheduler: `Worker`, `Task`, `Priority`, `Step`, `Cx::yield_point`, `Gate`, `Prefill`, `Wait` | nothing: it orders its GPU work itself. `mlx_rt_coreml_prediction_start` and `_done`, which `Step::Wait` is built on, are there |
+      | The serving runtime (`mlx_rt::serve`): the batcher, the paged cache, the memory budget, the disk tier, sampling | nothing |
+      | Model loading helpers: `Parameters`, `Linear`, `Embedding`, quantized layers, the row tables and MoE helpers | `mlx_load_safetensors` and the operations they are made of (`mlx_quantized_matmul`, `mlx_take`, ...) |
+      | `mlx_rt::coreai` and `neural` | `mlx/rt/coreml.h` only |
+      | Errors as `Result`, recorded per thread | `mlx_set_error_handler`: mlx-c's default handler prints the message and exits the process, so a program installs its own first; every function then returns non-zero on failure |
+      | `Drop`, and arrays that cannot leave their thread (`!Send`) | `mlx_*_free` by hand; nothing stops a program from using an array on another thread, which MLX does not support |
+
+      A C interface for the scheduler is not half there and was not added: its tasks are
+      Rust closures over state the worker owns. It would need the `mlx-rt` crate built into
+      the image (Rust's standard library with it), and functions to make a worker, give it a
+      task as a C callback with a payload and a priority, cancel it, wait for it, and to make
+      a gate, with rules for panics and for which thread a callback runs on. That is a
+      design of its own.
+    - What is promised. The library of a version exports exactly the functions in its
+      `share/mlxrt/exported_symbols.txt`, with the signatures of the headers shipped with it;
+      it needs no file beside it and links only `/usr/lib` and `/System`; it is built for
+      macOS 14.0 on arm64. What is not: binary compatibility between versions. Every version
+      may move MLX and mlx-c, whose functions change signature between releases, and the
+      handles are structs passed by value; a program is built against the headers of the
+      version it ships, and the version in the file's name keeps another from being loaded
+      in its place. There is no function that reports the library's own version at run time
+      (`MLXRT_VERSION` is in the header, `mlx_version` gives MLX's); adding one changes the
+      runtime layer.
 
 ### 11. Reference engine and public benchmarks
 
