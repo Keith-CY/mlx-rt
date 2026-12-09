@@ -1,0 +1,7 @@
+// For Swift and for clang's modules: `import MlxRt` with -I <this directory>. The `link` line
+// makes the importer's linker ask for libmlxrt, which it finds with -L <the lib directory>.
+module MlxRt {
+  header "mlxrt.h"
+  link "mlxrt"
+  export *
+}

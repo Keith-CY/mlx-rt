@@ -1,0 +1,29 @@
+# find_package(mlxrt @VERSION@ EXACT CONFIG) with CMAKE_PREFIX_PATH at the unpacked package (or
+# mlxrt_DIR at this directory) defines the imported target mlxrt::mlxrt:
+#
+#   target_link_libraries(program PRIVATE mlxrt::mlxrt)
+#
+# The library's install name is @rpath/libmlxrt.@VERSION@.dylib. CMake puts the library's
+# directory on the run path of what it builds in the build tree; an installed program needs a
+# run path of its own to where it ships the library (for one beside the executable:
+# INSTALL_RPATH "@executable_path").
+get_filename_component(_mlxrt_prefix "${CMAKE_CURRENT_LIST_DIR}/../../.." ABSOLUTE)
+
+if(NOT APPLE OR NOT CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+  set(mlxrt_FOUND FALSE)
+  set(mlxrt_NOT_FOUND_MESSAGE "mlxrt is built for macOS on Apple silicon only")
+  return()
+endif()
+
+if(NOT TARGET mlxrt::mlxrt)
+  add_library(mlxrt::mlxrt SHARED IMPORTED)
+  set_target_properties(mlxrt::mlxrt PROPERTIES
+    IMPORTED_LOCATION "${_mlxrt_prefix}/lib/libmlxrt.@VERSION@.dylib"
+    IMPORTED_SONAME "@rpath/libmlxrt.@VERSION@.dylib"
+    INTERFACE_INCLUDE_DIRECTORIES "${_mlxrt_prefix}/include")
+endif()
+
+set(mlxrt_VERSION "@VERSION@")
+set(mlxrt_INCLUDE_DIRS "${_mlxrt_prefix}/include")
+set(mlxrt_LIBRARIES mlxrt::mlxrt)
+unset(_mlxrt_prefix)

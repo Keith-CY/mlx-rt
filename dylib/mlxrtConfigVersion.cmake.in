@@ -1,0 +1,14 @@
+# No binary compatibility is promised between versions of libmlxrt, so only the exact version
+# is offered: find_package(mlxrt @VERSION@) and find_package(mlxrt) find it, any other version
+# asked for does not.
+set(PACKAGE_VERSION "@VERSION@")
+if(NOT CMAKE_SYSTEM_PROCESSOR STREQUAL "arm64" AND NOT CMAKE_OSX_ARCHITECTURES STREQUAL "arm64")
+  set(PACKAGE_VERSION_UNSUITABLE TRUE)
+elseif(NOT DEFINED PACKAGE_FIND_VERSION OR PACKAGE_FIND_VERSION STREQUAL "")
+  set(PACKAGE_VERSION_COMPATIBLE TRUE)
+elseif(PACKAGE_FIND_VERSION VERSION_EQUAL PACKAGE_VERSION)
+  set(PACKAGE_VERSION_COMPATIBLE TRUE)
+  set(PACKAGE_VERSION_EXACT TRUE)
+else()
+  set(PACKAGE_VERSION_COMPATIBLE FALSE)
+endif()

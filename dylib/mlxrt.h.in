@@ -1,0 +1,24 @@
+/*
+ * libmlxrt @VERSION@: the C interface of mlx-rt as a dynamic library. All of mlx-c (mlx/c/*.h)
+ * and the runtime layer's functions next to it (mlx/rt/*.h), over MLX at commit
+ * @MLX_COMMIT@.
+ *
+ * This file is written when the library is packed: it says what that build has.
+ */
+#ifndef MLXRT_H
+#define MLXRT_H
+
+#define MLXRT_VERSION "@VERSION@"
+#define MLXRT_MLX_COMMIT "@MLX_COMMIT@"
+
+/* The library has the Core ML bridge (mlx/rt/coreml.h). It does not have the Core AI bridge. */
+#ifndef MLX_RT_COREML
+#define MLX_RT_COREML 1
+#endif
+#ifdef MLX_RT_COREAI
+#error "libmlxrt is built without the Core AI bridge: do not define MLX_RT_COREAI"
+#endif
+
+#include "mlx/rt/rt.h"
+
+#endif
