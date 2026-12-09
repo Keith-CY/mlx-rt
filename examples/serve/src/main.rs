@@ -117,8 +117,7 @@ use gemma4::image::{ImageOptions, Prepared};
 use gemma4::vision::VisionConfig;
 use mlx_rt::serve::{
     BatchHandle, Batcher, BatcherOptions, DiskTier, Draft, DraftOptions, Finish, Media, MemoryBudget, PromptLookup,
-    PromptShare, Request as Generate, Speculation,
-    Sampling,
+    PromptShare, Request as Generate, Sampling, Speculation,
 };
 use mlx_rt::{memory, ChunkSize, Error, Owned, Priority, Quantization, Step, Worker};
 use serde_json::{json, Value};
@@ -440,9 +439,8 @@ fn run() -> Result<(), Failure> {
                 }
             }
             let path = dir.clone();
-            let draft = worker
-                .spawn_task(Priority::Normal, move |cx| Ok(Step::Done(cx.own(models::load(&path)?.0))))
-                .wait()?;
+            let draft =
+                worker.spawn_task(Priority::Normal, move |cx| Ok(Step::Done(cx.own(models::load(&path)?.0)))).wait()?;
             let draft_options = DraftOptions {
                 block_size: options.block_size,
                 max_sequences: options.max_sequences,

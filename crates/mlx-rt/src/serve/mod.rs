@@ -40,7 +40,9 @@ pub use batcher::{
     PromptShare, Request,
 };
 pub use budget::{Account, Grant, Level, MemoryBudget, Pressure, PressureWatch, Reclaim};
-pub use cache::{Attend, Batch, BatchSequence, CacheView, HeldState, LayerCache, PagedCache, Selected, SelectedRead, Span};
+pub use cache::{
+    Attend, Batch, BatchSequence, CacheView, HeldState, LayerCache, PagedCache, Selected, SelectedRead, Span,
+};
 pub use disk::{BlockCodec, DiskTier};
 pub use name::{BlockName, NameKeys};
 pub use paged::{

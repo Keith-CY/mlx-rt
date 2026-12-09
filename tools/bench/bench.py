@@ -731,7 +731,8 @@ def version_of(server, command):
             return f"mlx-vlm {mlx_vlm.__version__}, mlx {mx.__version__}"
         except ImportError:
             return "mlx-vlm (version unknown)"
-    if server == "serve":
+    # examples/serve under another name (`--server serve-draft --command ...`) is still it
+    if server == "serve" or server.startswith("serve-"):
         try:
             sha = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip()
             return f"mlx-rt {sha}"

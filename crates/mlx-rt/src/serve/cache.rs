@@ -228,7 +228,15 @@ impl Batch {
         if self.arrays.get().is_some() {
             return Err(Error::new("a sequence added to a batch whose arrays were made already"));
         }
-        self.spans.push(Span { start: self.tokens.len(), len: tokens.len(), position, slot, sample, keep: Vec::new(), every: false });
+        self.spans.push(Span {
+            start: self.tokens.len(),
+            len: tokens.len(),
+            position,
+            slot,
+            sample,
+            keep: Vec::new(),
+            every: false,
+        });
         self.tokens.extend_from_slice(tokens);
         self.positions.extend(position..end);
         let needed = ((end + self.block_size - 1) / self.block_size) as usize;

@@ -459,7 +459,8 @@ fn packed_blocks_take_proposed_tokens() {
 fn prefixes_and_snapshots_are_of_accepted_tokens() {
     for kind in [Kind::Attention(32), Kind::State { inside: true }] {
         for pattern in [Pattern::All, Pattern::Wrong, Pattern::Mixed(1), Pattern::Mixed(2)] {
-            let dir = std::env::temp_dir().join(format!("mlx-rt-speculative-{}-{kind:?}-{pattern:?}", std::process::id()));
+            let dir =
+                std::env::temp_dir().join(format!("mlx-rt-speculative-{}-{kind:?}-{pattern:?}", std::process::id()));
             let dir = std::path::PathBuf::from(dir.to_string_lossy().replace([' ', '{', '}', ':', '(', ')'], ""));
             let _ = std::fs::remove_dir_all(&dir);
             let first = prompt(20, 3);
@@ -721,7 +722,8 @@ impl DraftRig {
 /// every call. One that is another model is right where the two agree.
 #[test]
 fn a_draft_model_proposes_its_own_next_tokens() {
-    let drafts = [Kind::Attention(32), Kind::Attention(16), Kind::State { inside: false }, Kind::State { inside: true }];
+    let drafts =
+        [Kind::Attention(32), Kind::Attention(16), Kind::State { inside: false }, Kind::State { inside: true }];
     for kind in [Kind::Attention(32), Kind::State { inside: true }] {
         for draft in drafts {
             for is_skewed in [false, true] {
@@ -753,7 +755,8 @@ fn a_draft_model_proposes_its_own_next_tokens() {
 /// and it goes back after every call.
 #[test]
 fn a_draft_model_follows_many_requests() {
-    for (kind, draft) in [(Kind::Attention(32), Kind::State { inside: false }), (Kind::State { inside: true }, Kind::Attention(32))]
+    for (kind, draft) in
+        [(Kind::Attention(32), Kind::State { inside: false }), (Kind::State { inside: true }, Kind::Attention(32))]
     {
         for peaked in [true, false] {
             // room for 6 requests in the draft model's cache: the others get no proposals
