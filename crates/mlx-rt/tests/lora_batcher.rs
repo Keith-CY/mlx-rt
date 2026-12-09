@@ -6,7 +6,9 @@
 use std::time::Duration;
 
 use mlx_rt::lora::{AdaptedLinear, Adapter, AdapterRef, AdapterSet};
-use mlx_rt::serve::{Attend, Batch, BatchHandle, BatchModel, Batcher, BatcherOptions, CacheView, LayerCache, Request};
+use mlx_rt::serve::{
+    Attend, Batch, BatchHandle, BatchModel, Batcher, BatcherOptions, CacheView, DiskTier, LayerCache, Request,
+};
 use mlx_rt::{Array, ChunkSize, Cx, Dtype, Linear, Owned, Result, Worker};
 
 const VOCABULARY: i32 = 61;
@@ -88,6 +90,14 @@ struct Served {
 }
 
 fn start() -> Served {
+    start_with(options())
+}
+
+fn options() -> BatcherOptions {
+    BatcherOptions { block_size: 8, step: ChunkSize::Fixed(24), blocks: 64, ..BatcherOptions::default() }
+}
+
+fn start_with(options: BatcherOptions) -> Served {
     let worker = Worker::spawn("adapters").unwrap();
     let model = worker.own(Scaled::new).unwrap();
     let adapters = worker
@@ -95,7 +105,6 @@ fn start() -> Served {
             (1..=3u8).map(|k| model.adapters.insert(times(k, 1 + (k == 2) as i32)?)).collect::<Result<Vec<_>>>()
         })
         .unwrap();
-    let options = BatcherOptions { block_size: 8, step: ChunkSize::Fixed(24), blocks: 64, ..BatcherOptions::default() };
     let handle = Batcher::spawn(&worker, model.clone(), options).unwrap();
     Served { worker, model, handle, adapters }
 }
@@ -207,4 +216,45 @@ fn adapters_are_loaded_and_unloaded_while_requests_run() {
     // the others are as they were
     let got: Vec<u32> = handle.submit(request(&other, 4, Some(&adapters[1]))).unwrap().map(|t| t.unwrap()).collect();
     assert_eq!(got, expected(&other, 4, 4));
+}
+
+#[test]
+fn blocks_in_files_are_found_only_by_their_adapter() {
+    let dir = std::env::temp_dir().join(format!("mlx-rt-lora-disk-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let tokens = prompt(40, 3);
+    let run = |served: &Served, adapter: Option<&AdapterRef>, times: u64| {
+        let mut generation = served.handle.submit(request(&tokens, 5, adapter)).unwrap();
+        let got: Vec<u32> = generation.by_ref().map(|t| t.unwrap()).collect();
+        assert_eq!(got, expected(&tokens, 5, times), "{adapter:?}");
+        generation.cached().unwrap()
+    };
+    let first_id = {
+        let disk = DiskTier::open(&dir, 1 << 24).unwrap();
+        let served = start_with(BatcherOptions { disk: Some(disk), ..options() });
+        // the first adapter reads the prompt; the batcher writes its blocks as it ends
+        assert_eq!(run(&served, Some(&served.adapters[0]), 2), 0);
+        served.adapters[0].id()
+    };
+    // another batcher, later, with the same directory, a model of the same fingerprint and its
+    // own set of adapters
+    let disk = DiskTier::open(&dir, 1 << 24).unwrap();
+    assert!(disk.len() >= 5, "{} files", disk.len());
+    let served = start_with(BatcherOptions { disk: Some(disk.clone()), ..options() });
+    // an adapter of other values, as one loaded later under the first one's name would be: the
+    // first one's blocks are not its own, and its tokens are not what they would give
+    let other = served.worker.run_with(&served.model, |model| model.adapters.insert(times(6, 1)?)).unwrap();
+    assert_eq!(run(&served, Some(&other), 7), 0);
+    // nor the model's as it is, nor another adapter's
+    assert_eq!(run(&served, None, 1), 0);
+    assert_eq!(run(&served, Some(&served.adapters[1]), 3), 0);
+    assert_eq!(disk.bytes_read(), 0);
+    // the adapter of the same values, another object with another number in another set, finds
+    // them: the 4 full blocks before the prompt's last token
+    let again = &served.adapters[0];
+    assert_ne!(again.id(), first_id);
+    assert_eq!(run(&served, Some(again), 2), 32);
+    assert!(disk.bytes_read() > 0);
+    drop(served);
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -31,8 +31,8 @@ and 95th percentiles over --runs runs):
    64-token question in a chat message, 128 tokens out, thinking off: time to first token and
    decode tokens per second. Every run has an image and a question of its own, so that no cache
    of image features or prefixes serves it.
-6. Adapters (a server started with low-rank adapters, which `GET /v1/models` lists as models with
-   a `parent`; `--workloads 6`): workload 3 at 8 clients, with the clients on the base model, all
+7. Adapters (a server started with low-rank adapters, which `GET /v1/models` lists as models with
+   a `parent`; `--workloads 7`): workload 3 at 8 clients, with the clients on the base model, all
    on one adapter, on two adapters by turns, and each on an adapter of its own (as far as the
    server has that many): total output tokens per second and the time per output token.
 
@@ -660,7 +660,7 @@ def workload_5(port, prompts, runs, notes):
     return {"ttft_s": summary(ttft), "decode_tok_s": summary(decode), "prompt_tokens": prompt_tokens}
 
 
-def workload_6(port, prompts, runs, notes, footprint):
+def workload_7(port, prompts, runs, notes, footprint):
     """8 clients as in workload 3, on the base model and on 1, 2 and 8 different adapters."""
     listed = json.loads(get(port, "/v1/models")[1])["data"]
     adapters = [m["id"] for m in listed if m.get("parent")]
@@ -750,8 +750,8 @@ def run(args):
                 value = workload_4(server.port, prompts, args.runs, notes)
             elif w == "5":
                 value = workload_5(server.port, prompts, args.runs, notes)
-            elif w == "6":
-                value = workload_6(server.port, prompts, args.runs, notes, footprint)
+            elif w == "7":
+                value = workload_7(server.port, prompts, args.runs, notes, footprint)
             elif w == "smoke":
                 value = workload_smoke(server.port, prompts, args.runs, notes)
             else:
@@ -938,16 +938,16 @@ def table(args):
     row("5. decode after an image, tok/s (median)", lambda r: fmt(w(r, "5")["decode_tok_s"]["median"]))
     for different, label in ((0, "the base model"), (1, "1 adapter"), (2, "2 adapters"), (8, "8 adapters")):
         key = f"adapters_{different}"
-        row(f"6. 8 clients on {label}, tok/s (median)", lambda r, key=key: fmt(w(r, "6")[key]["tok_s"]["median"]))
+        row(f"7. 8 clients on {label}, tok/s (median)", lambda r, key=key: fmt(w(r, "7")[key]["tok_s"]["median"]))
         row(
-            f"6. 8 clients on {label}, time per output token, ms (median)",
-            lambda r, key=key: fmt(w(r, "6")[key]["tpot_s"]["median"], 1e3),
+            f"7. 8 clients on {label}, time per output token, ms (median)",
+            lambda r, key=key: fmt(w(r, "7")[key]["tpot_s"]["median"], 1e3),
         )
         row(
-            f"6. 8 clients on {label}, time per output token, ms (p95)",
-            lambda r, key=key: fmt(w(r, "6")[key]["tpot_s"]["p95"], 1e3),
+            f"7. 8 clients on {label}, time per output token, ms (p95)",
+            lambda r, key=key: fmt(w(r, "7")[key]["tpot_s"]["p95"], 1e3),
         )
-    row("6. adapters' arrays, MiB", lambda r: fmt(w(r, "6")["adapter_bytes"], 1 / (1 << 20), 1))
+    row("7. adapters' arrays, MiB", lambda r: fmt(w(r, "7")["adapter_bytes"], 1 / (1 << 20), 1))
     row("smoke: 4 clients, tok/s (median)", lambda r: fmt(w(r, "smoke")["tok_s"]["median"]))
     row("start-up to /v1/models, s", lambda r: fmt(r["startup"]["models_s"], digits=2))
     row("start-up to first token, s", lambda r: fmt(r["startup"]["first_token_s"], digits=2))

@@ -418,6 +418,14 @@ fn what_does_not_fit_is_an_error_that_names_the_array() {
     assert!(error.contains("blocks.0.proj.lora_a has shape [4, 2, 8], not [inputs, rank]"), "{error}");
     let error = message(Adapter::new([0; 16]).dora("blocks.0.proj", a.clone(), b.clone(), normal(&[5], 4), 1.0));
     assert!(error.contains("blocks.0.proj.m has shape [5], not [6]"), "{error}");
+    // arrays that are not floating-point numbers
+    let whole = |array: &Array| array.astype(Dtype::Int32).unwrap();
+    let error = message(Adapter::new([0; 16]).lora("blocks.0.proj", whole(&a), b.clone(), 1.0));
+    assert!(error.contains("blocks.0.proj.lora_a has element type Int32"), "{error}");
+    let error = message(Adapter::new([0; 16]).lora("blocks.0.proj", a.clone(), whole(&b), 1.0));
+    assert!(error.contains("blocks.0.proj.lora_b has element type Int32"), "{error}");
+    let error = message(Adapter::new([0; 16]).dora("blocks.0.proj", a.clone(), b.clone(), whole(&normal(&[6], 4)), 1.0));
+    assert!(error.contains("blocks.0.proj.m has element type Int32"), "{error}");
 
     // a layer the model does not have
     let error = inserted(Adapter::new([0; 16]).lora("blocks.1.proj", a.clone(), b.clone(), 1.0).unwrap());
@@ -435,7 +443,18 @@ fn what_does_not_fit_is_an_error_that_names_the_array() {
     let rows = set.rows(&[Some(loaded.id()), None]).unwrap();
     let error = layer.forward(&x, &rows).unwrap_err();
     assert!(error.message().contains("x of shape [3, 8] for 2 rows"), "{error}");
-    assert!(set.rows(&[Some(loaded.id() + 7)]).unwrap_err().message().contains("is not loaded"));
+    assert!(set.rows(&[Some(u32::MAX)]).unwrap_err().message().contains("is not loaded"));
+    // the adapter of another model's set, the first of each: it is not this set's, whatever its
+    // number, and this set's is not the other's
+    let other = AdapterSet::new();
+    let _same_path = other.linear("blocks.0.proj", Linear::new(normal(&[6, 8], 1), None)).unwrap();
+    let foreign = other.insert(Adapter::new([1; 16]).lora("blocks.0.proj", a.clone(), b.clone(), 2.0).unwrap()).unwrap();
+    assert_ne!(foreign.id(), loaded.id());
+    let error = set.rows(&[None, Some(foreign.id())]).unwrap_err();
+    assert!(error.message().contains(&format!("adapter {} is not loaded", foreign.id())), "{error}");
+    assert!(other.rows(&[Some(loaded.id())]).is_err());
+    assert_eq!(other.bytes_of(&loaded), None);
+    assert!(other.remove(loaded.clone()).unwrap_err().message().contains("is not loaded in this set"));
     // layers come before adapters
     assert!(set.linear("blocks.1.proj", Linear::new(normal(&[6, 8], 1), None)).is_err());
 

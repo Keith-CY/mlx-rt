@@ -47,6 +47,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
 use crate::array::Array;
@@ -93,6 +94,22 @@ fn shape_error(tensor: &str, shape: &[i32], expected: &str) -> Error {
     Error::new(format!("{tensor} has shape {shape:?}, not {expected}"))
 }
 
+/// The numbers of loaded adapters: one sequence for every set of the process, so that a number is
+/// an adapter of one set only, and a request that names an adapter of another model's set is
+/// refused by [`AdapterSet::rows`] and not run with whatever that number is here.
+static NEXT_ID: AtomicU32 = AtomicU32::new(0);
+
+/// The element types an adapter's arrays may have.
+fn floating(tensor: &str, array: &Array) -> Result<()> {
+    match array.dtype() {
+        Some(Dtype::Float16 | Dtype::Bfloat16 | Dtype::Float32) => Ok(()),
+        Some(other) => {
+            Err(Error::new(format!("{tensor} has element type {other:?}, not Float32, Float16 or Bfloat16")))
+        }
+        None => Err(Error::new(format!("{tensor} has no usable element type"))),
+    }
+}
+
 impl Adapter {
     /// An adapter without layers, to be given them with [`Adapter::lora`] and [`Adapter::dora`].
     /// `key` names the values: it is hashed into the names of the cache blocks of requests that
@@ -127,10 +144,13 @@ impl Adapter {
                 a[1], b[0]
             )));
         }
+        floating(&format!("{module}.lora_a"), &arrays.a)?;
+        floating(&format!("{module}.lora_b"), &arrays.b)?;
         if let Some(m) = &arrays.m {
             if m.shape() != [b[1]] {
                 return Err(shape_error(&format!("{module}.m"), &m.shape(), &format!("[{}], the outputs", b[1])));
             }
+            floating(&format!("{module}.m"), m)?;
         }
         if self.modules.insert(module.to_string(), arrays).is_some() {
             return Err(Error::new(format!("the adapter has two sets of arrays for {module}")));
@@ -161,8 +181,8 @@ impl Adapter {
     /// `dora`) and `lora_parameters.scale` are read. The scale multiplies the low-rank product as
     /// it is; mlx-lm has no `alpha`.
     ///
-    /// Errors, each naming the array: an array that is none of the three; a layer with one matrix
-    /// and not the other; magnitudes in a LoRA adapter, or none in a DoRA adapter; a matrix that
+    /// Errors, each naming the array: an array that is none of the three, or whose elements are
+    /// not floating-point numbers of 16 or 32 bits; a layer with one matrix and not the other; magnitudes in a LoRA adapter, or none in a DoRA adapter; a matrix that
     /// is not two-dimensional (the adapters mlx-lm trains over stacks of experts are not read); a
     /// rank other than `lora_parameters.rank` when the config gives one. `fine_tune_type: full`
     /// is an error: such a file holds whole weights, not an adapter.
@@ -419,8 +439,9 @@ pub struct AdapterRef {
 }
 
 impl AdapterRef {
-    /// The adapter's number in its set, as [`AdapterSet::rows`] takes it. Numbers are not used
-    /// again.
+    /// The adapter's number, as [`AdapterSet::rows`] of its set takes it. Numbers are not used
+    /// again, and no two sets of a process give the same one: the number of an adapter of another
+    /// set is not loaded in this one.
     pub fn id(&self) -> u32 {
         self.id
     }
@@ -769,7 +790,6 @@ struct Loaded {
 struct Set {
     layers: BTreeMap<String, Rc<RefCell<Layer>>>,
     loaded: Vec<Loaded>,
-    next: u32,
     /// The rows asked for last, the latest first, so that equal rows are one object and the
     /// layers find their plans again
     rows: Vec<Rc<Vec<Option<u32>>>>,
@@ -803,7 +823,7 @@ impl Default for AdapterSet {
 impl AdapterSet {
     /// A set without layers or adapters.
     pub fn new() -> AdapterSet {
-        let set = Set { layers: BTreeMap::new(), loaded: Vec::new(), next: 0, rows: Vec::new() };
+        let set = Set { layers: BTreeMap::new(), loaded: Vec::new(), rows: Vec::new() };
         AdapterSet { set: Rc::new(RefCell::new(set)) }
     }
 
@@ -845,7 +865,7 @@ impl AdapterSet {
         self.sweep()?;
         let key = adapter.key();
         let mut set = self.set.borrow_mut();
-        let id = set.next;
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         let mut bytes = 0;
         let mut changes = Vec::new();
         for (path, module) in &adapter.modules {
@@ -919,7 +939,6 @@ impl AdapterSet {
             layer.plans.clear();
         }
         let alive = Arc::new(());
-        set.next += 1;
         set.loaded.push(Loaded { id, alive: alive.clone(), removed: false, bytes, modules: adapter.modules() });
         Ok(AdapterRef { id, key, alive })
     }
@@ -979,7 +998,8 @@ impl AdapterSet {
     }
 
     /// The adapters of the rows of a forward pass: `ids[r]` is [`AdapterRef::id`] of row `r`'s
-    /// adapter, or `None`. An id that is not loaded is an error.
+    /// adapter, or `None`. An id that is not loaded in this set is an error: one that was removed,
+    /// or the id of an adapter of another set.
     pub fn rows(&self, ids: &[Option<u32>]) -> Result<AdapterRows> {
         self.sweep()?;
         if ids.iter().all(Option::is_none) {

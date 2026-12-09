@@ -1644,7 +1644,7 @@ arguments, and writing files to memory and as `.npz`.
       pub tokens: Vec<u32>, pub max_tokens: u32, pub stop: Vec<Vec<u32>>,
       pub sampling: Sampling, pub priority: Priority, pub cache_salt: Option<[u8; 16]>,
       pub media: Vec<Media>,    // embeddings an encoder made, with their content hash and token span
-      pub adapter: Option<AdapterRef>, // a low-rank adapter loaded beside the model (9c)
+      pub adapter: Option<AdapterRef>, // a low-rank adapter loaded beside the model (9d)
   }
   ```
 
@@ -1667,7 +1667,7 @@ arguments, and writing files to memory and as `.npz`.
 - Left out: speculative decoding (draft models, multi-token prediction heads; a later milestone
   over the same interface); splitting one model across workers or machines; any HTTP, chat
   template or tokenizer, which are the engine's (11). Several adapters (LoRA) in one batch were
-  left out at first and are 9c.
+  left out at first and are 9d.
 - Open questions. Is one mixed forward faster than a decode forward plus a prompt forward on
   Apple GPUs, and from which number of decode sequences? Which block size makes the paged decode
   kernel as fast as MLX's attention on a contiguous cache (the target: within 5 % for one
@@ -1983,7 +1983,7 @@ arguments, and writing files to memory and as `.npz`.
     schemes that keep answers at 4 bits and under in the papers (scales per channel for the
     keys, outliers kept apart, a plain part) are the ones left out above.
 
-**9c. Adapters (LoRA, DoRA) chosen per request.**
+**9d. Adapters (LoRA, DoRA) chosen per request.**
 
 - Goals. One set of weights in memory, and requests that each use a different low-rank
   adapter, or none, in the same step of the batcher: a server of many fine-tunes of one model

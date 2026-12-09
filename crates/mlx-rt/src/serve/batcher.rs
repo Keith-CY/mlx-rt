@@ -95,7 +95,10 @@ pub struct Request {
     /// the model with the request's span of every step ([`Span::adapter`](super::Span::adapter)),
     /// hashes its key into the names of the request's blocks, so that a prefix is found again
     /// only by requests with the same adapter, and holds it until the request ends, which keeps
-    /// the adapter loaded that long.
+    /// the adapter loaded that long. An adapter of another model's set is not this model's: the
+    /// set refuses its number, and the first step with the request fails with `adapter ... is not
+    /// loaded`, as a step whose model fails does, for every request running in it. It is the
+    /// engine that hands out references: it gives a batcher those of its model's set.
     pub adapter: Option<AdapterRef>,
 }
 
