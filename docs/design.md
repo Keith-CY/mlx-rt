@@ -1776,11 +1776,13 @@ by 10's upgrade job).
 - Left out: universal binaries (Intel Macs have no MLX GPU backend); iOS and visionOS targets
   (later); a dynamic library for other languages (the C interface exists; packaging it is not
   this milestone); publishing the prebuilt archives anywhere but GitHub releases.
-- Open questions. Does Metal's `newLibraryWithData:` accept MLX's library on every macOS from 14
-  on? Does a JIT kernel compile once per machine (Metal's shader cache) or once per process, and
-  how much does that add to a server's first request? How large are the static libraries, and is
-  the 10 MB limit of crates.io a reason to keep them off the crate (yes, almost certainly; hence
-  release archives)?
+- The questions this milestone started with, and where they stand (the measurements are under
+  "Done"). Does Metal's `newLibraryWithData:` accept MLX's library on every macOS from 14 on? On
+  15, 26 and 27 it does, and what Metal checks says it should on 14; macOS 14 itself has not been
+  run. Does a JIT kernel compile once per machine or once per process? Once per user and machine:
+  Metal keeps both stages of the compilation on disk, and a later process finds them, with one
+  exception that depends on the directory of the executable. How large are the static
+  libraries? 35 MB and 1.6 MB, 9.2 MB as an archive; they stay off the crate.
 - Tests. CI: the release workflow on pull requests that touch it (built, not published); a job
   that builds with `MLX_RT_PREBUILT_DIR` pointing at those archives and runs the tests; the source
   fallback when the archive's hash does not match; the tests run from a copy of the test binary in
@@ -1792,7 +1794,8 @@ by 10's upgrade job).
   on by default. Prebuilt core: `.github/workflows/release.yml`, `tools/pack_core.sh`,
   `crates/mlx-rt-sys/prebuilt.rs` and `prebuilt.txt`, the `prebuilt` feature and
   `MLX_RT_PREBUILT_DIR`. One executable and size: `examples/size`, the `size` profile,
-  `tools/size_report.py`, `size-budget.toml` and the size job of CI. Upgrades:
+  `tools/size_report.py`, `size-budget.toml` and the size job of CI; the job after it runs
+  the same executables on every hosted macOS image. Upgrades:
   `tools/mlx_upgrade.py` and `.github/workflows/mlx-upgrade.yml`. What was learned:
   - The archive's `MANIFEST` also carries a digest of `patches/`, `runtime/` and the build
     scripts. Without it, an archive of the same version built from other patches would be
@@ -1801,8 +1804,52 @@ by 10's upgrade job).
     runtime layer is 1.6 MB, and `mlx.metallib` is 3.8 MB with JIT on. That is under crates.io's
     limit, but the archives stay off the crate as planned: the crate would carry one build
     per feature set.
-  - `newLibraryWithData:` takes MLX's library on macOS 27.0.1 (Apple M6) and on the CI
-    runner's macOS 15.
+  - **`newLibraryWithData:` and the macOS versions.** Metal took the embedded library on every
+    system it was given to. macOS 14 is not among them.
+    - What the library is (`docs/bench/metallib/header.txt`): the prebuilt core's
+      `mlx.metallib` names macOS 14.0 as its platform in its header, and each of its 410
+      functions is Metal 3.1 in AIR 2.6. The build asks for no language version. The Metal
+      compiler takes it from the deployment target: a library of one function built for 13.0,
+      14.0, 15.0, 26.0 and 27.0 came out as Metal 3.0, 3.1, 3.2, 4.0 and 4.1. Metal 3.1 is
+      the language of macOS 14 ([Metal Shading Language
+      Specification](https://developer.apple.com/metal/Metal-Shading-Language-Specification.pdf),
+      1.6.10).
+    - What Metal checks is the language version (`docs/bench/metallib/loads.txt`, with
+      `tools/metallib_load.swift`). macOS 26.4.1 refused a library built for 27.0: "This
+      library is using language version 4.1 which is not supported on this OS". It took one
+      built for 26.5 (Metal 4.0), and those built for 13.0 to 26.4. A newer system takes an
+      older language, and the library for 14.0 is in the oldest language a system from 14 on
+      can be asked for. A core built for a later target (`MACOSX_DEPLOYMENT_TARGET=26.2`, for
+      the kernels of the neural accelerators) carries Metal 4.0, which by the same check a
+      system before macOS 26 would refuse; its program does not start there either.
+    - Apple's documentation has `newLibraryWithData:error:` from macOS 10.11 on, for "the
+      data from a precompiled Metal library"
+      ([MTLDevice](https://developer.apple.com/documentation/metal/mtldevice/makelibrary(data:))).
+      It does not say which systems take a library built for which target; the above is
+      measured.
+    - Where it ran. The core was built for 14.0 on macOS 15 with Xcode 16.4 everywhere: on
+      the two Macs the archive the release workflow made, with the executables linked on
+      macOS 26.4.1, and on the runners what CI's build jobs made. The test
+      `tests/metallib.rs` and `examples/size`, each copied alone into an empty directory
+      (`docs/bench/metallib/`):
+
+      | macOS | Machine | Shader library from the program's bytes |
+      |---|---|---|
+      | 15.8.2 | GitHub-hosted runner `macos-15`: Apple M1 (Virtual), paravirtual GPU | loaded; the test and the forward pass run |
+      | 26.7.2 | GitHub-hosted runner `macos-26`, the same kind of machine | loaded; the test and the forward pass run |
+      | 27.0.1 | GitHub-hosted runner `xcode-27`, the same kind of machine | loaded; the test and the forward pass run |
+      | 26.4.1 | Apple M3 Ultra 256 GB | loaded; the test and the forward pass run |
+      | 27.0.1 | Apple M6 32 GB | loaded; the test and the forward pass run |
+
+    - CI runs this on every pull request: the job "built for 14.0, on ..." takes what the
+      build jobs made on macOS 15 and runs it on every macOS image GitHub hosts for Apple
+      silicon (`macos-15`, `macos-26`, `xcode-27`). Those machines are virtual and their GPU
+      is a paravirtual device, so they show what a system's Metal accepts, not what a GPU's
+      driver does with it.
+    - Not covered: macOS 14 on any machine. GitHub retired its `macos-14` image on 2 November
+      2026 ([changelog](https://github.blog/changelog/2026-10-01-github-actions-macos-14-runner-image-retirement)),
+      and no Mac with macOS 14 was at hand. Nor macOS 15 on a real GPU. That the executables
+      start on macOS 14 (their `minos` is 14.0) is unrun for the same reason.
   - When no shader library can be loaded, MLX reads the errors of six attempts from an array
     it did not initialise, and one of the six is made only in a SwiftPM build: the process
     trapped (SIGTRAP) with no message. `patches/mlx/0003-metallib-load-errors-start-null.patch`
@@ -1817,13 +1864,87 @@ by 10's upgrade job).
     links only `/usr/lib` and `/System` libraries and runs alone in an empty directory.
   - JIT against no JIT, `examples/size` on the Apple M6 32 GB: the executable is 17.7 MB
     against 168 MB (the full shader library is 154 MB). Time to the first token of the small
-    model: with JIT, about 41 ms in the first run of a new executable and about 20 ms after;
+    model: with JIT, about 41 ms in the first run of a new executable (in a directory whose
+    kernels were found; see the next entry) and about 20 ms after;
     without JIT, 165 to 372 ms in a first run and 70 ms after. On the CI runner's virtual
     GPU, with JIT: 7.2 s in the first process on a fresh machine, 0.96 s in the second.
-  - Where compiled kernels are kept: Metal keeps them per user and machine, not per process.
-    A new copy of the executable under another name or directory compiles nothing again.
-    A server therefore pays JIT compilation once per machine and kernel. Ship JIT on; 11
-    measures the first request of a real model.
+  - **A kernel compiled at run time is compiled once per user and machine, not once per
+    process**, with one exception. `crates/mlx-rt/examples/kernel_cache_bench.rs` builds a
+    custom kernel whose source carries a number from the command line, so that a run can ask
+    for a source the machine has never seen; `tools/kernel_cache.sh` runs it in one process
+    after another; `tools/metal_stages.swift` times the two stages Metal goes through apart,
+    without MLX: the source to a library (`newLibraryWithSource:`), and the library's
+    function to a pipeline (`newComputePipelineStateWithFunction:`). MLX's own kernels
+    compiled just in time go the same way. The first use of the kernel, ms, the range over
+    three series (`docs/bench/kernel-cache/`):
+
+    | The process that asks | Apple M6 32 GB, macOS 27.0.1 | Apple M3 Ultra 256 GB, macOS 26.4.1 |
+    |---|---|---|
+    | the first one, for a source new to the machine | 67–104 | 53–87 |
+    | the same process, for a second new source | 35–42 | 41–43 |
+    | the same process, the second call | 0.1–0.3 | 0.3–0.7 |
+    | the same process, a new kernel object of the same source | 0.1–0.2 | 0.2–0.3 |
+    | the next process, the same executable | 0.4 | 1.2 |
+    | the same executable, one character of the source changed | 68–88 | 80–83 |
+    | a copy of the executable under another name, same directory | 0.4–0.6 | 1.1–1.2 |
+    | another executable with the source (a debug build), same directory | 0.4–0.7 | 0.9–1.3 |
+    | a copy in another directory, its path as long as the first's | 0.3–0.6 | 0.7–1.3 |
+    | a copy in a directory with a path of another length | 53–55 | 36–69 |
+    | that copy once more | 0.4 | 0.8–1.3 |
+
+    The two stages apart, ms, source to library / function to pipeline:
+
+    | The process that asks | Apple M6, macOS 27.0.1 | Apple M3 Ultra, macOS 26.4.1 |
+    |---|---|---|
+    | the first one | 27–33 / 16–17 | 35–45 / 20–22 |
+    | the next process | 1.7–1.9 / 1.7–1.9 | 2.0–2.3 / 2.1–2.3 |
+    | a copy in a directory with a path of another length | 28–32 / 1.8–1.9 | 33–37 / 2.1–2.2 |
+
+    - Metal keeps both stages on disk and finds them by the source: the next process pays
+      about a millisecond where the first paid 53 to 104, and one changed character is a new
+      kernel. The executable's name and its contents (a debug build of the same example)
+      made no difference; nor did longer arguments, a larger environment or another working
+      directory, tried once each on the M6.
+    - The exception is the first stage. A process found the library of a source only if its
+      executable lay in a directory whose path was as long as that of the executable that
+      compiled it: `q/x1`, `q/x2`, `q/z1`, `r/x1` and `qq/x` shared one compilation, `q/x12`
+      and `q/x1/sub` did not, in every run on both systems
+      (`docs/bench/kernel-cache/directories.sh`). The pipeline was found from everywhere. Why
+      the length of the path matters we do not know, and Apple documents none of this: it is
+      what these two systems did, and it may change.
+    - For a server: installed in one place, it compiles a kernel once per user and machine,
+      whatever is restarted or rebuilt. Moved to a directory with a path of another length,
+      it pays the first stage once more, a good half of the first cost, for every kernel. A
+      release that changes a kernel's source compiles that kernel anew, once. Ship JIT on; 11
+      measures the first request of a real model.
+    - Where Metal keeps it, for a program that is not an application bundle:
+      `com.apple.metal/` in the user's cache directory (`getconf DARWIN_USER_CACHE_DIR`), in
+      `libraries.data` and `functions.data` with a `.list` beside each, in two
+      subdirectories named by numbers. Every program of the user without a bundle identifier
+      writes to the same files: they hold 388 MB of libraries on the M3 Ultra and 309 MB on
+      the M6. Apple names a "system-wide shader cache that accelerates
+      creating pipeline objects that have been created from previous runs of the
+      application" ([Build GPU binaries with Metal, WWDC
+      2020](https://developer.apple.com/videos/play/wwdc2020/10615/)), which is the second
+      stage; it does not say where the cache is, and we found no statement that source
+      compilation is cached too.
+    - What the exception costs a whole model (`docs/bench/kernel-cache/first-token.sh`):
+      `examples/size` run from a directory with a path of a length not used before took
+      2.05 s to the first token of the small model on the M6 and 2.15 s on the M3 Ultra,
+      because every kernel MLX compiles just in time went through the first stage again. Its
+      next run took 29 and 36 ms, and a copy in another directory of that length 40 and
+      58 ms. A machine that has never run the program pays this and the second stage.
+    - On the hosted runners (macOS 15.8.2, 26.7.2 and 27.0.1; virtual machines that had
+      never run the program) the pattern is the same: 77 to 173 ms for a new source, 6 to
+      18 ms in the next process, 64 to 113 ms from a directory with a path of another
+      length. The first stage alone took 0.4 to 1.2 ms where it was found and 32 to 92 ms
+      where it was not. The second stage timed alone says nothing there: the first pipeline
+      a process makes on the paravirtual device takes 39 to 111 ms, found or not.
+    - Not covered: a restart of the machine (they are shared and were not restarted for
+      this). On the M3 Ultra the cache's files were made in May 2026 and the machine last
+      started in October 2026, so the files outlive a restart; whether every entry does was
+      not tried. Nor a system update, another user, a sandboxed program or an application
+      bundle.
   - MLX upgrades: daily rather than weekly, so that the 3-day target for patch releases can
     hold. Pull requests opened with the workflow's token start no workflows of their own, so
     the upgrade workflow starts CI and the release workflow on its branch.
