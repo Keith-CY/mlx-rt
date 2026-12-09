@@ -388,7 +388,7 @@ fn experts_stored_one_layer_each_are_stacked_as_mlx_lm_stacks_them() {
         let (gate, up, down) = (load("gate_proj"), load("up_proj"), load("down_proj"));
         params.finish().unwrap();
         let out = switch_glu(&gate, &up, &down, case.array("x"), case.array("experts"));
-        case.compare("output", &out.astype(Dtype::Float32).unwrap(), PRODUCTS);
+        case.compare("output", &out, PRODUCTS);
         seen.push((case.name.to_string(), gate.quantization()));
     }
     seen.sort_by(|a, b| a.0.cmp(&b.0));
@@ -402,6 +402,42 @@ fn experts_stored_one_layer_each_are_stacked_as_mlx_lm_stacks_them() {
             ("per_expert_q4".to_string(), Some(affine)),
         ]
     );
+}
+
+/// Checkpoints as their authors publish them often hold the gate and up projections of every
+/// expert in one array: the gate's rows above the up projection's (Qwen3.5's and Gemma 4's
+/// mixture-of-experts models), or the two side by side in matrices stored inputs first
+/// (Llama 4). Halving the array is the model's own business and two lines with `split`; the
+/// halves are the stacks mlx-lm makes, and the layer gives mlx-lm's output.
+#[test]
+fn fused_gate_and_up_projections_are_halved_with_split() {
+    let reference = Reference::load("moe_layouts");
+    let mut seen = Vec::new();
+    for case in reference.cases("fused") {
+        let params = Params::new(part(&case, "file")).sub("experts");
+        let (halves, down) = match case.name {
+            "fused_rows" => (params.take("gate_up_proj").unwrap().split(2, -2).unwrap(), params.take("down_proj").unwrap()),
+            "fused_columns" => {
+                let halves = params.take("gate_up_proj").unwrap().split(2, -1).unwrap();
+                let halves = halves.iter().map(|half| half.swap_axes(1, 2).unwrap()).collect();
+                (halves, params.take("down_proj").unwrap().swap_axes(1, 2).unwrap())
+            }
+            other => panic!("no layout for {other}"),
+        };
+        params.finish().unwrap();
+        let mut halves = halves.into_iter();
+        let gate = SwitchLinear::new(halves.next().unwrap(), None);
+        let up = SwitchLinear::new(halves.next().unwrap(), None);
+        let down = SwitchLinear::new(down, None);
+        for (proj, layer) in [("gate_proj", &gate), ("up_proj", &up), ("down_proj", &down)] {
+            assert_stacked(&case, proj, layer);
+        }
+        let out = switch_glu(&gate, &up, &down, case.array("x"), case.array("experts"));
+        case.compare("output", &out, PRODUCTS);
+        seen.push(case.name);
+    }
+    seen.sort();
+    assert_eq!(seen, ["fused_columns", "fused_rows"]);
 }
 
 /// Experts that cannot be one stack are refused by name: packed differently from one another,

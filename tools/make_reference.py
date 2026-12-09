@@ -22,6 +22,8 @@ checkpoint, its weights made by a formula instead of stored: tests/moe.rs), `ops
 operations beyond a forward pass, one function here per kind: tests/ops_reference.rs), `signal`
 (Fourier transforms over several axes and short-time transforms: tests/signal.rs), `host`
 (half-precision, bfloat16 and complex values read and written by the host: tests/host_types.rs),
+`moe_layouts` (experts stored one layer each or with their gate and up projections in one array, and
+the stacks mlx-lm makes of them: tests/moe.rs),
 `linalg` (`mx.linalg` and the CPU stream: tests/linalg.rs), `files` (`.npy` and `.npz` files, which
 it also writes, into tests/reference/files/: tests/files.rs) and `functions` (functions exported
 with `mx.export_function`, there too: tests/export.rs). Every random input comes from a fixed key,
@@ -1632,22 +1634,20 @@ def moe_layouts():
     from mlx_lm.models.switch_layers import SwitchGLU
 
     cpu = mx.cpu
-    experts, hidden, inner, tokens = 8, 64, 128, 40
+    experts, hidden, inner, tokens = 4, 64, 64, 40
+    PROJECTIONS = ("gate_proj", "down_proj", "up_proj")
 
     def run(name, layout, layer, file, stacked, **params):
-        x = normal((tokens, hidden))
+        x = normal((tokens, layer.gate_proj.input_dims))
         inds = mx.random.randint(0, experts, (tokens, 2), key=mx.random.key(next(seeds))).astype(mx.uint32)
         with mx.stream(cpu):
             out = layer(x, inds)
         roles = {f"file.{k}": v for k, v in file.items()} | {f"stacked.{k}": v for k, v in stacked.items()}
         case(name, layout, "float32", {"experts": experts, **params}, x=x, experts=inds, output=out, **roles)
 
-    def glu(stacked, bias=False):
+    def glu(stacked, hidden=hidden, inner=inner, how=None, bias=False):
         layer = SwitchGLU(hidden, inner, experts, bias=bias)
-        if any(k.endswith(".scales") for k in stacked):
-            how = {"group_size": 64, "bits": 4, "mode": "mxfp4" if not any(k.endswith(".biases") for k in stacked) else "affine"}
-            if how["mode"] == "mxfp4":
-                how["group_size"] = 32
+        if how:
             nn.quantize(layer, **how)
         layer.load_weights(list(stacked.items()), strict=True)
         return layer
@@ -1657,7 +1657,7 @@ def moe_layouts():
     # stacks them when it loads the checkpoint (`Model.sanitize`).
     model = types.SimpleNamespace(args=types.SimpleNamespace(
         tie_word_embeddings=False, num_hidden_layers=1, num_local_experts=experts))
-    for label, how in (("plain", None), ("q4", {"group_size": 64, "bits": 4}),
+    for label, how in (("plain", None), ("q4", {"group_size": 64, "bits": 4, "mode": "affine"}),
                        ("mxfp4", {"group_size": 32, "bits": 4, "mode": "mxfp4"})):
         file = {}
         for e in range(experts):
@@ -1672,19 +1672,40 @@ def moe_layouts():
             model, {f"model.layers.0.block_sparse_moe.{k}": v for k, v in file.items()})
         stacked = {k.removeprefix("model.layers.0.block_sparse_moe.switch_mlp."): v for k, v in sanitized.items()}
         assert len(stacked) == 3 * len(linear.parameters()), sorted(stacked)
-        run(f"per_expert_{label}", "per_expert", glu(stacked), file, stacked,
+        run(f"per_expert_{label}", "per_expert", glu(stacked, how=how), file, stacked,
             projections={"gate_proj": "w1", "down_proj": "w2", "up_proj": "w3"}, **(how or {}))
 
     # the same with a bias vector for each expert's layers, stacked as the weights are
+    small_hidden, small_inner = 32, 16
     file, stacked = {}, {}
-    for proj, (outs, ins) in (("gate_proj", (inner, hidden)), ("down_proj", (hidden, inner)), ("up_proj", (inner, hidden))):
+    for proj in PROJECTIONS:
+        outs, ins = (small_hidden, small_inner) if proj == "down_proj" else (small_inner, small_hidden)
         for e in range(experts):
             file[f"experts.{e}.{proj}.weight"] = normal((outs, ins)) * 0.25
             file[f"experts.{e}.{proj}.bias"] = normal((outs,))
         for key in ("weight", "bias"):
             stacked[f"{proj}.{key}"] = mx.stack([file[f"experts.{e}.{proj}.{key}"] for e in range(experts)])
-    run("per_expert_bias", "per_expert", glu(stacked, bias=True), file, stacked,
-        projections={p: p for p in ("gate_proj", "down_proj", "up_proj")})
+    run("per_expert_bias", "per_expert", glu(stacked, small_hidden, small_inner, bias=True), file, stacked,
+        projections={p: p for p in PROJECTIONS})
+
+    # The gate and up projections of every expert in one array, the gate's rows first, beside a
+    # stack of down projections: the layout of the checkpoints of Qwen3.5's and Gemma 4's
+    # mixture-of-experts models as published. mlx-lm halves the array along its rows
+    # (`gemma4_text.Model.sanitize`, `qwen3_5_moe.Model.sanitize`).
+    file = {"experts.gate_up_proj": normal((experts, 2 * small_inner, small_hidden), mx.bfloat16) * 0.25,
+            "experts.down_proj": normal((experts, small_hidden, small_inner), mx.bfloat16) * 0.25}
+    gate, up = map(mx.contiguous, mx.split(file["experts.gate_up_proj"], 2, axis=-2))
+    stacked = {"gate_proj.weight": gate, "up_proj.weight": up, "down_proj.weight": file["experts.down_proj"]}
+    run("fused_rows", "fused", glu(stacked, small_hidden, small_inner), file, stacked)
+
+    # The same two projections side by side along the last axis of matrices stored inputs first,
+    # as Llama 4's checkpoints have them (`llama4.Model.sanitize`).
+    file = {"experts.gate_up_proj": normal((experts, small_hidden, 2 * small_inner), mx.bfloat16) * 0.25,
+            "experts.down_proj": normal((experts, small_inner, small_hidden), mx.bfloat16) * 0.25}
+    gate, up = mx.split(file["experts.gate_up_proj"], 2, axis=-1)
+    stacked = {"gate_proj.weight": mx.swapaxes(gate, 1, 2), "up_proj.weight": mx.swapaxes(up, 1, 2),
+               "down_proj.weight": mx.swapaxes(file["experts.down_proj"], 1, 2)}
+    run("fused_columns", "fused", glu(stacked, small_hidden, small_inner), file, stacked)
 
 
 GROUPS = {
