@@ -1,6 +1,6 @@
 /*
- * libmlxrt @VERSION@: the C interface of mlx-rt as a dynamic library. All of mlx-c (mlx/c/*.h)
- * and the runtime layer's functions next to it (mlx/rt/*.h), over MLX at commit
+ * libmlxrt @VERSION@: the C interface of mlx-rt as a dynamic library. All of mlx-c (the
+ * headers under mlx/c) and the runtime layer's functions next to it (mlx/rt), over MLX at commit
  * @MLX_COMMIT@.
  *
  * This file is written when the library is packed: it says what that build has.
