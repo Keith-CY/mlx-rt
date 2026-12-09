@@ -1,0 +1,14 @@
+2026-12-09 21:09:19 gate-mlx-lm start load { 2.95 7.87 7.50 }
+2026-12-09 21:09:27 gate-mlx-lm end load { 2.87 7.78 7.47 }
+2026-12-09 21:09:27 round-1 serve start load { 2.87 7.78 7.47 }
+2026-12-09 21:12:13 round-1 serve end load { 3.41 7.01 7.30 }
+2026-12-09 21:12:13 round-1 serve-lookup start load { 3.41 7.01 7.30 }
+2026-12-09 21:17:40 round-1 serve-lookup end load { 1.70 3.60 5.59 }
+2026-12-09 21:17:40 round-1 serve-draft start load { 1.70 3.60 5.59 }
+2026-12-09 21:20:42 round-1 serve-draft end load { 1.53 2.65 4.79 }
+2026-12-09 21:33:44 round-2 serve-draft start load { 1.96 3.46 4.26 }
+2026-12-09 21:36:44 round-2 serve-draft end load { 7.05 4.83 4.65 }
+2026-12-09 21:36:44 round-2 serve-lookup start load { 7.05 4.83 4.65 }
+2026-12-09 21:42:05 round-2 serve-lookup end load { 8.13 8.89 6.78 }
+2026-12-09 21:42:05 round-2 serve start load { 8.13 8.89 6.78 }
+2026-12-09 21:44:50 round-2 serve end load { 4.06 7.11 6.43 }

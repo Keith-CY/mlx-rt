@@ -61,8 +61,10 @@
 //!
 //! Speculative decoding ([`BatcherOptions::speculation`]), off by default: tokens are proposed
 //! for a decoding request and checked by the model in one forward pass, which gives the request
-//! every proposed token up to the first that is not the model's own choice. The answers are
-//! those without it; what changes is how many forward passes they take. `--draft-model
+//! every proposed token up to the first that is not the model's own choice. No token is given
+//! out that the model did not pick; what changes is how many forward passes an answer takes,
+//! and, where two tokens score alike, which of them a step that reads several tokens rounds
+//! to: free text can part from the answer without it there (docs/bench.md). `--draft-model
 //! <directory>` proposes with a second, smaller checkpoint of the same vocabulary, loaded
 //! beside the model (mlx-lm's `--draft-model`); `--prompt-lookup on` proposes what followed the
 //! last `--prompt-lookup-max` (3) down to `--prompt-lookup-min` (2) tokens where they occurred

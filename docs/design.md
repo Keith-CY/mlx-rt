@@ -2067,10 +2067,16 @@ arguments, and writing files to memory and as `.npz`.
     (`Batch::has_prompt` does not count such a span). The proposed tokens of a step are bounded
     over all sequences (`Speculation::step_tokens`, 32) and per sequence
     (`Speculation::max_tokens`, 16, and the request's own number), given to the most urgent
-    requests first and to those of one priority in turn.
+    requests first and to those of one priority in turn. While some request is reading its
+    prompt they are bounded by the step as well: no more than half of the tokens the step has
+    for prompts once every decoding sequence has its one. Without that, in a batcher whose
+    step is smaller than what is proposed, a prompt was not read at all until the proposals
+    of the others ended.
   - **What one request's speculation may cost the others**, each bounded:
     - Rows: at most `step_tokens` more tokens in a step, each a row of every matrix product
       and of the attention kernel. Measured below.
+    - Prompt tokens: a step with proposed tokens reads that many fewer tokens of prompts, at
+      most half of what it would have read.
     - Steps are no longer sent ahead: without speculation the batcher builds a decoding step
       on the tokens of the one before while it runs (9); a proposer needs those tokens, so
       while any running request allows proposals every step waits for the last one's tokens.
@@ -2121,16 +2127,26 @@ arguments, and writing files to memory and as `.npz`.
   names; 10 tokens by default), `--draft-step-tokens`; a request's `num_draft_tokens` lowers
   its own number, to 0 for none; `/v1/stats` has `verified`, `proposed_tokens` and
   `accepted_tokens`.
-- Promised: with the option off, or a request's number 0, nothing changes. With it on, a
-  request's tokens are those it gets without it, greedy or drawn with the same seed, under
-  milestone 9's own promise: up to the rounding of products whose kernel depends on the number
-  of rows of a step (a step with proposed tokens has more rows, as a step with more sequences
-  has). Joins, leaves, preemption, prefix hits, packed blocks and blocks that come back from the
+- Promised: with the option off nothing changes. With it on, a proposed token is handed out
+  only if it is the token picked at its place by the request's own sampler: a request's tokens
+  are those it gets without proposals, greedy or drawn with the same seed, wherever the model's
+  scores are the same, and on the models of the tests, whose arithmetic is exact, every token
+  is. Joins, leaves, preemption, prefix hits, packed blocks and blocks that come back from the
   disk tier do not change that. No block that is named, shared, cached or written to a file
   holds a position of a token that was not accepted, and no snapshot is of a state that read
-  one. A request's proposed tokens preempt nobody and are at most `step_tokens` rows of a step.
-  Not promised: that speculation is faster, for the request or for the others (see Done); that
-  a proposer is asked at every step; a share of the step's proposed tokens beyond taking turns.
+  one. A request's proposed tokens preempt nobody, are at most `step_tokens` rows of a step,
+  and take at most half of what a step has for prompts.
+  Not promised: the same text from a real model. The scores of a step with proposed tokens are
+  rounded otherwise than those of a step without: it has more rows (milestone 9's own
+  reservation for a step with more sequences), and a layer with a state per sequence reads the
+  span as a piece of several tokens, as it reads a prompt, where a plain step reads one. Where
+  the model's two best tokens are that close, the other one can be picked, and the text goes
+  on from it: in bfloat16 the scores come in steps (0.125 at their usual size), and free text
+  meets such a place within a few hundred tokens (see Done). Nor is it promised that
+  speculation is faster, for the request or for the others (see Done); that a proposer is
+  asked at every step (no step is sent ahead while a running request allows proposals, and a
+  request with the number 0 on such a server is decoded by the same steps as the others); a
+  share of the step's proposed tokens beyond taking turns.
 - Left out.
   - A prediction head. The layout is public: `mlx-community/Qwen3.5-9B-MTP-4bit` (222dfd2)
     is the head of the 9B checkpoint alone, 31 arrays: a linear layer over the concatenated

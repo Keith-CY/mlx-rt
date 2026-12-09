@@ -56,9 +56,14 @@ pub trait Proposer: Send + 'static {
 /// compared with the proposed token after it, and the sequence gets the tokens up to and
 /// including the first that differs: one forward pass for up to `1 + proposed` tokens.
 ///
-/// Promised: a request's tokens are those it gets without speculation, with the same sampling
-/// and seed, under the batcher's own promise (up to the rounding of products whose kernel
-/// depends on the number of rows of a step). A draw depends on the seed and the token's index
+/// Promised: a proposed token is handed out only if it is the token picked at its place, so a
+/// request's tokens are those it gets without speculation, with the same sampling and seed,
+/// wherever the model's scores are the same. They are rounded otherwise in a step with
+/// proposed tokens: it has more rows (the batcher's own reservation for products whose kernel
+/// depends on the number of rows of a step), and a model's layers with a state read the span
+/// as a piece of several tokens. Where a real model's two best tokens are within that
+/// rounding, the other can be picked, and the text goes on from it; with exact arithmetic
+/// every token is the same. A draw depends on the seed and the token's index
 /// alone, so the token picked at a place is the same whether the place is read alone or behind
 /// proposed tokens: sampled output is checked token by token like greedy output, not by a
 /// rejection rule on probabilities.

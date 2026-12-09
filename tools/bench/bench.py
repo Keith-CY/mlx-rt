@@ -39,6 +39,9 @@ Where the server counts them (`GET /v1/stats` of examples/serve), every workload
 under `speculation` the steps that read proposed tokens, the tokens proposed and those accepted
 during it.
 
+`gate --stories` asks for workload 6's five stories, 256 greedy tokens each, in place of the
+three prompts of 32: free text is where two close scores are most often met.
+
 `gate --images` asks about images instead of text (the vision models' gate): three pictures of
 shapes, a question each, 32 greedy tokens, compared with the first server's answers and prompt
 token counts.
@@ -666,6 +669,10 @@ STORIES = [
 ]
 
 
+def story(n):
+    return f"Write a long story, in plain prose and many paragraphs, about {STORIES[n % len(STORIES)]}."
+
+
 def speculation(port):
     """The server's counters of proposed tokens, or None where it has none."""
     try:
@@ -693,7 +700,7 @@ def workload_6(port, prompts, runs, notes):
     kinds = {
         "copy": lambda n: "Repeat the following text exactly, word for word, with nothing before or after it:\n\n"
         + prompts.filler(384, n),
-        "free": lambda n: f"Write a long story, in plain prose and many paragraphs, about {STORIES[n % len(STORIES)]}.",
+        "free": story,
     }
     Chat(port, [{"role": "user", "content": "Say hello."}], 8).run()  # warm-up
     out = {}
@@ -878,13 +885,15 @@ def gate(args):
             asks = (
                 [[image_part(seed), {"type": "text", "text": question}] for seed, question in GATE_IMAGES]
                 if args.images
+                else [story(n) for n in range(len(STORIES))]
+                if args.stories
                 else GATE_PROMPTS
             )
             for content in asks:
                 request = {
                     "model": args.model,
                     "messages": [{"role": "user", "content": content}],
-                    "max_tokens": 32,
+                    "max_tokens": 256 if args.stories else 32,
                     "temperature": 0,
                     "chat_template_kwargs": {"enable_thinking": False},
                 }
@@ -996,6 +1005,7 @@ def main():
     g.add_argument("--out", required=True)
     g.add_argument("--command", action="append", default=[], help="name=command: a server's command, if not its default")
     g.add_argument("--images", action="store_true", help="questions about images, for vision models")
+    g.add_argument("--stories", action="store_true", help="workload 6's five stories, 256 tokens each, in place of the three prompts")
     t = sub.add_parser("table")
     t.add_argument("dir")
     args = parser.parse_args()
