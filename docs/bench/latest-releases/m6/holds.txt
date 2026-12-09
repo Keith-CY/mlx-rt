@@ -2,3 +2,13 @@
 21:00:45 gate:round-1 start
 21:00:58 gate:round-1 rc=0
 21:00:58 run:round-1:serve:1,2,3,4:380 start
+21:06:49 run:round-1:serve:1,2,3,4:380 rc=0
+21:06:49 run:round-1:mlx-lm:1,2,3,4:470 start
+21:15:09 run:round-1:mlx-lm:1,2,3,4:470 rc=0
+2026-12-09 21:15:09 hold r1a end: lowpowermode 0, load averages 2.00 2.35 3.07
+2026-12-09 21:15:24 hold r1b start: lowpowermode 0, load averages 2.15 2.37 3.06
+21:15:24 run:round-1:swift:1,2,3,4:1100 start
+21:33:01 run:round-1:swift:1,2,3,4:1100 rc=0
+2026-12-09 21:33:01 hold r1b end: lowpowermode 0, load averages 2.62 2.39 2.48
+2026-12-09 21:33:20 hold r2a start: lowpowermode 0, load averages 2.58 2.39 2.48
+21:33:20 run:round-2:swift:1,2,3,4:1100 start
