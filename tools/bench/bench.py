@@ -667,27 +667,36 @@ def workload_7(port, prompts, runs, notes, footprint):
     seed = iter(range(7_000_000, 8_000_000))
     clients = 8
     out = {"adapters": adapters}
+    # before any of its requests: the weights, the adapters and what one request at start-up left
     try:
         stats = json.loads(get(port, "/v1/stats")[1])
         out["adapter_bytes"] = stats.get("adapter_bytes")
+        out["mlx_active_bytes_before"] = stats.get("mlx_active_bytes")
+        out["budget_held_bytes_before"] = stats.get("budget_held_bytes")
     except (OSError, ValueError):
         pass
-    out["footprint_bytes_before"] = footprint.read() if footprint else None
+    out["footprint_bytes_before"] = footprint.read()
     for different in (0, 1, 2, 8):
         if different > len(adapters):
             continue
         models = [adapters[i % different] if different else None for i in range(clients)]
         together(port, [prompts.make(1024, next(seed)) for _ in range(clients)], 8, models)  # warm-up
         rates, tpots, ttfts = [], [], []
-        for _ in range(runs):
-            batch = [prompts.make(1024, next(seed)) for _ in range(clients)]
-            streams, wall = together(port, batch, 256, models)
-            check_lengths(streams, 256, notes)
-            rates.append(sum(s.completion_tokens or 0 for s in streams) / wall)
-            tpots += [s.tpot for s in streams]
-            ttfts += [s.ttft for s in streams]
-        out[f"adapters_{different}"] = {"tok_s": summary(rates), "tpot_s": summary(tpots), "ttft_s": summary(ttfts)}
-    out["footprint_bytes_after"] = footprint.read() if footprint else None
+        with footprint:
+            for _ in range(runs):
+                batch = [prompts.make(1024, next(seed)) for _ in range(clients)]
+                streams, wall = together(port, batch, 256, models)
+                check_lengths(streams, 256, notes)
+                rates.append(sum(s.completion_tokens or 0 for s in streams) / wall)
+                tpots += [s.tpot for s in streams]
+                ttfts += [s.ttft for s in streams]
+        out[f"adapters_{different}"] = {
+            "tok_s": summary(rates),
+            "tpot_s": summary(tpots),
+            "ttft_s": summary(ttfts),
+            "peak_footprint_bytes": footprint.peak,
+        }
+    out["footprint_bytes_after"] = footprint.read()
     return out
 
 
@@ -948,6 +957,7 @@ def table(args):
             lambda r, key=key: fmt(w(r, "7")[key]["tpot_s"]["p95"], 1e3),
         )
     row("7. adapters' arrays, MiB", lambda r: fmt(w(r, "7")["adapter_bytes"], 1 / (1 << 20), 1))
+    row("7. footprint before the workload, GiB", lambda r: fmt(w(r, "7")["footprint_bytes_before"], 1 / (1 << 30), 2))
     row("smoke: 4 clients, tok/s (median)", lambda r: fmt(w(r, "smoke")["tok_s"]["median"]))
     row("start-up to /v1/models, s", lambda r: fmt(r["startup"]["models_s"], digits=2))
     row("start-up to first token, s", lambda r: fmt(r["startup"]["first_token_s"], digits=2))

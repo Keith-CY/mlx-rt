@@ -535,11 +535,11 @@ fn handle(state: &State, mut request: Request) {
                     "mlx_peak_bytes": memory::peak().ok().map(|peak| peak.max(stats.mlx_peak)),
                     "step_bytes": stats.step_bytes, "prompt_token_bytes": stats.prompt_token_bytes,
                     "fitted_steps": stats.fitted,
-                    // the disk tier (`--disk-cache`): its files; what was sent to it, dropped
-                    // unwritten and read back; what is on its way; the worker's time sending
                     // the adapters loaded beside the weights, and the bytes of their arrays
                     "adapters": state.adapters.len(),
                     "adapter_bytes": state.adapters.iter().map(|adapter| adapter.bytes).sum::<usize>(),
+                    // the disk tier (`--disk-cache`): its files; what was sent to it, dropped
+                    // unwritten and read back; what is on its way; the worker's time sending
                     "disk_files": state.disk.as_ref().map(DiskTier::len),
                     "disk_bytes": state.disk.as_ref().map(DiskTier::bytes),
                     "disk_read_bytes": state.disk.as_ref().map(DiskTier::bytes_read),
