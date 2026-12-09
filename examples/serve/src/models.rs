@@ -149,6 +149,11 @@ pub fn load(path: &Path, adapters: &[(String, PathBuf)]) -> Result<(Served, Opti
                 let bytes = set.bytes_of(&adapter).unwrap_or(0);
                 loaded.push(Loaded { name: name.clone(), dir: dir.clone(), adapter, bytes });
             }
+            if !loaded.is_empty() {
+                // every adapter loaded rebuilt the stacks of its rank: the buffers of the stacks
+                // before it are in MLX's cache, several times the adapters' own bytes
+                mlx_rt::memory::clear_cache()?;
+            }
             Ok((Served::Qwen(qwen35::served::Served::new(model, weights_fingerprint(path)?)?), None, loaded))
         }
     }
