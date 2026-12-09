@@ -10,9 +10,16 @@ line per request, written with `--outputs`), request by request by the prompt's 
   python tools/bench/siliconbench_answers.py gaps report.json --model <model directory> \
       --prompts chat_benchmark_prompts.json [--limit 20]
 
+  # mlx-lm's own greedy answers (`generate`, the request's max_tokens), as an outputs file, for
+  # the requests that are not in another outputs file (needs mlx-lm; runs the model per request)
+  python tools/bench/siliconbench_answers.py generate --model <model directory> \
+      --prompts agent_benchmark_prompts.json [--missing-from b_outputs.jsonl] --out c_outputs.jsonl
+
 `--without-tool-calls` removes `<tool_call>...</tool_call>` from both sides before comparing:
 mlx-lm's server takes a model's tool calls out of `content`, a server that sends what the model
-wrote does not, and the outputs file has `content` only.
+wrote does not, and the outputs file has `content` only. An answer that is a tool call alone is
+therefore missing from mlx-lm's server's outputs file (benchmark.py counts it as failed);
+`generate` gives mlx-lm's answer for those requests with the tool calls kept in the text.
 """
 
 import argparse
@@ -120,6 +127,30 @@ def gaps(args):
     return 0
 
 
+def generate(args):
+    from mlx_lm import load
+    from mlx_lm.generate import stream_generate
+    from mlx_lm.server import process_message_content
+
+    skip = set(read(args.missing_from)) if args.missing_from else set()
+    model, tokenizer = load(args.model)
+    with open(args.out, "w") as out:
+        for prompt in json.loads(Path(args.prompts).read_text()):
+            if prompt["name"] in skip:
+                continue
+            messages = copy.deepcopy(prompt["messages"])
+            process_message_content(messages)
+            tokens = tokenizer.apply_chat_template(messages, add_generation_prompt=True, enable_thinking=False)
+            if hasattr(tokens, "keys"):
+                tokens = tokens["input_ids"]
+            # greedy: generate_step's sampler without one given is the arg max
+            text = "".join(r.text for r in stream_generate(model, tokenizer, tokens, max_tokens=prompt["max_tokens"]))
+            out.write(json.dumps({"prompt_name": prompt["name"], "content": text}, ensure_ascii=False) + "\n")
+            out.flush()
+            print(f"{prompt['name']}: {len(text)} characters")
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -134,8 +165,13 @@ def main():
     scoring.add_argument("--model", required=True)
     scoring.add_argument("--prompts", required=True)
     scoring.add_argument("--limit", type=int, default=20)
+    generating = commands.add_parser("generate")
+    generating.add_argument("--model", required=True)
+    generating.add_argument("--prompts", required=True)
+    generating.add_argument("--missing-from")
+    generating.add_argument("--out", required=True)
     args = parser.parse_args()
-    return compare(args) if args.command == "compare" else gaps(args)
+    return {"compare": compare, "gaps": gaps, "generate": generate}[args.command](args)
 
 
 if __name__ == "__main__":
