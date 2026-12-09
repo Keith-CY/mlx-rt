@@ -25,10 +25,13 @@ operations beyond a forward pass, one function here per kind: tests/ops_referenc
 `moe_layouts` (experts stored one layer each or with their gate and up projections in one array, and
 the stacks mlx-lm makes of them: tests/moe.rs),
 `linalg` (`mx.linalg` and the CPU stream: tests/linalg.rs), `files` (`.npy` and `.npz` files, which
-it also writes, into tests/reference/files/: tests/files.rs) and `functions` (functions exported
-with `mx.export_function`, there too: tests/export.rs). Every random input comes from a fixed key,
-counted from 1 in each group, so a second run writes the same values and a new group leaves the
-others as they were.
+it also writes, into tests/reference/files/: tests/files.rs), `functions` (functions exported
+with `mx.export_function`, there too: tests/export.rs), `products` (`block_masked_mm` and
+`hadamard_transform`: tests/ops_reference.rs) and `written` (a safetensors file and an exported
+function that the tests write again themselves: tests/files.rs, tests/export.rs; what the tests
+wrote is read back in Python by tools/read_written.py). Every random input comes from a fixed key,
+counted from 1 in each group, so a second run on the same machine writes the same values and a
+new group leaves the others as they were.
 """
 import json
 import math
@@ -1402,6 +1405,101 @@ def functions():
          index=second)
 
 
+def block_products():
+    """`block_masked_mm` and `hadamard_transform`, on the CPU as the other products are."""
+    f32 = "float32"
+    cpu = mx.cpu
+
+    def mask(shape):
+        return mx.random.bernoulli(0.6, shape, key=mx.random.key(next(seeds)))
+
+    def masked(name, dtype, a, b, block, **masks):
+        # on the CPU MLX has this product in float32 only: other types are computed there from
+        # the same values as float32, and rounded
+        wide = [t.astype(mx.float32) for t in (a, b)]
+        out = mx.block_masked_mm(*wide, block, **masks, stream=cpu)
+        # a mask that left nothing, or everything, would test nothing
+        plain = mx.matmul(*wide, stream=cpu)
+        assert mx.any(out != 0).item() and mx.abs(out - plain).max().item() > 0.1, name
+        case(name, "block_masked_mm", dtype, {"block_size": block}, a=a, b=b, output=out.astype(a.dtype), **masks)
+
+    # 32: the last block of every axis is a partial one (70 = 2 * 32 + 6, 100 = 3 * 32 + 4, 40 = 32 + 8)
+    a, b = normal((70, 100)), normal((100, 40))
+    masked("block_masked_mm_out", f32, a, b, 32, mask_out=mask((3, 2)))
+    masked("block_masked_mm_lhs", f32, a, b, 32, mask_lhs=mask((3, 4)))
+    masked("block_masked_mm_rhs", f32, a, b, 32, mask_rhs=mask((4, 2)))
+    masked("block_masked_mm_operands", f32, a, b, 32, mask_lhs=mask((3, 4)), mask_rhs=mask((4, 2)))
+    masked("block_masked_mm_all", f32, a, b, 32, mask_out=mask((3, 2)), mask_lhs=mask((3, 4)), mask_rhs=mask((4, 2)))
+    # 64, two products at once, one mask shared by both and the others one per product
+    a, b = normal((2, 130, 64)), normal((2, 64, 200))
+    masked("block_masked_mm_batched", f32, a, b, 64, mask_out=mask((2, 3, 4)), mask_lhs=mask((3, 1)),
+           mask_rhs=mask((2, 1, 4)))
+    # masks that are numbers multiply their blocks; zeros among them
+    a, b = normal((64, 96)), normal((96, 64))
+    weights = [uniform(shape) * mask(shape) for shape in ((2, 2), (2, 3), (3, 2))]
+    masked("block_masked_mm_weights", f32, a, b, 32, mask_out=weights[0], mask_lhs=weights[1], mask_rhs=weights[2])
+    # a vector on the right: a matrix of one column, the masks without that axis
+    a, v = normal((70, 100)), normal((100,))
+    masked("block_masked_mm_vector", f32, a, v, 32, mask_lhs=mask((3, 4)), mask_rhs=mx.array([True, False, True, True]))
+    a, b = normal((40, 64), mx.float16), normal((64, 70), mx.float16)
+    masked("block_masked_mm_float16", "float16", a, b, 32, mask_out=mask((2, 3)), mask_lhs=mask((2, 2)))
+
+    def hadamard(name, dtype, x, scale=None):
+        out = mx.hadamard_transform(x, scale, stream=cpu)
+        case(name, "hadamard_transform", dtype, {"scale": scale}, x=x, output=out)
+
+    # powers of two, and the other lengths MLX has: 12, 20 and 28 times one
+    for n in (2, 8, 64, 1024, 12, 48, 40, 224):
+        hadamard(f"hadamard_{n}", f32, normal((3, n)))
+    x = normal((2, 3, 16))
+    hadamard("hadamard_unscaled", f32, x, 1.0)
+    hadamard("hadamard_scaled", f32, x, 0.5)
+    hadamard("hadamard_float16", "float16", normal((4, 32), mx.float16))
+    hadamard("hadamard_bfloat16", "bfloat16", normal((4, 24), mx.bfloat16))
+    # whole numbers are transformed as float32
+    hadamard("hadamard_int32", f32, mx.arange(-8, 8, dtype=mx.int32).reshape(2, 8))
+    hadamard("hadamard_one", f32, normal((5, 1)))
+
+
+def written():
+    """What the tests of writing files compare with, in tests/reference/files/: a safetensors file
+    of one array (with one array the bytes of the file are a function of its contents), and a
+    function with optional keyword arguments exported for four kinds of input with `mx.exporter`,
+    which the tests export again themselves."""
+    out = OUT / "files"
+    out.mkdir(exist_ok=True)
+    w = normal((2, 3))
+    metadata = {"made": "by Python MLX"}
+    mx.save_safetensors(str(out / "one.safetensors"), {"w": w}, metadata)
+    case("one", "safetensors", "float32", {"file": "one.safetensors", "metadata": metadata}, w=w)
+
+    bias = normal((3,))
+    # as values, as in `functions`
+    mx.eval(bias)
+
+    def affine(x, scale=None, shift=None):
+        y = x + bias
+        if scale is not None:
+            y = y * scale
+        if shift is not None:
+            y = y + shift
+        return y
+
+    x, wide = normal((2, 3)), normal((4, 2, 3))
+    scale, shift, wide_shift = mx.array(0.5), normal((3,)), normal((2, 3))
+    traces = (("plain", x, {}), ("scaled", x, {"scale": scale}), ("both", x, {"scale": scale, "shift": shift}),
+              ("wide", wide, {"shift": wide_shift}))
+    with mx.exporter(str(out / "named_traces.mlxfn"), affine) as exporter:
+        for _, first, named in traces:
+            exporter(first, **named)
+    for name, first, named in traces:
+        with mx.stream(mx.cpu):
+            result = affine(first, **named)
+            mx.eval(result)
+        case(f"named_traces_{name}", "named_traces", "float32", {"file": "named_traces.mlxfn", "named": sorted(named)},
+             x=first, bias=bias, output=result, **named)
+
+
 # The affine packings of public mixed-precision checkpoints (bits, group size): 3 bits for the
 # bulk, 4 to 8 for the layers that need more, groups of 32 and 128 beside the usual 64. 1 and 2
 # bits are the rest of what MLX packs.
@@ -1757,6 +1855,8 @@ GROUPS = {
     "files": [files],
     "functions": [functions],
     "quant": [quant],
+    "products": [block_products],
+    "written": [written],
     "moe_block": [moe_block],
     "moe_layouts": [moe_layouts],
 }

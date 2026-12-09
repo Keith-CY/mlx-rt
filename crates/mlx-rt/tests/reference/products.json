@@ -1,0 +1,189 @@
+{
+  "mlx_version": "0.32.5",
+  "cases": [
+    {
+      "name": "block_masked_mm_out",
+      "op": "block_masked_mm",
+      "dtype": "float32",
+      "params": {
+        "block_size": 32
+      }
+    },
+    {
+      "name": "block_masked_mm_lhs",
+      "op": "block_masked_mm",
+      "dtype": "float32",
+      "params": {
+        "block_size": 32
+      }
+    },
+    {
+      "name": "block_masked_mm_rhs",
+      "op": "block_masked_mm",
+      "dtype": "float32",
+      "params": {
+        "block_size": 32
+      }
+    },
+    {
+      "name": "block_masked_mm_operands",
+      "op": "block_masked_mm",
+      "dtype": "float32",
+      "params": {
+        "block_size": 32
+      }
+    },
+    {
+      "name": "block_masked_mm_all",
+      "op": "block_masked_mm",
+      "dtype": "float32",
+      "params": {
+        "block_size": 32
+      }
+    },
+    {
+      "name": "block_masked_mm_batched",
+      "op": "block_masked_mm",
+      "dtype": "float32",
+      "params": {
+        "block_size": 64
+      }
+    },
+    {
+      "name": "block_masked_mm_weights",
+      "op": "block_masked_mm",
+      "dtype": "float32",
+      "params": {
+        "block_size": 32
+      }
+    },
+    {
+      "name": "block_masked_mm_vector",
+      "op": "block_masked_mm",
+      "dtype": "float32",
+      "params": {
+        "block_size": 32
+      }
+    },
+    {
+      "name": "block_masked_mm_float16",
+      "op": "block_masked_mm",
+      "dtype": "float16",
+      "params": {
+        "block_size": 32
+      }
+    },
+    {
+      "name": "hadamard_2",
+      "op": "hadamard_transform",
+      "dtype": "float32",
+      "params": {
+        "scale": null
+      }
+    },
+    {
+      "name": "hadamard_8",
+      "op": "hadamard_transform",
+      "dtype": "float32",
+      "params": {
+        "scale": null
+      }
+    },
+    {
+      "name": "hadamard_64",
+      "op": "hadamard_transform",
+      "dtype": "float32",
+      "params": {
+        "scale": null
+      }
+    },
+    {
+      "name": "hadamard_1024",
+      "op": "hadamard_transform",
+      "dtype": "float32",
+      "params": {
+        "scale": null
+      }
+    },
+    {
+      "name": "hadamard_12",
+      "op": "hadamard_transform",
+      "dtype": "float32",
+      "params": {
+        "scale": null
+      }
+    },
+    {
+      "name": "hadamard_48",
+      "op": "hadamard_transform",
+      "dtype": "float32",
+      "params": {
+        "scale": null
+      }
+    },
+    {
+      "name": "hadamard_40",
+      "op": "hadamard_transform",
+      "dtype": "float32",
+      "params": {
+        "scale": null
+      }
+    },
+    {
+      "name": "hadamard_224",
+      "op": "hadamard_transform",
+      "dtype": "float32",
+      "params": {
+        "scale": null
+      }
+    },
+    {
+      "name": "hadamard_unscaled",
+      "op": "hadamard_transform",
+      "dtype": "float32",
+      "params": {
+        "scale": 1.0
+      }
+    },
+    {
+      "name": "hadamard_scaled",
+      "op": "hadamard_transform",
+      "dtype": "float32",
+      "params": {
+        "scale": 0.5
+      }
+    },
+    {
+      "name": "hadamard_float16",
+      "op": "hadamard_transform",
+      "dtype": "float16",
+      "params": {
+        "scale": null
+      }
+    },
+    {
+      "name": "hadamard_bfloat16",
+      "op": "hadamard_transform",
+      "dtype": "bfloat16",
+      "params": {
+        "scale": null
+      }
+    },
+    {
+      "name": "hadamard_int32",
+      "op": "hadamard_transform",
+      "dtype": "float32",
+      "params": {
+        "scale": null
+      }
+    },
+    {
+      "name": "hadamard_one",
+      "op": "hadamard_transform",
+      "dtype": "float32",
+      "params": {
+        "scale": null
+      }
+    }
+  ]
+}

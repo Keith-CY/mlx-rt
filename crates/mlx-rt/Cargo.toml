@@ -37,8 +37,9 @@ half = ["dep:half"]
 # `num_complex::Complex<f32>` as the element type of complex64 arrays, beside the library's own
 # `Complex`. Off by default.
 num-complex = ["dep:num-complex"]
-# `load_npz` for archives written with compression (`np.savez_compressed`, `mx.savez_compressed`).
-# Archives without it, and `.npy` files, are read without this feature. Off by default.
+# `load_npz` for archives written with compression (`np.savez_compressed`, `mx.savez_compressed`),
+# and `save_npz_compressed` to write them. Archives without it, and `.npy` files, are read and
+# written without this feature. Off by default.
 npz-deflate = ["dep:miniz_oxide"]
 
 [dependencies]
