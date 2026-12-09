@@ -1,0 +1,10 @@
+The shader library test (crates/mlx-rt/tests/metallib.rs) and examples/size (profile size), built on
+the macos-15 runner for macOS 14.0 (the CI jobs before), copied to a GitHub-hosted runner of the
+image macos-15-arm64: macOS 15.8.2, Apple M1 (Virtual), GPU "Apple Paravirtual device".
+
+running 1 test
+shader library: data, 3786384 bytes embedded
+test the_shader_library_is_loaded_once_the_gpu_is_used ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.47s
+next token 141 after 5026.4 ms; shader library from data (3786384 bytes embedded)
+next token 141 after 672.1 ms; shader library from data (3786384 bytes embedded)

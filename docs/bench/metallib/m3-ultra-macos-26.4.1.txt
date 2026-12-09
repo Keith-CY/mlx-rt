@@ -1,0 +1,15 @@
+The shader library test (crates/mlx-rt/tests/metallib.rs) and examples/size (profile size), built
+on the prebuilt core for macOS 14.0, copied alone into an empty directory. Apple M3 Ultra 256 GB,
+macOS 26.4.1.
+
+running 1 test
+shader library: data, 3786384 bytes embedded
+test the_shader_library_is_loaded_once_the_gpu_is_used ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.27s
+
+exit 0
+next token 141 after 2396.1 ms; shader library from data (3786384 bytes embedded)
+exit 0
+next token 141 after 36.3 ms; shader library from data (3786384 bytes embedded)
+exit 0

@@ -1,0 +1,4 @@
+425984	com.apple.metal/16777239_11/functions.data
+5196	com.apple.metal/16777239_11/functions.list
+2788	com.apple.metal/32023/libraries.list
+2048000	com.apple.metal/32023/libraries.data

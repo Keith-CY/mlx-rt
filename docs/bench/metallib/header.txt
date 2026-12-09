@@ -1,0 +1,41 @@
+The shader library of the prebuilt core (lib/mlx.metallib of
+mlx-rt-core-0.0.1-mlx-cfc675e9e59c-coreml-macos14.0-arm64.tar.gz as the release workflow built it on the
+macos-15 runner, Xcode 16.4, for pull request 66; 3786384 bytes), read with
+`xcrun metal-readobj --file-headers`, and its 410 functions counted by the versions
+`xcrun metal-readobj --all` gives for each (Metal toolchain 32023.883).
+
+
+File: lib/mlx.metallib
+Format: MetalLib
+Arch: air64
+AddressSize: 64bit
+MetalLibHeader {
+  MagicWord: MTLB
+  MacOSTarget: Yes
+  FileMajorVersion: 1
+  FileMinorVersion: 2
+  FileBugFixVersion: 7
+  Stub: No
+  FileType: METALLIB_EXECUTE (0x0)
+  Arch64Bit: Yes
+  Platform: METALLIB_PLATFORM_MACOS (0x1)
+  PlatformMajor: 14
+  PlatformMinor: 0
+  PlatformUpdate: 0
+  FileSize: 0x39C690
+  FunctionListOffset: 0x58
+  FunctionListSize: 0x108F5
+  PublicMetadataOffset: 0x1097D
+  PublicMetadataSize: 0x3CC4
+  PrivateMetadataOffset: 0x14641
+  PrivateMetadataSize: 0xCD0
+  ModuleListOffset: 0x15311
+
+functions by type and version:
+ 410         AIRMajorVersion: 2
+ 410         AIRMinorVersion: 6
+ 410         MetalMajorVersion: 3
+ 410         MetalMinorVersion: 1
+ 410         Type: METALLIB_COMPUTE_FUNCTION (0x2)
+
+SHA-256 of the file: 00803e44cd4d411ad753658eab0d049e8c02e0990c2ae40cdcc977e8f79c4056
