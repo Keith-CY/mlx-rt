@@ -238,12 +238,13 @@ compared over the requests it answered with text at both levels.
 
 ## Numbers
 
-Apple M3 Ultra 256 GB, one run per level, the two servers in turns with a fresh server each
-time; other users' programs were running on the machine (one-minute load averages of 1.3 to 9.9
-at the starts of the levels). The columns are `benchmark.py`'s, from its result
-files, and the peak footprint of the server process. "Throughput" is the script's decode rate of
-one request (its tokens after the first over the time after its first text), averaged over
-requests; "Output" is all output tokens of the level over its wall time.
+Apple M3 Ultra 256 GB, one run per level, the two servers in turns with a fresh server each time;
+other users' programs were running on the machine (one-minute load averages of 1.3 to 9.9 at the
+starts of the levels), and the script and both servers ran at nice 5 (the shell's priority for
+jobs it starts in the background), alike for both. The columns are `benchmark.py`'s, from its
+result files, and the peak footprint of the server process. "Throughput" is the script's decode
+rate of one request (its tokens after the first over the time after its first text), averaged
+over requests; "Output" is all output tokens of the level over its wall time.
 
 | Split | Concurrency | Server | Failed | TTFT avg (ms) | TTFT p99 (ms) | Throughput avg (tok/s) | Output (tok/s) | ITL avg (ms) | Latency p50 (s) | Wall (s) | Peak footprint (GiB) |
 |---|---|---|---|---|---|---|---|---|---|---|---|
