@@ -38,6 +38,9 @@ pub struct NameKeys<'a> {
     pub salt: Option<[u8; 16]>,
     /// The content hashes of the media whose placeholder tokens fall in the block
     pub media: &'a [[u8; 16]],
+    /// [`AdapterRef::key`](crate::lora::AdapterRef::key) of the adapter the request runs with:
+    /// what one adapter computed is never found by a request with another, or with none
+    pub adapter: Option<[u8; 16]>,
 }
 
 /// The key of the hash: a constant, so that names are the same in every process.
@@ -76,11 +79,16 @@ fn name(parent: Option<BlockName>, tokens: &[u32], keys: &NameKeys<'_>) -> Block
     for media in keys.media {
         bytes.extend_from_slice(media);
     }
+    // nothing for a request without an adapter: its names are what they were before adapters
+    if let Some(adapter) = keys.adapter {
+        bytes.push(1);
+        bytes.extend_from_slice(&adapter);
+    }
     BlockName(siphash128(KEY, &bytes))
 }
 
 /// SipHash-2-4 with a 128-bit output: two rounds per word of the message, four at the end.
-pub(super) fn siphash128(key: [u64; 2], message: &[u8]) -> [u8; 16] {
+pub(crate) fn siphash128(key: [u64; 2], message: &[u8]) -> [u8; 16] {
     let mut v = [
         key[0] ^ 0x736f_6d65_7073_6575,
         key[1] ^ 0x646f_7261_6e64_6f6d ^ 0xee,
@@ -159,7 +167,7 @@ mod tests {
 
     #[test]
     fn names_depend_on_everything_that_decides_a_block() {
-        let keys = NameKeys { fingerprint: [1; 16], salt: None, media: &[] };
+        let keys = NameKeys { fingerprint: [1; 16], salt: None, media: &[], adapter: None };
         let first = name(None, &[1, 2, 3], &keys);
         assert_eq!(first, name(None, &[1, 2, 3], &keys));
         assert_ne!(first, name(None, &[1, 2, 4], &keys));
@@ -167,6 +175,12 @@ mod tests {
         assert_ne!(first, name(None, &[1, 2, 3], &NameKeys { fingerprint: [2; 16], ..keys }));
         assert_ne!(first, name(None, &[1, 2, 3], &NameKeys { salt: Some([0; 16]), ..keys }));
         assert_ne!(first, name(None, &[1, 2, 3], &NameKeys { media: &[[0; 16]], ..keys }));
+        let adapted = name(None, &[1, 2, 3], &NameKeys { adapter: Some([0; 16]), ..keys });
+        assert_ne!(first, adapted);
+        assert_ne!(adapted, name(None, &[1, 2, 3], &NameKeys { adapter: Some([1; 16]), ..keys }));
+        // an adapter is not taken for a salt, nor for the hash of an image
+        assert_ne!(adapted, name(None, &[1, 2, 3], &NameKeys { salt: Some([0; 16]), ..keys }));
+        assert_ne!(adapted, name(None, &[1, 2, 3], &NameKeys { media: &[[0; 16]], ..keys }));
         assert_eq!(BlockName::from_hex(&first.hex()), Some(first));
     }
 }

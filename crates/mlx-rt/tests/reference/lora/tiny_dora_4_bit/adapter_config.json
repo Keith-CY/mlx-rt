@@ -1,0 +1,12 @@
+{
+    "fine_tune_type": "dora",
+    "num_layers": 3,
+    "lora_parameters": {
+        "rank": 2,
+        "scale": 4.0,
+        "dropout": 0.0,
+        "keys": [
+            "v_proj"
+        ]
+    }
+}

@@ -115,6 +115,7 @@ mod io;
 mod kernel;
 mod layers;
 pub mod linalg;
+pub mod lora;
 pub mod memory;
 pub mod metal;
 pub mod moe;

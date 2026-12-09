@@ -13,6 +13,7 @@ use crate::params::{Parameters, Params};
 use crate::quant::{dequantize, quantized_matmul, Quantization};
 
 /// What a quantized matrix has besides its packed elements.
+#[derive(Clone)]
 pub(crate) struct Packing {
     pub(crate) scales: Array,
     /// The affine scheme has them, the float formats do not
@@ -23,6 +24,7 @@ pub(crate) struct Packing {
 }
 
 /// A matrix of one row per output feature, plain or packed; or a stack of them, one per expert.
+#[derive(Clone)]
 pub(crate) struct Matrix {
     pub(crate) weight: Array,
     pub(crate) packing: Option<Packing>,
@@ -164,6 +166,9 @@ impl Parameters for Matrix {
 /// vector, `bias`. A quantized layer has packed elements in `weight` and with them `scales` and,
 /// for the affine scheme, `biases`: the scale and bias of each group of elements, not to be
 /// confused with `bias`.
+///
+/// A clone is another handle to the same arrays.
+#[derive(Clone)]
 pub struct Linear {
     matrix: Matrix,
     bias: Option<Array>,
@@ -213,6 +218,32 @@ impl Linear {
     /// How the matrix is packed; `None` for a plain one.
     pub fn quantization(&self) -> Option<Quantization> {
         self.matrix.scheme()
+    }
+
+    /// `x @ W^T`, without the bias.
+    pub(crate) fn product(&self, x: &Array) -> Result<Array> {
+        self.matrix.apply(x)
+    }
+
+    pub(crate) fn bias(&self) -> Option<&Array> {
+        self.bias.as_ref()
+    }
+
+    /// The outputs and the inputs of the layer.
+    pub(crate) fn dims(&self) -> Result<(i32, i32)> {
+        let shape = self.matrix.weight.shape();
+        let [outputs, stored] = shape[..] else {
+            return Err(Error::new(format!("a linear layer's weight has shape {shape:?}, not [outputs, inputs]")));
+        };
+        Ok((outputs, self.matrix.scheme().map_or(stored, |scheme| stored * 32 / scheme.bits())))
+    }
+
+    /// The matrix `[outputs, inputs]`, unpacked if it is quantized.
+    pub(crate) fn plain_weight(&self) -> Result<Array> {
+        match &self.matrix.packing {
+            Some(p) => dequantize(&self.matrix.weight, &p.scales, p.biases.as_ref(), p.scheme),
+            None => Ok(self.matrix.weight.clone()),
+        }
     }
 }
 

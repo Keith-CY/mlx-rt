@@ -157,6 +157,9 @@ pub struct Span {
     /// its tokens, in order, each between 1 and `len - 1` ([`Batch::keep_state`]). The model
     /// hands the state there to [`CacheView::keep_state`].
     pub keep: Vec<usize>,
+    /// The adapter its sequence runs with ([`AdapterRef::id`](crate::lora::AdapterRef::id)), if
+    /// it has one ([`Batch::set_adapter`])
+    pub adapter: Option<u32>,
 }
 
 /// The tokens of one step, of several sequences, flattened into one list.
@@ -221,7 +224,15 @@ impl Batch {
         if self.arrays.get().is_some() {
             return Err(Error::new("a sequence added to a batch whose arrays were made already"));
         }
-        self.spans.push(Span { start: self.tokens.len(), len: tokens.len(), position, slot, sample, keep: Vec::new() });
+        self.spans.push(Span {
+            start: self.tokens.len(),
+            len: tokens.len(),
+            position,
+            slot,
+            sample,
+            keep: Vec::new(),
+            adapter: None,
+        });
         self.tokens.extend_from_slice(tokens);
         self.positions.extend(position..end);
         let needed = ((end + self.block_size - 1) / self.block_size) as usize;
@@ -243,6 +254,33 @@ impl Batch {
         }
         s.keep = after.to_vec();
         Ok(())
+    }
+
+    /// Says which adapter span `span`'s sequence runs with: [`AdapterRef::id`] of an adapter of
+    /// the model's [`AdapterSet`](crate::lora::AdapterSet), or `None` (what a span has until
+    /// this is called). The batcher calls it with [`Request::adapter`](super::Request::adapter).
+    ///
+    /// [`AdapterRef::id`]: crate::lora::AdapterRef::id
+    pub fn set_adapter(&mut self, span: usize, adapter: Option<u32>) -> Result<()> {
+        let count = self.spans.len();
+        let Some(s) = self.spans.get_mut(span) else {
+            return Err(Error::new(format!("span {span} of a batch of {count}")));
+        };
+        s.adapter = adapter;
+        Ok(())
+    }
+
+    /// Whether some span has an adapter.
+    pub fn has_adapters(&self) -> bool {
+        self.spans.iter().any(|span| span.adapter.is_some())
+    }
+
+    /// The adapter of every token, in the order of [`Batch::tokens`]: what
+    /// [`AdapterSet::rows`](crate::lora::AdapterSet::rows) takes for layers that see the flat
+    /// tokens. The adapters of the spans, for layers that see one row per sequence, are in
+    /// [`Batch::spans`].
+    pub fn token_adapters(&self) -> Vec<Option<u32>> {
+        self.spans.iter().flat_map(|span| std::iter::repeat(span.adapter).take(span.len)).collect()
     }
 
     /// Gives the tokens of span `span` from its `at`th on the input embeddings `rows`,
