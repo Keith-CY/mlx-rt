@@ -12,3 +12,11 @@
 2026-12-09 21:33:01 hold r1b end: lowpowermode 0, load averages 2.62 2.39 2.48
 2026-12-09 21:33:20 hold r2a start: lowpowermode 0, load averages 2.58 2.39 2.48
 21:33:20 run:round-2:swift:1,2,3,4:1100 start
+21:50:56 run:round-2:swift:1,2,3,4:1100 rc=0
+2026-12-09 21:50:56 hold r2a end: lowpowermode 0, load averages 2.02 2.09 2.18
+2026-12-09 21:51:11 hold r2b start: lowpowermode 0, load averages 2.24 2.14 2.20
+21:51:11 run:round-2:mlx-lm:1,2,3,4:470 start
+21:59:25 run:round-2:mlx-lm:1,2,3,4:470 rc=0
+21:59:25 run:round-2:serve:1,2,3,4:380 start
+22:05:14 run:round-2:serve:1,2,3,4:380 rc=0
+2026-12-09 22:05:14 hold r2b end: lowpowermode 0, load averages 2.57 2.27 2.19
