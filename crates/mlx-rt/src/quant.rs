@@ -145,6 +145,27 @@ pub fn gather_qmm(
     scheme: Quantization,
     sorted_indices: bool,
 ) -> Result<Array> {
+    gather_qmm_scaled(x, w, scales, biases, None, lhs_indices, rhs_indices, transpose, scheme, sorted_indices)
+}
+
+/// [`gather_qmm`] for matrices that were each packed with a scale of their own for the whole
+/// matrix, beside the scales of their groups: `global_scale` has one float32 element per matrix,
+/// its shape the batch axes of `w`. Only [`Quantization::Nvfp4`] has such a scale, MLX computes
+/// with it on the GPU only, and at least one of the two index arrays has to be given. `None` is
+/// [`gather_qmm`].
+#[allow(clippy::too_many_arguments)]
+pub fn gather_qmm_scaled(
+    x: &Array,
+    w: &Array,
+    scales: &Array,
+    biases: Option<&Array>,
+    global_scale: Option<&Array>,
+    lhs_indices: Option<&Array>,
+    rhs_indices: Option<&Array>,
+    transpose: bool,
+    scheme: Quantization,
+    sorted_indices: bool,
+) -> Result<Array> {
     let (group_size, bits, mode) = scheme.raw();
     Array::build(|res, s| unsafe {
         sys::mlx_gather_qmm(
@@ -159,7 +180,7 @@ pub fn gather_qmm(
             group_size,
             bits,
             mode.as_ptr(),
-            Array::raw_or_null(None), // no global scale: per-tensor nvfp4 scales are left out
+            Array::raw_or_null(global_scale),
             sorted_indices,
             s,
         )

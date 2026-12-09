@@ -370,7 +370,8 @@ fn what_the_config_asks_for_and_is_not_read_is_an_error_for_the_layer_that_needs
     // the layers the model does use are not affected
     assert_eq!(config.for_path("other").unwrap(), Some(FOUR_BITS));
     let why = |path: &str| config.for_path(path).unwrap_err().message().to_string();
-    assert_eq!(why("a"), "the quantization of a: global_scale is set, and a tensor-wide scale is not read");
+    // a scale for each matrix of a stack goes with nvfp4, and is read with the stack
+    assert_eq!(config.for_path("a").unwrap(), Some(Quantization::Nvfp4));
     assert_eq!(
         why("b"),
         "the quantization of b: quantize_input is set, and layers that quantize their input are not read"
@@ -514,7 +515,7 @@ fn a_layer_packed_otherwise_than_declared_is_refused() {
     let params = Params::new(arrays).with_quantization(QuantizationConfig::uniform(FOUR_BITS));
     assert!(Linear::load(&params.sub("proj")).err().unwrap().message().ends_with("it has no biases"));
 
-    // a layer whose entry is one that is not read fails by name; its neighbour loads
+    // a layer whose entry declares what the checkpoint does not have fails by name; its neighbour loads
     let mut arrays = HashMap::new();
     insert_packed(&mut arrays, "a", &w, Quantization::Nvfp4);
     insert_packed(&mut arrays, "b", &w, FOUR_BITS);
@@ -523,7 +524,7 @@ fn a_layer_packed_otherwise_than_declared_is_refused() {
     )
     .unwrap();
     let params = Params::new(arrays).with_quantization(config);
-    assert!(Linear::load(&params.sub("a")).err().unwrap().message().starts_with("the quantization of a: global_scale"));
+    assert!(Linear::load(&params.sub("a")).err().unwrap().message().contains("declares a global_scale for a"));
     Linear::load(&params.sub("b")).unwrap();
 
     // a layer that is not there at all

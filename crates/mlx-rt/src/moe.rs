@@ -40,7 +40,7 @@ use crate::error::{Error, Result};
 use crate::layers::{Matrix, Packing};
 use crate::ops::gather_mm;
 use crate::params::{Parameters, Params};
-use crate::quant::{gather_qmm, Quantization};
+use crate::quant::{gather_qmm_scaled, Quantization};
 use crate::shape::stack;
 
 /// The experts picked for each token, and their weights.
@@ -70,7 +70,7 @@ pub fn top_k_route(scores: &Array, k: i32, normalize: bool) -> Result<Routing> {
 
 /// The (token, expert) pairs of a routing in the order of their experts, as mlx-lm sorts them
 /// when a call has many tokens (a prompt chunk): with the pairs of each expert next to each other,
-/// [`gather_mm`] and [`gather_qmm`] with `sorted_indices` read each expert's weights once. For a
+/// [`gather_mm`] and [`gather_qmm`](crate::gather_qmm) with `sorted_indices` read each expert's weights once. For a
 /// decode step it is not worth it.
 #[derive(Debug)]
 pub struct Sorted {
@@ -144,10 +144,19 @@ impl SwitchLinear {
         Ok(SwitchLinear { matrix: Matrix::packed(weight, scales, biases, scheme, "the experts")?, bias })
     }
 
+    /// The quantized matrices with the scale each expert's matrix was packed with, beside the
+    /// scales of its groups: `scale` is `[experts]` in float32. Only [`Quantization::Nvfp4`] has
+    /// such scales (the `global_scale` of `mx.quantize`, which mlx-lm keeps in an array of that
+    /// name for each stack it packs with them).
+    pub fn with_global_scale(self, scale: Array) -> Result<SwitchLinear> {
+        Ok(SwitchLinear { matrix: self.matrix.with_global_scale(scale, "the experts")?, bias: self.bias })
+    }
+
     /// Takes the layer out of its subtree of a checkpoint: `weight`, `bias` if there is one, and
     /// `scales` and `biases` if it is quantized, packed as the checkpoint's
     /// [`QuantizationConfig`](crate::QuantizationConfig) declares for the path and checked as
-    /// [`Linear::load`](crate::Linear::load) checks a dense layer.
+    /// [`Linear::load`](crate::Linear::load) checks a dense layer; and `global_scale`, the
+    /// scale of each expert's matrix, if the stack was packed as nvfp4 with them.
     pub fn load(params: &Params) -> Result<SwitchLinear> {
         let matrix = Matrix::load(params)?;
         if matrix.weight.ndim() != 3 {
@@ -248,11 +257,12 @@ impl SwitchLinear {
     /// `[..., k, M, outputs]`. With `sorted`, `experts` is ascending, as [`Sorted::experts`] is.
     pub fn forward(&self, x: &Array, experts: &Array, sorted: bool) -> Result<Array> {
         let product = match &self.matrix.packing {
-            Some(p) => gather_qmm(
+            Some(p) => gather_qmm_scaled(
                 x,
                 &self.matrix.weight,
                 &p.scales,
                 p.biases.as_ref(),
+                p.global_scale.as_ref(),
                 None,
                 Some(experts),
                 true,
@@ -292,6 +302,7 @@ impl std::fmt::Debug for SwitchLinear {
         f.debug_struct("SwitchLinear")
             .field("shape", &self.matrix.weight.shape())
             .field("quantization", &self.quantization())
+            .field("global_scale", &self.matrix.packing.as_ref().is_some_and(|p| p.global_scale.is_some()))
             .field("bias", &self.bias.is_some())
             .finish()
     }

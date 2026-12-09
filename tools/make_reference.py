@@ -1630,6 +1630,7 @@ def moe_layouts():
     """
     import types
     import mlx.nn as nn
+    import mlx.utils as mlx_utils
     from mlx_lm.models import mixtral
     from mlx_lm.models.switch_layers import SwitchGLU
 
@@ -1687,6 +1688,42 @@ def moe_layouts():
             stacked[f"{proj}.{key}"] = mx.stack([file[f"experts.{e}.{proj}.{key}"] for e in range(experts)])
     run("per_expert_bias", "per_expert", glu(stacked, small_hidden, small_inner, bias=True), file, stacked,
         projections={p: p for p in PROJECTIONS})
+
+    # Packed as nvfp4 with a scale for each expert's matrix beside the scales of its groups, as
+    # mlx-lm's conversion packs stacks of experts when asked to (`quantize_model` with
+    # `global_scale`): each stack has a `global_scale` array, and the config an entry that says so.
+    # The experts differ in size by powers of two, so that their scales do. MLX computes with such
+    # scales on the GPU only; the reference output is the plain layer of the unpacked matrices on
+    # the CPU, and mlx-lm's own output on the GPU is kept beside it.
+    from mlx_lm.utils import quantize_model
+    mx.random.seed(next(seeds))
+    layer = SwitchGLU(hidden, inner, experts)
+    sizes = (2.0 ** mx.arange(-2, experts - 2))[:, None, None]
+    for proj in PROJECTIONS:
+        module = getattr(layer, proj)
+        module.weight = normal(module.weight.shape) * 0.25 * sizes
+    _, config = quantize_model(layer, {}, group_size=16, bits=4, mode="nvfp4", global_scale=True)
+    file = {f"experts.{k}": v for k, v in mlx_utils.tree_flatten(layer.parameters()) if v is not None}
+    assert sorted(k.rpartition(".")[2] for k in file) == sorted(["weight", "scales", "global_scale"] * 3), sorted(file)
+    unpacked = {}
+    for proj in PROJECTIONS:
+        module = getattr(layer, proj)
+        unpacked[f"{proj}.weight"] = mx.stack([
+            mx.dequantize(module.weight[e], module.scales[e], group_size=16, bits=4, mode="nvfp4",
+                          global_scale=module.global_scale[e], dtype=mx.float32)
+            for e in range(experts)])
+    plain = glu(unpacked)
+    for tokens_here in (4, 40):
+        x = normal((tokens_here, hidden))
+        inds = mx.random.randint(0, experts, (tokens_here, 2), key=mx.random.key(next(seeds))).astype(mx.uint32)
+        with mx.stream(cpu):
+            out = plain(x, inds)
+        stored = {f"file.{k}": v for k, v in file.items()} if tokens_here == 4 else {}
+        case(f"expert_scales_{tokens_here}", "expert_scales", "float32",
+             {"experts": experts, "tokens": tokens_here, "weights": "expert_scales_4",
+              "quantization": {f"experts.{k}" if isinstance(v, dict) else k: v
+                               for k, v in config["quantization"].items()}},
+             x=x, experts=inds, output=out, output_mlx_lm=layer(x, inds), **stored)
 
     # The gate and up projections of every expert in one array, the gate's rows first, beside a
     # stack of down projections: the layout of the checkpoints of Qwen3.5's and Gemma 4's

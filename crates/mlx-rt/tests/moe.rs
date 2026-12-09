@@ -442,6 +442,101 @@ fn fused_gate_and_up_projections_are_halved_with_split() {
     assert_eq!(seen, ["fused_columns", "fused_rows"]);
 }
 
+/// A stack packed as nvfp4 with a scale for each expert's matrix, as mlx-lm's conversion writes
+/// it: a `global_scale` array beside the weight and the scales, and an entry in the config that
+/// says so. The layer gives what the plain layer of the unpacked matrices gives, sorted and
+/// unsorted, and what mlx-lm's own layer gave on the reference's GPU; without the scales it gives
+/// something else.
+#[test]
+fn a_stack_packed_with_a_scale_per_expert_is_read_with_its_scales() {
+    use mlx_rt::Parameters;
+    let reference = Reference::load("moe_layouts");
+    let cases = reference.cases("expert_scales");
+    let first = &cases[0];
+    let config = serde_json::json!({ "quantization": first.params["quantization"] }).to_string();
+    assert!(config.contains(r#""global_scale":true"#), "{config}");
+    let file = || Params::new(part(first, "file")).with_quantization(QuantizationConfig::from_config_json(&config).unwrap());
+    let params = file();
+    let load = |proj: &str| SwitchLinear::load(&params.sub("experts").sub(proj)).unwrap();
+    let (gate, up, down) = (load("gate_proj"), load("up_proj"), load("down_proj"));
+    params.finish().unwrap();
+    assert_eq!(gate.quantization(), Some(Quantization::Nvfp4));
+    assert_eq!(gate.names(), ["weight", "scales", "global_scale"]);
+    assert!(format!("{gate:?}").contains("global_scale: true"));
+
+    // the same arrays without the scales of the experts: another layer
+    let params = file();
+    let bare = |proj: &str| {
+        let view = params.sub("experts").sub(proj);
+        SwitchLinear::quantized(view.take("weight").unwrap(), view.take("scales").unwrap(), None, None, Quantization::Nvfp4)
+            .unwrap()
+    };
+    let (bare_gate, bare_up, bare_down) = (bare("gate_proj"), bare("up_proj"), bare("down_proj"));
+
+    let mut seen = Vec::new();
+    for case in &cases {
+        let (x, experts) = (case.array("x"), case.array("experts"));
+        let out = switch_glu(&gate, &up, &down, x, experts);
+        // MLX multiplies by the packed matrices in the element type of the input, float32, and
+        // the reference by the matrices unpacked to float32
+        case.compare("output", &out, PRODUCTS);
+        let from_mlx_lm = case.worst("output_mlx_lm", &out);
+        let without = case.worst("output", &switch_glu(&bare_gate, &bare_up, &bare_down, x, experts));
+        println!("moe | {} | from mlx-lm on its GPU {from_mlx_lm:e} | without the scales {without:e}", case.name);
+        assert!(from_mlx_lm <= 1e-2, "{}: {from_mlx_lm} from mlx-lm's output", case.name);
+        assert!(without > 0.1, "{}: the scales of the experts change nothing ({without})", case.name);
+        seen.push(case.int("tokens"));
+    }
+    seen.sort();
+    assert_eq!(seen, [4, 40]);
+}
+
+/// Where a scale per matrix has no place, loading says so: on a dense layer, with another
+/// packing than nvfp4, with another shape or element type than one float32 per expert, and when
+/// the config declares scales the checkpoint does not have.
+#[test]
+fn a_scale_per_expert_is_checked() {
+    let reference = Reference::load("moe_layouts");
+    let first = &reference.cases("expert_scales")[0];
+    let get = |name: &str| part(first, "file")[&format!("experts.gate_proj.{name}")].clone();
+    let stack = || SwitchLinear::quantized(get("weight"), get("scales"), None, None, Quantization::Nvfp4).unwrap();
+    assert!(stack().with_global_scale(get("global_scale")).is_ok());
+    let count = stack().experts();
+    let why = |scale: Array| stack().with_global_scale(scale).unwrap_err().message().to_string();
+    assert!(why(Array::ones(&[count + 1], Dtype::Float32).unwrap()).contains("not one float32 for each matrix"));
+    assert!(why(Array::ones(&[count], Dtype::Float16).unwrap()).contains("not one float32 for each matrix"));
+    let plain = SwitchLinear::new(Array::zeros(&[count, 4, 16], Dtype::Float32).unwrap(), None);
+    assert!(plain.with_global_scale(get("global_scale")).unwrap_err().message().contains("are not packed"));
+    let w = small(&[count, 4, 64], 1, 6, Dtype::Float32);
+    for scheme in [Quantization::Affine { group_size: 64, bits: 4 }, Quantization::Mxfp4] {
+        let (weight, scales, biases) = mlx_rt::quantize(&w, scheme).unwrap();
+        let other = SwitchLinear::quantized(weight, scales, biases, None, scheme).unwrap();
+        assert!(other.with_global_scale(get("global_scale")).unwrap_err().message().contains("only Nvfp4 has one"));
+    }
+
+    // in a checkpoint: a dense layer with such an array, and a stack whose config promises one
+    let (weight, scales, _) = mlx_rt::quantize(&small(&[4, 64], 2, 6, Dtype::Float32), Quantization::Nvfp4).unwrap();
+    let arrays = HashMap::from([
+        ("dense.weight".to_string(), weight),
+        ("dense.scales".to_string(), scales),
+        ("dense.global_scale".to_string(), Array::ones(&[], Dtype::Float32).unwrap()),
+        ("stack.weight".to_string(), get("weight")),
+        ("stack.scales".to_string(), get("scales")),
+    ]);
+    let config = QuantizationConfig::from_config_json(
+        r#"{"quantization": {"mode": "nvfp4", "stack": {"mode": "nvfp4", "global_scale": true},
+            "affine": {"bits": 4, "global_scale": true}}}"#,
+    )
+    .unwrap();
+    assert_eq!(config.for_path("stack").unwrap(), Some(Quantization::Nvfp4));
+    assert!(config.for_path("affine").unwrap_err().message().contains("only nvfp4 has a scale for a whole matrix"));
+    let params = Params::new(arrays).with_quantization(config);
+    let dense = Linear::load(&params.sub("dense")).err().unwrap();
+    assert!(dense.message().contains("it is read for a stack of experts only"), "{dense}");
+    let promised = SwitchLinear::load(&params.sub("stack")).unwrap_err();
+    assert!(promised.message().contains("the checkpoint has no stack.global_scale"), "{promised}");
+}
+
 /// Experts that cannot be one stack are refused by name: packed differently from one another,
 /// of different shapes, some with a bias and some without, or already a stack.
 #[test]
