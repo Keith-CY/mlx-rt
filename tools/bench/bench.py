@@ -851,19 +851,32 @@ def parted(reference, answer, logprobs, text=lambda token: token):
     token it picked there, and the candidate the other answer goes on with, if it is among them.
     The difference of two log probabilities is the difference of the two scores. `text` gives what
     a token of the log probabilities reads as."""
+    def found(at, step, read):
+        """What the reference picked at `at` and the candidate there that `answer` goes on with."""
+        rest = answer[len(read) :]
+        token = text(step["token"])
+        candidates = [(text(c["token"]), c["logprob"]) for c in step.get("top_logprobs") or []]
+        going_on = (c for c in candidates if c[0] and c[0] != token and rest.startswith(c[0]))
+        other = max(going_on, key=lambda c: len(c[0]), default=None)
+        return {
+            "token": at,
+            "reference": [token, step["logprob"]],
+            "other": other and list(other),
+            "difference": other and step["logprob"] - other[1],
+            "candidates": [list(c) for c in candidates],
+        }
+
     read = ""
+    before = None
     for at, step in enumerate((logprobs or {}).get("content") or []):
         if not answer.startswith(read + text(step["token"])):
-            rest = answer[len(read) :]
-            candidates = [(text(c["token"]), c["logprob"]) for c in step.get("top_logprobs") or []]
-            other = max((c for c in candidates if c[0] and rest.startswith(c[0])), key=lambda c: len(c[0]), default=None)
-            return {
-                "token": at,
-                "reference": [text(step["token"]), step["logprob"]],
-                "other": other and list(other),
-                "difference": other and step["logprob"] - other[1],
-                "candidates": [list(c) for c in candidates],
-            }
+            here = found(at, step, read)
+            # the answers can have parted one token earlier, at a token that begins as the
+            # reference's does (" settle" where the reference has " se" and then "ep")
+            earlier = found(*before) if before and not here["other"] else None
+            longer = earlier and earlier["other"] and len(earlier["other"][0]) > len(earlier["reference"][0])
+            return earlier if longer else here
+        before = (at, step, read)
         read += text(step["token"])
     return None
 

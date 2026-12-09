@@ -2618,6 +2618,200 @@ mlx-rt-serve --model <dir> --port <port> --kv-bits 4 --key-bits 8   # the keys i
 python -m mlx_lm server --model <dir> --port <port> --kv-bits 4 --kv-group-size 64 --quantized-kv-start 0   # the gate's reference for 4 bits
 ```
 
+## Speculative decoding: prompt lookup and a draft model
+
+`examples/serve` with `--prompt-lookup on` or `--draft-model <dir>` proposes the next tokens of
+a decoding request and has the model check them in one forward pass with the request's last
+token ([design.md](design.md), 9c). Off by default. With `--prompt-lookup on` up to 10 tokens
+are proposed at a step: those that followed the request's last 3 tokens, or its last 2, where
+they last occurred in its own prompt and output. With `--draft-model` up to 3 (mlx-lm's
+default): the best next tokens of a second, smaller checkpoint. The draft model here is
+`mlx-community/Qwen3.5-0.8B-4bit` (public, revision da28692: 24 layers of 1024 features, 4-bit
+weights, 0.63 GB, the model's tokenizer and vocabulary). Its output layer is its embedding
+table, which `examples/qwen35` reads since this change; alone, its answers to the gate's three
+prompts are mlx-lm's in two, and in the third they part where mlx-lm's scores of the two
+tokens are half a step of bfloat16 apart
+([`gate-draft-alone.json`](bench/speculative/gate-draft-alone.json)).
+
+Apple M3 Ultra 256 GB, macOS 26.4.1, one session on 2026-12-09 between 21:01 and 22:07 in
+holds of the machine's GPU ([`holds.txt`](bench/speculative/holds.txt)); ab3ded7 built with
+the `size` profile and `MACOSX_DEPLOYMENT_TARGET=26.2`, mlx-lm 0.32.2 with mlx 0.32.5, the
+model files and the harness of [Setup](#setup). Two rounds of workloads 1, 6 and 3 for the
+server without proposals, with prompt lookup and with the draft model, the second round in
+the reverse order; workload 6 is new: a text of 384 tokens to repeat word for word and a story
+to write, 256 tokens out each, one request at a time. Other users' programs ran on the machine:
+its load averages read 1.5 to 8.9 between the runs of the rounds.
+
+**The answers: the model's own tokens, but not always the text without proposals.** A
+proposed token is given out only if it is the token the model picks at its place, and on the
+small models of the tests, whose arithmetic is exact, every token with proposals is the token
+without. On this model in bfloat16 the free text differs:
+
+| Answers equal to those of the server without proposals | `--prompt-lookup on` | `--draft-model` |
+|---|---|---|
+| The gate's three prompts, 32 tokens | 3 of 3 | 2 of 3: the poem from its 7th token |
+| Workload 6, five texts to repeat, 256 tokens | 5 of 5 in both rounds | 5 of 5 in both rounds |
+| Workload 6, five stories, 256 tokens | **0 of 5** in both rounds | **0 of 5** in both rounds |
+| Where the stories part, of about 1170 characters | at characters 707, 431, 243, 426 and 26 | at characters 518, 431, 345, 180 and 494 |
+
+Each server gives its own answers again, character for character: in the second round, and in
+the stories asked once more through the gate, where a second start of the server without
+proposals is among the servers ([`gate-stories-serve.json`](bench/speculative/gate-stories-serve.json)).
+So this is not noise between runs. The stories stay stories: each goes on fluently with
+another word ("did not arrive with the usual fanfare" against "did not announce its arrival
+with the usual shrill whistle").
+
+What it is, as far as measured. A step with proposed tokens computes the same scores by
+another route: more rows in every product, and the layers with a state read the request's
+span as a piece of several tokens, as they read a prompt, where a plain step reads one token.
+The scores are bfloat16, in steps of 0.125 at their size, and after the first such step the
+request's state and its keys carry the other rounding on, so every later place where two
+tokens score alike can fall the other way. Where an answer with proposals parts from the one
+without while both are still on mlx-lm's own text, mlx-lm's scores of the two tokens say how
+close they were ([`gate-mlx-lm.json`](bench/speculative/gate-mlx-lm.json),
+[`gate-stories.json`](bench/speculative/gate-stories.json); tokens counted from 1):
+
+| Where | the token without proposals and with | mlx-lm's scores apart by |
+|---|---|---:|
+| the poem, token 7, draft model | " grace", " feet" | 0.125 |
+| story 3, token 58, prompt lookup | " mercy", " relief" | 0.125 |
+| story 3, token 82, draft model | " verg", " law" | 0.125 |
+| story 4, token 95, prompt lookup | " left", " always" | 0.0 |
+
+For the other six of the ten stories there is no such reference: the three servers had all
+left mlx-lm's text earlier (at its 36th, 41st and 2nd token in stories 1, 2 and 5, each a
+place where mlx-lm's two best scores are 0.125 apart), and the answers with proposals part
+from the one without later, on a text mlx-lm did not write. Every place that could be
+measured is within one step of bfloat16, milestone 4's rule for a tie. That is the same
+reservation as for a step with more sequences in it (milestone 9), met far more often: of
+ten stories of 256 tokens none came through without such a place.
+
+**One stream.**
+
+| Single stream, medians of 5 | off | `--prompt-lookup on` | `--draft-model` |
+|---|---:|---:|---:|
+| 1. Counting after a 512-token prompt, decode tok/s | 117.4 and 117.5 | 56.4 and 56.4 | 131.4 and 129.8 |
+| 6. A text to repeat, decode tok/s | 118.5 and 117.0 | 389.0 and 392.1 | 144.0 and 144.5 |
+| 6. A text to repeat, ms per output token | 8.44 and 8.54 | 2.57 and 2.55 | 6.95 and 6.92 |
+| 6. A story to write, decode tok/s | 119.4 and 118.3 | 96.6 and 97.1 | 74.3 and 74.9 |
+| 6. A story to write, ms per output token | 8.37 and 8.46 | 10.35 and 10.30 | 13.46 and 13.36 |
+| 1. Prefill of 4096 tokens, tok/s | 1179 and 1179 | 1177 and 1179 | 1178 and 1179 |
+
+| Proposed tokens accepted; checks in steps | `--prompt-lookup on` | `--draft-model` |
+|---|---:|---:|
+| 1. Counting: accepted of proposed | 105 of 5250 (2 %) and 105 of 5250 (2 %) | 927 of 1043 (89 %) and 927 of 1043 (89 %) |
+| 1. Counting: checks in steps | 746 in 1225 and 746 in 1225 | 351 in 403 and 351 in 403 |
+| 6. A text to repeat: accepted of proposed | 1154 of 1154 (100 %) and 1154 of 1154 (100 %) | 950 of 950 (100 %) and 950 of 950 (100 %) |
+| 6. A text to repeat: checks in steps | 119 in 131 and 119 in 131 | 320 in 335 and 320 in 335 |
+| 6. A story to write: accepted of proposed | 4 of 688 (1 %) and 4 of 688 (1 %) | 646 of 1872 (35 %) and 646 of 1872 (35 %) |
+| 6. A story to write: checks in steps | 72 in 1276 and 72 in 1276 | 627 in 634 and 627 in 634 |
+| 3. 4 and 8 clients: accepted of proposed | 1202 of 54184 (2 %) and 1345 of 52700 (3 %) | 11154 of 11666 (96 %) and 11154 of 11655 (96 %) |
+| 3. 4 and 8 clients: checks in steps | 8191 in 2704 and 7995 in 2697 | 3897 in 930 and 3893 in 919 |
+
+"Checks" are the steps in which a request read proposed tokens; the steps are all those of
+the workload, the reading of prompts and the warm-up included.
+
+- **A text to repeat: 3.3 times as fast with prompt lookup** (389.0 and 392.1 tok/s against
+  118.5 and 117.0). Every proposed token was accepted, and a step gave 11 tokens. With the
+  draft model 1.22 and 1.24 times (144.0 and 144.5): 4 tokens a step, all accepted.
+- **The benchmark's own decode line, workload 1: 0.48 times with prompt lookup** (56.4 tok/s
+  against 117.4 and 117.5). The answers count; their last two tokens have nearly always
+  occurred before, and what followed them then is not what follows now: 746 steps read
+  proposed tokens, 7 each on average, and 105 of 5250 were accepted. With the draft model, 89 % of whose
+  tokens are accepted there, 1.12 and 1.10 times (131.4 and 129.8).
+- **A story: slower with both.** Prompt lookup 0.81 and 0.82 times (96.6 and 97.1 tok/s
+  against 119.4 and 118.3), with 72 of 1276 steps reading proposed tokens and 4 tokens
+  accepted. The draft model 0.62 and 0.63 times (74.3 and 74.9): 35 % of its tokens accepted,
+  two tokens a step.
+- **What a step costs**, worked out from the workloads' times and counts, not measured apart.
+  A plain step: 8.4 ms. A step of a request that allows proposals and got none: 9.6 ms; it
+  cannot be sent ahead while the one before runs, because the proposer is asked with that
+  step's token. A step that reads 7 to 10 proposed tokens: about 23 ms when the first is
+  refused (workload 1 and the story together), 27 ms when all are accepted (the text to
+  repeat). A step that reads 3: 16 to 18 ms (the variant below). A step with the draft
+  model's 3 tokens: 27 to 28 ms, so the draft model's three passes are about 10 ms of it. A
+  check of prompt lookup's 10 tokens pays from 2 accepted; this draft model from 2.3 accepted
+  of 3, which is 76 %.
+- Prefill is as without (1177 to 1179 tok/s): a request of one token is never asked about.
+  Start-up to the first token with the draft model: 0.35 and 0.39 s against 0.32 and 0.33.
+
+**4 and 8 clients** (workload 3: prompts of 1024 tokens, 256 tokens out, the counting text of
+workload 1; every client's request allows proposals).
+
+| Workload 3, medians of 5 | off | `--prompt-lookup on` | `--draft-model` |
+|---|---:|---:|---:|
+| 4 clients, tok/s | 137.5 and 138.1 | 55.8 and 56.3 | 136.4 and 137.4 |
+| 4 clients, ms per output token (median) | 14.3 and 14.2 | 56.4 and 55.3 | 14.4 and 14.2 |
+| 4 clients, ms per output token (p95) | 14.5 and 14.4 | 59.2 and 61.5 | 14.6 and 14.4 |
+| 8 clients, tok/s | 177.5 and 177.9 | 63.7 and 66.7 | 147.5 and 149.7 |
+| 8 clients, ms per output token (median) | 15.7 and 15.7 | 96.3 and 90.0 | 24.6 and 23.9 |
+| 8 clients, ms per output token (p95) | 15.9 and 15.7 | 98.6 and 98.6 | 25.0 and 24.2 |
+| Peak footprint at 8 clients, GiB | 8.07 and 8.16 | 10.68 and 10.73 | 10.02 and 9.95 |
+
+- **Prompt lookup: 0.41 times the tokens per second at 4 clients and 0.36 and 0.37 at 8**, and
+  a time per output token of 55 to 56 ms against 14.3 at 4 clients, 90 to 96 ms against 15.7
+  at 8. Of 54,184 and 52,700 proposed tokens 2 and 3 % were accepted: a step read 20 rows of
+  them on average, of the 32 it may, for nothing.
+- **The draft model: the same at 4 clients (0.99 times), 0.83 and 0.84 times at 8** (147.5
+  and 149.7 tok/s against 177.5 and 177.9; 24.6 and 23.9 ms per output token against 15.7),
+  with 96 % of its tokens accepted: a step reads 24 proposed tokens beside the eight
+  requests' own and waits for the draft model's three passes.
+- Peak footprint at 8 clients: 8.1 and 8.2 GiB without proposals, 10.0 with the draft model
+  (its weights and cache, and the states kept after each proposed token), 10.7 with prompt
+  lookup (those states for up to 32 proposed tokens a step).
+- In these runs every request allowed proposals. A request that allows none
+  (`num_draft_tokens` 0) beside others that do is decoded by the same steps, so it waits for
+  them as they do; that mix was not measured apart.
+
+**Other numbers of tokens, one round each** ([`more-*.json`](bench/speculative/); the machine's
+load average read 10 to 12 during the two prompt-lookup runs).
+
+| One stream, decode tok/s (median of 5) | counting (workload 1) | a text to repeat | a story to write |
+|---|---:|---:|---:|
+| without proposals (the rounds) | 117.4 and 117.5 | 118.5 and 117.0 | 119.4 and 118.3 |
+| `--prompt-lookup on` (10 tokens; the rounds) | 56.4 and 56.4 | 389.0 and 392.1 | 96.6 and 97.1 |
+| `--prompt-lookup on --num-draft-tokens 3` | 74.2 (104 of 2226 accepted, 747 checks) | 248.8 (953 of 953, 319 checks) | 93.3 (4 of 210, 71 checks) |
+| `--prompt-lookup on --prompt-lookup-min 3` | 93.2 (40 of 1065, 142 checks) | 381.1 (1149 of 1149, 115 checks) | 106.8 (2 of 50, 5 checks) |
+| `--draft-model` (3 tokens; the rounds) | 131.4 and 129.8 | 144.0 and 144.5 | 74.3 and 74.9 |
+| `--draft-model --num-draft-tokens 8` | – | 154.7 (1125 of 1125, 145 checks) | 44.5 (699 of 4524, 573 checks) |
+
+Fewer tokens or longer runs to match lose less where proposals are wrong and still lose: with
+runs of 3 tokens only, the story has 5 checks in 1278 steps and is at 0.90 times, which is
+the steps not sent ahead. More draft tokens gain 7 % on the text to repeat and lose more on
+the story (0.37 times).
+
+Tests: the workspace's tests pass on this machine, the 16 of `tests/speculative.rs` among
+them.
+
+What this says. The mechanism does what it is for where the next tokens can be known: a text
+repeated comes 3.3 times as fast. With the defaults measured here it is slower on everything
+else, for the request and for every other request of the server: prompt lookup halves the
+benchmark's own decode line and takes 8 clients from 178 to 64 tok/s, because it proposes 10
+tokens wherever two tokens repeat and keeps doing so when none is accepted; this draft model
+is too slow beside the model to pay under 76 % of its tokens accepted. And free text with
+proposals is not the text without them, at places where two tokens score within a step of
+bfloat16. So the options stay off, nothing in `examples/serve` chooses them, and a caller who
+turns one on should know that its output repeats its input. What would change the picture is
+not done: a number of proposed tokens that follows how many were accepted (design.md, 9c,
+left out), and a cheaper step with proposed tokens (see the open questions).
+
+Files: [`speculative/`](bench/speculative/). `round-<round>-<server>.json` (`off`, `lookup`,
+`draft`), each with its command, its counts and workload 6's answers; `gate-first.json` (the
+gate against the server without proposals), `gate-mlx-lm.json` (against mlx-lm, with its
+scores), `gate-stories.json` and `gate-stories-serve.json` (the five stories, against mlx-lm
+and against the server without proposals), `gate-draft-alone.json` (the draft checkpoint,
+serve against mlx-lm), `more-*.json`, `holds.txt`.
+
+```sh
+mlx-rt-serve --model <dir> --port <port> --prompt-lookup on                    # up to 10 tokens, runs of 3 or 2
+mlx-rt-serve --model <dir> --port <port> --draft-model <dir of Qwen3.5-0.8B-4bit>   # up to 3 tokens
+python tools/bench/bench.py run --server serve-lookup --model <dir> --out res --workloads 1,6,3 \
+   --command 'target/size/mlx-rt-serve --model {model} --port {port} --prompt-lookup on'
+python tools/bench/bench.py gate --stories --model <dir> --out res-gate --server mlx-lm --server serve --server serve-lookup \
+   --command 'serve=target/size/mlx-rt-serve --model {model} --port {port}' \
+   --command 'serve-lookup=target/size/mlx-rt-serve --model {model} --port {port} --prompt-lookup on'
+```
+
 ## Open questions
 
 - The size of a lone step by machine: the M3 Ultra reads fastest in pieces of 2048 tokens, the M6
@@ -2708,3 +2902,13 @@ python -m mlx_lm server --model <dir> --port <port> --kv-bits 4 --kv-group-size 
   again at every turn, unless the image ends exactly at a block's end. Naming the blocks after the
   span, with hits allowed to end only outside it, would keep them; not measured, since workload 5
   sends a new image every time.
+- Speculative decoding ([above](#speculative-decoding-prompt-lookup-and-a-draft-model)): where
+  the time of a step with proposed tokens goes is worked out from totals, not measured: 16 to
+  18 ms with 3 proposed tokens and 23 to 27 with 10, against 8.4 for a plain step. The layers
+  with a state run their recurrence in one part per proposed token, to have the state after
+  each, where one run over the span and one more to the last accepted token, only when a
+  token is refused, would give the same; and a state of 50 MiB per proposed token is alive
+  until the step's tokens are read (2.6 GiB more at the peak at 8 clients). Neither is tried.
+  Nor are: a number of proposed tokens that follows how many were accepted; a request without
+  proposals beside requests with them; sampled output (the tests draw tokens, the benchmark
+  is greedy); the draft model's passes apart from the step; a draft model on the M6.

@@ -2168,6 +2168,58 @@ arguments, and writing files to memory and as `.npz`.
     acceptance rate.
   - Speculation with a `LogitsHook`: a hook sees every token before the next is picked.
   - Embeddings of images for a draft model: it reads the placeholder tokens as they are.
+- Tests. `tests/speculative.rs`, on small models with exact arithmetic (attention through the
+  paged kernel and through gathered blocks; a state per sequence, kept inside a span or not):
+  the tokens with proposals are those without, for proposers that are always right, always
+  wrong and wrong at random places, alone and beside other requests, across block ends, with
+  packed blocks, with a prefix resumed in memory and from the disk tier, with requests
+  cancelled in the middle, greedy and drawn; the bound per step, nobody preempted, half a step
+  left to prompts; a draft model of another shape, with and without a state, whose proposals
+  are checked against what it should give. `examples/serve/tests/serve.rs`: the server with a
+  draft model and with prompt lookup answers as without them, on its small checkpoint.
+- Done. As sketched; the numbers are in
+  [bench.md](bench.md#speculative-decoding-prompt-lookup-and-a-draft-model): Apple M3 Ultra
+  256 GB, Qwen3.5 9B in 4-bit weights, one stream and 4 and 8 clients, without proposals, with
+  prompt lookup (10 tokens) and with Qwen3.5 0.8B as the draft model (3 tokens), two rounds
+  that agree to 1 %.
+  - **Where the output repeats the input, prompt lookup is 3.3 times as fast.** A text of 384
+    tokens to repeat: 389 and 392 tok/s against 118.5 and 117.0; every one of the 1154
+    proposed tokens accepted, 11 tokens from each of 119 steps.
+  - **Everywhere else it is slower, by half on the benchmark's own text.** The counting
+    answers of workload 1: 56.4 tok/s against 117.4. Their last two tokens have nearly always
+    occurred before, and what followed them then is not what follows now: 746 steps read
+    proposed tokens, 7 each on average, and 105 of the 5250 were accepted. A story: 96.6 and 97.1 tok/s
+    against 119.4 and 118.3, with 72 steps of 1276 reading proposed tokens and 4 accepted.
+    Two costs show: a step that reads 7 to 10 proposed tokens takes 23 to 27 ms where a
+    plain one takes 8.4 (16 to 18 ms with 3), and a step of a request that allows proposals
+    is not sent ahead, 9.6 ms without any proposed token.
+  - **The draft model: 1.1 and 1.2 times where it is nearly always right, 0.6 where it is
+    not.** Counting, 89 % of its tokens accepted: 131.4 and 129.8 tok/s against 117.4 and
+    117.5. The text to repeat, all accepted: 144.0 and 144.5 against 118.5 and 117.0. A story,
+    35 % accepted: 74.3 and 74.9 against 119.4 and 118.3. A step with 3 proposed tokens and the
+    draft model's three passes takes 27 to 28 ms: it pays from 2.3 accepted tokens of 3.
+  - **The other requests pay.** 4 clients: 137.5 and 138.1 tok/s without proposals, 136.4 and
+    137.4 with the draft model, 55.8 and 56.3 with prompt lookup. 8 clients: 177.5 and 177.9,
+    147.5 and 149.7 (time per output token 24 ms against 15.7), 63.7 and 66.7 (90 to 96 ms
+    against 15.7). With prompt lookup 2 to 3 % of 53,000 proposed tokens were accepted there:
+    every step read 20 rows of them on average for nothing. Peak footprint at 8 clients: 8.1
+    GiB, 10.0 with the draft model, 10.7 with prompt lookup.
+  - **The text is not always the same.** Every token given out is one the model picked, but
+    the five stories of 256 tokens differ from those without proposals in both rounds, with
+    either proposer, from some character between the 26th and the 707th of about 1170; the
+    five texts to repeat are equal, and each server gives its own answers again in the second
+    round. Of the gate's three answers of 32 tokens, prompt lookup gives the three of the
+    server without proposals and the draft model two: the poem parts at its 7th token, where
+    mlx-lm's own scores of the two tokens are one step of bfloat16 apart; so are they, or equal,
+    at the three places in the stories where they could be read. A step
+    with proposed tokens rounds its scores otherwise, and after the first such step the
+    sequence's state carries that on.
+  - What this leaves: the mechanism holds, and pays where proposals are right. With these
+    defaults a server is slower on everything but copying, for every client, so the options
+    stay off and nothing in `examples/serve` chooses them. What would change that is in Left
+    out and not done: a number of proposed tokens that follows how many were accepted, and a
+    step with proposed tokens that costs less (the layers with a state run their recurrence
+    in one part per proposed token, to have the state after each).
 
 
 ### 10. Shipping form

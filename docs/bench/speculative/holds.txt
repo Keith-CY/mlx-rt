@@ -1,3 +1,5 @@
+2026-12-09 21:01:28 workspace tests and gate-first start
+2026-12-09 21:03:42 workspace tests and gate-first end
 2026-12-09 21:09:19 gate-mlx-lm start load { 2.95 7.87 7.50 }
 2026-12-09 21:09:27 gate-mlx-lm end load { 2.87 7.78 7.47 }
 2026-12-09 21:09:27 round-1 serve start load { 2.87 7.78 7.47 }
@@ -12,3 +14,11 @@
 2026-12-09 21:42:05 round-2 serve-lookup end load { 8.13 8.89 6.78 }
 2026-12-09 21:42:05 round-2 serve start load { 8.13 8.89 6.78 }
 2026-12-09 21:44:50 round-2 serve end load { 4.06 7.11 6.43 }
+2026-12-09 22:02:22 gates start load { 1.75 1.83 3.06 }
+2026-12-09 22:04:20 gates end load { 2.12 1.98 2.96 }
+2026-12-09 22:04:20 more serve-draft-8 start load { 2.12 1.98 2.96 }
+2026-12-09 22:05:00 more serve-draft-8 end load { 1.91 1.94 2.90 }
+2026-12-09 22:05:00 more serve-lookup-3 start load { 1.91 1.94 2.90 }
+2026-12-09 22:06:00 more serve-lookup-3 end load { 12.03 4.16 3.62 }
+2026-12-09 22:06:00 more serve-lookup-min3 start load { 12.03 4.16 3.62 }
+2026-12-09 22:06:54 more serve-lookup-min3 end load { 10.40 5.39 4.14 }
