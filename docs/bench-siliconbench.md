@@ -239,8 +239,8 @@ compared over the requests it answered with text at both levels.
 ## Numbers
 
 Apple M3 Ultra 256 GB, one run per level, the two servers in turns with a fresh server each
-time; other users' programs were running on the machine (load averages of 1 to 9 at the starts
-of the levels, in the hold logs of the run). The columns are `benchmark.py`'s, from its result
+time; other users' programs were running on the machine (one-minute load averages of 1.3 to 9.9
+at the starts of the levels). The columns are `benchmark.py`'s, from its result
 files, and the peak footprint of the server process. "Throughput" is the script's decode rate of
 one request (its tokens after the first over the time after its first text), averaged over
 requests; "Output" is all output tokens of the level over its wall time.
