@@ -6,9 +6,7 @@
 use std::time::Duration;
 
 use mlx_rt::lora::{AdaptedLinear, Adapter, AdapterRef, AdapterSet};
-use mlx_rt::serve::{
-    Attend, Batch, BatchHandle, BatchModel, Batcher, BatcherOptions, CacheView, LayerCache, Request,
-};
+use mlx_rt::serve::{Attend, Batch, BatchHandle, BatchModel, Batcher, BatcherOptions, CacheView, LayerCache, Request};
 use mlx_rt::{Array, ChunkSize, Cx, Dtype, Linear, Owned, Result, Worker};
 
 const VOCABULARY: i32 = 61;

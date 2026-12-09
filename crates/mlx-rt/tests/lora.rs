@@ -2,7 +2,7 @@
 //! tools/make_reference.py): one adapter for every row, rows with different adapters and with
 //! none, adapter directories as mlx-lm writes them and in PEFT's layout, and what is refused.
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use mlx_rt::lora::{AdaptedLinear, Adapter, AdapterRef, AdapterRows, AdapterSet};
 use mlx_rt::{
@@ -84,8 +84,13 @@ fn one_adapter_for_every_row_is_mlx_lms_layer() {
         let layer = set.linear("layer", base(&case)).unwrap();
         let loaded = set.insert(adapter(&case, "", 1, case.float("scale"))).unwrap();
         let (x, x3) = (case.array("x"), case.array("x3"));
-        let rows = set.rows(&vec![Some(loaded.id()); 5]).unwrap();
-        close(&format!("{}.output", case.name), &layer.forward(x, &rows).unwrap(), case.array("output"), relative(&case));
+        let rows = set.rows(&[Some(loaded.id()); 5]).unwrap();
+        close(
+            &format!("{}.output", case.name),
+            &layer.forward(x, &rows).unwrap(),
+            case.array("output"),
+            relative(&case),
+        );
         // [sequences, length, inputs], an adapter per sequence
         let rows = set.rows(&[Some(loaded.id()), Some(loaded.id())]).unwrap();
         close(
@@ -246,8 +251,8 @@ impl Tiny {
             .collect();
         let mut params = Params::new(arrays);
         if case.flag("quantized") {
-            params = params
-                .with_quantization(QuantizationConfig::uniform(Quantization::Affine { group_size: 32, bits: 4 }));
+            params =
+                params.with_quantization(QuantizationConfig::uniform(Quantization::Affine { group_size: 32, bits: 4 }));
         }
         let blocks = (0..3)
             .map(|index| {
@@ -388,7 +393,7 @@ fn scratch_root() -> PathBuf {
     std::env::temp_dir().join(format!("mlx-rt-lora-{}", std::process::id()))
 }
 
-fn write(dir: &PathBuf, file: &str, config: &str, arrays: &[(&str, Array)]) {
+fn write(dir: &Path, file: &str, config: &str, arrays: &[(&str, Array)]) {
     let arrays: HashMap<String, Array> = arrays.iter().map(|(name, array)| (name.to_string(), array.clone())).collect();
     save_safetensors(dir.join(file), &arrays, &HashMap::new()).unwrap();
     std::fs::write(dir.join("adapter_config.json"), config).unwrap();
@@ -435,7 +440,8 @@ fn what_does_not_fit_is_an_error_that_names_the_array() {
     assert!(set.linear("blocks.1.proj", Linear::new(normal(&[6, 8], 1), None)).is_err());
 
     // directories
-    let lora = r#"{"fine_tune_type": "lora", "num_layers": 1, "lora_parameters": {"rank": 2, "scale": 3.0, "dropout": 0.0}}"#;
+    let lora =
+        r#"{"fine_tune_type": "lora", "num_layers": 1, "lora_parameters": {"rank": 2, "scale": 3.0, "dropout": 0.0}}"#;
     let from = |name: &str, config: &str, arrays: &[(&str, Array)]| {
         let dir = scratch(name);
         write(&dir, "adapters.safetensors", config, arrays);
@@ -445,17 +451,22 @@ fn what_does_not_fit_is_an_error_that_names_the_array() {
     let adapter = from("good", lora, &good).unwrap();
     assert_eq!((adapter.rank("blocks.0.proj"), adapter.scale("blocks.0.proj")), (Some(2), Some(3.0)));
     // an array that is not an adapter's: a whole weight
-    let error = message(from("stray", lora, &[good[0].clone(), good[1].clone(), ("blocks.0.proj.weight", normal(&[6, 8], 1))]));
+    let error =
+        message(from("stray", lora, &[good[0].clone(), good[1].clone(), ("blocks.0.proj.weight", normal(&[6, 8], 1))]));
     assert!(error.contains("blocks.0.proj.weight") && error.contains("is not an array of an adapter"), "{error}");
     let error = message(from("half", lora, &good[..1]));
     assert!(error.contains("has no blocks.0.proj.lora_b"), "{error}");
-    let error = message(from("magnitudes", lora, &[good[0].clone(), good[1].clone(), ("blocks.0.proj.m", normal(&[6], 1))]));
+    let error =
+        message(from("magnitudes", lora, &[good[0].clone(), good[1].clone(), ("blocks.0.proj.m", normal(&[6], 1))]));
     assert!(error.contains("blocks.0.proj.m") && error.contains("fine_tune_type is lora"), "{error}");
     let dora = lora.replace("\"lora\"", "\"dora\"");
     let error = message(from("no-magnitudes", &dora, &good));
     assert!(error.contains("has no blocks.0.proj.m, and fine_tune_type is dora"), "{error}");
     let error = message(from("rank", &lora.replace("\"rank\": 2", "\"rank\": 8"), &good));
-    assert!(error.contains("blocks.0.proj.lora_a has shape [8, 2], rank 2, and adapter_config.json gives rank 8"), "{error}");
+    assert!(
+        error.contains("blocks.0.proj.lora_a has shape [8, 2], rank 2, and adapter_config.json gives rank 8"),
+        "{error}"
+    );
     let error = message(from("full", &lora.replace("\"lora\"", "\"full\""), &good));
     assert!(error.contains("fine_tune_type is full"), "{error}");
     let error = message(from("alpha", r#"{"lora_parameters": {"rank": 2, "alpha": 16}}"#, &good));
@@ -470,8 +481,10 @@ fn what_does_not_fit_is_an_error_that_names_the_array() {
         Adapter::from_dir(&dir)
     };
     let (pa, pb) = (normal(&[4, 8], 6), normal(&[6, 4], 7));
-    let good =
-        [("base_model.model.blocks.0.proj.lora_A.weight", pa.clone()), ("base_model.model.blocks.0.proj.lora_B.weight", pb.clone())];
+    let good = [
+        ("base_model.model.blocks.0.proj.lora_A.weight", pa.clone()),
+        ("base_model.model.blocks.0.proj.lora_B.weight", pb.clone()),
+    ];
     let config = |more: &str| format!(r#"{{"peft_type": "LORA", "r": 4, "lora_alpha": 16{more}}}"#);
     let adapter = peft("peft", &config(""), &good).unwrap();
     assert_eq!((adapter.rank("blocks.0.proj"), adapter.scale("blocks.0.proj")), (Some(4), Some(4.0)));
@@ -485,9 +498,7 @@ fn what_does_not_fit_is_an_error_that_names_the_array() {
     let first = other.insert(peft("first", &config(""), &good).unwrap()).unwrap();
     let second = other
         .insert(
-            Adapter::new([9; 16])
-                .lora("blocks.0.proj", pa.transpose().unwrap(), pb.transpose().unwrap(), 4.0)
-                .unwrap(),
+            Adapter::new([9; 16]).lora("blocks.0.proj", pa.transpose().unwrap(), pb.transpose().unwrap(), 4.0).unwrap(),
         )
         .unwrap();
     let x = normal(&[2, 8], 8);

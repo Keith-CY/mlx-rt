@@ -280,7 +280,7 @@ impl Batch {
     /// tokens. The adapters of the spans, for layers that see one row per sequence, are in
     /// [`Batch::spans`].
     pub fn token_adapters(&self) -> Vec<Option<u32>> {
-        self.spans.iter().flat_map(|span| std::iter::repeat(span.adapter).take(span.len)).collect()
+        self.spans.iter().flat_map(|span| std::iter::repeat_n(span.adapter, span.len)).collect()
     }
 
     /// Gives the tokens of span `span` from its `at`th on the input embeddings `rows`,

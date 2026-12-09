@@ -188,9 +188,10 @@ impl Adapter {
             other => return Err(Error::new(format!("{}: fine_tune_type {other:?} is not read", dir.display()))),
         };
         let parameters = config.get("lora_parameters");
-        let scale = parameters.and_then(|p| p.get("scale")).and_then(|s| s.as_f64()).ok_or_else(|| {
-            Error::new(format!("{}: adapter_config.json has no lora_parameters.scale", dir.display()))
-        })? as f32;
+        let scale =
+            parameters.and_then(|p| p.get("scale")).and_then(|s| s.as_f64()).ok_or_else(|| {
+                Error::new(format!("{}: adapter_config.json has no lora_parameters.scale", dir.display()))
+            })? as f32;
         let rank = parameters.and_then(|p| p.get("rank")).and_then(|r| r.as_i64());
         let file = dir.join("adapters.safetensors");
         let mut parts: BTreeMap<String, [Option<Array>; 3]> = BTreeMap::new();
@@ -275,10 +276,8 @@ impl Adapter {
             None | Some("none") => {}
             Some(other) => return Err(wrong(format!("bias is {other:?}: trained biases are not read"))),
         }
-        let alpha = config
-            .get("lora_alpha")
-            .and_then(|v| v.as_f64())
-            .ok_or_else(|| wrong(String::from("no lora_alpha")))?;
+        let alpha =
+            config.get("lora_alpha").and_then(|v| v.as_f64()).ok_or_else(|| wrong(String::from("no lora_alpha")))?;
         let (rslora, dora) = (flag("use_rslora"), flag("use_dora"));
         let patterns: Vec<(String, f64)> = match config.get("alpha_pattern").and_then(|v| v.as_object()) {
             Some(entries) => entries.iter().filter_map(|(k, v)| Some((k.clone(), v.as_f64()?))).collect(),
@@ -294,8 +293,7 @@ impl Adapter {
                 (".lora_magnitude_vector.weight", 2),
                 (".lora_magnitude_vector", 2),
             ];
-            let Some((module, slot)) =
-                leaves.iter().find_map(|(leaf, slot)| Some((path.strip_suffix(leaf)?, *slot)))
+            let Some((module, slot)) = leaves.iter().find_map(|(leaf, slot)| Some((path.strip_suffix(leaf)?, *slot)))
             else {
                 return Err(Error::new(format!(
                     "{name} in {} is not an array of a LoRA adapter for a linear layer \
@@ -546,8 +544,11 @@ struct Layer {
     base: Linear,
     classes: Vec<Class>,
     /// The plans of the rows seen last, the latest first
-    plans: Vec<(Rc<Vec<Option<u32>>>, Rc<Plan>)>,
+    plans: Vec<(RowIds, Rc<Plan>)>,
 }
+
+/// The adapter of every row, as interned by [`AdapterSet::rows`].
+type RowIds = Rc<Vec<Option<u32>>>;
 
 /// The plans a layer keeps: a step of a batcher asks for the same few again and again.
 const PLANS: usize = 8;
@@ -818,8 +819,13 @@ impl AdapterSet {
         if !set.loaded.is_empty() {
             return Err(Error::new(format!("{path}: layers are added to an adapter set before its adapters")));
         }
-        let layer =
-            Rc::new(RefCell::new(Layer { inputs, outputs, base: base.clone(), classes: Vec::new(), plans: Vec::new() }));
+        let layer = Rc::new(RefCell::new(Layer {
+            inputs,
+            outputs,
+            base: base.clone(),
+            classes: Vec::new(),
+            plans: Vec::new(),
+        }));
         set.layers.insert(path.to_string(), layer.clone());
         Ok(AdaptedLinear { base, layer })
     }
@@ -896,7 +902,8 @@ impl AdapterSet {
                 scale,
                 gain,
             };
-            bytes += single.arrays().iter().map(|array| array.len() * array.dtype().map_or(0, Dtype::size)).sum::<usize>();
+            bytes +=
+                single.arrays().iter().map(|array| array.len() * array.dtype().map_or(0, Dtype::size)).sum::<usize>();
             let mut classes = state.classes.clone();
             let same = |c: &Class| c.rank == single.rank && c.dtype == single.dtype && c.dora == single.dora;
             match classes.iter().position(same) {
@@ -1038,7 +1045,8 @@ impl std::fmt::Debug for AdapterSet {
 fn nearest(path: &str, layers: &BTreeMap<String, Rc<RefCell<Layer>>>) -> String {
     let by_end: HashMap<&str, &String> =
         layers.keys().filter_map(|known| Some((known.rsplit_once('.')?.1, known))).collect();
-    let found = layers.keys().find(|known| known.ends_with(&format!(".{path}")) || path.ends_with(&format!(".{known}")));
+    let found =
+        layers.keys().find(|known| known.ends_with(&format!(".{path}")) || path.ends_with(&format!(".{known}")));
     match found.or_else(|| path.rsplit_once('.').and_then(|(_, leaf)| by_end.get(leaf).copied())) {
         Some(known) => format!(" (it has {known})"),
         None => String::new(),

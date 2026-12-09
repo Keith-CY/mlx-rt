@@ -8,7 +8,7 @@
 //!              [--snapshot-every 16] [--snapshot-cache <GiB>] [--step-ms 300]
 //!              [--alone-step-ms 1000] [--prompt-share even] [--together-ms 20] [--kv-bits 8|4]
 //!              [--kv-group-size 64] [--key-bits 8|4] [--disk-cache <directory>]
-//!              [--disk-cache-limit 16]
+//!              [--disk-cache-limit 16] [--lora-modules <name>=<directory> ...]
 //! ```
 //!
 //! The model directory is a checkpoint in MLX's format: `config.json`, the `.safetensors` files,
@@ -67,6 +67,16 @@
 //! first). `--together-ms` is how close in time prompts submitted together are, to finish together
 //! ([`BatcherOptions::together`]; 0 for none).
 //!
+//! Adapters (LoRA and DoRA; Qwen3.5): `--lora-modules name=directory`, with as many pairs as there
+//! are adapters (the flag may also be repeated), loads each directory beside the weights
+//! ([`mlx_rt::lora`]): one as mlx-lm writes it (`adapters.safetensors`, `adapter_config.json`) or
+//! as PEFT does (`adapter_model.safetensors`). Each adapter is a model of `GET /v1/models`, with
+//! the base model as its `parent`, and a request chooses it by that name in `model`, as with
+//! vLLM's flag of the same name; `model` absent or the base model's name is the model without
+//! adapters. Requests with different adapters, and with none, share the batcher's steps; a
+//! prefix in the cache is found only by requests with the adapter that computed it. With adapters
+//! loaded, a `model` that names none of them is answered 404; without, `model` is not looked at.
+//!
 //! Endpoints: `GET /v1/models`, `POST /v1/completions`, `POST /v1/chat/completions`, `GET
 //! /health`, `GET /v1/stats` with the batcher's counters (blocks, bytes of the pools) and MLX's
 //! (active, cache, peak), and `POST /v1/stats/reset-peak`, which starts MLX's peak again. Both
@@ -85,7 +95,8 @@
 //! batcher's worker, go with the request: the image's tokens see each other, and its blocks are
 //! named by a hash of its pixels.
 //!
-//! What is not here: tool calls and structured output beyond passing `tools` to the template;
+//! What is not here: loading and unloading adapters while the server runs (the library does it:
+//! [`mlx_rt::lora::AdapterSet`]); tool calls and structured output beyond passing `tools` to the template;
 //! `n` > 1; log probabilities; images by `http` URL or file path; audio and video.
 mod models;
 mod text;
@@ -98,6 +109,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gemma4::image::{ImageOptions, Prepared};
 use gemma4::vision::VisionConfig;
+use mlx_rt::lora::AdapterRef;
 use mlx_rt::serve::{
     BatchHandle, Batcher, BatcherOptions, DiskTier, Finish, Media, MemoryBudget, PromptShare, Request as Generate,
     Sampling,
@@ -106,7 +118,7 @@ use mlx_rt::{memory, ChunkSize, Error, Owned, Priority, Quantization, Step, Work
 use serde_json::{json, Value};
 use tiny_http::{Header, Method, Request, Response, Server};
 
-use crate::models::Eyes;
+use crate::models::{Eyes, Loaded};
 use crate::text::{Detokenizer, Failure, Text};
 
 struct Options {
@@ -143,6 +155,8 @@ struct Options {
     disk_cache: Option<PathBuf>,
     /// Bytes of its files
     disk_cache_limit: usize,
+    /// Adapters to load beside the model: the name requests choose each by, and its directory
+    adapters: Vec<(String, PathBuf)>,
 }
 
 const GIB: f64 = (1u64 << 30) as f64;
@@ -188,11 +202,30 @@ fn options() -> Result<Options, Failure> {
         together: BatcherOptions::default().together,
         disk_cache: None,
         disk_cache_limit: DISK_CACHE_LIMIT,
+        adapters: Vec::new(),
     };
     let (mut kv_bits, mut key_bits, mut kv_group_size) = (None, None, 64);
     let (mut budget, mut prefix, mut mlx_cache) = (None, None, None);
-    let mut args = std::env::args().skip(1);
+    let mut args = std::env::args().skip(1).peekable();
     while let Some(flag) = args.next() {
+        if flag == "--lora-modules" {
+            // name=directory pairs up to the next flag
+            let before = parsed.adapters.len();
+            while let Some(pair) = args.next_if(|next| !next.starts_with("--")) {
+                let (name, dir) = pair
+                    .split_once('=')
+                    .filter(|(name, dir)| !name.is_empty() && !dir.is_empty())
+                    .ok_or("--lora-modules takes <name>=<directory> pairs")?;
+                if parsed.adapters.iter().any(|(other, _)| other == name) {
+                    return Err(format!("--lora-modules names {name} twice").into());
+                }
+                parsed.adapters.push((name.to_string(), PathBuf::from(dir)));
+            }
+            if parsed.adapters.len() == before {
+                return Err("--lora-modules takes <name>=<directory> pairs".into());
+            }
+            continue;
+        }
         let mut value = || args.next().ok_or(format!("{flag} needs a value"));
         match flag.as_str() {
             "--model" => parsed.model = PathBuf::from(value()?),
@@ -325,6 +358,7 @@ struct State {
     worker: Worker,
     vision: Option<Vision>,
     disk: Option<DiskTier>,
+    adapters: Vec<Loaded>,
 }
 
 fn now() -> u64 {
@@ -352,19 +386,20 @@ fn run() -> Result<(), Failure> {
     }
     let worker = Worker::spawn("serve")?;
     let path = options.model.clone();
+    let adapter_dirs = options.adapters.clone();
     let loaded = worker
         .spawn_task(Priority::Normal, move |cx| {
-            let (served, eyes) = models::load(&path)?;
+            let (served, eyes, adapters) = models::load(&path, &adapter_dirs)?;
             let vision = eyes.map(|eyes| {
                 let (config, options) = (eyes.vision.config.clone(), eyes.options.clone());
                 Vision { eyes: cx.own(eyes), config, options }
             });
-            Ok(Step::Done((cx.own(served), vision)))
+            Ok(Step::Done((cx.own(served), vision, adapters)))
         })
         .wait();
     // the tokenizer's failure first, as when it was read first
     let text = text.join().map_err(|_| "the tokenizer's thread panicked")??;
-    let (model, vision) = loaded?;
+    let (model, vision, adapters) = loaded?;
     let disk = match &options.disk_cache {
         Some(dir) => Some(DiskTier::open(dir, options.disk_cache_limit as u64)?),
         None => None,
@@ -398,6 +433,9 @@ fn run() -> Result<(), Failure> {
         let model = options.model.canonicalize().unwrap_or(options.model.clone());
         model.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "model".into())
     });
+    if adapters.iter().any(|adapter| adapter.name == name) {
+        return Err(format!("--lora-modules names an adapter {name}, which is the model's name").into());
+    }
     let state = Arc::new(State {
         batcher,
         block_size: options.block_size,
@@ -408,9 +446,18 @@ fn run() -> Result<(), Failure> {
         worker,
         vision,
         disk,
+        adapters,
     });
     let server = Server::http((options.host.as_str(), options.port)).map_err(|e| format!("listening: {e}"))?;
     let shown = |bytes: Option<usize>| bytes.map_or("off".to_string(), |b| format!("{:.1} GiB", b as f64 / GIB));
+    for adapter in &state.adapters {
+        eprintln!(
+            "mlx-rt-serve: adapter {} from {} ({:.1} MiB)",
+            adapter.name,
+            adapter.dir.display(),
+            adapter.bytes as f64 / (1 << 20) as f64
+        );
+    }
     eprintln!(
         "mlx-rt-serve: {} on http://{}:{} (memory budget {}, prefix cache {}, MLX's cache {}{})",
         state.name,
@@ -444,6 +491,22 @@ fn error_body(message: &str, kind: &str) -> Value {
     json!({"error": {"message": message, "type": kind}})
 }
 
+/// The model a request names, and its adapter if it names one. With adapters loaded, a name that
+/// is neither the model's nor an adapter's is answered as vLLM answers it: 404, with this body.
+fn chosen(state: &State, body: &Value) -> Result<(String, Option<AdapterRef>), Value> {
+    let asked = match body.get("model").and_then(Value::as_str) {
+        Some(asked) if !state.adapters.is_empty() && asked != state.name => asked,
+        _ => return Ok((state.name.clone(), None)),
+    };
+    match state.adapters.iter().find(|adapter| adapter.name == asked) {
+        Some(adapter) => Ok((adapter.name.clone(), Some(adapter.adapter.clone()))),
+        None => Err(json!({"error": {
+            "message": format!("The model `{asked}` does not exist."),
+            "type": "NotFoundError", "param": "model", "code": 404,
+        }})),
+    }
+}
+
 fn handle(state: &State, mut request: Request) {
     let url = request.url().split('?').next().unwrap_or("").to_string();
     let method = request.method().clone();
@@ -474,6 +537,9 @@ fn handle(state: &State, mut request: Request) {
                     "fitted_steps": stats.fitted,
                     // the disk tier (`--disk-cache`): its files; what was sent to it, dropped
                     // unwritten and read back; what is on its way; the worker's time sending
+                    // the adapters loaded beside the weights, and the bytes of their arrays
+                    "adapters": state.adapters.len(),
+                    "adapter_bytes": state.adapters.iter().map(|adapter| adapter.bytes).sum::<usize>(),
                     "disk_files": state.disk.as_ref().map(DiskTier::len),
                     "disk_bytes": state.disk.as_ref().map(DiskTier::bytes),
                     "disk_read_bytes": state.disk.as_ref().map(DiskTier::bytes_read),
@@ -492,11 +558,18 @@ fn handle(state: &State, mut request: Request) {
             }
             Err(e) => reply(request, 500, error_body(&e.to_string(), "server_error")),
         },
-        (Method::Get, "/v1/models") => reply(
-            request,
-            200,
-            json!({"object": "list", "data": [{"id": state.name, "object": "model", "created": state.created, "owned_by": "mlx-rt"}]}),
-        ),
+        // the model, and every adapter as a model whose parent it is
+        (Method::Get, "/v1/models") => {
+            let mut models =
+                vec![json!({"id": state.name, "object": "model", "created": state.created, "owned_by": "mlx-rt"})];
+            models.extend(state.adapters.iter().map(|adapter| {
+                json!({
+                    "id": adapter.name, "object": "model", "created": state.created, "owned_by": "mlx-rt",
+                    "root": adapter.dir.to_string_lossy(), "parent": state.name,
+                })
+            }));
+            reply(request, 200, json!({"object": "list", "data": models}))
+        }
         (Method::Post, "/v1/completions") | (Method::Post, "/v1/chat/completions") => {
             let chat = url.ends_with("chat/completions");
             let mut body = String::new();
@@ -513,8 +586,12 @@ fn handle(state: &State, mut request: Request) {
                     )
                 }
             };
+            let (model, adapter) = match chosen(state, &body) {
+                Ok(chosen) => chosen,
+                Err(body) => return reply(request, 404, body),
+            };
             match prepare(state, &body, chat) {
-                Ok(job) => generate(state, request, job),
+                Ok(job) => generate(state, request, Job { model, adapter, ..job }),
                 Err(e) => reply(request, 400, error_body(&e.to_string(), "invalid_request_error")),
             }
         }
@@ -535,6 +612,9 @@ struct Job {
     sampling: Sampling,
     stop_ids: Vec<u32>,
     images: Placed,
+    /// The name the request chose its model by, and the adapter if it is one's
+    model: String,
+    adapter: Option<AdapterRef>,
 }
 
 /// The messages with every `image_url` part made an `image` part, as chat templates take them,
@@ -695,6 +775,8 @@ fn prepare(state: &State, body: &Value, chat: bool) -> Result<Job, Failure> {
         sampling,
         stop_ids,
         images,
+        model: state.name.clone(),
+        adapter: None,
     })
 }
 
@@ -709,15 +791,7 @@ fn usage(prompt: usize, completion: usize, cached: usize) -> Value {
 
 /// One piece of output in the shape of the endpoint: a chunk when streaming, the whole answer
 /// otherwise.
-fn shaped(
-    state: &State,
-    job: &Job,
-    id: &str,
-    piece: &str,
-    finish: Option<&str>,
-    usage: Option<Value>,
-    stream: bool,
-) -> Value {
+fn shaped(job: &Job, id: &str, piece: &str, finish: Option<&str>, usage: Option<Value>, stream: bool) -> Value {
     let created = now();
     let choice = match (job.chat, stream) {
         (true, true) => json!({"index": 0, "delta": {"role": "assistant", "content": piece}, "finish_reason": finish}),
@@ -731,7 +805,7 @@ fn shaped(
         (true, false) => "chat.completion",
         (false, _) => "text_completion",
     };
-    let mut value = json!({"id": id, "object": object, "created": created, "model": state.name, "choices": [choice]});
+    let mut value = json!({"id": id, "object": object, "created": created, "model": job.model, "choices": [choice]});
     if let Some(usage) = usage {
         value["usage"] = usage;
     }
@@ -764,6 +838,7 @@ fn generate(state: &State, request: Request, mut job: Job) {
     submit.sampling = job.sampling.clone();
     submit.stop = job.stop_ids.iter().map(|&id| vec![id]).collect();
     submit.priority = Priority::Normal;
+    submit.adapter = job.adapter.clone();
     for (start, image) in std::mem::take(&mut job.images) {
         match media(state, start, image) {
             Ok(media) => submit.media.push(media),
@@ -815,7 +890,7 @@ fn generate(state: &State, request: Request, mut job: Job) {
         out.push_str(&detok.finish(&state.text).unwrap_or_default());
         let finish = if detok.stopped || generation.finish() == Some(&Finish::Stop) { "stop" } else { "length" };
         let cached = generation.cached().unwrap_or(0);
-        let body = shaped(state, &job, &id, &out, Some(finish), Some(usage(prompt_tokens, completion, cached)), false);
+        let body = shaped(&job, &id, &out, Some(finish), Some(usage(prompt_tokens, completion, cached)), false);
         let _ = request.respond(json_response(200, &body));
         return;
     }
@@ -832,7 +907,7 @@ fn generate(state: &State, request: Request, mut job: Job) {
         writer.write_all(&framed).and_then(|_| writer.flush()).is_ok()
     };
     let mut send = |value: &Value| -> bool { chunk(format!("data: {value}\n\n").as_bytes()) };
-    if job.chat && !send(&shaped(state, &job, &id, "", None, None, true)) {
+    if job.chat && !send(&shaped(&job, &id, "", None, None, true)) {
         return;
     }
     let mut failed = None;
@@ -851,7 +926,7 @@ fn generate(state: &State, request: Request, mut job: Job) {
                     }
                 };
                 // a chunk per token, even an empty one, so that clients count tokens as they come
-                if !send(&shaped(state, &job, &id, &piece, None, None, true)) {
+                if !send(&shaped(&job, &id, &piece, None, None, true)) {
                     return; // the generation is dropped: the batcher cancels it
                 }
                 if detok.stopped {
@@ -873,7 +948,7 @@ fn generate(state: &State, request: Request, mut job: Job) {
     let rest = detok.finish(&state.text).unwrap_or_default();
     let finish = if detok.stopped || generation.finish() == Some(&Finish::Stop) { "stop" } else { "length" };
     let cached = generation.cached().unwrap_or(0);
-    let last = shaped(state, &job, &id, &rest, Some(finish), Some(usage(prompt_tokens, completion, cached)), true);
+    let last = shaped(&job, &id, &rest, Some(finish), Some(usage(prompt_tokens, completion, cached)), true);
     if send(&last) && chunk(b"data: [DONE]\n\n") {
         // the last chunk: an empty one
         chunk(b"");

@@ -1644,6 +1644,7 @@ arguments, and writing files to memory and as `.npz`.
       pub tokens: Vec<u32>, pub max_tokens: u32, pub stop: Vec<Vec<u32>>,
       pub sampling: Sampling, pub priority: Priority, pub cache_salt: Option<[u8; 16]>,
       pub media: Vec<Media>,    // embeddings an encoder made, with their content hash and token span
+      pub adapter: Option<AdapterRef>, // a low-rank adapter loaded beside the model (9c)
   }
   ```
 
@@ -1664,8 +1665,9 @@ arguments, and writing files to memory and as `.npz`.
   a bound in time; fairness between requests of one priority beyond taking turns at admission;
   that a preempted request keeps its place.
 - Left out: speculative decoding (draft models, multi-token prediction heads; a later milestone
-  over the same interface); several adapters (LoRA) in one batch; splitting one model across
-  workers or machines; any HTTP, chat template or tokenizer, which are the engine's (11).
+  over the same interface); splitting one model across workers or machines; any HTTP, chat
+  template or tokenizer, which are the engine's (11). Several adapters (LoRA) in one batch were
+  left out at first and are 9c.
 - Open questions. Is one mixed forward faster than a decode forward plus a prompt forward on
   Apple GPUs, and from which number of decode sequences? Which block size makes the paged decode
   kernel as fast as MLX's attention on a contiguous cache (the target: within 5 % for one
@@ -1980,6 +1982,155 @@ arguments, and writing files to memory and as `.npz`.
   - What this leaves: 4 bits are for a caller who has measured its own task with them. The
     schemes that keep answers at 4 bits and under in the papers (scales per channel for the
     keys, outliers kept apart, a plain part) are the ones left out above.
+
+**9c. Adapters (LoRA, DoRA) chosen per request.**
+
+- Goals. One set of weights in memory, and requests that each use a different low-rank
+  adapter, or none, in the same step of the batcher: a server of many fine-tunes of one model
+  at the memory of one. Nothing is merged into the weights (a merged copy is a second model
+  in memory, where an adapter is tens to hundreds of MiB), and there is no forward pass per
+  adapter (which would undo the batching of this milestone).
+  Training, merging and converting adapters are not here: `mlx_lm.lora`, `mlx_lm.fuse` and
+  PEFT do them, and a fused checkpoint loads like any other.
+
+- How others do it (sources read for this section: mlx-lm 0.32.2, `mlx_lm/tuner/lora.py`,
+  `dora.py`, `utils.py`, and the same files on `main` at 3c5fda5; PEFT 0.22.0,
+  `src/peft/tuners/lora/`; vLLM 0.35.0 at 4cc0dd4, `vllm/lora/` and
+  `vllm/v1/core/kv_cache_utils.py`; the papers of S-LoRA, Sheng et al., arXiv:2311.03285, and
+  Punica, Chen et al., arXiv:2310.18547; and the adapter files of public repositories on
+  Hugging Face, by their headers):
+
+  | | Where adapters are | A batch with several | Ranks | Prefix cache | DoRA |
+  |---|---|---|---|---|---|
+  | mlx-lm | `LoRALinear` wraps a layer: `linear(x) + scale * (x @ lora_a) @ lora_b`; `load_adapters` converts the model's layers and loads the file | No: the adapter is part of the model object | Any, one per file | Per model object | `DoRALinear`: the output times `m / norm(W + scale * (lora_a @ lora_b)^T)` per output |
+  | vLLM | `--lora-modules name=path`; each adapter is a model id of `/v1/models` with the base as `parent`; loading at run time behind a switch | Every adapted layer holds a stack of the loaded adapters' matrices, padded to `--max-lora-rank`, the scale folded into B; a kernel gets an index per token, -1 for none; a batch without adapters skips it | Padded to the largest | The adapter's name and path are extra keys of every block's hash | No |
+  | S-LoRA | Adapters in main memory, paged into GPU memory with the KV blocks ("unified paging") | Kernels that gather each row's matrices by index (MBGMM, MBGMV) without padding; reports padding and batched matrix products as slower | Different ranks without padding | Not described | No |
+  | Punica | – | SGMV: rows grouped in segments by adapter, one shrink and one expand per segment | One rank in its measurements (16) | Not described | No |
+
+  mlx-lm's files: `adapters.safetensors` with `<layer>.lora_a` of `[inputs, rank]`,
+  `<layer>.lora_b` of `[rank, outputs]` and for DoRA `<layer>.m` of `[outputs]`, named by the
+  layer's path in the model; `adapter_config.json` with `fine_tune_type` (`lora`, `dora` or
+  `full`), `num_layers` and `lora_parameters` (`rank`, `scale`, `dropout`, optional `keys`).
+  The scale multiplies the product as it is; there is no alpha. PEFT's:
+  `adapter_model.safetensors` with `base_model.model.<layer>.lora_A.weight` of
+  `[rank, inputs]`, `lora_B.weight` of `[outputs, rank]` and `lora_magnitude_vector`; the
+  scale is `lora_alpha / r`, or `lora_alpha / sqrt(r)` with `use_rslora`; `alpha_pattern`
+  overrides it per layer; layers are named as `transformers` names them, which for a model
+  converted to MLX's format can differ from the checkpoint's names by a prefix.
+
+- Sketch (`mlx_rt::lora`).
+
+  ```rust
+  pub struct AdapterSet;                     // the adapters loaded beside one model; Clone, on the model's thread
+  impl AdapterSet {
+      pub fn new() -> AdapterSet;
+      pub fn linear(&self, path: &str, base: Linear) -> Result<AdaptedLinear>; // a layer that can be adapted
+      pub fn insert(&self, adapter: Adapter) -> Result<AdapterRef>;            // checked against the layers
+      pub fn remove(&self, adapter: AdapterRef) -> Result<bool>;               // when nothing uses it any more
+      pub fn rows(&self, ids: &[Option<u32>]) -> Result<AdapterRows>;          // the adapter of each row of a pass
+      pub fn bytes(&self) -> usize;
+  }
+  impl Adapter {
+      pub fn from_dir(dir) -> Result<Adapter>;        // mlx-lm's layout or PEFT's, by the file that is there
+      pub fn lora(self, layer, lora_a, lora_b, scale) -> Result<Adapter>;      // or built from arrays
+      pub fn dora(self, layer, lora_a, lora_b, m, scale) -> Result<Adapter>;
+      pub fn rename(self, path: impl Fn(&str) -> String) -> Result<Adapter>;   // PEFT's names to the model's
+  }
+  impl AdaptedLinear {
+      pub fn forward(&self, x: &Array, rows: &AdapterRows) -> Result<Array>;   // x: [rows, ..., inputs]
+  }
+  pub struct Request { /* ... */ pub adapter: Option<AdapterRef> }             // serve
+  impl Batch { pub fn token_adapters(&self) -> Vec<Option<u32>>; pub fn has_adapters(&self) -> bool; }
+  ```
+
+  A model is written with `AdaptedLinear` where it had `Linear`, each made by
+  `AdapterSet::linear` under its path in the checkpoint, which is the name adapters know it
+  by. Its batched forward pass asks the set for the rows of the step (`token_adapters`: the
+  adapter of every flat token, from the spans of the batch) and hands them to every layer.
+  The library knows no architecture here either: which layers can be adapted is what the
+  model wraps.
+
+  - *The computation.* For the rows of a pass, `y = x W^T` is one product over all rows, as
+    without adapters. The rows that name an adapter with matrices for the layer get
+    `scale * (x A) B` added, computed for those rows only. The matrices of the loaded
+    adapters are kept stacked per layer, `[adapters, inputs, rank]` and `[adapters, rank,
+    outputs]`, and each row's are picked by index: `gather_mm` of milestone 8f, which is
+    MLX's `gather_mm` with sorted indices, a product per run of equal indices without
+    copying matrices. That is Punica's segments and S-LoRA's gathered products with MLX's
+    own kernel; the rows are sorted by adapter once per step (a step's rows are the same for
+    every layer, so the plan is made once per distinct list of rows and kept). When all the
+    adapted rows use one adapter, the two products are plain `matmul` by slices of the
+    stacks. `segmented_mm` of 8f does not fit: it multiplies every row by every segment's
+    matrix and adds, which for an adapter per row is the work of all adapters on all rows.
+  - *Rows without an adapter cost nothing extra and are bit-identical.* They are not among
+    the rows gathered; the adapted rows are written over the base output by `scatter`, and
+    the others are the base product as it was computed. A step in which no request has an
+    adapter does not ask for rows at all (`has_adapters`), and every layer is then `Linear`
+    by the same operations: a model with adapters loaded and unused builds the graph of a
+    model without. What remains is that the base product of a mixed step has other rows in
+    it, as in any batch (the promise of 9 about rounding).
+  - *Different ranks: grouped, not padded.* The adapters of a layer are stacked by rank (and
+    element type, and LoRA apart from DoRA); a step's rows form one group per stack they
+    touch, each with its own pair of gathered products. Padding to the largest rank, as vLLM
+    does, makes every adapter cost what the largest costs in memory and in the product:
+    with ranks 8 and 64 loaded together, 8 times the memory and arithmetic of the small one.
+    Grouping costs one more pair of products per rank in use in a step.
+  - *Quantized bases.* The base product is the packed layer's own (`quantized_matmul`); the
+    adapter's matrices stay in the element type of their file (float32 as mlx-lm and PEFT
+    write them), the low-rank part is computed in it and cast to the type of `x`, as
+    `LoRALinear` does over `QuantizedLinear`. Nothing is unpacked for LoRA.
+  - *DoRA: done.* mlx-lm's `DoRALinear` scales the whole output per feature by
+    `m / norm(W + scale * (A B)^T)`. The norm does not depend on `x`, so it is computed once
+    when the adapter is inserted (the one place a packed base is unpacked, one layer at a
+    time, and dropped), and kept as a gain of `[outputs]` in float32 per adapter. A DoRA row
+    is `(x W^T + low rank) * gain + bias`. mlx-lm computes the norm in every pass, in the
+    type of the weights; the difference is within the tolerance of the tests.
+  - *Memory.* An adapter holds `rank * (inputs + outputs)` elements per layer it changes, in
+    its file's element type, a scale, and for DoRA a float32 per output. Stacks are
+    contiguous, so inserting or removing an adapter rebuilds the stacks of its rank in the
+    layers it changes (a copy of that rank's adapters, once). `AdapterSet::bytes` and
+    `bytes_of` report it; an engine counts it with the weights (`BatchModel::weight_bytes`).
+  - *Loading and unloading while requests run.* A set belongs to the model's thread.
+    `insert` and `remove` are called from a job on the batcher's worker, which runs between
+    two steps; no step sees a half-built stack. An `AdapterRef` is what crosses threads, and
+    it keeps its adapter: `remove` takes the caller's reference and unloads at once if no
+    request holds another, and otherwise marks the adapter, which goes when the last request
+    with it is gone (the set looks at the next step that asks for rows). New requests cannot
+    name a removed adapter because nothing can hand them its reference.
+  - *The KV cache and prefix hashes.* Keys and values computed under an adapter are not those
+    of the base model. An adapter has a key: a 128-bit hash of the bytes of its file, of the
+    names of its layers, their scales and whether it is DoRA. The batcher hashes the
+    request's adapter key into the name of its first block, beside the model's fingerprint
+    and the salt, so every block and snapshot of the request, in memory and in the disk
+    tier, belongs to that adapter. A request without an adapter hashes nothing more than
+    before: the names of existing caches on disk do not change. The same file loaded twice,
+    or in a later process, has the same key and finds its blocks.
+
+- Promised. A row without an adapter gets from an `AdaptedLinear` the bits `Linear` gives
+  the same batch. A row with an adapter gets what it gets alone with that adapter, up to the
+  rounding of products whose kernel depends on the number of rows, as 9 promises for
+  batching. A prefix is found only by requests with the same adapter (by content), salt and
+  model. An adapter in use is not unloaded. What does not fit is an error that names the
+  array: a layer the model does not have (with the nearest path it does have), shapes that
+  are not the layer's, one matrix without the other, magnitudes without DoRA and the
+  reverse, a rank other than the configuration's, PEFT options that are not read.
+- Not promised. That an adapted model's answers are mlx-lm's to the bit (the DoRA gain is
+  computed once and in float32; products are gathered). Any bound on the time to load an
+  adapter: stacks of its rank are rebuilt.
+- Left out, with the reason:
+  - Adapters for embeddings (`LoRAEmbedding`, PEFT's `lora_embedding_A`), for stacks of
+    experts (`LoRASwitchLinear`) and for convolutions; PEFT's `modules_to_save`, trained
+    biases, `fan_in_fan_out`, and patterns that are regular expressions. Their files are
+    refused by name. The first two are a gather of another shape each; the two public
+    adapters in mlx-lm's layout found for Qwen3.5 9B have none of them.
+  - `fine_tune_type: full` files: whole weights, not an adapter.
+  - Casting adapters to the model's type (bfloat16) at load: half the memory, and other
+    answers than mlx-lm's; a caller can cast the arrays before `Adapter::lora`.
+  - Adapters in the memory budget of the batcher as a pool of their own, and paging them
+    with the KV blocks as S-LoRA does: they are counted with the weights. With hundreds of
+    adapters loaded that will matter.
+  - Loading and unloading over HTTP in `examples/serve` (vLLM's `/v1/load_lora_adapter`):
+    the library does it; the example takes its adapters at start.
 
 
 ### 10. Shipping form
