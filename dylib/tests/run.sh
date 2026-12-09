@@ -8,7 +8,8 @@
 # and Swift programs by their run path, Python by the file's path. Then the same three at once,
 # and the time from dlopen to the first array in three processes after each other. Needs cc,
 # swiftc, python3 and pkg-config; with cmake on the PATH, test.c is also built through the
-# package's CMake config file.
+# package's CMake config file. The three programs in README.md's section on the library are
+# built and run too.
 set -euo pipefail
 
 package=$(cd "${1:?the unpacked package directory}" && pwd)
@@ -40,6 +41,15 @@ xcrun swiftc -swift-version 5 -O -I "$package/include" -L "$package/lib" \
 # the programs that only open it by path
 cc -Wall -Werror -O1 -I "$package/include" "$tests/load_time.c" -o "$work/bin/load_time"
 
+# the three programs README.md shows, built the same ways
+mkdir "$work/readme"
+python3 "$tests/readme_snippets.py" "$tests/../../README.md" "$work/readme" "$work/alone/$dylib"
+# shellcheck disable=SC2046
+cc -Wall -O1 "$work/readme/demo.c" $(pkg-config --cflags --libs mlxrt) -Wl,-rpath,"$work/alone" -o "$work/bin/demo_c"
+xcrun swiftc -swift-version 5 -I "$package/include" -L "$package/lib" \
+  -Xlinker -rpath -Xlinker "$work/alone" -module-cache-path "$work/swift-module-cache" \
+  "$work/readme/demo.swift" -o "$work/bin/demo_swift"
+
 # no file of the build is needed from here on: the package is moved away while the tests run
 mv "$package" "$package.away"
 trap 'mv "$package.away" "$package"' EXIT
@@ -51,6 +61,12 @@ echo "--- Python (ctypes)"
 python3 -I "$tests/test.py" "$work/alone/$dylib" "$work/weights.safetensors" "$work/python.mlxfn"
 echo "--- Swift"
 ./test_swift "$work/weights.safetensors" "$work/swift.mlxfn"
+
+echo "--- README.md's three programs"
+./demo_c | tee "$work/readme/out.txt"
+python3 -I "$work/readme/demo.py" | tee -a "$work/readme/out.txt"
+./demo_swift | tee -a "$work/readme/out.txt"
+test "$(grep -c '14.*32.*32.*77' "$work/readme/out.txt")" = 3
 
 echo "--- the three at once"
 ./test_c "$work/weights.safetensors" "$work/c2.mlxfn" > "$work/at-once-c.txt" 2>&1 &

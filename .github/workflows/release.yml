@@ -30,6 +30,8 @@ on:
       - tools/size_report.py
       - size-budget.toml
       - dylib/**
+      # its section on the dynamic library holds three programs that the dylib job builds and runs
+      - README.md
       - crates/mlx-rt-sys/**
       - patches/**
       - runtime/**
