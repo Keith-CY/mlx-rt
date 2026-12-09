@@ -11,7 +11,7 @@ use mlx_rt::serve::{
     Attend, Batch, BatchHandle, BatchModel, Batcher, BatcherOptions, CacheView, DiskTier, Finish, Grant, HookRow,
     LayerCache, Level, LogitsHook, MemoryBudget, Pressure, PromptShare, Request, Sampling,
 };
-use mlx_rt::{concatenate, Array, ChunkSize, Cx, Dtype, Priority, Result, Step, Worker};
+use mlx_rt::{concatenate, Array, ChunkSize, Cx, Dtype, Priority, Quantization, Result, Step, Worker};
 
 const VOCABULARY: i32 = 61;
 const DIM: i32 = 32;
@@ -556,6 +556,64 @@ fn blocks_that_leave_memory_come_back_from_the_disk() {
     assert!(cached >= 64 && cached % 8 == 0, "{cached} cached");
     drop(handle);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The blocks of [`blocks_that_leave_memory_come_back_from_the_disk`] packed in 4 bits (and the
+/// keys in 8, the values in 4): written to the files and read back as they are packed, in the
+/// same batcher and in a later one; a batcher that packs otherwise finds none of them. The
+/// model's values are a token and zeros, which 16 levels hold exactly: a group's range starts at
+/// zero and ends at the token.
+#[test]
+fn blocks_packed_in_4_bits_come_back_from_the_disk() {
+    let q = |bits| Some(Quantization::Affine { group_size: 32, bits });
+    for (label, kv, key) in [("kv4", q(4), None), ("k8v4", q(4), q(8))] {
+        let dir = Scratch::new(label);
+        let packed = || BatcherOptions { kv_quantization: kv, key_quantization: key, ..small() };
+        let tokens = prompt(70, 5);
+        let mut longer = tokens.clone();
+        longer.extend(prompt(20, 9));
+        {
+            let disk = DiskTier::open(&dir.0, 1 << 24).unwrap();
+            let (_worker, handle) = start(BatcherOptions { max_blocks: 16, disk: Some(disk.clone()), ..packed() });
+            run_together(&handle, &[(tokens.clone(), 5)]);
+            run_together(&handle, &[(prompt(100, 1), 20)]);
+            run_together(&handle, &[(prompt(100, 2), 20)]);
+            assert!(disk.len() >= 8, "{label}: {} files", disk.len());
+            let mut generation = handle.submit(Request::new(longer.clone(), 6)).unwrap();
+            let got: Vec<u32> = generation.by_ref().map(|t| t.unwrap()).collect();
+            assert_eq!(got, expected(&longer, 6, None), "{label}");
+            assert_eq!(generation.cached(), Some(64), "{label}");
+        }
+        // a block's file: 8 positions of one head of 32 features, keys and values, in 4 bits 16
+        // bytes a position and in 8 bits 32, against 128 in float32
+        let largest = dir.sizes(".block.safetensors").into_iter().max().unwrap();
+        assert!(largest < 2 * 8 * 128, "{label}: a file of {largest} bytes");
+        // a batcher that packs in 8 bits, and one that does not pack: other blocks, none found
+        for other in [BatcherOptions { kv_quantization: q(8), ..small() }, small()] {
+            let disk = DiskTier::open(&dir.0, 1 << 24).unwrap();
+            let (_worker, handle) = start(BatcherOptions { disk: Some(disk), ..other });
+            let mut generation = handle.submit(Request::new(tokens.clone(), 3)).unwrap();
+            let got: Vec<u32> = generation.by_ref().map(|t| t.unwrap()).collect();
+            assert_eq!(got, expected(&tokens, 3, None), "{label}");
+            assert_eq!(generation.cached(), Some(0), "{label}");
+        }
+        // a later batcher that packs the same way, with the same directory
+        let disk = DiskTier::open(&dir.0, 1 << 24).unwrap();
+        let (_worker, handle) = start(BatcherOptions { disk: Some(disk), ..packed() });
+        let mut generation = handle.submit(Request::new(longer.clone(), 6)).unwrap();
+        let got: Vec<u32> = generation.by_ref().map(|t| t.unwrap()).collect();
+        assert_eq!(got, expected(&longer, 6, None), "{label}");
+        let cached = generation.cached().unwrap();
+        assert!(cached >= 64 && cached % 8 == 0, "{label}: {cached} cached");
+    }
+}
+
+#[test]
+fn a_key_packing_without_a_packing_of_the_values_is_refused() {
+    let worker = Worker::spawn("batcher").unwrap();
+    let model = worker.own(|| Ok(Summing { peaked: true })).unwrap();
+    let key_quantization = Some(Quantization::Affine { group_size: 32, bits: 8 });
+    assert!(Batcher::spawn(&worker, model, BatcherOptions { key_quantization, ..small() }).is_err());
 }
 
 /// A directory of its own under the system's temporary directory, removed when dropped.

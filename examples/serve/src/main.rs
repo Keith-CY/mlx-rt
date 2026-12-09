@@ -6,8 +6,9 @@
 //!              [--max-sequences 16] [--block-size 32]
 //!              [--memory-budget <GiB>] [--prefix-cache <GiB>] [--mlx-cache steps]
 //!              [--snapshot-every 16] [--snapshot-cache <GiB>] [--step-ms 300]
-//!              [--alone-step-ms 1000] [--prompt-share even] [--together-ms 20] [--kv-bits 8]
-//!              [--kv-group-size 64] [--disk-cache <directory>] [--disk-cache-limit 16]
+//!              [--alone-step-ms 1000] [--prompt-share even] [--together-ms 20] [--kv-bits 8|4]
+//!              [--kv-group-size 64] [--key-bits 8|4] [--disk-cache <directory>]
+//!              [--disk-cache-limit 16]
 //! ```
 //!
 //! The model directory is a checkpoint in MLX's format: `config.json`, the `.safetensors` files,
@@ -40,7 +41,10 @@
 //! `--kv-bits 8` keeps the keys and values packed in 8 bits, in groups of `--kv-group-size` (64)
 //! with a scale and a bias each, as mlx-lm's `--kv-bits` does: about half the bytes of the KV
 //! cache, and answers that are no longer those of the model's own element type
-//! ([`BatcherOptions::kv_quantization`]). Off by default.
+//! ([`BatcherOptions::kv_quantization`]). `--kv-bits 4` packs them in 4 bits, about a quarter
+//! of the bytes: 16 levels per group, and answers that move much further. `--key-bits 8` with
+//! `--kv-bits 4` keeps the keys in 8 bits and the values in 4
+//! ([`BatcherOptions::key_quantization`]). Off by default.
 //!
 //! `--disk-cache <directory>` gives the prefix cache a second tier on the disk
 //! ([`BatcherOptions::disk`]): the blocks and the snapshots that leave memory (for
@@ -130,8 +134,10 @@ struct Options {
     step: ChunkSize,
     alone: Option<ChunkSize>,
     prompt_share: PromptShare,
-    /// Keys and values packed in 8 bits
+    /// Keys and values packed in 8 or 4 bits
     kv_quantization: Option<Quantization>,
+    /// The keys packed in other bits than the values
+    key_quantization: Option<Quantization>,
     together: Duration,
     /// The directory of the prefix cache's disk tier; `None` for no tier
     disk_cache: Option<PathBuf>,
@@ -178,11 +184,12 @@ fn options() -> Result<Options, Failure> {
         alone: Some(ChunkSize::Target { step: Duration::from_millis(1000), min: 128, max: 2048 }),
         prompt_share: PromptShare::default(),
         kv_quantization: None,
+        key_quantization: None,
         together: BatcherOptions::default().together,
         disk_cache: None,
         disk_cache_limit: DISK_CACHE_LIMIT,
     };
-    let (mut kv_bits, mut kv_group_size) = (None, 64);
+    let (mut kv_bits, mut key_bits, mut kv_group_size) = (None, None, 64);
     let (mut budget, mut prefix, mut mlx_cache) = (None, None, None);
     let mut args = std::env::args().skip(1);
     while let Some(flag) = args.next() {
@@ -252,8 +259,14 @@ fn options() -> Result<Options, Failure> {
             }
             "--kv-bits" => match value()?.as_str() {
                 "8" => kv_bits = Some(8),
+                "4" => kv_bits = Some(4),
                 "off" => kv_bits = None,
-                _ => return Err("--kv-bits is 8, or off".into()),
+                _ => return Err("--kv-bits is 8, 4, or off".into()),
+            },
+            "--key-bits" => match value()?.as_str() {
+                "8" => key_bits = Some(8),
+                "4" => key_bits = Some(4),
+                _ => return Err("--key-bits is 8 or 4".into()),
             },
             "--kv-group-size" => {
                 kv_group_size = value()?
@@ -274,7 +287,11 @@ fn options() -> Result<Options, Failure> {
     if parsed.model.as_os_str().is_empty() {
         return Err("--model <directory> is needed".into());
     }
+    if key_bits.is_some() && kv_bits.is_none() {
+        return Err("--key-bits needs --kv-bits".into());
+    }
     parsed.kv_quantization = kv_bits.map(|bits| Quantization::Affine { group_size: kv_group_size, bits });
+    parsed.key_quantization = key_bits.map(|bits| Quantization::Affine { group_size: kv_group_size, bits });
     parsed.memory_budget = match budget {
         Some(given) => given,
         // no budget on a device that recommends none
@@ -369,6 +386,7 @@ fn run() -> Result<(), Failure> {
             alone: options.alone,
             prompt_share: options.prompt_share,
             kv_quantization: options.kv_quantization,
+            key_quantization: options.key_quantization,
             fit_mlx_cache: options.mlx_cache_steps,
             fit_steps: options.fit_steps,
             together: options.together,

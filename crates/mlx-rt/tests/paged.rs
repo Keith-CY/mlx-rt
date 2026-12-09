@@ -222,11 +222,13 @@ struct Piece {
 /// and values at every step, and checks every token's output against attention over the
 /// sequence's keys so far.
 fn run_steps(steps: &[Vec<Piece>], sequences: usize, options: Options, bidirectional: &[Range<i32>], seed: u64) {
-    run_steps_kept(steps, sequences, options, bidirectional, seed, None, 64);
+    run_steps_kept(steps, sequences, options, bidirectional, seed, None, None, 64);
 }
 
-/// [`run_steps`] with the keys and values kept as `quantization` says, in heads of `dim`; the
-/// reference attends over the keys and values packed and unpacked.
+/// [`run_steps`] with the keys and values kept as `quantization` says (the keys as
+/// `key_quantization`, if it says), in heads of `dim`; the reference attends over the keys and
+/// values packed and unpacked.
+#[allow(clippy::too_many_arguments)]
 fn run_steps_kept(
     steps: &[Vec<Piece>],
     sequences: usize,
@@ -234,12 +236,15 @@ fn run_steps_kept(
     bidirectional: &[Range<i32>],
     seed: u64,
     quantization: Option<Quantization>,
+    key_quantization: Option<Quantization>,
     dim: i32,
 ) {
     let (heads, kv_heads, block) = (8, 2, 16);
     let layer = LayerCache::Attention { kv_heads, head_dim: dim, dtype: Dtype::Float32, window: options.window };
-    let mut cache = PagedCache::new(vec![layer], block, 64, 4).unwrap().with_quantization(quantization).unwrap();
-    let kept = |a: Array| match quantization {
+    let key_quantization = key_quantization.or(quantization);
+    let mut cache =
+        PagedCache::new(vec![layer], block, 64, 4).unwrap().with_quantizations(key_quantization, quantization).unwrap();
+    let kept = |a: Array, quantization: Option<Quantization>| match quantization {
         None => a,
         Some(q) => {
             let (packed, scales, biases) = quantize(&a, q).unwrap();
@@ -295,7 +300,7 @@ fn run_steps_kept(
             let s = piece.sequence;
             let range = span.start as i32..(span.start + span.len) as i32;
             let (new_k, new_v) = (k.range(0, range.clone()).unwrap(), v.range(0, range.clone()).unwrap());
-            let (new_k, new_v) = (kept(new_k), kept(new_v));
+            let (new_k, new_v) = (kept(new_k, key_quantization), kept(new_v, quantization));
             let (new_k, new_v) = (new_k.transpose_axes(&[1, 0, 2]).unwrap(), new_v.transpose_axes(&[1, 0, 2]).unwrap());
             keys[s] = Some(match &keys[s] {
                 Some(before) => concatenate(&[before, &new_k], 1).unwrap(),
@@ -357,9 +362,9 @@ fn attend_with_bidirectional_spans() {
 fn attend_over_keys_and_values_packed_in_8_bits() {
     let q8 = |group_size| Some(Quantization::Affine { group_size, bits: 8 });
     // heads of 128: decoding sequences through the paged kernel; of 64, gathered and unpacked
-    run_steps_kept(&mixed_steps(), 3, Options::default(), &[], 6000, q8(64), 128);
-    run_steps_kept(&mixed_steps(), 3, Options::default(), &[], 6100, q8(32), 128);
-    run_steps_kept(&mixed_steps(), 3, Options::default(), &[], 6200, q8(64), 64);
+    run_steps_kept(&mixed_steps(), 3, Options::default(), &[], 6000, q8(64), None, 128);
+    run_steps_kept(&mixed_steps(), 3, Options::default(), &[], 6100, q8(32), None, 128);
+    run_steps_kept(&mixed_steps(), 3, Options::default(), &[], 6200, q8(64), None, 64);
     run_steps_kept(
         &mixed_steps(),
         3,
@@ -367,34 +372,65 @@ fn attend_over_keys_and_values_packed_in_8_bits() {
         &[],
         6300,
         q8(128),
+        None,
         128,
     );
 }
 
+/// Every output within 2e-5 of attention written out in float32 over the keys and values as 4
+/// bits round them: what packing in 4 bits changes is the rounding alone, which
+/// `what_4_bits_round_away_is_bounded` bounds.
 #[test]
-fn the_paged_kernel_reads_keys_packed_in_8_bits() {
-    let (block, dim, heads, kv_heads) = (32, 256, 16, 4);
+fn attend_over_keys_and_values_packed_in_4_bits() {
+    let q = |group_size, bits| Some(Quantization::Affine { group_size, bits });
+    // heads of 128 (a lane's features are half a word) and of 256 (a word): decoding sequences
+    // through the paged kernel; of 64, gathered and unpacked
+    run_steps_kept(&mixed_steps(), 3, Options::default(), &[], 7000, q(64, 4), None, 128);
+    run_steps_kept(&mixed_steps(), 3, Options::default(), &[], 7100, q(32, 4), None, 256);
+    run_steps_kept(&mixed_steps(), 3, Options::default(), &[], 7200, q(64, 4), None, 64);
+    run_steps_kept(
+        &mixed_steps(),
+        3,
+        Options { window: Some(20), sinks: true, ..Options::default() },
+        &[],
+        7300,
+        q(128, 4),
+        None,
+        128,
+    );
+    run_steps_kept(&mixed_steps(), 3, Options { cap: Some(3.0), ..Options::default() }, &[], 7400, q(64, 4), None, 256);
+    // the keys in 8 bits and the values in 4, and the other way round; gathered too
+    run_steps_kept(&mixed_steps(), 3, Options::default(), &[], 7500, q(64, 4), q(64, 8), 128);
+    run_steps_kept(&mixed_steps(), 3, Options::default(), &[], 7600, q(32, 8), q(32, 4), 256);
+    run_steps_kept(&mixed_steps(), 3, Options::default(), &[], 7700, q(32, 4), q(32, 8), 64);
+}
+
+/// The paged kernel over pools packed in `key_bits` and `value_bits` against the same kernel
+/// over the same pools unpacked by MLX, in bfloat16: within 2e-2.
+fn kernel_reads_packed(dim: i32, group_size: i32, key_bits: i32, value_bits: i32, seed: u64) {
+    let (block, heads, kv_heads) = (32, 16, 4);
     let lengths: &[i32] = &[1, 33, 700, 2100];
-    let scheme = Quantization::Affine { group_size: 64, bits: 8 };
-    let laid = lay_out(lengths, kv_heads, block, dim, Dtype::Bfloat16, 77);
+    let key_scheme = Quantization::Affine { group_size, bits: key_bits };
+    let value_scheme = Quantization::Affine { group_size, bits: value_bits };
+    let laid = lay_out(lengths, kv_heads, block, dim, Dtype::Bfloat16, seed);
     // NaN cannot be packed: the padding and the unused blocks become zeros, which nothing reads
     let clean = |pool: &Array| where_(&pool.isnan().unwrap(), &Array::scalar(0.0f32).unwrap(), pool).unwrap();
-    let (kq, ks, kb) = quantize(&clean(&laid.key_pool).astype(Dtype::Bfloat16).unwrap(), scheme).unwrap();
-    let (vq, vs, vb) = quantize(&clean(&laid.value_pool).astype(Dtype::Bfloat16).unwrap(), scheme).unwrap();
+    let (kq, ks, kb) = quantize(&clean(&laid.key_pool).astype(Dtype::Bfloat16).unwrap(), key_scheme).unwrap();
+    let (vq, vs, vb) = quantize(&clean(&laid.value_pool).astype(Dtype::Bfloat16).unwrap(), value_scheme).unwrap();
     let (kb, vb) = (kb.unwrap(), vb.unwrap());
     let rows = lengths.len() as i32;
     let queries = random(&[rows, heads, dim], 3).astype(Dtype::Bfloat16).unwrap();
     let scale = 1.0 / (dim as f32).sqrt();
     let lengths_array = Array::from_i32(lengths, &[rows]).unwrap();
     // the reference reads the same keys unpacked, laid out by the same tables
-    let unpacked_k = dequantize(&kq, &ks, Some(&kb), scheme).unwrap();
-    let unpacked_v = dequantize(&vq, &vs, Some(&vb), scheme).unwrap();
+    let unpacked_k = dequantize(&kq, &ks, Some(&kb), key_scheme).unwrap();
+    let unpacked_v = dequantize(&vq, &vs, Some(&vb), value_scheme).unwrap();
     for partitions in [Some(1), Some(3), None] {
         let options = PagedOptions { scale, window: None, soft_cap: None, sinks: None, partitions, query_group: None };
         let got = paged_attention_kv(
             &queries,
-            PagedKv::Packed { packed: &kq, scales: &ks, biases: &kb, group_size: 64 },
-            PagedKv::Packed { packed: &vq, scales: &vs, biases: &vb, group_size: 64 },
+            PagedKv::Packed { packed: &kq, scales: &ks, biases: &kb, group_size, bits: key_bits },
+            PagedKv::Packed { packed: &vq, scales: &vs, biases: &vb, group_size, bits: value_bits },
             &laid.tables,
             &lengths_array,
             2100,
@@ -406,7 +442,130 @@ fn the_paged_kernel_reads_keys_packed_in_8_bits() {
         assert_eq!(got.shape(), vec![rows, heads, dim]);
         assert_eq!(got.dtype(), Some(Dtype::Bfloat16));
         let error = worst(&got, &expected);
-        assert!(error <= 2e-2, "{partitions:?} partitions: off by {error}");
+        assert!(
+            error <= 2e-2,
+            "heads of {dim} in groups of {group_size}, keys in {key_bits} bits and values in {value_bits}, \
+             {partitions:?} partitions: off by {error}"
+        );
+    }
+}
+
+#[test]
+fn the_paged_kernel_reads_keys_packed_in_8_bits() {
+    kernel_reads_packed(256, 64, 8, 8, 77);
+}
+
+#[test]
+fn the_paged_kernel_reads_keys_packed_in_4_bits() {
+    // a lane's features: half a word, a word, two words
+    kernel_reads_packed(128, 32, 4, 4, 78);
+    kernel_reads_packed(128, 64, 4, 4, 79);
+    kernel_reads_packed(256, 64, 4, 4, 80);
+    kernel_reads_packed(512, 128, 4, 4, 81);
+    // the keys in other bits than the values
+    kernel_reads_packed(256, 64, 8, 4, 82);
+    kernel_reads_packed(128, 32, 4, 8, 83);
+}
+
+#[test]
+fn what_the_paged_kernel_does_not_read_packed_is_refused() {
+    use mlx_rt::serve::{paged_supports_packed, paged_supports_packed_bits};
+    for dim in [128, 256, 512] {
+        assert!(paged_supports_packed(dim, 64), "heads of {dim}");
+        assert!(paged_supports_packed_bits(dim, 64, 8) && paged_supports_packed_bits(dim, 64, 4), "heads of {dim}");
+    }
+    assert!(!paged_supports_packed_bits(64, 32, 4) && !paged_supports_packed_bits(384, 128, 4));
+    assert!(!paged_supports_packed_bits(256, 64, 2) && !paged_supports_packed_bits(256, 48, 4));
+    let pool = |last: i32, dtype: Dtype| Array::zeros(&[2, 1, 32, last], dtype).unwrap();
+    let (tables, lengths) = (Array::from_i32(&[0], &[1, 1]).unwrap(), Array::from_i32(&[5], &[1]).unwrap());
+    let options =
+        PagedOptions { scale: 1.0, window: None, soft_cap: None, sinks: None, partitions: None, query_group: None };
+    // heads of 128 in groups of 64: elements in 4 and in 8 bits, two scales
+    let (packed4, packed8, scales) = (pool(16, Dtype::Uint32), pool(32, Dtype::Uint32), pool(2, Dtype::Float32));
+    let queries = random(&[1, 1, 128], 1);
+    let kv = |packed, group_size, bits| PagedKv::Packed { packed, scales: &scales, biases: &scales, group_size, bits };
+    let run = |keys, values| paged_attention_kv(&queries, keys, values, &tables, &lengths, 5, &options);
+    assert!(run(kv(&packed4, 64, 4), kv(&packed4, 64, 4)).is_ok());
+    assert!(run(kv(&packed8, 64, 8), kv(&packed4, 64, 4)).is_ok());
+    // other group sizes, bits the kernel has no reading for, keys packed beside plain values
+    assert!(run(kv(&packed4, 64, 4), kv(&packed4, 32, 4)).is_err());
+    assert!(run(kv(&packed4, 64, 2), kv(&packed4, 64, 4)).is_err());
+    let plain = pool(128, Dtype::Float32);
+    assert!(run(kv(&packed4, 64, 4), PagedKv::Plain(&plain)).is_err());
+    // heads of 64: not through the kernel, in either width
+    let (packed, scales64) = (pool(8, Dtype::Uint32), pool(1, Dtype::Float32));
+    let kv64 = PagedKv::Packed { packed: &packed, scales: &scales64, biases: &scales64, group_size: 64, bits: 4 };
+    assert!(paged_attention_kv(&random(&[1, 1, 64], 2), kv64, kv64, &tables, &lengths, 5, &options).is_err());
+}
+
+/// What MLX's affine packing rounds away, for the cache as it stores a step's keys and values:
+/// the 2^bits levels of a group are a scale apart, one of them is zero, and they start at the
+/// end of the group's range that is further from zero. An element is therefore within half a
+/// scale of what was written, or, at the other end of the range where the levels can stop short
+/// of it, within what they stop short by, which is at most one scale.
+#[test]
+fn what_4_bits_round_away_is_bounded() {
+    let (kv_heads, block, dim, tokens) = (2, 16, 128, 40);
+    for (bits, group_size, seed) in [(4, 32, 1u64), (4, 64, 2), (4, 128, 3), (8, 64, 4)] {
+        let scheme = Quantization::Affine { group_size, bits };
+        let layer = LayerCache::Attention { kv_heads, head_dim: dim, dtype: Dtype::Float32, window: None };
+        let mut cache = PagedCache::new(vec![layer], block, 4, 1).unwrap().with_quantization(Some(scheme)).unwrap();
+        let table: Vec<u32> = (0..3).map(|_| cache.allocate().unwrap()).collect();
+        let ids = vec![0u32; tokens as usize];
+        let mut batch = Batch::new(block);
+        batch
+            .push(BatchSequence {
+                tokens: &ids,
+                position: 0,
+                table: &table,
+                slot: 0,
+                fresh: false,
+                sample: true,
+                bidirectional: &[],
+            })
+            .unwrap();
+        // keys of every size and sign: a group's range on both sides of zero, on one, and far from it
+        let spread = random(&[tokens, kv_heads, 1], 50 + seed).mul_scalar(3.0).unwrap();
+        let k = random(&[tokens, kv_heads, dim], 60 + seed).add(&spread).unwrap();
+        let v = random(&[tokens, kv_heads, dim], 70 + seed).mul(&spread).unwrap();
+        let q = random(&[tokens, 4, dim], 80 + seed);
+        cache.view(&batch).unwrap().attend(0, &q, &k, &v, &Attend::new(0.1)).unwrap();
+        let levels = ((1 << bits) - 1) as f32;
+        for (written, pools) in [(&k, 0), (&v, 3)] {
+            // the first two blocks of the sequence, whole: positions 0 to 31
+            let blocks = cache.read_blocks(&table[..2]).unwrap();
+            let (packed, scales, biases) = (&blocks[pools], &blocks[pools + 1], &blocks[pools + 2]);
+            assert_eq!(packed.shape(), vec![2, kv_heads, block, dim * bits / 32]);
+            let stored = dequantize(packed, scales, Some(biases), scheme).unwrap();
+            // [blocks, kv_heads, block, dim] to [positions, kv_heads, groups, group]
+            let groups = dim / group_size;
+            let by_group = |a: &Array, last: i32| {
+                a.transpose_axes(&[0, 2, 1, 3]).unwrap().reshape(&[2 * block, kv_heads, groups, last]).unwrap()
+            };
+            let stored = by_group(&stored, group_size).to_vec_f32().unwrap();
+            let scales = by_group(scales, 1).to_vec_f32().unwrap();
+            let written = written.range(0, 0..2 * block).unwrap().to_vec_f32().unwrap();
+            let mut worst_in_scales = 0.0f32;
+            for (group, (stored, written)) in
+                stored.chunks(group_size as usize).zip(written.chunks(group_size as usize)).enumerate()
+            {
+                let scale = scales[group].abs();
+                let low = written.iter().copied().fold(f32::INFINITY, f32::min);
+                let high = written.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                let short = (high - low - levels * scale).max(0.0);
+                let allowed = (scale / 2.0).max(short) + 1e-5 * (1.0 + high.abs().max(low.abs()));
+                for (a, b) in stored.iter().zip(written) {
+                    let error = (a - b).abs();
+                    assert!(
+                        error <= allowed,
+                        "{bits} bits in groups of {group_size}, group {group}: {b} stored as {a}, a scale of {scale}, \
+                         a range of {low} to {high}"
+                    );
+                    worst_in_scales = worst_in_scales.max(error / scale);
+                }
+            }
+            assert!(worst_in_scales <= 1.1, "{bits} bits in groups of {group_size}: off by {worst_in_scales} scales");
+        }
     }
 }
 
@@ -434,8 +593,58 @@ fn packed_blocks_take_about_half_the_bytes_and_are_read_and_written_whole() {
     for (a, b) in packed.read_block(1).unwrap().iter().zip(&written) {
         assert_eq!(worst(a, b), 0.0);
     }
-    let bad = Quantization::Affine { group_size: 64, bits: 4 };
+    let bad = Quantization::Affine { group_size: 64, bits: 2 };
     assert!(PagedCache::new(vec![LayerCache::None], 32, 4, 1).unwrap().with_quantization(Some(bad)).is_err());
+}
+
+#[test]
+fn blocks_packed_in_4_bits_take_about_a_quarter_of_the_bytes_and_are_read_and_written_whole() {
+    let layer = LayerCache::Attention { kv_heads: 4, head_dim: 256, dtype: Dtype::Bfloat16, window: None };
+    let made = || PagedCache::new(vec![layer.clone()], 32, 4, 1).unwrap();
+    let q = |group_size, bits| Some(Quantization::Affine { group_size, bits });
+    let mut packed = made().with_quantization(q(64, 4)).unwrap();
+    // 128 bytes of elements and four scales and biases of two bytes, against 512 bytes
+    assert_eq!(packed.bytes_per_block(), 2 * 4 * 32 * (128 + 2 * 4 * 2));
+    assert_eq!((packed.quantization(), packed.key_quantization()), (q(64, 4), q(64, 4)));
+    assert_eq!(made().with_quantization(q(32, 4)).unwrap().bytes_per_block(), 2 * 4 * 32 * (128 + 2 * 8 * 2));
+    let block = packed.read_block(2).unwrap();
+    assert_eq!(block.len(), 6);
+    assert_eq!(block[0].shape(), vec![4, 32, 32]);
+    assert_eq!(block[0].dtype(), Some(Dtype::Uint32));
+    assert_eq!(block[1].shape(), vec![4, 32, 4]);
+    let written: Vec<Array> = block
+        .iter()
+        .enumerate()
+        .map(|(i, a)| a.add(&Array::scalar(i as u32 + 1).unwrap().astype(a.dtype().unwrap()).unwrap()).unwrap())
+        .collect();
+    packed.write_block(1, &written).unwrap();
+    packed.grow(6).unwrap();
+    for (a, b) in packed.read_block(1).unwrap().iter().zip(&written) {
+        assert_eq!(worst(a, b), 0.0);
+    }
+    // several blocks at once, as the disk tier is lent them and gives them back
+    let lent = packed.read_blocks(&[1, 3]).unwrap();
+    assert_eq!(lent[0].shape(), vec![2, 4, 32, 32]);
+    let back: Vec<Array> = lent.iter().map(|a| a.at(0, 0).unwrap()).collect();
+    packed.write_blocks(&[5], &[back]).unwrap();
+    for (a, b) in packed.read_block(5).unwrap().iter().zip(&written) {
+        assert_eq!(worst(a, b), 0.0);
+    }
+    // a block packed in 8 bits is not one of this cache's
+    let other = made().with_quantization(q(64, 8)).unwrap().read_block(0).unwrap();
+    assert!(packed.write_blocks(&[2], &[other]).is_err());
+
+    // the keys in 8 bits and the values in 4
+    let mixed = made().with_quantizations(q(64, 8), q(64, 4)).unwrap();
+    assert_eq!(mixed.bytes_per_block(), 4 * 32 * ((256 + 2 * 4 * 2) + (128 + 2 * 4 * 2)));
+    assert_eq!((mixed.quantization(), mixed.key_quantization()), (q(64, 4), q(64, 8)));
+    let block = mixed.read_block(0).unwrap();
+    assert_eq!((block[0].shape(), block[3].shape()), (vec![4, 32, 64], vec![4, 32, 32]));
+    // one group size for both, and both packed or neither
+    assert!(made().with_quantizations(q(32, 8), q(64, 4)).is_err());
+    assert!(made().with_quantizations(None, q(64, 4)).is_err());
+    assert!(made().with_quantizations(q(64, 4), None).is_err());
+    assert!(made().with_quantization(Some(Quantization::Mxfp4)).is_err());
 }
 
 #[test]

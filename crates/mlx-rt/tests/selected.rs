@@ -238,6 +238,14 @@ fn selected_attention_over_keys_and_values_packed_in_8_bits() {
 }
 
 #[test]
+fn selected_attention_over_keys_and_values_packed_in_4_bits() {
+    let packed = Some(Quantization::Affine { group_size: 32, bits: 4 });
+    for read in READS {
+        run_steps(&mixed_steps(), How::Selected(12, read), packed, 2400);
+    }
+}
+
+#[test]
 fn a_long_chunk_gathers_its_rows_in_pieces() {
     // 512 queries of 300 rows of 2 heads of 64: more than one call's worth of gathered keys
     let (heads, kv_heads, block, dim, count, width) = (4, 2, 32, 64, 512, 300);

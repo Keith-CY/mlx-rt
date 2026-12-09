@@ -137,12 +137,23 @@ const LOAD_PLAIN: &str = r#"
         }
 "#;
 
-/// A key and a value of the lane's features, packed in 8 bits, four to a word with the first in
-/// the lowest bits, with a scale and a bias per group of `GS` features: `scale * q + bias`, as
-/// MLX's affine quantization packs them. A lane's features are in one group.
+/// A key and a value of the lane's features, packed in `KB` and `VB` bits (8 or 4), four or eight
+/// to a word with the first in the lowest bits, with a scale and a bias per group of `GS`
+/// features: `scale * q + bias`, as MLX's affine quantization packs them. A lane's features are in
+/// one group, and either fill whole words or are a part of one word (a head of 128 features in 4
+/// bits: a lane's four are half a word).
 const LOAD_PACKED: &str = r#"
+        constexpr int KPW = 32 / KB;
+        constexpr int VPW = 32 / VB;
+        // the lane's elements in one word, and the words it reads
+        constexpr int KN = VPT < KPW ? VPT : KPW;
+        constexpr int VN = VPT < VPW ? VPT : VPW;
         const size_t row_at = (size_t(block) * kv_heads + kvh) * BS + (j % BS);
-        const size_t word_at = row_at * (HD / 4) + lane * (VPT / 4);
+        const size_t key_at = row_at * (HD / KPW) + (lane * VPT) / KPW;
+        const size_t value_at = row_at * (HD / VPW) + (lane * VPT) / VPW;
+        // where the lane's elements start in its word: 0 when they fill whole words
+        const uint key_shift = KB * ((lane * VPT) % KPW);
+        const uint value_shift = VB * ((lane * VPT) % VPW);
         const size_t group_at = row_at * (HD / GS) + (lane * VPT) / GS;
         const float ks = float(key_scales[group_at]);
         const float kb = float(key_biases[group_at]);
@@ -150,12 +161,16 @@ const LOAD_PACKED: &str = r#"
         const float vb = float(value_biases[group_at]);
         float k[VPT];
         float v[VPT];
-        for (int w = 0; w < VPT / 4; w++) {
-            const uint kw = keys[word_at + w];
-            const uint vw = values[word_at + w];
-            for (int b = 0; b < 4; b++) {
-                k[w * 4 + b] = ks * float((kw >> (8 * b)) & 0xffu) + kb;
-                v[w * 4 + b] = vs * float((vw >> (8 * b)) & 0xffu) + vb;
+        for (int w = 0; w < VPT / KN; w++) {
+            const uint kw = keys[key_at + w] >> key_shift;
+            for (int b = 0; b < KN; b++) {
+                k[w * KN + b] = ks * float((kw >> (KB * b)) & ((1u << KB) - 1u)) + kb;
+            }
+        }
+        for (int w = 0; w < VPT / VN; w++) {
+            const uint vw = values[value_at + w] >> value_shift;
+            for (int b = 0; b < VN; b++) {
+                v[w * VN + b] = vs * float((vw >> (VB * b)) & ((1u << VB) - 1u)) + vb;
             }
         }
 "#;
@@ -215,7 +230,7 @@ fn kernel(packed: bool) -> Result<&'static MetalKernel> {
         }),
         true => PACKED.get_or_init(|| {
             MetalKernel::new(&KernelSource::new(
-                "mlx_rt_paged_decode_q8",
+                "mlx_rt_paged_decode_packed",
                 &[
                     "queries",
                     "keys",
@@ -242,11 +257,12 @@ fn kernel(packed: bool) -> Result<&'static MetalKernel> {
 pub enum PagedKv<'a> {
     /// `[blocks, kv_heads, block_size, head_dim]` in a floating-point type
     Plain(&'a Array),
-    /// Packed in 8 bits with MLX's affine quantization along the head's features ([`quantize`](crate::quantize)
-    /// with `Quantization::Affine { group_size, bits: 8 }`): `packed` `[blocks, kv_heads,
-    /// block_size, head_dim / 4]` uint32, `scales` and `biases` `[blocks, kv_heads, block_size,
-    /// head_dim / group_size]` in a floating-point type, which is the type of the result
-    Packed { packed: &'a Array, scales: &'a Array, biases: &'a Array, group_size: i32 },
+    /// Packed in 8 or 4 bits with MLX's affine quantization along the head's features
+    /// ([`quantize`](crate::quantize) with `Quantization::Affine { group_size, bits }`): `packed`
+    /// `[blocks, kv_heads, block_size, head_dim * bits / 32]` uint32, `scales` and `biases`
+    /// `[blocks, kv_heads, block_size, head_dim / group_size]` in a floating-point type, which is
+    /// the type of the result
+    Packed { packed: &'a Array, scales: &'a Array, biases: &'a Array, group_size: i32, bits: i32 },
 }
 
 impl PagedKv<'_> {
@@ -254,10 +270,10 @@ impl PagedKv<'_> {
     pub(crate) fn shape(&self) -> Vec<i32> {
         match self {
             PagedKv::Plain(pool) => pool.shape(),
-            PagedKv::Packed { packed, .. } => {
+            PagedKv::Packed { packed, bits, .. } => {
                 let mut shape = packed.shape();
                 if let Some(last) = shape.last_mut() {
-                    *last *= 4;
+                    *last = *last * 32 / (*bits).max(1);
                 }
                 shape
             }
@@ -276,12 +292,25 @@ impl PagedKv<'_> {
 /// `group_size` for a head of this size: a multiple of 128, which the group size divides, with
 /// the group size a multiple of the features a lane reads (`head_dim / 32`).
 pub fn supports_packed(head_dim: i32, group_size: i32) -> bool {
+    supports_packed_bits(head_dim, group_size, 8)
+}
+
+/// [`supports_packed`] for keys or values packed in `bits` bits, 8 or 4: heads of 128, 256 and
+/// 512 features. A word holds four features in 8 bits and eight in 4, and a lane's features are
+/// whole words or a part of one (the four of a head of 128, in 4 bits, are half a word).
+pub fn supports_packed_bits(head_dim: i32, group_size: i32, bits: i32) -> bool {
     let per_lane = head_dim / 32;
+    let per_word = match bits {
+        8 => 4,
+        4 => 8,
+        _ => return false,
+    };
     supports(head_dim)
         && head_dim % 128 == 0
         && group_size > 0
         && head_dim % group_size == 0
         && group_size % per_lane == 0
+        && (per_lane % per_word == 0 || per_word % per_lane == 0)
 }
 
 /// The options of [`paged_attention`].
@@ -349,9 +378,10 @@ pub fn paged_attention(
     paged_attention_kv(queries, PagedKv::Plain(keys), PagedKv::Plain(values), tables, lengths, longest, options)
 }
 
-/// [`paged_attention`] over keys and values kept plain or packed in 8 bits ([`PagedKv`]). Packed,
-/// each key and value is unpacked as it is read, in float32, and the result has the element type
-/// of the scales. Keys and values are both plain or both packed with one group size.
+/// [`paged_attention`] over keys and values kept plain or packed in 8 or 4 bits ([`PagedKv`]).
+/// Packed, each key and value is unpacked as it is read, in float32, and the result has the
+/// element type of the scales. Keys and values are both plain or both packed with one group size;
+/// the keys may be packed in other bits than the values.
 pub fn paged_attention_kv(
     queries: &Array,
     keys: PagedKv<'_>,
@@ -370,15 +400,27 @@ pub fn paged_attention_kv(
     if !supports(head_dim) {
         return Err(Error::new(format!("paged attention: a head of {head_dim} features is not a multiple of 32")));
     }
-    let group_size = match (keys, values) {
+    let packing = match (keys, values) {
         (PagedKv::Plain(_), PagedKv::Plain(_)) => None,
-        (PagedKv::Packed { group_size: a, .. }, PagedKv::Packed { group_size: b, .. }) if a == b => Some(a),
+        (
+            PagedKv::Packed { group_size: a, bits: key_bits, .. },
+            PagedKv::Packed { group_size: b, bits: value_bits, .. },
+        ) if a == b => Some((a, key_bits, value_bits)),
         _ => return Err(Error::new("paged attention: keys and values kept in different ways")),
     };
-    if let Some(group_size) = group_size {
-        if !supports_packed(head_dim, group_size) {
+    if let Some((group_size, key_bits, value_bits)) = packing {
+        for bits in [key_bits, value_bits] {
+            if !supports_packed_bits(head_dim, group_size, bits) {
+                return Err(Error::new(format!(
+                    "paged attention: keys or values of {head_dim} features packed in {bits} bits in groups of \
+                     {group_size}"
+                )));
+            }
+        }
+        let values = values.shape();
+        if values != pool {
             return Err(Error::new(format!(
-                "paged attention: keys of {head_dim} features packed in groups of {group_size}"
+                "paged attention: keys of a pool {pool:?} and values of a pool {values:?}"
             )));
         }
     }
@@ -413,8 +455,10 @@ pub fn paged_attention_kv(
         ("BN", TemplateArg::Int(simdgroups)),
         ("OT", TemplateArg::Dtype(if direct { dtype } else { Dtype::Float32 })),
     ];
-    if let Some(group_size) = group_size {
+    if let Some((group_size, key_bits, value_bits)) = packing {
         template.push(("GS", TemplateArg::Int(group_size)));
+        template.push(("KB", TemplateArg::Int(key_bits)));
+        template.push(("VB", TemplateArg::Int(value_bits)));
     }
     let launch = Launch {
         grid: [32 * simdgroups, threadgroups, parts],

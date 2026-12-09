@@ -1,0 +1,267 @@
+{
+ "answers": {
+  "mlx-lm-kv4": [
+   "The sky appears blue primarily due to a phenomenon called **Rayleigh scattering**.\n\nHere is how the process works:\n\n1.  **Sunlight Composition**:",
+   "The tide rolls in with silver grace,\nTo wash the shore and claim its place.\nA deep blue breath, a endless sigh,\nBeneath",
+   "To calculate $17 \\times 23$, we can use the **distributive property** of multiplication. This method breaks down one of the numbers"
+  ],
+  "serve-kv4": [
+   "The sky appears blue primarily due to a phenomenon called **Rayleigh scattering**.\n\nHere is how the process works:\n\n1.  **Sunlight Composition**:",
+   "The tide rolls in with silver grace,\nTo wash the shore and claim its place.\nA endless blue, a deep embrace,\nWhere time and t",
+   "To calculate $17 \\times 23$ step by step, we can use the **distributive property** of multiplication. This method breaks down"
+  ],
+  "serve-kv4-g32": [
+   "The sky appears blue primarily due to a phenomenon called **Rayleigh scattering**.\n\nHere is how the process works:\n\n1.  **Sunlight Composition**:",
+   "The tide rolls in with silver grace,\nTo wash the shore and claim its place.\nA deep blue breath, a endless song,\nWhere drifting clouds",
+   "To calculate $17 \\times 23$ step by step, we can use the **distributive property** of multiplication. This method breaks down"
+  ],
+  "serve-k8v4": [
+   "The sky appears blue primarily due to a phenomenon called **Rayleigh scattering**.\n\nHere is how the process works:\n\n1.  **Sunlight Composition**:",
+   "The horizon bleeds in shades of blue,\nWhere sky and water meet and two\nBecome one endless, rolling sheet,\nA silent, shifting, living",
+   "To calculate $17 \\times 23$ step by step, we can use the **distributive property** of multiplication. This method breaks down"
+  ]
+ },
+ "prompt_tokens": {
+  "mlx-lm-kv4": [
+   18,
+   20,
+   27
+  ],
+  "serve-kv4": [
+   18,
+   20,
+   27
+  ],
+  "serve-kv4-g32": [
+   18,
+   20,
+   27
+  ],
+  "serve-k8v4": [
+   18,
+   20,
+   27
+  ]
+ },
+ "equal": {
+  "mlx-lm-kv4": true,
+  "serve-kv4": false,
+  "serve-kv4-g32": false,
+  "serve-k8v4": false
+ },
+ "parted": {
+  "serve-kv4": [
+   null,
+   {
+    "token": 20,
+    "reference": [
+     " deep",
+     -1.375
+    ],
+    "other": [
+     " endless",
+     -1.5
+    ],
+    "difference": 0.125,
+    "candidates": [
+     [
+      " deep",
+      -1.375
+     ],
+     [
+      " endless",
+      -1.5
+     ],
+     [
+      " vast",
+      -2.125
+     ],
+     [
+      " breath",
+      -2.75
+     ],
+     [
+      " breathing",
+      -3.0625
+     ]
+    ]
+   },
+   {
+    "token": 10,
+    "reference": [
+     "$,",
+     -0.5
+    ],
+    "other": [
+     "$",
+     -0.875
+    ],
+    "difference": 0.375,
+    "candidates": [
+     [
+      "$,",
+      -0.5
+     ],
+     [
+      "$",
+      -0.875
+     ],
+     [
+      "$.",
+      -12.5625
+     ],
+     [
+      "$:",
+      -12.625
+     ],
+     [
+      "$$",
+      -13.5625
+     ]
+    ]
+   }
+  ],
+  "serve-kv4-g32": [
+   null,
+   {
+    "token": 26,
+    "reference": [
+     " sigh",
+     -1.125
+    ],
+    "other": [
+     " song",
+     -1.25
+    ],
+    "difference": 0.125,
+    "candidates": [
+     [
+      " sigh",
+      -1.125
+     ],
+     [
+      " song",
+      -1.25
+     ],
+     [
+      " sweep",
+      -2.75
+     ],
+     [
+      " sound",
+      -3.5
+     ],
+     [
+      " hum",
+      -3.75
+     ]
+    ]
+   },
+   {
+    "token": 10,
+    "reference": [
+     "$,",
+     -0.5
+    ],
+    "other": [
+     "$",
+     -0.875
+    ],
+    "difference": 0.375,
+    "candidates": [
+     [
+      "$,",
+      -0.5
+     ],
+     [
+      "$",
+      -0.875
+     ],
+     [
+      "$.",
+      -12.5625
+     ],
+     [
+      "$:",
+      -12.625
+     ],
+     [
+      "$$",
+      -13.5625
+     ]
+    ]
+   }
+  ],
+  "serve-k8v4": [
+   null,
+   {
+    "token": 1,
+    "reference": [
+     " tide",
+     -1.125
+    ],
+    "other": [
+     " horizon",
+     -1.25
+    ],
+    "difference": 0.125,
+    "candidates": [
+     [
+      " tide",
+      -1.125
+     ],
+     [
+      " horizon",
+      -1.25
+     ],
+     [
+      " ocean",
+      -2.375
+     ],
+     [
+      " blue",
+      -3.375
+     ],
+     [
+      " waves",
+      -3.375
+     ]
+    ]
+   },
+   {
+    "token": 10,
+    "reference": [
+     "$,",
+     -0.5
+    ],
+    "other": [
+     "$",
+     -0.875
+    ],
+    "difference": 0.375,
+    "candidates": [
+     [
+      "$,",
+      -0.5
+     ],
+     [
+      "$",
+      -0.875
+     ],
+     [
+      "$.",
+      -12.5625
+     ],
+     [
+      "$:",
+      -12.625
+     ],
+     [
+      "$$",
+      -13.5625
+     ]
+    ]
+   }
+  ]
+ }
+}
