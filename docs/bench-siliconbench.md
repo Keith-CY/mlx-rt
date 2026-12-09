@@ -1,0 +1,133 @@
+# The reference server under SiliconBench
+
+[SiliconBench](https://github.com/WindChimeRan/SiliconBench) (arXiv
+[2609.19169](https://arxiv.org/abs/2609.19169)) is a public benchmark of local serving engines on
+Apple silicon: speed, memory and fidelity. Its speed part drives any OpenAI-compatible server with
+one script, `scripts/benchmark.py`, that knows nothing about the server. This page is about
+`examples/serve` (`mlx-rt-serve`) as one engine under that script, unmodified, beside mlx-lm's
+server, which the benchmark supports: what did not work, what was changed, whether the answers are
+the same, and the numbers. It is not a submission to the benchmark and not one of its results.
+
+Everything here is the benchmark at commit `58cc538` and the prompt files it pins on the Hub
+(`windchimeran/SiliconBench` at `3e9fa20`).
+
+## What the benchmark does
+
+Read from `scripts/benchmark.py`, `scripts/run_all_apple.sh`, `scripts/config.sh` and
+`scripts/serve_mlx_lm.sh`:
+
+- Two splits of 100 requests each. `chat`: one user message, 25 to 3,480 prompt tokens for this
+  model (median 499), an output cap of 64 or 256 tokens. `agent`: recorded agent conversations (a
+  system message that describes tools in words, user turns, 484 assistant messages with
+  `tool_calls`, 511 `tool` messages), 330 to 10,087 prompt tokens (median 3,791; 461,760 in all),
+  an output cap of 256.
+- One request is `POST /v1/chat/completions` with `model`, `messages`, `max_tokens`,
+  `temperature: 0.0`, `stream: true`, `stream_options: {"include_usage": true}` and
+  `chat_template_kwargs: {"enable_thinking": false}`. No `tools`, no `tool_choice`, no `stop`, no
+  `Authorization` header.
+- Per level: 3 warm-up requests one after another (the first three prompts), then the 100
+  requests in a closed loop at a fixed concurrency. Levels 1, 8 and 16, each against a freshly
+  started server, which is stopped afterwards with SIGTERM (and SIGKILL after 5 s).
+- The server is ready when `GET /v1/models` answers. Without `--model`, the script sends the
+  first id of that list as the request's `model`.
+- What it reads of the stream: `data:` lines until `[DONE]`; `usage.prompt_tokens` and
+  `usage.completion_tokens` from any chunk; `choices[0].finish_reason`; `choices[0].delta.content`
+  and `delta.reasoning_content` or `delta.reasoning`. A chunk counts when one of those three texts
+  is not empty; the first such chunk is the time to first token. A request with no such chunk is a
+  failure ("silent failure"), as is one with at most one and a finish reason other than `stop`.
+  A client-side limit of 300 s per request.
+- What it reports: time to first token (average, median, 99th percentile), the decode rate of a
+  request (tokens after the first over the time after the first; "throughput"), output tokens of
+  the level over its wall time ("output"), the time between tokens, latency, failures.
+
+The longest prompt of the pinned files is 10,087 tokens for this model. The 65,536 in
+`run_all_apple.sh` is the context size it gives llama.cpp for the agent split, divided there over
+four slots; no request is that long.
+
+## Setup
+
+- Machine: Apple M3 Ultra 256 GB, macOS 26.4.1. Other users' programs run on it; the two servers
+  were measured in turns, level by level, in sessions of under 20 minutes.
+- Model: `mlx-community/Qwen3.5-9B-4bit`, one directory for both servers.
+- `mlx-rt-serve`: this branch, the `size` profile without MLX's CPU backend, MLX 0.32.5, Rust
+  1.97.1, Xcode 26.5, `MACOSX_DEPLOYMENT_TARGET=26.2`. Defaults: 16 sequences at once, the memory
+  budget the GPU recommends.
+- mlx-lm's server: mlx-lm 0.32.2 with mlx 0.32.5 and transformers 5.27.0 on Python 3.14.7, the
+  version this repository's references are made with, started as the benchmark's
+  `serve_mlx_lm.sh` starts it (`python -m mlx_lm.server --model <dir> --port <port>`, nothing
+  else). The benchmark's own install script takes mlx-lm from its main branch instead.
+- The benchmark: `scripts/benchmark.py` of `58cc538`, unmodified, with aiohttp 3.14.5; 3 warm-ups
+  and 100 requests per level.
+- Peak memory: the server process's `ri_phys_footprint` (`proc_pid_rusage`), sampled every second
+  from its start to the end of the level, by [`tools/bench/siliconbench.py`](../tools/bench/siliconbench.py),
+  which also starts and stops the server for one level. (The benchmark's own memory figure comes
+  from a tool that watches the whole machine's GPU memory; it was not used.)
+
+```sh
+git clone https://github.com/WindChimeRan/SiliconBench && git -C SiliconBench checkout 58cc538
+python -m venv py && py/bin/pip install mlx-lm==0.32.2 aiohttp
+MACOSX_DEPLOYMENT_TARGET=26.2 cargo build --profile size -p serve
+
+# one level, one server; for each of chat and agent, and each of 1, 8 and 16
+py/bin/python tools/bench/siliconbench.py level --benchmark SiliconBench/scripts/benchmark.py \
+    --name serve --command 'target/size/mlx-rt-serve --model {model} --port {port}' \
+    --model <dir> --split chat --concurrency 1 --out res
+py/bin/python tools/bench/siliconbench.py level --benchmark SiliconBench/scripts/benchmark.py \
+    --name mlx_lm --command 'py/bin/python -m mlx_lm.server --model {model} --port {port}' \
+    --request-model <dir> --model <dir> --split chat --concurrency 1 --out res
+py/bin/python tools/bench/siliconbench.py table res
+
+# the prompts of both splits, token for token against mlx-lm's (the server running)
+py/bin/python examples/serve/tools/template_reference.py compare --model <dir> \
+    --server http://127.0.0.1:8080 --prompts chat_benchmark_prompts.json --prompts agent_benchmark_prompts.json
+
+# the answers of two runs
+py/bin/python tools/bench/siliconbench_answers.py compare res/serve_chat_c1_outputs.jsonl \
+    res/mlx_lm_chat_c1_outputs.jsonl --tokenizer <dir> --out answers.json
+py/bin/python tools/bench/siliconbench_answers.py gaps answers.json --model <dir> --prompts chat_benchmark_prompts.json
+```
+
+For another harness, the server is started as
+
+```sh
+mlx-rt-serve --model {model_path} --served-model-name {model} --host 127.0.0.1 --port {port} [--api-key {key}]
+```
+
+It writes one line to standard error when it listens (the model is loaded by then), answers
+`GET /health` and `GET /v1/models`, and ends with status 0 on SIGTERM. `benchmark.py` sends no
+`Authorization` header, so under it the server runs without `--api-key`.
+
+## The gaps, and what was done about each
+
+Found by reading the script and mlx-lm's server (0.32.2, `mlx_lm/server.py`), and by running the
+script against the server as it was on main (BASELINE).
+
+| What the benchmark sends or reads | mlx-lm's server | `mlx-rt-serve` before | Now |
+|---|---|---|---|
+| Earlier tool calls in `messages`: an assistant message with `content: null` and `tool_calls` whose `arguments` are a string of JSON; `tool` messages with `tool_call_id` (every request of the agent split) | Turns `null` into the empty string and reads the arguments into an object (`process_message_content`), then renders the model's own template | The string went to the template as it was; the template goes through the arguments one by one and failed on a string: 400 | The same two steps as mlx-lm, then the model's own template. A string that is not JSON is a 400 |
+| Rendering of the template (transformers' Jinja environment) | `trim_blocks`, `lstrip_blocks`; `tojson` as `json.dumps` (`", "` and `": "`, non-ASCII and `<>&'` as they are, keys in the given order); values written as Python writes them | minijinja's defaults: blocks not trimmed, `tojson` compact with keys sorted and HTML characters escaped, `true`/`none` for `True`/`None`; a request's objects lost the order of their keys when read | As transformers, checked against it (below). The request's objects keep their order on the way to the template |
+| Tools | None sent by the benchmark (the agent split describes its tools in the system message). mlx-lm passes `tools` to the template | Passed to the template, written by minijinja's `tojson` | Passed to the template, written as transformers writes them |
+| `chat_template_kwargs: {"enable_thinking": false}` | Passed to the template | The same | Unchanged |
+| `stream_options: {"include_usage": true}` | The usage on a chunk of its own with `choices: []`, only when asked for | Ignored: the usage always on the chunk with the finish reason. The script reads it there too | With the option, on a chunk of its own with no choices, as the OpenAI interface has it; without it, as before |
+| `model` | Loads whatever the request names: the benchmark is given the model's path for it | Not checked; `/v1/models` listed `Qwen3` for the directory `Qwen3.5-9B-4bit` | Not checked; the directory's whole name, or `--name` / `--served-model-name` |
+| `max_tokens`, `temperature: 0.0` | | Read (`max_completion_tokens` too) | Unchanged |
+| System messages; `content` as a list of parts; `stop` | Parts joined to a string | The template reads them; `stop` strings are cut from the text | Unchanged (the benchmark sends a string for every `content` and no `stop`) |
+| The stream: `data:` lines, `[DONE]`, `delta.content`, `finish_reason` | One chunk per token that has text | A first chunk with the role, then one per token (an empty text for a token that completes no character) | Unchanged |
+| The model's tool calls in its answer | Taken out of `content` and sent as `delta.tool_calls`, whether the request had `tools` or not; finish reason `tool_calls` | Text in `content`, as the model wrote it | Unchanged, and left out on purpose: see below |
+| `GET /v1/models` as the sign of readiness; `GET /health` | Both | Both | Both; one line on standard error when listening |
+| 16 requests at once | `--decode-concurrency 32`, `--prompt-concurrency 8` by default | 16 sequences at once by default; more wait in the batcher's queue, none is refused | Unchanged; tested with 16 requests over 2 sequences |
+| Prompts of up to 10,087 tokens, 16 at once | | No limit on a prompt's length but the memory budget | Unchanged; a prompt of 65,536 tokens was tried (below) |
+| No `Authorization` header | No key | No key | `--api-key` is optional; without it nothing is checked |
+| SIGTERM after the level | Ends | Ended by the signal (no handler) | Ends with status 0 |
+
+### Tool calls in the answer
+
+`benchmark.py` counts a chunk only when it has `content` or reasoning text, takes the time to
+first token from the first such chunk, writes only `content` and reasoning to its outputs file,
+and calls a request with no such chunk a failure. A server that moves a tool call out of
+`content` into `tool_calls` therefore shows the script less text, a later first token, or a failed
+request when the answer is a tool call alone. Its requests carry no `tools`, and in the OpenAI
+interface a response has `tool_calls` only for a request that had `tools`. So the server sends
+what the model wrote, in `content`, and does not read tool calls out of it: nothing in the
+benchmark depends on that reading, and its counts depend on the text staying where it is.
+Reading them for requests that do carry `tools` is not written.
