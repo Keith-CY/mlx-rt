@@ -29,6 +29,15 @@ and 95th percentiles over --runs runs):
    64-token question in a chat message, 128 tokens out, thinking off: time to first token and
    decode tokens per second. Every run has an image and a question of its own, so that no cache
    of image features or prefixes serves it.
+6. Speculative decoding (`--workloads 6`): two chat requests of 256 tokens out, thinking off,
+   one at a time. Copy-heavy: a 384-token text to repeat word for word. Free-form: a story to
+   write. Decode tokens per second, the time per output token, the answers themselves (the same
+   prompts go to every server, so the answers of servers started with and without proposals can
+   be compared), and from the server's counters the tokens proposed and accepted.
+
+Where the server counts them (`GET /v1/stats` of examples/serve), every workload's result has
+under `speculation` the steps that read proposed tokens, the tokens proposed and those accepted
+during it.
 
 `gate --images` asks about images instead of text (the vision models' gate): three pictures of
 shapes, a question each, 32 greedy tokens, compared with the first server's answers and prompt
@@ -648,6 +657,63 @@ def workload_5(port, prompts, runs, notes):
     return {"ttft_s": summary(ttft), "decode_tok_s": summary(decode), "prompt_tokens": prompt_tokens}
 
 
+STORIES = [
+    "a lighthouse keeper who finds a letter in a bottle",
+    "two friends who repair an old boat and sail it down a river",
+    "a town where it has not rained for a year",
+    "a child who learns to bake bread from a neighbour",
+    "a night train that stops at a station nobody knows",
+]
+
+
+def speculation(port):
+    """The server's counters of proposed tokens, or None where it has none."""
+    try:
+        status, body = get(port, "/v1/stats")
+        stats = json.loads(body) if status == 200 else {}
+    except (OSError, ValueError):
+        return None
+    if "proposed_tokens" not in stats:
+        return None
+    return {key: stats.get(key) or 0 for key in ("steps", "verified", "proposed_tokens", "accepted_tokens")}
+
+
+def speculated(before, after):
+    """What was proposed and accepted between two readings of the counters."""
+    if not before or not after:
+        return None
+    delta = {key: after[key] - before[key] for key in after}
+    delta["accepted_share"] = delta["accepted_tokens"] / delta["proposed_tokens"] if delta["proposed_tokens"] else None
+    return delta
+
+
+def workload_6(port, prompts, runs, notes):
+    """A text to repeat and a story to write, 256 tokens out each, one request at a time."""
+    seed = iter(range(7_000_000, 8_000_000))
+    kinds = {
+        "copy": lambda n: "Repeat the following text exactly, word for word, with nothing before or after it:\n\n"
+        + prompts.filler(384, n),
+        "free": lambda n: f"Write a long story, in plain prose and many paragraphs, about {STORIES[n % len(STORIES)]}.",
+    }
+    Chat(port, [{"role": "user", "content": "Say hello."}], 8).run()  # warm-up
+    out = {}
+    for kind, text in kinds.items():
+        decode, tpot, answers = [], [], []
+        before = speculation(port)
+        for _ in range(runs):
+            s = Chat(port, [{"role": "user", "content": text(next(seed))}], 256).run()
+            check_lengths([s], 256, notes)
+            decode.append((s.completion_tokens - 1) / (s.times[-1] - s.times[0]) if len(s.times) > 1 and s.completion_tokens else None)
+            # the pieces of a step arrive together: the time per token is over the whole answer
+            tpot.append(s.tpot)
+            answers.append(s.text)
+        out[kind] = {"decode_tok_s": summary(decode), "tpot_s": summary(tpot), "answers": answers}
+        counted = speculated(before, speculation(port))
+        if counted:
+            out[kind]["speculation"] = counted
+    return out
+
+
 def version_of(server, command):
     if server == "mlx-lm":
         try:
@@ -697,6 +763,7 @@ def run(args):
         for w in args.workloads.split(","):
             started = time.perf_counter()
             notes = []
+            counted = speculation(server.port)
             if w == "1":
                 value = workload_1(server.port, prompts, args.runs, notes)
             elif w == "2":
@@ -707,11 +774,16 @@ def run(args):
                 value = workload_4(server.port, prompts, args.runs, notes)
             elif w == "5":
                 value = workload_5(server.port, prompts, args.runs, notes)
+            elif w == "6":
+                value = workload_6(server.port, prompts, args.runs, notes)
             elif w == "smoke":
                 value = workload_smoke(server.port, prompts, args.runs, notes)
             else:
                 raise SystemExit(f"no workload {w}")
             value["seconds"] = time.perf_counter() - started
+            counted = speculated(counted, speculation(server.port))
+            if counted:
+                value["speculation"] = counted
             result["workloads"][w] = value
             result["notes"] += [f"workload {w}: {n}" for n in sorted(set(notes))]
             print(f"{args.server}: workload {w} done in {value['seconds']:.0f} s", file=sys.stderr)
@@ -890,6 +962,12 @@ def table(args):
     row("5. image and question, TTFT, ms (median)", lambda r: fmt(w(r, "5")["ttft_s"]["median"], 1e3, 0))
     row("5. image and question, TTFT, ms (p95)", lambda r: fmt(w(r, "5")["ttft_s"]["p95"], 1e3, 0))
     row("5. decode after an image, tok/s (median)", lambda r: fmt(w(r, "5")["decode_tok_s"]["median"]))
+    for kind, label in (("copy", "a text to repeat"), ("free", "a story to write")):
+        row(f"6. {label}, decode tok/s (median)", lambda r, k=kind: fmt(w(r, "6")[k]["decode_tok_s"]["median"]))
+        row(f"6. {label}, time per output token, ms (median)", lambda r, k=kind: fmt(w(r, "6")[k]["tpot_s"]["median"], 1e3))
+        row(f"6. {label}, proposed tokens accepted, %", lambda r, k=kind: fmt(w(r, "6")[k]["speculation"]["accepted_share"], 100))
+    for n in ("1", "3"):
+        row(f"{n}. proposed tokens accepted, %", lambda r, n=n: fmt(w(r, n)["speculation"]["accepted_share"], 100))
     row("smoke: 4 clients, tok/s (median)", lambda r: fmt(w(r, "smoke")["tok_s"]["median"]))
     row("start-up to /v1/models, s", lambda r: fmt(r["startup"]["models_s"], digits=2))
     row("start-up to first token, s", lambda r: fmt(r["startup"]["first_token_s"], digits=2))
