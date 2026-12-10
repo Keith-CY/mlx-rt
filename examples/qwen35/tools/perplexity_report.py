@@ -1,18 +1,20 @@
 #!/usr/bin/env python3
 """The tables of docs/bench.md's "Keys and values in 4 and 8 bits: quality" from the raw results.
 
-    python3 perplexity_report.py <directory>
+    python3 perplexity_report.py <directory> [<directory of the loss files>]
 
-The directory holds what `--bin perplexity` and tools/perplexity_mlx_lm.py wrote with
-`--out <engine>-w<window>.jsonl --losses <engine>-w<window>`, the engines being `mlx-rt` and
-`mlx-lm`: a line of JSON per window and setting, then one summary per setting, and every token's
-loss per setting in `<engine>-w<window>-<setting>.f32`. Prints markdown, and writes the numbers
-as `summary.json` in the directory.
+The first directory holds what `--bin perplexity` and tools/perplexity_mlx_lm.py wrote with
+`--out <engine>-w<window>.jsonl`, the engines being `mlx-rt` and `mlx-lm`: a line of JSON per
+window and setting, then one summary per setting. The second (the first by default) holds every
+token's loss and divergence per setting, `<engine>-w<window>-<setting>.f32` and `.kl.f32`, written
+with `--losses <engine>-w<window>`; the tables that need them are left out without them. Prints
+markdown, and writes the numbers derived from the loss files as `summary.json` in the first
+directory.
 
-The difference of a setting from the plain cache of the same engine, and the difference between
-the two engines' differences, are means over the same tokens, token by token; their standard
-errors are those of the token-by-token differences (neighbouring tokens are not independent, so
-these understate the uncertainty somewhat).
+The difference of a setting's mean loss from the plain cache's in the same engine, and the
+difference between the two engines' differences, are means over the same tokens, token by token;
+their standard errors are those of the token-by-token differences. Neighbouring tokens are not
+independent, so these understate the uncertainty somewhat.
 """
 import json
 import math
@@ -25,23 +27,28 @@ import numpy as np
 ENGINES = ("mlx-rt", "mlx-lm")
 
 
-def read(directory):
+def read(directory, losses_dir):
     results = {}
-    for path in sorted(directory.glob("*-w*.jsonl")):
-        match = re.fullmatch(r"(mlx-rt|mlx-lm)-w(\d+)\.jsonl", path.name)
+    for path in sorted(directory.glob("*.jsonl")):
+        match = re.fullmatch(r"(mlx-rt|mlx-lm)-w(\d+)(-piece1)?\.jsonl", path.name)
         if not match:
             continue
-        engine, window = match.group(1), int(match.group(2))
+        engine, window, piece1 = match.group(1), int(match.group(2)), match.group(3) or ""
         lines = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
-        header = lines[0]
         summaries = {line["setting"]: line for line in lines if line.get("summary")}
-        one_pass = [line for line in lines if line.get("one_pass")]
-        losses = {}
+        loss, kl = {}, {}
         for setting in summaries:
-            file = directory / f"{engine}-w{window}-{setting}.f32"
-            if file.exists():
-                losses[setting] = np.fromfile(file, dtype="<f4").astype(np.float64)
-        results[(engine, window)] = {"header": header, "summary": summaries, "losses": losses, "one_pass": one_pass}
+            stem = f"{engine}-w{window}{piece1}-{setting}"
+            if (losses_dir / f"{stem}.f32").exists():
+                loss[setting] = np.fromfile(losses_dir / f"{stem}.f32", dtype="<f4").astype(np.float64)
+            if (losses_dir / f"{stem}.kl.f32").exists():
+                kl[setting] = np.fromfile(losses_dir / f"{stem}.kl.f32", dtype="<f4").astype(np.float64)
+        results[(engine, window, piece1)] = {
+            "summary": summaries,
+            "loss": loss,
+            "kl": kl,
+            "one_pass": [line for line in lines if line.get("one_pass")],
+        }
     return results
 
 
@@ -49,92 +56,150 @@ def mean_se(values):
     return float(values.mean()), float(values.std(ddof=1) / math.sqrt(values.size))
 
 
+def settings_of(results, window):
+    found = []
+    for engine in ENGINES:
+        for setting in results.get((engine, window, ""), {}).get("summary", {}):
+            if setting not in found:
+                found.append(setting)
+    return found
+
+
 def main():
     directory = pathlib.Path(sys.argv[1])
-    results = read(directory)
-    windows = sorted({window for _, window in results})
-    out = {"windows": {}}
+    losses_dir = pathlib.Path(sys.argv[2]) if len(sys.argv) > 2 else directory
+    results = read(directory, losses_dir)
+    windows = sorted({w for _, w, p in results if not p})
+    out = {}
 
-    print("| Window | Setting | Tokens scored | mlx-rt perplexity | against plain | mean KL | same top token "
-          "| mlx-lm perplexity | against plain | mean KL | same top token |")
-    print("|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
+    print("Perplexity, and against the plain cache of the same engine (the change of perplexity, and of the mean")
+    print("loss in nats per token with its standard error):\n")
+    print("| Window | Setting | Tokens scored | mlx-rt | against plain | mlx-lm | against plain "
+          "| mlx-rt's change less mlx-lm's, nats |")
+    print("|---:|---|---:|---:|---|---:|---|---:|")
     for window in windows:
-        settings = []
-        for engine in ENGINES:
-            for setting in results.get((engine, window), {}).get("summary", {}):
-                if setting not in settings:
-                    settings.append(setting)
-        for setting in settings:
-            cells = []
-            scored = None
+        for setting in settings_of(results, window):
+            cells, scored, deltas = [], None, {}
             for engine in ENGINES:
-                s = results.get((engine, window), {}).get("summary", {}).get(setting)
+                r = results.get((engine, window, ""))
+                s = r["summary"].get(setting) if r else None
+                if s is None:
+                    cells += ["–", "–"]
+                    continue
+                scored = s["scored"]
+                cells.append(f"{s['perplexity']:.4f}")
+                if setting == "plain":
+                    cells.append("–")
+                    continue
+                if setting in r["loss"] and "plain" in r["loss"]:
+                    deltas[engine] = r["loss"][setting] - r["loss"]["plain"]
+                    m, se = mean_se(deltas[engine])
+                else:
+                    m, se = s["delta_mean_loss"], s["delta_mean_loss_se"]
+                cells.append(f"{s['delta_perplexity_percent']:+.3f} %; {m:+.5f} ± {se:.5f}")
+                out.setdefault(str(window), {}).setdefault(setting, {})[engine] = {
+                    "perplexity": s["perplexity"],
+                    "delta_perplexity_percent": s["delta_perplexity_percent"],
+                    "delta_mean_loss": m,
+                    "delta_mean_loss_se": se,
+                }
+            if len(deltas) == 2:
+                m, se = mean_se(deltas["mlx-rt"] - deltas["mlx-lm"])
+                cells.append(f"{m:+.6f} ± {se:.6f}")
+                out[str(window)][setting]["difference"] = {"delta_mean_loss": m, "se": se}
+            else:
+                cells.append("–")
+            print(f"| {window} | {setting} | {scored} | " + " | ".join(cells) + " |")
+
+    print("\nThe next token's distribution against the plain cache's, token by token (KL divergence in nats; how")
+    print("often the most likely token is the same):\n")
+    print("| Window | Setting | mlx-rt: mean KL | median | 99th percentile | same top token "
+          "| mlx-lm: mean KL | median | 99th percentile | same top token |")
+    print("|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|")
+    for window in windows:
+        for setting in settings_of(results, window):
+            if setting == "plain":
+                continue
+            cells = []
+            for engine in ENGINES:
+                s = results.get((engine, window, ""), {}).get("summary", {}).get(setting)
                 if s is None:
                     cells += ["–"] * 4
                     continue
-                scored = s["scored"]
-                if setting == "plain":
-                    cells += [f"{s['perplexity']:.4f}", "–", "–", "–"]
-                else:
-                    cells += [
-                        f"{s['perplexity']:.4f}",
-                        f"{s['delta_perplexity']:+.4f} ({s['delta_perplexity_percent']:+.2f} %)",
-                        f"{s['mean_kl']:.5f}",
-                        f"{100 * s['same_top']:.2f} %",
-                    ]
-            print(f"| {window} | {setting} | {scored} | " + " | ".join(cells) + " |")
-
-    print()
-    print("| Window | Setting | mlx-rt: mean loss against plain, nats | mlx-lm: the same | "
-          "mlx-rt's difference less mlx-lm's |")
-    print("|---:|---|---:|---:|---:|")
-    for window in windows:
-        rt, lm = results.get(("mlx-rt", window)), results.get(("mlx-lm", window))
-        out["windows"][window] = {}
-        for setting in (rt or {}).get("losses", {}):
-            if setting == "plain":
-                continue
-            row = {}
-            cells = []
-            for name, r in (("mlx-rt", rt), ("mlx-lm", lm)):
-                if r and setting in r["losses"] and "plain" in r["losses"]:
-                    m, se = mean_se(r["losses"][setting] - r["losses"]["plain"])
-                    row[name] = {"delta_mean_loss": m, "se": se}
-                    cells.append(f"{m:+.5f} ± {se:.5f}")
-                else:
-                    cells.append("–")
-            if "mlx-rt" in row and "mlx-lm" in row:
-                d = (rt["losses"][setting] - rt["losses"]["plain"]) - (lm["losses"][setting] - lm["losses"]["plain"])
-                m, se = mean_se(d)
-                row["difference"] = {"delta_mean_loss": m, "se": se}
-                cells.append(f"{m:+.5f} ± {se:.5f}")
-            else:
-                cells.append("–")
-            out["windows"][window][setting] = row
+                cells += [f"{s['mean_kl']:.5f}", f"{s['median_kl']:.5f}", f"{s['p99_kl']:.4f}",
+                          f"{100 * s['same_top']:.2f} %"]
             print(f"| {window} | {setting} | " + " | ".join(cells) + " |")
 
-    print()
-    print("| Window | Tokens | plain: mlx-rt perplexity | mlx-lm | mlx-lm in one pass (`eval_ppl`) "
-          "| token losses apart: mean | largest | correlation |")
-    print("|---:|---:|---:|---:|---:|---:|---:|---:|")
+    print("\nThe tail, from the loss and divergence files: tokens whose loss moved by more than 5 nats, and the")
+    print("share of the mean KL in the 0.1 % of tokens with the largest:\n")
+    print("| Window | Setting | Engine | tokens moved by > 5 nats | their part of the loss's change "
+          "| change of the mean loss without them, nats | share of the mean KL in the top 0.1 % |")
+    print("|---:|---|---|---:|---:|---:|---:|")
     for window in windows:
-        rt, lm = results.get(("mlx-rt", window)), results.get(("mlx-lm", window))
-        if not (rt and lm and "plain" in rt["losses"] and "plain" in lm["losses"]):
+        for setting in settings_of(results, window):
+            if setting == "plain":
+                continue
+            for engine in ENGINES:
+                r = results.get((engine, window, ""))
+                if not r or setting not in r["loss"] or "plain" not in r["loss"]:
+                    continue
+                d = r["loss"][setting] - r["loss"]["plain"]
+                big = np.abs(d) > 5
+                share = "–"
+                if setting in r["kl"]:
+                    k = np.sort(r["kl"][setting])[::-1]
+                    share = f"{k[: k.size // 1000].sum() / k.sum():.2f}"
+                part = d[big].sum() / d.sum() if d.sum() else float("nan")
+                m, se = mean_se(d[~big])
+                print(f"| {window} | {setting} | {engine} | {big.sum()} | {part:.2f} | {m:+.5f} ± {se:.5f} | {share} |")
+                entry = out[str(window)][setting][engine]
+                entry["moved_over_5"] = int(big.sum())
+                entry["delta_mean_loss_without_them"] = m
+
+    print("\nThe plain cache, between the engines, and mlx-lm's own script in one pass without a cache:\n")
+    print("| Window | mlx-rt | mlx-lm | `mlx_lm.perplexity.eval_ppl`, one pass | token losses apart, plain: largest "
+          "| in 8 bits | in 4 bits |")
+    print("|---:|---:|---:|---:|---:|---:|---:|")
+    for window in windows:
+        rt, lm = results.get(("mlx-rt", window, "")), results.get(("mlx-lm", window, ""))
+        if not (rt and lm):
             continue
-        a, b = rt["losses"]["plain"], lm["losses"]["plain"]
-        apart = np.abs(a - b)
-        one = lm["one_pass"][0]["perplexity"] if lm["one_pass"] else None
-        out["windows"][window]["plain_between_engines"] = {
-            "mean_abs": float(apart.mean()),
-            "max_abs": float(apart.max()),
-            "correlation": float(np.corrcoef(a, b)[0, 1]),
-            "one_pass_perplexity": one,
-        }
-        print(
-            f"| {window} | {a.size} | {math.exp(a.mean()):.4f} | {math.exp(b.mean()):.4f} | "
-            + (f"{one:.4f}" if one else "–")
-            + f" | {apart.mean():.5f} | {apart.max():.4f} | {np.corrcoef(a, b)[0, 1]:.6f} |"
-        )
+        cells = [f"{rt['summary']['plain']['perplexity']:.6f}", f"{lm['summary']['plain']['perplexity']:.6f}"]
+        cells.append(f"{lm['one_pass'][0]['perplexity']:.6f}" if lm["one_pass"] else "–")
+        for setting in ("plain", "kv8-g64", "kv4-g64"):
+            if setting in rt["loss"] and setting in lm["loss"]:
+                apart = np.abs(rt["loss"][setting] - lm["loss"][setting])
+                cells.append(f"{apart.max():.2g} (mean {apart.mean():.1g})")
+                out[str(window)].setdefault("between_engines", {})[setting] = {
+                    "max_abs": float(apart.max()),
+                    "mean_abs": float(apart.mean()),
+                }
+            else:
+                cells.append("–")
+        print(f"| {window} | " + " | ".join(cells) + " |")
+
+    one = results.get(("mlx-rt", 2048, "-piece1"))
+    whole = results.get(("mlx-rt", 2048, ""))
+    if one and whole:
+        print("\nmlx-rt, one token per step (the paged decode kernel) against pieces of 512 (gathered blocks), the "
+              "same tokens:\n")
+        print("| Setting | Tokens | perplexity, one per step | in pieces of 512 | token losses apart: largest | mean |")
+        print("|---|---:|---:|---:|---:|---:|")
+        for setting in one["summary"]:
+            if setting not in one["loss"] or setting not in whole["loss"]:
+                continue
+            a = one["loss"][setting]
+            b = whole["loss"][setting][: a.size]
+            apart = np.abs(a - b)
+            print(f"| {setting} | {a.size} | {math.exp(a.mean()):.4f} | {math.exp(b.mean()):.4f} | "
+                  f"{apart.max():.3f} | {apart.mean():.5f} |")
+            out.setdefault("piece1", {})[setting] = {
+                "tokens": int(a.size),
+                "perplexity_one_per_step": math.exp(a.mean()),
+                "perplexity_pieces": math.exp(b.mean()),
+                "max_abs": float(apart.max()),
+                "mean_abs": float(apart.mean()),
+            }
     (directory / "summary.json").write_text(json.dumps(out, indent=1) + "\n")
 
 
