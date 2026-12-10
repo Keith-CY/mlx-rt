@@ -2166,17 +2166,20 @@ arguments, and writing files to memory and as `.npz`.
   [bench.md](bench.md#adapters-chosen-per-request-workload-7), Apple M3 Ultra 256 GB, Qwen3.5 9B
   in 4-bit weights, eight random adapters on all 248 linear layers, main's server run beside
   this one in the same rounds.
-  - **Loaded and unused, or none: main's speed.** One stream decodes at 116.9 to 117.0 tok/s on
-    main, on this server without adapters and with eight of rank 16 loaded and none asked for;
-    8 clients get 176.9 to 177.6 tok/s, the time per output token 15.75 to 15.90 ms at the
-    median, main the slowest of the three by 0.15 ms. The unused adapters cost their memory.
-  - **One adapter for all the rows of a step: 1.57 times the time per output token** at 8
-    clients (24.8 ms against 15.8; 0.77 times the tokens per second). The two products a
-    layer adds, a scale and a sum, 248 times a step: about 36 µs a layer, near what MLX's two
-    products take alone.
-  - **Two adapters or more in a step: 7 times** (114.1 ms with two, 109.7 with eight; 0.30
-    times the tokens per second), so that 8 clients on several adapters get less than one
-    stream alone. Prompts cost 1.16 to 1.29 times. The rank (8, 16, 64) changes little.
+  - **Loaded and unused, or none: main's speed.** In two rounds, one stream decodes at 116.9 to
+    117.3 tok/s on main, on this server without adapters and with eight of rank 16 loaded and
+    none asked for; 8 clients get 176.9 to 177.7 tok/s, the time per output token 15.72 to
+    15.90 ms at the median, main the slowest by 0.15 ms in one round and level in the other.
+    The pool, the budget held and MLX's peak are main's; the unused adapters add their arrays
+    and nothing else.
+  - **One adapter for all the rows of a step: 1.56 to 1.57 times the time per output token**
+    at 8 clients (24.8 ms against 15.8 to 15.9; 0.77 times the tokens per second). The two
+    products a layer adds, a scale and a sum, 248 times a step: about 36 µs a layer, near what
+    MLX's two products take alone.
+  - **Two adapters or more in a step: about 7 times** (114.1 and 114.4 ms with two, 109.7 and
+    109.3 with eight; 0.30 and 0.31 times the tokens per second), so that 8 clients on several
+    adapters get less than one stream alone. Prompts cost 1.16 to 1.29 times. The rank (8, 16,
+    64) changes little.
   - **Why several are slow: MLX's sorted gather over few rows.** `gather_mm` with sorted
     indices and one row per index goes to MLX's `gather_mm_rhs`, whose grid is one threadgroup
     for each tile of 16 rows by 64 outputs, walking all the inputs. A shrink to a rank of 8 to

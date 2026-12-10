@@ -2660,18 +2660,27 @@ round.
 
 | Server | 1. decode, tok/s (median) | 1. time per token, ms | 1. prefill of 4096 tokens, tok/s | 3. 4 clients, tok/s | 3. 8 clients, tok/s (median) | 3. 8 clients, time per output token, ms (median; p95) | 3. peak footprint at 8 clients, GiB |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| main (e69110b) | 116.9, – | 8.55, – | 1177, – | 136.7, – | 176.9, – | 15.90, –; 16.09, – | 8.08, – |
-| this branch, no adapters | 117.0, – | 8.54, – | 1177, – | 137.0, – | 177.6, – | 15.75, –; 15.79, – | 8.13, – |
-| this branch, eight adapters of rank 16 loaded, none asked for | 116.9, – | 8.56, – | 1176, – | 137.3, – | 177.4, – | 15.76, –; 15.79, – | 9.51, – |
+| main (e69110b) | 116.9, 117.0 | 8.55, 8.55 | 1177, 1178 | 136.7, 137.6 | 176.9, 177.5 | 15.90, 15.72; 16.09, 15.90 | 8.08, 7.72 |
+| this branch, no adapters | 117.0, 116.9 | 8.54, 8.55 | 1177, 1179 | 137.0, 137.5 | 177.6, 177.7 | 15.75, 15.72; 15.79, 15.74 | 8.13, 8.03 |
+| this branch, eight adapters of rank 16 loaded, none asked for | 116.9, 117.3 | 8.56, 8.52 | 1176, 1181 | 137.3, 137.1 | 177.4, 177.5 | 15.76, 15.73; 15.79, 15.74 | 9.51, 9.53 |
 
-- No difference against main. In the first round main decodes one stream at 116.9 tok/s and this
-  branch at 117.0 without adapters and 116.9 with them loaded; at 8 clients 176.9 against 177.6
-  and 177.4 tok/s, with a time per output token of 15.90 ms against 15.75 and 15.76 at the
-  median. The prompts are read at the same rate (1176 to 1177 tok/s).
-- Loaded and unused, the eight adapters cost their memory: the peak footprint at 8 clients is
-  9.51 GiB against 8.13 without them, 1.38 GiB more for 1.29 GiB of arrays (below).
-- In every run of workload 3 one stream ended at 221 tokens of its 256, on all three servers, as
-  in the earlier sessions (the notes of the files).
+- **No difference against main**, in either round. One stream decodes at 116.9 to 117.3 tok/s on
+  all three and reads a prompt at 1176 to 1181 tok/s; 8 clients get 176.9 to 177.7 tok/s, and
+  the time per output token is 15.72 to 15.90 ms at the median. Main is the slowest of the three
+  in the first round, by 0.15 ms a token, and as fast as the others in the second (15.72 to
+  15.73 ms): what separates them is less than what separates main from itself between rounds.
+- Memory, the same with none: the batcher's pool and snapshots, the budget held (6.72 GiB) and
+  MLX's peak (7.29 GiB) are main's to the hundredth of a GiB in both rounds. The peak footprint
+  reads 8.08 and 7.72 GiB on main and 8.13 and 8.03 on this branch without adapters: the two
+  values a quarter of a GiB apart that this server's footprint takes with the same arrays
+  ([Open questions](#open-questions)), which the base model's server of workload 7 below, this
+  branch without adapters, also reads (7.72 and 7.76).
+- Loaded and unused, the eight adapters cost their memory and nothing else: MLX's peak is 8.58
+  GiB, 1.29 GiB over the server without, which is their arrays; the footprint 9.51 and 9.53
+  GiB.
+- In every run of workload 3 one stream ended at 221 tokens of its 256, on every server, as in
+  the earlier sessions, except on main in the second round, where every stream gave its 256
+  (the notes of the files). Not looked into.
 
 **Adapters in use: what 1, 2 and 8 adapters cost at 8 clients.** Workload 7: workload 3's 8
 clients (distinct 1024-token prompts, 256 tokens out), on the base model, all on one adapter, on
@@ -2682,24 +2691,33 @@ the base model on the same server.
 
 | 8 clients on | tok/s (median) | against the base model on the same server | time per output token, ms (median) | against the base model | p95, ms | time to first token, s (median) | peak footprint, GiB |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| the base model, server without adapters | 177.1, – | 1.00, – | 15.86, – | 1.00, – | 15.88, – | 7.53, – | 7.72, – |
-| the base model, server with the eight | 177.4, – | 1.00, – | 15.79, – | 1.00, – | 15.83, – | 7.52, – | 9.22, – |
-| 1 adapter (all eight clients on it) | 136.2, – | 0.77, – | 24.81, – | 1.57, – | 24.84, – | 8.71, – | 9.25, – |
-| 2 adapters (four clients each) | 52.9, – | 0.30, – | 114.14, – | 7.23, – | 114.17, – | 9.63, – | 9.23, – |
-| 8 adapters (one each) | 54.4, – | 0.31, – | 109.66, – | 6.94, – | 109.92, – | 9.70, – | 9.11, – |
+| the base model, server without adapters | 177.1, 176.9 | 1.00, 1.00 | 15.86, 15.92 | 1.00, 1.00 | 15.88, 15.92 | 7.53, 7.52 | 7.72, 7.76 |
+| the base model, server with the eight | 177.4, 176.9 | 1.00, 1.00 | 15.79, 15.92 | 1.00, 1.00 | 15.83, 15.93 | 7.52, 7.52 | 9.22, 9.18 |
+| 1 adapter (all eight clients on it) | 136.2, 136.2 | 0.77, 0.77 | 24.81, 24.83 | 1.57, 1.56 | 24.84, 24.83 | 8.71, 8.71 | 9.25, 9.26 |
+| 2 adapters (four clients each) | 52.9, 52.7 | 0.30, 0.30 | 114.14, 114.39 | 7.23, 7.18 | 114.17, 114.45 | 9.63, 9.66 | 9.23, 9.15 |
+| 8 adapters (one each) | 54.4, 54.5 | 0.31, 0.31 | 109.66, 109.33 | 6.94, 6.87 | 109.92, 109.49 | 9.70, 9.70 | 9.11, 9.21 |
 
-- The base model on a server with adapters loaded runs at the speed of a server without them:
-  177.4 and 177.1 tok/s.
-- **One adapter for all the rows of a step: 0.77 times the tokens per second, 1.57 times the
-  time per output token** (24.81 ms against 15.79, 9.0 ms more a step). Every adapted layer
-  adds two products of its own (`x A`, then `z B`), a scale and a sum to the layer's product:
-  248 layers, about 36 µs a layer. Measured alone, the two products of one MLP layer take 23 to
-  27 µs at rank 16 (below).
-- **Two adapters or more in a step: 0.30 and 0.31 times the tokens per second, 7.2 and 6.9
-  times the time per output token** (114.1 and 109.7 ms). 8 clients on two adapters or on eight
-  get 53 to 54 tok/s together, less than one client alone gets (117 tok/s, the table above).
+The cost per number of adapters in a step, plainly (rank 16, 8 clients, both rounds):
+
+| Adapters in use in a step | tokens per second | time per output token | time to first token of the eight prompts |
+|---|---:|---:|---:|
+| none (loaded or not) | 1.00 times (176.9 to 177.4 tok/s) | 1.00 times (15.79 to 15.92 ms) | 7.52 to 7.53 s |
+| 1 | **0.77 times** | **1.56 to 1.57 times** (+8.9 to 9.0 ms) | 1.16 times |
+| 2 | **0.30 times** | **7.18 to 7.23 times** (+98 ms) | 1.28 times |
+| 8 | **0.31 times** | **6.87 to 6.94 times** (+93 to 94 ms) | 1.29 times |
+
+- The base model on a server with adapters loaded runs at the speed of a server without them
+  (177.4 and 176.9 tok/s against 177.1 and 176.9).
+- **One adapter for all the rows of a step: 1.56 to 1.57 times the time per output token**
+  (24.81 and 24.83 ms against 15.79 and 15.92). Every adapted layer adds two products of its
+  own (`x A`, then `z B`), a scale and a sum to the layer's product: 248 layers, 9 ms a step,
+  about 36 µs a layer. Measured alone, the two products of one MLP layer take 23 to 27 µs at
+  rank 16 (below).
+- **Two adapters or more in a step: about 7 times**, with two as with eight (114.1 and 114.4
+  ms with two, 109.7 and 109.3 with eight). 8 clients on two adapters or on eight get 53 to 55
+  tok/s together, less than one client alone gets (117 tok/s, the table above).
 - Prompts cost less: the time to first token of the eight prompts read together rises from 7.52
-  s to 8.71 with one adapter (1.16 times) and 9.63 and 9.70 with two and eight (1.28 and 1.29).
+  s to 8.71 with one adapter and 9.63 to 9.70 with two and eight.
 - Every stream gave its 256 tokens in every run of workload 7.
 
 **Ranks, and ranks mixed.** The same workload with eight adapters of rank 8 and of rank 64 (the
@@ -2710,7 +2728,7 @@ output token, ms", and the time to first token of the eight prompts.
 | Eight adapters loaded | 8 clients on the base model, tok/s | 1 adapter: tok/s; time per output token, ms | 2 adapters | 8 adapters | time to first token on 0 / 1 / 2 / 8 adapters, s |
 |---|---:|---:|---:|---:|---:|
 | rank 8 | 177.6, – | 135.4; 25.2 / – | 54.2; 110.3 / – | 56.0; 105.6 / – | 7.51 / 8.70 / 9.62 / 9.68; – |
-| rank 16 | 177.4, – | 136.2; 24.8 / – | 52.9; 114.1 / – | 54.4; 109.7 / – | 7.52 / 8.71 / 9.63 / 9.70; – |
+| rank 16 | 177.4, 176.9 | 136.2; 24.8 / 136.2; 24.8 | 52.9; 114.1 / 52.7; 114.4 | 54.4; 109.7 / 54.5; 109.3 | 7.52 / 8.71 / 9.63 / 9.70; 7.52 / 8.71 / 9.66 / 9.70 |
 | rank 64 | 177.3, – | 134.0; 25.2 / – | 53.6; 110.1 / – | 54.7; 108.1 / – | 7.55 / 8.87 / 10.11 / 9.80; – |
 | three of rank 8, three of 16, two of 64 | – | – | – | – | – |
 
@@ -2727,7 +2745,7 @@ of the same round, per adapter; and the peak footprint during the workload. Valu
 | Rank | arrays of one adapter, MiB | MLX's memory, per adapter, MiB | footprint before the workload, per adapter, MiB | peak footprint at 8 clients with the eight, over the server without, GiB |
 |---|---:|---:|---:|---:|
 | 8 | 82.5 | 82.5 | 93.4 | 0.68 to 0.86 |
-| 16 | 165.1 | 165.4 | 186.7 | 1.38 to 1.53 |
+| 16 | 165.1 | 165.4, 165.1 | 186.7, 187.1 | 1.38 to 1.53, 1.39 to 1.50 |
 | 64 | 660.4 | 660.7 | 743.6 | 5.80 to 5.96 |
 
 - MLX holds each adapter's arrays and nothing more: 82.5, 165.4 and 660.7 MiB per adapter of
