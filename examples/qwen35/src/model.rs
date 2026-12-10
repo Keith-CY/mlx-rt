@@ -972,6 +972,20 @@ impl Model {
         &self,
         batch: &Batch,
         cache: &mut CacheView<'_>,
+        boundary: Option<Boundary<'_>>,
+    ) -> Result<Array> {
+        let h = self.hidden_batch(batch, cache, boundary)?;
+        let rows = h.take(batch.sample_rows()?, 0)?;
+        self.final_logits(&rows)
+    }
+
+    /// The batched pass of [`Model::forward_batch_with_boundaries`] up to the last layer: the
+    /// stream of every token of the batch as the last layer leaves it, `[tokens, hidden]`, before
+    /// the final norm. What scoring every position of a text takes ([`crate::score`]).
+    pub fn hidden_batch(
+        &self,
+        batch: &Batch,
+        cache: &mut CacheView<'_>,
         mut boundary: Option<Boundary<'_>>,
     ) -> Result<Array> {
         let ids = batch.tokens()?;
@@ -985,8 +999,7 @@ impl Model {
                 boundary(index, &built)?;
             }
         }
-        let rows = h.take(batch.sample_rows()?, 0)?;
-        self.final_logits(&rows)
+        Ok(h)
     }
 
     /// The scores of the next token for hidden states as the last layer leaves them, of any shape
