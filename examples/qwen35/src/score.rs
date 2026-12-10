@@ -143,25 +143,22 @@ pub fn score_window(
             let logp = log_softmax(&logits, -1)?;
             let loss = logp.take_along_axis(&next, -1)?.neg()?.reshape(&[-1])?;
             let top = logits.argmax(Some(-1), false)?;
-            match &reference {
+            reference = match reference.take() {
                 None => {
-                    let mut arrays = cache.arrays();
-                    arrays.extend([&loss, &logp, &top]);
-                    eval_all(&arrays)?;
+                    eval_all(&[cache.arrays(), vec![&loss, &logp, &top]].concat())?;
                     scored.losses.extend(loss.to_vec_f32()?);
-                    reference = Some((logp, top));
+                    Some((logp, top))
                 }
                 Some((first_logp, first_top)) => {
                     let divergence = first_logp.exp()?.mul(&first_logp.sub(&logp)?)?.sum(Some(-1), false)?;
-                    let same = top.eq(first_top)?;
-                    let mut arrays = cache.arrays();
-                    arrays.extend([&loss, &divergence, &same]);
-                    eval_all(&arrays)?;
+                    let same = top.eq(&first_top)?;
+                    eval_all(&[cache.arrays(), vec![&loss, &divergence, &same]].concat())?;
                     scored.losses.extend(loss.to_vec_f32()?);
                     scored.divergence.extend(divergence.to_vec_f32()?);
                     scored.same_top.extend(same.to_vec::<bool>()?);
+                    Some((first_logp, first_top))
                 }
-            }
+            };
             scored.seconds += started.elapsed().as_secs_f64();
         }
         position += chunk.len();
