@@ -262,3 +262,17 @@ w2b/main: another server busy in 1 of 26 samples (at most 31 % of a core)
 w2b/KB2GC: another server busy in 4 of 25 samples (at most 109 % of a core)
 w2b/main-again: another server busy in 2 of 23 samples (at most 85 % of a core)
 w2p/main-1: another server busy in 2 of 33 samples (at most 87 % of a core)
+
+The second machine (Apple M3 Ultra 256 GB), two holds; load averages at each hold's start and end:
+2026-12-10 11:10:45 start: load 2.90 5.89 7.30, lowpowermode 0
+2026-12-10 11:10:45 run:m3-w1234 start
+2026-12-10 11:14:29 run:m3-w1234 end
+2026-12-10 11:14:29 run:m3-P2-w1234 start
+2026-12-10 11:18:13 run:m3-P2-w1234 end
+2026-12-10 11:18:13 end: load 1.81 3.35 5.44
+2026-12-10 11:33:50 start: load 1.82 2.68 3.89, lowpowermode 0
+2026-12-10 11:33:50 conv:m3-distinct16 start
+2026-12-10 11:36:14 conv:m3-distinct16 end
+2026-12-10 11:36:14 conv:m3-distinct16-P2 start
+2026-12-10 11:38:37 conv:m3-distinct16-P2 end
+2026-12-10 11:38:37 end: load 1.42 1.87 3.16

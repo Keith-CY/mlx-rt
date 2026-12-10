@@ -2587,7 +2587,10 @@ arguments, and writing files to memory and as `.npz`.
     prefix cache's 0.78 GiB, a 32nd of the budget, mostly snapshots of 50 MiB. A smaller share
     lowers the peak and slows turn 4 (154 and 370 ms at 0.39 and 0.2 GiB, against 123), and
     snapshots at the end of prompts only lose a shared system text's reuse; neither is a
-    default. Second machine: not measured, its GPU in use by other work during the pass.
+    default. Second machine: bounded at 2 GiB where a 32nd of the budget is 7.0 GiB, the
+    prefix cache lowers the peak at 8 clients by 1.66 GiB with the same rates and turn 4, and
+    sixteen conversations of their own resume nothing at either, bounded by the pool's free
+    blocks; a default share bounded at 2 GiB is proposed, not made.
   - Not done: a check of the text model that holds on both machines. (Workload 5 on the second
     machine against the Swift server with the tower's norms and against mlx-vlm, not done
     before, is in the item above.)
