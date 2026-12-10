@@ -1,0 +1,122 @@
+2026-12-11 07:26:50 r1-conv16-P2 start: lowpowermode 0, load averages 2.00 1.98 1.92
+     16.8 Activity Monitor
+     10.3 sysmond
+      7.0 Finder
+      5.6 Finder
+      3.6 bash
+2026-12-11 07:27:29 r1-conv16-P2 end: lowpowermode 0, load averages 1.58 1.88 1.89
+      2.1 sh
+      1.9 dasd
+      1.5 (sleep)
+      0.9 Activity Monitor
+      0.7 node
+2026-12-11 07:27:30 r1-conv16-P4 start: lowpowermode 0, load averages 1.58 1.88 1.89
+      2.1 sh
+      1.9 dasd
+      0.9 Activity Monitor
+      0.7 node
+      0.6 notifyd
+2026-12-11 07:27:59 r1-conv16-P4 end: lowpowermode 0, load averages 1.53 1.83 1.87
+      4.4 (another program)
+      3.4 Activity Monitor
+      2.2 sh
+      1.2 notifyd
+      0.9 sleep
+2026-12-11 07:27:59 r1-conv16-P7 start: lowpowermode 0, load averages 1.53 1.83 1.87
+      4.4 (another program)
+      3.4 Activity Monitor
+      2.2 sh
+      1.2 notifyd
+      0.9 (sleep)
+2026-12-11 07:28:27 r1-conv16-P7 end: lowpowermode 0, load averages 1.67 1.84 1.87
+      5.6 (another program)
+      2.3 sh
+      1.0 (another program)
+      1.0 apsd
+      0.8 bash
+2026-12-11 07:28:27 r1-conv16-P2D start: lowpowermode 0, load averages 1.67 1.84 1.87
+      5.6 (another program)
+      2.3 sh
+      1.0 (another program)
+      1.0 apsd
+      0.8 bash
+    disk tier at the end: 5467704 KiB
+2026-12-11 07:29:00 r1-conv16-P2D end: lowpowermode 0, load averages 2.07 1.91 1.89
+     23.8 top
+     20.4 fseventsd
+     11.5 mds_stores
+     10.0 mds
+      6.4 WindowServer
+2026-12-11 07:29:00 r1-conv16-Poff start: lowpowermode 0, load averages 2.07 1.91 1.89
+     21.9 MTLCompilerService
+     20.4 fseventsd
+     14.8 top
+     11.5 mds_stores
+     11.3 WindowServer
+2026-12-11 07:29:27 r1-conv16-Poff end: lowpowermode 0, load averages 2.15 1.95 1.91
+      1.9 sh
+      0.9 (another program)
+      0.8 bash
+      0.6 airportd
+      0.6 dasd
+2026-12-11 07:29:27 r1-conv32-P2 start: lowpowermode 0, load averages 2.15 1.95 1.91
+      1.8 sh
+      1.5 notifyd
+      0.9 (another program)
+      0.6 launchd
+      0.5 node
+2026-12-11 07:30:34 r1-conv32-P2 end: lowpowermode 0, load averages 2.41 2.06 1.95
+      2.4 sh
+      1.5 Activity Monitor
+      0.8 Finder
+      0.7 (another program)
+      0.6 omlx-server
+2026-12-11 07:30:34 r1-conv32-P4 start: lowpowermode 0, load averages 2.41 2.06 1.95
+      2.3 sh
+      1.0 Activity Monitor
+      0.9 notifyd
+      0.7 bash
+      0.6 sleep
+2026-12-11 07:31:41 r1-conv32-P4 end: lowpowermode 0, load averages 1.68 1.91 1.90
+     15.8 top
+      2.3 sh
+      1.8 (another program)
+      1.2 (sleep)
+      0.5 omlx-server
+2026-12-11 07:31:41 r1-conv32-P7 start: lowpowermode 0, load averages 1.68 1.91 1.90
+     15.8 top
+      2.3 sh
+      1.8 (another program)
+      0.5 omlx-server
+      0.4 notifyd
+2026-12-11 07:32:47 r1-conv32-P7 end: lowpowermode 0, load averages 1.75 1.86 1.87
+     16.4 sysmond
+      3.1 Activity Monitor
+      2.1 sh
+      1.3 (another program)
+      0.8 WindowServer
+2026-12-11 07:32:47 r1-conv32-P2D start: lowpowermode 0, load averages 1.75 1.86 1.87
+     34.8 sysmond
+     16.1 Activity Monitor
+      2.4 sh
+      1.5 (sleep)
+      1.0 notifyd
+    disk tier at the end: 6254544 KiB
+2026-12-11 07:33:33 r1-conv32-P2D end: lowpowermode 0, load averages 2.29 1.98 1.92
+     24.3 fseventsd
+      6.4 mds_stores
+      5.0 Finder
+      4.6 mds
+      4.1 Finder
+2026-12-11 07:33:33 r1-conv32-Poff start: lowpowermode 0, load averages 2.29 1.98 1.92
+     21.6 fseventsd
+      5.2 mds_stores
+      5.0 Finder
+      4.1 Finder
+      3.2 mds
+2026-12-11 07:34:39 r1-conv32-Poff end: lowpowermode 0, load averages 2.08 1.98 1.92
+      3.5 Activity Monitor
+      2.4 sh
+      1.0 gh
+      0.4 node
+      0.4 launchservicesd
