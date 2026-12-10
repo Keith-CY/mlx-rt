@@ -240,7 +240,7 @@ impl Curve {
 /// steps sent ahead after one that was waited for (built while nothing ran), by number of
 /// sequences. And the proposer's time for each token of the longest proposal it gave, by the
 /// number of sequences it was asked about.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Costs {
     pub(crate) ahead: Curve,
     pub(crate) waited: Curve,
@@ -248,18 +248,6 @@ pub(crate) struct Costs {
     pub(crate) proposer: Curve,
     /// The batcher's step count
     pub(crate) now: u64,
-}
-
-impl Default for Costs {
-    fn default() -> Costs {
-        Costs {
-            ahead: Curve::default(),
-            waited: Curve::default(),
-            after: Curve::default(),
-            proposer: Curve::default(),
-            now: 0,
-        }
-    }
 }
 
 impl Costs {
