@@ -14,16 +14,19 @@
 //!   a sequence that is not asked for a while is asked again with its record as at the start,
 //!   for one token, after 16 steps, then 32, and so on up to 256 while those probes fail.
 //! - [`Curve`]: the measured time of a step by its number of rows, one for steps sent ahead, one
-//!   for steps waited for and one for the steps sent ahead right after one waited for (built
-//!   while nothing ran), filled in as steps run, without the time the proposer took (a draft
-//!   model reading a prompt would otherwise make a plain step look slow); the proposer's own
-//!   time is counted apart, per token of the longest proposal. Nothing is proposed until a plain step of
-//!   as many sequences has been measured in the last [`STALE`] steps: the time of a step grows
-//!   with the context, and what proposals cost is weighed against what a plain step costs now.
-//!   A time measured longer ago than that is not used either, so that one slow step (the
-//!   machine busy with something else for a moment) keeps nothing from being tried for long;
-//!   and the first time measured at a number of rows is not used at all: the first step of a
-//!   shape pays for compiling the GPU's kernels for it, many times what it costs after.
+//!   for steps waited for and one for the steps sent ahead but built while nothing ran (after
+//!   one waited for), filled in as steps run, without the time the proposer took (a draft model
+//!   reading a prompt would otherwise make a plain step look slow); the proposer's own time is
+//!   counted apart, per token of the longest proposal. Nothing is proposed until a plain step
+//!   of as many sequences has been measured in the last [`STALE`] steps: the time of a step
+//!   grows with the context, and what proposals cost is weighed against what a plain step
+//!   costs now. A step waited for measured longer ago than [`STALE_ROWS`] steps is not used
+//!   either, so that one slow step (the machine busy with something else for a moment) keeps
+//!   nothing from being tried for good; that is longer, because measuring it again means
+//!   asking for proposals that may not pay, and a draft model reading again what the sequences
+//!   gained meanwhile. The first time measured at a number of rows is not used at all: the
+//!   first step of a shape pays for compiling the GPU's kernels for it, many times what it
+//!   costs after.
 //! - [`choose`]: vLLM's adaptive verification (`vllm/v1/worker/gpu/spec_decode/
 //!   adaptive_verification.py`, Apache-2.0) ranks every proposal slot of every request by the
 //!   chance that it and every slot before it are accepted and takes the number of slots that
@@ -56,6 +59,8 @@ const GAIN: f64 = 1.05;
 const NEW_TIME: f64 = 0.25;
 /// Steps after which the measured time of a plain step is not used
 pub(crate) const STALE: u64 = 256;
+/// Steps after which the measured time of a step waited for is not used
+pub(crate) const STALE_ROWS: u64 = 4096;
 /// Rows the curves keep a time for
 const MOST_ROWS: usize = 1024;
 
@@ -283,7 +288,9 @@ pub(crate) fn choose(sequences: usize, candidates: &[Candidate<'_>], costs: &Cos
     // the step that asks when nothing comes of it)
     let restart = costs.after.recent(sequences, since).map_or(0.0, |after| (after - plain).max(0.0));
     // the step checking proposals is waited for: from a plain step waited for, once measured
-    let base = costs.waited.recent(sequences, since).or_else(|| costs.after.recent(sequences, since)).unwrap_or(plain);
+    let rows_since = costs.now.saturating_sub(STALE_ROWS);
+    let base =
+        costs.waited.recent(sequences, rows_since).or_else(|| costs.after.recent(sequences, since)).unwrap_or(plain);
     let base = base.max(plain);
     let each = if costs.proposer.is_nan() { 0.0 } else { costs.proposer };
     // every slot: the chance it is filled and accepted, the chance it is filled, its sequence
@@ -319,7 +326,7 @@ pub(crate) fn choose(sequences: usize, candidates: &[Candidate<'_>], costs: &Cos
         let any = 1.0 - silent;
         let rows = b + if any > 0.0 { filled / any } else { 0.0 };
         // unmeasured: as cheap as a plain step waited for, so that it is tried and measured
-        let checking = costs.waited.at(rows, Some((b, base)), since).unwrap_or(base) + each * longest as f64;
+        let checking = costs.waited.at(rows, Some((b, base)), rows_since).unwrap_or(base) + each * longest as f64;
         let time = (any * checking + (1.0 - any) * plain + restart).max(f64::MIN_POSITIVE);
         let least = match without {
             0 => 1.0 + extra.iter().copied().fold(f64::INFINITY, f64::min),
