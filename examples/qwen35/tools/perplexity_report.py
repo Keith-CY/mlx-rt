@@ -12,9 +12,11 @@ markdown, and writes the numbers derived from the loss files as `summary.json` i
 directory.
 
 The difference of a setting's mean loss from the plain cache's in the same engine, and the
-difference between the two engines' differences, are means over the same tokens, token by token;
-their standard errors are those of the token-by-token differences. Neighbouring tokens are not
-independent, so these understate the uncertainty somewhat.
+difference between the two engines' differences, are means over the same tokens, token by token.
+Two standard errors are given: that of the token-by-token differences, which understates the
+uncertainty because neighbouring tokens are not independent, and that of the window-by-window
+differences of the mean loss (64, 16 and 4 windows), which does not assume that but rests on few
+windows at the longer lengths.
 """
 import json
 import math
@@ -36,6 +38,10 @@ def read(directory, losses_dir):
         engine, window, piece1 = match.group(1), int(match.group(2)), match.group(3) or ""
         lines = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
         summaries = {line["setting"]: line for line in lines if line.get("summary")}
+        by_window = {}
+        for line in lines:
+            if "loss_sum" in line:
+                by_window.setdefault(line["setting"], []).append(line["loss_sum"] / line["scored"])
         loss, kl = {}, {}
         for setting in summaries:
             stem = f"{engine}-w{window}{piece1}-{setting}"
@@ -45,6 +51,7 @@ def read(directory, losses_dir):
                 kl[setting] = np.fromfile(losses_dir / f"{stem}.kl.f32", dtype="<f4").astype(np.float64)
         results[(engine, window, piece1)] = {
             "summary": summaries,
+            "by_window": {k: np.array(v) for k, v in by_window.items()},
             "loss": loss,
             "kl": kl,
             "one_pass": [line for line in lines if line.get("one_pass")],
@@ -73,13 +80,13 @@ def main():
     out = {}
 
     print("Perplexity, and against the plain cache of the same engine (the change of perplexity, and of the mean")
-    print("loss in nats per token with its standard error):\n")
+    print("loss in nats per token with its standard error over tokens and, in brackets, over windows):\n")
     print("| Window | Setting | Tokens scored | mlx-rt | against plain | mlx-lm | against plain "
           "| mlx-rt's change less mlx-lm's, nats |")
     print("|---:|---|---:|---:|---|---:|---|---:|")
     for window in windows:
         for setting in settings_of(results, window):
-            cells, scored, deltas = [], None, {}
+            cells, scored, deltas, windowed = [], None, {}, {}
             for engine in ENGINES:
                 r = results.get((engine, window, ""))
                 s = r["summary"].get(setting) if r else None
@@ -96,17 +103,21 @@ def main():
                     m, se = mean_se(deltas[engine])
                 else:
                     m, se = s["delta_mean_loss"], s["delta_mean_loss_se"]
-                cells.append(f"{s['delta_perplexity_percent']:+.3f} %; {m:+.5f} ± {se:.5f}")
+                windowed[engine] = r["by_window"][setting] - r["by_window"]["plain"]
+                _, wse = mean_se(windowed[engine])
+                cells.append(f"{s['delta_perplexity_percent']:+.3f} %; {m:+.5f} ± {se:.5f} ({wse:.5f})")
                 out.setdefault(str(window), {}).setdefault(setting, {})[engine] = {
                     "perplexity": s["perplexity"],
                     "delta_perplexity_percent": s["delta_perplexity_percent"],
                     "delta_mean_loss": m,
                     "delta_mean_loss_se": se,
+                    "delta_mean_loss_se_by_window": wse,
                 }
             if len(deltas) == 2:
                 m, se = mean_se(deltas["mlx-rt"] - deltas["mlx-lm"])
-                cells.append(f"{m:+.6f} ± {se:.6f}")
-                out[str(window)][setting]["difference"] = {"delta_mean_loss": m, "se": se}
+                _, wse = mean_se(windowed["mlx-rt"] - windowed["mlx-lm"])
+                cells.append(f"{m:+.6f} ± {se:.6f} ({wse:.6f})")
+                out[str(window)][setting]["difference"] = {"delta_mean_loss": m, "se": se, "se_by_window": wse}
             else:
                 cells.append("–")
             print(f"| {window} | {setting} | {scored} | " + " | ".join(cells) + " |")
