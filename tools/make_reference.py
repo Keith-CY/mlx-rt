@@ -24,6 +24,8 @@ operations beyond a forward pass, one function here per kind: tests/ops_referenc
 (half-precision, bfloat16 and complex values read and written by the host: tests/host_types.rs),
 `moe_layouts` (experts stored one layer each or with their gate and up projections in one array, and
 the stacks mlx-lm makes of them: tests/moe.rs),
+`lora` (mlx-lm's `LoRALinear` and `DoRALinear`, rows with different adapters, and adapter
+directories as mlx-lm writes them, into tests/reference/lora/: tests/lora.rs),
 `linalg` (`mx.linalg` and the CPU stream: tests/linalg.rs), `files` (`.npy` and `.npz` files, which
 it also writes, into tests/reference/files/: tests/files.rs), `functions` (functions exported
 with `mx.export_function`, there too: tests/export.rs), `products` (`block_masked_mm` and
@@ -1843,6 +1845,179 @@ def moe_layouts():
     run("fused_columns", "fused", glu(stacked, small_hidden, small_inner), file, stacked)
 
 
+def lora():
+    """mlx-lm's LoRALinear and DoRALinear over plain and quantized layers, rows of one batch with
+    different adapters, and adapter directories as mlx-lm writes and loads them.
+
+    The products are computed on the CPU, as in `moe`. The directories go to
+    tests/reference/lora/: `<case>/` as `mlx_lm.lora` leaves one (the trainable parameters of a
+    model whose layers `linear_to_lora_layers` converted, and the config), and `<case>_peft/` with
+    the same adapter in PEFT's layout (matrices transposed, `lora_alpha` in place of the scale),
+    written here by that rule and not by PEFT. The expected output of a directory is that of the
+    model after mlx-lm's `load_adapters`.
+    """
+    import mlx.nn as nn
+    from mlx.utils import tree_flatten
+    from mlx_lm.tuner.dora import DoRALinear
+    from mlx_lm.tuner.lora import LoRALinear
+    from mlx_lm.tuner.utils import linear_to_lora_layers, load_adapters
+
+    cpu = mx.cpu
+    inputs, outputs = 64, 24
+
+    def base(dtype, packing, bias=True):
+        linear = nn.Linear(inputs, outputs, bias=bias)
+        linear.weight = normal((outputs, inputs), dtype) / 4
+        if bias:
+            linear.bias = normal((outputs,), dtype)
+        if packing is not None:
+            linear = nn.QuantizedLinear.from_linear(linear, group_size=packing[1], bits=packing[0])
+        return linear
+
+    def adapted(linear, rank, scale, dora):
+        layer = (DoRALinear if dora else LoRALinear).from_base(linear, r=rank, scale=scale)
+        layer.lora_a = uniform((inputs, rank)) / 4
+        layer.lora_b = uniform((rank, outputs)) / 4
+        if dora:
+            layer.m = layer.m * (1 + uniform((outputs,)) / 4)
+        return layer
+
+    def layer_arrays(prefix, linear):
+        out = {f"{prefix}weight": linear.weight}
+        if "bias" in linear:
+            out[f"{prefix}bias"] = linear.bias
+        if isinstance(linear, nn.QuantizedLinear):
+            out[f"{prefix}scales"], out[f"{prefix}biases"] = linear.scales, linear.biases
+        return out
+
+    def adapter_arrays(prefix, layer):
+        out = {f"{prefix}lora_a": layer.lora_a, f"{prefix}lora_b": layer.lora_b}
+        if isinstance(layer, DoRALinear):
+            out[f"{prefix}m"] = layer.m
+        return out
+
+    # one adapter for every row: the layer of mlx-lm itself
+    variants = [("float32", None), ("bfloat16", None), ("float32", (4, 64)), ("float32", (8, 32)),
+                ("bfloat16", (4, 64))]
+    for dtype_name, packing in variants:
+        dtype = getattr(mx, dtype_name)
+        for dora in (False, True):
+            linear = base(dtype, packing)
+            layer = adapted(linear, 4, 2.5, dora)
+            x, x3 = normal((5, inputs), dtype), normal((2, 3, inputs), dtype)
+            with mx.stream(cpu):
+                output, output3, plain = layer(x), layer(x3), linear(x)
+            packed = "plain" if packing is None else f"{packing[0]}_bit_{packing[1]}"
+            params = {"rank": 4, "scale": 2.5, "dora": dora,
+                      "bits": packing and packing[0], "group_size": packing and packing[1]}
+            case(f"{'dora' if dora else 'lora'}_{packed}_{dtype_name}", "adapted_linear", dtype_name, params,
+                 x=x, x3=x3, output=output, output3=output3, plain=plain,
+                 **layer_arrays("", linear), **adapter_arrays("", layer))
+
+    # rows with different adapters, of different ranks, some with none: every row as mlx-lm's
+    # layer of its adapter gives it alone
+    for dtype_name, packing in (("float32", None), ("float32", (4, 64)), ("bfloat16", (4, 64))):
+        dtype = getattr(mx, dtype_name)
+        linear = base(dtype, packing)
+        kinds = [(2, 1.5, False), (4, 20.0, False), (4, 0.5, False), (4, 2.0, True), (8, 1.0, True), (4, 3.0, True)]
+        layers = [adapted(linear, rank, scale, dora) for rank, scale, dora in kinds]
+        # -1: no adapter
+        of_row = [1, -1, 3, 0, 2, -1, 1, 5, 4, 2, 0, 3]
+        of_sequence = [2, -1, 4, 1]
+        x, x3 = normal((len(of_row), inputs), dtype), normal((len(of_sequence), 3, inputs), dtype)
+
+        def alone(x, picks):
+            return mx.concatenate([(linear if a < 0 else layers[a])(x[r:r + 1]) for r, a in enumerate(picks)])
+
+        with mx.stream(cpu):
+            output, output3 = alone(x, of_row), alone(x3, of_sequence)
+        roles = dict(x=x, x3=x3, output=output, output3=output3, **layer_arrays("", linear))
+        for i, layer in enumerate(layers):
+            roles.update(adapter_arrays(f"adapters.{i}.", layer))
+        packed = "plain" if packing is None else f"{packing[0]}_bit_{packing[1]}"
+        params = {"adapters": [{"rank": r, "scale": s, "dora": d} for r, s, d in kinds],
+                  "rows": of_row, "sequences": of_sequence,
+                  "bits": packing and packing[0], "group_size": packing and packing[1]}
+        case(f"mixed_{packed}_{dtype_name}", "mixed_rows", dtype_name, params, **roles)
+
+    # a small model, its adapters trained (here: drawn) and saved as mlx-lm does, and loaded again
+    width = 32
+
+    class Block(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.q_proj = nn.Linear(width, width, bias=False)
+            self.v_proj = nn.Linear(width, width, bias=True)
+
+    class Tiny(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.layers = [Block() for _ in range(3)]
+
+        def __call__(self, x):
+            for layer in self.layers:
+                x = x + layer.v_proj(mx.tanh(layer.q_proj(x)))
+            return x
+
+    def tiny(weights, quantized):
+        model = Tiny()
+        model.update(weights)
+        if quantized:
+            nn.quantize(model, group_size=32, bits=4)
+        return model
+
+    directory = OUT / "lora"
+    for name, kind, quantized, num_layers, parameters in (
+        ("tiny_lora", "lora", False, 2, {"rank": 4, "scale": 10.0, "dropout": 0.0}),
+        ("tiny_dora_4_bit", "dora", True, 3, {"rank": 2, "scale": 4.0, "dropout": 0.0, "keys": ["v_proj"]}),
+    ):
+        weights = {"layers": [{"q_proj": {"weight": normal((width, width)) / 4},
+                               "v_proj": {"weight": normal((width, width)) / 4, "bias": normal((width,))}}
+                              for _ in range(3)]}
+        model = tiny(weights, quantized)
+        stored = dict(tree_flatten(model.parameters()))
+        # as mlx_lm.lora trains: freeze, convert, and what is trainable is the adapter
+        model.freeze()
+        linear_to_lora_layers(model, num_layers, parameters, use_dora=(kind == "dora"))
+        drawn = {}
+        for path, value in tree_flatten(model.trainable_parameters()):
+            leaf = path.rsplit(".", 1)[-1]
+            drawn[path] = value * (1 + uniform(value.shape) / 4) if leaf == "m" else uniform(value.shape) / 4
+        mx.eval(drawn)
+        config = {"fine_tune_type": kind, "num_layers": num_layers, "lora_parameters": parameters}
+        target = directory / name
+        target.mkdir(parents=True, exist_ok=True)
+        mx.save_safetensors(str(target / "adapters.safetensors"), drawn)
+        (target / "adapter_config.json").write_text(json.dumps(config, indent=4) + "\n")
+
+        # the same adapter as PEFT lays one out
+        rank, scale = parameters["rank"], parameters["scale"]
+        as_peft = {}
+        for path, value in drawn.items():
+            module, leaf = path.rsplit(".", 1)
+            peft_leaf = {"lora_a": "lora_A.weight", "lora_b": "lora_B.weight", "m": "lora_magnitude_vector"}[leaf]
+            as_peft[f"base_model.model.{module}.{peft_leaf}"] = value if leaf == "m" else value.T
+        mx.eval(as_peft)
+        peft_config = {"peft_type": "LORA", "r": rank, "lora_alpha": scale * rank, "use_dora": kind == "dora",
+                       "use_rslora": False, "bias": "none", "fan_in_fan_out": False, "rank_pattern": {},
+                       "alpha_pattern": {}, "target_modules": sorted({p.split(".")[-2] for p in drawn})}
+        target = directory / f"{name}_peft"
+        target.mkdir(parents=True, exist_ok=True)
+        mx.save_safetensors(str(target / "adapter_model.safetensors"), as_peft, {"format": "pt"})
+        (target / "adapter_config.json").write_text(json.dumps(peft_config, indent=4) + "\n")
+
+        fresh = tiny(weights, quantized)
+        x = normal((4, width))
+        with mx.stream(cpu):
+            plain = fresh(x)
+            output = load_adapters(fresh, str(directory / name))(x)
+        roles = {f"model.{path}": value for path, value in stored.items()}
+        case(name, "adapter_directory", "float32",
+             {"kind": kind, "quantized": quantized, "num_layers": num_layers, "modules": sorted({p.rsplit(".", 1)[0] for p in drawn}),
+              **parameters},
+             x=x, plain=plain, output=output, **roles)
+
+
 GROUPS = {
     "reference": [attention, norms, rope, softmax, quantized, gated_delta],
     "kernels": [metal_kernels],
@@ -1859,6 +2034,7 @@ GROUPS = {
     "written": [written],
     "moe_block": [moe_block],
     "moe_layouts": [moe_layouts],
+    "lora": [lora],
 }
 
 

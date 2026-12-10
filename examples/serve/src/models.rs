@@ -2,10 +2,11 @@
 //! (text, with its vision tower when the checkpoint has one).
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use gemma4::image::{ImageOptions, Prepared};
 use gemma4::vision::Vision;
+use mlx_rt::lora::{Adapter, AdapterRef, AdapterSet};
 use mlx_rt::serve::{Batch, BatchModel, CacheView, LayerCache};
 use mlx_rt::{load_safetensors, weights_fingerprint, Array, Cx, Error, Parameters, Params, QuantizationConfig, Result};
 use serde_json::Value;
@@ -75,13 +76,35 @@ fn checkpoint(path: &Path) -> Result<(String, Params)> {
     Ok((config, params))
 }
 
-/// The model of a checkpoint directory or file, and its vision tower if it has one. Called on the
-/// worker.
-pub fn load(path: &Path) -> Result<(Served, Option<Eyes>)> {
+/// An adapter loaded beside the model, as the server lists it.
+pub struct Loaded {
+    pub name: String,
+    pub dir: PathBuf,
+    pub adapter: AdapterRef,
+    /// The bytes of its arrays
+    pub bytes: usize,
+}
+
+/// A layer of an adapter by the model's name for it. PEFT's files name the layers as
+/// `transformers` does, `model.language_model.layers.0...`, where the checkpoint in MLX's format
+/// has `language_model.model.layers.0...`; mlx-lm's files have the checkpoint's names already.
+fn qwen_layer(path: &str) -> String {
+    match path.strip_prefix("model.language_model.") {
+        Some(rest) => format!("language_model.model.{rest}"),
+        None => path.to_string(),
+    }
+}
+
+/// The model of a checkpoint directory or file, its vision tower if it has one, and the adapters
+/// of `adapters` (name and directory) loaded beside it. Called on the worker.
+pub fn load(path: &Path, adapters: &[(String, PathBuf)]) -> Result<(Served, Option<Eyes>, Vec<Loaded>)> {
     let (config, params) = checkpoint(path)?;
     let root: Value = serde_json::from_str(&config).map_err(|e| Error::new(format!("config.json: {e}")))?;
     match root["model_type"].as_str().unwrap_or("") {
         "gemma4" | "gemma4_text" => {
+            if let Some((name, _)) = adapters.first() {
+                return Err(Error::new(format!("adapter {name}: adapters are served for Qwen3.5 only")));
+            }
             let model = gemma4::model::Model::new(&gemma4::model::Config::from_json(&config)?, &params)?;
             let eyes = match gemma4::vision::VisionConfig::from_json(&config)? {
                 Some(vision_config) => {
@@ -109,14 +132,29 @@ pub fn load(path: &Path) -> Result<(Served, Option<Eyes>)> {
                 eyes.vision.eval()?;
                 served = served.with_more_weights(&eyes.vision)?;
             }
-            Ok((Served::Gemma(served), eyes))
+            Ok((Served::Gemma(served), eyes, Vec::new()))
         }
         _ => {
             params.ignore("vision_tower");
-            let model = qwen35::model::Model::new(&qwen35::model::Config::from_json(&config)?, &params)?;
+            let set = AdapterSet::new();
+            let model =
+                qwen35::model::Model::with_adapters(&qwen35::model::Config::from_json(&config)?, &params, set.clone())?;
             params.finish()?;
             model.eval()?;
-            Ok((Served::Qwen(qwen35::served::Served::new(model, weights_fingerprint(path)?)?), None))
+            let mut loaded = Vec::with_capacity(adapters.len());
+            for (name, dir) in adapters {
+                let named = |e: Error| Error::new(format!("adapter {name}: {e}"));
+                let adapter = Adapter::from_dir(dir).and_then(|a| a.rename(qwen_layer)).map_err(named)?;
+                let adapter = set.insert(adapter).map_err(named)?;
+                let bytes = set.bytes_of(&adapter).unwrap_or(0);
+                loaded.push(Loaded { name: name.clone(), dir: dir.clone(), adapter, bytes });
+            }
+            if !loaded.is_empty() {
+                // every adapter loaded rebuilt the stacks of its rank: the buffers of the stacks
+                // before it are in MLX's cache, several times the adapters' own bytes
+                mlx_rt::memory::clear_cache()?;
+            }
+            Ok((Served::Qwen(qwen35::served::Served::new(model, weights_fingerprint(path)?)?), None, loaded))
         }
     }
 }

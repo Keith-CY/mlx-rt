@@ -1,0 +1,17 @@
+mlx 0.32.5; milliseconds for 248 layers one after another, 31 sets of matrices in turn; 8 rows, row i on adapter i, ranks [8, 8, 8, 16, 16, 16, 64, 64]
+| inputs | way | chain, ms | less the chain without, ms | per layer, us |
+|---:|---|---:|---:|---:|
+| 4096 | no low-rank part | 2.87 | – | – |
+| 4096 | serve before: a stack per rank, sorted gather, rows taken out and put back | 242.23 | 239.36 | 965.2 |
+| 4096 | a stack per rank, vectors, rows taken out and put back | 16.73 | 13.86 | 55.9 |
+| 4096 | a stack per rank over all the rows (zeros for the others), vectors | 16.81 | 13.94 | 56.2 |
+| 4096 | one stack padded to rank 64, vectors | 14.27 | 11.40 | 46.0 |
+| 4096 | one stack padded to rank 64, vectors, one compiled tail | 12.85 | 9.98 | 40.2 |
+| 4096 | one buffer of every rank, windows of 64 rows, the scale and zeros past each rank between the products, one compiled tail | 11.40 | 8.52 | 34.4 |
+| 12288 | no low-rank part | 1.97 | – | – |
+| 12288 | serve before: a stack per rank, sorted gather, rows taken out and put back | 691.24 | 689.27 | 2779.3 |
+| 12288 | a stack per rank, vectors, rows taken out and put back | 29.60 | 27.63 | 111.4 |
+| 12288 | a stack per rank over all the rows (zeros for the others), vectors | 34.73 | 32.75 | 132.1 |
+| 12288 | one stack padded to rank 64, vectors | 30.97 | 29.00 | 116.9 |
+| 12288 | one stack padded to rank 64, vectors, one compiled tail | 29.05 | 27.08 | 109.2 |
+| 12288 | one buffer of every rank, windows of 64 rows, the scale and zeros past each rank between the products, one compiled tail | 23.80 | 21.83 | 88.0 |

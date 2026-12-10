@@ -1,0 +1,42 @@
+{
+ "server": "serve-main-3",
+ "command": "{main}/target/size/mlx-rt-serve --model {model} --port {port} ",
+ "version": "mlx-rt f4cce45 (main), MACOSX_DEPLOYMENT_TARGET=26.2, size profile",
+ "model": "Qwen3.5-9B-4bit",
+ "machine": "Apple M3 Ultra 256 GB, macOS 26.4.1",
+ "runs": 5,
+ "workloads": {
+  "1": {
+   "decode_tok_s": {
+    "median": 117.95605745926439,
+    "p95": 117.96454537112405,
+    "n": 5,
+    "values": [
+     117.75803483729094,
+     117.96331021175608,
+     117.96485416096604,
+     117.95605745926439,
+     117.94039530497524
+    ]
+   },
+   "prefill_tok_s": {
+    "median": 1180.4313108207848,
+    "p95": 1193.7124914290553,
+    "n": 5,
+    "values": [
+     1176.2216148158818,
+     1193.5593545481643,
+     1180.276586977366,
+     1193.750775649278,
+     1180.4313108207848
+    ]
+   },
+   "seconds": 31.505842541344464
+  }
+ },
+ "notes": [],
+ "startup": {
+  "models_s": 0.26964808348566294,
+  "first_token_s": 0.31575020868331194
+ }
+}

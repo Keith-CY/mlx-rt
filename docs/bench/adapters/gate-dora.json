@@ -1,0 +1,185 @@
+{
+ "answers": {
+  "mlx-lm": [
+   "The sky appears blue primarily due to a phenomenon called **Rayleigh scattering**.\n\nHere is a step-by-step breakdown of how this works:\n\n1. ",
+   "The horizon bleeds in shades of gray,\nWhere sky and water merge to play.\nA endless rhythm, deep and slow,\nThat whispers secrets to",
+   "To find the product of **17** and **23**, we can use the standard multiplication algorithm (also known as the \"column method\") or the"
+  ],
+  "serve": [
+   "The sky appears blue primarily due to a phenomenon called **Rayleigh scattering**.\n\nHere is how it works:\n\n1.  **Sunlight is a Spectrum",
+   "The horizon bleeds in shades of gray,\nWhere sky and water merge to play.\nA endless rhythm, deep and slow,\nThat whispers secrets to",
+   "To find the product of **17** and **23**, we can use the standard multiplication algorithm (also known as the \"column method\") or the"
+  ],
+  "serve-base": [
+   "The sky appears blue primarily due to a phenomenon called **Rayleigh scattering**.\n\nHere is how it works:\n\n1.  **Sunlight Composition**: Sun",
+   "The tide rolls in with silver grace,\nTo wash the shore and claim its place.\nA deep blue breath, a endless song,\nWhere drifting clouds",
+   "To calculate $17 \\times 23$, we can use the **distributive property** of multiplication. This method breaks down one of the numbers"
+  ]
+ },
+ "prompt_tokens": {
+  "mlx-lm": [
+   18,
+   20,
+   27
+  ],
+  "serve": [
+   18,
+   20,
+   27
+  ],
+  "serve-base": [
+   18,
+   20,
+   27
+  ]
+ },
+ "equal": {
+  "mlx-lm": true,
+  "serve": false,
+  "serve-base": false
+ },
+ "parted": {
+  "serve": [
+   {
+    "token": 18,
+    "reference": [
+     " a",
+     -0.875
+    ],
+    "other": [
+     " how",
+     -0.875
+    ],
+    "difference": 0.0,
+    "candidates": [
+     [
+      " a",
+      -0.875
+     ],
+     [
+      " how",
+      -0.875
+     ],
+     [
+      " the",
+      -2.125
+     ],
+     [
+      " step",
+      -8.625
+     ],
+     [
+      " what",
+      -11.0
+     ]
+    ]
+   },
+   null,
+   null
+  ],
+  "serve-base": [
+   {
+    "token": 18,
+    "reference": [
+     " a",
+     -0.875
+    ],
+    "other": [
+     " how",
+     -0.875
+    ],
+    "difference": 0.0,
+    "candidates": [
+     [
+      " a",
+      -0.875
+     ],
+     [
+      " how",
+      -0.875
+     ],
+     [
+      " the",
+      -2.125
+     ],
+     [
+      " step",
+      -8.625
+     ],
+     [
+      " what",
+      -11.0
+     ]
+    ]
+   },
+   {
+    "token": 1,
+    "reference": [
+     " horizon",
+     -0.625
+    ],
+    "other": [
+     " tide",
+     -1.625
+    ],
+    "difference": 1.0,
+    "candidates": [
+     [
+      " horizon",
+      -0.625
+     ],
+     [
+      " tide",
+      -1.625
+     ],
+     [
+      " ocean",
+      -2.5
+     ],
+     [
+      " sun",
+      -3.1875
+     ],
+     [
+      " blue",
+      -3.6875
+     ]
+    ]
+   },
+   {
+    "token": 1,
+    "reference": [
+     " find",
+     -0.625
+    ],
+    "other": [
+     " calculate",
+     -0.75
+    ],
+    "difference": 0.125,
+    "candidates": [
+     [
+      " find",
+      -0.625
+     ],
+     [
+      " calculate",
+      -0.75
+     ],
+     [
+      " solve",
+      -8.75
+     ],
+     [
+      " multiply",
+      -11.625
+     ],
+     [
+      " explain",
+      -11.875
+     ]
+    ]
+   }
+  ]
+ }
+}

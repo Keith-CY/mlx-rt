@@ -1,0 +1,152 @@
+{
+ "answers": {
+  "mlx-lm": [
+   "The sky appears blue primarily due to a phenomenon called **Rayleigh scattering**. Here is how it works:\n\nSunlight looks white, but it is actually made",
+   "The tide pulls back, then rushes in,\nA silver line where day begins.\nThe wind whispers through foam and spray,\nAnd carries stories far away",
+   "To calculate $17 \\times 23$, we can use the standard multiplication algorithm. Here is the step-by-step breakdown:\n\n### Step 1"
+  ],
+  "serve": [
+   "The sky appears blue primarily due to a phenomenon called **Rayleigh scattering**. Here is how it works:\n\nSunlight looks white, but it is actually made",
+   "The tide pulls back, then rushes in,\nA silver line where day begins.\nThe wind whispers through foam and spray,\nAnd carries stories far away",
+   "To calculate $17 \\times 23$, we can use the standard multiplication algorithm. Here is the step-by-step breakdown:\n\n### Step 1"
+  ],
+  "serve-base": [
+   "The sky appears blue primarily due to a phenomenon called **Rayleigh scattering**.\n\nHere is how it works:\n\n1.  **Sunlight Composition**: Sun",
+   "The tide rolls in with silver grace,\nTo wash the shore and claim its place.\nA deep blue breath, a endless song,\nWhere drifting clouds",
+   "To calculate $17 \\times 23$, we can use the **distributive property** of multiplication. This method breaks down one of the numbers"
+  ]
+ },
+ "prompt_tokens": {
+  "mlx-lm": [
+   18,
+   20,
+   27
+  ],
+  "serve": [
+   18,
+   20,
+   27
+  ],
+  "serve-base": [
+   18,
+   20,
+   27
+  ]
+ },
+ "equal": {
+  "mlx-lm": true,
+  "serve": true,
+  "serve-base": false
+ },
+ "parted": {
+  "serve": [
+   null,
+   null,
+   null
+  ],
+  "serve-base": [
+   {
+    "token": 15,
+    "reference": [
+     " Here",
+     -0.875
+    ],
+    "other": [
+     "\n\n",
+     -1.125
+    ],
+    "difference": 0.25,
+    "candidates": [
+     [
+      " Here",
+      -0.875
+     ],
+     [
+      "\n\n",
+      -1.125
+     ],
+     [
+      " This",
+      -1.875
+     ],
+     [
+      " When",
+      -3.5
+     ],
+     [
+      " Sun",
+      -3.75
+     ]
+    ]
+   },
+   {
+    "token": 2,
+    "reference": [
+     " pulls",
+     -1.0
+    ],
+    "other": [
+     " rolls",
+     -1.25
+    ],
+    "difference": 0.25,
+    "candidates": [
+     [
+      " pulls",
+      -1.0
+     ],
+     [
+      " rolls",
+      -1.25
+     ],
+     [
+      " comes",
+      -2.375
+     ],
+     [
+      " turns",
+      -3.5
+     ],
+     [
+      " calls",
+      -3.9375
+     ]
+    ]
+   },
+   {
+    "token": 15,
+    "reference": [
+     " standard",
+     -0.25
+    ],
+    "other": [
+     " **",
+     -2.625
+    ],
+    "difference": 2.375,
+    "candidates": [
+     [
+      " standard",
+      -0.25
+     ],
+     [
+      " distrib",
+      -2.5
+     ],
+     [
+      " **",
+      -2.625
+     ],
+     [
+      " method",
+      -4.0
+     ],
+     [
+      " vertical",
+      -5.5
+     ]
+    ]
+   }
+  ]
+ }
+}
