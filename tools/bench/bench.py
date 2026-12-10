@@ -708,7 +708,9 @@ def workload_7(port, prompts, runs, notes, footprint):
             for _ in range(runs):
                 batch = [prompts.make(1024, next(seed)) for _ in range(clients)]
                 streams, wall = together(port, batch, 256, models)
-                check_lengths(streams, 256, notes)
+                short = []
+                check_lengths(streams, 256, short)
+                notes += [f"{different} adapters: {note}" for note in short]
                 rates.append(sum(s.completion_tokens or 0 for s in streams) / wall)
                 tpots += [s.tpot for s in streams]
                 ttfts += [s.ttft for s in streams]
@@ -740,7 +742,9 @@ def workload_8(port, prompts, runs, notes, footprint):
             for _ in range(runs):
                 batch = [prompts.make(1024, next(seed)) for _ in range(clients)]
                 streams, wall = staggered(port, batch, 256, models, every)
-                check_lengths(streams, 256, notes)
+                short = []
+                check_lengths(streams, 256, short)
+                notes += [f"{different} adapters: {note}" for note in short]
                 rates.append(sum(s.completion_tokens or 0 for s in streams) / wall)
                 tpots += [s.tpot for s in streams]
                 ttfts += [s.ttft for s in streams]

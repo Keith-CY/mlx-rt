@@ -79,3 +79,38 @@
 2026-12-10 13:09:28 chain_none load { 2.76 3.08 3.01 }
 2026-12-10 13:09:38 chain_rows load { 2.57 3.03 2.99 }
 2026-12-10 13:12:39 hold2 done load { 1.89 2.51 2.78 }
+# From 13:24: the server with the gathered products. vectors/<prefix>-<server>.json: the hold at 13:35 is variant-1a-* (the limit at 32 rows),
+# 14:00 variant-* (after1 the limit at 32, after2 the sequences gathered, after3 those with the limit at 64), 14:24 to 15:24 round-1-*.
+2026-12-10 13:24:14 tests at fd9fcc3 load { 5.03 6.03 4.68 }
+2026-12-10 13:25:38 tests end
+2026-12-10 13:35:59 start main-base-1a load { 12.80 7.50 5.90 }
+2026-12-10 13:36:47 start after-r16-1a load { 8.94 7.37 5.94 }
+2026-12-10 13:40:20 start before-r16-1a load { 8.09 8.31 6.63 }
+2026-12-10 13:42:46 start after-mixed-1a load { 2.49 5.83 5.88 }
+2026-12-10 13:46:20 start before-mixed-1a load { 2.15 3.85 4.99 }
+2026-12-10 13:49:59 hold done
+2026-12-10 14:00:18 tests with the sequences gathered load { 15.34 12.32 8.35 }
+2026-12-10 14:01:34 start after2-r16 load { 14.70 13.20 9.04 }
+2026-12-10 14:05:09 start after3-r16 load { 2.41 7.44 7.46 }
+2026-12-10 14:08:40 start before-r16 load { 2.05 4.66 6.24 }
+2026-12-10 14:11:03 start after1-r16 load { 2.48 3.76 5.62 }
+2026-12-10 14:14:33 hold done
+2026-12-10 14:24:42 tests at a5879a2 load { 8.61 7.38 6.47 }
+2026-12-10 14:26:11 start main-base-1 load { 13.34 10.04 7.63 }
+2026-12-10 14:26:55 start after-r16-1 load { 13.26 10.32 7.85 }
+2026-12-10 14:30:23 start before-r16-1 load { 10.03 10.09 8.28 }
+2026-12-10 14:32:48 start after-mixed-1 load { 6.79 8.69 7.98 }
+2026-12-10 14:36:24 start before-mixed-1 load { 7.83 8.06 7.82 }
+2026-12-10 14:40:07 hold done
+2026-12-10 14:50:16 start after-r8-1 load { 2.33 3.09 4.97 }
+2026-12-10 14:53:43 start before-r8-1 load { 10.82 6.66 6.04 }
+2026-12-10 14:56:06 start main-1 load { 6.74 7.15 6.38 }
+2026-12-10 14:58:28 start after-none-1 load { 8.64 8.14 6.92 }
+2026-12-10 15:00:49 start after-unused-1 load { 7.51 8.17 7.13 }
+2026-12-10 15:03:12 hold done
+2026-12-10 15:13:25 start after-r64-1 load { 9.12 8.61 8.07 }
+2026-12-10 15:17:05 start before-r64-1 load { 8.61 8.74 8.23 }
+2026-12-10 15:19:33 start main-w8-1 load { 4.25 7.04 7.63 }
+2026-12-10 15:20:19 start after-w8-1 load { 6.03 7.04 7.59 }
+2026-12-10 15:22:56 start before-w8-1 load { 14.82 10.56 8.93 }
+2026-12-10 15:24:39 hold done

@@ -2052,29 +2052,65 @@ arguments, and writing files to memory and as `.npz`.
 
   - *The computation.* For the rows of a pass, `y = x W^T` is one product over all rows, as
     without adapters. The rows that name an adapter with matrices for the layer get
-    `scale * (x A) B` added, computed for those rows only. The matrices of the loaded
-    adapters are kept stacked per layer, `[adapters, inputs, rank]` and `[adapters, rank,
-    outputs]`, and each row's are picked by index: `gather_mm` of milestone 8f, which is
-    MLX's `gather_mm` with sorted indices, a product per run of equal indices without
-    copying matrices. That is Punica's segments and S-LoRA's gathered products with MLX's
-    own kernel; the rows are sorted by adapter once per step (a step's rows are the same for
-    every layer, so the plan is made once per distinct list of rows and kept). When all the
-    adapted rows use one adapter, the two products are plain `matmul` by slices of the
-    stacks. `segmented_mm` of 8f does not fit: it multiplies every row by every segment's
-    matrix and adds, which for an adapter per row is the work of all adapters on all rows.
-  - *Rows without an adapter cost nothing extra and are bit-identical.* They are not among
-    the rows gathered; the adapted rows are written over the base output by `scatter`, and
-    the others are the base product as it was computed. A step in which no request has an
-    adapter does not ask for rows at all (`has_adapters`), and every layer is then `Linear`
-    by the same operations: a model with adapters loaded and unused builds the graph of a
-    model without. What remains is that the base product of a mixed step has other rows in
-    it, as in any batch (the promise of 9 about rounding).
-  - *Different ranks: grouped, not padded.* The adapters of a layer are stacked by rank (and
-    element type, and LoRA apart from DoRA); a step's rows form one group per stack they
-    touch, each with its own pair of gathered products. Padding to the largest rank, as vLLM
-    does, makes every adapter cost what the largest costs in memory and in the product:
-    with ranks 8 and 64 loaded together, 8 times the memory and arithmetic of the small one.
-    Grouping costs one more pair of products per rank in use in a step.
+    `scale * (x A) B` added, computed for those rows only, one of two ways chosen for each
+    adapter in every pass by its number of rows (a step's rows are the same for every layer,
+    so the plan is made once per distinct list of rows and kept):
+    - *Few rows, as vectors.* The rows of an adapter with at most 64 rows in the pass
+      (`AdapterSet::set_vector_rows`), each of one position, as a decoding step has them, are
+      each multiplied by their adapter's matrices as vectors, in the order of the pass, the
+      rows of all such adapters of one element type in the same two products: MLX's
+      `gather_mm` with an unsorted index per row, which takes its gathered matrix-vector
+      kernels (`gemv_gather` over `A` laid `[rank, inputs]`, `gemv_t_gather` over `B` as it
+      is). That is S-LoRA's gathered matrix-vector products with MLX's own kernels, and it
+      costs about what one adapter's two products cost, however many adapters the rows use.
+    - *More rows, together.* The rows of an adapter with more (a prompt's piece), and the rows
+      of the one adapter of all the rows of a pass, are multiplied by two plain `matmul`s by
+      its matrices, as Punica's segments, and so are sequences of several positions
+      (`[sequences, length, inputs]`, as Qwen3.5's gated delta layers take the spans of a step).
+      Where the two ways cross depends on how many adapters share the products: over Qwen3.5
+      9B's layers (216 of 4096 inputs, 32 of 12288), products per row cost less than two
+      adapters' own products up to 32 rows each and more from 64, and less than eight adapters'
+      own up to 64 rows each ([`chain_rows.txt`](bench/adapters/chain_rows.txt)). In the server,
+      eight prompts read at once on eight adapters, about 40 rows each a step, reached their
+      first token in 9.85 s with a limit of 64 and 11.17 s with 32. One pair of gathered products
+      for the sequences of all the adapters (MLX's `gather_mm` with an index per sequence) was
+      tried for the gated delta layers and was slower than a pair per adapter (10.06 s against
+      9.33 with two adapters).
+    - *Not the sorted gather.* MLX's `gather_mm` with sorted indices (milestone 8f's), which
+      this change used at first for every pass with two adapters or more, goes to
+      `gather_mm_rhs` for a decoding step's rows: one threadgroup for each tile of 16 rows by
+      64 outputs, walking all the inputs. A shrink to a rank of 8 to 64 is one tile wide, so
+      the product takes that walk's time whatever the number of adapters, 7 to 19 times one
+      adapter's plain products, and a step of two adapters or more cost 7 times a plain step.
+      For a prompt's rows it was slower than a plain product per adapter in every case
+      measured. `segmented_mm` of 8f does not fit either: it multiplies every row by every
+      segment's matrix and adds, which for an adapter per row is the work of all adapters on
+      all rows.
+  - *Rows without an adapter are bit-identical.* When the adapted rows of a pass are all
+    vectors of one element type and the rows without an adapter are no more than the limit,
+    those go along with the vectors (with the matrices of one of the step's adapters), and a
+    compiled `where` gives them the base output as it was computed; otherwise the adapted rows
+    are taken out and written over the base output by `scatter`. Either way a row without an
+    adapter keeps the bits of the base product. A step in which no request has an adapter does
+    not ask for rows at all (`has_adapters`), and every layer is then `Linear` by the same
+    operations: a model with adapters loaded and unused builds the graph of a model without.
+    What remains is that the base product of a mixed step has other rows in it, as in any
+    batch (the promise of 9 about rounding).
+  - *Different ranks: one buffer, read through windows; not padded, not grouped.* The adapters
+    of one element type (DoRA apart from LoRA) are kept in one buffer per matrix and layer,
+    `[rows, inputs]` for the `A`s and `[rows, outputs]` for the `B`s, each adapter's `rank`
+    rows after another's, by rank from the smallest. The products as vectors read a view of
+    the buffers (`as_strided`, no copy) with a window as high as the largest rank among the
+    pass's adapters starting at every row, each row indexed by the first row of its adapter.
+    The rows of a window past an adapter's rank are the next adapter's; a `where` between the
+    two products sets their part of `x A` to zero. Sorted by rank, a window of the largest rank
+    of some adapters started at any of them stays within the buffer. So ranks mixed in a step
+    are one pair of products, and nothing is padded: padding to the largest rank, as vLLM
+    does, makes every adapter cost what the largest costs in memory (with ranks 8 and 64, 8
+    times the small one's), and a stack per rank, as this change had at first, costs a pair of
+    products and a scatter per rank in a step. Since a window reads another adapter's
+    matrices, matrices with values that are not finite are refused (`0 * inf` would not leave
+    them out).
   - *Quantized bases.* The base product is the packed layer's own (`quantized_matmul`); the
     adapter's matrices stay in the element type of their file (float32 as mlx-lm and PEFT
     write them), the low-rank part is computed in it and cast to the type of `x`, as
@@ -2086,9 +2122,9 @@ arguments, and writing files to memory and as `.npz`.
     is `(x W^T + low rank) * gain + bias`. mlx-lm computes the norm in every pass, in the
     type of the weights; the difference is within the tolerance of the tests.
   - *Memory.* An adapter holds `rank * (inputs + outputs)` elements per layer it changes, in
-    its file's element type, a scale, and for DoRA a float32 per output. Stacks are
-    contiguous, so inserting or removing an adapter rebuilds the stacks of its rank in the
-    layers it changes (a copy of that rank's adapters, once). `AdapterSet::bytes` and
+    its file's element type, a scale, and for DoRA a float32 per output. The buffers are
+    contiguous, so inserting or removing an adapter rebuilds those of its element type in the
+    layers it changes (a copy of those adapters, once). `AdapterSet::bytes` and
     `bytes_of` report it; an engine counts it with the weights (`BatchModel::weight_bytes`).
   - *Loading and unloading while requests run.* A set belongs to the model's thread.
     `insert` and `remove` are called from a job on the batcher's worker, which runs between
@@ -2123,10 +2159,12 @@ arguments, and writing files to memory and as `.npz`.
   array: a layer the model does not have (with the nearest path it does have), shapes that
   are not the layer's, elements that are not floating-point numbers of 16 or 32 bits, one
   matrix without the other, magnitudes without DoRA and the reverse, a rank other than the
-  configuration's, PEFT options that are not read.
+  configuration's, PEFT options that are not read, matrices with values that are not finite.
 - Not promised. That an adapted model's answers are mlx-lm's to the bit (the DoRA gain is
-  computed once and in float32; products are gathered). Any bound on the time to load an
-  adapter: stacks of its rank are rebuilt.
+  computed once and in float32; products are gathered, row by row or together by the number
+  of rows). Any bound on the time to load an adapter: the buffers of its element type are
+  rebuilt. That 64 rows is where the two ways cross on other machines: it is measured on the
+  M3 Ultra only, and `AdapterSet::set_vector_rows` sets it.
 - Left out, with the reason:
   - Adapters for embeddings (`LoRAEmbedding`, PEFT's `lora_embedding_A`), for stacks of
     experts (`LoRASwitchLinear`) and for convolutions; PEFT's `modules_to_save`, trained
@@ -2145,8 +2183,12 @@ arguments, and writing files to memory and as `.npz`.
   (`tools/make_reference.py lora`): one adapter for every row is `LoRALinear` and `DoRALinear`
   over plain weights, weights in 4 bits and in 8, with float32 and bfloat16 inputs, flat and
   with a sequence axis (within 5e-5 of the largest value in float32, 2e-2 in bfloat16); a
-  batch whose rows use six adapters of three ranks, LoRA and DoRA, and none, is each row as
-  it comes out alone, and its rows without an adapter are the bits of `Linear`; adapters
+  batch whose rows use six adapters of three ranks, LoRA and DoRA, and none, is mlx-lm's
+  layer of each row's adapter and each row as it comes out alone, and its rows without an
+  adapter are the bits of `Linear`, with every row as vectors, none, and the one-row adapters
+  as vectors, the three against each other too; a pass of decoding rows on adapters of two
+  ranks and on none, beside a prompt's piece of 40 rows on one adapter, against plain
+  products row by row, in float32 and bfloat16, by the default and both other ways; adapters
   removed while references to them remain, and after; a directory as mlx-lm's trainer writes
   it and the same adapter as PEFT lays it out, against mlx-lm's `load_adapters`; every error
   above, by its text; the number of another set's adapter, refused. `tests/lora_batcher.rs`, on a model whose answer says which adapter a
@@ -2166,40 +2208,40 @@ arguments, and writing files to memory and as `.npz`.
   adapter by the base model's name refused at the start.
 - Done. As sketched; the numbers are in
   [bench.md](bench.md#adapters-chosen-per-request-workload-7), Apple M3 Ultra 256 GB, Qwen3.5 9B
-  in 4-bit weights, eight random adapters on all 248 linear layers, main's server run beside
-  this one in the same rounds.
+  in 4-bit weights, eight random adapters on all 248 linear layers, main's server and this
+  change's first version (every pass of two adapters or more by the sorted gather, 4ae400b) run
+  beside this one in the same rounds. The products as vectors: one round so far.
   - **Loaded and unused, or none: main's speed.** At 8 clients main, this server without
-    adapters and with eight of rank 16 loaded and none asked for get 177.6 to 177.9 tok/s in
-    two rounds, 15.66 to 15.73 ms per output token at the median, main within 0.02 ms of the
-    branch in each. One stream decodes at 115.4 to 118.0 tok/s on main and 117.1 to 118.1 on
-    this server over three rounds, never slower than main's slowest run of the same round. The
+    adapters and with eight of rank 16 loaded and none asked for get 177.2 to 177.9 tok/s in
+    three rounds, 15.65 to 15.73 ms per output token at the median, main within 0.03 ms of the
+    branch in each. One stream decodes at 115.4 to 118.0 tok/s on main and 116.1 to 118.1 on
+    this server over four rounds, never slower than main's slowest run of the same round. The
     pool, the budget held and MLX's peak are main's; unused adapters add their arrays and
     nothing else.
-  - **One adapter for all the rows of a step: 1.58 times the time per output token** at 8
-    clients (24.7 ms against 15.7; 0.77 times the tokens per second), what one adapter costs
-    mlx-lm (1.58 and 0.78 times). The two products a layer adds, a scale and a sum, 248 times a
-    step: about 36 µs a layer, what MLX's two products take one layer after another alone.
-  - **Two adapters or more of one rank in a step: about 7 times** (113.7 and 114.1 ms with
-    two, 108.5 and 108.6 with eight; 0.30 and 0.31 times the tokens per second), so that 8
-    clients on several adapters get less than one stream alone. Each further rank in a step
-    adds as much again: eight adapters of three ranks, 19.6 times. Prompts cost 1.16 to 1.29
-    times on one rank. The rank (8, 16, 64) changes little.
-  - **Why several are slow: MLX's sorted gather over few rows.** `gather_mm` with sorted
-    indices and one row per index goes to MLX's `gather_mm_rhs`, whose grid is one threadgroup
-    for each tile of 16 rows by 64 outputs, walking all the inputs. A shrink to a rank of 8 to
-    64 is one tile wide, so a decoding step's 8 rows are at most 8 threadgroups, each a loop
-    over 4096 or 12288 inputs, and the product takes that loop's time with one adapter, two or
-    eight: 276 to 307 µs a layer of 4096 inputs one after another, which over the model's 248
-    layers is the step's 88 to 94 ms more. With each adapter's `A` laid `[rank, inputs]`, as
-    MLX's gathered matrix-vector product takes it, the same rows take 27 to 35 µs a layer,
-    about one adapter's cost; for a prompt's rows (8192) the sorted gather is the fastest of
-    the ways tried. Laying `A` that way and choosing the product by the length of a run of rows
-    is the next step; it is not in this change.
+  - **One adapter for all the rows of a step: 1.42 to 1.45 times the time per output token** at
+    8 clients (22.18 ms against 15.70 at rank 16), where the first version and mlx-lm take 1.58
+    (24.75 ms): the same two products a layer, with `A` read through a transposed view and the
+    scale, cast and sum compiled into one kernel.
+  - **Two adapters or more in a step: what one costs, or less.** With two or eight adapters,
+    0.86 to 0.91 times one adapter's time per output token at ranks 8 and 16, 0.92 and 1.10 at
+    rank 64, 1.13 for eight adapters of three ranks: 1.24 to 1.63 times the base model, where
+    the sorted gather took 4.2 to 4.6 times one adapter on one rank and 12.4 times on three. 8
+    clients on eight adapters of rank 16 get 137 tok/s together against 54.5. With prompts read
+    in the same steps (8 clients starting half a second apart), eight adapters decode at one
+    adapter's cost (25.4 ms per output token at the median against 26.2 on one; the sorted
+    gather 121.8), and each prompt reaches its first token sooner (6.5 s against 9.7).
+  - **Prompts: as before, but at rank 64.** Eight prompts read at once reach their first token
+    at most 1.3% later than on the first version with two or eight adapters of rank 8 or 16, and in
+    half the time on eight of three ranks (10.8 s against 22.1); on two and eight of rank 64, 4
+    and 8% later (10.06 and 10.60 s against 9.69 and 9.81; the limit of 64 rows was chosen from
+    measurements at rank 16).
   - **Memory: the arrays.** MLX holds 82.3 to 82.5, 165.1 and 660.4 to 660.6 MiB per adapter
     of rank 8, 16 and 64 (10.3 MiB a unit of rank for this model in float32), and the process's
     footprint 1.13 times that. Before MLX's cache was emptied after loading, eight adapters of rank 16 left
-    the footprint 5.1 GiB over a server without them.
-  - **The gate.** A public adapter trained with mlx-lm for this checkpoint
+    the footprint 5.1 GiB over a server without them. The buffers of every rank hold the same
+    arrays as the stacks per rank did: the peak footprint in workload 7 is the first version's
+    within 0.15 GiB in every run but one (eight adapters of rank 8: 8.75 GiB against 8.39).
+  - **The gate** (run on the first version, at d3dc608). A public adapter trained with mlx-lm for this checkpoint
     (`jjjhenriksen/Qwen3.5-9B-MLX-research-qa-lora-experimental` at e674eed: rank 16, the last
     block's seven layers) and a random LoRA adapter on every layer give mlx-lm's greedy answers
     with the same adapter in all three prompts of the gate; a random DoRA adapter in two, and in
