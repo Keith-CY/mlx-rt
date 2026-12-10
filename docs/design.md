@@ -2160,8 +2160,10 @@ arguments, and writing files to memory and as `.npz`.
   the batcher, get the tokens and the scores mlx-lm's model gets with each adapter loaded
   (`tools/adapter_reference.py`; within 1e-4 in float32, 5e-2 in bfloat16, as the tests of
   9 allow), and a model with adapters loaded and unused gives the bits of one without.
-  `examples/serve/tests/serve.rs`: adapters as models of `/v1/models`, chosen by `model`,
-  alone and at once, the prefix cache per adapter, and 404 for a name that is neither.
+  `examples/serve/tests/serve.rs`: adapters as models of `/v1/models` beside the base model
+  named by `--served-model-name`, chosen by `model`, alone and at once, the prefix cache per
+  adapter, `/tokenize` the same with an adapter's name, 404 for a name that is neither, and an
+  adapter by the base model's name refused at the start.
 - Done. As sketched; the numbers are in
   [bench.md](bench.md#adapters-chosen-per-request-workload-7), Apple M3 Ultra 256 GB, Qwen3.5 9B
   in 4-bit weights, eight random adapters on all 248 linear layers, main's server run beside
