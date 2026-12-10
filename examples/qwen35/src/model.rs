@@ -537,16 +537,17 @@ impl GatedDelta {
     }
 
     /// [`GatedDelta::forward`], giving as well the state after the first `n` positions for each
-    /// `n` of `kept_at` (in order, each between 1 and the length less one): the recurrence runs in
-    /// parts that end there, the rest of the layer once over all the positions. `rows` has the
-    /// adapter of each sequence of `x`, `[sequences, length, hidden]`.
+    /// `n` of `kept_at` (in order, each between 1 and the length less one), one for each row of
+    /// `x`, each in buffers of its own: the recurrence runs in parts that end there, the rest of
+    /// the layer once over all the positions. `rows` has the adapter of each sequence of `x`,
+    /// `[sequences, length, hidden]`.
     pub fn forward_keeping(
         &self,
         x: &Array,
         cache: &mut DeltaState,
         kept_at: &[usize],
         rows: &AdapterRows,
-    ) -> Result<(Array, Vec<DeltaState>)> {
+    ) -> Result<(Array, Vec<Vec<DeltaState>>)> {
         let (batch, length) = (x.shape()[0], x.shape()[1]);
         let dtype = x.dtype().ok_or_else(|| Error::new("the hidden states have no usable element type"))?;
         let keys_width = self.key_heads * self.key_dim;
@@ -606,14 +607,31 @@ impl GatedDelta {
                 for end in kept_at.iter().map(|&end| end as i32).chain(std::iter::once(length)) {
                     let part = |a: &Array| a.slice_axis(1, from, end, 1);
                     let (q, k, v, stay, step) = (part(&q)?, part(&k)?, part(&v)?, part(&stay)?, part(&step)?);
-                    let (read, after) = self.recurrence.run(&q, &k, &v, &stay, &step, memory.as_ref(), None)?;
+                    let (read, mut after) = self.recurrence.run(&q, &k, &v, &stay, &step, memory.as_ref(), None)?;
                     if end < length {
                         // the convolution's inputs before `end`: rows `end` to `end + keep` of its input
                         let conv_input = conv_input
                             .as_ref()
                             .ok_or_else(|| Error::new("a call of one position keeps no state inside it"))?;
-                        let conv = conv_input.slice_axis(1, end, end + keep, 1)?.contiguous()?.astype(kept_type)?;
-                        kept.push(DeltaState { conv: Some(conv), memory: Some(after.clone()) });
+                        let conv = conv_input.slice_axis(1, end, end + keep, 1)?.astype(kept_type)?;
+                        // each row's state in buffers of its own, and the next part reads the rows
+                        // of the memory joined again: so they are copied as this part ends, not
+                        // at the end of the step with the part's memory of every row held until
+                        // then, and a row kept does not hold the others
+                        let mut rows = Vec::with_capacity(batch as usize);
+                        for row in 0..batch {
+                            let index = Array::from_i32(&[row], &[1])?;
+                            let state =
+                                DeltaState { conv: Some(conv.take(&index, 0)?), memory: Some(after.take(&index, 0)?) };
+                            rows.push(state);
+                        }
+                        if batch > 1 {
+                            let memories: Vec<&Array> = rows.iter().filter_map(|row| row.memory.as_ref()).collect();
+                            after = concatenate(&memories, 0)?;
+                        } else if let Some(memory) = &rows[0].memory {
+                            after = memory.clone();
+                        }
+                        kept.push(rows);
                     }
                     reads.push(read);
                     memory = Some(after);
@@ -670,7 +688,9 @@ impl GatedDelta {
         let decoding = spans.iter().take_while(|span| span.len == 1).count() as i32;
         let mut outputs = Vec::new();
         let (mut convs, mut memories) = (Vec::new(), Vec::new());
-        let mut run = |x: &Array, rows: std::ops::Range<i32>, length: i32, keep: &[usize]| -> Result<Vec<Vec<Array>>> {
+        // per place the state is kept, per row: the arrays of the state there
+        type Kept = Vec<Vec<Vec<Array>>>;
+        let mut run = |x: &Array, rows: std::ops::Range<i32>, length: i32, keep: &[usize]| -> Result<Kept> {
             let count = rows.end - rows.start;
             // the convolution's inputs as kept, in float32, which holds the values of the stream's type
             let adapters_of_rows = rows_of(rows.clone())?;
@@ -687,7 +707,7 @@ impl GatedDelta {
             let [conv, memory]: [Array; 2] = parts(state)?.try_into().map_err(|_| Error::new("no state"))?;
             convs.push(conv);
             memories.push(memory);
-            kept.into_iter().map(parts).collect()
+            kept.into_iter().map(|rows| rows.into_iter().map(parts).collect()).collect()
         };
         if decoding > 0 {
             run(&x.range(0, ..decoding)?, 0..decoding, 1, &[])?;
@@ -701,10 +721,8 @@ impl GatedDelta {
             let start = spans[i].start as i32;
             let (rows, length) = (i as i32..(i + count) as i32, length as i32);
             let kept = run(&x.range(0, start..start + count as i32 * length)?, rows, length, keep)?;
-            for (&after, state) in keep.iter().zip(kept) {
-                for row in 0..count {
-                    let r = row as i32..row as i32 + 1;
-                    let state = state.iter().map(|array| array.range(0, r.clone())).collect::<Result<Vec<_>>>()?;
+            for (&after, states) in keep.iter().zip(kept) {
+                for (row, state) in states.into_iter().enumerate() {
                     cache.keep_state(layer, i + row, after, state)?;
                 }
             }

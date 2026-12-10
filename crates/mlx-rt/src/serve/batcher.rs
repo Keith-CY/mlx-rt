@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use crate::array::Array;
 use crate::dtype::Dtype;
 use crate::error::{Error, Result};
-use crate::eval::{async_eval, eval_all};
+use crate::eval::{async_eval, eval_all, synchronize};
 use crate::lora::AdapterRef;
 use crate::memory;
 use crate::prefill::{ChunkSize, Chunker};
@@ -230,13 +230,17 @@ pub struct BatcherOptions {
     /// snapshot's bytes none are taken. `None` (the default): only
     /// [`BatcherOptions::cache_limit`] bounds them.
     pub snapshot_limit: Option<usize>,
-    /// MLX's cache of free buffers bounded by what the batcher's steps need: the batcher sets
-    /// MLX's cache limit ([`memory::set_cache_limit`]) to the most memory one of its steps has
-    /// taken ([`BatchStats::step_bytes`]). A decoding step reuses the buffers of the step before
-    /// it of the same shape; a step that reads prompts, evaluated layer by layer, those of the
-    /// layer before, and gives MLX's cache back when it ends ([`memory::clear_cache`]). What the
-    /// cache holds beyond that is buffers of shapes no longer run, such as the state of a batch
-    /// before a sequence finished. Off by default: the cache limit is the program's.
+    /// MLX's cache of free buffers bounded by what the batcher's steps need: before each step
+    /// the batcher sets MLX's cache limit ([`memory::set_cache_limit`]) to the most memory a step
+    /// of its kind, or of a smaller kind, has taken ([`BatchStats::decode_step_bytes`] for a step
+    /// that only decodes, with [`BatchStats::prompt_step_bytes`] for one that reads prompts, with
+    /// [`BatchStats::lone_step_bytes`] too for a prompt read alone). A decoding step reuses the
+    /// buffers of the step before it of the same shape; a step that reads prompts, evaluated
+    /// layer by layer, those of the layer before, and gives MLX's cache back when it ends
+    /// ([`memory::clear_cache`]). So the buffers kept between the steps that read prompts are no
+    /// more than a decoding step takes, however large a lone prompt step was. What the cache
+    /// holds beyond that is buffers of shapes no longer run, such as the state of a batch before
+    /// a sequence finished. Off by default: the cache limit is the program's.
     pub fit_mlx_cache: bool,
     /// With a budget: a step that reads prompts reads no more tokens than the memory left under
     /// the budget's limit holds, at the bytes per token of the largest prompt step measured so
@@ -439,6 +443,16 @@ pub struct BatchStats {
     pub step_bytes: usize,
     pub prompt_token_bytes: usize,
     pub mlx_peak: usize,
+    /// [`BatchStats::step_bytes`] by the kind of step: those that only decode, those that read
+    /// prompts (a prompt read alone apart), and those that read a prompt alone
+    /// ([`BatcherOptions::alone`]). MLX's cache limit follows the kind of the step being run
+    /// ([`BatcherOptions::fit_mlx_cache`]).
+    pub decode_step_bytes: usize,
+    pub prompt_step_bytes: usize,
+    pub lone_step_bytes: usize,
+    /// MLX's cache limit as the batcher last set it ([`BatcherOptions::fit_mlx_cache`]); 0 when it
+    /// has not set one
+    pub mlx_cache_limit: usize,
     /// Steps whose prompt tokens were cut to what the budget had left ([`BatcherOptions::fit_steps`])
     pub fitted: u64,
     /// With a disk tier ([`BatcherOptions::disk`]): blocks and snapshots sent to it; those let go
@@ -727,6 +741,21 @@ struct Engine {
     prompt_tokens_measured: usize,
     /// MLX's cache limit as last set
     mlx_cache_limit: usize,
+    /// The kind of the step being run, for MLX's cache limit; none for a step that runs no model,
+    /// which is not measured
+    step_kind: Option<StepKind>,
+}
+
+/// The kinds of step MLX's cache is sized for ([`BatcherOptions::fit_mlx_cache`]), from the
+/// smallest working set to the largest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum StepKind {
+    /// Every piece decodes one token
+    Decode,
+    /// Pieces of prompts, with or without decoding pieces beside them
+    Prompt,
+    /// A piece of the one prompt there is, read alone ([`BatcherOptions::alone`])
+    Lone,
 }
 
 /// A request whose prefix is being read from the disk tier.
@@ -782,6 +811,9 @@ struct Ahead {
     tokens: Array,
     /// Snapshots of the state of the sequences whose token ends a block: id, position, state
     snapshots: Vec<(u64, usize, Vec<Array>)>,
+    /// Those not taken yet, of a step built on the tokens of the step before: id, position
+    /// ([`Engine::take_deferred`])
+    deferred: Vec<(u64, usize)>,
 }
 
 /// What the budget asked the batcher to give back, and what it could: read by the budget on any
@@ -916,6 +948,7 @@ impl Engine {
             prompt_tokens: 0,
             prompt_tokens_measured: 0,
             mlx_cache_limit: 0,
+            step_kind: None,
         })
     }
 
@@ -935,10 +968,28 @@ impl Engine {
         memory::reset_peak()?;
         self.prompt_tokens = 0;
         let out = self.step_inner(model, cx, inbox);
+        if self.step_kind.is_some() && self.ahead.is_none() {
+            // what the step's work used is let go of once Metal reports it complete, on a thread
+            // of its own: until then it would count as kept. With no step in flight, waiting for
+            // that costs nothing the step did not already wait for.
+            synchronize()?;
+        }
         let (peak, after) = (memory::peak()?, memory::active()?);
         self.stats.mlx_peak = self.stats.mlx_peak.max(peak);
         let need = peak.saturating_sub(before.max(after));
+        let Some(kind) = self.step_kind else {
+            // no model ran: what such a step takes is the copy of pools made smaller when idle,
+            // which the cache is emptied of at once
+            *inbox.stats.lock().unwrap_or_else(PoisonError::into_inner) = self.stats.clone();
+            return out;
+        };
         self.stats.step_bytes = self.stats.step_bytes.max(need);
+        let by_kind = match kind {
+            StepKind::Decode => &mut self.stats.decode_step_bytes,
+            StepKind::Prompt => &mut self.stats.prompt_step_bytes,
+            StepKind::Lone => &mut self.stats.lone_step_bytes,
+        };
+        *by_kind = (*by_kind).max(need);
         match need.checked_div(self.prompt_tokens) {
             Some(per_token) if self.prompt_tokens > self.prompt_tokens_measured => {
                 self.prompt_tokens_measured = self.prompt_tokens;
@@ -949,22 +1000,50 @@ impl Engine {
             }
             _ => {}
         }
-        // in steps of 16 MiB, so that it is set a few times only
-        let limit = self.stats.step_bytes.div_ceil(16 << 20) * (16 << 20);
-        if self.fit_mlx_cache && limit > 0 && limit != self.mlx_cache_limit {
-            memory::set_cache_limit(limit)?;
-            self.mlx_cache_limit = limit;
-        }
         *inbox.stats.lock().unwrap_or_else(PoisonError::into_inner) = self.stats.clone();
         out
+    }
+
+    /// With [`BatcherOptions::fit_mlx_cache`], MLX's cache limit for a step of `kind`, before it
+    /// runs: the most a step of that kind or of a smaller one has taken. A decoding step reuses
+    /// the buffers of the one before it, and needs no room for a prompt step's: the cache holds
+    /// no more than decoding takes between steps that read prompts, which give the cache back
+    /// at their end. A kind not measured yet gets the most any step has taken, as one limit for
+    /// all did.
+    fn fit_cache(&mut self, kind: StepKind) -> Result<()> {
+        self.step_kind = Some(kind);
+        if !self.fit_mlx_cache {
+            return Ok(());
+        }
+        let stats = &self.stats;
+        let measured = [
+            (StepKind::Decode, stats.decode_step_bytes),
+            (StepKind::Prompt, stats.prompt_step_bytes),
+            (StepKind::Lone, stats.lone_step_bytes),
+        ];
+        let bytes = match measured.iter().find(|(k, _)| *k == kind) {
+            Some((_, 0)) => stats.step_bytes,
+            _ => measured.iter().filter(|(k, _)| *k <= kind).map(|(_, b)| *b).max().unwrap_or(0),
+        };
+        // in steps of 16 MiB, so that it is set a few times only
+        let limit = bytes.div_ceil(16 << 20) * (16 << 20);
+        if limit > 0 && limit != self.mlx_cache_limit {
+            memory::set_cache_limit(limit)?;
+            self.mlx_cache_limit = limit;
+            self.stats.mlx_cache_limit = limit;
+        }
+        Ok(())
     }
 
     fn step_inner<M: BatchModel>(&mut self, model: &M, cx: &mut Cx<'_>, inbox: &Inbox) -> Result<Step<()>> {
         let handles = self.intake(inbox);
         self.drop_cancelled();
         self.settle_spills();
-        if let Some(ahead) = self.ahead.take() {
+        self.step_kind = None;
+        if let Some(mut ahead) = self.ahead.take() {
+            self.take_deferred(&mut ahead)?;
             // the next decoding step built on the tokens of the last, before they are read
+            self.fit_cache(StepKind::Decode)?;
             if let Some(next) = self.step_ahead(model, cx, &ahead)? {
                 self.settle(ahead)?;
                 self.ahead = Some(next);
@@ -980,6 +1059,9 @@ impl Engine {
         self.set_priority(inbox);
         let pieces = self.plan()?;
         if pieces.is_empty() {
+            // a step that runs no model is not measured, even when it read the tokens of one sent
+            // ahead
+            self.step_kind = None;
             self.publish(inbox);
             if self.running.is_empty() && self.waiting.is_empty() && self.loading.is_empty() && handles == 0 {
                 // the cached blocks leave memory with the batcher: to the disk, if there is one
@@ -1015,6 +1097,7 @@ impl Engine {
             return Ok(Step::Wait(wait));
         }
         if self.can_go_ahead(&pieces) {
+            self.fit_cache(StepKind::Decode)?;
             match self.decode_ahead(model, cx, &pieces, None) {
                 Ok(ahead) => {
                     self.ahead = Some(ahead);
@@ -1032,6 +1115,11 @@ impl Engine {
         }
         let start = Instant::now();
         self.prompt_tokens = pieces.iter().filter(|p| !self.running[p.sequence].decoding()).map(|p| p.tokens).sum();
+        self.fit_cache(match (self.prompt_tokens, self.lone_step) {
+            (0, _) => StepKind::Decode,
+            (_, false) => StepKind::Prompt,
+            (_, true) => StepKind::Lone,
+        })?;
         let outcome = self.run(model, cx, &pieces);
         let prompt = pieces.iter().any(|p| p.tokens > 1);
         match outcome {
@@ -1917,6 +2005,15 @@ impl Engine {
     /// Builds the step's batch or batches, runs the model and picks the tokens. Returns a token per
     /// sampling piece, in the order of `pieces`.
     fn run<M: BatchModel>(&mut self, model: &M, cx: &mut Cx<'_>, pieces: &[Piece]) -> Result<Vec<u32>> {
+        // the snapshots the step will keep: at the ends of pieces first, in their order, as below
+        let ends = pieces.iter().filter_map(|p| {
+            let s = &self.running[p.sequence];
+            s.snapshot_at.filter(|&at| at == s.cached + p.tokens).map(|at| (p.sequence, at))
+        });
+        let inside =
+            pieces.iter().flat_map(|p| self.running[p.sequence].keep_at.iter().map(move |&at| (p.sequence, at)));
+        let making: Vec<(usize, usize)> = ends.chain(inside).collect();
+        self.make_snapshot_room(&making)?;
         let decoding = pieces.iter().take_while(|p| p.tokens == 1 && self.running[p.sequence].decoding()).count();
         let groups: Vec<&[Piece]> = match self.mixed || decoding == 0 || decoding == pieces.len() {
             true => vec![pieces],
@@ -2116,6 +2213,14 @@ impl Engine {
         after: Option<&Array>,
     ) -> Result<Ahead> {
         let shift = after.is_some() as usize;
+        if self.has_state && after.is_none() {
+            let making: Vec<(usize, usize)> = pieces
+                .iter()
+                .filter(|p| self.running[p.sequence].ends_block(0, self.block_size as usize))
+                .map(|p| (p.sequence, self.running[p.sequence].cached + 1))
+                .collect();
+            self.make_snapshot_room(&making)?;
+        }
         let mut batch = Batch::new(self.block_size);
         for piece in pieces {
             let s = &self.running[piece.sequence];
@@ -2152,14 +2257,18 @@ impl Engine {
             })
             .collect();
         let tokens = sample(&logits, &rows)?;
-        // no more snapshots than the snapshot limit holds
+        // no more snapshots than the snapshot limit holds. Those of a step built on the tokens of
+        // the step before are taken once that step has been read, which may end the sequence
+        // ([`Engine::take_deferred`])
         let most = self.most_snapshots();
-        let mut snapshots = Vec::new();
+        let (mut snapshots, mut deferred) = (Vec::new(), Vec::new());
         for piece in pieces {
             let s = &self.running[piece.sequence];
-            let ends = self.has_state && snapshots.len() < most && s.ends_block(shift, self.block_size as usize);
-            if let (true, Some(slot)) = (ends, s.slot) {
-                snapshots.push((s.id, s.cached + shift + 1, self.cache.read_state(slot)?));
+            let ends = snapshots.len() + deferred.len() < most && s.ends_block(shift, self.block_size as usize);
+            match (self.has_state && ends, s.slot) {
+                (true, Some(_)) if after.is_some() => deferred.push((s.id, s.cached + shift + 1)),
+                (true, Some(slot)) => snapshots.push((s.id, s.cached + shift + 1, self.cache.read_state(slot)?)),
+                _ => {}
             }
         }
         // not the attention pools: held by this evaluation while the next step is built, each
@@ -2171,7 +2280,7 @@ impl Engine {
         for piece in pieces {
             self.running[piece.sequence].fresh = false;
         }
-        Ok(Ahead { ids: pieces.iter().map(|p| self.running[p.sequence].id).collect(), tokens, snapshots })
+        Ok(Ahead { ids: pieces.iter().map(|p| self.running[p.sequence].id).collect(), tokens, snapshots, deferred })
     }
 
     /// The next decoding step on the tokens `ahead` is computing, if the running set is still
@@ -2207,6 +2316,35 @@ impl Engine {
             Err(error) if error.is_cancelled() => Err(error),
             Err(_) => Ok(None),
         }
+    }
+
+    /// Takes the snapshots that `ahead`, a step built on the tokens of the step before it, makes
+    /// at the ends of blocks, now that the step before has been read: had it ended a sequence,
+    /// the snapshot of its generated tokens before would stay, `ahead` reading a token after the
+    /// end. Each lets go of the one it replaces first ([`Engine::make_snapshot_room`]). The state
+    /// is the one `ahead` computes, still in the pools: no step after it has been built.
+    fn take_deferred(&mut self, ahead: &mut Ahead) -> Result<()> {
+        let mut making = Vec::new();
+        for (id, at) in std::mem::take(&mut ahead.deferred) {
+            let Some(index) = self.running.iter().position(|s| s.id == id) else { continue };
+            let s = &self.running[index];
+            if s.decoding() && s.cached + 1 == at && s.slot.is_some() {
+                making.push((index, at));
+            }
+        }
+        if making.is_empty() {
+            return Ok(());
+        }
+        self.make_snapshot_room(&making)?;
+        let mut taken = Vec::new();
+        for &(index, at) in making.iter().take(self.most_snapshots()) {
+            let s = &self.running[index];
+            let slot = s.slot.ok_or_else(|| Error::new("a running sequence without a slot"))?;
+            taken.push((s.id, at, self.cache.read_state(slot)?));
+        }
+        async_eval(&taken.iter().flat_map(|(_, _, state)| state.iter()).collect::<Vec<_>>())?;
+        ahead.snapshots.extend(taken);
+        Ok(())
     }
 
     /// Reads the tokens of a step sent ahead and hands them out, for the sequences of it still
@@ -2319,6 +2457,30 @@ impl Engine {
         }
     }
 
+    /// Before a step that keeps snapshots of the state at `making` (running sequence, position;
+    /// those at the ends of pieces first, as the step takes them), lets go of what keeping them
+    /// lets go of after it, so that the step does not hold both: the snapshot of generated
+    /// tokens that each one in generated tokens replaces, and what is kept beyond
+    /// [`BatcherOptions::snapshot_limit`] and [`BatcherOptions::cache_limit`] with them counted,
+    /// the least recently used first, as [`Engine::trim`] does after the step.
+    fn make_snapshot_room(&mut self, making: &[(usize, usize)]) -> Result<()> {
+        if making.is_empty() || !self.has_state {
+            return Ok(());
+        }
+        let count = making.len().min(self.most_snapshots());
+        // those in generated tokens are at the ends of pieces, the first ones taken
+        for &(index, at) in &making[..count] {
+            let s = &mut self.running[index];
+            if at > s.tokens.len() - s.generated {
+                if let Some(before) = s.generated_snapshot.take() {
+                    self.snapshots.remove(&before);
+                    self.snapshot_used.remove(&before);
+                }
+            }
+        }
+        self.trim_with(count * self.cache.bytes_per_slot())
+    }
+
     /// Bytes kept for later requests: the cached blocks and the snapshots.
     fn kept_bytes(&self) -> usize {
         self.cache.cached() * self.cache.bytes_per_block() + self.snapshots.values().map(|s| bytes_of(s)).sum::<usize>()
@@ -2329,12 +2491,18 @@ impl Engine {
     /// blocks go back to the pools' free blocks; the pools shrink when the batcher is idle or the
     /// budget asks. With a disk tier, what is given back is sent to it first.
     fn trim(&mut self) -> Result<()> {
+        self.trim_with(0)
+    }
+
+    /// [`Engine::trim`] with room for `incoming` more bytes of snapshots, which a step is about to
+    /// make; the budget's part is left to the trim after the step.
+    fn trim_with(&mut self, incoming: usize) -> Result<()> {
         let per_block = self.cache.bytes_per_block();
         // what leaves memory here, the least recently used first
         let mut blocks: Vec<(u32, BlockName)> = Vec::new();
         let mut states: Vec<(BlockName, Vec<Array>)> = Vec::new();
         if let Some(limit) = self.snapshot_limit {
-            let mut kept: usize = self.snapshots.values().map(|s| bytes_of(s)).sum();
+            let mut kept: usize = self.snapshots.values().map(|s| bytes_of(s)).sum::<usize>() + incoming;
             while kept > limit {
                 let Some((name, snapshot)) = self.drop_oldest_snapshot() else { break };
                 kept = kept.saturating_sub(bytes_of(&snapshot));
@@ -2342,7 +2510,7 @@ impl Engine {
             }
         }
         if let Some(limit) = self.cache_limit {
-            let mut kept = self.kept_bytes();
+            let mut kept = self.kept_bytes() + incoming;
             while kept > limit {
                 // cached blocks first, with their snapshots; then the snapshots of blocks that
                 // running sequences hold, which are kept for later requests too
@@ -2365,7 +2533,7 @@ impl Engine {
                 }
             }
         }
-        if let Some(account) = &self.account {
+        if let (Some(account), 0) = (&self.account, incoming) {
             account.set(self.held_bytes());
             // what is on its way to the disk goes without anything more being given back
             let mut over = account.excess().saturating_sub(self.spilling_bytes());
