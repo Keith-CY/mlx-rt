@@ -7,6 +7,11 @@
 # - On pull requests that touch what the archives are made from, and by hand: built and tested,
 #   not published. The archives are kept as the run's artifacts for a week.
 #
+# The dynamic library for other languages (tools/pack_dylib.sh, the directory dylib/) is linked
+# from the archive with the Core ML bridge in the same job, with nothing of MLX compiled again,
+# and goes the same way: attached on a tag, kept as an artifact otherwise. Its tests
+# (dylib/tests/run.sh) run on every macOS image GitHub hosts for Apple silicon.
+#
 # The tests: the library's tests with MLX_RT_PREBUILT_DIR pointing at the unpacked archive (no
 # MLX source build); the `prebuilt` feature downloading from a local copy of the archives with
 # the right SHA-256; and the same with a wrong SHA-256, which must fall back to the source build
@@ -20,6 +25,13 @@ on:
     paths:
       - .github/workflows/release.yml
       - tools/pack_core.sh
+      - tools/pack_dylib.sh
+      - tools/dylib_symbols.py
+      - tools/size_report.py
+      - size-budget.toml
+      - dylib/**
+      # its section on the dynamic library holds three programs that the dylib job builds and runs
+      - README.md
       - crates/mlx-rt-sys/**
       - patches/**
       - runtime/**
@@ -88,6 +100,96 @@ jobs:
           path: ${{ runner.temp }}/core/*.tar.gz
           retention-days: 7
           if-no-files-found: error
+
+      # The dynamic library, linked from the archive just packed: one image with only the headers'
+      # C functions exported (the script checks the exports against the headers and against
+      # bindgen's functions, and fails on a difference). Its size and what it is made of go to the
+      # job summary; the job fails 5 % over `dylib_bytes` in size-budget.toml.
+      - name: Dynamic library
+        if: matrix.features == 'coreml'
+        run: |
+          set -o pipefail
+          mkdir "$RUNNER_TEMP/core-unpacked"
+          tar -xzf "$RUNNER_TEMP"/core/*-coreml-*.tar.gz -C "$RUNNER_TEMP/core-unpacked"
+          tools/pack_dylib.sh "$RUNNER_TEMP/core-unpacked" "$RUNNER_TEMP/dylib" | tee "$RUNNER_TEMP/pack-dylib.txt"
+          mkdir "$RUNNER_TEMP/dylib-unpacked"
+          tar -xzf "$RUNNER_TEMP"/dylib/*.tar.gz -C "$RUNNER_TEMP/dylib-unpacked"
+          {
+            echo "### dynamic library"
+            echo '```'
+            cat "$RUNNER_TEMP/pack-dylib.txt"
+            echo '```'
+            echo
+            python3 tools/size_report.py "$RUNNER_TEMP"/dylib-unpacked/*/lib/libmlxrt.[0-9]*.dylib "$RUNNER_TEMP"/dylib/*.map \
+              --dylib --budget size-budget.toml
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: matrix.features == 'coreml'
+        with:
+          name: dylib
+          path: ${{ runner.temp }}/dylib/*.tar.gz
+          retention-days: 7
+          if-no-files-found: error
+
+  # The dynamic library as a program outside this repository uses it, on every macOS image
+  # GitHub hosts for Apple silicon: built for macOS 14.0 on macOS 15 above, unpacked here, the
+  # library copied alone into an empty directory, and loaded from C (cc and pkg-config, and
+  # CMake's config file), Python (ctypes) and Swift (the module map), each checking numbers; then
+  # the three at once. The machines are virtual and their GPU is a paravirtual Metal device.
+  # macOS 14 is not here: GitHub has no image of it any more.
+  dylib:
+    name: dynamic library from C, Python and Swift, on ${{ matrix.os }}
+    needs: build
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26, xcode-27]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: dylib
+          path: ${{ runner.temp }}/archives
+
+      - name: The system
+        run: |
+          sw_vers
+          sysctl -n machdep.cpu.brand_string
+          xcrun swiftc --version
+          python3 --version
+          cmake --version | head -1
+          command -v pkg-config > /dev/null || brew install pkgconf
+          pkg-config --version
+
+      - name: Unpack
+        run: |
+          mkdir "$RUNNER_TEMP/package"
+          tar -xzf "$RUNNER_TEMP"/archives/*.tar.gz -C "$RUNNER_TEMP/package"
+          find "$RUNNER_TEMP/package" -not -path '*/include/mlx/*' | sort
+          cat "$RUNNER_TEMP"/package/*/MANIFEST
+          dylib=$(ls "$RUNNER_TEMP"/package/*/lib/libmlxrt.[0-9]*.dylib)
+          otool -L "$dylib"
+          vtool -show-build "$dylib" | grep -E "minos|sdk"
+          codesign --verify --strict --verbose "$dylib"
+          # the list shipped with the library is what it exports, on this system's tools too
+          python3 tools/dylib_symbols.py check "$dylib" "$RUNNER_TEMP"/package/*/share/mlxrt/exported_symbols.txt
+
+      - name: C, Python and Swift
+        run: |
+          set -o pipefail
+          dylib/tests/run.sh "$RUNNER_TEMP"/package/mlx-rt-dylib-* "$RUNNER_TEMP/dylib-work" 2>&1 | tee "$RUNNER_TEMP/dylib-tests.txt"
+          grep -q "^passed: all" "$RUNNER_TEMP/dylib-tests.txt"
+          grep -q "^ok: another version is not found" "$RUNNER_TEMP/dylib-tests.txt"
+          {
+            echo "### The dynamic library on ${{ matrix.os }} ($(sw_vers -productVersion))"
+            echo '```'
+            grep -E "^(---|passed|ok: another|dlopen|libmlxrt|MLX )" "$RUNNER_TEMP/dylib-tests.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
   test:
     name: tests on the prebuilt core
@@ -162,7 +264,7 @@ jobs:
   publish:
     name: attach to the release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [build, test]
+    needs: [build, test, dylib]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -173,6 +275,11 @@ jobs:
           merge-multiple: true
           path: archives
 
+      - uses: actions/download-artifact@v4
+        with:
+          name: dylib
+          path: dylib
+
       - name: Attach
         env:
           GH_TOKEN: ${{ github.token }}
@@ -181,9 +288,16 @@ jobs:
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1 \
             || gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "$TAG" --notes "Prebuilt core: see crates/mlx-rt-sys/prebuilt.rs."
           gh release upload "$TAG" archives/*.tar.gz --repo "$GITHUB_REPOSITORY" --clobber
+          # the dynamic library, with its SHA-256 as a file beside it
+          (cd dylib && for archive in *.tar.gz; do sha256sum "$archive" > "$archive.sha256"; done)
+          gh release upload "$TAG" dylib/*.tar.gz dylib/*.sha256 --repo "$GITHUB_REPOSITORY" --clobber
           {
             echo "### SHA-256 for crates/mlx-rt-sys/prebuilt.txt"
             echo '```'
             (cd archives && sha256sum *.tar.gz)
+            echo '```'
+            echo "### SHA-256 of the dynamic library"
+            echo '```'
+            cat dylib/*.sha256
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"

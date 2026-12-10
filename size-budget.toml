@@ -6,3 +6,13 @@
 # Set from the first measurement, on the CI runner: macos-15 with Xcode 16.4 and Rust 1.100.1,
 # MLX 0.32.5 with MLX_METAL_JIT on. The same build with Xcode 27.2 measures 17,681,440 bytes.
 executable_bytes = 17_082_400
+
+# The dynamic library for other languages (tools/pack_dylib.sh), in bytes: what the release
+# workflow links from the prebuilt core with Core ML, the shader library inside it. It holds
+# every function of the C interface, where the executable above holds what one program reaches.
+# The release workflow fails when the library is more than 5 % over `dylib_bytes`; a pull
+# request raises it as it does the executable's.
+#
+# Set from the first measurement, on the CI runner: macos-15 with Xcode 16.4, MLX 0.32.5 with
+# MLX_METAL_JIT on. The same link with Xcode 26.5 measures 21,599,392 bytes.
+dylib_bytes = 21_725_600

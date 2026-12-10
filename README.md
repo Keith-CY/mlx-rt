@@ -118,6 +118,122 @@ Off by default, each for one thing a program may already use:
 
 Without them the library's only dependency is `serde_json`.
 
+## From other languages: the dynamic library
+
+The C interface under the Rust API (all of [mlx-c](https://github.com/ml-explore/mlx-c), plus the
+runtime layer's `mlx_rt_*` functions) is also packed as one dynamic library, for programs in any
+language that can call C. The release workflow attaches it to each GitHub release as
+`mlx-rt-dylib-<version>-mlx-<commit>-macos14.0-arm64.tar.gz`, with its SHA-256 in a file beside
+it (no release has been made yet; `tools/pack_dylib.sh` builds the same package from a prebuilt
+core):
+
+```
+lib/libmlxrt.<version>.dylib      MLX, mlx-c and the runtime layer in one image, shader library inside
+lib/libmlxrt.dylib                a symbolic link to it
+lib/pkgconfig/mlxrt.pc            pkg-config
+lib/cmake/mlxrt/                  find_package(mlxrt): the target mlxrt::mlxrt
+include/mlxrt.h                   the one header; mlx/c/*.h and mlx/rt/*.h under it
+include/module.modulemap          the module MlxRt, for Swift
+share/mlxrt/exported_symbols.txt  every symbol the library exports
+```
+
+Apple silicon, macOS 14 or later. The library links only system libraries and frameworks and
+needs no file beside it: it can be copied alone. Its install name is
+`@rpath/libmlxrt.<version>.dylib`, so a program linked against it says where it keeps the
+library with a run path (`-Wl,-rpath,@executable_path` for one beside the executable). It is
+signed ad hoc and not notarized: a copy downloaded with a browser carries the quarantine mark
+(`xattr -d com.apple.quarantine`), one fetched with `curl` does not.
+
+**What it is and is not.** The library is the C interface: arrays, the operations, weight
+loading, compiled, exported and imported functions, custom Metal kernels, the Core ML bridge,
+and the additions mlx-c lacks (`mlx/rt/*.h`). The serving runtime of this project is written
+in Rust and is *not* in it: `Worker`, `Task`, `Gate`, the batcher, the paged cache and the disk
+tier have no C functions. Nor has the Core AI bridge, which needs the macOS 27 SDK to build.
+mlx-c's default error handler prints the message and exits the process: install your own with
+`mlx_set_error_handler` first, as below. No binary compatibility is promised between versions:
+a program is built against the headers of the version it ships. See milestone 10 in
+[docs/design.md](docs/design.md) for the table of what is reachable, the symbols, and where it
+was run.
+
+C, with `PKG_CONFIG_PATH=<package>/lib/pkgconfig`:
+
+```c
+// cc demo.c $(pkg-config --cflags --libs mlxrt) -Wl,-rpath,<the directory of the dylib> -o demo
+#include <stdio.h>
+#include "mlxrt.h"
+
+static void on_error(const char* message, void* data) { fprintf(stderr, "mlx: %s\n", message); }
+
+int main(void) {
+  mlx_set_error_handler(on_error, NULL, NULL);
+  float values[] = {1, 2, 3, 4, 5, 6};
+  int shape[] = {2, 3};
+  mlx_stream gpu = mlx_default_gpu_stream_new();
+  mlx_array a = mlx_array_new_data(values, shape, 2, MLX_FLOAT32);
+  mlx_array at = mlx_array_new(), gram = mlx_array_new();
+  if (mlx_transpose(&at, a, gpu) || mlx_matmul(&gram, a, at, gpu) || mlx_array_eval(gram)) return 1;
+  const float* g = mlx_array_data_float32(gram);
+  printf("%g %g %g %g\n", g[0], g[1], g[2], g[3]); // 14 32 32 77
+  mlx_array_free(gram); mlx_array_free(at); mlx_array_free(a); mlx_stream_free(gpu);
+  return 0;
+}
+```
+
+Python, with `ctypes` of the standard library. Every handle is a struct of one pointer passed
+by value, so each function is given its types before it is called:
+
+```python
+import ctypes
+from ctypes import POINTER, c_float, c_int, c_void_p
+
+lib = ctypes.CDLL("<package>/lib/libmlxrt.dylib")
+
+class Handle(ctypes.Structure):  # mlx_array, mlx_stream, ...
+    _fields_ = [("ctx", c_void_p)]
+
+def declare(name, result, *arguments):
+    function = getattr(lib, name)
+    function.restype, function.argtypes = result, arguments
+    return function
+
+ErrorHandler = ctypes.CFUNCTYPE(None, ctypes.c_char_p, c_void_p)
+on_error = ErrorHandler(lambda message, _: print("mlx:", message.decode()))  # keep a reference to it
+declare("mlx_set_error_handler", None, ErrorHandler, c_void_p, c_void_p)(on_error, None, None)
+gpu = declare("mlx_default_gpu_stream_new", Handle)()
+new = declare("mlx_array_new", Handle)
+new_data = declare("mlx_array_new_data", Handle, c_void_p, POINTER(c_int), c_int, c_int)
+transpose = declare("mlx_transpose", c_int, POINTER(Handle), Handle, Handle)
+matmul = declare("mlx_matmul", c_int, POINTER(Handle), Handle, Handle, Handle)
+evaluate = declare("mlx_array_eval", c_int, Handle)
+data = declare("mlx_array_data_float32", POINTER(c_float), Handle)
+
+a = new_data((c_float * 6)(1, 2, 3, 4, 5, 6), (c_int * 2)(2, 3), 2, 10)  # 10: MLX_FLOAT32
+at, gram = new(), new()
+assert not (transpose(at, a, gpu) or matmul(gram, a, at, gpu) or evaluate(gram))
+print(data(gram)[:4])  # [14.0, 32.0, 32.0, 77.0]
+```
+
+Swift, through the module map:
+
+```swift
+// swiftc -I <package>/include -L <package>/lib -Xlinker -rpath -Xlinker <the directory of the dylib> demo.swift
+import MlxRt
+
+mlx_set_error_handler({ message, _ in print("mlx:", String(cString: message!)) }, nil, nil)
+let values: [Float] = [1, 2, 3, 4, 5, 6]
+let shape: [Int32] = [2, 3]
+let gpu = mlx_default_gpu_stream_new()
+let a = mlx_array_new_data(values, shape, 2, MLX_FLOAT32)
+var at = mlx_array_new(), gram = mlx_array_new()
+guard mlx_transpose(&at, a, gpu) == 0, mlx_matmul(&gram, a, at, gpu) == 0, mlx_array_eval(gram) == 0 else { fatalError() }
+print(Array(UnsafeBufferPointer(start: mlx_array_data_float32(gram), count: 4)))  // [14.0, 32.0, 32.0, 77.0]
+```
+
+With CMake: `find_package(mlxrt <version> EXACT CONFIG)` with `CMAKE_PREFIX_PATH` at the unpacked
+package, then `target_link_libraries(program PRIVATE mlxrt::mlxrt)`. The same programs at full
+length, with a safetensors file, a compiled function and a function exported and imported, are
+the library's tests: `dylib/tests/`.
+
 ## Core ML and the Neural Engine
 
 `mlx_rt::coreml` loads a Core ML model (`.mlmodelc`, or a `.mlpackage` compiled on load) for the CPU, or

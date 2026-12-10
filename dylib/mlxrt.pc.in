@@ -1,0 +1,11 @@
+# Found from wherever the package was unpacked: the prefix is two directories above this file.
+prefix=${pcfiledir}/../..
+libdir=${prefix}/lib
+includedir=${prefix}/include
+
+Name: mlxrt
+Description: MLX, mlx-c and the mlx-rt runtime layer as one dynamic library (C interface)
+URL: https://github.com/Keith-CY/mlx-rt
+Version: @VERSION@
+Cflags: -I${includedir}
+Libs: -L${libdir} -lmlxrt

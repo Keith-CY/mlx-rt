@@ -2,7 +2,7 @@
 """What an executable on this library is made of, and whether it is within its budget.
 
     tools/size_report.py <executable> <linker map> [--metallib-bytes N] [--budget size-budget.toml]
-                         [--json out.json]
+                         [--json out.json] [--dylib]
 
 Prints a Markdown table (for a CI job summary): the executable's size, its __TEXT segment, the
 embedded shader library, and the share of MLX, mlx-c, the runtime layer and Rust code, taken from
@@ -12,6 +12,11 @@ before `strip`, so the shares add up to the symbols' sizes, not to the file's.
 With --budget, exits with 1 when the executable is more than 5 % over `executable_bytes` in that
 file. A pull request raises the budget only by changing the file, with the reason in its
 description.
+
+With --dylib the file is the dynamic library (tools/pack_dylib.sh, which writes its map too) and
+the budget is `dylib_bytes`. The shader library is a section of its own there
+(__TEXT,__mlx_metallib), which the map counts as the linker's: its size is read from the file,
+so --metallib-bytes is not given.
 """
 
 import argparse
@@ -47,6 +52,8 @@ def classify(path, names):
     if path == "linker synthesized":
         return "linker and system stubs"
     library, member = split(path)
+    if library == "init.o":
+        return "the dynamic library's initializer"
     if library.endswith(".tbd") or library.endswith(".dylib"):
         return "linker and system stubs"
     if library.startswith("libclang_rt"):
@@ -107,6 +114,19 @@ def text_segment(executable):
     return 0
 
 
+def section_size(binary, name):
+    """The size of the section `name` of a Mach-O file, 0 if it has none."""
+    loads = subprocess.run(["otool", "-l", binary], capture_output=True, text=True, check=True).stdout
+    found = False
+    for line in loads.splitlines():
+        words = line.split()
+        if len(words) == 2 and words[0] == "sectname":
+            found = words[1] == name
+        elif len(words) == 2 and words[0] == "size" and found:
+            return int(words[1], 16)
+    return 0
+
+
 def read_budget(path):
     budget = {}
     with open(path) as text:
@@ -129,6 +149,7 @@ def main():
     parser.add_argument("--metallib-bytes", type=int, default=0)
     parser.add_argument("--budget")
     parser.add_argument("--json")
+    parser.add_argument("--dylib", action="store_true")
     args = parser.parse_args()
 
     total = os.path.getsize(args.executable)
@@ -138,9 +159,17 @@ def main():
     if args.metallib_bytes:
         parts["Rust"] = parts.get("Rust", 0) - args.metallib_bytes
         parts["shader library (embedded)"] = args.metallib_bytes
+    if args.dylib:
+        # the section the linker made from the shader library's file (ld -sectcreate)
+        metallib = section_size(args.executable, "__mlx_metallib")
+        if metallib:
+            parts["linker and system stubs"] = parts.get("linker and system stubs", 0) - metallib
+            parts["shader library (embedded)"] = metallib
     mapped = sum(parts.values())
 
-    rows = [("executable (stripped)", total), ("__TEXT segment", text)]
+    what = "dynamic library" if args.dylib else "executable"
+    key = "dylib_bytes" if args.dylib else "executable_bytes"
+    rows = [(f"{what} (stripped)", total), ("__TEXT segment", text)]
     print("| | bytes | |")
     print("|---|---:|---|")
     for name, size in rows:
@@ -151,6 +180,7 @@ def main():
         "runtime layer",
         "shader library (embedded)",
         "Rust",
+        "the dynamic library's initializer",
         "compiler runtime",
         "linker and system stubs",
     ]
@@ -159,17 +189,17 @@ def main():
             share = 100 * parts[name] / mapped if mapped else 0
             print(f"| {name} (from the map) | {parts[name]:,} | {share:.1f} % |")
 
-    report = {"executable_bytes": total, "text_bytes": text, "parts": parts}
+    report = {key: total, "text_bytes": text, "parts": parts}
     failed = False
     if args.budget:
-        budget = read_budget(args.budget)["executable_bytes"]
+        budget = read_budget(args.budget)[key]
         limit = int(budget * (1 + TOLERANCE))
         report["budget_bytes"] = budget
         print()
         print(f"Budget: {budget:,} bytes ({mib(budget)}); the limit is {limit:,} (5 % over); "
               f"this build is {100 * (total / budget - 1):+.1f} %.")
         if total > limit:
-            print(f"\n**Over the budget.** Raise `executable_bytes` in {args.budget} in the pull request, "
+            print(f"\n**Over the budget.** Raise `{key}` in {args.budget} in the pull request, "
                   "with the reason in its description, if the growth is meant.")
             failed = True
     if args.json:

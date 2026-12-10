@@ -1,0 +1,53 @@
+	@rpath/libmlxrt.0.0.1.dylib (compatibility version 0.0.1, current version 0.0.1)
+--- C
+libmlxrt 0.0.1, MLX 0.32.5
+ok: a times its transpose, on the GPU
+ok: the sum of it
+ok: the shader library from the dynamic library's own bytes
+ok: w x + b with w and b from the safetensors file
+ok: the file's int32 tensor and its metadata
+ok: a compiled function
+ok: the compiled function again
+ok: a function exported to a file and imported
+ok: an error came back as a value: [matmul] Last dimension of first input with shape (2,3) must...
+ok: the runtime layer
+passed: C
+--- Python (ctypes)
+MLX 0.32.5, Python 3.14.7
+ok: a times its transpose, on the GPU
+ok: the sum of it
+ok: the shader library from the dynamic library's own bytes
+ok: w x + b with w and b from the safetensors file
+ok: the file's int32 tensor and its metadata
+ok: a compiled function
+ok: the compiled function again
+ok: a function exported to a file and imported
+ok: an error came back as a value: [matmul] Last dimension of first input with shape (2,3) must...
+ok: the runtime layer
+passed: Python
+--- Swift
+libmlxrt 0.0.1, MLX 0.32.5
+ok: a times its transpose, on the GPU
+ok: the sum of it
+ok: the shader library from the dynamic library's own bytes
+ok: w x + b with w and b from the safetensors file
+ok: the file's int32 tensor and its metadata
+ok: a compiled function
+ok: the compiled function again
+ok: a function exported to a file and imported
+ok: an error came back as a value: [matmul] Last dimension of first input with shape (2,3) must...
+ok: the runtime layer
+passed: Swift
+--- README.md's three programs
+14 32 32 77
+[14.0, 32.0, 32.0, 77.0]
+[14.0, 32.0, 32.0, 77.0]
+--- the three at once
+passed: C
+passed: Python
+passed: Swift
+--- dlopen to the first array, three processes
+--- C through the CMake config file
+passed: C
+ok: another version is not found
+passed: all
