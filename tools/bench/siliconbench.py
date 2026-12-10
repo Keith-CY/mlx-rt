@@ -21,14 +21,20 @@ docs/bench-siliconbench.md were made with its commit 58cc538.
 
 Files written, per level: `<name>_<split>_c<N>.json` (benchmark.py's result, with its `machine.host`
 field emptied), `..._outputs.jsonl` (its outputs file), `..._memory.json` (the footprint: peak,
-the samples, how long the server took to answer `/v1/models`, how it ended on SIGTERM) and
-`..._benchmark.log` (what benchmark.py printed). Python's standard library only; benchmark.py
-itself needs aiohttp, so run this with a Python that has it, or name one with `--python`.
+the samples, the kernel's maximum since the server started, how long the server took to answer
+`/v1/models`, how it ended on SIGTERM) and `..._benchmark.log` (what benchmark.py printed).
+With `--stats` (examples/serve only), `..._memory.json` also has the server's counters
+(`GET /v1/stats`) every second: their largest values, and the counters when the measured requests
+start (after the warm-ups) and when they have ended, so that the prompt tokens found cached
+during the measured requests are the difference of `cached_tokens`. Python's standard library
+only; benchmark.py itself needs aiohttp, so run this with a Python that has it, or name one with
+`--python`.
 """
 
 import argparse
 import ctypes
 import json
+import os
 import shlex
 import signal
 import socket
@@ -49,6 +55,24 @@ def footprint(lib, pid):
     return int.from_bytes(buffer.raw[16 + 7 * 8 : 16 + 8 * 8], "little")
 
 
+def lifetime_peak(lib, pid):
+    """The kernel's maximum of the process's physical footprint since it started
+    (`ri_lifetime_max_phys_footprint`, the 29th 64-bit field of RUSAGE_INFO_V4), or None."""
+    buffer = ctypes.create_string_buffer(512)
+    if lib.proc_pid_rusage(pid, 4, buffer) != 0:
+        return None
+    return int.from_bytes(buffer.raw[16 + 28 * 8 : 16 + 29 * 8], "little")
+
+
+def server_stats(port):
+    """examples/serve's counters, or None."""
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/v1/stats", timeout=2) as reply:
+            return json.loads(reply.read())
+    except Exception:
+        return None
+
+
 def free_port():
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
@@ -67,12 +91,19 @@ def level(args):
     lib = ctypes.CDLL("/usr/lib/libproc.dylib")
     samples = []
     sampling = True
+    # with --stats: the largest of each of the server's counters, and the counters at the measured
+    # requests' start and end
+    counters = {"max": {}, "at_start": None, "at_end": None}
 
     def sample():
         while sampling:
             value = footprint(lib, server.pid)
             if value:
                 samples.append(value)
+            stats = server_stats(port) if args.stats else None
+            for key, value in (stats or {}).items():
+                if isinstance(value, (int, float)) and not isinstance(value, bool):
+                    counters["max"][key] = max(counters["max"].get(key, 0), value)
             time.sleep(1.0)
 
     sampler = threading.Thread(target=sample, daemon=True)
@@ -116,13 +147,21 @@ def level(args):
         if args.prompts:
             benchmark += ["--prompts", args.prompts]
         with open(f"{stem}_benchmark.log", "w") as log:
-            run = subprocess.Popen(benchmark, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            # its lines as it prints them, not when a pipe's buffer fills
+            env = {**os.environ, "PYTHONUNBUFFERED": "1"}
+            run = subprocess.Popen(benchmark, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)
             for line in run.stdout:
                 sys.stdout.write(line)
                 log.write(line)
+                # benchmark.py prints this after its warm-ups, as the measured requests start
+                if args.stats and line.strip().startswith("Running "):
+                    counters["at_start"] = server_stats(port)
             status = run.wait()
+        if args.stats:
+            counters["at_end"] = server_stats(port)
     finally:
         sampling = False
+        lifetime = lifetime_peak(lib, server.pid) if server.poll() is None else None
         asked = time.time()
         server.send_signal(signal.SIGTERM)
         try:
@@ -141,12 +180,15 @@ def level(args):
         "command": args.command,
         "ready_s": round(ready, 2),
         "peak_footprint_bytes": max(samples) if samples else None,
+        "lifetime_peak_footprint_bytes": lifetime,
         "samples_every_s": 1.0,
         "footprint_bytes": samples,
         "status_after_sigterm": ended,
         "stopping_s": round(stopping, 2),
         "benchmark_status": status,
     }
+    if args.stats:
+        memory["server_stats"] = counters
     Path(f"{stem}_memory.json").write_text(json.dumps(memory) + "\n")
     result = Path(f"{stem}.json")
     if result.exists():
@@ -212,6 +254,7 @@ def main():
     one.add_argument("--warmup", type=int, default=3)
     one.add_argument("--prompts", help="benchmark.py's --prompts: a local copy of the split's prompt file")
     one.add_argument("--port", type=int)
+    one.add_argument("--stats", action="store_true", help="sample examples/serve's /v1/stats every second")
     one.add_argument("--out", required=True)
     listing = commands.add_parser("table")
     listing.add_argument("directory")
