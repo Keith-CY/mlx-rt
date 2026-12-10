@@ -10,6 +10,7 @@ use crate::array::Array;
 use crate::dtype::Dtype;
 use crate::error::{Error, Result};
 use crate::eval::{async_eval, eval_all, synchronize};
+use crate::lora::AdapterRef;
 use crate::memory;
 use crate::ops::where_;
 use crate::prefill::{ChunkSize, Chunker};
@@ -112,14 +113,26 @@ pub struct Request {
     /// cached prefix
     pub cache_salt: Option<[u8; 16]>,
     pub media: Vec<Media>,
+    /// The adapter the request runs with, as [`AdapterSet::insert`](crate::lora::AdapterSet::insert)
+    /// of the model's set returned it; `None` for the model as it is. The batcher gives it to
+    /// the model with the request's span of every step ([`Span::adapter`](super::Span::adapter)),
+    /// hashes its key into the names of the request's blocks, so that a prefix is found again
+    /// only by requests with the same adapter, and holds it until the request ends, which keeps
+    /// the adapter loaded that long. An adapter of another model's set is not this model's: the
+    /// set refuses its number, and the first step with the request fails with `adapter ... is not
+    /// loaded`, as a step whose model fails does, for every request running in it. It is the
+    /// engine that hands out references: it gives a batcher those of its model's set.
+    pub adapter: Option<AdapterRef>,
     /// The most tokens proposed for the request that one step checks, in a batcher with
     /// [`BatcherOptions::speculation`]: 0 (the default) for none. The request's tokens are the
-    /// same either way ([`Speculation`]).
+    /// same either way ([`Speculation`]); with an adapter, the proposed tokens are read with it
+    /// like the request's other tokens.
     pub speculate: u32,
 }
 
 impl Request {
-    /// Greedy, at [`Priority::Normal`], no stop sequence, no salt, no media, no speculation.
+    /// Greedy, at [`Priority::Normal`], no stop sequence, no salt, no media, no adapter, no
+    /// speculation.
     pub fn new(tokens: Vec<u32>, max_tokens: u32) -> Request {
         Request {
             tokens,
@@ -129,6 +142,7 @@ impl Request {
             priority: Priority::Normal,
             cache_salt: None,
             media: Vec::new(),
+            adapter: None,
             speculate: 0,
         }
     }
@@ -639,6 +653,7 @@ struct Sequence {
     sampling: Sampling,
     salt: Option<[u8; 16]>,
     media: Vec<Media>,
+    adapter: Option<AdapterRef>,
     events: Sender<Event>,
     cancel: Arc<AtomicBool>,
     /// Its blocks, position `p` in block `table[p / block_size]`
@@ -1313,7 +1328,8 @@ impl Engine {
             (std::mem::take(&mut state.incoming), state.handles)
         };
         for Incoming { id, submitted, request, events, cancel } in incoming {
-            let Request { tokens, max_tokens, stop, sampling, priority, cache_salt, media, speculate } = request;
+            let Request { tokens, max_tokens, stop, sampling, priority, cache_salt, media, adapter, speculate } =
+                request;
             let bad_media = media.iter().any(|m| m.start as usize + m.len as usize > tokens.len());
             let sequence = Sequence {
                 id,
@@ -1325,6 +1341,7 @@ impl Engine {
                 sampling,
                 salt: cache_salt,
                 media,
+                adapter,
                 events,
                 cancel,
                 table: Vec::new(),
@@ -1641,7 +1658,8 @@ impl Engine {
                 break;
             }
             let media = sequence.media_in(range.clone());
-            let keys = NameKeys { fingerprint: self.fingerprint, salt: sequence.salt, media: &media };
+            let adapter = sequence.adapter.as_ref().map(AdapterRef::key);
+            let keys = NameKeys { fingerprint: self.fingerprint, salt: sequence.salt, media: &media, adapter };
             let name = BlockName::new(parent, &sequence.tokens[range], &keys);
             names.push(name);
             parent = Some(name);
@@ -2561,7 +2579,8 @@ impl Engine {
             let range = i * size..(i + 1) * size;
             let tokens = sequence.tokens.get(range.clone())?;
             let media = sequence.media_in(range);
-            let keys = NameKeys { fingerprint: self.fingerprint, salt: sequence.salt, media: &media };
+            let adapter = sequence.adapter.as_ref().map(AdapterRef::key);
+            let keys = NameKeys { fingerprint: self.fingerprint, salt: sequence.salt, media: &media, adapter };
             parent = Some(BlockName::new(parent, tokens, &keys));
         }
         parent
@@ -2608,6 +2627,7 @@ impl Engine {
                 sample: proposed || range.end == s.tokens.len(),
                 bidirectional: &bidirectional,
             })?;
+            batch.set_adapter(batch.spans().len() - 1, s.adapter.as_ref().map(AdapterRef::id))?;
             if proposed {
                 batch.sample_every(batch.spans().len() - 1)?;
             }
@@ -2666,6 +2686,7 @@ impl Engine {
                 sample: true,
                 bidirectional: &[],
             })?;
+            batch.set_adapter(batch.spans().len() - 1, s.adapter.as_ref().map(AdapterRef::id))?;
         }
         if let Some(tokens) = after {
             batch.set_token_array(tokens.astype(Dtype::Int32)?);

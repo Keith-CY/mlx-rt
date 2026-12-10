@@ -1,0 +1,101 @@
+mlx 0.32.5; milliseconds for 248 layers one after another, 31 sets of matrices in turn; 8 rows, row i on adapter i % (adapters in the rows), 8 loaded
+| inputs | rank | adapters in the rows | way | chain, ms | less the chain without, ms | per layer, us |
+|---:|---:|---:|---|---:|---:|---:|
+| 4096 | – | 0 | no low-rank part | 2.44 | – | – |
+| 4096 | 8 | 1 | serve before | 11.47 | 9.02 | 36.4 |
+| 4096 | 8 | 1 | vectors, B [rank, outputs] | 9.79 | 7.34 | 29.6 |
+| 4096 | 8 | 1 | vectors, B [rank, outputs], one compiled tail | 8.28 | 5.84 | 23.5 |
+| 4096 | 8 | 1 | vectors, B laid [outputs, rank] | 11.24 | 8.80 | 35.5 |
+| 4096 | 8 | 1 | vectors, B laid [outputs, rank], one compiled tail | 9.97 | 7.53 | 30.4 |
+| 4096 | 8 | 1 | two `matmul`s, one compiled tail | 9.73 | 7.28 | 29.4 |
+| 4096 | 8 | 2 | serve before | 78.44 | 76.00 | 306.4 |
+| 4096 | 8 | 2 | vectors, B [rank, outputs] | 9.34 | 6.90 | 27.8 |
+| 4096 | 8 | 2 | vectors, B [rank, outputs], one compiled tail | 8.03 | 5.59 | 22.5 |
+| 4096 | 8 | 2 | vectors, B laid [outputs, rank] | 10.72 | 8.28 | 33.4 |
+| 4096 | 8 | 2 | vectors, B laid [outputs, rank], one compiled tail | 9.43 | 6.99 | 28.2 |
+| 4096 | 8 | 8 | serve before | 77.85 | 75.40 | 304.0 |
+| 4096 | 8 | 8 | vectors, B [rank, outputs] | 10.70 | 8.26 | 33.3 |
+| 4096 | 8 | 8 | vectors, B [rank, outputs], one compiled tail | 9.48 | 7.03 | 28.4 |
+| 4096 | 8 | 8 | vectors, B laid [outputs, rank] | 11.64 | 9.20 | 37.1 |
+| 4096 | 8 | 8 | vectors, B laid [outputs, rank], one compiled tail | 10.34 | 7.90 | 31.8 |
+| 4096 | 16 | 1 | serve before | 10.99 | 8.55 | 34.5 |
+| 4096 | 16 | 1 | vectors, B [rank, outputs] | 9.75 | 7.31 | 29.5 |
+| 4096 | 16 | 1 | vectors, B [rank, outputs], one compiled tail | 8.53 | 6.09 | 24.5 |
+| 4096 | 16 | 1 | vectors, B laid [outputs, rank] | 11.35 | 8.90 | 35.9 |
+| 4096 | 16 | 1 | vectors, B laid [outputs, rank], one compiled tail | 9.97 | 7.53 | 30.3 |
+| 4096 | 16 | 1 | two `matmul`s, one compiled tail | 9.30 | 6.85 | 27.6 |
+| 4096 | 16 | 2 | serve before | 81.99 | 79.54 | 320.7 |
+| 4096 | 16 | 2 | vectors, B [rank, outputs] | 9.93 | 7.49 | 30.2 |
+| 4096 | 16 | 2 | vectors, B [rank, outputs], one compiled tail | 8.61 | 6.17 | 24.9 |
+| 4096 | 16 | 2 | vectors, B laid [outputs, rank] | 11.38 | 8.93 | 36.0 |
+| 4096 | 16 | 2 | vectors, B laid [outputs, rank], one compiled tail | 10.11 | 7.67 | 30.9 |
+| 4096 | 16 | 8 | serve before | 82.39 | 79.94 | 322.3 |
+| 4096 | 16 | 8 | vectors, B [rank, outputs] | 11.31 | 8.86 | 35.7 |
+| 4096 | 16 | 8 | vectors, B [rank, outputs], one compiled tail | 10.28 | 7.84 | 31.6 |
+| 4096 | 16 | 8 | vectors, B laid [outputs, rank] | 12.72 | 10.28 | 41.4 |
+| 4096 | 16 | 8 | vectors, B laid [outputs, rank], one compiled tail | 11.45 | 9.01 | 36.3 |
+| 4096 | 64 | 1 | serve before | 13.09 | 10.64 | 42.9 |
+| 4096 | 64 | 1 | vectors, B [rank, outputs] | 11.10 | 8.65 | 34.9 |
+| 4096 | 64 | 1 | vectors, B [rank, outputs], one compiled tail | 9.81 | 7.37 | 29.7 |
+| 4096 | 64 | 1 | vectors, B laid [outputs, rank] | 11.96 | 9.52 | 38.4 |
+| 4096 | 64 | 1 | vectors, B laid [outputs, rank], one compiled tail | 10.67 | 8.23 | 33.2 |
+| 4096 | 64 | 1 | two `matmul`s, one compiled tail | 10.90 | 8.45 | 34.1 |
+| 4096 | 64 | 2 | serve before | 84.46 | 82.02 | 330.7 |
+| 4096 | 64 | 2 | vectors, B [rank, outputs] | 11.14 | 8.70 | 35.1 |
+| 4096 | 64 | 2 | vectors, B [rank, outputs], one compiled tail | 9.83 | 7.39 | 29.8 |
+| 4096 | 64 | 2 | vectors, B laid [outputs, rank] | 12.48 | 10.03 | 40.4 |
+| 4096 | 64 | 2 | vectors, B laid [outputs, rank], one compiled tail | 10.76 | 8.32 | 33.5 |
+| 4096 | 64 | 8 | serve before | 80.37 | 77.93 | 314.2 |
+| 4096 | 64 | 8 | vectors, B [rank, outputs] | 14.19 | 11.74 | 47.4 |
+| 4096 | 64 | 8 | vectors, B [rank, outputs], one compiled tail | 12.78 | 10.33 | 41.7 |
+| 4096 | 64 | 8 | vectors, B laid [outputs, rank] | 14.58 | 12.13 | 48.9 |
+| 4096 | 64 | 8 | vectors, B laid [outputs, rank], one compiled tail | 13.19 | 10.74 | 43.3 |
+| 12288 | – | 0 | no low-rank part | 1.98 | – | – |
+| 12288 | 8 | 1 | serve before | 15.95 | 13.97 | 56.3 |
+| 12288 | 8 | 1 | vectors, B [rank, outputs] | 17.54 | 15.56 | 62.7 |
+| 12288 | 8 | 1 | vectors, B [rank, outputs], one compiled tail | 15.83 | 13.84 | 55.8 |
+| 12288 | 8 | 1 | vectors, B laid [outputs, rank] | 21.57 | 19.59 | 79.0 |
+| 12288 | 8 | 1 | vectors, B laid [outputs, rank], one compiled tail | 19.32 | 17.34 | 69.9 |
+| 12288 | 8 | 1 | two `matmul`s, one compiled tail | 13.82 | 11.84 | 47.7 |
+| 12288 | 8 | 2 | serve before | 235.30 | 233.32 | 940.8 |
+| 12288 | 8 | 2 | vectors, B [rank, outputs] | 18.51 | 16.53 | 66.7 |
+| 12288 | 8 | 2 | vectors, B [rank, outputs], one compiled tail | 16.87 | 14.89 | 60.0 |
+| 12288 | 8 | 2 | vectors, B laid [outputs, rank] | 22.78 | 20.80 | 83.9 |
+| 12288 | 8 | 2 | vectors, B laid [outputs, rank], one compiled tail | 21.29 | 19.31 | 77.9 |
+| 12288 | 8 | 8 | serve before | 222.65 | 220.67 | 889.8 |
+| 12288 | 8 | 8 | vectors, B [rank, outputs] | 20.71 | 18.73 | 75.5 |
+| 12288 | 8 | 8 | vectors, B [rank, outputs], one compiled tail | 19.19 | 17.21 | 69.4 |
+| 12288 | 8 | 8 | vectors, B laid [outputs, rank] | 24.76 | 22.78 | 91.9 |
+| 12288 | 8 | 8 | vectors, B laid [outputs, rank], one compiled tail | 22.98 | 21.00 | 84.7 |
+| 12288 | 16 | 1 | serve before | 15.09 | 13.11 | 52.9 |
+| 12288 | 16 | 1 | vectors, B [rank, outputs] | 18.81 | 16.83 | 67.9 |
+| 12288 | 16 | 1 | vectors, B [rank, outputs], one compiled tail | 16.98 | 15.00 | 60.5 |
+| 12288 | 16 | 1 | vectors, B laid [outputs, rank] | 22.87 | 20.89 | 84.2 |
+| 12288 | 16 | 1 | vectors, B laid [outputs, rank], one compiled tail | 21.17 | 19.19 | 77.4 |
+| 12288 | 16 | 1 | two `matmul`s, one compiled tail | 13.38 | 11.40 | 46.0 |
+| 12288 | 16 | 2 | serve before | 249.70 | 247.72 | 998.9 |
+| 12288 | 16 | 2 | vectors, B [rank, outputs] | 19.77 | 17.79 | 71.7 |
+| 12288 | 16 | 2 | vectors, B [rank, outputs], one compiled tail | 18.13 | 16.15 | 65.1 |
+| 12288 | 16 | 2 | vectors, B laid [outputs, rank] | 23.64 | 21.66 | 87.3 |
+| 12288 | 16 | 2 | vectors, B laid [outputs, rank], one compiled tail | 22.04 | 20.05 | 80.9 |
+| 12288 | 16 | 8 | serve before | 230.72 | 228.74 | 922.3 |
+| 12288 | 16 | 8 | vectors, B [rank, outputs] | 22.60 | 20.62 | 83.2 |
+| 12288 | 16 | 8 | vectors, B [rank, outputs], one compiled tail | 20.93 | 18.95 | 76.4 |
+| 12288 | 16 | 8 | vectors, B laid [outputs, rank] | 25.41 | 23.43 | 94.5 |
+| 12288 | 16 | 8 | vectors, B laid [outputs, rank], one compiled tail | 23.81 | 21.83 | 88.0 |
+| 12288 | 64 | 1 | serve before | 20.68 | 18.69 | 75.4 |
+| 12288 | 64 | 1 | vectors, B [rank, outputs] | 21.67 | 19.69 | 79.4 |
+| 12288 | 64 | 1 | vectors, B [rank, outputs], one compiled tail | 19.94 | 17.96 | 72.4 |
+| 12288 | 64 | 1 | vectors, B laid [outputs, rank] | 23.85 | 21.87 | 88.2 |
+| 12288 | 64 | 1 | vectors, B laid [outputs, rank], one compiled tail | 22.46 | 20.48 | 82.6 |
+| 12288 | 64 | 1 | two `matmul`s, one compiled tail | 17.95 | 15.97 | 64.4 |
+| 12288 | 64 | 2 | serve before | 236.08 | 234.10 | 944.0 |
+| 12288 | 64 | 2 | vectors, B [rank, outputs] | 23.01 | 21.03 | 84.8 |
+| 12288 | 64 | 2 | vectors, B [rank, outputs], one compiled tail | 21.41 | 19.43 | 78.4 |
+| 12288 | 64 | 2 | vectors, B laid [outputs, rank] | 24.93 | 22.95 | 92.5 |
+| 12288 | 64 | 2 | vectors, B laid [outputs, rank], one compiled tail | 23.23 | 21.25 | 85.7 |
+| 12288 | 64 | 8 | serve before | 226.89 | 224.91 | 906.9 |
+| 12288 | 64 | 8 | vectors, B [rank, outputs] | 30.24 | 28.26 | 113.9 |
+| 12288 | 64 | 8 | vectors, B [rank, outputs], one compiled tail | 28.88 | 26.90 | 108.5 |
+| 12288 | 64 | 8 | vectors, B laid [outputs, rank] | 30.78 | 28.80 | 116.1 |
+| 12288 | 64 | 8 | vectors, B laid [outputs, rank], one compiled tail | 28.49 | 26.51 | 106.9 |

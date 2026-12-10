@@ -45,6 +45,7 @@ pub use cache::{
     Attend, Batch, BatchSequence, CacheView, HeldState, LayerCache, PagedCache, Selected, SelectedRead, Span,
 };
 pub use disk::{BlockCodec, DiskTier};
+pub(crate) use name::siphash128;
 pub use name::{BlockName, NameKeys};
 pub use paged::{
     paged_attention, paged_attention_kv, supports as paged_supports, supports_packed as paged_supports_packed,

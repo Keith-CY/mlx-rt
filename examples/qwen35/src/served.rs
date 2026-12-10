@@ -49,7 +49,8 @@ impl Served {
         fingerprint[..8].copy_from_slice(&first.finish().to_le_bytes());
         fingerprint[8..].copy_from_slice(&second.finish().to_le_bytes());
         let dtype = dtype.ok_or_else(|| Error::new("the embedding table has no floating-point element type"))?;
-        let weight_bytes = memory::held(&model)?;
+        // the adapters loaded beside the weights count as weights
+        let weight_bytes = memory::held(&model)? + model.adapters.held()?;
         Ok(Served { model, dtype, fingerprint, weight_bytes })
     }
 }

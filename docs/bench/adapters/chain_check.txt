@@ -1,0 +1,11 @@
+4096 inputs, rank 16, 8 rows: vectors, B as it is: largest difference 1.21e-07 of the largest value
+4096 inputs, rank 16, 8 rows: vectors, B laid [outputs, rank]: largest difference 1.21e-07 of the largest value
+4096 inputs, rank 16, 8 rows: sorted gather: largest difference 1.33e-06 of the largest value
+12288 inputs, rank 64, 8 rows: vectors, B as it is: largest difference 1.44e-07 of the largest value
+12288 inputs, rank 64, 8 rows: vectors, B laid [outputs, rank]: largest difference 1.92e-07 of the largest value
+12288 inputs, rank 64, 8 rows: sorted gather: largest difference 2.25e-06 of the largest value
+4096 inputs, rank 8, 64 rows: vectors, B as it is: largest difference 1.21e-07 of the largest value
+4096 inputs, rank 8, 64 rows: vectors, B laid [outputs, rank]: largest difference 1.21e-07 of the largest value
+4096 inputs, rank 8, 64 rows: sorted gather: largest difference 2.14e-06 of the largest value
+padded to 64 against rank 8: largest difference 2.31e-07 of the largest value
+windows of 64 over ranks [8, 8, 16, 64]: largest difference 2.73e-07 of the largest value
