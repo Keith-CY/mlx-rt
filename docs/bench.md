@@ -3571,6 +3571,63 @@ Files: [`bench/c1-0c45583/`](bench/c1-0c45583/): `r<round>-<commit>-w1/serve.jso
 `sb/r<round>-<commit>_chat_c1*`, SiliconBench's result, outputs, log and footprint (with the
 server's counters, `--stats`); `holds.txt` and `load-r<round>.txt`.
 
+## The prefix cache's share on a large machine
+
+On the Apple M3 Ultra 256 GB the memory budget is the working set the GPU recommends, 222.7 GiB,
+and the prefix cache's default share of it a 32nd, 6.96 GiB (shown as 7.0 by the server). The
+[fourth pass](#peak-memory-fourth-pass-what-the-steps-held-beside-the-eight-sequences) measured
+`--prefix-cache 2` there on workloads 1 to 4 (the peak at 8 clients 1.66 GiB lower, the same
+rates) and sixteen conversations taken one at a time (none resumed at either), and proposed a
+default bounded at 2 GiB. This section measures what the larger share buys before deciding.
+
+**What is kept, and what bounds it** (read from `crates/mlx-rt/src/serve/batcher.rs`,
+`blocks.rs`, `disk.rs` and `examples/serve/src/main.rs` at 0c45583):
+
+- A request's full blocks are named by their tokens and their parent. When it ends, its blocks
+  are released last first and stay in the pools as cached blocks, in order of release; a later
+  request that starts with the same tokens takes them. For a model with state (Qwen3.5's gated
+  delta layers) a prefix can be resumed only where a snapshot of the state was kept: inside a
+  prompt every 16 blocks (`--snapshot-every`, 512 tokens), at the last full block of every prompt,
+  and while decoding at every block end, where each replaces the request's previous one, so that
+  one stays: the last block end of its answer. A snapshot goes with the named block it ends.
+- `--prefix-cache` (`BatcherOptions::cache_limit`) bounds the bytes of the cached blocks and of
+  every snapshot, those of running requests' blocks included. After every step, and before a step
+  that makes snapshots, what is over it goes: the least recently released cached blocks first,
+  each with its snapshot (a cached prefix is shortened from its end); when no cached block is
+  left, the least recently made or used snapshots, of running requests too (their blocks stay).
+- The pools are not made larger for what is kept. A request takes a free block, else the least
+  recently released cached one (which loses its name and its snapshot); the pools grow, by a
+  quarter, only when every block is held by a running request; they start at 256 blocks (8,192
+  tokens) and an idle batcher makes them smaller, down to the blocks held or cached. So the
+  blocks kept are at most what the pools hold beyond the running requests' blocks: room left by
+  the most blocks ever held at once.
+- The budget gives cached memory back when its total is over its limit; at 222.7 GiB it binds
+  nothing here.
+- `--snapshot-cache` (a bound on the snapshots alone) is off by default.
+- The disk tier (`--disk-cache <dir>`) is off by default. With it, blocks and snapshots that leave
+  memory, for the limit, for the budget, or taken by a request when no free block is left, are
+  written to files by a thread of the tier (at most 1 GiB on its way at once; beyond that they are
+  dropped), up to `--disk-cache-limit` GiB of files (16 by default), the least recently used
+  removed first. A request whose prefix reaches further with the files reads back the blocks
+  memory lacks, up to the last snapshot it can resume from, and that one snapshot.
+
+**What a cached prefix takes**, Qwen3.5-9B-4bit (from `config.json` and the model's
+`ServedLayer::State` shapes; the snapshot's size is the server's own count):
+
+| | Bytes |
+|---|---:|
+| Keys and values of one token: 8 attention layers × 4 key-value heads × 256 × 2 × bfloat16 | 32 KiB |
+| One block of 32 tokens | 1 MiB |
+| One snapshot: 24 gated delta layers × (a state of 32 × 128 × 128 and the convolution's 3 × 8192 inputs, float32) | 50.25 MiB |
+| A prompt's prefix, per token, with a snapshot every 512 tokens | 132.5 KiB |
+| And per request: the snapshot at its prompt's end and at its answer's last block end | 100.5 MiB |
+
+A snapshot is the keys and values of 1,608 tokens: three quarters of what a prefix keeps is
+snapshots. A share of 2 GiB holds about 15,800 tokens of prompts' prefixes, 4 GiB 31,600, the
+default about 55,000; the two snapshots of each request take more again.
+
+(Measurements in progress.)
+
 ## Open questions
 
 - The size of a lone step by machine: the M3 Ultra reads fastest in pieces of 2048 tokens, the M6
