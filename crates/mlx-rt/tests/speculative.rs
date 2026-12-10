@@ -40,6 +40,9 @@ struct Toy {
     extra: Arc<AtomicUsize>,
     /// Another model: after a sum that is a multiple of four, the token after the right one
     skewed: bool,
+    /// A step that takes this long and this much more for each of its rows, as a large model's
+    /// does (reading the weights, then each row's products), whatever the machine
+    delay: Option<(Duration, Duration)>,
 }
 
 impl Toy {
@@ -98,6 +101,9 @@ impl BatchModel for Toy {
     }
 
     fn forward(&self, _cx: &mut Cx<'_>, batch: &Batch, cache: &mut CacheView<'_>) -> Result<Array> {
+        if let Some((step, row)) = self.delay {
+            std::thread::sleep(step + row * batch.len() as u32);
+        }
         if !batch.has_prompt() {
             self.extra.fetch_max(batch.len() - batch.spans().len(), Ordering::SeqCst);
         }
@@ -244,10 +250,11 @@ fn small() -> BatcherOptions {
 /// A batcher of a [`Toy`] with an [`Oracle`]; up to 24 proposed tokens for a sequence in a step
 /// and `step_tokens` over all.
 fn rig_with(kind: Kind, peaked: bool, pattern: Option<Pattern>, step_tokens: usize, options: BatcherOptions) -> Rig {
-    rig_adapting(kind, peaked, pattern, step_tokens, options, false)
+    rig_adapting(kind, peaked, pattern, step_tokens, options, false, None)
 }
 
-/// [`rig_with`], with [`Speculation::adaptive`] or not.
+/// [`rig_with`], with [`Speculation::adaptive`] or not, and the model's steps taking `delay`
+/// ([`Toy::delay`]).
 fn rig_adapting(
     kind: Kind,
     peaked: bool,
@@ -255,11 +262,12 @@ fn rig_adapting(
     step_tokens: usize,
     options: BatcherOptions,
     adaptive: bool,
+    delay: Option<(Duration, Duration)>,
 ) -> Rig {
     let worker = Worker::spawn("speculative").unwrap();
     let extra = Arc::new(AtomicUsize::new(0));
     let counted = extra.clone();
-    let model = worker.own(move || Ok(Toy { kind, peaked, extra: counted, skewed: false })).unwrap();
+    let model = worker.own(move || Ok(Toy { kind, peaked, extra: counted, skewed: false, delay })).unwrap();
     let answers: Answers = Arc::new(Mutex::new(HashMap::new()));
     let ended = Arc::new(Mutex::new(Vec::new()));
     let speculation = pattern.map(|pattern| Speculation {
@@ -661,12 +669,15 @@ fn drawn_tokens_are_those_drawn_without_proposals() {
 }
 
 /// Adaptive speculation: proposals that are always accepted go on being asked for, and more of
-/// them; proposals that never are stop being asked for, but for a probe now and then.
+/// them; proposals that never are stop being asked for, but for a probe now and then. The
+/// model's steps take 6 ms and 2 more for each row, so that what pays is the same on every
+/// machine: a step with 2 proposed tokens takes 12 ms against 8 for a plain one.
 #[test]
 fn adaptive_speculation_asks_where_proposals_pay() {
+    let delay = Some((Duration::from_millis(6), Duration::from_millis(2)));
     for kind in [Kind::Attention(32), Kind::Settled] {
         for pattern in [Pattern::All, Pattern::Wrong] {
-            let rig = rig_adapting(kind, true, Some(pattern), 64, small(), true);
+            let rig = rig_adapting(kind, true, Some(pattern), 64, small(), true, delay);
             for i in 0..4 {
                 let tokens = prompt(5 + 9 * i, 3 + i as u32);
                 let answer = rig.knows(&tokens, 60);
@@ -675,10 +686,11 @@ fn adaptive_speculation_asks_where_proposals_pay() {
             let stats = rig.settled();
             match pattern {
                 Pattern::All => assert!(stats.proposed > 60 && stats.accepted == stats.proposed, "{kind:?}: {stats:?}"),
-                // asked at first for 3, then probed for 2 after 8, 16 and 32 steps; and the first
-                // request for 4 more at the most while the steps with proposals are timed (the
-                // first time at a number of rows is not used)
-                Pattern::Wrong => assert!(stats.proposed <= 4 * 9 + 4 && stats.accepted == 0, "{kind:?}: {stats:?}"),
+                // asked at first for 3 and then 1 while it may still pay, then probed for 2 after
+                // 8, 16 and 32 steps; and the first request a few more times while the steps
+                // with proposals are timed (the first time at a number of rows is not used). Asked
+                // every step, it would be 12 a step.
+                Pattern::Wrong => assert!(stats.proposed <= 60 && stats.accepted == 0, "{kind:?}: {stats:?}"),
                 Pattern::Mixed(_) => {}
             }
         }
@@ -712,7 +724,7 @@ fn prompt_lookup_proposes_what_followed_before() {
     for kind in [Kind::Attention(32), Kind::State { inside: true }, Kind::Settled] {
         let worker = Worker::spawn("lookup").unwrap();
         let extra = Arc::new(AtomicUsize::new(0));
-        let model = worker.own(move || Ok(Toy { kind, peaked: true, extra, skewed: false })).unwrap();
+        let model = worker.own(move || Ok(Toy { kind, peaked: true, extra, skewed: false, delay: None })).unwrap();
         let speculation = Speculation { adaptive: false, ..Speculation::new(PromptLookup::default()) };
         let options = BatcherOptions { speculation: Some(speculation), ..small() };
         let handle = Batcher::spawn(&worker, model, options).unwrap();
@@ -791,9 +803,10 @@ fn draft_rig(kind: Kind, draft: Kind, is_skewed: bool, peaked: bool, options: Dr
     let worker = Worker::spawn("draft").unwrap();
     let extra = Arc::new(AtomicUsize::new(0));
     let (first, second) = (extra.clone(), extra);
-    let model = worker.own(move || Ok(Toy { kind, peaked, extra: first, skewed: false })).unwrap();
-    let small_model =
-        worker.own(move || Ok(Toy { kind: draft, peaked: true, extra: second, skewed: is_skewed })).unwrap();
+    let model = worker.own(move || Ok(Toy { kind, peaked, extra: first, skewed: false, delay: None })).unwrap();
+    let small_model = worker
+        .own(move || Ok(Toy { kind: draft, peaked: true, extra: second, skewed: is_skewed, delay: None }))
+        .unwrap();
     let (wrong, proposed) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
     let proposer = Checked {
         inner: Draft::new(small_model, options),
