@@ -1,0 +1,551 @@
+{
+ "a": "serve_agent_c1_outputs.jsonl",
+ "b": "mlx_lm_agent_c1_outputs.jsonl",
+ "without_tool_calls": true,
+ "requests_a": 100,
+ "requests_b": 48,
+ "in_both": 48,
+ "identical": 28,
+ "different": [
+  {
+   "name": "a001_vlong_hermes",
+   "first_different_token": 77,
+   "tokens": [
+    190,
+    208
+   ],
+   "next_a": 279,
+   "next_b": 4047,
+   "scores": {
+    "a": 25.75,
+    "b": 25.875,
+    "gap": 0.125,
+    "best_two": [
+     [
+      4047,
+      25.875
+     ],
+     [
+      279,
+      25.75
+     ]
+    ],
+    "a_text": " the",
+    "b_text": " common"
+   }
+  },
+  {
+   "name": "a006_vlong_bfcl_v3",
+   "first_different_token": 85,
+   "tokens": [
+    185,
+    191
+   ],
+   "next_a": 271,
+   "next_b": 198,
+   "scores": {
+    "a": 23.125,
+    "b": 23.0,
+    "gap": 0.125,
+    "best_two": [
+     [
+      271,
+      23.125
+     ],
+     [
+      198,
+      23.0
+     ]
+    ],
+    "a_text": "\n\n",
+    "b_text": "\n"
+   }
+  },
+  {
+   "name": "a008_vlong_hermes",
+   "first_different_token": 96,
+   "tokens": [
+    115,
+    122
+   ],
+   "next_a": 5427,
+   "next_b": 884,
+   "scores": {
+    "a": 24.125,
+    "b": 24.0,
+    "gap": 0.125,
+    "best_two": [
+     [
+      5427,
+      24.125
+     ],
+     [
+      884,
+      24.0
+     ]
+    ],
+    "a_text": " modify",
+    "b_text": " add"
+   }
+  },
+  {
+   "name": "a009_vlong_bfcl_v3",
+   "first_different_token": 15,
+   "tokens": [
+    25,
+    25
+   ],
+   "next_a": 321,
+   "next_b": 11,
+   "scores": {
+    "a": 26.375,
+    "b": 26.25,
+    "gap": 0.125,
+    "best_two": [
+     [
+      321,
+      26.375
+     ],
+     [
+      11,
+      26.25
+     ]
+    ],
+    "a_text": " and",
+    "b_text": ","
+   }
+  },
+  {
+   "name": "a014_vlong_bfcl_v3",
+   "first_different_token": 40,
+   "tokens": [
+    50,
+    45
+   ],
+   "next_a": 5813,
+   "next_b": 1070,
+   "scores": {
+    "a": 23.0,
+    "b": 22.875,
+    "gap": 0.125,
+    "best_two": [
+     [
+      5813,
+      23.0
+     ],
+     [
+      1070,
+      22.875
+     ]
+    ],
+    "a_text": " customer",
+    "b_text": " them"
+   }
+  },
+  {
+   "name": "a024_vlong_bfcl_v3",
+   "first_different_token": 53,
+   "tokens": [
+    100,
+    83
+   ],
+   "next_a": 11,
+   "next_b": 13,
+   "scores": {
+    "a": 24.0,
+    "b": 24.0,
+    "gap": 0.0,
+    "best_two": [
+     [
+      11,
+      24.0
+     ],
+     [
+      13,
+      24.0
+     ]
+    ],
+    "a_text": ",",
+    "b_text": "."
+   }
+  },
+  {
+   "name": "a030_vlong_hermes",
+   "first_different_token": 138,
+   "tokens": [
+    256,
+    256
+   ],
+   "next_a": 23791,
+   "next_b": 2500,
+   "scores": {
+    "a": 22.875,
+    "b": 22.75,
+    "gap": 0.125,
+    "best_two": [
+     [
+      23791,
+      22.875
+     ],
+     [
+      2500,
+      22.75
+     ]
+    ],
+    "a_text": " Usage",
+    "b_text": " How"
+   }
+  },
+  {
+   "name": "a031_vlong_hermes",
+   "first_different_token": 7,
+   "tokens": [
+    174,
+    175
+   ],
+   "next_a": 3274,
+   "next_b": 10897,
+   "scores": {
+    "a": 25.75,
+    "b": 25.75,
+    "gap": 0.0,
+    "best_two": [
+     [
+      3274,
+      25.75
+     ],
+     [
+      10897,
+      25.75
+     ]
+    ],
+    "a_text": " task",
+    "b_text": " requested"
+   }
+  },
+  {
+   "name": "a033_vlong_hermes",
+   "first_different_token": 9,
+   "tokens": [
+    23,
+    249
+   ],
+   "next_a": 615,
+   "next_b": 3300,
+   "scores": {
+    "a": 24.0,
+    "b": 24.125,
+    "gap": 0.125,
+    "best_two": [
+     [
+      3300,
+      24.125
+     ],
+     [
+      615,
+      24.0
+     ]
+    ],
+    "a_text": " get",
+    "b_text": " provide"
+   }
+  },
+  {
+   "name": "a037_vlong_hermes",
+   "first_different_token": 22,
+   "tokens": [
+    256,
+    256
+   ],
+   "next_a": 52560,
+   "next_b": 19504,
+   "scores": {
+    "a": 23.75,
+    "b": 23.75,
+    "gap": 0.0,
+    "best_two": [
+     [
+      19504,
+      23.75
+     ],
+     [
+      52560,
+      23.75
+     ]
+    ],
+    "a_text": "Ordered",
+    "b_text": "LR"
+   }
+  },
+  {
+   "name": "a039_vlong_hermes",
+   "first_different_token": 4,
+   "tokens": [
+    15,
+    20
+   ],
+   "next_a": 1791,
+   "next_b": 1420,
+   "scores": {
+    "a": 24.0,
+    "b": 23.875,
+    "gap": 0.125,
+    "best_two": [
+     [
+      1791,
+      24.0
+     ],
+     [
+      1420,
+      23.875
+     ]
+    ],
+    "a_text": " create",
+    "b_text": " show"
+   }
+  },
+  {
+   "name": "a048_vlong_hermes",
+   "first_different_token": 168,
+   "tokens": [
+    255,
+    256
+   ],
+   "next_a": 8179,
+   "next_b": 20471,
+   "scores": {
+    "a": 22.5,
+    "b": 22.625,
+    "gap": 0.125,
+    "best_two": [
+     [
+      20471,
+      22.625
+     ],
+     [
+      8179,
+      22.5
+     ]
+    ],
+    "a_text": "Root",
+    "b_text": "overlay"
+   }
+  },
+  {
+   "name": "a056_vlong_hermes",
+   "first_different_token": 75,
+   "tokens": [
+    214,
+    220
+   ],
+   "next_a": 7027,
+   "next_b": 3622,
+   "scores": {
+    "a": 22.75,
+    "b": 22.75,
+    "gap": 0.0,
+    "best_two": [
+     [
+      3622,
+      22.75
+     ],
+     [
+      7027,
+      22.75
+     ]
+    ],
+    "a_text": " dialog",
+    "b_text": " interface"
+   }
+  },
+  {
+   "name": "a058_vlong_hermes",
+   "first_different_token": 254,
+   "tokens": [
+    256,
+    256
+   ],
+   "next_a": 17560,
+   "next_b": 2961,
+   "scores": {
+    "a": 26.375,
+    "b": 26.25,
+    "gap": 0.125,
+    "best_two": [
+     [
+      17560,
+      26.375
+     ],
+     [
+      2961,
+      26.25
+     ]
+    ],
+    "a_text": " Results",
+    "b_text": " results"
+   }
+  },
+  {
+   "name": "a062_vlong_bfcl_v3",
+   "first_different_token": 26,
+   "tokens": [
+    39,
+    37
+   ],
+   "next_a": 353,
+   "next_b": 1791,
+   "scores": {
+    "a": 25.75,
+    "b": 25.75,
+    "gap": 0.0,
+    "best_two": [
+     [
+      353,
+      25.75
+     ],
+     [
+      1791,
+      25.75
+     ]
+    ],
+    "a_text": " I",
+    "b_text": " create"
+   }
+  },
+  {
+   "name": "a072_vlong_hermes",
+   "first_different_token": 19,
+   "tokens": [
+    255,
+    256
+   ],
+   "next_a": 424,
+   "next_b": 579,
+   "scores": {
+    "a": 26.25,
+    "b": 26.25,
+    "gap": 0.0,
+    "best_two": [
+     [
+      424,
+      26.25
+     ],
+     [
+      579,
+      26.25
+     ]
+    ],
+    "a_text": " it",
+    "b_text": "'s"
+   }
+  },
+  {
+   "name": "a074_vlong_hermes",
+   "first_different_token": 59,
+   "tokens": [
+    100,
+    99
+   ],
+   "next_a": 2400,
+   "next_b": 1752,
+   "scores": {
+    "a": 24.625,
+    "b": 24.5,
+    "gap": 0.125,
+    "best_two": [
+     [
+      2400,
+      24.625
+     ],
+     [
+      999,
+      24.5
+     ]
+    ],
+    "a_text": " full",
+    "b_text": " path"
+   }
+  },
+  {
+   "name": "a075_vlong_clawsbench",
+   "first_different_token": 2,
+   "tokens": [
+    227,
+    228
+   ],
+   "next_a": 21250,
+   "next_b": 1301,
+   "scores": {
+    "a": 24.0,
+    "b": 23.875,
+    "gap": 0.125,
+    "best_two": [
+     [
+      21250,
+      24.0
+     ],
+     [
+      1301,
+      23.875
+     ]
+    ],
+    "a_text": " reviewed",
+    "b_text": " read"
+   }
+  },
+  {
+   "name": "a080_vlong_hermes",
+   "first_different_token": 101,
+   "tokens": [
+    208,
+    209
+   ],
+   "next_a": 45488,
+   "next_b": 198,
+   "scores": {
+    "a": 22.625,
+    "b": 22.75,
+    "gap": 0.125,
+    "best_two": [
+     [
+      198,
+      22.75
+     ],
+     [
+      321,
+      22.625
+     ]
+    ],
+    "a_text": "/classes",
+    "b_text": "\n"
+   }
+  },
+  {
+   "name": "a082_vlong_hermes",
+   "first_different_token": 7,
+   "tokens": [
+    24,
+    30
+   ],
+   "next_a": 4147,
+   "next_b": 36066,
+   "scores": {
+    "a": 25.5,
+    "b": 25.5,
+    "gap": 0.0,
+    "best_two": [
+     [
+      4147,
+      25.5
+     ],
+     [
+      36066,
+      25.5
+     ]
+    ],
+    "a_text": " empty",
+    "b_text": " `/"
+   }
+  }
+ ]
+}

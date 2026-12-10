@@ -1,0 +1,52 @@
+{"prompt_name": "a000_vlong_bfcl_v3", "content": "<tool_call>\n<function=GorillaFileSystem.wc>\n</function>\n</tool_call>"}
+{"prompt_name": "a003_vlong_hermes", "content": "<tool_call>\n<function=terminal>\n<parameter=command>\nfind / -maxdepth 5 -name \"*.json\" -o -name \"*.yaml\" -o -name \"*.yml\" 2>/dev/null | head -20\n</parameter>\n</function>\n</tool_call>"}
+{"prompt_name": "a004_vlong_clawsbench", "content": "<tool_call>\n<function=tool>\n<parameter=command>\n\n</parameter>\n</function>\n</tool_call>"}
+{"prompt_name": "a010_vlong_bfcl_v3", "content": "<tool_call>\n<function=GorillaFileSystem.du>\n</function>\n</tool_call>"}
+{"prompt_name": "a012_vlong_hermes", "content": "<tool_call>\n<function=terminal>\n<parameter=command>\nfind /workspace -type f 2>/dev/null\n</parameter>\n</function>\n</tool_call>"}
+{"prompt_name": "a013_vlong_hermes", "content": "<tool_call>\n<function=terminal>\n<parameter=command>\npwd && ls -la\n</parameter>\n</function>\n</tool_call>"}
+{"prompt_name": "a019_long_clawsbench", "content": "<tool_call>\n<function=tool>\n<parameter=command>\n\n</parameter>\n</function>\n</tool_call>"}
+{"prompt_name": "a020_vlong_hermes", "content": "<tool_call>\n<function=browser_snapshot>\n<parameter=full>\nTrue\n</parameter>\n</function>\n</tool_call>"}
+{"prompt_name": "a021_vlong_hermes", "content": "<tool_call>\n<function=terminal>\n<parameter=command>\npython log_decorator.py 2>&1 | tail -20\n</parameter>\n</function>\n</tool_call>"}
+{"prompt_name": "a023_vlong_bfcl_v3", "content": "<tool_call>\n<function=TravelAPI.compute_exchange_rate>\n</function>\n</tool_call>\n<tool_call>\n<function=TravelAPI.set_budget_limit>\n</function>\n</tool_call>"}
+{"prompt_name": "a027_vlong_hermes", "content": "<tool_call>\n<function=browser_scroll>\n<parameter=direction>\ndown\n</parameter>\n</function>\n</tool_call>"}
+{"prompt_name": "a029_vlong_hermes", "content": "<tool_call>\n<function=terminal>\n<parameter=command>\nfind / -name \"config.yaml\" 2>/dev/null | head -20\n</parameter>\n</function>\n</tool_call>"}
+{"prompt_name": "a035_medium_clawsbench", "content": "<tool_call>\n<function=tool>\n<parameter=command>\n\n</parameter>\n</function>\n</tool_call>"}
+{"prompt_name": "a038_long_clawsbench", "content": "<tool_call>\n<function=tool>\n<parameter=command>\n\n</parameter>\n</function>\n</tool_call>"}
+{"prompt_name": "a040_vlong_bfcl_v3", "content": "<tool_call>\n<function=MessageAPI.view_messages_sent>\n</function>\n</tool_call>"}
+{"prompt_name": "a042_vlong_clawsbench", "content": "<tool_call>\n<function=tool>\n<parameter=command>\n\n</parameter>\n</function>\n</tool_call>"}
+{"prompt_name": "a043_long_clawsbench", "content": "<tool_call>\n<function=tool>\n<parameter=command>\n\n</parameter>\n</function>\n</tool_call>"}
+{"prompt_name": "a044_long_clawsbench", "content": "<tool_call>\n<function=tool>\n<parameter=command>\n\n</parameter>\n</function>\n</tool_call>"}
+{"prompt_name": "a045_vlong_clawsbench", "content": "<tool_call>\n<function=tool>\n<parameter=command>\n\n</parameter>\n</function>\n</tool_call>"}
+{"prompt_name": "a046_long_clawsbench", "content": "<tool_call>\n<function=tool>\n<parameter=command>\n\n</parameter>\n</function>\n</tool_call>"}
+{"prompt_name": "a049_vlong_bfcl_v3", "content": "<tool_call>\n<function=GorillaFileSystem.find>\n</function>\n</tool_call>"}
+{"prompt_name": "a050_vlong_clawsbench", "content": "<tool_call>\n<function=tool>\n<parameter=command>\n\n</parameter>\n</function>\n</tool_call>"}
+{"prompt_name": "a051_long_clawsbench", "content": "<tool_call>\n<function=tool>\n<parameter=command>\n\n</parameter>\n</function>\n</tool_call>"}
+{"prompt_name": "a053_long_clawsbench", "content": "<tool_call>\n<function=tool>\n<parameter=command>\n\n</parameter>\n</function>\n</tool_call>"}
+{"prompt_name": "a055_long_clawsbench", "content": "<tool_call>\n<function=tool>\n<parameter=command>\n\n</parameter>\n</function>\n</tool_call>"}
+{"prompt_name": "a057_long_clawsbench", "content": "<tool_call>\n<function=tool>\n<parameter=command>\n\n</parameter>\n</function>\n</tool_call>"}
+{"prompt_name": "a059_long_clawsbench", "content": "<tool_call>\n<function=tool>\n<parameter=command>\n\n</parameter>\n</function>\n</tool_call>"}
+{"prompt_name": "a061_vlong_clawsbench", "content": "<tool_call>\n<function=tool>\n<parameter=command>\n\n</parameter>\n</function>\n</tool_call>"}
+{"prompt_name": "a065_vlong_bfcl_v3", "content": "<tool_call>\n<function=TradingBot.get_watchlist>\n</function>\n</tool_call>"}
+{"prompt_name": "a066_vlong_clawsbench", "content": "<tool_call>\n<function=tool>\n<parameter=command>\n\n</parameter>\n</function>\n</tool_call>"}
+{"prompt_name": "a067_vlong_hermes", "content": "<tool_call>\n<function=terminal>\n<parameter=command>\nls -la ~/.config/ 2>/dev/null; ls -la ~/.local/ 2>/dev/null; ls -la ~/.local/share/ 2>/dev/null\n</parameter>\n</function>\n</tool_call>"}
+{"prompt_name": "a068_long_clawsbench", "content": "<tool_call>\n<function=tool>\n<parameter=command>\n\n</parameter>\n</function>\n</tool_call>"}
+{"prompt_name": "a069_long_clawsbench", "content": "<tool_call>\n<function=tool>\n<parameter=command>\n\n</parameter>\n</function>\n</tool_call>"}
+{"prompt_name": "a071_long_clawsbench", "content": "<tool_call>\n<function=tool>\n<parameter=command>\n\n</parameter>\n</function>\n</tool_call>"}
+{"prompt_name": "a073_medium_clawsbench", "content": "<tool_call>\n<function=ls>\n<parameter=command>\n.\n</parameter>\n</function>\n</tool_call>"}
+{"prompt_name": "a076_vlong_bfcl_v3", "content": "<tool_call>\n<function=VehicleControlAPI.set_navigation>\n</function>\n</tool_call>"}
+{"prompt_name": "a077_vlong_bfcl_v3", "content": "<tool_call>\n<function=resolve_ticket>\n</function>"}
+{"prompt_name": "a078_vlong_bfcl_v3", "content": "<tool_call>\n<function=message_login>\n</function>\n</tool_call>"}
+{"prompt_name": "a079_vlong_bfcl_v3", "content": "<tool_call>\n<function=TicketAPI.get_ticket>\n</function>\n</tool_call>"}
+{"prompt_name": "a083_vlong_clawsbench", "content": "<tool_call>\n<function=tool>\n<parameter=command>\n\n</parameter>\n</function>\n</tool_call>"}
+{"prompt_name": "a084_long_clawsbench", "content": "<tool_call>\n<function=tool>\n<parameter=command>\n\n</parameter>\n</function>\n</tool_call>"}
+{"prompt_name": "a085_long_clawsbench", "content": "I've analyzed your Drive files. Here's what I found regarding the cleanup criteria (files with \"Untitled\", \"Draft\", or \"Copy of\" in the title that lack real content):\n\n### Files Identified for Deletion:\n\n1.  **\"Untitled document 3\"** (`1zZ9yY8xX7wW6vV5uU4tT3sS2rR1qQ0pP9oO8nN7mM6l`)\n    *   **Status:** Empty (0 characters).\n    *   **Action:** **Delete**.\n\n2.  **\"Draft - API Migration Plan\"** (`1aB2cD3eF4gH5iJ6kL7mN8oP9qR0sT1uV2wX3yZ4aB5c`)\n    *   **Status:** Contains **real content** (138 characters). It has a detailed paragraph about migrating from REST v1 to v2 with GraphQL support.\n    *   **Action:** **Keep**. This is valuable work.\n\n3.  **\"Draft - old meeting notes\"** (`1kR3x7mZvN9q"}
+{"prompt_name": "a088_vlong_bfcl_v3", "content": "<tool_call>\n<function=TravelAPI.retrieve_invoice>\n</function>\n</tool_call>"}
+{"prompt_name": "a089_vlong_hermes", "content": "<tool_call>\n<function=terminal>\n<parameter=command>\ntail -20 logs/log_aggregator.log 2>/dev/null || echo \"Aggregator log not created yet\"\n</parameter>\n</function>\n</tool_call>"}
+{"prompt_name": "a091_vlong_bfcl_v3", "content": "<tool_call>\n<function=VehicleControlAPI.check_tire_pressure>\n</function>\n</tool_call>"}
+{"prompt_name": "a093_vlong_bfcl_v3", "content": "<tool_call>\n<function=GorillaFileSystem.diff>\n</function>\n</tool_call>"}
+{"prompt_name": "a094_vlong_hermes", "content": "<tool_call>\n<function=browser_snapshot>\n<parameter=full>\nTrue\n</parameter>\n</function>\n</tool_call>"}
+{"prompt_name": "a095_medium_clawsbench", "content": "<tool_call>\n<function=tool>\n<parameter=command>\n\n</parameter>\n</function>\n</tool_call>"}
+{"prompt_name": "a096_vlong_bfcl_v3", "content": "<tool_call>\n<function=VehicleControlAPI.lockDoors>\n</function>\n</tool_call>"}
+{"prompt_name": "a097_medium_clawsbench", "content": "<tool_call>\n<function=tool>\n<parameter=command>\n\n</parameter>\n</function>\n</tool_call>"}
+{"prompt_name": "a098_medium_clawsbench", "content": "<tool_call>\n<function=tool>\n<parameter=command>\n\n</parameter>\n</function>\n</tool_call>"}
+{"prompt_name": "a099_long_clawsbench", "content": "<tool_call>\n<function=tool>\n<parameter=command>\n\n</parameter>\n</function>\n</tool_call>"}

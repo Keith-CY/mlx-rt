@@ -1,7 +1,8 @@
 //! The server on the small models of the repository (random weights: the outputs are checked for
 //! shape, counts and determinism, not sense): every endpoint, streamed and not, a client that
-//! goes away in the middle of a stream, a prefix read back from the disk cache, and images given to
-//! the small Gemma 4 model.
+//! goes away in the middle of a stream, a prefix read back from the disk cache, images given to
+//! the small Gemma 4 model, the chat template with tools against transformers' rendering, the
+//! requests of a benchmark client, the API key, and the start and the end of the process.
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::process::{Child, Command, Stdio};
@@ -41,7 +42,8 @@ fn start_model(model: &str, text: &str, extra: &[&str]) -> Server {
     let server = Server { child, port };
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(60) {
-        if let Ok((200, _)) = call(&server, "GET", "/v1/models", None) {
+        // the health check: it needs no key when the server asks for one
+        if let Ok((200, _)) = call(&server, "GET", "/health", None) {
             return server;
         }
         std::thread::sleep(Duration::from_millis(100));
@@ -330,4 +332,200 @@ fn a_text_model_refuses_images() {
                       "max_tokens": 2});
     let (status, reply) = post(&server, "/v1/chat/completions", body);
     assert_eq!(status, 400, "{reply}");
+}
+
+const TOOLS_TEXT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/tiny-tools");
+
+/// Status, head and body of a request with a body sent as it is, and other header lines.
+fn raw(server: &Server, method: &str, path: &str, headers: &str, body: &str) -> (u16, String, String) {
+    let mut stream = TcpStream::connect(("127.0.0.1", server.port)).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
+    write!(
+        stream,
+        "{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n{headers}Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+    .unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).unwrap();
+    let status = response.split_whitespace().nth(1).and_then(|s| s.parse().ok()).unwrap_or(0);
+    let (head, body) = response.split_once("\r\n\r\n").unwrap_or((&response, ""));
+    (status, head.to_string(), body.to_string())
+}
+
+/// Tools, earlier tool calls and their results reach the model through the chat template as
+/// transformers renders it for mlx-lm's server: `tests/tiny-tools/reference.json`, written by
+/// `tools/template_reference.py`. The tokenizer has a token per byte, so the tokens are the text.
+#[test]
+fn the_chat_template_is_rendered_as_transformers_renders_it() {
+    let server = start_model(MODEL, TOOLS_TEXT, &[]);
+    let reference = std::fs::read_to_string(format!("{TOOLS_TEXT}/reference.json")).unwrap();
+    let reference: Value = serde_json::from_str(&reference).unwrap();
+    let cases = reference["cases"].as_array().unwrap();
+    assert!(cases.len() >= 7);
+    for case in cases {
+        // the body as the file has it: the order of the keys is part of what is checked
+        let (status, _, body) = raw(&server, "POST", "/tokenize", "", case["body"].as_str().unwrap());
+        assert_eq!(status, 200, "{}: {body}", case["name"]);
+        let answer: Value = serde_json::from_str(&body).unwrap();
+        let bytes: Vec<u8> = answer["tokens"].as_array().unwrap().iter().map(|t| t.as_u64().unwrap() as u8).collect();
+        assert_eq!(answer["count"], bytes.len());
+        assert_eq!(String::from_utf8_lossy(&bytes), case["text"].as_str().unwrap(), "{}", case["name"]);
+    }
+    // a chat request reads the same prompt
+    let body: Value = serde_json::from_str(cases[5]["body"].as_str().unwrap()).unwrap();
+    assert!(body["messages"][2]["tool_calls"][0]["function"]["arguments"].is_string());
+    let mut ask: Value = body.clone();
+    ask["max_tokens"] = json!(3);
+    ask["ignore_eos"] = json!(true);
+    let (status, answer) = post(&server, "/v1/chat/completions", ask);
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(answer["usage"]["prompt_tokens"], cases[5]["text"].as_str().unwrap().len());
+
+    // /tokenize of a plain prompt; arguments that are not JSON are refused
+    let (status, plain) = post(&server, "/tokenize", json!({"prompt": "hello"}));
+    assert_eq!(status, 200);
+    assert_eq!(plain, json!({"count": 5, "tokens": [104, 101, 108, 108, 111]}));
+    let call = json!({"function": {"name": "now", "arguments": "{not json"}});
+    let bad = json!({"messages": [{"role": "user", "content": "hi"},
+                                  {"role": "assistant", "content": null, "tool_calls": [call]}]});
+    let (status, reply) = post(&server, "/v1/chat/completions", bad);
+    assert_eq!(status, 400, "{reply}");
+}
+
+/// A request as SiliconBench's `benchmark.py` sends it: the fields of its payload, and what its
+/// reading of the stream needs.
+#[test]
+fn a_benchmark_client_gets_what_it_reads() {
+    let server = start(&["--max-sequences", "2"]);
+    let ask = json!({
+        "model": "/a/path/that/is/not/the/name",
+        "messages": [{"role": "user", "content": "hi"}],
+        "max_tokens": 6, "temperature": 0.0, "stream": true,
+        "stream_options": {"include_usage": true},
+        "chat_template_kwargs": {"enable_thinking": false},
+        "ignore_eos": true
+    });
+    let chunks = events(&server, "/v1/chat/completions", ask.clone());
+    assert_eq!(chunks.last(), Some(&Value::Null));
+    let data = &chunks[..chunks.len() - 1];
+    // the usage on a chunk of its own, the last, with no choices; no other chunk has one
+    let last = data.last().unwrap();
+    assert_eq!(last["choices"], json!([]));
+    assert_eq!(last["usage"]["prompt_tokens"], 20);
+    assert_eq!(last["usage"]["completion_tokens"], 6);
+    assert!(data[..data.len() - 1].iter().all(|chunk| chunk.get("usage").is_none()));
+    let finish = &data[data.len() - 2];
+    assert_eq!(finish["choices"][0]["finish_reason"], "length");
+    assert!(data[..data.len() - 2].iter().all(|chunk| chunk["choices"][0]["finish_reason"].is_null()));
+    // the role first, then a chunk for each token
+    assert_eq!(data[0]["choices"][0]["delta"]["role"], "assistant");
+    assert_eq!(data.len(), 1 + 6 + 1 + 1);
+
+    // without the option the usage is on the chunk with the finish reason, as before
+    let mut plain = ask.clone();
+    plain.as_object_mut().unwrap().remove("stream_options");
+    let chunks = events(&server, "/v1/chat/completions", plain);
+    let finish = &chunks[chunks.len() - 2];
+    assert_eq!(finish["choices"][0]["finish_reason"], "length");
+    assert_eq!(finish["usage"]["completion_tokens"], 6);
+    // completions too
+    let streamed = json!({"prompt": "hello", "max_tokens": 4, "temperature": 0, "ignore_eos": true, "stream": true,
+                          "stream_options": {"include_usage": true}});
+    let chunks = events(&server, "/v1/completions", streamed);
+    assert_eq!(chunks[chunks.len() - 2]["choices"], json!([]));
+    assert_eq!(chunks[chunks.len() - 2]["usage"]["completion_tokens"], 4);
+
+    // more requests at once than sequences: all are answered, none refused (16 over 2 slots)
+    let server = std::sync::Arc::new(server);
+    let clients: Vec<_> = (0..16)
+        .map(|i| {
+            let (server, mut ask) = (server.clone(), ask.clone());
+            ask["messages"][0]["content"] = json!(format!("request {i}"));
+            std::thread::spawn(move || events(&server, "/v1/chat/completions", ask))
+        })
+        .collect();
+    for client in clients {
+        let chunks = client.join().unwrap();
+        assert_eq!(chunks[chunks.len() - 2]["usage"]["completion_tokens"], 6);
+    }
+}
+
+#[test]
+fn an_api_key_is_asked_for_when_one_is_set() {
+    let server = start(&["--api-key", "secret", "--served-model-name", "by-another-name"]);
+    let (status, head, body) = raw(&server, "GET", "/v1/models", "", "");
+    assert_eq!(status, 401, "{body}");
+    assert!(head.to_ascii_lowercase().contains("www-authenticate: bearer"), "{head}");
+    let error: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(error["error"]["type"], "authentication_error");
+    let ask = json!({"prompt": "hello", "max_tokens": 2, "temperature": 0, "ignore_eos": true}).to_string();
+    let (status, _, _) = raw(&server, "POST", "/v1/completions", "", &ask);
+    assert_eq!(status, 401);
+    let (status, _, _) = raw(&server, "POST", "/v1/completions", "Authorization: Bearer wrong\r\n", &ask);
+    assert_eq!(status, 401);
+    let (status, _, _) = raw(&server, "POST", "/tokenize", "", &ask);
+    assert_eq!(status, 401);
+    // the health check needs none
+    let (status, _, _) = raw(&server, "GET", "/health", "", "");
+    assert_eq!(status, 200);
+    // with the key: served, under the name given last
+    let key = "authorization: Bearer secret\r\n";
+    let (status, _, body) = raw(&server, "GET", "/v1/models", key, "");
+    assert_eq!(status, 200, "{body}");
+    let models: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(models["data"][0]["id"], "by-another-name");
+    let (status, _, body) = raw(&server, "POST", "/v1/completions", key, &ask);
+    assert_eq!(status, 200, "{body}");
+    let answer: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(answer["model"], "by-another-name");
+
+    // without the option no key is asked for, and one that is sent is not looked at
+    let open = start(&[]);
+    let (status, _, _) = raw(&open, "POST", "/v1/completions", "Authorization: Bearer anything\r\n", &ask);
+    assert_eq!(status, 200);
+}
+
+/// The line on standard error that says the server listens, and SIGTERM: status 0, soon, also
+/// with a request running.
+#[test]
+fn says_when_it_listens_and_ends_on_sigterm() {
+    extern "C" {
+        fn kill(pid: i32, signal: i32) -> i32;
+    }
+    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_mlx-rt-serve"))
+        .args(["--model", MODEL, "--tokenizer", TEXT, "--name", "tiny", "--host", "127.0.0.1"])
+        .args(["--port", &port.to_string()])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
+    let listening = format!("mlx-rt-serve: tiny on http://127.0.0.1:{port}");
+    assert!(lines.by_ref().any(|line| line.unwrap().starts_with(&listening)), "no line that says it listens");
+    // it listens by then: the first request is answered, with no waiting for the server
+    let server = Server { child, port };
+    let (status, _) = call(&server, "GET", "/v1/models", None).unwrap();
+    assert_eq!(status, 200);
+
+    // a request that would run for long
+    let long = json!({"prompt": "hello", "max_tokens": 1000000, "temperature": 0, "ignore_eos": true, "stream": true});
+    let stream = send(&server, "POST", "/v1/completions", Some(&long)).unwrap();
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    while !line.starts_with("data: ") {
+        line.clear();
+        assert!(reader.read_line(&mut line).unwrap() > 0, "the stream ended");
+    }
+    let asked = Instant::now();
+    // SAFETY: a signal to the process this test started
+    assert_eq!(unsafe { kill(server.child.id() as i32, 15) }, 0);
+    let mut server = server;
+    let status = server.child.wait().unwrap();
+    assert_eq!(status.code(), Some(0), "{status:?}");
+    assert!(asked.elapsed() < Duration::from_secs(5), "stopping took {:?}", asked.elapsed());
+    assert!(lines.any(|line| line.unwrap().contains("stopped by a signal")));
+    // the port is free again
+    assert!(TcpListener::bind(("127.0.0.1", port)).is_ok());
 }
