@@ -3166,6 +3166,100 @@ prompts are mlx-lm's in two, and in the third they part at the 20th token, where
 scores of the two tokens are 0.0625 apart
 ([`gate-draft-alone.json`](bench/speculative/gate-draft-alone.json)).
 
+### Asked where it pays (257c8d0)
+
+Since 257c8d0 a step with proposed tokens sets the state of Qwen3.5's gated delta layers to the
+last accepted token in the step itself, and the server asks for proposals only where they are
+expected to pay (`--speculation adaptive`, the default; `--speculation always` is the first
+version's rule): [design.md](design.md), 9c.
+
+**Where a step with proposed tokens spends its time** (`examples/qwen35/src/bin/verify_parts.rs`:
+Qwen3.5-9B-4bit, a context of 576 positions, 30 steps of each kind, each waited for, ms;
+[`verify-parts-ddab7e9.md`](bench/speculative/verify-parts-ddab7e9.md) before,
+[`verify-parts-257c8d0.md`](bench/speculative/verify-parts-257c8d0.md) after, with the parts of
+every step: the 24 recurrent mixers, the 8 attention mixers, the 32 MLPs, the head).
+
+| Sequences | Proposed tokens | before (ddab7e9) | after (257c8d0) | after / plain | a plain step of as many rows |
+|---|---|---:|---:|---:|---:|
+| 1 | none | 9.50 | 9.31 | 1.00 × | |
+| 1 | 1 | 12.44 | 11.53 | 1.24 × | 11.06 (2 rows) |
+| 1 | 2 | 14.84 | 13.53 | 1.45 × | |
+| 1 | 4 | 17.05 | 15.04 | 1.62 × | 14.78 (4 rows) |
+| 1 | 10 | 28.00 | 24.41 | 2.62 × | |
+| 8 | none | 15.88 | 16.00 | 1.00 × | |
+| 8 | 1 each | 29.24 | 26.67 | 1.67 × | 25.85 (16 rows) |
+| 8 | 2 each | 51.16 | 46.80 | 2.92 × | 47.41 (24 rows) |
+| 8 | 4 each | 88.76 | 80.76 | 5.05 × | 49.48 (32), 84.12 (48) |
+| 8 | 10 each | 153.38 | 115.56 | 7.22 × | |
+| 8 | 4 with 4, 4 without | 66.90 | 49.57 | 3.10 × | |
+| 8 | 1 to 8, one each | 129.24 | 83.00 | 5.19 × | |
+
+- Before, the state after every proposed token was kept: the recurrence ran in one part per
+  token, and after the step's tokens were read the one after the last accepted token was
+  written back in a second evaluation (0.6 ms at one sequence, 2.3 to 21 ms at eight; counted
+  in the column). After, the recurrence of the spans with proposed tokens runs once more from
+  their start with the positions after the last accepted one left out, in the same
+  evaluation; the gated delta layers project all the step's tokens at once and run the spans
+  with proposed tokens as one padded batch; what the settling needs is made once a step, not
+  once a layer. Settling itself costs 0.4 to 0.6 ms at one sequence and 1.5 to 2.7 at eight
+  (the rows "not settled" of the file).
+- What is left is the rows. A step with proposed tokens now costs what a plain step of as
+  many rows costs, to 4 %: 11.53 ms against 11.06 for two rows, 26.67 against 25.85 for 16,
+  46.80 against 47.41 for 24. And rows cost nearly in proportion past 8 on this GPU: the 32
+  MLPs take 7.47 ms for 8 rows, 12.44 for 16, 23.36 for 24 and 43.17 for 40, where reading
+  their weights once is the same for all. MLX 0.32.5's quantized products for so few rows are
+  matrix-vector kernels; why 16 to 48 rows cost so much more than 8 on the M3 Ultra, and
+  whether its tiled kernels would do better there, is not looked into (see the open
+  questions).
+- The aim was a step with up to 4 proposed tokens at no more than about 1.3 times a plain one,
+  at 1 and at 8 sequences. Reached at one sequence with one proposed token (1.24 ×); 1.45 and
+  1.62 times with 2 and 4. At 8 sequences it is not within reach of the verifying step: 1.67
+  times with one token each, and a plain step of 16 sequences is itself 1.62 times one of 8. So
+  at 8 sequences proposals pay only where nearly all are accepted, and the batcher has to
+  know that before it asks.
+
+**A first check of the rule** (257c8d0, one round on 2026-12-10 between 14:40 and 15:12, so a
+check, not a result: main and the server without speculation at a load average of 2 to 7,
+prompt lookup and the draft model at 9.5 to 10, other processes busy on the machine;
+[`257c8d0-round-1-main.json`](bench/speculative/257c8d0-round-1-main.json), `-off`, `-lookup`,
+`-draft`). Decode tokens per second unless marked; workload 9 is new: one client asks for a
+384-token text to be repeated while the others decode 256 tokens of counting after a
+1,024-token prompt, so that what one client's proposals cost the others shows.
+
+| | main | off | lookup | draft |
+|---|---:|---:|---:|---:|
+| 1. counting | 118.1 | 117.1 | 110.8 | 132.1 |
+| 1. prefill 4096 | 1179 | 1180 | 1181 | 1178 |
+| 6. repeat | 117.9 | 117.3 | 377.8 | 129.6 |
+| 6. story | 118.8 | 118.2 | 100.6 | 116.4 |
+| 3. 4 clients | 138.0 | 137.7 | 135.9 | 140.5 |
+| 3. 4 clients, p95 ms per token | 14.20 | 14.30 | 14.98 | 13.70 |
+| 3. 8 clients | 177.5 | 178.4 | 178.3 | 151.3 |
+| 3. 8 clients, p95 ms per token | 15.85 | 15.74 | 16.38 | 24.42 |
+| 9. 2 clients: the other's | 64.6 | 65.2 | 64.6 | 65.7 |
+| 9. 2 clients: the repeating client's | 76.0 | 79.2 | 82.0 | 88.1 |
+| 9. 8 clients: the others' | 158.6 | 158.7 | 157.4 | 153.8 |
+| 9. 8 clients: the repeating client's | 26.4 | 26.4 | 26.4 | 25.6 |
+
+Accepted of proposed (checks, steps): prompt lookup 23/157 (95, 1311) on counting, 1115/1116
+(152, 170) on the repeat, 1/66 (43, 1284) on the story; the draft model 918/999 (352, 413),
+566/566 (192, 723) and 36/81 (57, 1249). What it showed, and what changed after it:
+
+- Prompt lookup on the story, 0.85 times main, and on counting, 0.94: asking costs more than
+  the step's rows. A step that asks is waited for, and the plain step after it is built while
+  nothing runs; the rule priced neither, and lookup's few answers made asking look nearly free.
+  Since 5e9bcca the step after is priced in, and proposals must be expected to give 1.05 times
+  the plain step's tokens per millisecond.
+- The draft model at 8 clients, 0.85 times main with 24 ms p95 per token: it read the
+  1,024-token prompts of eight requests, 256 tokens of each per step (about 170 ms a step), and
+  those steps were counted as plain steps' time, so that a plain step of eight looked ten
+  times as slow as it is and proposals always looked worth it. Since 2576337 (below) the
+  proposer's time is kept apart from the steps', and steps built while nothing ran apart from
+  those sent ahead behind another.
+- The draft model on the repeated text proposed at 192 of 723 steps: while it read the prompt
+  it gave nothing, which counted as a proposer that seldom answers. Since 2576337 that does
+  not count (`Proposer::reading`).
+
 ### The first version (ab3ded7): proposals at every step
 
 Apple M3 Ultra 256 GB, macOS 26.4.1, one session on 2026-12-09 between 21:01 and 22:31 in
