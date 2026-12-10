@@ -4118,6 +4118,81 @@ prompts are mlx-lm's in two, and in the third they part at the 20th token, where
 scores of the two tokens are 0.0625 apart
 ([`gate-draft-alone.json`](bench/speculative/gate-draft-alone.json)).
 
+### After main's adapters were merged in (14894d8), against main at b6f7361
+
+Apple M3 Ultra 256 GB, macOS 26.4.1, 2026-12-11 between 07:14 and 08:46 in holds of the
+machine's GPU ([`14894d8-holds.txt`](bench/speculative/14894d8-holds.txt)). The branch at
+14894d8 (this change after main, with adapters chosen per request, was merged into it) and
+main at b6f7361, both with the `size` profile: round 1 built with the default deployment
+target (14.0), rounds 2 and 3 with `MACOSX_DEPLOYMENT_TARGET=26.2` as in [Setup](#setup); the
+model files and the harness of Setup. Workloads 1, 6, 3 and 9, medians of 5: main, the branch
+without the options ("off") and with `--prompt-lookup on` (10 tokens, runs of 3); rounds 1
+and 3 in that order, round 2 in the reverse order. Load averages 0.8 to 2.2 during the
+rounds, 3.1 to 8.8 during the passes of workload 9 alone (other users' programs). No adapters were loaded: requests with an adapter and proposed tokens are checked by
+the tests ([design.md](design.md), 9c), not measured.
+
+| Round 2 and Round 3 | main | off | `--prompt-lookup on` |
+|---|---:|---:|---:|
+| 1. Counting, decode tok/s | 117.4 and 117.4 | 117.3 and 117.7 | 116.9 and 116.9 |
+| 1. Prefill of 4096 tokens, tok/s | 1180 and 1179 | 1178 and 1179 | 1179 and 1179 |
+| 6. A text to repeat, decode tok/s | 117.4 and 117.4 | 117.3 and 117.3 | 380.6 and 436.0 |
+| 6. A story to write, decode tok/s | 118.2 and 118.3 | 118.3 and 118.2 | 118.0 and 117.8 |
+| 3. 4 clients, tok/s | 136.9 and 137.0 | 136.9 and 137.0 | 137.6 and 137.3 |
+| 3. 4 clients, ms per output token (p95) | 14.42 and 14.41 | 14.43 and 14.42 | 14.39 and 14.49 |
+| 3. 8 clients, tok/s | 176.6 and 176.5 | 177.0 and 177.1 | 178.2 and 178.4 |
+| 3. 8 clients, ms per output token (p95) | 16.02 and 16.07 | 16.03 and 16.03 | 16.22 and 16.07 |
+| 3. Peak footprint, GiB | 7.38 and 7.36 | 7.38 and 7.38 | 8.23 and 8.16 |
+| 9. 2 clients: the other's tok/s | 64.4 and 64.3 | 65.4 and 64.4 | 64.8 and 64.3 |
+| 9. 2 clients: the repeating client's decode tok/s | 75.8 and 75.7 | 79.3 and 75.7 | 79.0 and 76.7 |
+| 9. 8 clients: the others' tok/s | 157.6 and 157.6 | 157.7 and 157.6 | 158.1 and 158.1 |
+| 9. 8 clients: the others' ms per output token (p95) | 16.00 and 15.98 | 15.98 and 15.99 | 15.86 and 15.86 |
+| 9. 8 clients: the repeating client's decode tok/s | 26.2 and 26.2 | 26.2 and 26.2 | 26.3 and 26.3 |
+
+Round 1 (target 14.0), main, off and prompt lookup: counting 117.5, 117.2 and 116.7 tok/s; the
+text to repeat 117.3, 117.1 and **306.1**; the story 118.9, 118.3 and 117.9; 4 clients 136.9,
+137.0 and 137.5 tok/s; 8 clients 176.3, 177.2 and 178.3 tok/s at 16.08, 16.21 and 15.84 ms
+(p95); workload 9 at 2 clients, the repeating client, 75.8, 78.8 and 79.3 tok/s
+([`14894d8-round-*.json`](bench/speculative/)).
+
+| Accepted of proposed (steps that checked, of all steps), rounds 2 and 3 | `--prompt-lookup on` |
+|---|---:|
+| 1. Counting | 1 of 12 (4 of 1335) and 1 of 12 (4 of 1335) |
+| 6. A text to repeat | 1068 of 1072 (143 of 218) and 1077 of 1081 (154 of 208) |
+| 6. A story to write | none proposed |
+| 3. 4 and 8 clients | 16 of 48 (22 of 2772) and 20 of 22 (9 of 2782) |
+| 9. One client repeating beside others | 21 of 21 (7 of 2766) and 12 of 12 (4 of 2769) |
+
+- **Off is main, but for one line.** Every other line of the branch without the options is
+  within 0.5 % of main's in all three rounds, and workload 6's ten answers are main's. The
+  exception is workload 9 at 2 clients. Its runs take discrete values: in main, 76 and 96 to
+  98 tok/s for the repeating client by turns, and 82 to 83 once in ten runs. In some runs of
+  the branch, off or with prompt lookup, the repeating client takes a third value, 79 to 80,
+  and keeps it in every run after: off from the fifth run in round 1 and from the third in
+  round 2, not in round 3. Workload 9 alone, ten runs, main and off by turns twice
+  ([`14894d8-w9-*.json`](bench/speculative/)): main 87.5 and 87.9 tok/s on average over the
+  ten runs, off 87.8 (as main, run for run) and then 81.3 (79.6 to 80.0 from the third run;
+  the other client 65.8 tok/s against 64.9 to 65.3). Over these passes and the rounds of
+  257c8d0 and 25e6cf9, the branch, off or with prompt lookup, went into that state in 9 passes
+  of 14, main in none of 8. The cause is not found:
+  with the options off the batcher plans, builds and samples the steps main does (no proposals,
+  no checked spans), and the steps' memory is main's (the same bytes per prompt token, no step
+  fitted to the budget). It stands as an unexplained difference of the branch without the
+  options.
+- **Prompt lookup: 3.2 and 3.7 times on the text to repeat** (380.6 and 436.0 tok/s against
+  117.3), 99.6 % of proposed tokens accepted. Its five runs vary: the second is 305 to 328 tok/s
+  in every round, as in e823ed2's rounds (306), the others 380 to 449. Built for 14.0 (round
+  1) it was 306.1, 2.6 times, with checked proposals at 130 steps of 263 against 143 and 154
+  of 218 and 208; whether the target is the cause was not measured further.
+- **Elsewhere, a small cost on single streams.** In every round, prompt lookup is 0.3 to 0.7 %
+  under off on counting (116.9 and 116.9 against 117.3 and 117.7; round 1 116.7 against
+  117.2), where 4 or 5 steps of 1335 checked proposals and 1 token was accepted, and 0.1 to
+  0.4 % under off on the story, where nothing was proposed (118.0 and 117.8 against 118.3 and
+  118.2). At 4 and 8 clients its tokens per second are off's or more (137.6 and 137.3 against
+  136.9 and 137.0; 178.2 and 178.4 against 177.0 and 177.1), and the time per output token at
+  the 95th percentile at 8 clients is 16.22 and 16.07 ms against 16.03 and 16.03 (round 1:
+  15.84 against 16.21).
+- Peak footprint at 8 clients: 7.38 GiB off and main, 8.16 to 8.23 with prompt lookup.
+
 ### The adaptive rule measured (25e6cf9)
 
 Apple M3 Ultra 256 GB, macOS 26.4.1, 2026-12-10 between 22:14 and 23:28 in holds of the
