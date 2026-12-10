@@ -1192,7 +1192,8 @@ impl AdapterSet {
             [] => None,
             checks => Some(stack(&checks.iter().map(|(_, check)| check).collect::<Vec<_>>(), 0)?),
         };
-        let mut arrays: Vec<&Array> = changes.iter().flat_map(|(_, classes)| classes.iter().flat_map(Class::arrays)).collect();
+        let mut arrays: Vec<&Array> =
+            changes.iter().flat_map(|(_, classes)| classes.iter().flat_map(Class::arrays)).collect();
         arrays.extend(finite.as_ref());
         eval_all(&arrays)?;
         if let Some(finite) = &finite {

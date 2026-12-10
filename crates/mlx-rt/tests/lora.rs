@@ -203,8 +203,7 @@ fn rows_with_different_adapters_are_what_each_gets_alone() {
                 let got = layer.forward(&x, &set.rows(&layout).unwrap()).unwrap();
                 for (row, pick) in layout.iter().enumerate() {
                     let r = row as i32..row as i32 + 1;
-                    let alone =
-                        layer.forward(&x.range(0, r.clone()).unwrap(), &set.rows(&[*pick]).unwrap()).unwrap();
+                    let alone = layer.forward(&x.range(0, r.clone()).unwrap(), &set.rows(&[*pick]).unwrap()).unwrap();
                     close(&format!("{name} {layout:?} row {row}"), &got.range(0, r).unwrap(), &alone, tolerance);
                 }
             }
@@ -281,7 +280,7 @@ fn a_prompt_and_decoding_rows_in_one_pass_are_each_their_adapters() {
             .collect();
         // decoding rows 0 to 5, then the prompt's piece on adapter 4
         let mut of_row: Vec<Option<usize>> = vec![Some(0), Some(2), None, Some(1), Some(3), Some(0)];
-        of_row.extend(std::iter::repeat(Some(4)).take(40));
+        of_row.extend(std::iter::repeat_n(Some(4), 40));
         let ids: Vec<Option<u32>> = of_row.iter().map(|a| a.map(|a| loaded[a].id())).collect();
         let x = normal(&[of_row.len() as i32, inputs], 13).astype(dtype).unwrap();
         let tolerance = if dtype == Dtype::Float32 { 5e-5 } else { 2e-2 };
@@ -304,8 +303,18 @@ fn a_prompt_and_decoding_rows_in_one_pass_are_each_their_adapters() {
             }
             got_by_ways.push(got);
         }
-        close(&format!("{dtype:?}: the default against the rows together"), &got_by_ways[0], &got_by_ways[1], tolerance);
-        close(&format!("{dtype:?}: all as vectors against the rows together"), &got_by_ways[2], &got_by_ways[1], tolerance);
+        close(
+            &format!("{dtype:?}: the default against the rows together"),
+            &got_by_ways[0],
+            &got_by_ways[1],
+            tolerance,
+        );
+        close(
+            &format!("{dtype:?}: all as vectors against the rows together"),
+            &got_by_ways[2],
+            &got_by_ways[1],
+            tolerance,
+        );
     }
 }
 
