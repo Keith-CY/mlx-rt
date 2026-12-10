@@ -68,3 +68,9 @@
 2026-12-10 12:36:38 start serve-r8-2 load { 1.83 1.89 2.10 }
 2026-12-10 12:42:25 end serve-r8-2
 2026-12-10 12:42:25 hF done
+# 2026-12-10, from 12:58: the matrix-vector products for decoding steps (this change). chain_<part> is chain_timing.py --part <part>; the hold at 12:58 ran an earlier version of the tool, without the windows and the compiled `where` (chain_mixed.txt, chain_none.txt and chain_check.txt of that hold are replaced by those of the next).
+2026-12-10 12:58:08 chain_check load { 2.15 2.72 2.49 }
+2026-12-10 12:58:09 chain_decode load { 2.15 2.72 2.49 }
+2026-12-10 12:58:42 chain_none load { 2.41 2.72 2.50 }
+2026-12-10 12:58:51 chain_mixed load { 2.21 2.67 2.48 }
+2026-12-10 12:59:03 hold1 done load { 2.33 2.67 2.49 }
