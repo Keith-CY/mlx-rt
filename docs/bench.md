@@ -3162,125 +3162,168 @@ promised are in [design.md](design.md), 9d. The adapters measured are random one
 MiB each at rank 8, 165.1 at 16 and 660.4 at 64. What a forward pass costs does not depend on
 the values. A public adapter, trained, is in the gate.
 
-### With the gathered products (a5879a2)
+### With the gathered products (a5879a2, 474dc8e)
 
 Decoding steps of several adapters now multiply each row by its adapter's matrices as vectors,
 MLX's gathered matrix-vector products, with the adapters of every rank in one buffer per matrix
 read through windows ([design.md](design.md), 9d). Apple M3 Ultra 256 GB, macOS 26.4.1, in holds
-of the machine's GPU on 2026-12-10 ([`holds.txt`](bench/adapters/holds.txt)): this branch at
-a5879a2, the branch before the change at 4ae400b (d3dc608's code, measured in the next part) and
-main at f4cce45, each built with the `size` profile and `MACOSX_DEPLOYMENT_TARGET=26.2`, run in
-the same rounds; three runs of each workload on a5879a2 and main, one on 4ae400b, whose decoding
-with two adapters or more takes minutes a run. One round so far: the second, in the reverse order, waits for
-the machine. The machine's load averages read 2.3 to 14.8 (1 minute) at the starts of the runs. Tests: those of `lora` (8), `lora_batcher` (4), qwen35's
-`adapters` (2) and serve's (11) pass on this machine at a5879a2, the workspace's on CI.
+of the machine's GPU on 2026-12-10 ([`holds.txt`](bench/adapters/holds.txt)), three rounds, each
+server built with the `size` profile and `MACOSX_DEPLOYMENT_TARGET=26.2`:
+
+- Round 1: this branch at a5879a2, beside main at f4cce45 and the branch before the change at
+  4ae400b (d3dc608's code, measured in the next part).
+- Rounds 2 and 3: this branch at 474dc8e, which is a5879a2 with main at 0c45583 (its fourth
+  memory pass, below) merged into it, beside main at 0c45583; round 2 in the reverse order of
+  round 1 and with 4ae400b again, round 3 in round 1's order without 4ae400b.
+
+Three runs of each workload on this branch and main (five of workloads 1 and 3), one on 4ae400b,
+whose decoding with two adapters or more takes minutes a run. Values of the rounds are written
+"round 1 / round 2 / round 3". The machine's load averages (1 minute) read 2.3 to 14.8 at the
+starts of the runs of round 1 and 1.4 to 10.0 in rounds 2 and 3, but for the last hold of round
+3 (rank 8 and workloads 1 and 3: 10.7 to 32.1, other work on the machine), whose workloads 1 and
+3 were run again as a round 4. Tests: the workspace's 564 tests pass on this machine at 474dc8e
+(2 ignored, the Neural Engine's), those of `lora` (8), `lora_batcher` (4), qwen35's `adapters`
+(2) and serve's (11) among them, and on CI.
+
+Main itself moved between the rounds: at 0c45583 its 8 clients take 15.98 and 16.01 ms per
+output token where f4cce45's took 15.70, and so does every server here on the base model. The
+ratios below are within a round.
 
 **The cost per number of adapters in a step.** Workload 7 (8 clients, distinct 1024-token
 prompts, 256 tokens out) on the server with the eight adapters of rank 16 loaded, and on the
 server with eight of three ranks loaded (three of rank 8, three of 16, two of 64, in that order,
 so that two adapters are two of rank 8 and eight are all three ranks); the base model on main's
-server without adapters. Time per output token at the median, ms, round 1:
+server without adapters. Time per output token at the median, ms, and its ratio to one adapter's
+in the same round; 4ae400b in rounds 1 and 2:
 
-| 8 clients on | a5879a2 | against the base model | against one adapter | 4ae400b | against the base model | against one adapter |
-|---|---:|---:|---:|---:|---:|---:|
-| the base model, main's server without adapters (f4cce45) | 15.70 | | | | | |
-| the base model, server with the eight of rank 16 | 15.67 | 1.00 | | 15.65 | 1.00 | |
-| 1 adapter of rank 16 (all eight clients on it) | 22.18 | 1.42 | 1.00 | 24.75 | 1.58 | 1.00 |
-| 2 adapters of rank 16 (four clients each) | 19.64 | 1.25 | **0.89** | 113.56 | 7.26 | 4.59 |
-| 8 adapters of rank 16 (one each) | 20.27 | 1.29 | **0.91** | 109.15 | 6.98 | 4.41 |
-| the base model, server with the three ranks | 15.64 | 1.00 | | 15.67 | 1.00 | |
-| 1 adapter (rank 8), three ranks loaded | 22.60 | 1.44 | 1.00 | 25.26 | 1.61 | 1.00 |
-| 2 adapters of rank 8, three ranks loaded | 19.53 | 1.25 | **0.86** | 110.35 | 7.04 | 4.37 |
-| 8 adapters of three ranks (one each) | 25.51 | 1.63 | **1.13** | 313.13 | 19.98 | 12.39 |
+| 8 clients on | this branch, rounds 1 / 2 / 3 | against one adapter | 4ae400b, rounds 1 / 2 | against one adapter |
+|---|---:|---:|---:|---:|
+| the base model, main's server without adapters | 15.70 / 15.98 / 16.01 | | | |
+| the base model, server with the eight of rank 16 | 15.67 / 16.00 / 16.05 | | 15.65 / 15.86 | |
+| 1 adapter of rank 16 (all eight clients on it) | 22.18 / 22.41 / 22.49 | 1.00 | 24.75 / 24.78 | 1.00 |
+| 2 adapters of rank 16 (four clients each) | 19.64 / 19.93 / 19.94 | **0.89 / 0.89 / 0.89** | 113.56 / 114.11 | 4.59 / 4.61 |
+| 8 adapters of rank 16 (one each) | 20.27 / 20.53 / 20.57 | **0.91 / 0.92 / 0.91** | 109.15 / 109.22 | 4.41 / 4.41 |
+| the base model, server with the three ranks | 15.64 / 15.99 / 16.02 | | 15.67 / 15.66 | |
+| 1 adapter (rank 8), three ranks loaded | 22.60 / 22.91 / 23.03 | 1.00 | 25.26 / 25.19 | 1.00 |
+| 2 adapters of rank 8, three ranks loaded | 19.53 / 19.83 / 19.89 | **0.86 / 0.87 / 0.86** | 110.35 / 110.55 | 4.37 / 4.39 |
+| 8 adapters of three ranks (one each) | 25.51 / 25.56 / 25.38 | **1.13 / 1.12 / 1.10** | 313.13 / 306.83 | 12.39 / 12.18 |
+
+Against the base model on the same server, this branch: one adapter 1.40 to 1.44 times its time
+per output token, two 1.24 to 1.25, eight of rank 16 1.28 to 1.29, eight of three ranks 1.58 to
+1.63; 4ae400b: 1.56 to 1.61, 7.0 to 7.3, 6.9 to 7.0 and 19.6 to 20.0.
 
 The same runs: tokens per second together, the time to first token of the eight prompts (read
-at once) and the peak footprint, "a5879a2; 4ae400b":
+at once) and the peak footprint, "this branch, rounds 1 / 2 / 3; 4ae400b, rounds 1 / 2":
 
 | 8 clients on | tok/s | time to first token, s | peak footprint, GiB |
 |---|---:|---:|---:|
-| the base model, main's server without adapters | 177.9 | 7.51 | 7.82 |
-| the base model, server with the eight of rank 16 | 177.7; 178.0 | 7.53; 7.52 | 9.18; 9.18 |
-| 1 adapter of rank 16 | 144.1; 136.3 | 8.55; 8.72 | 9.15; 9.17 |
-| 2 adapters of rank 16 | 138.6; 53.0 | 9.77; 9.67 | 9.25; 9.21 |
-| 8 adapters of rank 16 | 137.3; 54.5 | 9.75; 9.73 | 9.17; 9.22 |
-| the base model, server with the three ranks | 178.1; 178.0 | 7.51; 7.51 | 10.64; 10.64 |
-| 1 adapter, three ranks loaded | 143.5; 135.1 | 8.51; 8.71 | 10.60; 10.59 |
-| 2 adapters of rank 8, three ranks loaded | 139.5; 54.3 | 9.70; 9.58 | 10.62; 10.58 |
-| 8 adapters of three ranks | 118.3; 20.1 | 10.81; 22.12 | 10.64; 10.53 |
+| the base model, main's server without adapters | 177.9 / 176.8 / 176.4 | 7.51 / 7.51 / 7.52 | 7.82 / 7.38 / 7.38 |
+| the base model, server with the eight of rank 16 | 177.7 / 176.7 / 176.6; 178.0 / 177.2 | 7.53 / 7.50 / 7.51; 7.52 / 7.51 | 9.18 / 9.27 / 8.82; 9.18 / 9.18 |
+| 1 adapter of rank 16 | 144.1 / 144.2 / 143.8; 136.3 / 136.1 | 8.55 / 8.49 / 8.50; 8.72 / 8.72 | 9.15 / 8.93 / 8.94; 9.17 / 9.13 |
+| 2 adapters of rank 16 | 138.6 / 142.3 / 142.0; 53.0 / 52.9 | 9.77 / 9.31 / 9.35; 9.67 / 9.64 | 9.25 / 9.08 / 9.08; 9.21 / 9.14 |
+| 8 adapters of rank 16 | 137.3 / 140.1 / 138.1; 54.5 / 54.5 | 9.75 / 9.39 / 9.58; 9.73 / 9.72 | 9.17 / 9.07 / 8.91; 9.22 / 9.24 |
+| the base model, server with the three ranks | 178.1 / 176.8 / 176.4; 178.0 / 177.9 | 7.51 / 7.50 / 7.52; 7.51 / 7.52 | 10.64 / 10.29 / 10.29; 10.64 / 10.63 |
+| 1 adapter, three ranks loaded | 143.5 / 142.7 / 142.3; 135.1 / 135.3 | 8.51 / 8.51 / 8.52; 8.71 / 8.71 | 10.60 / 10.37 / 10.37; 10.59 / 10.59 |
+| 2 adapters of rank 8, three ranks loaded | 139.5 / 143.3 / 142.9; 54.3 / 54.1 | 9.70 / 9.23 / 9.26; 9.58 / 9.65 | 10.62 / 10.56 / 10.56; 10.58 / 10.58 |
+| 8 adapters of three ranks | 118.3 / 121.2 / 121.4; 20.1 / 20.5 | 10.81 / 10.39 / 10.38; 22.12 / 21.47 | 10.64 / 10.37 / 10.39; 10.53 / 10.53 |
 
-- **Several adapters in a step cost what one does, or less.** Two and eight adapters of rank 16:
-  0.89 and 0.91 times one adapter's time per output token (19.64 and 20.27 ms against 22.18),
-  where at 4ae400b they cost 4.6 and 4.4 times one, 7 times the base model. 8 clients on eight
-  adapters get 137 tok/s together, 2.5 times 4ae400b's 54.5.
-- **Ranks mixed: 1.13 times one adapter.** Eight adapters of three ranks, 25.51 ms per output
-  token, against 313.13 at 4ae400b (12.3 times less): every row is read through windows of the
-  largest rank of the step, 64, so the rows of rank 8 and 16 cost a little more than alone.
-- **One adapter costs less than at 4ae400b**: 1.42 times the base model against 1.58 (22.18 ms
-  against 24.75), what one adapter also costs mlx-lm (1.58, below). Its two plain products are
-  4ae400b's, with `A` read through a transposed view and the scale, cast and sum compiled into
-  one kernel. Two adapters cost less than one: as vectors, 8 rows cost less than one adapter's
-  two plain products. The rows of an adapter that has all the rows of a step are not tried as
-  vectors in the server.
-- **Prompts as before.** The eight prompts reach their first token within 1.3% of 4ae400b's time
-  on two and eight adapters (9.77 and 9.75 s against 9.67 and 9.73; 9.70 against 9.58 for two of
-  rank 8 beside the other ranks), sooner on one (8.55 against 8.72), and in half the time on
-  eight of three ranks (10.81 s against 22.12).
-- The base model runs at main's speed on either server, and the footprint is 4ae400b's: the
-  arrays are the same, laid otherwise.
+- **Several adapters in a step cost what one does, or less, in all three rounds.** Two and eight
+  adapters of rank 16: 0.89 and 0.91 to 0.92 times one adapter's time per output token (19.93
+  and 20.53 ms against 22.41 in round 2), where at 4ae400b they cost 4.6 and 4.4 times one, 7
+  times the base model. 8 clients on eight adapters get 137 to 140 tok/s together, 2.5 times
+  4ae400b's 54.5.
+- **Ranks mixed: 1.10 to 1.13 times one adapter.** Eight adapters of three ranks, 25.38 to 25.56
+  ms per output token, against 306.83 and 313.13 at 4ae400b (12 times less): every row is read
+  through windows of the largest rank of the step, 64, so the rows of rank 8 and 16 cost a
+  little more than alone.
+- **One adapter costs less than at 4ae400b**: 1.40 to 1.44 times the base model against 1.56 to
+  1.61 (22.41 ms against 24.78 in round 2), what one adapter also costs mlx-lm (1.58, below).
+  Its two plain products are 4ae400b's, with `A` read through a transposed view and the scale,
+  cast and sum compiled into one kernel. Two adapters cost less than one: as vectors, 8 rows
+  cost less than one adapter's two plain products. The rows of an adapter that has all the rows
+  of a step are not tried as vectors in the server.
+- **Prompts at ranks 8 and 16 and with ranks mixed: as before, or sooner.** On two and eight
+  adapters of rank 16 the eight prompts reach their first token in 9.31 to 9.77 and 9.39 to
+  9.75 s against 4ae400b's 9.64 to 9.67 and 9.72 to 9.73: within 1% of it in round 1 (1.3% for two of rank 8 beside
+  the other ranks), 3 to 4% sooner at the merged head in round 2. Sooner on one adapter (8.49 to 8.55 against 8.72), and
+  in half the time on eight of three ranks (10.38 to 10.81 s against 21.47 and 22.12).
+- The base model runs at main's speed on either server in every round. The peak footprint is
+  4ae400b's or less: within 0.1 GiB of it in round 1 (the arrays are the same, laid otherwise),
+  and 0.02 to 0.36 GiB under it in round 2 at the merged head in every run but one (the base
+  model on the server with rank 16, 0.09 over), with main's fourth memory pass.
 - Every stream gave its 256 tokens in these runs.
 
-**Ranks 8 and 64.** The same workload with the eight of rank 8 and the eight of rank 64 loaded:
-"tok/s; time per output token, ms" at the median, and the time to first token of the eight
-prompts on 0, 1, 2 and 8 adapters, round 1 (rank 16 from the table above).
+**Ranks 8 and 64.** The same workload with the eight of rank 8 and the eight of rank 64 loaded
+(rank 16 from the table above): time per output token at the median, ms, on 1, 2 and 8
+adapters, the ratios to one adapter, and the time to first token of the eight prompts, s;
+rounds 1 / 2 / 3 of this branch, rounds 1 / 2 of 4ae400b.
 
-| Eight adapters loaded | the base model, tok/s | 1 adapter | 2 adapters | 8 adapters | 8 against 1 | time to first token, s |
-|---|---:|---:|---:|---:|---:|---:|
-| rank 8, a5879a2 | 177.7 | 143.1; 22.66 | 139.7; 19.47 | 139.6; 19.51 | 0.86 | 7.52 / 8.53 / 9.72 / 9.68 |
-| rank 8, 4ae400b | 177.3 | 134.7; 25.37 | 53.9; 109.61 | 55.8; 105.97 | 4.18 | 7.54 / 8.73 / 10.05 / 9.69 |
-| rank 16, a5879a2 | 177.7 | 144.1; 22.18 | 138.6; 19.64 | 137.3; 20.27 | 0.91 | 7.53 / 8.55 / 9.77 / 9.75 |
-| rank 16, 4ae400b | 178.0 | 136.3; 24.75 | 53.0; 113.56 | 54.5; 109.15 | 4.41 | 7.52 / 8.72 / 9.67 / 9.73 |
-| rank 64, a5879a2 | 177.9 | 142.0; 22.68 | 133.0; 20.93 | 120.8; 24.86 | 1.10 | 7.52 / 8.64 / 10.06 / 10.60 |
-| rank 64, 4ae400b | 168.5 | 134.7; 24.92 | 54.8; 108.41 | 55.2; 107.06 | 4.30 | 8.14 / 8.85 / 9.69 / 9.81 |
+| Eight adapters loaded | 1 adapter | 2 adapters | 8 adapters | 2 against 1 | 8 against 1 |
+|---|---:|---:|---:|---:|---:|
+| rank 8, this branch | 22.66 / 22.85 / 22.83 | 19.47 / 19.60 / 19.59 | 19.51 / 19.69 / 19.66 | 0.86 / 0.86 / 0.86 | **0.86 / 0.86 / 0.86** |
+| rank 8, 4ae400b | 25.37 / 25.30 | 109.61 / 110.08 | 105.97 / 105.38 | 4.32 / 4.35 | 4.18 / 4.17 |
+| rank 16, this branch | 22.18 / 22.41 / 22.49 | 19.64 / 19.93 / 19.94 | 20.27 / 20.53 / 20.57 | 0.89 / 0.89 / 0.89 | **0.91 / 0.92 / 0.91** |
+| rank 16, 4ae400b | 24.75 / 24.78 | 113.56 / 114.11 | 109.15 / 109.22 | 4.59 / 4.61 | 4.41 / 4.41 |
+| rank 64, this branch | 22.68 / 22.99 / 23.06 | 20.93 / 21.27 / 21.24 | 24.86 / 24.98 / 24.96 | 0.92 / 0.93 / 0.92 | **1.10 / 1.09 / 1.08** |
+| rank 64, 4ae400b | 24.92 / 25.08 | 108.41 / 108.85 | 107.06 / 107.98 | 4.35 / 4.34 | 4.30 / 4.31 |
 
-- Decoding: two or eight adapters cost 0.86 to 0.91 times one at ranks 8 and 16, and at rank 64
-  0.92 (two) and 1.10 times (eight; 24.86 ms against 22.68), where 4ae400b's cost 4.2 to 4.6
-  times one at every rank. The products as vectors grow with the rank; the plain products of
-  one adapter at 8 rows hardly do.
-- **Prompts at rank 64: slower than 4ae400b.** The eight prompts read at once reached their
-  first token in 10.06 s on two adapters and 10.60 on eight, against 9.69 and 9.81 at 4ae400b
-  (4 and 8% more). 4ae400b's times are what d3dc608 read in both its rounds (9.69 to 9.70 and
-  9.81 to 9.83, below), though its base model read slower this time (8.14 s against 7.52). At
-  rank 64 each row read as a vector reads its adapter's matrices four times as long as at rank
-  16, and eight prompts on eight adapters are about 40 rows each, under the limit of 64, which
-  was chosen from the chain at rank 16 only. At ranks 8 and 16 prompts cost what they did.
-- A stream on rank 8 ended at 94 tokens of its 256, in one of the three runs of workload 7 (on
-  which adapters the harness did not record then; it does now). At d3dc608 rank 8's runs gave
-  every token, and the run with ranks mixed had two such streams (192 and 95 tokens): greedy
-  answers on these random adapters can reach an end of text. The products as vectors add in
-  another order than the sorted gather (the tests bound the difference against mlx-lm), which
-  can tip a near tie either way; not looked into further.
+| Eight adapters loaded | tok/s on 0 adapters | on 1 | on 2 | on 8 | first token on 0, s | on 1 | on 2 | on 8 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| rank 8, this branch | 177.7 / 176.7 / 176.3 | 143.1 / 142.7 / 142.5 | 139.7 / 138.7 / 139.5 | 139.6 / 138.9 / 139.0 | 7.52 / 7.51 / 7.57 | 8.53 / 8.53 / 8.54 | 9.72 / 9.79 / 9.69 | 9.68 / 9.68 / 9.67 |
+| rank 8, 4ae400b | 177.3 / 177.2 | 134.7 / 134.9 | 53.9 / 53.7 | 55.8 / 55.3 | 7.54 / 7.55 | 8.73 / 8.72 | 10.05 / 10.05 | 9.69 / 10.15 |
+| rank 16, this branch | 177.7 / 176.7 / 176.6 | 144.1 / 144.2 / 143.8 | 138.6 / 142.3 / 142.0 | 137.3 / 140.1 / 138.1 | 7.53 / 7.50 / 7.51 | 8.55 / 8.49 / 8.50 | 9.77 / 9.31 / 9.35 | 9.75 / 9.39 / 9.58 |
+| rank 16, 4ae400b | 178.0 / 177.2 | 136.3 / 136.1 | 53.0 / 52.9 | 54.5 / 54.5 | 7.52 / 7.51 | 8.72 / 8.72 | 9.67 / 9.64 | 9.73 / 9.72 |
+| rank 64, this branch | 177.9 / 176.3 / 176.6 | 142.0 / 141.1 / 140.7 | 133.0 / 135.7 / 135.7 | 120.8 / 122.6 / 122.6 | 7.52 / 7.52 / 7.52 | 8.64 / 8.65 / 8.68 | 10.06 / 9.68 / 9.67 | 10.60 / 10.33 / 10.33 |
+| rank 64, 4ae400b | 168.5 / 173.6 | 134.7 / 134.4 | 54.8 / 54.7 | 55.2 / 54.8 | 8.14 / 7.78 | 8.85 / 8.84 | 9.69 / 9.70 | 9.81 / 9.83 |
+
+- Decoding: two or eight adapters cost 0.86 to 0.92 times one at ranks 8 and 16, and at rank 64
+  0.92 to 0.93 (two) and 1.08 to 1.10 times (eight; 24.98 ms against 22.99 in round 2), the
+  same in every round, where 4ae400b's cost 4.2 to 4.6 times one at every rank. The products as
+  vectors grow with the rank; the plain products of one adapter at 8 rows hardly do.
+- **Prompts on eight adapters of rank 64: 5% slower than 4ae400b.** The eight prompts read at
+  once reached their first token in 10.33 s on eight adapters of rank 64 in rounds 2 and 3
+  (10.60 in round 1), against 9.81 and 9.83 at 4ae400b: 5% more at the merged head, 8% in round
+  1. On two adapters of rank 64, 9.68 and 9.67 s in rounds 2 and 3, 4ae400b's 9.69 to 9.70
+  (10.06 in round 1, 4% more). Eight prompts on eight adapters are about 40 rows each in a
+  step, under the limit of 64 rows read as vectors, which was chosen from the chain at rank 16;
+  the chain at rank 64 (below) puts vectors and a pair of plain products per adapter level at
+  32 rows each and the plain products ahead at 64. A limit that depends on the rank is not in
+  this change. At ranks 8 and 16 prompts cost what they did, or less.
+- One stream of the 24 on eight adapters of rank 8 ended at 94 tokens of its 256, in each of
+  the three rounds (one of the three runs of workload 7 each time). At d3dc608 rank 8's runs
+  gave every token, and the run with ranks mixed had two such streams (192 and 95 tokens):
+  greedy answers on these random adapters can reach an end of text. The products as vectors add
+  in another order than the sorted gather (the tests bound the difference against mlx-lm),
+  which can tip a near tie either way; not looked into further.
 
 **Prompts read while adapters decode (workload 8).** Workload 7's clients on the base model, on
 one adapter of rank 16 and each on an adapter of its own, starting half a second apart, so that
 the steps that decode the first clients' tokens also read the later clients' prompts (a step's
-rows: the decoding rows of up to seven adapters, and a piece of a prompt on another).
+rows: the decoding rows of up to seven adapters, and a piece of a prompt on another). Rounds
+1 / 2 / 3 of this branch and main, rounds 1 / 2 of 4ae400b.
 
-| 8 clients, half a second apart, on | tok/s | time per output token, ms (median; p95) | time to first token, s (median; p95) |
+| 8 clients, half a second apart, on | tok/s | time per output token, ms: median; p95 | time to first token, s: median; p95 |
 |---|---:|---:|---:|
-| the base model, main | 170.7 | 19.58; 42.01 | 4.56; 5.27 |
-| the base model, a5879a2 with the eight of rank 16 loaded | 170.9 | 19.56; 41.99 | 4.55; 5.26 |
-| the base model, 4ae400b | 169.6 | 20.77; 39.40 | 4.63; 5.22 |
-| 1 adapter, a5879a2 | 140.7 | 26.21; 50.84 | 5.65; 6.21 |
-| 1 adapter, 4ae400b | 133.4 | 28.84; 49.11 | 5.70; 6.19 |
-| 8 adapters, a5879a2 | 135.3 | 25.42; 53.26 | 6.46; 6.99 |
-| 8 adapters, 4ae400b | 47.1 | 121.77; 143.31 | 9.72; 10.44 |
+| the base model, main | 170.7 / 170.5 / 170.0 | 19.58 / 20.29 / 19.80; 42.01 / 42.08 / 42.19 | 4.56 / 4.61 / 4.55; 5.27 / 5.26 / 5.27 |
+| the base model, this branch with the eight of rank 16 loaded | 170.9 / 170.3 / 170.4 | 19.56 / 20.31 / 20.35; 41.99 / 42.11 / 42.09 | 4.55 / 4.62 / 4.61; 5.26 / 5.26 / 5.26 |
+| the base model, 4ae400b | 169.6 / 170.3 | 20.77 / 20.44; 39.40 / 39.49 | 4.63 / 4.60; 5.22 / 5.16 |
+| 1 adapter, this branch | 140.7 / 141.9 / 142.1 | 26.21 / 26.07 / 25.99; 50.84 / 50.50 / 50.37 | 5.65 / 5.47 / 5.46; 6.21 / 6.11 / 6.11 |
+| 1 adapter, 4ae400b | 133.4 / 133.7 | 28.84 / 28.80; 49.11 / 49.09 | 5.70 / 5.68; 6.19 / 6.17 |
+| 8 adapters, this branch | 135.3 / 138.4 / 138.5 | 25.42 / 24.91 / 24.74; 53.26 / 52.07 / 52.04 | 6.46 / 6.44 / 6.28; 6.99 / 6.93 / 6.73 |
+| 8 adapters, 4ae400b | 47.1 / 47.1 | 121.77 / 121.95; 143.31 / 143.50 | 9.72 / 9.69; 10.44 / 10.41 |
 
-- With prompts being read beside them, eight adapters decode at one adapter's cost: 25.42 ms per
-  output token at the median against 26.21 on one, and 1.30 times the base model; 4ae400b's
-  121.77, 4.8 times as long. The 95th percentile, the steps that read a piece of a prompt, is
-  53.26 ms against 143.31.
-- Each prompt reaches its first token sooner than at 4ae400b: 6.46 s at the median on eight
-  adapters against 9.72, 5.65 on one against 5.70.
+- With prompts being read beside them, eight adapters decode at one adapter's cost in every
+  round: 24.74 to 25.42 ms per output token at the median against 25.99 to 26.21 on one (0.95
+  to 0.97 times), and 1.22 to 1.30 times the base model; 4ae400b's 121.8 to 122.0, 4.8 times as
+  long. The 95th percentile, the steps that read a piece of a prompt, is 52.0 to 53.3 ms
+  against 143.3 to 143.5.
+- Each prompt reaches its first token sooner than at 4ae400b: 6.28 to 6.46 s at the median on
+  eight adapters against 9.69 and 9.72, 5.46 to 5.65 on one against 5.68 and 5.70.
+- The base model on this branch's server with the adapters loaded: main's tokens per second and
+  95th percentiles in every round. The median time per output token is main's in rounds 1 and
+  2 (19.56 against 19.58, 20.31 against 20.29) and 0.55 ms over it in round 3 (20.35 against
+  19.80), where main's own median moved by 0.5 ms from round 2: the median of this workload
+  falls between two clients' times, 3 to 4 ms apart.
 
 **No adapters, or adapters loaded and unused: main's speed.** Workloads 1 and 3, five runs each,
 on main's server, on this branch's without adapters, and with the eight of rank 16 loaded and
@@ -3304,6 +3347,23 @@ none asked for.
 - In workload 3 one stream ended at 221 tokens of 256 on the branch, with and without the
   adapters loaded, and none on main, this round. At d3dc608 main and the branch both had it in
   rounds 1 and 2 and neither in round 3: the model's own end of text on one of the prompts.
+
+**The gate at the merged head.** The three gates of the next part (greedy answers of 32 tokens to
+three prompts; mlx-lm with the adapter, serve asked for it by name, and serve without it) at
+474dc8e, after round 3 ([`vectors/gate-*.json`](bench/adapters/vectors/)):
+
+| Adapter | serve with it, against mlx-lm with it | the model without it, against mlx-lm with it |
+|---|---|---|
+| the public adapter (rank 16, the last block's seven layers) | **3 of 3** | 0 of 3; at tokens 16, 3 and 16 |
+| random LoRA, rank 16, all 248 layers | **2 of 3**; prompt 2 at token 2, where mlx-lm's scores of its token (" horizon") and serve's (" tide") are equal | 1 of 3; at tokens 2 and 16 |
+| random DoRA, rank 8 (written again for this run: mlx-lm's answers are not those of the earlier run) | **2 of 3**; prompt 2 at token 27, where mlx-lm's scores of its token (" call") and serve's (" sigh") are equal | 1 of 3; at tokens 20 and 2 |
+
+By milestone 4's rule, which takes one step of bfloat16 as a tie, all three pass, as at
+d3dc608. Bit for bit, the random LoRA adapter's second answer is new: at d3dc608 serve gave
+mlx-lm's token there, and mlx-lm's answers with this adapter are the same in both runs.
+The two tokens have the same score in mlx-lm's own output, and the model without the adapter
+also answers " tide"; one adapter's products are computed here through a transposed view of `A`
+and a compiled tail, which rounds otherwise than d3dc608's.
 
 **The limit of rows as vectors, and what was tried for prompts.** One round of workload 7 at rank
 16 (2026-12-10, 14:01 to 14:15, load averages 2.0 to 14.7), on four servers: a5879a2's code with
@@ -3378,6 +3438,18 @@ products for the piece, 103.1, 244.2 and 415.8 µs at 4096 inputs (250.9, 589.6 
 12288), against 344.1, 444.1 and 567.2 for the sorted gather over all the rows (1021.4, 1262.7
 and 1691.9), and 112.0, 394.5 and 745.1 for vectors over all of them.
 
+The same by rows per adapter at rank 64 ([`chain_rows_64.txt`](bench/adapters/chain_rows_64.txt),
+`--part rows --rank 64`, a third hold): with eight adapters, vectors cost less than a pair of
+plain products per adapter at 16 rows each (124.0 against 234.0 µs a layer of 4096 inputs,
+332.7 against 485.3 at 12288), about the same at 32 rows each at 4096 inputs (236.6 against
+253.5) and more at 12288 (660.2 against 543.2), and more at 64 rows each (451.0 against 293.6;
+1273.7 against 670.8), where the sorted gather costs less than vectors too (335.8; 937.1). With
+two adapters, vectors and the plain products are level at 32 rows each at 4096 inputs (75.7
+against 79.5) and the plain products ahead from 64 (130.2 against 92.4). A decoding step's 8
+rows: 35.3 and 47.3 µs on two and eight adapters against 41.4 for one adapter's plain products.
+At rank 64 the rows worth reading as vectors end near 32 an adapter, half the limit chosen at
+rank 16.
+
 - The sorted gather takes the same time with one adapter, two or eight, at every rank: 7 to 19
   times the plain products by one adapter. MLX's code says why: a gathered product with one row
   per index and sorted indices goes to `gather_mm_rhs` (`mlx/backend/metal/matmul.cpp` at the
@@ -3394,14 +3466,14 @@ and 1691.9), and 112.0, 394.5 and 745.1 for vectors over all of them.
   [`gather_timing.py`](bench/adapters/gather_timing.py), below) is kept as it was.
 
 **What this says.** A step whose rows use two adapters or more now costs what a step of one adapter
-costs, or less: 0.86 to 0.92 times its time per output token at ranks 8 and 16 and for two of
-rank 64, 1.10 for eight of rank 64 and 1.13 for eight adapters of three ranks, where 4ae400b
-took 4.2 to 12.4 times. Against the base model that is 1.24 to 1.63 times, and one adapter 1.42
-to 1.45 (1.58 at 4ae400b and in mlx-lm). With prompts read beside them, eight adapters decode at
-one adapter's cost. Prompts cost what they did at ranks 8 and 16 and with ranks mixed, and 4 to
-8% more at rank 64 when the prompts of several adapters are read at once. Without adapters,
-and with adapters loaded and unused, the server is main's. All of this is one round; the
-second, in the reverse order, is to come.
+costs, or less, the same in three rounds: 0.86 to 0.93 times its time per output token at ranks
+8 and 16 and for two of rank 64, 1.08 to 1.10 for eight of rank 64 and 1.10 to 1.13 for eight
+adapters of three ranks, where 4ae400b took 4.2 to 12.4 times. Against the base model that is
+1.22 to 1.63 times, and one adapter 1.40 to 1.45 (1.56 to 1.61 at 4ae400b, 1.58 in mlx-lm).
+With prompts read beside them, eight adapters decode at one adapter's cost. Prompts cost what
+they did or less at ranks 8 and 16 and with ranks mixed, and 5% more (8% in round 1) on eight
+adapters of rank 64 read at once. Without adapters, and with adapters loaded and unused, the
+server is main's.
 
 ### Before them: 4ae400b, measured at d3dc608
 
@@ -3621,13 +3693,15 @@ a server running requests of several adapters together is slower than one runnin
 after the other. The cause is the route MLX's sorted gather takes for a few rows; the measured
 alternative for a decoding step is MLX's gathered matrix-vector product over each adapter's `A`
 laid `[rank, inputs]`, with the sorted gather kept for prompts, which the chain puts at about
-one adapter's cost. It was not in d3dc608; it is the change [above](#with-the-gathered-products-a5879a2).
+one adapter's cost. It was not in d3dc608; it is the change [above](#with-the-gathered-products-a5879a2-474dc8e).
 
 ### Files and commands
 
 Files: [`adapters/`](bench/adapters/). [`vectors/`](bench/adapters/vectors/), the runs of the
-gathered products: `round-1-<server>.json`, where the server is `after-*` for a5879a2,
-`before-*` for 4ae400b and `main*` for main; `r8`, `r16`, `r64` and `mixed` (workload 7),
+gathered products: `round-<round>-<server>.json`, where the server is `after-*` for this branch
+(a5879a2 in round 1, 474dc8e from round 2; each file's `version` says which), `before-*` for
+4ae400b and `main*` for main (f4cce45 in round 1, 0c45583 from round 2); round 4 is workloads 1
+and 3 again; `gate-*.json`, the gate at 474dc8e; `r8`, `r16`, `r64` and `mixed` (workload 7),
 `w8` (workload 8), `none` and `unused` (workloads 1 and 3); `variant-*.json`, the limit and
 the sequences (each file's `version` says which code it ran), and `variant-1a-*.json`, a first
 hold with the limit at 32 rows. Those of d3dc608: `round-<round>-<server>.json`: `main`, `none` and

@@ -1,0 +1,152 @@
+{
+ "answers": {
+  "mlx-lm": [
+   "The sky appears blue primarily due to a phenomenon called **Rayleigh scattering**.\n\nHere is how the process works:\n\n1.  **Sunlight Composition**:",
+   "The horizon bleeds in shades of blue,\nWhere sky and water meet and fuse.\nA whisper of the wind, a call,\nTo pull the",
+   "To calculate $17 \\times 23$, we can use the **distributive property** of multiplication. This method breaks down one of the numbers"
+  ],
+  "serve": [
+   "The sky appears blue primarily due to a phenomenon called **Rayleigh scattering**.\n\nHere is how the process works:\n\n1.  **Sunlight Composition**:",
+   "The horizon bleeds in shades of blue,\nWhere sky and water meet and fuse.\nA whisper of the wind, a sigh,\nAs waves roll",
+   "To calculate $17 \\times 23$, we can use the **distributive property** of multiplication. This method breaks down one of the numbers"
+  ],
+  "serve-base": [
+   "The sky appears blue primarily due to a phenomenon called **Rayleigh scattering**.\n\nHere is how it works:\n\n1.  **Sunlight Composition**: Sun",
+   "The tide rolls in with silver grace,\nTo wash the shore and claim its place.\nA deep blue breath, a endless song,\nWhere drifting clouds",
+   "To calculate $17 \\times 23$, we can use the **distributive property** of multiplication. This method breaks down one of the numbers"
+  ]
+ },
+ "prompt_tokens": {
+  "mlx-lm": [
+   18,
+   20,
+   27
+  ],
+  "serve": [
+   18,
+   20,
+   27
+  ],
+  "serve-base": [
+   18,
+   20,
+   27
+  ]
+ },
+ "equal": {
+  "mlx-lm": true,
+  "serve": false,
+  "serve-base": false
+ },
+ "parted": {
+  "serve": [
+   null,
+   {
+    "token": 26,
+    "reference": [
+     " call",
+     -1.375
+    ],
+    "other": [
+     " sigh",
+     -1.375
+    ],
+    "difference": 0.0,
+    "candidates": [
+     [
+      " call",
+      -1.375
+     ],
+     [
+      " sigh",
+      -1.375
+     ],
+     [
+      " song",
+      -2.5
+     ],
+     [
+      " cry",
+      -2.8125
+     ],
+     [
+      " sound",
+      -3.125
+     ]
+    ]
+   },
+   null
+  ],
+  "serve-base": [
+   {
+    "token": 19,
+    "reference": [
+     " the",
+     -0.375
+    ],
+    "other": [
+     " it",
+     -1.125
+    ],
+    "difference": 0.75,
+    "candidates": [
+     [
+      " the",
+      -0.375
+     ],
+     [
+      " it",
+      -1.125
+     ],
+     [
+      " this",
+      -10.125
+     ],
+     [
+      " that",
+      -11.875
+     ],
+     [
+      " and",
+      -12.875
+     ]
+    ]
+   },
+   {
+    "token": 1,
+    "reference": [
+     " horizon",
+     -0.625
+    ],
+    "other": [
+     " tide",
+     -2.5
+    ],
+    "difference": 1.875,
+    "candidates": [
+     [
+      " horizon",
+      -0.625
+     ],
+     [
+      " ocean",
+      -1.875
+     ],
+     [
+      " tide",
+      -2.5
+     ],
+     [
+      " blue",
+      -2.75
+     ],
+     [
+      " waves",
+      -2.875
+     ]
+    ]
+   },
+   null
+  ]
+ }
+}

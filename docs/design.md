@@ -2230,7 +2230,8 @@ arguments, and writing files to memory and as `.npz`.
   [bench.md](bench.md#adapters-chosen-per-request-workload-7), Apple M3 Ultra 256 GB, Qwen3.5 9B
   in 4-bit weights, eight random adapters on all 248 linear layers, main's server and this
   change's first version (every pass of two adapters or more by the sorted gather, 4ae400b) run
-  beside this one in the same rounds. The products as vectors: one round so far.
+  beside this one in the same rounds. The products as vectors: three rounds, the first at a5879a2
+  beside main at f4cce45, the others at 474dc8e (main at 0c45583 merged in) beside that main.
   - **Loaded and unused, or none: main's speed.** At 8 clients main, this server without
     adapters and with eight of rank 16 loaded and none asked for get 177.2 to 177.9 tok/s in
     three rounds, 15.65 to 15.73 ms per output token at the median, main within 0.03 ms of the
@@ -2238,23 +2239,27 @@ arguments, and writing files to memory and as `.npz`.
     this server over four rounds, never slower than main's slowest run of the same round. The
     pool, the budget held and MLX's peak are main's; unused adapters add their arrays and
     nothing else.
-  - **One adapter for all the rows of a step: 1.42 to 1.45 times the time per output token** at
-    8 clients (22.18 ms against 15.70 at rank 16), where the first version and mlx-lm take 1.58
-    (24.75 ms): the same two products a layer, with `A` read through a transposed view and the
-    scale, cast and sum compiled into one kernel.
-  - **Two adapters or more in a step: what one costs, or less.** With two or eight adapters,
-    0.86 to 0.91 times one adapter's time per output token at ranks 8 and 16, 0.92 and 1.10 at
-    rank 64, 1.13 for eight adapters of three ranks: 1.24 to 1.63 times the base model, where
-    the sorted gather took 4.2 to 4.6 times one adapter on one rank and 12.4 times on three. 8
-    clients on eight adapters of rank 16 get 137 tok/s together against 54.5. With prompts read
-    in the same steps (8 clients starting half a second apart), eight adapters decode at one
-    adapter's cost (25.4 ms per output token at the median against 26.2 on one; the sorted
-    gather 121.8), and each prompt reaches its first token sooner (6.5 s against 9.7).
-  - **Prompts: as before, but at rank 64.** Eight prompts read at once reach their first token
-    at most 1.3% later than on the first version with two or eight adapters of rank 8 or 16, and in
-    half the time on eight of three ranks (10.8 s against 22.1); on two and eight of rank 64, 4
-    and 8% later (10.06 and 10.60 s against 9.69 and 9.81; the limit of 64 rows was chosen from
-    measurements at rank 16).
+  - **One adapter for all the rows of a step: 1.40 to 1.45 times the time per output token** at
+    8 clients (22.18 ms against 15.70 at rank 16 in round 1, 22.41 against 16.00 in round 2),
+    where the first version takes 1.56 to 1.61 and mlx-lm 1.58: the same two products a layer,
+    with `A` read through a transposed view and the scale, cast and sum compiled into one kernel.
+  - **Two adapters or more in a step: what one costs, or less, in each of three rounds.** With
+    two or eight adapters, 0.86 to 0.92 times one adapter's time per output token at ranks 8 and
+    16, 0.92 to 0.93 (two) and 1.08 to 1.10 (eight) at rank 64, 1.10 to 1.13 for eight adapters
+    of three ranks: 1.22 to 1.63 times the base model, where the sorted gather took 4.2 to 4.6
+    times one adapter on one rank and 12.2 to 12.4 times on three. 8 clients on eight adapters
+    of rank 16 get 137 to 140 tok/s together against 54.5. With prompts read in the same steps
+    (8 clients starting half a second apart), eight adapters decode at one adapter's cost (24.7
+    to 25.4 ms per output token at the median against 26.0 to 26.2 on one; the sorted gather
+    121.8 to 122.0), and each prompt reaches its first token sooner (6.3 to 6.5 s against 9.7).
+  - **Prompts: as before or sooner, but on eight adapters of rank 64.** Eight prompts read at
+    once reach their first token at most 1.3% later than on the first version with two or eight
+    adapters of rank 8 or 16 (3 to 4% sooner at rank 16 at the merged head), and in half the
+    time on eight of three ranks (10.4 to 10.8 s against 21.5 to 22.1). On eight adapters of
+    rank 64 they are 5% later in rounds 2 and 3 (10.33 s against 9.83) and 8% in round 1; on
+    two of rank 64 level in rounds 2 and 3 (9.67 to 9.68 s against 9.70) and 4% later in round
+    1. The limit of 64 rows was chosen from measurements at rank 16; the chain at rank 64 puts
+    the rows worth reading as vectors near 32 an adapter. A limit by rank is not in.
   - **Memory: the arrays.** MLX holds 82.3 to 82.5, 165.1 and 660.4 to 660.6 MiB per adapter
     of rank 8, 16 and 64 (10.3 MiB a unit of rank for this model in float32), and the process's
     footprint 1.13 times that. Before MLX's cache was emptied after loading, eight adapters of rank 16 left
@@ -2266,7 +2271,11 @@ arguments, and writing files to memory and as `.npz`.
     block's seven layers) and a random LoRA adapter on every layer give mlx-lm's greedy answers
     with the same adapter in all three prompts of the gate; a random DoRA adapter in two, and in
     the third from a token where mlx-lm's two best scores are equal. The model without the
-    adapter answers otherwise in two or three of the prompts for each.
+    adapter answers otherwise in two or three of the prompts for each. Run again at 474dc8e:
+    the public adapter in all three; the random LoRA and a random DoRA adapter in two each, the
+    third parting at a token where the two scores are equal in mlx-lm's own output (for the
+    LoRA adapter that answer was mlx-lm's at d3dc608: one adapter's products round otherwise
+    now). All pass under milestone 4's rule, in both runs.
 
 
 ### 10. Shipping form
