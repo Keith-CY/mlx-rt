@@ -2613,14 +2613,21 @@ What the table says:
   second token ("The horizon" for "The tide"; mlx-lm's bfloat16 scores of the two are 0.25
   apart there), the other two differ where plain 4 bits do. Groups of 32 do not either.
 - serve and mlx-lm do not read a prompt the same way with a packed cache, which is one reason
-  their 4-bit answers differ. mlx-lm packs the cache after each forward pass
-  (`maybe_quantize_kv_cache` in `generate.py`): the tokens of a prompt, or of one piece of it,
-  attend over each other's plain keys and values, and the first token of the answer comes from
-  that pass. serve packs what a step writes before the step reads it, so every token reads
-  rounded keys and values, those of its own piece included, and what a sequence gets does not
-  depend on how its prompt was cut into pieces. In 8 bits the gate does not show the
-  difference; in 4 it may be what it shows, and that was not separated from the other
-  differences between the two (the pieces a prompt is read in, the kernels).
+  their 4-bit answers differ. mlx-lm's generation starts from a plain cache and packs it after
+  the first forward pass that leaves `--quantized-kv-start` positions in it
+  (`maybe_quantize_kv_cache` in `generate.py`, called after every piece of a prompt): with
+  `--quantized-kv-start 0` the first piece of a prompt read from an empty cache (up to 2,048
+  tokens; all but the last token of these prompts) attends over its own plain keys and values,
+  and every pass after it, the one that gives the first token of the answer included, reads
+  packed ones, its own piece's too (`QuantizedKVCache.update_and_fetch` packs a piece before
+  it returns the cache). serve packs what a step writes before the step reads it, so every
+  token reads rounded keys and values, those of its own piece included, and what a sequence
+  gets does not depend on how its prompt was cut into pieces. In 8 bits the gate does not show
+  the difference; in 4 it may be what it shows, and that was not separated from the other
+  differences between the two (the pieces a prompt is read in, the kernels). (This said at
+  first that every piece of a prompt reads itself plain in mlx-lm and that the answer's first
+  token comes from such a pass; only the first piece does. Read through a packed cache in the
+  same pieces, the two engines lose the same: [the next section](#keys-and-values-in-4-and-8-bits-quality).)
 
 **Rates and peak memory.** Workloads 1 and 3 on a server started for each setting, five runs
 each, two rounds, the second in the reverse order. One value per round.

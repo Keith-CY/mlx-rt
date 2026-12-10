@@ -194,20 +194,24 @@ def main():
     if one and whole:
         print("\nmlx-rt, one token per step (the paged decode kernel) against pieces of 512 (gathered blocks), the "
               "same tokens:\n")
-        print("| Setting | Tokens | perplexity, one per step | in pieces of 512 | token losses apart: largest | mean |")
-        print("|---|---:|---:|---:|---:|---:|")
+        print("| Setting | Tokens | perplexity, one per step | in pieces of 512 | mean loss, one per step less pieces, "
+              "nats | token losses apart: largest | mean |")
+        print("|---|---:|---:|---:|---:|---:|---:|")
         for setting in one["summary"]:
             if setting not in one["loss"] or setting not in whole["loss"]:
                 continue
             a = one["loss"][setting]
             b = whole["loss"][setting][: a.size]
             apart = np.abs(a - b)
+            m, se = mean_se(a - b)
             print(f"| {setting} | {a.size} | {math.exp(a.mean()):.4f} | {math.exp(b.mean()):.4f} | "
-                  f"{apart.max():.3f} | {apart.mean():.5f} |")
+                  f"{m:+.4f} ± {se:.4f} | {apart.max():.3f} | {apart.mean():.5f} |")
             out.setdefault("piece1", {})[setting] = {
                 "tokens": int(a.size),
                 "perplexity_one_per_step": math.exp(a.mean()),
                 "perplexity_pieces": math.exp(b.mean()),
+                "delta_mean_loss": m,
+                "delta_mean_loss_se": se,
                 "max_abs": float(apart.max()),
                 "mean_abs": float(apart.mean()),
             }
