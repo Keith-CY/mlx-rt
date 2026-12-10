@@ -10,7 +10,10 @@
 //! (tests/layers.rs, tests/batch.rs): a ten-thousandth of the largest loss in float32, a
 //! twentieth in bfloat16, where the two programs round products in other orders; a thousandth with
 //! packed keys and values, where a key that falls on the boundary between two levels can be
-//! rounded to the other level by a difference in its last bit.
+//! rounded to the other level by a difference in its last bit. On this model packing moves the
+//! losses by less than that tolerance (mlx-lm's 8-bit losses are within 6e-4 of its plain ones),
+//! so a packed run must also be ten times closer to mlx-lm's packed losses than those are to its
+//! plain ones: a scoring that did not pack, or packed otherwise, fails that.
 use mlx_rt::serve::BatchModel;
 use mlx_rt::{load_safetensors, Error, Parameters, Params, QuantizationConfig, Result};
 use qwen35::model::{Config, Model};
@@ -71,6 +74,14 @@ fn check(file: &str, tolerance_plain: f64, tolerance_packed: f64) {
             off / largest
         );
         assert!(off <= tolerance * largest, "{file} {name}: off by {off} with the largest loss {largest}");
+        if name != "plain" {
+            let plain =
+                reference["runs"].as_array().unwrap().iter().find(|r| r["model"] == file && r["setting"] == "plain");
+            let plain = numbers(&plain.unwrap()["losses"]);
+            let packing = plain.iter().zip(&expected).map(|(p, e)| (p - e).abs()).fold(0.0, f64::max);
+            println!("{file} {name}: mlx-lm's packed losses are within {packing:.2e} of its plain ones");
+            assert!(off * 10.0 < packing, "{file} {name}: off by {off}, where packing moves mlx-lm's by {packing}");
+        }
         checked += 1;
     }
     assert!(checked > 0, "no reference run for {file}");
