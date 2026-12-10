@@ -27,3 +27,20 @@
 2026-12-10 00:34:22 start serve-base-1 load { 2.60 2.69 3.35 }
 2026-12-10 00:35:06 end serve-base-1
 2026-12-10 00:35:06 round 1 done
+2026-12-10 01:30:19 skipped: 2 min would reach 01:30-05:30
+2026-12-10 01:30:19 skipped: 7 min would reach 01:30-05:30
+2026-12-10 01:30:19 skipped: 3 min would reach 01:30-05:30
+2026-12-10 01:30:19 skipped: 3 min would reach 01:30-05:30
+2026-12-10 01:30:19 skipped: 3 min would reach 01:30-05:30
+2026-12-10 01:30:19 round 2 done
+2026-12-10 09:19:15 start serve-base-2 load { 2.36 2.18 2.12 }
+2026-12-10 09:19:59 end serve-base-2
+2026-12-10 09:19:59 start serve-r16-2 load { 2.59 2.27 2.16 }
+2026-12-10 09:25:51 end serve-r16-2
+2026-12-10 09:25:51 start serve-unused-2 load { 2.49 2.13 2.09 }
+2026-12-10 09:28:12 end serve-unused-2
+2026-12-10 09:28:12 start serve-none-2 load { 1.80 1.97 2.03 }
+2026-12-10 09:30:33 end serve-none-2
+2026-12-10 09:30:33 start serve-main-2 load { 2.44 2.05 2.04 }
+2026-12-10 09:32:54 end serve-main-2
+2026-12-10 09:32:54 round 2 done
