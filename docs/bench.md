@@ -3645,7 +3645,46 @@ that checks proposed tokens can round to the other of two tokens that score alik
 text goes on from it. The rule makes it rare (nothing is checked where nothing is accepted);
 it does not make the text with the options the text without.
 
-PROMPT_LOOKUP_DEFAULT_ROUNDS
+**Runs of 3 tokens, the default since e823ed2** (the same day, 23:39 to 00:42; workloads 1, 6
+and 3 without the options and with `--prompt-lookup on`, three pairs of rounds, each pair in
+one hold and the second round in the reverse order;
+[`e823ed2-round-<n>-<server>.json`](bench/speculative/), `r7-1` to `r9-2` in the holds' file).
+The first two pairs ran beside other load on the machine and are kept as they came: the
+server without the options read 82 to 84 tok/s in every one-stream line of round 1 (load
+average 9 to 13), and 99 and 106 on counting and the text to repeat in round 3, where it
+reads 117. The third pair (rounds 5 and 6, load average 1.8 to 2.0):
+
+| Rounds 5 and 6, medians of 5 | off | `--prompt-lookup on` |
+|---|---:|---:|
+| 1. Counting, decode tok/s | 117.6 and 117.4 | 116.9 and 116.8 |
+| 1. Prefill of 4096 tokens, tok/s | 1180 and 1179 | 1177 and 1178 |
+| 6. A text to repeat, decode tok/s | 117.4 and 117.4 | **433.7 and 433.9** |
+| 6. A story to write, decode tok/s | 118.6 and 118.4 | 117.8 and 118.0 |
+| 3. 4 clients, tok/s | 137.0 and 137.0 | 137.1 and 137.0 |
+| 3. 4 clients, ms per output token (p95) | 14.42 and 14.41 | 14.48 and 14.48 |
+| 3. 8 clients, tok/s | 177.1 and 177.2 | 177.8 and 178.1 |
+| 3. 8 clients, ms per output token (p95) | 16.04 and 16.02 | 15.94 and 15.91 |
+| 3. Peak footprint, GiB | 7.38 and 7.37 | 8.03 and 8.06 |
+| 1. Accepted of proposed (steps that checked) | | 5 of 22 (8) and 1 of 12 (4) |
+| 6. A text to repeat: accepted of proposed (steps that checked, of all) | | 1077 of 1081 (154 of 208) in both |
+| 3. Accepted of proposed (steps that checked) | | 5 of 11 (7) and 5 of 18 (10) |
+
+- 3.7 times on the text to repeat; counting 0.5 and 0.6 % under off, the story 0.3 and 0.7 %,
+  4 and 8 clients level (8 clients 0.4 and 0.5 % above). Workload 6's answers are off's in all
+  six rounds.
+- **Under other load the rule can stop asking where proposals are accepted.** In round 3
+  prompt lookup repeated the text at 118, 118, 115, 117 and 135 tok/s, off's rate: 78 tokens
+  proposed in the five requests, all accepted, in 11 steps. (Round 1: 91 tok/s in the first
+  request, 255 to 286 after; rounds 2 and 4: 371 and 304.) The time of a step that checks
+  proposals is measured only when one is asked for, the plain step's at every step: a checked
+  step measured while the machine was slow stays as it was measured, for up to 4096 steps,
+  beside a plain step's time that has recovered, and proposals look too dear. It never made
+  the server slower than without the options; it takes the gain away. Not fixed: measuring a
+  checked step as a multiple of the plain step of its moment would be the remedy.
+- In round 4 the story read 75 tok/s with prompt lookup (73 to 79 in its five runs) with
+  nothing proposed and the same number of steps as without, and 4 clients 125.7; the text to
+  repeat before them fell from 408 to 191 over its five runs, and 8 clients after them read
+  178.2. Other load is the likely cause, and it is not shown: round 6 has 118.0 and 137.0.
 
 **The step itself**: the [table below](#asked-where-it-pays-257c8d0) is unchanged at 25e6cf9.
 A step with up to 4 proposed tokens per sequence was to cost 1.3 times a plain one at most, at
@@ -3657,9 +3696,10 @@ at 8 sequences. A step with proposed tokens costs what a plain step of as many r
 **Tests**: the workspace's tests pass on this machine at c58b32b, and `tests/speculative.rs`
 (17 tests) at 25e6cf9 and e823ed2.
 
-What this says. With the rule, prompt lookup is safe to turn on: three times as fast where a
-request repeats its input, and off's rates, to the noise of two rounds, in every other workload
-measured, alone and beside other clients. The draft model measured here is safe and useless:
+What this says. With the rule, prompt lookup is safe to turn on: three to four times as fast
+where a request repeats its input, and off's rates, to under 1 %, in every other workload
+measured, alone and beside other clients; on a machine busy with other work the gain can go
+missing, the rates without it staying. The draft model measured here is safe and useless:
 the rule keeps it from slowing anything but a tail, and from gaining anything. Both stay off
 by default: a text checked with proposals is still not always the text without them.
 
