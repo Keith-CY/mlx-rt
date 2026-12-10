@@ -142,13 +142,14 @@ impl Speculation {
 pub struct PromptLookup {
     /// The most last tokens matched: 3 by default
     pub max_ngram: usize,
-    /// The fewest: 2 by default. With 1, any token seen before proposes what followed it.
+    /// The fewest: 3 by default. With 2, text that counts or lists proposes at many places what
+    /// is not accepted; with 1, any token seen before proposes what followed it.
     pub min_ngram: usize,
 }
 
 impl Default for PromptLookup {
     fn default() -> PromptLookup {
-        PromptLookup { max_ngram: 3, min_ngram: 2 }
+        PromptLookup { max_ngram: 3, min_ngram: 3 }
     }
 }
 
@@ -523,14 +524,17 @@ mod tests {
 
     #[test]
     fn the_latest_occurrence_of_the_longest_run_is_followed() {
-        let lookup = PromptLookup::default();
+        let lookup = PromptLookup { max_ngram: 3, min_ngram: 2 };
         // 1 2 3 occurs at the start; what followed it is 4 5 6
         assert_eq!(lookup.lookup(&[1, 2, 3, 4, 5, 6, 9, 1, 2, 3], 2), &[4, 5]);
         assert_eq!(lookup.lookup(&[1, 2, 3, 4, 5, 6, 9, 1, 2, 3], 8), &[4, 5, 6, 9, 1, 2, 3]);
         // two tokens match where three do not; the later of two occurrences is taken
         assert_eq!(lookup.lookup(&[2, 3, 7, 5, 2, 3, 8, 6, 2, 3], 1), &[8]);
         assert_eq!(lookup.lookup(&[9, 2, 3, 7, 1, 2, 3, 8, 1, 2, 3], 1), &[8]);
-        // one token is not enough by default, and is with `min_ngram` 1
+        // by default two tokens are not enough
+        assert!(PromptLookup::default().lookup(&[2, 3, 7, 5, 2, 3, 8, 6, 2, 3], 1).is_empty());
+        assert_eq!(PromptLookup::default().lookup(&[1, 2, 3, 4, 5, 6, 9, 1, 2, 3], 2), &[4, 5]);
+        // one token is not enough with `min_ngram` 2, and is with 1
         assert!(lookup.lookup(&[5, 6, 7, 5], 4).is_empty());
         assert_eq!(PromptLookup { max_ngram: 3, min_ngram: 1 }.lookup(&[5, 6, 7, 5], 4), &[6, 7, 5]);
         // a run of one token repeated: its latest occurrence has one token after it

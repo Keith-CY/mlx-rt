@@ -10,7 +10,7 @@
 //!              [--kv-group-size 64] [--key-bits 8|4] [--disk-cache <directory>]
 //!              [--disk-cache-limit 16]
 //!              [--draft-model <directory>] [--prompt-lookup on] [--num-draft-tokens <n>]
-//!              [--prompt-lookup-max 3] [--prompt-lookup-min 2] [--draft-step-tokens 32]
+//!              [--prompt-lookup-max 3] [--prompt-lookup-min 3] [--draft-step-tokens 32]
 //!              [--speculation adaptive|always]
 //! ```
 //!
@@ -69,7 +69,7 @@
 //! to: free text can part from the answer without it there (docs/bench.md). `--draft-model
 //! <directory>` proposes with a second, smaller checkpoint of the same vocabulary, loaded
 //! beside the model (mlx-lm's `--draft-model`); `--prompt-lookup on` proposes what followed the
-//! last `--prompt-lookup-max` (3) down to `--prompt-lookup-min` (2) tokens where they occurred
+//! last `--prompt-lookup-max` (3) down to `--prompt-lookup-min` (3) tokens where they occurred
 //! earlier in the request's own prompt and output, without a second model; one or the other.
 //! `--num-draft-tokens` is how many tokens are proposed for a request at a step (mlx-lm's name;
 //! 3 by default with a draft model, 10 with prompt lookup, 16 at most), which a request may

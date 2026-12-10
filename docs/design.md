@@ -2134,10 +2134,17 @@ arguments, and writing files to memory and as `.npz`.
       it runs (the step after it asks for proposals): the time since the step before ended is
       then only what was left of it, its building having been counted with that one; such tails
       (3.7 ms where a step takes 8.4) made plain steps look cheaper than they are. The
-      proposer's time is kept apart, per token of the longest proposal it gave. Without that
-      split, a draft model reading the prompts of four requests (85 ms a step) was counted as
-      the plain step's time, which then looked so slow that proposals of eight sequences always
-      looked worth it. A step of proposals is weighed against a plain step of as many sequences
+      proposer's time is kept apart, per token of the longest proposal it gave and by the
+      number of sequences asked. Without that split, a draft model reading the prompts of four
+      requests (85 ms a step) was counted as the plain step's time, which then looked so slow
+      that proposals of eight sequences always looked worth it. Its first time at a number of
+      sequences is not used either: the draft model's first call compiles its kernels (8.2 ms
+      a token, where later calls for four sequences took 6.3), and kept as the proposer's time
+      it was never measured again, nothing being asked for at that price. A time is a running mean in which
+      a new one weighs a quarter and counts as one and a half times the mean at most: with a
+      draft model at 4 clients four plain steps of thirty took 51 to 95 ms where the others
+      took 14, the plain step read 36 ms, and proposals for all four looked worth it at every
+      step. A step of proposals is weighed against a plain step of as many sequences
       measured in the last 256 steps; without one, the step is plain, and measured. Rows not
       measured are on the line between the nearest measured ones; beyond the last, on the
       steeper of the lines from the one before and from a plain step, or, with nothing measured
@@ -2205,9 +2212,13 @@ arguments, and writing files to memory and as `.npz`.
       request sooner than the sequence would have, or one it would not have needed had it
       ended first: at most `ceil(k / block_size)` blocks per sequence.
   - **Proposers in the library.** `PromptLookup`: the longest run of the sequence's last
-    tokens (3 down to 2 by default) that occurs earlier in it, prompt and output alike, at its
-    latest occurrence; what followed it is proposed (vLLM's choice of match; the first match and
-    a run of one token, as in the original, propose more and are right less often). `Draft<M>`:
+    tokens (`max_ngram` down to `min_ngram`, both 3 by default) that occurs earlier in it,
+    prompt and output alike, at its latest occurrence; what followed it is proposed (vLLM's
+    choice of match; the first match and a run of one token, as in the original, propose more
+    and are right less often). The least run was 2 until 25e6cf9: on a text that counts, two
+    tokens have nearly always occurred before, and the 21 to 23 checks that the adaptive rule
+    still made there, 5 to 8 of 61 to 66 proposed tokens accepted, cost 1 to 2 % of the
+    decode rate; with 3, 4 checks and no difference measured. `Draft<M>`:
     a second `BatchModel` on the same worker with a paged cache of its own. Per step it reads,
     in one pass for all sequences, what they hold that it has not read, then picks its best next
     tokens in `most - 1` further passes of one token per sequence, each on the token ids of the

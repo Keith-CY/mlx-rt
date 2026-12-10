@@ -728,7 +728,8 @@ fn prompt_lookup_proposes_what_followed_before() {
         let worker = Worker::spawn("lookup").unwrap();
         let extra = Arc::new(AtomicUsize::new(0));
         let model = worker.own(move || Ok(Toy { kind, peaked: true, extra, skewed: false, delay: None })).unwrap();
-        let speculation = Speculation { adaptive: false, ..Speculation::new(PromptLookup::default()) };
+        let speculation =
+            Speculation { adaptive: false, ..Speculation::new(PromptLookup { max_ngram: 3, min_ngram: 2 }) };
         let options = BatcherOptions { speculation: Some(speculation), ..small() };
         let handle = Batcher::spawn(&worker, model, options).unwrap();
         let tokens = vec![1u32];
