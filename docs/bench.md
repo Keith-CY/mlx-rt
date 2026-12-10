@@ -2697,6 +2697,253 @@ mlx-rt-serve --model <dir> --port <port> --kv-bits 4 --key-bits 8   # the keys i
 python -m mlx_lm server --model <dir> --port <port> --kv-bits 4 --kv-group-size 64 --quantized-kv-start 0   # the gate's reference for 4 bits
 ```
 
+## Keys and values in 4 and 8 bits: quality
+
+What [`--kv-bits`](#keys-and-values-in-4-bits) costs in the model's predictions, measured as
+perplexity on a public text: the keys and values plain and packed, in mlx-rt and in mlx-lm, each
+against its own plain cache, with the packed cache read the way serve reads it. The gate of that
+section compared 32 greedy tokens of three prompts; this scores every token of the first 131,072
+tokens of WikiText-2's test text, at windows of 2,048, 8,192 and 32,768 tokens.
+
+Apple M3 Ultra 256 GB, macOS 26.4.1, 2026-12-11 between 07:00 and 08:56 in holds of the
+machine's GPU, one engine at a time; other users' programs ran on the machine, at load averages
+of 0.8 to 2.9 at the runs' starts and ends. mlx-rt's `--bin perplexity` of `examples/qwen35`
+built with `--release` on the prebuilt core of main (MLX 0.32.5 at cfc675e with `patches/`), at
+2979428 (the windows of 2,048 tokens at 386e828, which scores the same way and writes no
+divergence files); mlx-lm 0.32.2 with mlx 0.32.5, Python 3.14; `mlx-community/Qwen3.5-9B-4bit`,
+the model directory of [Setup](#setup).
+
+**mlx-rt's 4 bits lose what mlx-lm's lose.** Over the same tokens, the rise of the mean loss with
+4 bits is larger in mlx-rt than in mlx-lm by 0.000009 nats a token at windows of 2,048 (standard
+error 0.000014), 0.000007 at 8,192 (0.000013) and 0.000001 at 32,768 (0.000003): about
+0.001 % of perplexity, less than one standard error each time, and under 0.2 % of the rise that
+4 bits cause. In 8 bits the difference is 0.000019 (0.000014), 0.000001 (0.000010) and 0.000002
+(0.000003). With the plain cache the two engines give every token the same loss within 1e-6
+nats (the same perplexity to six decimals). The packed losses of single tokens differ between the
+engines by up to 1.5 nats, by 0.0002 nats or less on average: the same packed numbers read by
+different kernels (MLX's `dequantize` and fused attention here, `mx.quantized_matmul` in mlx-lm),
+which round differently in bfloat16, at the tokens where the model is torn between two answers.
+
+Perplexity, and against the plain cache of the same engine: the change of perplexity, and of the
+mean loss in nats per token, with its standard error over tokens and, in brackets, over windows
+(64, 16 and 4 of them; neighbouring tokens are not independent, so the first understates the
+uncertainty, and the second rests on few windows at the longer lengths). The last column is the
+change in mlx-rt less the change in mlx-lm, token by token.
+
+| Window | Setting | Tokens scored | mlx-rt | against plain | mlx-lm | against plain | mlx-rt's change less mlx-lm's, nats |
+|---:|---|---:|---:|---|---:|---|---:|
+| 2048 | plain | 131008 | 8.7908 | – | 8.7908 | – | – |
+| 2048 | kv8-g64 | 131008 | 8.8011 | +0.117 %; +0.00117 ± 0.00032 (0.00040) | 8.8009 | +0.115 %; +0.00115 ± 0.00032 (0.00040) | +0.000019 ± 0.000014 (0.000016) |
+| 2048 | kv4-g64 | 131008 | 8.8433 | +0.598 %; +0.00596 ± 0.00080 (0.00117) | 8.8433 | +0.597 %; +0.00595 ± 0.00080 (0.00117) | +0.000009 ± 0.000014 (0.000015) |
+| 2048 | k8v4-g64 | 131008 | 8.8232 | +0.369 %; +0.00369 ± 0.00058 (0.00086) | – | – | – |
+| 2048 | kv4-g32 | 131008 | 8.8254 | +0.394 %; +0.00393 ± 0.00068 (0.00112) | – | – | – |
+| 2048 | kv4-g128 | 131008 | 8.8095 | +0.214 %; +0.00213 ± 0.00085 (0.00173) | – | – | – |
+| 8192 | plain | 131056 | 8.3636 | – | 8.3636 | – | – |
+| 8192 | kv8-g64 | 131056 | 8.3692 | +0.066 %; +0.00066 ± 0.00035 (0.00042) | 8.3692 | +0.066 %; +0.00066 ± 0.00035 (0.00042) | +0.000001 ± 0.000010 (0.000009) |
+| 8192 | kv4-g64 | 131056 | 8.3945 | +0.370 %; +0.00369 ± 0.00105 (0.00240) | 8.3945 | +0.369 %; +0.00368 ± 0.00105 (0.00240) | +0.000007 ± 0.000013 (0.000011) |
+| 8192 | k8v4-g64 | 131056 | 8.3776 | +0.167 %; +0.00167 ± 0.00074 (0.00160) | – | – | – |
+| 32768 | plain | 131068 | 7.9027 | – | 7.9027 | – | – |
+| 32768 | kv8-g64 | 131068 | 7.9064 | +0.047 %; +0.00047 ± 0.00040 (0.00114) | 7.9064 | +0.047 %; +0.00047 ± 0.00040 (0.00114) | +0.000002 ± 0.000003 (0.000002) |
+| 32768 | kv4-g64 | 131068 | 7.8698 | -0.416 %; -0.00417 ± 0.00103 (0.00465) | 7.8698 | -0.416 %; -0.00417 ± 0.00103 (0.00465) | +0.000001 ± 0.000003 (0.000002) |
+| 32768 | k8v4-g64 | 131068 | 7.8964 | -0.080 %; -0.00080 ± 0.00068 (0.00128) | – | – | – |
+
+The next token's distribution with a packed cache against the plain cache's of the same engine,
+token by token: the Kullback-Leibler divergence `sum(p_plain * (log p_plain - log p_packed))` in
+nats, and how often the most likely token is the same.
+
+| Window | Setting | mlx-rt: mean KL | median | 99th percentile | same top token | mlx-lm: mean KL | median | 99th percentile | same top token |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 2048 | kv8-g64 | 0.00259 | 0.00048 | 0.0064 | 98.62 % | 0.00261 | 0.00048 | 0.0064 | 98.62 % |
+| 2048 | kv4-g64 | 0.02008 | 0.00393 | 0.0853 | 95.68 % | 0.02008 | 0.00393 | 0.0853 | 95.68 % |
+| 2048 | k8v4-g64 | 0.00971 | 0.00234 | 0.0353 | 96.87 % | – | – | – | – |
+| 2048 | kv4-g32 | 0.01645 | 0.00291 | 0.0636 | 96.34 % | – | – | – | – |
+| 2048 | kv4-g128 | 0.02405 | 0.00526 | 0.1177 | 95.11 % | – | – | – | – |
+| 8192 | kv8-g64 | 0.00399 | 0.00045 | 0.0088 | 98.61 % | 0.00399 | 0.00045 | 0.0088 | 98.61 % |
+| 8192 | kv4-g64 | 0.02929 | 0.00370 | 0.1391 | 95.72 % | 0.02929 | 0.00370 | 0.1391 | 95.72 % |
+| 8192 | k8v4-g64 | 0.01407 | 0.00216 | 0.0467 | 96.94 % | – | – | – | – |
+| 32768 | kv8-g64 | 0.00429 | 0.00044 | 0.0072 | 98.63 % | 0.00429 | 0.00044 | 0.0072 | 98.63 % |
+| 32768 | kv4-g64 | 0.02862 | 0.00342 | 0.0970 | 95.95 % | 0.02862 | 0.00342 | 0.0970 | 95.95 % |
+| 32768 | k8v4-g64 | 0.01239 | 0.00202 | 0.0334 | 97.16 % | – | – | – | – |
+
+What the tables say:
+
+- **4 bits** move the next token's distribution by 0.020 nats of KL on average at windows of
+  2,048, 0.029 at 8,192 and 0.029 at 32,768, with a median a fifth to an eighth of the mean,
+  and change the most likely token at 4.0 to 4.3 % of the positions. Perplexity rises by 0.60 %
+  at windows of 2,048 (five standard errors over windows) and 0.37 % at 8,192 (1.5); at 32,768
+  it falls, by 0.42 % in both engines, within one standard error of no change: four windows of
+  one text do not resolve a change of this size.
+- **8 bits** move it by 0.0026 to 0.0043 nats, change the most likely token at 1.4 % of the
+  positions, and raise perplexity by 0.12 %, 0.07 % and 0.05 % in both engines, each within
+  three standard errors over windows of none.
+- **Keys in 8 bits and values in 4** (mlx-rt only; mlx-lm has no such setting) are halfway:
+  0.010, 0.014 and 0.012 nats, the most likely token changed at 2.8 to 3.1 %, perplexity
+  +0.37 %, +0.17 % and -0.08 %.
+- **Groups of 32, 64 and 128 features** in 4 bits, at windows of 2,048: the divergence grows with
+  the group, 0.016, 0.020 and 0.024 nats, the same top token at 96.3, 95.7 and 95.1 %. Their
+  perplexities are not in that order (+0.39 %, +0.60 %, +0.21 %): groups of 128 score
+  0.0038 ± 0.0015 nats a token below groups of 64 (over windows) while moving the distribution
+  further. Perplexity counts only the text's own token, and a change can lower it on one text by
+  chance; the divergence counts how far the whole distribution moved.
+- The divergence grows with the context from 2,048 to 8,192 positions (0.020 to 0.029 in 4 bits,
+  0.0026 to 0.0040 in 8) and stays there at 32,768 (0.029 and 0.0043).
+
+The tail: tokens whose loss moved by more than 5 nats, their part of the change of the mean loss,
+the change without them, and the share of the mean KL in the 0.1 % of tokens with the largest
+(the divergence files of the windows of 2,048 tokens in mlx-rt were not written):
+
+| Window | Setting | Engine | tokens moved by > 5 nats | their part of the loss's change | change of the mean loss without them, nats | share of the mean KL in the top 0.1 % |
+|---:|---|---|---:|---:|---:|---:|
+| 2048 | kv8-g64 | mlx-rt | 10 | 0.46 | +0.00064 ± 0.00022 | – |
+| 2048 | kv8-g64 | mlx-lm | 10 | 0.46 | +0.00062 ± 0.00022 | 0.62 |
+| 2048 | kv4-g64 | mlx-rt | 73 | 0.01 | +0.00591 ± 0.00055 | – |
+| 2048 | kv4-g64 | mlx-lm | 73 | 0.01 | +0.00590 ± 0.00055 | 0.46 |
+| 2048 | k8v4-g64 | mlx-rt | 43 | 0.08 | +0.00341 ± 0.00040 | – |
+| 2048 | kv4-g32 | mlx-rt | 61 | 0.19 | +0.00320 ± 0.00050 | – |
+| 2048 | kv4-g128 | mlx-rt | 84 | -0.21 | +0.00259 ± 0.00059 | – |
+| 8192 | kv8-g64 | mlx-rt | 15 | 0.07 | +0.00061 ± 0.00028 | 0.68 |
+| 8192 | kv8-g64 | mlx-lm | 15 | 0.07 | +0.00061 ± 0.00028 | 0.68 |
+| 8192 | kv4-g64 | mlx-rt | 150 | -0.34 | +0.00496 ± 0.00063 | 0.42 |
+| 8192 | kv4-g64 | mlx-lm | 149 | -0.35 | +0.00499 ± 0.00063 | 0.42 |
+| 8192 | k8v4-g64 | mlx-rt | 63 | 0.06 | +0.00157 ± 0.00047 | 0.56 |
+| 32768 | kv8-g64 | mlx-rt | 20 | -0.20 | +0.00057 ± 0.00027 | 0.71 |
+| 32768 | kv8-g64 | mlx-lm | 20 | -0.20 | +0.00057 ± 0.00028 | 0.71 |
+| 32768 | kv4-g64 | mlx-rt | 129 | 0.42 | -0.00243 ± 0.00059 | 0.48 |
+| 32768 | kv4-g64 | mlx-lm | 129 | 0.42 | -0.00244 ± 0.00059 | 0.48 |
+| 32768 | k8v4-g64 | mlx-rt | 56 | 0.27 | -0.00058 ± 0.00044 | 0.59 |
+
+- Most of the divergence is in a few tokens: the 0.1 % with the largest hold 42 to 71 % of it.
+  The losses of a few tokens jump by more than 5 nats, up or down, the same tokens in both
+  engines: at windows of 2,048, 10 of 131,008 in 8 bits (8 up, 2 down) and 73 in 4 bits (37 up,
+  36 down); at 8,192, 15 and 150 (149 in mlx-lm). Eight of them were looked at
+  (`positions-w2048.json`): at each, one setting makes a near-certain prediction that does not
+  fit the text and another does not. "Nakt" is followed by "ong" with a probability of 1.000
+  plain and in 4 bits, and by " in" in 8 bits (a loss of 11.6); after "Take Me" the plain cache
+  and 8 bits give " Du" 0.98 and 0.997, and 4 bits give the text's " Home" 0.997. Such predictions are there with the plain cache too (201 tokens lose more
+  than 15 nats plain, in both engines alike), and packing moves where they fall; why the model
+  makes them was not looked into. In 8 bits at windows of 2,048 those ten tokens are 46 % of the
+  rise of the mean loss; without them it is +0.00064 nats.
+
+The scoring itself, against two other ways of reading the same text:
+
+| Window | mlx-rt | mlx-lm | `mlx_lm.perplexity.eval_ppl`, one pass | token losses apart, plain: largest | in 8 bits | in 4 bits |
+|---:|---:|---:|---:|---:|---:|---:|
+| 2048 | 8.790761 | 8.790761 | 8.794516 | 4.8e-07 (mean 3e-10) | 1.2 (mean 0.0002) | 1 (mean 0.0002) |
+| 8192 | 8.363629 | 8.363629 | – | 9.5e-07 (mean 3e-10) | 0.99 (mean 5e-05) | 1.5 (mean 5e-05) |
+| 32768 | 7.902675 | 7.902675 | – | 9.5e-07 (mean 3e-10) | 0.18 (mean 1e-05) | 0.17 (mean 1e-05) |
+
+mlx-rt, one token per step (the paged decode kernel) against pieces of 512, over the first two
+windows of 2,048 tokens:
+
+| Setting | Tokens | perplexity, one per step | in pieces of 512 | mean loss, one per step less pieces, nats | token losses apart: largest | mean |
+|---|---:|---:|---:|---:|---:|---:|
+| plain | 4094 | 8.4445 | 8.4259 | +0.0022 ± 0.0012 | 3.867 | 0.02441 |
+| kv8-g64 | 4094 | 8.4432 | 8.4160 | +0.0032 ± 0.0013 | 4.118 | 0.02701 |
+| kv4-g64 | 4094 | 8.4118 | 8.4177 | -0.0007 ± 0.0014 | 1.232 | 0.04789 |
+
+- With the plain cache, mlx-lm's own `mlx_lm.perplexity.eval_ppl` (one pass per window, no
+  cache, batch size 1) gives 8.794516 for the windows of 2,048 tokens, 0.04 % above the 8.790761
+  of reading them in pieces through the cache, in both engines.
+- One token per step, mlx-rt reads the cache with the paged decode kernel instead of gathering
+  the blocks; over the first two windows of 2,048 tokens that moves a token's loss by 0.024 nats
+  on average with the plain cache, about as much as 8 bits move it (0.024), and the mean loss by
+  0.0022 ± 0.0012 nats. Over the same packed numbers the two ways differ by 0.027 nats a token
+  in 8 bits and 0.048 in 4. The order of the arithmetic in bfloat16 moves single tokens as much
+  as 8-bit rounding does; the averages above are what separates the settings.
+
+**How it was measured.**
+
+- The text: WikiText-2 (Merity et al., arXiv:1609.07843), raw, test split, as the Hugging Face
+  dataset `Salesforce/wikitext` publishes it (`wikitext-2-raw-v1/test-00000-of-00001.parquet`,
+  revision b08601e, SHA-256 5f1bea06…), read as data: its 4,358 rows in order as one text, an
+  empty row as a blank line, so that its articles follow one another (1,287,089 characters).
+  Tokenized once with the model's tokenizer as mlx-lm loads it (`mlx_lm.utils.load_tokenizer`),
+  without special tokens: 297,054 tokens. Both engines read the same token ids
+  (`examples/qwen35/tools/perplexity_text.py`).
+- The windows: the first 131,072 tokens cut into 64 windows of 2,048, 16 of 8,192 and 4 of 32,768
+  tokens, one after the other, the same text at the three lengths; a window of 32,768 tokens holds
+  several articles, one after the other. Each window starts from an empty cache, and its tokens
+  after the first are scored: 131,008, 131,056 and 131,068 tokens.
+- A token's loss is `logsumexp(logits) - logits[token]` over the logits in float32, as
+  `mlx_lm/perplexity.py` computes it (`nn.losses.cross_entropy` on float32 logits); the
+  perplexity is the exponential of the mean loss.
+- Read through the cache, in pieces: each window's tokens go through the model in pieces of 512
+  (the last of a window 511), one forward pass per piece over the engine's cache, and every
+  position of a piece is scored. That is how a server reads a long prompt, and it puts most of
+  what a query reads in the cache, written by earlier pieces. A piece's own keys and values are
+  read as the cache stores them too, in both engines:
+  - mlx-rt, `--bin perplexity` of `examples/qwen35` (`qwen35::score`): the batched pass the
+    batcher runs, over a `PagedCache` made as the batcher makes one (blocks of 32 positions, the
+    layers the model declares, `with_quantizations` as `--kv-bits`, `--key-bits` and
+    `--kv-group-size` set it). `CacheView::attend` writes a step's keys and values into the pools
+    first (packed: `quantize`, then a scatter per array), and a prompt piece then reads its
+    blocks gathered and unpacked with `dequantize`, its own positions among them, with MLX's
+    fused attention.
+  - mlx-lm 0.32.2, `examples/qwen35/tools/perplexity_mlx_lm.py`: `model(x, cache=cache)` per
+    piece, the attention layers' `KVCache` replaced by `QuantizedKVCache(group_size=64, bits)`
+    before the first token. `QuantizedKVCache.update_and_fetch` (`mlx_lm/models/cache.py`) packs
+    the piece's keys and values with `mx.quantize` and returns the packed arrays with the piece
+    in them, which `quantized_scaled_dot_product_attention` (`mlx_lm/models/base.py`) reads with
+    two `mx.quantized_matmul`.
+
+  So every read of attention is of rounded keys and values in both: no part of a query's context
+  is read unrounded, and the size of the pieces changes the order of the arithmetic, not what is
+  rounded. mlx-lm's own generation does it otherwise: `generate_step` starts from a plain cache
+  and replaces it after the first forward pass that leaves `--quantized-kv-start` positions in it
+  (`maybe_quantize_kv_cache`), so the first piece of a prompt, up to 2,048 tokens, reads itself
+  plain, and what comes after reads packed keys and values. The gate's mlx-lm reference ran that
+  way; this measurement does not.
+- For each packed setting, token by token against the same engine's plain cache: the divergence
+  of the next token's distribution and whether its most likely token is the same. Each engine
+  reads all its settings over a window in one process, piece by piece in turn.
+- Only the eight attention layers of Qwen3.5-9B's 32 keep keys and values (every fourth layer:
+  4 key heads of 256 features, so four groups of 64, each with a scale and a bias, per head and
+  position). The 24 gated delta layers keep a state per sequence in float32 instead, which
+  `--kv-bits` does not touch.
+- The settings: mlx-rt plain (bfloat16, the default), `--kv-bits 8`, `--kv-bits 4` and
+  `--kv-bits 4 --key-bits 8`, in groups of 64, and at windows of 2,048 `--kv-bits 4` in groups of
+  32 and of 128 as well; mlx-lm plain and `QuantizedKVCache` with `bits` 8 and 4 in groups of 64.
+- mlx-lm ships a perplexity script, `mlx_lm.perplexity`: one forward pass per sequence without a
+  cache (`eval_ppl`), on data it samples through Hugging Face `datasets`. Without a cache it
+  cannot measure a packed one; its `eval_ppl` was run unchanged on the windows of 2,048 tokens
+  with the plain model, as a check of the scoring through the cache.
+- The scoring path is tested against mlx-lm's on the repository's small model
+  (`examples/qwen35/tests/perplexity.rs`, the reference from `tools/loss_reference.py`): read
+  through the cache in pieces, the losses agree within 1e-4 of the largest loss in float32 plain,
+  5e-2 in bfloat16 and 1e-3 packed in 8 and 4 bits; a packed run must also be ten times closer to
+  mlx-lm's packed losses than those are to its plain ones, so that a run that did not pack would
+  fail. On the M3 Ultra they agree within 1e-6 in every setting.
+
+What this says: on this text the rounding of 4 bits costs Qwen3.5-9B about 0.6 % of perplexity
+at windows of 2,048 tokens, less or not measurably at longer ones, and moves its next-token
+distribution by 0.02 to 0.03 nats with the most likely token changed at one position in 25; 8
+bits cost a fifth of that in perplexity and about an eighth in divergence. mlx-rt's packed cache,
+read the way serve reads it, costs what mlx-lm's costs read the same way, to within 2e-5 nats a
+token. That the gate's answers changed in 4 bits fits: with the most likely token changed at one
+position in 25, three answers of 32 tokens in four would change somewhere (fewer if the model's
+own answers hold fewer close calls than this text does). What this does not measure:
+any task but predicting this text, other models, mlx-lm's generation with its plain first piece,
+and contexts longer than 32,768 tokens.
+
+Files: [`kv-4-bits/quality/`](bench/kv-4-bits/quality/): `mlx-rt-w<window>.jsonl` and
+`mlx-lm-w<window>.jsonl`, a header, then a line per window and setting (the sum of its tokens'
+losses and divergences, how many kept the top token), then a summary per setting;
+`mlx-rt-w2048-piece1.jsonl`, one token per step over the first two windows; `positions-w2048.json`,
+the five most likely tokens at the tokens named above (`tools/perplexity_positions.py`);
+`summary.json` and `tables.md`, from `tools/perplexity_report.py`. The losses and divergences of
+every token (`--losses`, 0.5 MB per setting and window) are not in the repository; the commands
+below write them again.
+
+```sh
+python3 examples/qwen35/tools/perplexity_text.py text test-00000-of-00001.parquet wikitext-2-raw-test.txt
+python3 examples/qwen35/tools/perplexity_text.py tokens wikitext-2-raw-test.txt <model dir> wikitext-2-raw-test.u32
+cargo run --release -p qwen35 --bin perplexity -- <model dir> --tokens wikitext-2-raw-test.u32 --limit 131072 \
+    --window 2048 --piece 512 --kv plain,8,4,8/4 --out mlx-rt-w2048.jsonl --losses mlx-rt-w2048
+python3 examples/qwen35/tools/perplexity_mlx_lm.py <model dir> --tokens wikitext-2-raw-test.u32 --limit 131072 \
+    --window 2048 --piece 512 --kv plain,8,4 --out mlx-lm-w2048.jsonl --losses mlx-lm-w2048
+python3 examples/qwen35/tools/perplexity_report.py <directory of the results>
+```
+
 ## The other servers at their latest releases
 
 The other columns of [Results](#results) and of [Second machine](#second-machine-apple-m3-ultra-256-gb)
