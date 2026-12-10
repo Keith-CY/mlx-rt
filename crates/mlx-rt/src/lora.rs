@@ -1042,7 +1042,7 @@ const ROWS: usize = 32;
 
 /// The most rows of one adapter in a pass that are multiplied by its matrices as vectors, by
 /// default (see [`AdapterSet::set_vector_rows`]).
-pub const VECTOR_ROWS: usize = 32;
+pub const VECTOR_ROWS: usize = 64;
 
 /// The adapters loaded beside one model, and the model's layers they can change.
 ///

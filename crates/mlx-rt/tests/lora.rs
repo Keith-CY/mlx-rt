@@ -253,7 +253,7 @@ fn lora_by_hand(base: &Linear, a: &Array, b: &Array, scale: f32, x: &Array) -> A
 #[test]
 fn a_prompt_and_decoding_rows_in_one_pass_are_each_their_adapters() {
     // A step as a batcher makes it: rows of sequences being decoded, each on an adapter of its own
-    // (of two ranks) or on none, and a prompt's piece of 40 rows on one adapter. By default the
+    // (of two ranks) or on none, and a prompt's piece of 80 rows on one adapter. By default the
     // decoding rows go as vectors and the prompt's rows together, in the same pass.
     let (inputs, outputs) = (48, 40);
     let weight = normal(&[outputs, inputs], 11).mul_scalar(0.25).unwrap();
@@ -280,7 +280,7 @@ fn a_prompt_and_decoding_rows_in_one_pass_are_each_their_adapters() {
             .collect();
         // decoding rows 0 to 5, then the prompt's piece on adapter 4
         let mut of_row: Vec<Option<usize>> = vec![Some(0), Some(2), None, Some(1), Some(3), Some(0)];
-        of_row.extend(std::iter::repeat_n(Some(4), 40));
+        of_row.extend(std::iter::repeat_n(Some(4), 80));
         let ids: Vec<Option<u32>> = of_row.iter().map(|a| a.map(|a| loaded[a].id())).collect();
         let x = normal(&[of_row.len() as i32, inputs], 13).astype(dtype).unwrap();
         let tolerance = if dtype == Dtype::Float32 { 5e-5 } else { 2e-2 };
