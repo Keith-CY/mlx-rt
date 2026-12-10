@@ -18,7 +18,7 @@
 # `tokenizers` and `aiohttp`), MODEL, SERVE (the build), SB (SiliconBench's scripts directory at
 # 58cc538), PROMPTS (its prompt files at 3e9fa20), OUT (where the results go), DISK (a directory
 # for the disk tier's files).
-set -euo pipefail
+set -eu
 tag=$1
 workload=$2
 shift 2
@@ -26,11 +26,11 @@ mkdir -p "$OUT"
 
 state() {
 	echo "$(date '+%F %T') $1: lowpowermode $(pmset -g | awk '/lowpowermode/ {print $2}'), load averages $(sysctl -n vm.loadavg | tr -d '{}' | xargs)" >>"$OUT/holds.txt"
-	ps -Ao pcpu=,comm= -r | head -5 | sed 's/^/    /' >>"$OUT/holds.txt"
+	ps -Ao pcpu=,comm= -r | head -5 | sed 's/^/    /' >>"$OUT/holds.txt" || true
 }
 
 (while true; do
-	echo "$(date '+%T') $(sysctl -n vm.loadavg | tr -d '{}' | xargs) | $(ps -Ao pcpu=,comm= -r | head -3 | awk '{printf "%s %s; ", $1, $NF}')"
+	echo "$(date '+%T') $(sysctl -n vm.loadavg | tr -d '{}' | xargs) | $(ps -Ao pcpu=,comm= -r | head -3 | awk '{printf "%s %s; ", $1, $NF}')" || true
 	sleep 5
 done) >>"$OUT/load-$tag.txt" 2>&1 &
 sampler=$!

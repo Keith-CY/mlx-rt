@@ -10,7 +10,7 @@
 # `tokenizers` and `aiohttp`), MODEL (the model directory), BIN (the directory of the builds, named
 # serve-<commit>), SB (SiliconBench's scripts directory at 58cc538), PROMPTS (the directory of its
 # prompt files at 3e9fa20), OUT (where the results go).
-set -euo pipefail
+set -eu
 round=$1
 shift
 builds=("$@")
@@ -18,11 +18,11 @@ mkdir -p "$OUT"
 
 state() {
 	echo "$(date '+%F %T') $1: lowpowermode $(pmset -g | awk '/lowpowermode/ {print $2}'), load averages $(sysctl -n vm.loadavg | tr -d '{}' | xargs)" >>"$OUT/holds.txt"
-	ps -Ao pcpu=,comm= -r | head -5 | sed 's/^/    /' >>"$OUT/holds.txt"
+	ps -Ao pcpu=,comm= -r | head -5 | sed 's/^/    /' >>"$OUT/holds.txt" || true
 }
 
 (while true; do
-	echo "$(date '+%T') $(sysctl -n vm.loadavg | tr -d '{}' | xargs) | $(ps -Ao pcpu=,comm= -r | head -3 | awk '{printf "%s %s; ", $1, $NF}')"
+	echo "$(date '+%T') $(sysctl -n vm.loadavg | tr -d '{}' | xargs) | $(ps -Ao pcpu=,comm= -r | head -3 | awk '{printf "%s %s; ", $1, $NF}')" || true
 	sleep 5
 done) >>"$OUT/load-r$round.txt" 2>&1 &
 sampler=$!
