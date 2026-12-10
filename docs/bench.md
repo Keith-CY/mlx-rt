@@ -3500,6 +3500,77 @@ short requests and the wait before each); `m3-w1234.json`, `m3-P2-w1234.json`,
 and end, and the runs during which another server on the machine was busy. The step logs came
 from builds made for them and are not kept.
 
+## One client after the fourth memory pass
+
+The [fourth pass](#peak-memory-fourth-pass-what-the-steps-held-beside-the-eight-sequences)
+(merged as 0c45583) measured equal rates in its own rounds. One run of SiliconBench's chat split
+at concurrency 1 ([bench-siliconbench.md](bench-siliconbench.md)) on a busy machine read main at
+0c45583 about 12 % slower in decode rate than f4cce45, the commit before it, where concurrency 8
+and 16 were within 2 %. Measured again on a quiet machine, the two are level: 0c45583 is not
+slower for one client.
+
+**How it was measured.** Apple M3 Ultra 256 GB, macOS 26.4.1, Low Power Mode off. Both commits
+built the same way: the `size` profile of `examples/serve`, Rust 1.97.1, Xcode 26.5, on the
+prebuilt core (the release workflow's archive without Core ML; its digest of `patches/`,
+`runtime/` and the build script is the same for both commits, which change none of them). The
+archive carries MLX's CPU backend and is built for macOS 14.0, so both builds have the backend
+(`--features cpu`) and that target, where the fourth pass built MLX from source. The two builds
+differ only in their own sources. Leaving the backend out measured nothing on the Apple M6
+([Without MLX's CPU backend,
+again](#without-mlxs-cpu-backend-again-no-gap-when-the-builds-alternate)); the target decides
+whether MLX builds kernels for the GPU's neural accelerators, M5 and later ([The deployment
+target](#the-deployment-target)), which the M3 Ultra does not have. Qwen3.5-9B-4bit. In each round,
+`bench.py`'s workload 1 (a 512-token prompt and 256 tokens out, five times: decode; a 4096-token
+prompt, five times: prefill) in a server of its own for each build, then SiliconBench's chat split
+at concurrency 1 (`benchmark.py` at 58cc538 unmodified, 3 warm-ups and 100 requests, a fresh server
+for each build), the builds in turns: f4cce45 first in round 1, 0c45583 first in round 2
+([`c1-0c45583/run.sh`](bench/c1-0c45583/run.sh)). Both rounds in one session, 06:47 to 07:01,
+nothing else of this work running. The one-minute load average was 4.76 at the
+start (the system's media analysis and indexing were busy then, about two cores, during
+f4cce45's first workload 1) and 1.4 to 2.6 at every later run's start; the load averages and the
+busiest processes are recorded at the start and end of every run and every 5 s
+(`holds.txt`, `load-r1.txt`, `load-r2.txt`).
+
+Workload 1 (decode: the median of five runs, and the runs; prefill: the median of five):
+
+| Round, build (place in the round) | decode, tok/s | the five runs | prefill of 4096 tokens, tok/s |
+|---|---:|---|---:|
+| 1, f4cce45 (1st) | 117.23 | 117.4, 117.3, 117.2, 117.2, 117.2 | 1180 |
+| 1, 0c45583 (2nd) | 118.06 | 118.2, 118.1, 118.1, 117.4, 117.2 | 1179 |
+| 2, 0c45583 (1st) | 117.92 | 117.9, 118.0, 118.2, 117.7, 117.5 | 1178 |
+| 2, f4cce45 (2nd) | 117.06 | 117.0, 117.1, 117.1, 117.1, 117.0 | 1179 |
+
+SiliconBench's chat split at concurrency 1 (`benchmark.py`'s figures: "throughput" is the
+decode rate of a request, its tokens after the first over the time after its first text,
+aggregated over the 100; none failed):
+
+| Round, build (place) | decode, tok/s | decode, p50 | TTFT avg, ms | TTFT p50, ms | TTFT p99, ms | output, tok/s | ITL avg, ms | latency p50, s | wall, s | peak footprint, GiB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1, f4cce45 (3rd) | 116.8 | 115.8 | 805.3 | 460.8 | 2974.2 | 57.1 | 8.56 | 1.00 | 156.8 | 8.17 |
+| 1, 0c45583 (4th) | 117.1 | 116.0 | 803.5 | 460.7 | 2973.7 | 57.1 | 8.54 | 1.00 | 156.1 | 7.92 |
+| 2, 0c45583 (3rd) | 117.1 | 116.0 | 803.8 | 460.5 | 2974.3 | 57.2 | 8.54 | 1.00 | 156.5 | 8.04 |
+| 2, f4cce45 (4th) | 116.9 | 115.9 | 803.5 | 460.8 | 2972.0 | 57.2 | 8.55 | 1.00 | 156.6 | 8.17 |
+
+(The peak is the kernel's maximum of the server's footprint since it started, read before it was
+stopped. The script's warning about tokens bundled in a delta, 16 of 100 requests in every run, is
+the one explained in [bench-siliconbench.md](bench-siliconbench.md).)
+
+- Workload 1's decode: 0c45583 117.92 and 118.06 tok/s against f4cce45's 117.06 and 117.23, in
+  both places; over the ten runs of each, 117.98 against 117.12 (0c45583's slowest run, 117.2, is
+  f4cce45's median). 0.7 % faster, not slower. Prefill alike (1178 to 1180 tok/s).
+- SiliconBench chat at 1: 117.1 and 117.1 tok/s against 116.8 and 116.9; first tokens, output
+  rate, time between tokens, latency and wall time within 0.5 %. The same as #75's run of this
+  split at f0b465a (117.1 tok/s, 805.6 ms), before the fourth pass.
+
+So the 12 % of the earlier run is not in the code: in a run on a busy machine one client's
+decode rate, about 8.5 ms a token here, is the first to show what else the GPU and the CPU are
+doing, where at 8 and 16 clients a step's own work is larger. Nothing to look for among the
+pass's changes.
+
+Files: [`bench/c1-0c45583/`](bench/c1-0c45583/): `r<round>-<commit>-w1/serve.json`, workload 1;
+`sb/r<round>-<commit>_chat_c1*`, SiliconBench's result, outputs, log and footprint (with the
+server's counters, `--stats`); `holds.txt` and `load-r<round>.txt`.
+
 ## Open questions
 
 - The size of a lone step by machine: the M3 Ultra reads fastest in pieces of 2048 tokens, the M6

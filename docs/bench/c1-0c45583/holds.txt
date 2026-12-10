@@ -1,0 +1,120 @@
+2026-12-11 06:47:28 round 1 start: lowpowermode 0, load averages 4.76 7.06 4.81
+    177.4 mediaanalysisd
+     19.7 mediaanalysisd
+      4.0 spotlightknowledged
+      3.0 Activity Monitor
+      2.9 bash
+2026-12-11 06:47:28 r1 f4cce45 workload 1 start: lowpowermode 0, load averages 4.76 7.06 4.81
+    177.4 mediaanalysisd
+     19.7 mediaanalysisd
+      4.0 spotlightknowledged
+      3.0 Activity Monitor
+      2.9 bash
+2026-12-11 06:48:03 r1 f4cce45 workload 1 end: lowpowermode 0, load averages 3.71 6.56 4.72
+     34.8 find
+      2.6 mds_stores
+      2.4 Activity Monitor
+      2.0 sysmond
+      1.6 sh
+2026-12-11 06:48:03 r1 0c45583 workload 1 start: lowpowermode 0, load averages 3.71 6.56 4.72
+     34.8 find
+      2.6 mds_stores
+      2.4 Activity Monitor
+      2.0 sysmond
+      1.6 sh
+2026-12-11 06:48:36 r1 0c45583 workload 1 end: lowpowermode 0, load averages 2.57 5.97 4.58
+      2.7 (another program)
+      2.2 Activity Monitor
+      1.8 sh
+      0.4 omlx-server
+      0.4 WindowServer
+2026-12-11 06:48:36 r1 f4cce45 chat c1 start: lowpowermode 0, load averages 2.57 5.97 4.58
+      2.7 (another program)
+      2.2 Activity Monitor
+      1.8 sh
+      0.4 omlx-server
+      0.4 WindowServer
+2026-12-11 06:51:20 r1 f4cce45 chat c1 end: lowpowermode 0, load averages 1.86 4.21 4.08
+      6.2 (another program)
+      2.2 sh
+      0.4 Activity Monitor
+      0.4 replayd
+      0.4 omlx-server
+2026-12-11 06:51:20 r1 0c45583 chat c1 start: lowpowermode 0, load averages 1.86 4.21 4.08
+      6.2 (another program)
+      2.2 sh
+      0.4 Activity Monitor
+      0.4 replayd
+      0.4 omlx-server
+2026-12-11 06:54:03 r1 0c45583 chat c1 end: lowpowermode 0, load averages 1.41 3.03 3.61
+     34.4 find
+      2.4 mds_stores
+      1.8 sh
+      1.4 (another program)
+      1.2 Activity Monitor
+2026-12-11 06:54:03 round 1 end: lowpowermode 0, load averages 1.41 3.03 3.61
+     34.4 find
+      2.4 mds_stores
+      1.8 sh
+      1.4 (another program)
+      1.2 Activity Monitor
+2026-12-11 06:54:04 round 2 start: lowpowermode 0, load averages 1.41 3.03 3.61
+     34.4 find
+      6.8 (another program)
+      4.0 notifyd
+      3.8 (another program)
+      3.3 mds_stores
+2026-12-11 06:54:04 r2 0c45583 workload 1 start: lowpowermode 0, load averages 1.41 3.03 3.61
+     35.2 find
+      6.8 (another program)
+      4.0 notifyd
+      3.8 (another program)
+      3.3 mds_stores
+2026-12-11 06:54:36 r2 0c45583 workload 1 end: lowpowermode 0, load averages 1.60 2.93 3.55
+      1.9 sh
+      1.9 Finder
+      0.7 Activity Monitor
+      0.6 sleep
+      0.6 identityservicesd
+2026-12-11 06:54:36 r2 f4cce45 workload 1 start: lowpowermode 0, load averages 1.60 2.93 3.55
+      1.9 sh
+      1.9 Finder
+      0.7 Activity Monitor
+      0.6 sleep
+      0.6 identityservicesd
+2026-12-11 06:55:08 r2 f4cce45 workload 1 end: lowpowermode 0, load averages 1.70 2.81 3.48
+     31.3 sysmond
+     24.1 Activity Monitor
+      3.7 (another program)
+      2.0 sh
+      0.9 notifyd
+2026-12-11 06:55:09 r2 0c45583 chat c1 start: lowpowermode 0, load averages 1.70 2.81 3.48
+     31.3 sysmond
+     24.1 Activity Monitor
+      3.7 (another program)
+      2.0 sh
+      0.9 notifyd
+2026-12-11 06:57:52 r2 0c45583 chat c1 end: lowpowermode 0, load averages 1.76 2.40 3.20
+     10.9 (another program)
+      4.5 Activity Monitor
+      2.4 sh
+      1.9 (another program)
+      1.0 notifyd
+2026-12-11 06:57:52 r2 f4cce45 chat c1 start: lowpowermode 0, load averages 1.76 2.40 3.20
+      6.4 (another program)
+      2.7 Activity Monitor
+      2.4 sh
+      1.2 (another program)
+      1.0 notifyd
+2026-12-11 07:00:36 r2 f4cce45 chat c1 end: lowpowermode 0, load averages 1.68 2.03 2.90
+      3.4 Activity Monitor
+      2.1 sh
+      2.1 (another program)
+      1.5 airportd
+      1.4 com.apple.DriverKit-AppleBCMWLAN
+2026-12-11 07:00:36 round 2 end: lowpowermode 0, load averages 1.68 2.03 2.90
+      3.4 Activity Monitor
+      2.1 sh
+      2.1 (another program)
+      1.5 airportd
+      1.4 com.apple.DriverKit-AppleBCMWLAN
