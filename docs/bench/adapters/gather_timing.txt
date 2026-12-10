@@ -1,0 +1,65 @@
+mlx 0.32.5; microseconds per product
+| rows | adapters in the rows | inputs | rank | way | shrink (x A), us | expand (z B), us |
+|---:|---:|---:|---:|---|---:|---:|
+| 8 | 1 | 4096 | 8 | matmul by one adapter's matrices | 14.5 | 6.4 |
+| 8 | 1 | 4096 | 16 | matmul by one adapter's matrices | 15.2 | 7.5 |
+| 8 | 1 | 4096 | 64 | matmul by one adapter's matrices | 17.6 | 16.9 |
+| 8 | 1 | 12288 | 8 | matmul by one adapter's matrices | 25.6 | 5.7 |
+| 8 | 1 | 12288 | 16 | matmul by one adapter's matrices | 21.3 | 5.8 |
+| 8 | 1 | 12288 | 64 | matmul by one adapter's matrices | 31.0 | 7.4 |
+| 8 | 2 | 4096 | 8 | gather_mm, sorted indices | 94.2 | 6.1 |
+| 8 | 2 | 4096 | 8 | gather_mm, the matrices on the left (matrix times vector) | 4.8 | – |
+| 8 | 2 | 4096 | 8 | matmul by all the adapters' matrices side by side, then the row's columns | 14.6 | – |
+| 8 | 2 | 4096 | 8 | take the rows' matrices, then matmul | 6.0 | 11.6 |
+| 8 | 2 | 4096 | 16 | gather_mm, sorted indices | 95.1 | 6.1 |
+| 8 | 2 | 4096 | 16 | gather_mm, the matrices on the left (matrix times vector) | 4.9 | – |
+| 8 | 2 | 4096 | 16 | matmul by all the adapters' matrices side by side, then the row's columns | 14.0 | – |
+| 8 | 2 | 4096 | 16 | take the rows' matrices, then matmul | 7.1 | 20.9 |
+| 8 | 2 | 4096 | 64 | gather_mm, sorted indices | 89.6 | 9.2 |
+| 8 | 2 | 4096 | 64 | gather_mm, the matrices on the left (matrix times vector) | 5.3 | – |
+| 8 | 2 | 4096 | 64 | matmul by all the adapters' matrices side by side, then the row's columns | 16.1 | – |
+| 8 | 2 | 4096 | 64 | take the rows' matrices, then matmul | 26.0 | 68.4 |
+| 8 | 2 | 12288 | 8 | gather_mm, sorted indices | 279.9 | 6.0 |
+| 8 | 2 | 12288 | 8 | gather_mm, the matrices on the left (matrix times vector) | 5.1 | – |
+| 8 | 2 | 12288 | 8 | matmul by all the adapters' matrices side by side, then the row's columns | 19.6 | – |
+| 8 | 2 | 12288 | 8 | take the rows' matrices, then matmul | 11.4 | 5.9 |
+| 8 | 2 | 12288 | 16 | gather_mm, sorted indices | 290.1 | 5.9 |
+| 8 | 2 | 12288 | 16 | gather_mm, the matrices on the left (matrix times vector) | 5.2 | – |
+| 8 | 2 | 12288 | 16 | matmul by all the adapters' matrices side by side, then the row's columns | 20.1 | – |
+| 8 | 2 | 12288 | 16 | take the rows' matrices, then matmul | 20.2 | 7.9 |
+| 8 | 2 | 12288 | 64 | gather_mm, sorted indices | 272.5 | 6.5 |
+| 8 | 2 | 12288 | 64 | gather_mm, the matrices on the left (matrix times vector) | 12.3 | – |
+| 8 | 2 | 12288 | 64 | matmul by all the adapters' matrices side by side, then the row's columns | 31.0 | – |
+| 8 | 2 | 12288 | 64 | take the rows' matrices, then matmul | 70.2 | 27.0 |
+| 8 | 8 | 4096 | 8 | gather_mm, sorted indices | 88.4 | 9.1 |
+| 8 | 8 | 4096 | 8 | gather_mm, the matrices on the left (matrix times vector) | 4.9 | – |
+| 8 | 8 | 4096 | 8 | matmul by all the adapters' matrices side by side, then the row's columns | 14.5 | – |
+| 8 | 8 | 4096 | 8 | take the rows' matrices, then matmul | 6.0 | 11.5 |
+| 8 | 8 | 4096 | 16 | gather_mm, sorted indices | 92.3 | 9.8 |
+| 8 | 8 | 4096 | 16 | gather_mm, the matrices on the left (matrix times vector) | 4.9 | – |
+| 8 | 8 | 4096 | 16 | matmul by all the adapters' matrices side by side, then the row's columns | 14.1 | – |
+| 8 | 8 | 4096 | 16 | take the rows' matrices, then matmul | 7.2 | 20.7 |
+| 8 | 8 | 4096 | 64 | gather_mm, sorted indices | 89.2 | 19.7 |
+| 8 | 8 | 4096 | 64 | gather_mm, the matrices on the left (matrix times vector) | 5.2 | – |
+| 8 | 8 | 4096 | 64 | matmul by all the adapters' matrices side by side, then the row's columns | 16.1 | – |
+| 8 | 8 | 4096 | 64 | take the rows' matrices, then matmul | 25.0 | 71.2 |
+| 8 | 8 | 12288 | 8 | gather_mm, sorted indices | 259.2 | 6.0 |
+| 8 | 8 | 12288 | 8 | gather_mm, the matrices on the left (matrix times vector) | 5.1 | – |
+| 8 | 8 | 12288 | 8 | matmul by all the adapters' matrices side by side, then the row's columns | 19.7 | – |
+| 8 | 8 | 12288 | 8 | take the rows' matrices, then matmul | 11.4 | 6.0 |
+| 8 | 8 | 12288 | 16 | gather_mm, sorted indices | 275.0 | 6.0 |
+| 8 | 8 | 12288 | 16 | gather_mm, the matrices on the left (matrix times vector) | 5.1 | – |
+| 8 | 8 | 12288 | 16 | matmul by all the adapters' matrices side by side, then the row's columns | 20.1 | – |
+| 8 | 8 | 12288 | 16 | take the rows' matrices, then matmul | 20.2 | 7.7 |
+| 8 | 8 | 12288 | 64 | gather_mm, sorted indices | 263.3 | 9.9 |
+| 8 | 8 | 12288 | 64 | gather_mm, the matrices on the left (matrix times vector) | 13.0 | – |
+| 8 | 8 | 12288 | 64 | matmul by all the adapters' matrices side by side, then the row's columns | 31.0 | – |
+| 8 | 8 | 12288 | 64 | take the rows' matrices, then matmul | 76.1 | 25.4 |
+| 8192 | 8 | 4096 | 16 | gather_mm, sorted indices | 436.6 | 711.8 |
+| 8192 | 8 | 4096 | 16 | gather_mm, the matrices on the left (matrix times vector) | 757.9 | – |
+| 8192 | 8 | 4096 | 16 | matmul by all the adapters' matrices side by side, then the row's columns | 567.6 | – |
+| 8192 | 8 | 4096 | 16 | take the rows' matrices, then matmul | – | – |
+| 8192 | 8 | 12288 | 16 | gather_mm, sorted indices | 1453.3 | 209.7 |
+| 8192 | 8 | 12288 | 16 | gather_mm, the matrices on the left (matrix times vector) | 2156.0 | – |
+| 8192 | 8 | 12288 | 16 | matmul by all the adapters' matrices side by side, then the row's columns | 1846.2 | – |
+| 8192 | 8 | 12288 | 16 | take the rows' matrices, then matmul | – | – |

@@ -1,0 +1,47 @@
+mlx 0.32.5; milliseconds for 248 layers one after another, 8 rows
+| inputs | rank | adapters in the rows | way | chain, ms | less the chain without, ms | per layer, us |
+|---:|---:|---:|---|---:|---:|---:|
+| 4096 | – | 0 | no low-rank part | 2.02 | – | – |
+| 4096 | 8 | 1 | plain `matmul` by one adapter's matrices | 10.95 | 8.94 | 36.0 |
+| 4096 | 8 | 1 | `gather_mm`, sorted indices | 75.51 | 73.50 | 296.4 |
+| 4096 | 8 | 1 | shrink with the matrices on the left, expand sorted | 8.88 | 6.87 | 27.7 |
+| 4096 | 8 | 2 | `gather_mm`, sorted indices | 74.61 | 72.59 | 292.7 |
+| 4096 | 8 | 2 | shrink with the matrices on the left, expand sorted | 8.76 | 6.75 | 27.2 |
+| 4096 | 8 | 8 | `gather_mm`, sorted indices | 71.23 | 69.21 | 279.1 |
+| 4096 | 8 | 8 | shrink with the matrices on the left, expand sorted | 9.11 | 7.09 | 28.6 |
+| 4096 | 16 | 1 | plain `matmul` by one adapter's matrices | 10.49 | 8.47 | 34.2 |
+| 4096 | 16 | 1 | `gather_mm`, sorted indices | 78.23 | 76.21 | 307.3 |
+| 4096 | 16 | 1 | shrink with the matrices on the left, expand sorted | 8.73 | 6.71 | 27.1 |
+| 4096 | 16 | 2 | `gather_mm`, sorted indices | 76.87 | 74.85 | 301.8 |
+| 4096 | 16 | 2 | shrink with the matrices on the left, expand sorted | 8.77 | 6.75 | 27.2 |
+| 4096 | 16 | 8 | `gather_mm`, sorted indices | 72.80 | 70.79 | 285.4 |
+| 4096 | 16 | 8 | shrink with the matrices on the left, expand sorted | 9.68 | 7.66 | 30.9 |
+| 4096 | 64 | 1 | plain `matmul` by one adapter's matrices | 12.27 | 10.25 | 41.3 |
+| 4096 | 64 | 1 | `gather_mm`, sorted indices | 75.06 | 73.04 | 294.5 |
+| 4096 | 64 | 1 | shrink with the matrices on the left, expand sorted | 9.39 | 7.37 | 29.7 |
+| 4096 | 64 | 2 | `gather_mm`, sorted indices | 73.43 | 71.42 | 288.0 |
+| 4096 | 64 | 2 | shrink with the matrices on the left, expand sorted | 9.36 | 7.35 | 29.6 |
+| 4096 | 64 | 8 | `gather_mm`, sorted indices | 70.41 | 68.40 | 275.8 |
+| 4096 | 64 | 8 | shrink with the matrices on the left, expand sorted | 10.65 | 8.63 | 34.8 |
+| 12288 | – | 0 | no low-rank part | 1.85 | – | – |
+| 12288 | 8 | 1 | plain `matmul` by one adapter's matrices | 15.06 | 13.21 | 53.3 |
+| 12288 | 8 | 1 | `gather_mm`, sorted indices | 219.74 | 217.89 | 878.6 |
+| 12288 | 8 | 1 | shrink with the matrices on the left, expand sorted | 15.55 | 13.70 | 55.3 |
+| 12288 | 8 | 2 | `gather_mm`, sorted indices | 216.06 | 214.21 | 863.7 |
+| 12288 | 8 | 2 | shrink with the matrices on the left, expand sorted | 15.43 | 13.59 | 54.8 |
+| 12288 | 8 | 8 | `gather_mm`, sorted indices | 201.67 | 199.83 | 805.8 |
+| 12288 | 8 | 8 | shrink with the matrices on the left, expand sorted | 16.66 | 14.82 | 59.7 |
+| 12288 | 16 | 1 | plain `matmul` by one adapter's matrices | 14.18 | 12.33 | 49.7 |
+| 12288 | 16 | 1 | `gather_mm`, sorted indices | 231.84 | 229.99 | 927.4 |
+| 12288 | 16 | 1 | shrink with the matrices on the left, expand sorted | 15.35 | 13.50 | 54.4 |
+| 12288 | 16 | 2 | `gather_mm`, sorted indices | 224.91 | 223.07 | 899.5 |
+| 12288 | 16 | 2 | shrink with the matrices on the left, expand sorted | 15.67 | 13.82 | 55.7 |
+| 12288 | 16 | 8 | `gather_mm`, sorted indices | 208.82 | 206.97 | 834.6 |
+| 12288 | 16 | 8 | shrink with the matrices on the left, expand sorted | 17.10 | 15.26 | 61.5 |
+| 12288 | 64 | 1 | plain `matmul` by one adapter's matrices | 20.15 | 18.30 | 73.8 |
+| 12288 | 64 | 1 | `gather_mm`, sorted indices | 217.16 | 215.31 | 868.2 |
+| 12288 | 64 | 1 | shrink with the matrices on the left, expand sorted | 16.12 | 14.27 | 57.6 |
+| 12288 | 64 | 2 | `gather_mm`, sorted indices | 210.52 | 208.68 | 841.4 |
+| 12288 | 64 | 2 | shrink with the matrices on the left, expand sorted | 16.63 | 14.79 | 59.6 |
+| 12288 | 64 | 8 | `gather_mm`, sorted indices | 202.80 | 200.95 | 810.3 |
+| 12288 | 64 | 8 | shrink with the matrices on the left, expand sorted | 22.38 | 20.54 | 82.8 |

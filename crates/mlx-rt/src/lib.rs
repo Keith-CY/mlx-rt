@@ -74,6 +74,9 @@
 //! For serving many sequences of a model at once: [`serve`] has a KV cache in blocks shared
 //! between sequences with a common prefix, and attention that reads it.
 //!
+//! For many fine-tunes of one model at the memory of one: [`lora`] keeps low-rank adapters (LoRA,
+//! DoRA) beside the weights, and every row of a batch uses its own, or none.
+//!
 //! For vision and audio encoders: the convolutions ([`conv2d`], [`conv3d`], [`conv_general`] and
 //! the transposed ones), [`nn`] for activations, normalizations, pooling and upsampling as
 //! functions, and [`fft`] for the Fourier transforms of an audio front end, [`fft::stft`] among
@@ -115,6 +118,7 @@ mod io;
 mod kernel;
 mod layers;
 pub mod linalg;
+pub mod lora;
 pub mod memory;
 pub mod metal;
 pub mod moe;

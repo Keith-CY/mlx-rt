@@ -1,0 +1,161 @@
+# The holds of the machine's GPU, with its load averages (1, 5 and 15 minutes). 2026-12-09: serve-base and serve-r16 at
+# 22:19 to 22:30 are before-1aab088-*.json (5a7240b); the hold at 23:55 is the earlier tests, gates and
+# gather_timing.txt (1aab088). 2026-12-10: d3dc608 and main at f4cce45; serve-<server>-<round> are
+# round-<round>-<server>.json (serve-main-3b is round-3-main-again.json, serve-unused8-3 round-3-unused8.json),
+# serve-mixed is mixed.json.
+2026-12-09 22:19:30 start serve-base load { 1.49 1.91 2.75 }
+2026-12-09 22:20:41 end serve-base
+2026-12-09 22:20:41 start serve-r16 load { 1.87 1.95 2.70 }
+2026-12-09 22:30:02 end serve-r16
+2026-12-09 23:55:49 tests at 1aab088 load { 4.47 6.73 7.12 }
+2026-12-09 23:58:00 tests end
+2026-12-09 23:58:00 gate public load { 7.99 8.21 7.72 }
+2026-12-09 23:58:07 gate lora load { 7.59 8.12 7.69 }
+2026-12-09 23:58:15 gate dora load { 7.20 8.02 7.66 }
+2026-12-09 23:58:25 gather_timing load { 6.62 7.87 7.61 }
+2026-12-09 23:58:34 end
+2026-12-10 10:42:57 tests at d3dc608 load { 5.89 6.16 5.44 }
+2026-12-10 10:45:12 tests end
+2026-12-10 10:45:12 gate public load { 14.14 10.35 7.29 }
+2026-12-10 10:45:20 gate lora load { 13.65 10.31 7.30 }
+2026-12-10 10:45:29 gate dora load { 12.24 10.12 7.27 }
+2026-12-10 10:45:40 chain_timing load { 11.19 9.97 7.24 }
+2026-12-10 10:46:10 hA done
+2026-12-10 10:56:12 start serve-main-1 load { 9.21 9.41 8.26 }
+2026-12-10 10:58:34 end serve-main-1
+2026-12-10 10:58:34 start serve-none-1 load { 10.26 9.73 8.56 }
+2026-12-10 11:00:55 end serve-none-1
+2026-12-10 11:00:55 start serve-unused-1 load { 7.85 9.17 8.52 }
+2026-12-10 11:03:17 end serve-unused-1
+2026-12-10 11:03:17 start serve-r16-1 load { 9.16 9.00 8.53 }
+2026-12-10 11:09:09 end serve-r16-1
+2026-12-10 11:09:09 start serve-base-1 load { 4.79 7.09 7.84 }
+2026-12-10 11:09:53 end serve-base-1
+2026-12-10 11:09:53 round 1 done
+2026-12-10 11:19:53 start serve-base-2 load { 1.99 2.95 5.05 }
+2026-12-10 11:20:37 end serve-base-2
+2026-12-10 11:20:37 start serve-r16-2 load { 2.01 2.86 4.91 }
+2026-12-10 11:26:28 end serve-r16-2
+2026-12-10 11:26:28 start serve-unused-2 load { 4.10 4.51 5.02 }
+2026-12-10 11:28:49 end serve-unused-2
+2026-12-10 11:28:49 start serve-none-2 load { 2.82 3.88 4.69 }
+2026-12-10 11:31:10 end serve-none-2
+2026-12-10 11:31:10 start serve-main-2 load { 2.60 3.37 4.35 }
+2026-12-10 11:33:31 end serve-main-2
+2026-12-10 11:33:31 round 2 done
+2026-12-10 11:43:41 start serve-r8-1 load { 1.93 2.03 2.86 }
+2026-12-10 11:49:27 end serve-r8-1
+2026-12-10 11:49:27 start serve-r64-1 load { 2.04 2.00 2.56 }
+2026-12-10 11:55:18 end serve-r64-1
+2026-12-10 11:55:18 hD done
+2026-12-10 12:05:18 start serve-main-3 load { 2.37 2.32 2.43 }
+2026-12-10 12:05:50 end serve-main-3
+2026-12-10 12:05:50 start serve-none-3 load { 2.07 2.25 2.40 }
+2026-12-10 12:06:23 end serve-none-3
+2026-12-10 12:06:23 start serve-unused8-3 load { 2.18 2.26 2.39 }
+2026-12-10 12:06:55 end serve-unused8-3
+2026-12-10 12:06:55 start serve-main-3b load { 2.47 2.33 2.42 }
+2026-12-10 12:07:28 end serve-main-3b
+2026-12-10 12:07:28 start mlx-lm-none load { 2.81 2.43 2.44 }
+2026-12-10 12:09:17 end mlx-lm-none
+2026-12-10 12:09:17 start mlx-lm-r16 load { 2.61 2.46 2.45 }
+2026-12-10 12:11:40 end mlx-lm-r16
+2026-12-10 12:11:40 start serve-mixed load { 2.68 2.66 2.54 }
+2026-12-10 12:20:48 end serve-mixed
+2026-12-10 12:20:48 hE done
+2026-12-10 12:30:48 start serve-r64-2 load { 1.63 2.08 2.24 }
+2026-12-10 12:36:38 end serve-r64-2
+2026-12-10 12:36:38 start serve-r8-2 load { 1.83 1.89 2.10 }
+2026-12-10 12:42:25 end serve-r8-2
+2026-12-10 12:42:25 hF done
+# 2026-12-10, from 12:58: the matrix-vector products for decoding steps (this change). chain_<part> is chain_timing.py --part <part>; the hold at 12:58 ran an earlier version of the tool, without the windows and the compiled `where` (chain_mixed.txt, chain_none.txt and chain_check.txt of that hold are replaced by those of the next).
+2026-12-10 12:58:08 chain_check load { 2.15 2.72 2.49 }
+2026-12-10 12:58:09 chain_decode load { 2.15 2.72 2.49 }
+2026-12-10 12:58:42 chain_none load { 2.41 2.72 2.50 }
+2026-12-10 12:58:51 chain_mixed load { 2.21 2.67 2.48 }
+2026-12-10 12:59:03 hold1 done load { 2.33 2.67 2.49 }
+2026-12-10 13:09:16 chain_check load { 2.64 3.07 3.00 }
+2026-12-10 13:09:16 chain_mixed load { 2.64 3.07 3.00 }
+2026-12-10 13:09:28 chain_none load { 2.76 3.08 3.01 }
+2026-12-10 13:09:38 chain_rows load { 2.57 3.03 2.99 }
+2026-12-10 13:12:39 hold2 done load { 1.89 2.51 2.78 }
+# From 13:24: the server with the gathered products. vectors/<prefix>-<server>.json: the hold at 13:35 is variant-1a-* (the limit at 32 rows),
+# 14:00 variant-* (after1 the limit at 32, after2 the sequences gathered, after3 those with the limit at 64), 14:24 to 15:24 round-1-*.
+2026-12-10 13:24:14 tests at fd9fcc3 load { 5.03 6.03 4.68 }
+2026-12-10 13:25:38 tests end
+2026-12-10 13:35:59 start main-base-1a load { 12.80 7.50 5.90 }
+2026-12-10 13:36:47 start after-r16-1a load { 8.94 7.37 5.94 }
+2026-12-10 13:40:20 start before-r16-1a load { 8.09 8.31 6.63 }
+2026-12-10 13:42:46 start after-mixed-1a load { 2.49 5.83 5.88 }
+2026-12-10 13:46:20 start before-mixed-1a load { 2.15 3.85 4.99 }
+2026-12-10 13:49:59 hold done
+2026-12-10 14:00:18 tests with the sequences gathered load { 15.34 12.32 8.35 }
+2026-12-10 14:01:34 start after2-r16 load { 14.70 13.20 9.04 }
+2026-12-10 14:05:09 start after3-r16 load { 2.41 7.44 7.46 }
+2026-12-10 14:08:40 start before-r16 load { 2.05 4.66 6.24 }
+2026-12-10 14:11:03 start after1-r16 load { 2.48 3.76 5.62 }
+2026-12-10 14:14:33 hold done
+2026-12-10 14:24:42 tests at a5879a2 load { 8.61 7.38 6.47 }
+2026-12-10 14:26:11 start main-base-1 load { 13.34 10.04 7.63 }
+2026-12-10 14:26:55 start after-r16-1 load { 13.26 10.32 7.85 }
+2026-12-10 14:30:23 start before-r16-1 load { 10.03 10.09 8.28 }
+2026-12-10 14:32:48 start after-mixed-1 load { 6.79 8.69 7.98 }
+2026-12-10 14:36:24 start before-mixed-1 load { 7.83 8.06 7.82 }
+2026-12-10 14:40:07 hold done
+2026-12-10 14:50:16 start after-r8-1 load { 2.33 3.09 4.97 }
+2026-12-10 14:53:43 start before-r8-1 load { 10.82 6.66 6.04 }
+2026-12-10 14:56:06 start main-1 load { 6.74 7.15 6.38 }
+2026-12-10 14:58:28 start after-none-1 load { 8.64 8.14 6.92 }
+2026-12-10 15:00:49 start after-unused-1 load { 7.51 8.17 7.13 }
+2026-12-10 15:03:12 hold done
+2026-12-10 15:13:25 start after-r64-1 load { 9.12 8.61 8.07 }
+2026-12-10 15:17:05 start before-r64-1 load { 8.61 8.74 8.23 }
+2026-12-10 15:19:33 start main-w8-1 load { 4.25 7.04 7.63 }
+2026-12-10 15:20:19 start after-w8-1 load { 6.03 7.04 7.59 }
+2026-12-10 15:22:56 start before-w8-1 load { 14.82 10.56 8.93 }
+2026-12-10 15:24:39 hold done
+# From 20:15: the merged head (474dc8e) beside main at 0c45583 and 4ae400b. <server>-<round> is vectors/round-<round>-<server>.json; chain_rows_64 is
+# chain_rows_64.txt; gate <adapter> is vectors/gate-<adapter>.json; rounds 4 and 5 are workloads 1 and 3 again (the last hold of round 3 ran beside other load).
+2026-12-10 20:15:34 start before-w8-2 load { 2.10 2.19 2.19 }
+2026-12-10 20:17:17 start after-w8-2 load { 1.63 2.14 2.18 }
+2026-12-10 20:19:52 start main-w8-2 load { 1.93 2.09 2.15 }
+2026-12-10 20:20:38 start before-r64-2 load { 2.12 2.07 2.14 }
+2026-12-10 20:23:05 start after-r64-2 load { 1.80 2.06 2.12 }
+2026-12-10 20:26:44 hold done
+2026-12-10 20:26:44 chain_rows_64 load { 2.10 2.09 2.11 }
+2026-12-10 21:31:49 start main-base-3 load { 2.12 1.84 1.84 }
+2026-12-10 21:32:33 start after-r16-3 load { 2.48 2.00 1.90 }
+2026-12-10 21:35:58 start after-mixed-3 load { 2.30 1.96 1.88 }
+2026-12-10 21:39:31 start after-r64-3 load { 1.80 1.98 1.91 }
+2026-12-10 21:43:10 start main-w8-3 load { 2.13 2.15 2.00 }
+2026-12-10 21:43:55 start after-w8-3 load { 1.81 2.05 1.97 }
+2026-12-10 21:46:29 hold done
+2026-12-10 22:03:55 tests of the workspace, merged load { 1.90 2.02 2.07 }
+2026-12-10 22:31:29 start after-unused-2 load { 1.35 1.70 2.23 }
+2026-12-10 22:33:52 start after-none-2 load { 1.62 1.67 2.13 }
+2026-12-10 22:36:13 start main-2 load { 1.94 1.70 2.07 }
+2026-12-10 22:38:35 start before-r8-2 load { 9.96 4.43 3.06 }
+2026-12-10 22:40:58 start after-r8-2 load { 8.63 6.35 4.06 }
+2026-12-10 22:44:26 hold done
+2026-12-10 23:02:08 start before-mixed-2 load { 6.93 7.01 6.81 }
+2026-12-10 23:05:49 start after-mixed-2 load { 3.16 5.67 6.32 }
+2026-12-10 23:09:21 start before-r16-2 load { 3.11 4.42 5.63 }
+2026-12-10 23:11:46 start after-r16-2 load { 1.98 3.49 5.06 }
+2026-12-10 23:15:10 start main-base-2 load { 2.76 3.21 4.60 }
+2026-12-10 23:15:54 hold done
+2026-12-10 23:28:19 start after-r8-3 load { 10.71 7.64 5.85 }
+2026-12-10 23:31:47 start main-3 load { 18.38 13.47 8.77 }
+2026-12-10 23:34:09 start after-none-3 load { 32.05 21.14 12.57 }
+2026-12-10 23:36:31 start after-unused-3 load { 15.42 18.55 12.84 }
+2026-12-10 23:39:01 hold done
+2026-12-10 23:39:02 gate public load { 11.49 14.89 12.21 }
+2026-12-10 23:39:09 gate lora load { 13.21 15.13 12.32 }
+2026-12-10 23:39:19 gate dora load { 13.17 15.06 12.33 }
+2026-12-10 23:57:41 start after-none-4 load { 5.06 9.68 10.29 }
+2026-12-11 00:00:09 start main-4 load { 4.38 7.45 9.27 }
+2026-12-11 00:02:38 start after-unused-4 load { 6.58 7.03 8.79 }
+2026-12-11 00:05:08 hold done
+2026-12-11 00:20:58 start main-5 load { 3.34 3.24 5.14 }
+2026-12-11 00:23:19 start after-unused-5 load { 2.11 2.91 4.72 }
+2026-12-11 00:25:42 start after-none-5 load { 1.97 2.47 4.25 }
+2026-12-11 00:28:03 hold done
