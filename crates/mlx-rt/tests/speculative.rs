@@ -690,8 +690,10 @@ fn adaptive_speculation_asks_where_proposals_pay() {
                 Pattern::All => assert!(stats.proposed > 60 && stats.accepted == stats.proposed, "{kind:?}: {stats:?}"),
                 // asked at first for 3, then for 3 again after 16 and 48 steps; and the first
                 // request a few more times while the steps with proposals are timed (the first
-                // time at a number of rows is not used). Asked every step, it would be 12 a step.
-                Pattern::Wrong => assert!(stats.proposed <= 60 && stats.accepted == 0, "{kind:?}: {stats:?}"),
+                // time at a number of rows is not used). The times are measured ones: on a
+                // busy machine a slow plain step makes proposals look worth more, and 71 were
+                // seen where 60 was the bound. Asked every step, it would be 12 a step, 2880.
+                Pattern::Wrong => assert!(stats.proposed <= 120 && stats.accepted == 0, "{kind:?}: {stats:?}"),
                 Pattern::Mixed(_) => {}
             }
         }
