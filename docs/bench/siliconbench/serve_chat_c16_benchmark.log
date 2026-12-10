@@ -1,0 +1,13 @@
+Framework: serve
+Model: Qwen3.5-9B-4bit
+Endpoint: http://localhost:50908
+
+--- Concurrency: 16 ---
+  Warming up (3 requests)...
+  Running 100 requests at concurrency 16...
+  ⚠ WARNING: 17/100 requests had server completion_tokens diverging >5% from SSE chunk count (avg ratio 1.32x): the framework bundles multiple tokens per SSE delta. throughput_avg_tps and itl_avg_ms use the server token count and are unaffected; itl_p50_ms is still chunk-derived and is NOT comparable against a non-bundling framework.
+  TTFT avg: 2803.4ms | Throughput avg: 7.3 tok/s | Output: 93.4 tok/s | ITL avg: 137.0ms | Wall: 95.4s
+
+Total benchmark duration: 101.3s
+Results saved to: res/serve_chat_c16.json
+Outputs saved to: res/serve_chat_c16_outputs.jsonl (100 records)
