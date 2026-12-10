@@ -904,8 +904,10 @@ impl PagedCache {
         self.blocks.oldest_cached(count)
     }
 
-    /// Makes the pools `blocks` blocks long, copying what they hold: done between steps, as it
-    /// puts a second copy of the pools in memory while it runs.
+    /// Makes the pools `blocks` blocks long, copying what they hold, one array at a time: each
+    /// copy is made at once, and the array it copies goes, so that no more than one array is
+    /// there twice, where copies left to the next step would all be made in it beside the arrays
+    /// they copy.
     pub fn grow(&mut self, blocks: u32) -> Result<()> {
         let before = self.capacity();
         if blocks <= before {
@@ -918,6 +920,7 @@ impl PagedCache {
                 shape[0] = extra;
                 let dtype = array.dtype().ok_or_else(|| Error::new("a pool without an element type"))?;
                 *array = concatenate(&[array, &Array::zeros(&shape, dtype)?], 0)?;
+                array.eval()?;
             }
         }
         self.blocks.grow(blocks);
@@ -928,7 +931,8 @@ impl PagedCache {
     /// `blocks` or more to free numbers below it, and copying what is left into new pools so that
     /// the old ones' memory goes. Returns the moves, `(from, to)`, for the block tables of the
     /// sequences that hold them. An error, and nothing changes, when more than `blocks` blocks are
-    /// in use. Done between steps: it puts a copy of what stays next to the pools while it runs.
+    /// in use. Done between steps, one array at a time as [`Self::grow`]: a copy of what stays of
+    /// an array is next to it while it runs.
     pub fn shrink(&mut self, blocks: u32) -> Result<Vec<(u32, u32)>> {
         if blocks == 0 || blocks >= self.capacity() {
             return Ok(Vec::new());
@@ -952,6 +956,7 @@ impl PagedCache {
                 }
                 // a gather: a new buffer of what stays, not a view of the old one
                 *array = array.take(&keep, 0)?;
+                array.eval()?;
             }
         }
         Ok(moves)
@@ -1150,7 +1155,6 @@ impl PagedCache {
     pub fn take_kept(&mut self) -> Result<Vec<(u32, usize, Vec<Array>)>> {
         let mut kept = std::mem::take(&mut self.kept);
         kept.sort_by_key(|k| (k.slot, k.at, k.layer));
-        let first = Array::from_i32(&[0], &[1])?;
         let mut states = Vec::new();
         for group in kept.chunk_by(|a, b| (a.slot, a.at) == (b.slot, b.at)) {
             let mut arrays = Vec::new();
@@ -1161,8 +1165,7 @@ impl PagedCache {
                     return Err(Error::new(format!("a state kept without the one of layer {layer}")));
                 };
                 for (array, shape) in k.arrays.iter().zip(&pool.shapes) {
-                    // a gather: a buffer of its own, not a view that keeps the step's array
-                    arrays.push(array.take(&first, 0)?.reshape(shape)?);
+                    arrays.push(array.reshape(shape)?);
                 }
             }
             states.push((group[0].slot, group[0].at, arrays));
@@ -1721,7 +1724,10 @@ impl CacheView<'_> {
     /// Keeps the state of layer `layer` for span `span` after `after` of its tokens, one of the
     /// span's [`Span::keep`]: one array per entry of the layer's shapes, `[1, ...shape]`, as a row
     /// of what [`CacheView::set_state`] takes. The batcher takes it as a snapshot of the sequence
-    /// there ([`PagedCache::take_kept`]).
+    /// there ([`PagedCache::take_kept`]) as it is given: a view of one row of a larger array would
+    /// hold all of it. A model gives each in buffers of its own, made as the part of the step that
+    /// ends there does and best read by the rest of the step, so that they are not left to the
+    /// step's end with the larger array held until then.
     pub fn keep_state(&mut self, layer: usize, span: usize, after: usize, states: Vec<Array>) -> Result<()> {
         let Some(Pool::State(pool)) = self.cache.pools.get(layer) else {
             return Err(Error::new(format!("layer {layer} has no state")));

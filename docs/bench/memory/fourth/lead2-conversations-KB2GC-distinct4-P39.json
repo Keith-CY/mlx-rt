@@ -1,0 +1,215 @@
+{
+ "version": "mlx-rt 6a839bd, MACOSX_DEPLOYMENT_TARGET=26.2, size profile",
+ "machine": "Apple M6 32 GB, macOS 27.0.1",
+ "command": "{root}/target/size/mlx-rt-serve --model {model} --port {port} --prefix-cache 0.39",
+ "conversations": 4,
+ "kind": "distinct",
+ "summary": {
+  "turn 1": {
+   "ttft_ms_median": 1954.4499999999998,
+   "resumed": 0,
+   "cached_tokens": 0,
+   "prompt_tokens": 8484
+  },
+  "turn 2": {
+   "ttft_ms_median": 2064.95,
+   "resumed": 0,
+   "cached_tokens": 0,
+   "prompt_tokens": 8904
+  },
+  "turn 3": {
+   "ttft_ms_median": 2189.45,
+   "resumed": 0,
+   "cached_tokens": 0,
+   "prompt_tokens": 9324
+  },
+  "turn 4": {
+   "ttft_ms_median": 2325.05,
+   "resumed": 0,
+   "cached_tokens": 0,
+   "prompt_tokens": 9744
+  }
+ },
+ "turns": [
+  {
+   "conversation": 0,
+   "turn": 1,
+   "prompt_tokens": 2121,
+   "cached_tokens": 0,
+   "completion_tokens": 32,
+   "ttft_ms": 1882.8,
+   "error": null
+  },
+  {
+   "conversation": 1,
+   "turn": 1,
+   "prompt_tokens": 2121,
+   "cached_tokens": 0,
+   "completion_tokens": 32,
+   "ttft_ms": 1949.6,
+   "error": null
+  },
+  {
+   "conversation": 2,
+   "turn": 1,
+   "prompt_tokens": 2121,
+   "cached_tokens": 0,
+   "completion_tokens": 32,
+   "ttft_ms": 1959.3,
+   "error": null
+  },
+  {
+   "conversation": 3,
+   "turn": 1,
+   "prompt_tokens": 2121,
+   "cached_tokens": 0,
+   "completion_tokens": 32,
+   "ttft_ms": 1962.5,
+   "error": null
+  },
+  {
+   "conversation": 0,
+   "turn": 2,
+   "prompt_tokens": 2226,
+   "cached_tokens": 0,
+   "completion_tokens": 32,
+   "ttft_ms": 2057.2,
+   "error": null
+  },
+  {
+   "conversation": 1,
+   "turn": 2,
+   "prompt_tokens": 2226,
+   "cached_tokens": 0,
+   "completion_tokens": 32,
+   "ttft_ms": 2066.0,
+   "error": null
+  },
+  {
+   "conversation": 2,
+   "turn": 2,
+   "prompt_tokens": 2226,
+   "cached_tokens": 0,
+   "completion_tokens": 32,
+   "ttft_ms": 2063.9,
+   "error": null
+  },
+  {
+   "conversation": 3,
+   "turn": 2,
+   "prompt_tokens": 2226,
+   "cached_tokens": 0,
+   "completion_tokens": 32,
+   "ttft_ms": 2066.3,
+   "error": null
+  },
+  {
+   "conversation": 0,
+   "turn": 3,
+   "prompt_tokens": 2331,
+   "cached_tokens": 0,
+   "completion_tokens": 32,
+   "ttft_ms": 2186.2,
+   "error": null
+  },
+  {
+   "conversation": 1,
+   "turn": 3,
+   "prompt_tokens": 2331,
+   "cached_tokens": 0,
+   "completion_tokens": 32,
+   "ttft_ms": 2195.9,
+   "error": null
+  },
+  {
+   "conversation": 2,
+   "turn": 3,
+   "prompt_tokens": 2331,
+   "cached_tokens": 0,
+   "completion_tokens": 32,
+   "ttft_ms": 2192.7,
+   "error": null
+  },
+  {
+   "conversation": 3,
+   "turn": 3,
+   "prompt_tokens": 2331,
+   "cached_tokens": 0,
+   "completion_tokens": 32,
+   "ttft_ms": 2183.5,
+   "error": null
+  },
+  {
+   "conversation": 0,
+   "turn": 4,
+   "prompt_tokens": 2436,
+   "cached_tokens": 0,
+   "completion_tokens": 32,
+   "ttft_ms": 2324.8,
+   "error": null
+  },
+  {
+   "conversation": 1,
+   "turn": 4,
+   "prompt_tokens": 2436,
+   "cached_tokens": 0,
+   "completion_tokens": 32,
+   "ttft_ms": 2325.3,
+   "error": null
+  },
+  {
+   "conversation": 2,
+   "turn": 4,
+   "prompt_tokens": 2436,
+   "cached_tokens": 0,
+   "completion_tokens": 32,
+   "ttft_ms": 2327.3,
+   "error": null
+  },
+  {
+   "conversation": 3,
+   "turn": 4,
+   "prompt_tokens": 2436,
+   "cached_tokens": 0,
+   "completion_tokens": 32,
+   "ttft_ms": 2306.9,
+   "error": null
+  }
+ ],
+ "stats": {
+  "block_size": 32,
+  "blocks": 256,
+  "budget_bytes": 26800603136,
+  "budget_held_bytes": 5622635056,
+  "cached_blocks": 31,
+  "cached_tokens": 0,
+  "decode_step_bytes": 6546316,
+  "disk_bytes": null,
+  "disk_files": null,
+  "disk_read_bytes": null,
+  "fitted_steps": 0,
+  "held_blocks": 78,
+  "lone_step_bytes": 740688568,
+  "mlx_active_bytes": 5713101312,
+  "mlx_cache_bytes": 18185440,
+  "mlx_cache_limit_bytes": 16777216,
+  "mlx_peak_bytes": 6477225192,
+  "pool_bytes": 321126400,
+  "preempted": 0,
+  "prompt_step_bytes": 137043032,
+  "prompt_token_bytes": 720514,
+  "restored_blocks": 0,
+  "running": 1,
+  "snapshot_bytes": 368836608,
+  "snapshots": 7,
+  "spill_micros": 0,
+  "spill_micros_max": 0,
+  "spilled_blocks": 0,
+  "spilled_snapshots": 0,
+  "spilling_bytes": 0,
+  "step_bytes": 740688568,
+  "steps": 571,
+  "unspilled": 0,
+  "waiting": 0
+ }
+}

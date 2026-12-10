@@ -1,0 +1,47 @@
+{
+ "version": {
+  "main": "mlx-rt a11ec8b, MACOSX_DEPLOYMENT_TARGET=26.2, size profile",
+  "KB2GCS": "mlx-rt 548b895, MACOSX_DEPLOYMENT_TARGET=26.2, size profile"
+ },
+ "machine": "Apple M6 32 GB, macOS 27.0.1",
+ "model": "mlx-community/Qwen3.5-9B-4bit",
+ "servers": [
+  "main",
+  "KB2GCS"
+ ],
+ "answers": {
+  "main": [
+   "The sky appears blue primarily due to a phenomenon called **Rayleigh scattering**.\n\nHere is how it works:\n\n1.  **Sunlight Composition**: Sun",
+   "The tide rolls in with silver grace,\nA shifting mask upon the face\nOf endless blue and shifting gray,\nThat steals the breath and takes the day",
+   "To calculate $17 \\times 23$, we can use the **distributive property** of multiplication. This method breaks down one of the numbers"
+  ],
+  "KB2GCS": [
+   "The sky appears blue primarily due to a phenomenon called **Rayleigh scattering**.\n\nHere is how it works:\n\n1.  **Sunlight Composition**: Sun",
+   "The tide rolls in with silver grace,\nA shifting mask upon the face\nOf endless blue and shifting gray,\nThat steals the breath and takes the day",
+   "To calculate $17 \\times 23$, we can use the **distributive property** of multiplication. This method breaks down one of the numbers"
+  ]
+ },
+ "prompt_tokens": {
+  "main": [
+   18,
+   20,
+   27
+  ],
+  "KB2GCS": [
+   18,
+   20,
+   27
+  ]
+ },
+ "equal": {
+  "main": true,
+  "KB2GCS": true
+ },
+ "parted": {
+  "KB2GCS": [
+   null,
+   null,
+   null
+  ]
+ }
+}

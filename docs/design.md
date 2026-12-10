@@ -1579,7 +1579,25 @@ arguments, and writing files to memory and as `.npz`.
     The system's memory pressure (`DISPATCH_SOURCE_TYPE_MEMORYPRESSURE`, a public API that needs
     no privilege) lowers the budget's limit: on a warning, cached blocks go down to the low-water
     mark; on critical, `Background` sequences are preempted too. MLX's own limits stay what they
-    are, one for the process (milestone 3).
+    are, one for the process (milestone 3). MLX's cache of free buffers is outside the budget;
+    `fit_mlx_cache` bounds it by what the batcher's steps take, measured by MLX's peak, per kind
+    of step (decoding only, reading prompts, a prompt read alone): before each step the limit is
+    the most a step of its kind or a smaller one has taken, so that between the steps that read
+    prompts the cache keeps what decoding takes, not what the largest lone step took. A step
+    that keeps snapshots of the state lets go first of what keeping them lets go of after it:
+    the snapshot of generated tokens that each one replaces, and what the snapshot and prefix
+    cache limits give back with the new ones counted. In a decoding step built on the tokens of
+    the step before, those at block ends are taken once that step has been read, so that an
+    answer that stopped there keeps the snapshot before. A model that keeps states inside a
+    piece gives each row's own copy, made where its recurrence reaches the place kept: MLX runs
+    the operations that nothing else reads last, so a copy taken at the end of the step would
+    hold every layer's state at that place for the whole batch through the step. A step that
+    runs no model is not measured: an idle batcher's copy of the pools made smaller would
+    otherwise count as a decoding step. The pools grow and shrink one array at a time, each copy
+    evaluated before the next is made, so that the old and new pools are not both held whole.
+    With no step in flight, what a step kept is read once MLX has let go of what its work used
+    (`synchronize`): Metal reports the work complete on a thread of its own, and until then its
+    buffers count as active, so that the step would seem to keep them.
   - **Disk tier, optional.** Given a directory, named blocks that leave memory are written there
     rather than dropped, and found there by name: on every way out of memory (taken by an
     allocation, given back for the prefix-cache limit, the snapshot limit or the budget, or
@@ -1672,7 +1690,9 @@ arguments, and writing files to memory and as `.npz`.
   kernel as fast as MLX's attention on a contiguous cache (the target: within 5 % for one
   sequence)? Does `scatter` into a pool held once really stay in place inside a `Compiled` step?
   How often should hybrid models snapshot state, given that a snapshot of a 9B hybrid model's
-  recurrent layers is on the order of tens of MB per sequence (to be measured)? Quantized KV: does a dequantizing kernel keep decode at
+  recurrent layers is on the order of tens of MB per sequence (measured in the fourth memory
+  pass: 50 MiB for Qwen3.5-9B, where the keys and values of the 512 tokens between two snapshots
+  are 16 MiB, so that the snapshots are most of what the prefix cache keeps)? Quantized KV: does a dequantizing kernel keep decode at
   the same speed while halving the cache? (Answered in 9b: yes within 1 %, in 8 bits and in 4;
   what 4 bits cost is in the answers, not in the speed.)
 - Tests. CI, on the small model of the repository made to implement `BatchModel` and on a
@@ -2922,6 +2942,29 @@ arguments, and writing files to memory and as `.npz`.
     (`--prompt-share shortest`) the average is 35.7 s and the median 7.8 s, but the longest prompts
     wait behind the short ones that keep arriving: 236.1 s at the 99th percentile and one request
     past the script's limit of 300 s. A share that also bounds a prompt's wait was not tried.
+  - Peak memory, fourth pass (`docs/bench.md`, "Peak memory, fourth pass"), on the first
+    machine, main and the branch in turns in the same holds, six rounds. At 8 clients main's
+    peak was in a step that read the eight prompts and kept snapshots of the state inside its
+    piece: the batcher copied each row's state out of the batch's with gathers that nothing in
+    the step read, which MLX evaluates last, so every gated delta layer's state at that place
+    stayed to the end of the step (about 0.37 GiB), in some runs and not others with where the
+    steps cut the prompts. The copies are now made where each part of the recurrence ends; MLX's
+    cache is sized by the kind of step (decoding only, reading prompts, a prompt read alone);
+    a step that keeps snapshots makes room for them first; and a step that runs no model is not
+    measured. The peak at 8 clients is 6.68 to 6.83 GiB after workloads 1 and 2 where main's is
+    7.16 to 7.40, and 6.56 to 6.68 GiB in a server of its own where main's is 7.00 to 7.29, with
+    the same rates and the same answers: 1.15 to 1.18 and 1.13 to 1.16 times the Swift server's
+    5.77 and 5.79, still missed. (Workload 2's short requests, which it sends at the end of a
+    step, start a step later more often than with main; sent at any point of a step, their first
+    token is main's.) Without the snapshots the prefix cache keeps, what is left (the weights, the eight
+    sequences' pools, the step and what is outside MLX) is 5.94 GiB, 1.03 times: the rest is the
+    prefix cache's 0.78 GiB, a 32nd of the budget, mostly snapshots of 50 MiB. A smaller share
+    lowers the peak and slows turn 4 (154 and 370 ms at 0.39 and 0.2 GiB, against 123), and
+    snapshots at the end of prompts only lose a shared system text's reuse; neither is a
+    default. Second machine: bounded at 2 GiB where a 32nd of the budget is 7.0 GiB, the
+    prefix cache lowers the peak at 8 clients by 1.66 GiB with the same rates and turn 4, and
+    sixteen conversations of their own resume nothing at either, bounded by the pool's free
+    blocks; a default share bounded at 2 GiB is proposed, not made.
   - Not done: a check of the text model that holds on both machines. (Workload 5 on the second
     machine against the Swift server with the tower's norms and against mlx-vlm, not done
     before, is in the item above.)
