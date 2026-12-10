@@ -1,14 +1,12 @@
-# The holds of the machine's GPU, with its load averages (1, 5, 15 minutes). serve-base and serve-r16 at 22:19 to 22:30 are
-# before-1aab088-*.json (5a7240b); serve-r8 and serve-r64 at 23:10 to 23:21 are round-1-r8.json and round-1-r64.json;
-# serve-<server>-<round> are round-<round>-<server>.json.
+# The holds of the machine's GPU, with its load averages (1, 5 and 15 minutes). 2026-12-09: serve-base and serve-r16 at
+# 22:19 to 22:30 are before-1aab088-*.json (5a7240b); the hold at 23:55 is the earlier tests, gates and
+# gather_timing.txt (1aab088). 2026-12-10: d3dc608 and main at f4cce45; serve-<server>-<round> are
+# round-<round>-<server>.json (serve-main-3b is round-3-main-again.json, serve-unused8-3 round-3-unused8.json),
+# serve-mixed is mixed.json.
 2026-12-09 22:19:30 start serve-base load { 1.49 1.91 2.75 }
 2026-12-09 22:20:41 end serve-base
 2026-12-09 22:20:41 start serve-r16 load { 1.87 1.95 2.70 }
 2026-12-09 22:30:02 end serve-r16
-2026-12-09 23:10:01 start serve-r8 load { 1.66 1.84 1.94 }
-2026-12-09 23:15:47 end serve-r8
-2026-12-09 23:15:47 start serve-r64 load { 2.88 2.53 2.22 }
-2026-12-09 23:21:42 end serve-r64
 2026-12-09 23:55:49 tests at 1aab088 load { 4.47 6.73 7.12 }
 2026-12-09 23:58:00 tests end
 2026-12-09 23:58:00 gate public load { 7.99 8.21 7.72 }
@@ -16,31 +14,57 @@
 2026-12-09 23:58:15 gate dora load { 7.20 8.02 7.66 }
 2026-12-09 23:58:25 gather_timing load { 6.62 7.87 7.61 }
 2026-12-09 23:58:34 end
-2026-12-10 00:21:24 start serve-main-1 load { 1.82 3.00 4.44 }
-2026-12-10 00:23:48 end serve-main-1
-2026-12-10 00:23:48 start serve-none-1 load { 1.62 2.55 4.04 }
-2026-12-10 00:26:10 end serve-none-1
-2026-12-10 00:26:10 start serve-unused-1 load { 2.75 2.67 3.86 }
-2026-12-10 00:28:32 end serve-unused-1
-2026-12-10 00:28:32 start serve-r16-1 load { 3.50 2.85 3.73 }
-2026-12-10 00:34:22 end serve-r16-1
-2026-12-10 00:34:22 start serve-base-1 load { 2.60 2.69 3.35 }
-2026-12-10 00:35:06 end serve-base-1
-2026-12-10 00:35:06 round 1 done
-2026-12-10 01:30:19 skipped: 2 min would reach 01:30-05:30
-2026-12-10 01:30:19 skipped: 7 min would reach 01:30-05:30
-2026-12-10 01:30:19 skipped: 3 min would reach 01:30-05:30
-2026-12-10 01:30:19 skipped: 3 min would reach 01:30-05:30
-2026-12-10 01:30:19 skipped: 3 min would reach 01:30-05:30
-2026-12-10 01:30:19 round 2 done
-2026-12-10 09:19:15 start serve-base-2 load { 2.36 2.18 2.12 }
-2026-12-10 09:19:59 end serve-base-2
-2026-12-10 09:19:59 start serve-r16-2 load { 2.59 2.27 2.16 }
-2026-12-10 09:25:51 end serve-r16-2
-2026-12-10 09:25:51 start serve-unused-2 load { 2.49 2.13 2.09 }
-2026-12-10 09:28:12 end serve-unused-2
-2026-12-10 09:28:12 start serve-none-2 load { 1.80 1.97 2.03 }
-2026-12-10 09:30:33 end serve-none-2
-2026-12-10 09:30:33 start serve-main-2 load { 2.44 2.05 2.04 }
-2026-12-10 09:32:54 end serve-main-2
-2026-12-10 09:32:54 round 2 done
+2026-12-10 10:42:57 tests at d3dc608 load { 5.89 6.16 5.44 }
+2026-12-10 10:45:12 tests end
+2026-12-10 10:45:12 gate public load { 14.14 10.35 7.29 }
+2026-12-10 10:45:20 gate lora load { 13.65 10.31 7.30 }
+2026-12-10 10:45:29 gate dora load { 12.24 10.12 7.27 }
+2026-12-10 10:45:40 chain_timing load { 11.19 9.97 7.24 }
+2026-12-10 10:46:10 hA done
+2026-12-10 10:56:12 start serve-main-1 load { 9.21 9.41 8.26 }
+2026-12-10 10:58:34 end serve-main-1
+2026-12-10 10:58:34 start serve-none-1 load { 10.26 9.73 8.56 }
+2026-12-10 11:00:55 end serve-none-1
+2026-12-10 11:00:55 start serve-unused-1 load { 7.85 9.17 8.52 }
+2026-12-10 11:03:17 end serve-unused-1
+2026-12-10 11:03:17 start serve-r16-1 load { 9.16 9.00 8.53 }
+2026-12-10 11:09:09 end serve-r16-1
+2026-12-10 11:09:09 start serve-base-1 load { 4.79 7.09 7.84 }
+2026-12-10 11:09:53 end serve-base-1
+2026-12-10 11:09:53 round 1 done
+2026-12-10 11:19:53 start serve-base-2 load { 1.99 2.95 5.05 }
+2026-12-10 11:20:37 end serve-base-2
+2026-12-10 11:20:37 start serve-r16-2 load { 2.01 2.86 4.91 }
+2026-12-10 11:26:28 end serve-r16-2
+2026-12-10 11:26:28 start serve-unused-2 load { 4.10 4.51 5.02 }
+2026-12-10 11:28:49 end serve-unused-2
+2026-12-10 11:28:49 start serve-none-2 load { 2.82 3.88 4.69 }
+2026-12-10 11:31:10 end serve-none-2
+2026-12-10 11:31:10 start serve-main-2 load { 2.60 3.37 4.35 }
+2026-12-10 11:33:31 end serve-main-2
+2026-12-10 11:33:31 round 2 done
+2026-12-10 11:43:41 start serve-r8-1 load { 1.93 2.03 2.86 }
+2026-12-10 11:49:27 end serve-r8-1
+2026-12-10 11:49:27 start serve-r64-1 load { 2.04 2.00 2.56 }
+2026-12-10 11:55:18 end serve-r64-1
+2026-12-10 11:55:18 hD done
+2026-12-10 12:05:18 start serve-main-3 load { 2.37 2.32 2.43 }
+2026-12-10 12:05:50 end serve-main-3
+2026-12-10 12:05:50 start serve-none-3 load { 2.07 2.25 2.40 }
+2026-12-10 12:06:23 end serve-none-3
+2026-12-10 12:06:23 start serve-unused8-3 load { 2.18 2.26 2.39 }
+2026-12-10 12:06:55 end serve-unused8-3
+2026-12-10 12:06:55 start serve-main-3b load { 2.47 2.33 2.42 }
+2026-12-10 12:07:28 end serve-main-3b
+2026-12-10 12:07:28 start mlx-lm-none load { 2.81 2.43 2.44 }
+2026-12-10 12:09:17 end mlx-lm-none
+2026-12-10 12:09:17 start mlx-lm-r16 load { 2.61 2.46 2.45 }
+2026-12-10 12:11:40 end mlx-lm-r16
+2026-12-10 12:11:40 start serve-mixed load { 2.68 2.66 2.54 }
+2026-12-10 12:20:48 end serve-mixed
+2026-12-10 12:20:48 hE done
+2026-12-10 12:30:48 start serve-r64-2 load { 1.63 2.08 2.24 }
+2026-12-10 12:36:38 end serve-r64-2
+2026-12-10 12:36:38 start serve-r8-2 load { 1.83 1.89 2.10 }
+2026-12-10 12:42:25 end serve-r8-2
+2026-12-10 12:42:25 hF done
