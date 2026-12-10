@@ -27,6 +27,9 @@ enum Kind {
     Attention(i32),
     /// A state per sequence, kept inside a span or not
     State { inside: bool },
+    /// A state per sequence, set back to the last accepted token after the step
+    /// ([`BatchModel::settle_state`])
+    Settled,
 }
 
 struct Toy {
@@ -43,7 +46,7 @@ impl Toy {
     fn dim(&self) -> i32 {
         match self.kind {
             Kind::Attention(dim) => dim,
-            Kind::State { .. } => 32,
+            Kind::State { .. } | Kind::Settled => 32,
         }
     }
 
@@ -67,7 +70,9 @@ impl BatchModel for Toy {
             LayerCache::Attention { kv_heads: 1, head_dim: self.dim(), dtype: Dtype::Float32, window: None };
         match self.kind {
             Kind::Attention(_) => vec![attention],
-            Kind::State { .. } => vec![attention, LayerCache::State { shapes: vec![vec![1]], dtype: Dtype::Float32 }],
+            Kind::State { .. } | Kind::Settled => {
+                vec![attention, LayerCache::State { shapes: vec![vec![1]], dtype: Dtype::Float32 }]
+            }
         }
     }
 
@@ -77,6 +82,19 @@ impl BatchModel for Toy {
 
     fn keeps_state_inside(&self) -> bool {
         matches!(self.kind, Kind::State { inside: true })
+    }
+
+    fn settles_state(&self) -> bool {
+        self.kind == Kind::Settled
+    }
+
+    fn settle_state(&self, _cx: &mut Cx<'_>, batch: &Batch, cache: &mut CacheView<'_>, stay: &Array) -> Result<()> {
+        // the state each span started from and the running sums of the step's tokens
+        let [state, sums]: [Array; 2] = cache.aside(1).unwrap().to_vec().try_into().unwrap();
+        let starts: Vec<i32> = batch.spans().iter().map(|span| span.start as i32).collect();
+        let starts = Array::from_i32(&starts, &[starts.len() as i32])?;
+        let read = sums.take(&starts.add(stay)?, 0)?.sub(&sums.take(&starts, 0)?)?;
+        cache.set_state(1, vec![state.add(&read.reshape(&[-1, 1])?)?])
     }
 
     fn forward(&self, _cx: &mut Cx<'_>, batch: &Batch, cache: &mut CacheView<'_>) -> Result<Array> {
@@ -120,6 +138,11 @@ impl BatchModel for Toy {
             }
         }
         cache.set_state(1, vec![concatenate(&ends.iter().collect::<Vec<_>>(), 0)?])?;
+        if self.kind == Kind::Settled && batch.spans().iter().any(|span| span.every) {
+            let zero = Array::zeros(&[1], Dtype::Float32)?;
+            let sums = concatenate(&[&zero, &ids.cumsum(0, false, true)?], 0)?;
+            cache.put_aside(1, vec![state, sums]);
+        }
         match rows.is_empty() {
             true => Array::zeros(&[0, VOCABULARY], Dtype::Float32),
             false => self.scores(&concatenate(&rows.iter().collect::<Vec<_>>(), 0)?),
@@ -221,6 +244,18 @@ fn small() -> BatcherOptions {
 /// A batcher of a [`Toy`] with an [`Oracle`]; up to 24 proposed tokens for a sequence in a step
 /// and `step_tokens` over all.
 fn rig_with(kind: Kind, peaked: bool, pattern: Option<Pattern>, step_tokens: usize, options: BatcherOptions) -> Rig {
+    rig_adapting(kind, peaked, pattern, step_tokens, options, false)
+}
+
+/// [`rig_with`], with [`Speculation::adaptive`] or not.
+fn rig_adapting(
+    kind: Kind,
+    peaked: bool,
+    pattern: Option<Pattern>,
+    step_tokens: usize,
+    options: BatcherOptions,
+    adaptive: bool,
+) -> Rig {
     let worker = Worker::spawn("speculative").unwrap();
     let extra = Arc::new(AtomicUsize::new(0));
     let counted = extra.clone();
@@ -231,6 +266,7 @@ fn rig_with(kind: Kind, peaked: bool, pattern: Option<Pattern>, step_tokens: usi
         proposer: Box::new(Oracle { answers: answers.clone(), pattern, ended: ended.clone() }),
         max_tokens: 24,
         step_tokens,
+        adaptive,
     });
     let handle = Batcher::spawn(&worker, model, BatcherOptions { speculation, ..options }).unwrap();
     Rig { handle, answers, ended, extra, _worker: worker }
@@ -268,8 +304,13 @@ impl Rig {
     }
 }
 
-const KINDS: [Kind; 4] =
-    [Kind::Attention(32), Kind::Attention(16), Kind::State { inside: true }, Kind::State { inside: false }];
+const KINDS: [Kind; 5] = [
+    Kind::Attention(32),
+    Kind::Attention(16),
+    Kind::State { inside: true },
+    Kind::State { inside: false },
+    Kind::Settled,
+];
 
 #[test]
 fn proposals_change_no_token() {
@@ -332,7 +373,7 @@ fn lengths_and_stops_end_inside_accepted_tokens() {
 
 #[test]
 fn other_requests_in_the_batcher_get_their_tokens() {
-    for kind in [Kind::Attention(32), Kind::State { inside: true }] {
+    for kind in [Kind::Attention(32), Kind::State { inside: true }, Kind::Settled] {
         for seed in 0..3 {
             let rig = Arc::new(rig(kind, Pattern::Mixed(100 + seed)));
             let mut threads = Vec::new();
@@ -445,7 +486,7 @@ fn proposed_tokens_preempt_nobody() {
 
 #[test]
 fn a_cancelled_request_lets_go_of_everything() {
-    for kind in [Kind::Attention(32), Kind::State { inside: true }] {
+    for kind in [Kind::Attention(32), Kind::State { inside: true }, Kind::Settled] {
         let rig = rig(kind, Pattern::Mixed(7));
         let tokens = prompt(40, 1);
         let answer = rig.knows(&tokens, 1000);
@@ -494,7 +535,7 @@ fn packed_blocks_take_proposed_tokens() {
 /// gets its own tokens from them.
 #[test]
 fn prefixes_and_snapshots_are_of_accepted_tokens() {
-    for kind in [Kind::Attention(32), Kind::State { inside: true }] {
+    for kind in [Kind::Attention(32), Kind::State { inside: true }, Kind::Settled] {
         for pattern in [Pattern::All, Pattern::Wrong, Pattern::Mixed(1), Pattern::Mixed(2)] {
             let dir =
                 std::env::temp_dir().join(format!("mlx-rt-speculative-{}-{kind:?}-{pattern:?}", std::process::id()));
@@ -583,7 +624,7 @@ fn drawn_tokens_are_those_drawn_without_proposals() {
         Sampling { repetition_penalty: Some(1.3), presence_penalty: Some(0.2), ..Sampling::temperature(1.0, 9) },
         Sampling { repetition_penalty: Some(1.5), ..Sampling::greedy() },
     ];
-    for kind in [Kind::Attention(32), Kind::State { inside: true }] {
+    for kind in [Kind::Attention(32), Kind::State { inside: true }, Kind::Settled] {
         // without proposals, in a batcher of its own
         let plain = rig_with(kind, false, None, 64, small());
         let tokens = prompt(30, 4);
@@ -607,11 +648,36 @@ fn drawn_tokens_are_those_drawn_without_proposals() {
                 let got: Vec<u32> = rig.handle.submit(request).unwrap().map(|t| t.unwrap()).collect();
                 assert_eq!(&got, answer, "{kind:?} {pattern:?} {sampling:?}");
                 let stats = rig.settled();
+                // a span whose state the model settles ends at the end of a block at the latest
+                let least = if kind == Kind::Settled { 20 } else { 30 };
                 match pattern {
-                    Pattern::All => assert!(stats.proposed > 30 && stats.accepted == stats.proposed, "{stats:?}"),
+                    Pattern::All => assert!(stats.proposed > least && stats.accepted == stats.proposed, "{stats:?}"),
                     Pattern::Wrong => assert_eq!(stats.accepted, 0, "{stats:?}"),
                     Pattern::Mixed(_) => {}
                 }
+            }
+        }
+    }
+}
+
+/// Adaptive speculation: proposals that are always accepted go on being asked for, and more of
+/// them; proposals that never are stop being asked for, but for a probe now and then.
+#[test]
+fn adaptive_speculation_asks_where_proposals_pay() {
+    for kind in [Kind::Attention(32), Kind::Settled] {
+        for pattern in [Pattern::All, Pattern::Wrong] {
+            let rig = rig_adapting(kind, true, Some(pattern), 64, small(), true);
+            for i in 0..4 {
+                let tokens = prompt(5 + 9 * i, 3 + i as u32);
+                let answer = rig.knows(&tokens, 60);
+                assert_eq!(rig.run(&tokens, 60, 12), answer, "{kind:?} {pattern:?}");
+            }
+            let stats = rig.settled();
+            match pattern {
+                Pattern::All => assert!(stats.proposed > 60 && stats.accepted == stats.proposed, "{kind:?}: {stats:?}"),
+                // asked at first for 3, then probed for 2 after 8, 16 and 32 steps
+                Pattern::Wrong => assert!(stats.proposed <= 4 * 9 && stats.accepted == 0, "{kind:?}: {stats:?}"),
+                Pattern::Mixed(_) => {}
             }
         }
     }
@@ -641,11 +707,12 @@ fn a_logits_hook_sees_every_token_before_the_next() {
 /// them then follows them now.
 #[test]
 fn prompt_lookup_proposes_what_followed_before() {
-    for kind in [Kind::Attention(32), Kind::State { inside: true }] {
+    for kind in [Kind::Attention(32), Kind::State { inside: true }, Kind::Settled] {
         let worker = Worker::spawn("lookup").unwrap();
         let extra = Arc::new(AtomicUsize::new(0));
         let model = worker.own(move || Ok(Toy { kind, peaked: true, extra, skewed: false })).unwrap();
-        let options = BatcherOptions { speculation: Some(Speculation::new(PromptLookup::default())), ..small() };
+        let speculation = Speculation { adaptive: false, ..Speculation::new(PromptLookup::default()) };
+        let options = BatcherOptions { speculation: Some(speculation), ..small() };
         let handle = Batcher::spawn(&worker, model, options).unwrap();
         let tokens = vec![1u32];
         let mut request = Request::new(tokens.clone(), 240);
@@ -732,7 +799,8 @@ fn draft_rig(kind: Kind, draft: Kind, is_skewed: bool, peaked: bool, options: Dr
         wrong: wrong.clone(),
         proposed: proposed.clone(),
     };
-    let speculation = Some(Speculation { proposer: Box::new(proposer), max_tokens: 24, step_tokens: 64 });
+    let speculation =
+        Some(Speculation { proposer: Box::new(proposer), max_tokens: 24, step_tokens: 64, adaptive: false });
     let handle = Batcher::spawn(&worker, model, BatcherOptions { speculation, ..small() }).unwrap();
     DraftRig { handle, wrong, proposed, _worker: worker }
 }
@@ -761,7 +829,7 @@ impl DraftRig {
 fn a_draft_model_proposes_its_own_next_tokens() {
     let drafts =
         [Kind::Attention(32), Kind::Attention(16), Kind::State { inside: false }, Kind::State { inside: true }];
-    for kind in [Kind::Attention(32), Kind::State { inside: true }] {
+    for kind in [Kind::Attention(32), Kind::State { inside: true }, Kind::Settled] {
         for draft in drafts {
             for is_skewed in [false, true] {
                 let rig = draft_rig(kind, draft, is_skewed, true, draft_options());
@@ -792,9 +860,11 @@ fn a_draft_model_proposes_its_own_next_tokens() {
 /// and it goes back after every call.
 #[test]
 fn a_draft_model_follows_many_requests() {
-    for (kind, draft) in
-        [(Kind::Attention(32), Kind::State { inside: false }), (Kind::State { inside: true }, Kind::Attention(32))]
-    {
+    for (kind, draft) in [
+        (Kind::Attention(32), Kind::State { inside: false }),
+        (Kind::State { inside: true }, Kind::Attention(32)),
+        (Kind::Settled, Kind::Attention(32)),
+    ] {
         for peaked in [true, false] {
             // room for 6 requests in the draft model's cache: the others get no proposals
             let options = DraftOptions { max_sequences: 6, ..draft_options() };
@@ -844,7 +914,7 @@ fn a_draft_model_follows_many_requests() {
 /// The same draws with a draft model as without: a request that draws its tokens gets them.
 #[test]
 fn a_draft_model_changes_no_drawn_token() {
-    for kind in [Kind::Attention(32), Kind::State { inside: true }] {
+    for kind in [Kind::Attention(32), Kind::State { inside: true }, Kind::Settled] {
         let plain = rig_with(kind, false, None, 64, small());
         let rig = draft_rig(kind, Kind::Attention(32), false, false, draft_options());
         for seed in 0..4u64 {

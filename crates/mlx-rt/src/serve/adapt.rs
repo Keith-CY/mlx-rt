@@ -1,0 +1,386 @@
+//! Which decoding sequences a step asks for proposed tokens, and how many, when speculation
+//! adapts to what it is worth ([`Speculation::adaptive`](super::Speculation::adaptive)).
+//!
+//! A step with proposed tokens costs more than a plain decoding step: more rows through every
+//! layer, and it cannot be sent to the GPU before the step before it is read, so the time of
+//! building it is not hidden. It pays where enough of the proposed tokens are accepted, and the
+//! rows of a step cost more the more there are: so the step's proposals are chosen from what
+//! each sequence's proposals have been worth lately and what steps of each size have cost.
+//!
+//! - [`Record`]: per sequence, the share of checked positions accepted and of asks answered,
+//!   both decayed so that the last few steps count most; how many tokens it is asked for at most
+//!   (two more after a step that accepted all, one fewer after one that did not, as the
+//!   heuristic schedule of Hugging Face transformers' assisted generation does); and a back-off:
+//!   a sequence that is not asked for a while is asked again with its record as at the start,
+//!   after 8 steps, then 16, and so on up to 256 while those probes fail.
+//! - [`Curve`]: the measured time of a step by its number of rows, one for steps sent ahead and
+//!   one for steps waited for, filled in as steps run. Nothing is proposed until a plain step of
+//!   as many sequences has been measured in the last [`STALE`] steps: the time of a step grows
+//!   with the context, and what proposals cost is weighed against what a plain step costs now.
+//! - [`choose`]: vLLM's adaptive verification (`vllm/v1/worker/gpu/spec_decode/
+//!   adaptive_verification.py`, Apache-2.0) ranks every proposal slot of every request by the
+//!   chance that it and every slot before it are accepted and takes the number of slots that
+//!   gives the most expected tokens per unit of step time, from profiled step costs. The same
+//!   here, with the measured curves, against the plain step sent ahead; and no request's
+//!   expected rate of tokens may fall below [`SLACK`] of what the plain step gives it: one
+//!   request's proposals do not slow the others' tokens.
+
+/// The weight of what came before against a new outcome
+const DECAY: f64 = 0.7;
+/// What a sequence's record starts at: four positions checked and three and a bit accepted,
+/// asked once and answered: proposals are tried before anything is known of them
+const PRIOR_RATE: f64 = 0.8;
+const PRIOR_WEIGHT: f64 = 2.0;
+/// How many tokens a sequence is asked for at most at the start and after a back-off
+const FIRST_CAP: usize = 3;
+const PROBE_CAP: usize = 2;
+/// Steps without being asked before a sequence is asked again, at first and at most
+const QUIET: u32 = 8;
+const MOST_QUIET: u32 = 256;
+/// The share of its plain rate that no request's expected rate of tokens falls below
+pub(crate) const SLACK: f64 = 0.95;
+/// The weight of a new measurement of a step's time
+const NEW_TIME: f64 = 0.25;
+/// Steps after which the measured time of a plain step is not used
+pub(crate) const STALE: u64 = 256;
+/// Rows the curves keep a time for
+const MOST_ROWS: usize = 1024;
+
+/// What a sequence's proposals have been worth lately.
+#[derive(Clone, Debug)]
+pub(crate) struct Record {
+    /// Positions checked (up to and including the first not accepted) and accepted, decayed
+    checked: f64,
+    accepted: f64,
+    /// Times asked, and times the proposer gave something, decayed
+    asked: f64,
+    answered: f64,
+    /// The most tokens it is asked for
+    cap: usize,
+    /// Steps it could have been asked and was not, since it last was; and after how many such
+    /// steps it is asked again from the start
+    idle: u32,
+    quiet: u32,
+}
+
+impl Default for Record {
+    fn default() -> Record {
+        Record {
+            checked: PRIOR_WEIGHT,
+            accepted: PRIOR_WEIGHT * PRIOR_RATE,
+            asked: 1.0,
+            answered: 1.0,
+            cap: FIRST_CAP,
+            idle: 0,
+            quiet: QUIET,
+        }
+    }
+}
+
+impl Record {
+    /// The chance that a proposed token is accepted, its predecessors having been
+    pub(crate) fn rate(&self) -> f64 {
+        self.accepted / self.checked
+    }
+
+    /// The chance that the proposer gives something when asked
+    pub(crate) fn answers(&self) -> f64 {
+        self.answered / self.asked
+    }
+
+    pub(crate) fn cap(&self) -> usize {
+        self.cap
+    }
+
+    /// The sequence was asked, and the proposer gave `given` tokens.
+    pub(crate) fn asked(&mut self, given: usize) {
+        self.idle = 0;
+        self.asked = self.asked * DECAY + 1.0;
+        self.answered = self.answered * DECAY + (given > 0) as u8 as f64;
+    }
+
+    /// `proposed` tokens were checked and the first `accepted` of them accepted.
+    pub(crate) fn checked(&mut self, proposed: usize, accepted: usize) {
+        if proposed == 0 {
+            return;
+        }
+        self.checked = self.checked * DECAY + (accepted + 1).min(proposed) as f64;
+        self.accepted = self.accepted * DECAY + accepted as f64;
+        self.cap = match accepted == proposed {
+            true => self.cap.max(proposed) + 2,
+            false => self.cap.saturating_sub(1).max(1),
+        };
+        if accepted > 0 {
+            self.quiet = QUIET;
+        }
+    }
+
+    /// A step went by in which the sequence could have been asked and was not. After `quiet`
+    /// of them, it starts again from the prior, asked for few tokens, and the next back-off is
+    /// twice as long (unless the probe has something accepted).
+    pub(crate) fn passed(&mut self) {
+        self.idle += 1;
+        if self.idle >= self.quiet {
+            let quiet = (self.quiet * 2).min(MOST_QUIET);
+            *self = Record { cap: PROBE_CAP, quiet, ..Record::default() };
+        }
+    }
+}
+
+/// The measured time of a step, in milliseconds, by its number of rows.
+#[derive(Clone, Debug)]
+pub(crate) struct Curve {
+    ms: Vec<f64>,
+    /// The step of the last measurement at each number of rows
+    when: Vec<u64>,
+}
+
+impl Default for Curve {
+    fn default() -> Curve {
+        Curve { ms: vec![f64::NAN; MOST_ROWS + 1], when: vec![0; MOST_ROWS + 1] }
+    }
+}
+
+impl Curve {
+    /// A step of `rows` rows took `ms`, at step `now`.
+    pub(crate) fn add(&mut self, rows: usize, ms: f64, now: u64) {
+        let Some(slot) = self.ms.get_mut(rows) else { return };
+        *slot = match slot.is_nan() {
+            true => ms,
+            false => *slot + NEW_TIME * (ms - *slot),
+        };
+        self.when[rows] = now;
+    }
+
+    /// The time at `rows` measured since step `since`, or on the line between two such
+    /// measurements below and above.
+    pub(crate) fn recent(&self, rows: usize, since: u64) -> Option<f64> {
+        let fresh = |r: usize| !self.ms[r].is_nan() && self.when[r] >= since;
+        if rows > MOST_ROWS {
+            return None;
+        }
+        if fresh(rows) {
+            return Some(self.ms[rows]);
+        }
+        let below = (1..rows).rev().find(|&r| fresh(r))?;
+        let above = (rows + 1..self.ms.len()).find(|&r| fresh(r))?;
+        let (t0, t1) = (self.ms[below], self.ms[above]);
+        Some(t0 + (t1 - t0) * (rows - below) as f64 / (above - below) as f64)
+    }
+
+    /// The time at `rows`: measured, or on the line between the nearest measured rows below and
+    /// above, or beyond the last two measured below. With `floor`, a point below every
+    /// measured one. None when nothing tells.
+    pub(crate) fn at(&self, rows: f64, floor: Option<(f64, f64)>) -> Option<f64> {
+        let below = |from: f64| (1..self.ms.len()).rev().filter(move |&r| r as f64 <= from && !self.ms[r].is_nan());
+        let above = (1..self.ms.len()).find(|&r| r as f64 >= rows && !self.ms[r].is_nan());
+        let mut lower = below(rows).map(|r| (r as f64, self.ms[r]));
+        let first = lower.next().or(floor.filter(|&(r, _)| r <= rows));
+        match (first, above) {
+            (Some((r, ms)), _) if r == rows => Some(ms),
+            (Some((r0, t0)), Some(r1)) => {
+                let t1 = self.ms[r1];
+                Some(t0 + (t1 - t0) * (rows - r0) / (r1 as f64 - r0))
+            }
+            (None, Some(r1)) => Some(self.ms[r1]),
+            (Some((r0, t0)), None) => {
+                let second = lower.next().or(floor.filter(|&(r, _)| r < r0));
+                match second {
+                    Some((r1, t1)) => Some(t0 + (t0 - t1).max(0.0) * (rows - r0) / (r0 - r1)),
+                    None => None,
+                }
+            }
+            (None, None) => None,
+        }
+    }
+}
+
+/// The step times measured so far: steps sent before the step before them was read, by number
+/// of sequences; steps waited for, by number of rows.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Costs {
+    pub(crate) ahead: Curve,
+    pub(crate) waited: Curve,
+    /// The batcher's step count
+    pub(crate) now: u64,
+}
+
+impl Costs {
+    /// What a plain decoding step of `sequences` costs now: sent ahead, or else waited for,
+    /// measured in the last [`STALE`] steps.
+    fn plain(&self, sequences: usize) -> Option<f64> {
+        let since = self.now.saturating_sub(STALE);
+        self.ahead.recent(sequences, since).or_else(|| self.waited.recent(sequences, since))
+    }
+}
+
+/// A decoding sequence that may be asked for proposed tokens: the most it may be asked for (its
+/// request, the batcher's bounds, its block), and its record.
+pub(crate) struct Candidate<'a> {
+    pub(crate) most: usize,
+    pub(crate) record: &'a Record,
+}
+
+/// How many tokens to ask each of `candidates` for, in a step of `sequences` decoding sequences
+/// (the candidates among them): none for all when a plain step is worth more. None when no
+/// recent plain step of as many sequences was measured: a plain step, which is.
+pub(crate) fn choose(sequences: usize, candidates: &[Candidate<'_>], costs: &Costs) -> Option<Vec<usize>> {
+    let ask: Vec<usize> = candidates.iter().map(|c| c.most.min(c.record.cap())).collect();
+    let b = sequences as f64;
+    let plain = costs.plain(sequences)?;
+    // every slot: the chance it is filled and accepted, the chance it is filled, its sequence
+    let mut slots: Vec<(f64, f64, usize)> = Vec::new();
+    for (i, (candidate, &most)) in candidates.iter().zip(&ask).enumerate() {
+        let (rate, answers) = (candidate.record.rate(), candidate.record.answers());
+        let mut survive = answers;
+        for _ in 0..most {
+            survive *= rate;
+            slots.push((survive, answers, i));
+        }
+    }
+    slots.sort_by(|a, b| b.0.total_cmp(&a.0));
+    // expected tokens per sequence beyond its one; sequences that are not candidates have none
+    let mut extra = vec![0.0; candidates.len()];
+    let mut without = sequences.max(candidates.len());
+    let (mut tokens, mut rows) = (b, b);
+    let (mut best, mut taken) = (b / plain, 0);
+    for (n, &(survive, answers, i)) in slots.iter().enumerate() {
+        if extra[i] == 0.0 {
+            without -= 1;
+        }
+        extra[i] += survive;
+        tokens += survive;
+        rows += answers;
+        // unmeasured: as cheap as the plain step, so that it is tried and measured
+        let time = costs.waited.at(rows, Some((b, plain))).unwrap_or(plain).max(f64::MIN_POSITIVE);
+        let least = match without {
+            0 => 1.0 + extra.iter().copied().fold(f64::INFINITY, f64::min),
+            _ => 1.0,
+        };
+        let fair = least / time >= SLACK / plain;
+        if fair && tokens / time > best {
+            (best, taken) = (tokens / time, n + 1);
+        }
+    }
+    let mut chosen = vec![0; candidates.len()];
+    for &(_, _, i) in &slots[..taken] {
+        chosen[i] += 1;
+    }
+    Some(chosen)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Plain steps of `b` sequences at `plain` ms sent ahead; steps waited for at `base` ms plus
+    /// `per_row` for every row beyond the first, measured at 1 to 64 rows.
+    fn costs(b: usize, plain: f64, base: f64, per_row: f64) -> Costs {
+        let mut costs = Costs { now: 1000, ..Costs::default() };
+        costs.ahead.add(b, plain, 1000);
+        for rows in 1..=64 {
+            costs.waited.add(rows, base + per_row * (rows - 1) as f64, 1000);
+        }
+        costs
+    }
+
+    fn record(rate: f64, cap: usize) -> Record {
+        Record { checked: 100.0, accepted: 100.0 * rate, cap, ..Record::default() }
+    }
+
+    #[test]
+    fn proposals_that_pay_are_asked_for_and_others_not() {
+        // one sequence: 7.4 ms a plain step sent ahead, 9.4 + 2 per proposed token waited for
+        let costs = costs(1, 7.4, 9.4, 2.0);
+        let ask = |rate: f64| choose(1, &[Candidate { most: 10, record: &record(rate, 10) }], &costs).unwrap()[0];
+        // nearly always right: as many as allowed; rarely: none
+        assert_eq!(ask(0.99), 10);
+        assert_eq!(ask(0.2), 0);
+        // in between, fewer than allowed
+        let middle = ask(0.85);
+        assert!(middle > 0 && middle < 10, "{middle}");
+    }
+
+    #[test]
+    fn one_request_does_not_slow_the_others() {
+        // eight sequences, one of them proposing what is always accepted, rows cheap: its tokens
+        // would be worth the step's cost overall, but the other seven would get theirs more slowly
+        let costs = costs(8, 13.8, 16.0, 0.3);
+        let sure = record(1.0, 10);
+        let candidates = [Candidate { most: 10, record: &sure }];
+        assert_eq!(choose(8, &candidates, &costs), Some(vec![0]));
+        // where every sequence proposes what is accepted, they all go faster
+        let all: Vec<Candidate<'_>> = (0..8).map(|_| Candidate { most: 4, record: &sure }).collect();
+        assert!(choose(8, &all, &costs).unwrap().iter().all(|&k| k > 0));
+    }
+
+    #[test]
+    fn plain_steps_are_measured_first_and_proposals_then_tried() {
+        let record = Record::default();
+        let candidates = [Candidate { most: 10, record: &record }];
+        let mut costs = Costs::default();
+        assert_eq!(choose(1, &candidates, &costs), None);
+        // a plain step measured, a step with proposals not: tried at its cost
+        costs.ahead.add(1, 7.0, 0);
+        assert_eq!(choose(1, &candidates, &costs), Some(vec![FIRST_CAP]));
+        // the plain step's time gets old: measured again first
+        costs.now = STALE + 1;
+        assert_eq!(choose(1, &candidates, &costs), None);
+        // measured at other numbers of sequences around it is as good
+        costs.ahead.add(4, 12.0, STALE);
+        assert_eq!(choose(1, &candidates, &costs), None);
+        costs.ahead.add(1, 7.0, STALE);
+        assert_eq!(choose(2, &candidates, &costs), Some(vec![FIRST_CAP]));
+    }
+
+    #[test]
+    fn a_record_backs_off_and_comes_back() {
+        let mut record = Record::default();
+        record.asked(3);
+        record.checked(3, 0);
+        assert!(record.rate() < 0.5);
+        for quiet in [8, 16, 32, 64, 128, 256, 256] {
+            for _ in 0..quiet - 1 {
+                record.passed();
+                assert!(record.rate() < 0.5);
+            }
+            record.passed();
+            // a probe: the prior again, for few tokens
+            assert_eq!((record.rate(), record.cap()), (PRIOR_RATE, PROBE_CAP));
+            record.asked(2);
+            record.checked(2, 0);
+        }
+        // a probe with something accepted: the back-off starts over
+        for _ in 0..MOST_QUIET {
+            record.passed();
+        }
+        record.asked(2);
+        record.checked(2, 1);
+        assert_eq!(record.quiet, QUIET);
+        // a run of full acceptances asks for more each time
+        let mut record = Record::default();
+        for cap in [5, 7, 9] {
+            record.checked(record.cap(), record.cap());
+            assert_eq!(record.cap(), cap);
+        }
+    }
+
+    #[test]
+    fn curves_interpolate_and_extend() {
+        let mut curve = Curve::default();
+        assert_eq!(curve.at(3.0, None), None);
+        curve.add(2, 10.0, 1);
+        assert_eq!(curve.at(2.0, None), Some(10.0));
+        assert_eq!(curve.at(1.0, None), Some(10.0));
+        assert_eq!(curve.at(3.0, None), None);
+        assert_eq!(curve.at(3.0, Some((1.0, 8.0))), Some(12.0));
+        curve.add(6, 18.0, 2);
+        assert_eq!(curve.at(4.0, None), Some(14.0));
+        assert_eq!(curve.at(8.0, None), Some(22.0));
+        curve.add(6, 22.0, 3);
+        assert_eq!(curve.at(6.0, None), Some(19.0));
+        assert_eq!(curve.recent(4, 1), Some(14.5));
+        assert_eq!(curve.recent(4, 2), None);
+        assert_eq!(curve.recent(6, 3), Some(19.0));
+    }
+}

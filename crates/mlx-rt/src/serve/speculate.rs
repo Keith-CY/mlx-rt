@@ -71,14 +71,19 @@ pub trait Proposer: Send + 'static {
 /// The positions of proposed tokens that were not accepted stay in the sequence's own last
 /// blocks, beyond its length, and are written over by the tokens that come instead. A block is
 /// named, shared, kept for later requests or written to the disk tier only once it is full of
-/// accepted positions; the state of layers that keep one per sequence is put back to where it
-/// was after the last accepted token (the model keeps it inside the span:
-/// [`BatchModel::keeps_state_inside`](super::BatchModel::keeps_state_inside)), and snapshots are
-/// taken of accepted positions only.
+/// accepted positions; the state of layers that keep one per sequence is set to what it was
+/// after the last accepted token, and snapshots are taken of accepted positions only. A model
+/// that settles its state ([`BatchModel::settle_state`](super::BatchModel::settle_state)) does
+/// that in the step itself, from a number of accepted tokens computed with the step's tokens, in
+/// the same evaluation; its spans end at the end of a block at the latest, where the span's own
+/// state is the snapshot when every proposed token is accepted. For one that keeps its state
+/// inside a span ([`BatchModel::keeps_state_inside`](super::BatchModel::keeps_state_inside)),
+/// the state after every token of the span is kept and the one after the last accepted token
+/// written back after the step.
 ///
 /// Not speculated: requests with `speculate` zero; a batcher with a
 /// [`LogitsHook`](super::LogitsHook) (a hook sees every token before the next is picked); a model
-/// with per-sequence state that does not keep it inside a span.
+/// with per-sequence state that neither settles it nor keeps it inside a span.
 pub struct Speculation {
     pub proposer: Box<dyn Proposer>,
     /// The most proposed tokens one sequence reads in a step, whatever its request asks for: 16
@@ -92,12 +97,26 @@ pub struct Speculation {
     /// every decoding sequence has its one token: the proposals of one request slow the reading
     /// of another's prompt to half at worst, however small the step is.
     pub step_tokens: usize,
+    /// Whether proposals are asked for only where they are expected to pay (true by default);
+    /// otherwise every step asks for as many as the bounds allow.
+    ///
+    /// A step with proposed tokens costs more than a plain one: its rows, and it is not sent
+    /// before the step before it is read (a plain decoding step is, so that building it costs no
+    /// time). With this, the batcher measures what plain steps and steps with proposed tokens
+    /// cost by their size, keeps per request what share of its proposed tokens were accepted
+    /// lately, and asks for proposals only when the tokens expected per second are more than
+    /// those of the plain step, and no request's expected rate of tokens falls below 95% of
+    /// what the plain step gives it: one request's proposals do not slow the others. Nothing
+    /// is proposed while a prompt is read. A request whose proposals were not worth asking for
+    /// is asked again after 8 steps, then after twice as many as long as those tries fail, up
+    /// to 256. The tokens are the same either way.
+    pub adaptive: bool,
 }
 
 impl Speculation {
-    /// With this proposer and the default bounds.
+    /// With this proposer, the default bounds, adaptive.
     pub fn new(proposer: impl Proposer) -> Speculation {
-        Speculation { proposer: Box::new(proposer), max_tokens: 16, step_tokens: 32 }
+        Speculation { proposer: Box::new(proposer), max_tokens: 16, step_tokens: 32, adaptive: true }
     }
 }
 

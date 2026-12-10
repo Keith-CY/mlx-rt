@@ -75,4 +75,14 @@ impl BatchModel for Served {
     fn keeps_state_inside(&self) -> bool {
         true
     }
+
+    /// The gated delta layers run a span with proposed tokens again, from the state it started
+    /// from, up to its last accepted token ([`Model::settle_batch`]).
+    fn settles_state(&self) -> bool {
+        true
+    }
+
+    fn settle_state(&self, _cx: &mut Cx<'_>, batch: &Batch, cache: &mut CacheView<'_>, stay: &Array) -> Result<()> {
+        self.model.settle_batch(batch, cache, stay)
+    }
 }

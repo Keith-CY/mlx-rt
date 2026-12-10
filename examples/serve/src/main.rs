@@ -11,6 +11,7 @@
 //!              [--disk-cache-limit 16]
 //!              [--draft-model <directory>] [--prompt-lookup on] [--num-draft-tokens <n>]
 //!              [--prompt-lookup-max 3] [--prompt-lookup-min 2] [--draft-step-tokens 32]
+//!              [--speculation adaptive|always]
 //! ```
 //!
 //! The model directory is a checkpoint in MLX's format: `config.json`, the `.safetensors` files,
@@ -73,7 +74,11 @@
 //! 3 by default with a draft model, 10 with prompt lookup, 16 at most), which a request may
 //! lower, or set to 0 for none, with `num_draft_tokens` in its body. `--draft-step-tokens` (32)
 //! bounds the proposed tokens of one step over all requests. The draft model's forward passes
-//! run inside the batcher's steps: every request waits for them.
+//! run inside the batcher's steps: every request waits for them. `--speculation adaptive` (the
+//! default) asks for proposals only where they are expected to pay, from the measured cost of
+//! steps and the share of each request's proposed tokens accepted lately, and never so that
+//! another request's tokens come more slowly ([`Speculation::adaptive`]); `always` asks every
+//! step for as many as allowed.
 //!
 //! `--step-ms` is the time a step that reads prompts aims at (the batcher's
 //! [`ChunkSize::Target`]): what a decoding sequence waits for its next token while prompts are
@@ -192,6 +197,8 @@ struct Options {
     num_draft_tokens: u32,
     /// Tokens proposed at a step over all requests
     draft_step_tokens: usize,
+    /// Proposals only where they pay ([`Speculation::adaptive`])
+    adaptive: bool,
 }
 
 const GIB: f64 = (1u64 << 30) as f64;
@@ -244,6 +251,7 @@ fn options() -> Result<Options, Failure> {
         prompt_lookup: None,
         num_draft_tokens: 0,
         draft_step_tokens: 32,
+        adaptive: true,
     };
     let (mut lookup, mut lookup_sizes, mut draft_tokens) = (false, PromptLookup::default(), None);
     let (mut kv_bits, mut key_bits, mut kv_group_size) = (None, None, 64);
@@ -345,6 +353,11 @@ fn options() -> Result<Options, Failure> {
             "--prompt-lookup-min" => lookup_sizes.min_ngram = value()?.parse()?,
             "--num-draft-tokens" => draft_tokens = Some(value()?.parse::<u32>()?),
             "--draft-step-tokens" => parsed.draft_step_tokens = value()?.parse()?,
+            "--speculation" => match value()?.as_str() {
+                "adaptive" => parsed.adaptive = true,
+                "always" => parsed.adaptive = false,
+                _ => return Err("--speculation is adaptive or always".into()),
+            },
             "--disk-cache-limit" => {
                 parsed.disk_cache_limit =
                     gib(&flag, &value()?)?.ok_or("--disk-cache-limit is a number of GiB above 0")?
@@ -502,6 +515,7 @@ fn run() -> Result<(), Failure> {
     .map(|speculation| Speculation {
         max_tokens: MAX_DRAFT_TOKENS as usize,
         step_tokens: options.draft_step_tokens,
+        adaptive: options.adaptive,
         ..speculation
     });
     let disk = match &options.disk_cache {

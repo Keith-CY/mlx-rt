@@ -25,6 +25,7 @@
 //! - [`Speculation`]: tokens proposed for a decoding sequence by a [`Proposer`] (looked up in
 //!   the sequence itself, [`PromptLookup`], or made by a smaller model), read
 //!   with its last token in one step and accepted as far as they are the tokens the model picks.
+mod adapt;
 mod batcher;
 mod blocks;
 mod budget;

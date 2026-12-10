@@ -11,12 +11,14 @@ use crate::dtype::Dtype;
 use crate::error::{Error, Result};
 use crate::eval::{async_eval, eval_all};
 use crate::memory;
+use crate::ops::where_;
 use crate::prefill::{ChunkSize, Chunker};
 use crate::quant::Quantization;
 use crate::shape::concatenate;
 use crate::wait::{Wait, Waker};
 use crate::worker::{Cx, Owned, Priority, Step, TaskControl, Worker};
 
+use super::adapt::{choose, Candidate, Costs, Record};
 use super::budget::{bounded, Account, Grant, Level, MemoryBudget, Reclaim};
 use super::cache::{Batch, BatchSequence, CacheView, LayerCache, PagedCache};
 use super::disk::{Bytes, DiskTier, Lease, Lent, LentWatch, Part, Reply, Restored, Tensor};
@@ -57,6 +59,26 @@ pub trait BatchModel: 'static {
     /// each, and the rest of the prompt takes a forward pass of its own. False by default.
     fn keeps_state_inside(&self) -> bool {
         false
+    }
+
+    /// Whether the model implements [`BatchModel::settle_state`]. False by default.
+    fn settles_state(&self) -> bool {
+        false
+    }
+
+    /// Speculative decoding ([`Speculation`]): after [`BatchModel::forward`] of a step with spans
+    /// that sample at every token ([`Span::every`](super::Span::every)), on the same view and
+    /// before anything of the step is evaluated, sets the state of every state layer for those
+    /// spans to what it was after their first `stay[i]` tokens (span `i` of the batch), and
+    /// leaves the state of the other spans as `forward` set it. `stay` is int32 `[spans]` and not
+    /// computed yet: it follows from the tokens the step picks. It is between 1 and the span's
+    /// length, and the length for a span that does not sample at every token.
+    ///
+    /// What `forward` needs for it again it keeps with [`CacheView::put_aside`]. A model that
+    /// settles its state is not asked for the state after each token of such a span
+    /// ([`Span::keep`](super::Span::keep)). An error by default.
+    fn settle_state(&self, _cx: &mut Cx<'_>, _batch: &Batch, _cache: &mut CacheView<'_>, _stay: &Array) -> Result<()> {
+        Err(Error::new("the model does not settle its state"))
     }
 }
 
@@ -631,6 +653,8 @@ struct Sequence {
     generated_snapshot: Option<BlockName>,
     /// [`Request::speculate`]
     speculate: u32,
+    /// What its proposed tokens have been worth lately ([`Speculation::adaptive`])
+    record: Record,
     /// The tokens proposed to follow its last, for the step being planned
     proposal: Vec<u32>,
 }
@@ -689,6 +713,8 @@ struct Engine {
     has_state: bool,
     /// The model keeps the state inside a piece ([`BatchModel::keeps_state_inside`])
     keeps_inside: bool,
+    /// The model puts its state back to a place inside a span ([`BatchModel::settles_state`])
+    settles: bool,
     /// The sizes of the steps of a prompt read with nothing beside it, and whether the step
     /// planned last was one
     alone: Option<Chunker>,
@@ -740,6 +766,10 @@ struct Engine {
     speculation: Option<Speculation>,
     /// Requests that left the running set since the proposer was last told
     gone: Vec<u64>,
+    /// What decoding steps have cost, by size ([`Speculation::adaptive`])
+    costs: Costs,
+    /// When the last step ended and whether it was sent ahead; none after the batcher waited
+    done: Option<(Instant, bool)>,
 }
 
 /// A request whose prefix is being read from the disk tier.
@@ -842,6 +872,97 @@ const MAX_YIELDS: u32 = 8;
 /// and the arrays ([`PagedCache::take_kept`]).
 type Kept = (u32, usize, Vec<Array>);
 
+/// The tokens of the rows `samples` of `logits` (the sequence of each, and how many proposed
+/// tokens it comes after), each with its request's sampling, after the hook if there is one. A row
+/// after proposed tokens is picked as if they were the sequence's: the same index for the draw,
+/// and for the penalties the tokens seen with them.
+fn pick(
+    hook: Option<&mut Box<dyn LogitsHook>>,
+    running: &[Sequence],
+    mut logits: Array,
+    samples: &[(usize, usize)],
+) -> Result<Array> {
+    if let Some(hook) = hook {
+        let rows: Vec<HookRow> = samples
+            .iter()
+            .map(|&(i, after)| HookRow { request: running[i].id, generated: running[i].generated + after })
+            .collect();
+        logits = hook.logits(&rows, logits)?;
+    }
+    let seen: Vec<Option<Vec<u32>>> = samples
+        .iter()
+        .map(|&(i, after)| {
+            let s = &running[i];
+            let penalties = s.sampling.repetition_penalty.is_some() || s.sampling.presence_penalty.is_some();
+            (after > 0 && penalties).then(|| [&s.tokens[..], &s.proposal[..after]].concat())
+        })
+        .collect();
+    let rows: Vec<Row<'_>> = samples
+        .iter()
+        .zip(&seen)
+        .map(|(&(i, after), seen)| {
+            let s = &running[i];
+            Row {
+                sampling: &s.sampling,
+                index: (s.tokens.len() + after) as u64,
+                seen: seen.as_deref().unwrap_or(&s.tokens),
+            }
+        })
+        .collect();
+    sample(&logits, &rows)
+}
+
+/// How many of the tokens of each span of `batch` stay, computed from `tokens`, the tokens picked
+/// at its rows, before they are read: for a span that samples at every token, its first token
+/// and the proposed ones `proposals[i]` up to the first that is not the token picked before it;
+/// the whole span for every other. Int32 `[spans]`.
+fn staying(batch: &Batch, tokens: &Array, proposals: &[&[u32]]) -> Result<Array> {
+    let spans = batch.spans();
+    // per row, the proposed token it is to equal (-1, never, after a span's last proposed token)
+    let mut expected: Vec<i32> = Vec::new();
+    // per row, the row its span starts at; per span, where its rows start and end
+    let mut first: Vec<i32> = Vec::new();
+    let (mut starts, mut ends, mut every, mut lengths) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    for (i, span) in spans.iter().enumerate() {
+        let rows = match (span.sample, span.every) {
+            (false, _) => 0,
+            (true, false) => 1,
+            (true, true) => span.len,
+        };
+        let start = expected.len() as i32;
+        let proposed = proposals.get(i).copied().unwrap_or(&[]);
+        for row in 0..rows {
+            let proposal = match span.every {
+                true => proposed.get(row).map_or(-1, |&t| t as i32),
+                false => -1,
+            };
+            expected.push(proposal);
+            first.push(start);
+        }
+        starts.push(start);
+        ends.push(expected.len() as i32);
+        every.push(span.every);
+        lengths.push(span.len as i32);
+    }
+    let rows = expected.len() as i32;
+    let zero = Array::zeros(&[1], Dtype::Int32)?;
+    let int = |a: Array| a.astype(Dtype::Int32);
+    // misses up to each row, and before each span's first
+    let misses = int(tokens.astype(Dtype::Int32)?.ne(&Array::from_i32(&expected, &[rows])?)?)?;
+    let misses = concatenate(&[&zero, &misses.cumsum(0, false, true)?], 0)?;
+    let before = misses.take(&Array::from_i32(&first, &[rows])?, 0)?;
+    // a row whose proposed token and every one before it in its span are the tokens picked
+    let through: Vec<i32> = (1..=rows).collect();
+    let hits = int(misses.take(&Array::from_i32(&through, &[rows])?, 0)?.sub(&before)?.eq(&Array::scalar(0i32)?)?)?;
+    let hits = concatenate(&[&zero, &hits.cumsum(0, false, true)?], 0)?;
+    let count = spans.len() as i32;
+    let accepted =
+        hits.take(&Array::from_i32(&ends, &[count])?, 0)?.sub(&hits.take(&Array::from_i32(&starts, &[count])?, 0)?)?;
+    let every: Vec<i32> = every.iter().map(|&e| e as i32).collect();
+    let every = Array::from_i32(&every, &[count])?.ne(&Array::scalar(0i32)?)?;
+    where_(&every, &accepted.add(&Array::scalar(1i32)?)?, &Array::from_i32(&lengths, &[count])?)
+}
+
 /// One sequence's part of a step.
 struct Piece {
     /// Index in `running`
@@ -901,6 +1022,7 @@ impl Engine {
             fingerprint,
             has_state,
             keeps_inside: model.keeps_state_inside(),
+            settles: model.settles_state(),
             chunker,
             alone,
             lone_step: false,
@@ -936,6 +1058,8 @@ impl Engine {
             mlx_cache_limit: 0,
             speculation: options.speculation.filter(|s| s.max_tokens > 0 && s.step_tokens > 0),
             gone: Vec::new(),
+            costs: Costs::default(),
+            done: None,
         })
     }
 
@@ -984,15 +1108,18 @@ impl Engine {
         self.drop_cancelled();
         self.settle_spills();
         if let Some(ahead) = self.ahead.take() {
+            let rows = Some(ahead.ids.len());
             // the next decoding step built on the tokens of the last, before they are read
             if let Some(next) = self.step_ahead(model, cx, &ahead)? {
                 self.settle(ahead)?;
+                self.timed(true, rows);
                 self.ahead = Some(next);
                 self.stats.steps += 1;
                 self.publish(inbox);
                 return Ok(Step::More);
             }
             self.settle(ahead)?;
+            self.timed(true, rows);
         }
         self.install_loaded()?;
         self.give_back()?;
@@ -1001,6 +1128,7 @@ impl Engine {
         self.propose(cx)?;
         let pieces = self.plan()?;
         if pieces.is_empty() {
+            self.done = None;
             self.publish(inbox);
             if self.running.is_empty() && self.waiting.is_empty() && self.loading.is_empty() && handles == 0 {
                 // the cached blocks leave memory with the batcher: to the disk, if there is one
@@ -1055,12 +1183,16 @@ impl Engine {
         self.prompt_tokens = pieces.iter().filter(|p| !self.running[p.sequence].decoding()).map(|p| p.tokens).sum();
         // a piece of a prompt, not the proposed tokens of a decoding sequence
         let prompt = pieces.iter().any(|p| p.tokens > 1 && !self.running[p.sequence].decoding());
+        // the rows of a step of decoding sequences only, timed
+        let decoding = pieces.iter().all(|p| self.running[p.sequence].decoding());
+        let rows = decoding.then(|| pieces.iter().map(|p| p.tokens).sum());
         let outcome = self.run(model, cx, &pieces);
         match outcome {
             Ok((tokens, kept)) => self.finish_step(&pieces, &tokens, kept)?,
             Err(error) if error.is_cancelled() => return Err(error),
             Err(error) => self.fail_running(&error),
         }
+        self.timed(false, rows);
         if prompt {
             let total = pieces.iter().map(|p| p.tokens).sum();
             let chunker = match (self.lone_step, self.alone.as_mut()) {
@@ -1111,6 +1243,7 @@ impl Engine {
                 generated_snapshot: None,
                 speculate,
                 proposal: Vec::new(),
+                record: Record::default(),
             };
             if bad_media {
                 sequence.send(Event::Failed(Error::new("media beyond the end of the prompt")));
@@ -1167,42 +1300,49 @@ impl Engine {
     }
 
     /// Whether the batcher checks proposed tokens at all: not with a logits hook, which sees
-    /// every token before the next is picked, nor for a model with per-sequence state that does
-    /// not keep it inside a span (the state after the last accepted token would be lost).
+    /// every token before the next is picked, nor for a model with per-sequence state that
+    /// neither settles it nor keeps it inside a span (the state after the last accepted token
+    /// would be lost).
     fn speculating(&self) -> bool {
-        self.speculation.is_some() && self.hook.is_none() && (!self.has_state || self.keeps_inside)
+        self.speculation.is_some() && self.hook.is_none() && (!self.has_state || self.keeps_inside || self.settles)
     }
 
     /// Asks the proposer for the next tokens of the decoding sequences whose requests allow it,
     /// and keeps what it gives in [`Sequence::proposal`] for the step being planned: per
-    /// sequence no more than its request, [`Speculation::max_tokens`] and its `max_tokens` leave,
-    /// and over all no more than [`Speculation::step_tokens`] (while a prompt is being read, no
-    /// more than half of the step's tokens that prompts would get), the most urgent first and
-    /// those of one priority in turn.
+    /// sequence no more than its request, [`Speculation::max_tokens`] and its `max_tokens` leave
+    /// (and the end of its block, for a model that settles its state), and over all no more than
+    /// [`Speculation::step_tokens`] (while a prompt is being read, no more than half of the step's
+    /// tokens that prompts would get), the most urgent first and those of one priority in turn.
     fn propose(&mut self, cx: &mut Cx<'_>) -> Result<()> {
         let speculating = self.speculating();
         let steps = self.stats.steps as usize;
         let size = self.chunker.size();
-        let Engine { speculation, running, gone, .. } = self;
-        let Some(speculation) = speculation.as_mut() else { return Ok(()) };
-        if !gone.is_empty() {
-            speculation.proposer.ended(cx, gone);
-            gone.clear();
+        if let Some(speculation) = self.speculation.as_mut() {
+            if !self.gone.is_empty() {
+                speculation.proposer.ended(cx, &self.gone);
+                self.gone.clear();
+            }
         }
         if !speculating {
             return Ok(());
         }
         // the order of `plan`: most urgent first, then as they came
-        running.sort_by_key(|s| (s.priority.line(), s.id));
-        let mut asking: Vec<(usize, usize)> = Vec::new();
-        for (i, s) in running.iter().enumerate() {
-            // the last token a request may get is read by no step: one fewer than what is left
-            let left = (s.max_tokens as usize).saturating_sub(s.generated + 1);
-            let most = (s.speculate as usize).min(speculation.max_tokens).min(speculation.step_tokens).min(left);
-            if s.decoding() && s.slot.is_some() && most > 0 {
-                asking.push((i, most));
+        self.running.sort_by_key(|s| (s.priority.line(), s.id));
+        let mut asking = self.asking();
+        let adaptive = self.speculation.as_ref().is_some_and(|s| s.adaptive);
+        if adaptive {
+            // proposals only where they pay, and not while a prompt is being read
+            let chosen = self.choose(&asking);
+            for (k, (i, most)) in asking.iter_mut().enumerate() {
+                *most = chosen.as_ref().map_or(0, |chosen| chosen[k]);
+                if *most == 0 && chosen.is_some() {
+                    self.running[*i].record.passed();
+                }
             }
+            asking.retain(|&(_, most)| most > 0);
         }
+        let Engine { speculation, running, .. } = self;
+        let Some(speculation) = speculation.as_mut() else { return Ok(()) };
         if asking.is_empty() {
             return Ok(());
         }
@@ -1246,9 +1386,62 @@ impl Engine {
         for (&(i, most), mut proposal) in asking.iter().zip(proposals) {
             proposal.truncate(most.min(left));
             left -= proposal.len();
+            if adaptive {
+                running[i].record.asked(proposal.len());
+            }
             running[i].proposal = proposal;
         }
         Ok(())
+    }
+
+    /// The decoding sequences that may be asked for proposed tokens in the next step, by index in
+    /// `running`, each with the most it may be asked for: its request, [`Speculation::max_tokens`],
+    /// [`Speculation::step_tokens`], what its `max_tokens` leave (the last token a request may
+    /// get is read by no step), and the end of its block for a model that settles its state.
+    fn asking(&self) -> Vec<(usize, usize)> {
+        let Some(speculation) = &self.speculation else { return Vec::new() };
+        // a span whose state the model settles ends at the end of a block at the latest (`plan`)
+        let block = (self.has_state && self.settles && self.most_snapshots() > 0).then_some(self.block_size as usize);
+        let mut asking = Vec::new();
+        for (i, s) in self.running.iter().enumerate() {
+            let left = (s.max_tokens as usize).saturating_sub(s.generated + 1);
+            let mut most = (s.speculate as usize).min(speculation.max_tokens).min(speculation.step_tokens).min(left);
+            if let Some(block) = block {
+                most = most.min((s.cached / block + 1) * block - (s.cached + 1));
+            }
+            if s.decoding() && s.slot.is_some() && most > 0 {
+                asking.push((i, most));
+            }
+        }
+        asking
+    }
+
+    /// With [`Speculation::adaptive`]: how many tokens to ask each of `asking` for ([`choose`]);
+    /// none (and nothing said of the sequences' proposals) while a prompt is being read or
+    /// before a plain step has been measured.
+    fn choose(&mut self, asking: &[(usize, usize)]) -> Option<Vec<usize>> {
+        if self.running.iter().any(|s| !s.decoding()) {
+            return None;
+        }
+        self.costs.now = self.stats.steps;
+        let candidates: Vec<Candidate<'_>> =
+            asking.iter().map(|&(i, most)| Candidate { most, record: &self.running[i].record }).collect();
+        choose(self.running.len(), &candidates, &self.costs)
+    }
+
+    /// Counts the time since the last step ended for the step that ends now, of `rows` rows,
+    /// sent ahead or waited for: a step sent ahead after one that was, one waited for after any.
+    fn timed(&mut self, ahead: bool, rows: Option<usize>) {
+        let now = Instant::now();
+        if let (Some((then, was_ahead)), Some(rows)) = (self.done, rows) {
+            let ms = (now - then).as_secs_f64() * 1e3;
+            match (ahead, was_ahead) {
+                (true, true) => self.costs.ahead.add(rows, ms, self.stats.steps),
+                (false, _) => self.costs.waited.add(rows, ms, self.stats.steps),
+                (true, false) => {}
+            }
+        }
+        self.done = Some((now, ahead));
     }
 
     /// Moves waiting requests into the running set, most urgent first, as far as there are slots.
@@ -1778,6 +1971,16 @@ impl Engine {
             if self.running[i].decoding() {
                 match self.reserve(i, 1)? {
                     Reserved::Yes => {
+                        let size = self.block_size as usize;
+                        let settles = self.has_state && self.settles;
+                        if settles && self.most_snapshots() > 0 {
+                            // a span that settles its state ends at the end of a block at the
+                            // latest: the state there is a snapshot, which the span's own end
+                            // gives when every proposed token is accepted
+                            let s = &mut self.running[i];
+                            let room = (s.cached / size + 1) * size - (s.cached + 1);
+                            s.proposal.truncate(room);
+                        }
                         // the proposed tokens it has blocks for, without anyone being preempted
                         let proposed = match self.running[i].proposal.len() {
                             0 => 0,
@@ -1788,14 +1991,13 @@ impl Engine {
                         let has_state = self.has_state;
                         let s = &mut self.running[i];
                         s.proposal.truncate(proposed);
-                        if proposed > 0 {
+                        if proposed > 0 && has_state && !settles {
                             // the state after each token: the one after the last accepted token
                             // is the sequence's, and one at the end of a block is a snapshot
-                            if has_state {
-                                s.keep_at = (s.cached + 1..=s.cached + proposed).collect();
-                            }
-                        } else if snapshots && s.ends_block(0, self.block_size as usize) {
-                            s.snapshot_at = Some(s.cached + 1);
+                            s.keep_at = (s.cached + 1..=s.cached + proposed).collect();
+                        } else if snapshots && s.ends_block(proposed, size) {
+                            // kept only if the step's tokens reach it
+                            s.snapshot_at = Some(s.cached + 1 + proposed);
                         }
                         pieces.push(Piece { sequence: i, tokens: 1 + proposed })
                     }
@@ -2065,14 +2267,36 @@ impl Engine {
 
     /// Builds the step's batch or batches, runs the model and picks the tokens. Returns a token per
     /// sampling piece, in the order of `pieces`, and one per token of a piece with proposed
-    /// tokens; and the states the model kept inside those pieces, by slot and position.
+    /// tokens; and states taken inside or at the end of those pieces, by slot and position, of
+    /// which the tokens tell which are of use.
     fn run<M: BatchModel>(&mut self, model: &M, cx: &mut Cx<'_>, pieces: &[Piece]) -> Result<(Vec<u32>, Vec<Kept>)> {
         let decoding = pieces.iter().take_while(|p| self.running[p.sequence].decoding()).count();
         let groups: Vec<&[Piece]> = match self.mixed || decoding == 0 || decoding == pieces.len() {
             true => vec![pieces],
             false => vec![&pieces[..decoding], &pieces[decoding..]],
         };
+        // the rows of the logits: the sequence of each, and how many proposed tokens it comes after
+        let rows_of = |group: &[Piece], running: &[Sequence]| -> Vec<(usize, usize)> {
+            let mut samples = Vec::new();
+            for piece in group {
+                let s = &running[piece.sequence];
+                if s.decoding() && piece.tokens > 1 {
+                    samples.extend((0..piece.tokens).map(|after| (piece.sequence, after)));
+                } else if s.cached + piece.tokens == s.tokens.len() {
+                    samples.push((piece.sequence, 0));
+                }
+            }
+            samples
+        };
+        let settles = self.has_state && self.settles && self.hook.is_none();
+        // tokens picked group by group where a group's state is settled on them; the logits of
+        // the others, picked together at the end
+        let mut picked: Vec<Array> = Vec::new();
         let mut logits = Vec::new();
+        let mut samples: Vec<(usize, usize)> = Vec::new();
+        let mut kept: Vec<Kept> = Vec::new();
+        // states at the end of spans with proposed tokens that end a block, taken with the step
+        let mut provisional: Vec<Kept> = Vec::new();
         for group in groups {
             let batch = self.batch(cx, group)?;
             let mut view = self.cache.view(&batch)?;
@@ -2084,17 +2308,31 @@ impl Engine {
                     batch.samples()
                 )));
             }
-            logits.push(out);
-        }
-        // the rows of the logits: the sequence of each, and how many proposed tokens it comes after
-        let mut samples: Vec<(usize, usize)> = Vec::new();
-        for piece in pieces {
-            let s = &self.running[piece.sequence];
-            if s.decoding() && piece.tokens > 1 {
-                samples.extend((0..piece.tokens).map(|after| (piece.sequence, after)));
-            } else if s.cached + piece.tokens == s.tokens.len() {
-                samples.push((piece.sequence, 0));
+            let rows = rows_of(group, &self.running);
+            if settles && batch.spans().iter().any(|span| span.every) {
+                // the tokens of this group now: the state goes back to the last token they accept
+                let tokens = pick(None, &self.running, out, &rows)?;
+                let proposals: Vec<&[u32]> = group.iter().map(|p| &self.running[p.sequence].proposal[..]).collect();
+                let stay = staying(&batch, &tokens, &proposals)?;
+                model.settle_state(cx, &batch, &mut view, &stay)?;
+                drop(view);
+                // the state at the end of a span that ends a block, kept if every token stays
+                for piece in group {
+                    let s = &self.running[piece.sequence];
+                    if let (Some(at), Some(slot)) = (s.snapshot_at, s.slot) {
+                        if piece.tokens > 1 && s.decoding() && at == s.cached + piece.tokens {
+                            provisional.push((slot, at, self.cache.read_state(slot)?));
+                        }
+                    }
+                }
+                if !logits.is_empty() {
+                    return Err(Error::new("a group with proposed tokens after one without"));
+                }
+                picked.push(tokens);
+            } else {
+                logits.push(out);
             }
+            samples.extend(rows);
         }
         // snapshots of state taken in the same evaluation as the step that makes them: those the
         // model kept inside the pieces, and those at the end of a piece; no more than the snapshot
@@ -2104,13 +2342,13 @@ impl Engine {
         for piece in pieces {
             let sequence = &self.running[piece.sequence];
             if let (Some(at), Some(slot)) = (sequence.snapshot_at, sequence.slot) {
-                if at == sequence.cached + piece.tokens && ends.len() < most {
+                let proposed = piece.tokens > 1 && sequence.decoding();
+                if at == sequence.cached + piece.tokens && ends.len() < most && !proposed {
                     ends.push((piece.sequence, at, self.cache.read_state(slot)?));
                 }
             }
         }
         let mut snapshots = Vec::new();
-        let mut kept: Vec<Kept> = Vec::new();
         for (slot, at, state) in self.cache.take_kept()? {
             let Some(piece) = pieces.iter().find(|p| self.running[p.sequence].slot == Some(slot)) else { continue };
             let s = &self.running[piece.sequence];
@@ -2129,50 +2367,26 @@ impl Engine {
             snapshots.drain(..snapshots.len() - room);
         }
         snapshots.extend(ends);
-        let mut sampled = None;
-        if !samples.is_empty() {
-            let mut logits = match logits.len() {
+        // the rows of the groups not picked yet, which come after those that were
+        let rest = &samples[samples.len() - logits.iter().map(|l| l.shape()[0] as usize).sum::<usize>()..];
+        if !rest.is_empty() {
+            let logits = match logits.len() {
                 1 => logits.pop().ok_or_else(|| Error::new("no logits"))?,
                 _ => concatenate(&logits.iter().collect::<Vec<_>>(), 0)?,
             };
-            if let Some(hook) = self.hook.as_mut() {
-                let rows: Vec<HookRow> = samples
-                    .iter()
-                    .map(|&(i, after)| HookRow {
-                        request: self.running[i].id,
-                        generated: self.running[i].generated + after,
-                    })
-                    .collect();
-                logits = hook.logits(&rows, logits)?;
-            }
-            // a row after proposed tokens is picked as if they were the sequence's: the same
-            // index for the draw, and for the penalties the tokens seen with them
-            let seen: Vec<Option<Vec<u32>>> = samples
-                .iter()
-                .map(|&(i, after)| {
-                    let s = &self.running[i];
-                    let penalties = s.sampling.repetition_penalty.is_some() || s.sampling.presence_penalty.is_some();
-                    (after > 0 && penalties).then(|| [&s.tokens[..], &s.proposal[..after]].concat())
-                })
-                .collect();
-            let rows: Vec<Row<'_>> = samples
-                .iter()
-                .zip(&seen)
-                .map(|(&(i, after), seen)| {
-                    let s = &self.running[i];
-                    Row {
-                        sampling: &s.sampling,
-                        index: (s.tokens.len() + after) as u64,
-                        seen: seen.as_deref().unwrap_or(&s.tokens),
-                    }
-                })
-                .collect();
-            sampled = Some(sample(&logits, &rows)?);
+            picked.push(pick(self.hook.as_mut(), &self.running, logits, rest)?);
         }
+        let sampled = match picked.len() {
+            0 => None,
+            1 => picked.pop(),
+            _ => Some(concatenate(&picked.iter().collect::<Vec<_>>(), 0)?),
+        };
         let mut arrays = self.cache.arrays();
         arrays.extend(sampled.iter());
         arrays.extend(snapshots.iter().flat_map(|(_, _, state)| state.iter()));
+        arrays.extend(provisional.iter().flat_map(|(_, _, state)| state.iter()));
         eval_all(&arrays)?;
+        kept.extend(provisional);
         for (index, at, state) in snapshots {
             self.keep_snapshot(index, at, state);
         }
@@ -2370,9 +2584,19 @@ impl Engine {
         if !self.waiting.is_empty() || self.hook.is_some() || self.running.len() != ahead.ids.len() {
             return Ok(None);
         }
-        // a proposer is asked with the tokens of the step before, once they are read
+        // a proposer is asked with the tokens of the step before, once they are read: with
+        // adaptive speculation only when proposals would be asked for
+        let mut passing = Vec::new();
         if self.speculating() && self.running.iter().any(|s| s.speculate > 0) {
-            return Ok(None);
+            if !self.speculation.as_ref().is_some_and(|s| s.adaptive) {
+                return Ok(None);
+            }
+            passing = self.asking();
+            match self.choose(&passing) {
+                Some(chosen) if chosen.iter().any(|&most| most > 0) => return Ok(None),
+                Some(_) => {}
+                None => passing.clear(),
+            }
         }
         if !self.loading.is_empty() || self.asked.request.lock().unwrap_or_else(PoisonError::into_inner).is_some() {
             // prefixes read from the disk to install, or memory to give back, first
@@ -2396,6 +2620,9 @@ impl Engine {
         match self.decode_ahead(model, cx, &pieces, Some(&ahead.tokens)) {
             Ok(next) => {
                 self.stats.ahead += 1;
+                for (i, _) in passing {
+                    self.running[i].record.passed();
+                }
                 Ok(Some(next))
             }
             Err(error) if error.is_cancelled() => Err(error),
@@ -2447,6 +2674,8 @@ impl Engine {
         // snapshots at block ends among accepted positions, and whether a state was put back
         let mut snapshots: Vec<(usize, usize, Vec<Array>)> = Vec::new();
         let mut restored = false;
+        // snapshots at the end of spans whose state the model settled, evaluated with the step
+        let mut settled: Vec<(usize, usize, Vec<Array>)> = Vec::new();
         for piece in pieces {
             let index = piece.sequence;
             let s = &self.running[index];
@@ -2471,6 +2700,9 @@ impl Engine {
                 }
             }
             let s = &mut self.running[index];
+            if proposed > 0 {
+                s.record.checked(proposed, out.len() - 1);
+            }
             let before = s.cached;
             let mut finish = None;
             let mut handed = 0;
@@ -2522,6 +2754,17 @@ impl Engine {
             // them, or one the model kept inside the span
             let Some(slot) = self.running[index].slot else { continue };
             let at = before + read;
+            if self.settles {
+                // the state is that after the last token that stays already
+                // (`BatchModel::settle_state`); one at the span's end, taken with the step, is a
+                // snapshot where every token stayed
+                if read == piece.tokens && self.most_snapshots() > 0 {
+                    if let Some(k) = kept.iter().find(|k| k.0 == slot && k.1 == at) {
+                        settled.push((index, at, k.2.clone()));
+                    }
+                }
+                continue;
+            }
             let state_at = |engine: &Engine, at: usize| -> Result<Vec<Array>> {
                 match at == before + piece.tokens {
                     true => engine.cache.read_state(slot),
@@ -2559,7 +2802,7 @@ impl Engine {
             arrays.extend(snapshots.iter().flat_map(|(_, _, state)| state.iter()));
             eval_all(&arrays)?;
         }
-        for (index, at, state) in snapshots {
+        for (index, at, state) in snapshots.into_iter().chain(settled) {
             self.keep_snapshot(index, at, state);
         }
         // from the back, so the indices stay right

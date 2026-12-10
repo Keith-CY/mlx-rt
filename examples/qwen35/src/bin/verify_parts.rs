@@ -13,16 +13,18 @@
 //!
 //! - the whole step, one at a time (built, sent with `async_eval`, waited for), with the spans
 //!   laid out as the batcher lays them out: decoding sequences of one token first, then those
-//!   with proposed tokens, each a span that samples at every token. Three ways for the layers with
-//!   a state: the state kept inside the span after every token (what the batcher asks for, to put
-//!   back the one after the last accepted token), and the put-back itself as the batcher does it
-//!   after the step (the state after the first token written to the slot, and evaluated); the
-//!   state kept after no token (one piece).
-//! - the parts, each alone over the same layout: the 24 recurrent mixers (state kept after every
-//!   token, and after none), the 8 attention mixers, the 32 MLPs with their norms, and the head
-//!   (final norm, output layer, greedy pick) over the sampled rows.
+//!   with proposed tokens, each a span that samples at every token. Two ways: as the batcher runs
+//!   it, with the state of the recurrent layers settled after the tokens are picked (a lazily
+//!   computed number of tokens that stay, here one, then `Model::settle_batch`), all in one
+//!   evaluation; and without the settling, the forward pass and the pick alone.
+//! - the parts, each alone over the same layout: the 24 recurrent mixers, the 8 attention
+//!   mixers, the 32 MLPs with their norms, and the head (final norm, output layer, greedy pick)
+//!   over the sampled rows.
 //! - `--rows`: plain decoding steps of that many sequences, one at a time and sent ahead: what a
 //!   row of a step costs.
+//!
+//! The first version of this program (commit b5490b5) measured the branch before the step was
+//! changed: the state kept after every token of a span and written back after the step.
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -126,27 +128,12 @@ fn split_row(what: &str, [built, sent, waited]: [f64; 3], plain: Option<f64>) {
     println!("| {what} | {built:.2} | {sent:.2} | {waited:.2} | {total:.2} | {ratio} |");
 }
 
-/// A span of the step: how many tokens it reads, and after which of them the state is kept.
-#[derive(Clone)]
-struct Spec {
-    tokens: usize,
-    keep: Vec<usize>,
-}
-
 /// The layout of one step: `plain` sequences of one token, then one span of `1 + k` tokens for
-/// each `k` of `proposed`, kept after every token or after none.
-fn layout(plain: usize, proposed: &[usize], keep_every: bool) -> Vec<Spec> {
-    let mut specs: Vec<Spec> = (0..plain).map(|_| Spec { tokens: 1, keep: Vec::new() }).collect();
+/// each `k` of `proposed`, the fewest first. The number of tokens of each span.
+fn layout(plain: usize, proposed: &[usize]) -> Vec<usize> {
     let mut sorted = proposed.to_vec();
     sorted.sort();
-    for k in sorted {
-        let keep = match keep_every {
-            true => (1..=k).collect(),
-            false => Vec::new(),
-        };
-        specs.push(Spec { tokens: 1 + k, keep });
-    }
-    specs
+    (0..plain).map(|_| 1).chain(sorted.into_iter().map(|k| 1 + k)).collect()
 }
 
 /// A paged cache for `sequences` sequences of `positions` positions and some to spare, each in a
@@ -160,10 +147,10 @@ fn paged(model: &Model, sequences: usize, positions: i32) -> Result<(PagedCache,
 }
 
 /// The step's batch: span `i` in slot `i`, every span at `position`.
-fn batch(specs: &[Spec], tables: &[Vec<u32>], position: i32) -> Result<Batch> {
+fn batch(specs: &[usize], tables: &[Vec<u32>], position: i32) -> Result<Batch> {
     let mut batch = Batch::new(BLOCK);
-    for (i, spec) in specs.iter().enumerate() {
-        let tokens: Vec<u32> = (0..spec.tokens).map(|t| 1000 + t as u32 * 7).collect();
+    for (i, &len) in specs.iter().enumerate() {
+        let tokens: Vec<u32> = (0..len).map(|t| 1000 + t as u32 * 7).collect();
         batch.push(BatchSequence {
             tokens: &tokens,
             position,
@@ -173,11 +160,8 @@ fn batch(specs: &[Spec], tables: &[Vec<u32>], position: i32) -> Result<Batch> {
             sample: true,
             bidirectional: &[],
         })?;
-        if spec.tokens > 1 {
+        if len > 1 {
             batch.sample_every(i)?;
-        }
-        if !spec.keep.is_empty() {
-            batch.keep_state(i, &spec.keep)?;
         }
     }
     Ok(batch)
@@ -193,70 +177,58 @@ fn attentions(model: &Model) -> Vec<usize> {
     model.layers.iter().enumerate().filter_map(attention).collect()
 }
 
-type Kept = Vec<(u32, usize, Vec<Array>)>;
-
-/// One step of `specs`: what to evaluate (the pools and the picked tokens), and the states the
-/// model kept inside the spans, taken as the batcher takes them.
+/// One step of `specs`: what to evaluate, the pools and the picked tokens. With `settle`, the
+/// state of the recurrent layers set back to the first token of every span with proposed
+/// tokens, by a number computed from the picked tokens, as the batcher does.
 fn one_step(
     model: &Model,
     cx: &mut Cx<'_>,
     cache: &mut PagedCache,
-    specs: &[Spec],
+    specs: &[usize],
     tables: &[Vec<u32>],
     position: i32,
-) -> Result<(Vec<Array>, Kept)> {
+    settle: bool,
+) -> Result<Vec<Array>> {
     let batch = batch(specs, tables, position)?;
-    let logits = {
+    let picked = {
         let mut view = cache.view(&batch)?;
-        model.forward_batch(cx, &batch, &mut view)?
+        let logits = model.forward_batch(cx, &batch, &mut view)?;
+        let picked = logits.argmax(Some(-1), false)?.astype(Dtype::Int32)?;
+        if settle && specs.iter().any(|&len| len > 1) {
+            // a span's first row, and one token staying of every span with proposed tokens: a
+            // number that depends on the picked tokens, as the batcher's does
+            let mut first = Vec::new();
+            let mut row = 0;
+            for &len in specs {
+                first.push(row);
+                row += if len > 1 { len as i32 } else { 1 };
+            }
+            let lengths: Vec<i32> = specs.iter().map(|&len| len as i32).collect();
+            let count = specs.len() as i32;
+            let first = picked.take(&Array::from_i32(&first, &[count])?, 0)?;
+            let one = first.mul(&Array::scalar(0i32)?)?.add(&Array::scalar(1i32)?)?;
+            let proposed = Array::from_i32(&lengths, &[count])?.gt(&Array::scalar(1i32)?)?;
+            let stay = mlx_rt::where_(&proposed, &one, &Array::from_i32(&lengths, &[count])?)?;
+            model.settle_batch(&batch, &mut view, &stay)?;
+        }
+        picked
     };
-    let picked = logits.argmax(Some(-1), false)?.astype(Dtype::Uint32)?;
-    let kept = cache.take_kept()?;
     let mut out: Vec<Array> = cache.arrays().into_iter().cloned().collect();
     out.push(picked);
-    Ok((out, kept))
+    Ok(out)
 }
 
-/// The whole step of `specs`, and with `restore` the state put back after the first token of
-/// every span with proposed tokens, as the batcher does after a step where only that one stayed:
-/// returns the whole step's time and that of the put-back alone.
-fn whole(model: &Model, cx: &mut Cx<'_>, specs: &[Spec], args: &Args, restore: bool) -> Result<([f64; 3], f64)> {
+/// The whole step of `specs`, with or without the settling.
+fn whole(model: &Model, cx: &mut Cx<'_>, specs: &[usize], args: &Args, settle: bool) -> Result<[f64; 3]> {
     let (mut cache, tables) = paged(model, specs.len(), args.position + 64)?;
-    let parts = split(args.steps, || Ok(one_step(model, cx, &mut cache, specs, &tables, args.position)?.0))?;
-    if !restore || specs.iter().all(|s| s.keep.is_empty()) {
-        return Ok((parts, 0.0));
-    }
-    // the step, then the state after its first token written back and evaluated, timed apart
-    let mut put_back = 0.0;
-    for i in 0..5 + args.steps {
-        let (out, kept) = one_step(model, cx, &mut cache, specs, &tables, args.position)?;
-        eval_all(&out.iter().collect::<Vec<_>>())?;
-        let start = Instant::now();
-        for (slot, spec) in specs.iter().enumerate() {
-            if spec.keep.is_empty() {
-                continue;
-            }
-            let at = args.position as usize + 1;
-            let state = kept
-                .iter()
-                .find(|k| k.0 == slot as u32 && k.1 == at)
-                .ok_or_else(|| Error::new("no state kept after the first token"))?;
-            cache.write_state(slot as u32, &state.2)?;
-        }
-        drop(kept);
-        eval_all(&cache.state_arrays())?;
-        if i >= 5 {
-            put_back += start.elapsed().as_secs_f64();
-        }
-    }
-    Ok((parts, put_back * 1e3 / args.steps as f64))
+    split(args.steps, || one_step(model, cx, &mut cache, specs, &tables, args.position, settle))
 }
 
 /// The parts of the step of `specs`, each alone: milliseconds per step of the recurrent mixers,
 /// the attention mixers, the MLPs and the head.
-fn parts(model: &Model, specs: &[Spec], args: &Args) -> Result<Vec<(String, [f64; 3])>> {
+fn parts(model: &Model, specs: &[usize], args: &Args) -> Result<Vec<(String, [f64; 3])>> {
     let hidden = model.config.hidden_size;
-    let rows: usize = specs.iter().map(|s| s.tokens).sum();
+    let rows: usize = specs.iter().sum();
     let x = mlx_rt::random::normal(&[rows as i32, hidden], Dtype::Bfloat16, 0.0, 1.0, None)?;
     eval_all(&[&x])?;
     let mut out = Vec::new();
@@ -276,7 +248,6 @@ fn parts(model: &Model, specs: &[Spec], args: &Args) -> Result<Vec<(String, [f64
                 }
             }
             out.extend(cache.arrays().into_iter().cloned());
-            cache.take_kept()?;
             Ok(out)
         })?,
     ));
@@ -327,7 +298,7 @@ fn run(model: &Model, cx: &mut Cx<'_>, args: &Args) -> Result<()> {
         println!("| plain decoding step | built | sent | waited for | one at a time | sent ahead |");
         println!("|---|---:|---:|---:|---:|---:|");
         for &n in &args.rows {
-            let specs = layout(n, &[], false);
+            let specs = layout(n, &[]);
             let (mut cache, tables) = paged(model, n, args.position + 64)?;
             let mut step = || -> Result<Vec<Array>> {
                 let batch = batch(&specs, &tables, args.position)?;
@@ -348,32 +319,27 @@ fn run(model: &Model, cx: &mut Cx<'_>, args: &Args) -> Result<()> {
         println!();
     }
     for &n in &args.sequences {
-        let plain = layout(n, &[], false);
-        let (base, _) = whole(model, cx, &plain, args, false)?;
+        let plain = layout(n, &[]);
+        let base = whole(model, cx, &plain, args, false)?;
         let base_total: f64 = base.iter().sum();
         println!("### {n} sequences\n");
         println!("| whole step | built | sent | waited for | in all | against plain |");
         println!("|---|---:|---:|---:|---:|---:|");
         split_row("plain", base, Some(base_total));
-        let mut layouts: Vec<(String, usize, Vec<usize>)> = args
-            .proposed
-            .iter()
-            .map(|&k| (format!("{k} proposed each"), 0, vec![k; n]))
-            .collect();
+        let mut layouts: Vec<(String, usize, Vec<usize>)> =
+            args.proposed.iter().map(|&k| (format!("{k} proposed each"), 0, vec![k; n])).collect();
         if n >= 4 {
             layouts.push((format!("{} plain, {} with 4 proposed", n - n / 2, n / 2), n - n / 2, vec![4; n / 2]));
             layouts.push((format!("1 to {n} proposed, one each"), 0, (1..=n).collect()));
         }
         let mut by_part = Vec::new();
         for (what, plain_count, proposed) in &layouts {
-            let every = layout(*plain_count, proposed, true);
-            let none = layout(*plain_count, proposed, false);
-            let (kept, put_back) = whole(model, cx, &every, args, true)?;
-            split_row(&format!("{what}, state kept after every token"), kept, Some(base_total));
-            println!("| {what}, then the state put back | | | | {put_back:.2} | |");
-            let (one, _) = whole(model, cx, &none, args, false)?;
-            split_row(&format!("{what}, state kept after none"), one, Some(base_total));
-            by_part.push((what.clone(), every, none));
+            let specs = layout(*plain_count, proposed);
+            let settled = whole(model, cx, &specs, args, true)?;
+            split_row(&format!("{what}, state settled"), settled, Some(base_total));
+            let unsettled = whole(model, cx, &specs, args, false)?;
+            split_row(&format!("{what}, not settled"), unsettled, Some(base_total));
+            by_part.push((what.clone(), specs));
         }
         println!("\n| part alone | built | sent | waited for | in all | against plain |");
         println!("|---|---:|---:|---:|---:|---:|");
@@ -381,13 +347,10 @@ fn run(model: &Model, cx: &mut Cx<'_>, args: &Args) -> Result<()> {
         for (what, parts) in &base_parts {
             split_row(&format!("plain: {what}"), *parts, None);
         }
-        for (what, every, none) in &by_part {
-            let kept = parts(model, every, args)?;
-            for ((part, numbers), (_, base)) in kept.iter().zip(&base_parts) {
+        for (what, specs) in &by_part {
+            for ((part, numbers), (_, base)) in parts(model, specs, args)?.iter().zip(&base_parts) {
                 split_row(&format!("{what}: {part}"), *numbers, Some(base.iter().sum()));
             }
-            let one = parts(model, none, args)?;
-            split_row(&format!("{what}: {}, state kept after none", one[0].0), one[0].1, Some(base_parts[0].1.iter().sum()));
         }
         println!();
     }

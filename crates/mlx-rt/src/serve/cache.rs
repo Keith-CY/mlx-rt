@@ -1238,7 +1238,7 @@ impl PagedCache {
         if let Some(span) = batch.spans.iter().find(|span| span.slot >= self.slots) {
             return Err(Error::new(format!("slot {} of a cache of {} slots", span.slot, self.slots)));
         }
-        Ok(CacheView { cache: self, batch, step: OnceCell::new() })
+        Ok(CacheView { cache: self, batch, step: OnceCell::new(), aside: Vec::new() })
     }
 }
 
@@ -1295,11 +1295,26 @@ pub struct CacheView<'a> {
     cache: &'a mut PagedCache,
     batch: &'a Batch,
     step: OnceCell<StepArrays>,
+    /// What a model put aside during the step, by layer ([`CacheView::put_aside`])
+    aside: Vec<(usize, Vec<Array>)>,
 }
 
 impl CacheView<'_> {
     pub fn batch(&self) -> &Batch {
         self.batch
+    }
+
+    /// Keeps arrays of layer `layer` until the end of the step, for the model's own use later in
+    /// it: what [`BatchModel::settle_state`](super::BatchModel::settle_state) reads again once
+    /// the step's tokens are known. Replaces what was put aside for the layer before.
+    pub fn put_aside(&mut self, layer: usize, arrays: Vec<Array>) {
+        self.aside.retain(|(l, _)| *l != layer);
+        self.aside.push((layer, arrays));
+    }
+
+    /// What [`CacheView::put_aside`] kept for layer `layer` in this step.
+    pub fn aside(&self, layer: usize) -> Option<&[Array]> {
+        self.aside.iter().find(|(l, _)| *l == layer).map(|(_, arrays)| &arrays[..])
     }
 
     /// The arrays of one layer's pools, to evaluate at a yield point after it.

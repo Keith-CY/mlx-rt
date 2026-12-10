@@ -348,7 +348,12 @@ fn proposed_tokens_change_no_answer() {
     let stats = stats_when(&plain, |stats| stats["running"] == 0);
     assert_eq!(stats["proposed_tokens"], 0, "{stats}");
     drop(plain);
-    for options in [&["--draft-model", MODEL][..], &["--prompt-lookup", "on", "--prompt-lookup-min", "1"]] {
+    let always = ["--speculation", "always"];
+    for options in [
+        &["--draft-model", MODEL, always[0], always[1]][..],
+        &["--prompt-lookup", "on", "--prompt-lookup-min", "1", always[0], always[1]],
+        &["--prompt-lookup", "on", "--prompt-lookup-min", "1"],
+    ] {
         let server = start(options);
         for (ask, expected) in asks.iter().zip(&expected) {
             let (status, answer) = post(&server, "/v1/completions", ask.clone());
@@ -357,7 +362,10 @@ fn proposed_tokens_change_no_answer() {
             assert_eq!(answer["usage"], expected["usage"], "{options:?}");
         }
         let stats = stats_when(&server, |stats| stats["running"] == 0);
-        assert!(stats["proposed_tokens"].as_u64() > Some(0), "{options:?}: {stats}");
+        // adaptive: proposals where they pay, which on a model this small may be nowhere
+        if options.contains(&"always") {
+            assert!(stats["proposed_tokens"].as_u64() > Some(0), "{options:?}: {stats}");
+        }
         if options[0] == "--draft-model" {
             // the model's own choices, proposed by itself
             assert!(stats["accepted_tokens"].as_u64() > Some(20), "{options:?}: {stats}");
