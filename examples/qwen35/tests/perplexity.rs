@@ -12,7 +12,7 @@
 //! packed keys and values, where a key that falls on the boundary between two levels can be
 //! rounded to the other level by a difference in its last bit.
 use mlx_rt::serve::BatchModel;
-use mlx_rt::{load_safetensors, Error, Params, QuantizationConfig, Result};
+use mlx_rt::{load_safetensors, Error, Parameters, Params, QuantizationConfig, Result};
 use qwen35::model::{Config, Model};
 use qwen35::score::{score_window, Setting};
 use qwen35::served::Served;
