@@ -41,9 +41,7 @@ pub use batcher::{
     PromptShare, Request,
 };
 pub use budget::{Account, Grant, Level, MemoryBudget, Pressure, PressureWatch, Reclaim};
-pub use cache::{
-    Attend, Batch, BatchSequence, CacheView, HeldState, LayerCache, PagedCache, Selected, SelectedRead, Span,
-};
+pub use cache::{Attend, Batch, BatchSequence, CacheView, LayerCache, PagedCache, Selected, SelectedRead, Span};
 pub use disk::{BlockCodec, DiskTier};
 pub use name::{BlockName, NameKeys};
 pub use paged::{
@@ -51,4 +49,4 @@ pub use paged::{
     supports_packed_bits as paged_supports_packed_bits, PagedKv, PagedOptions,
 };
 pub use sample::Sampling;
-pub use speculate::{Ask, Draft, DraftOptions, PromptLookup, Proposer, Speculation};
+pub use speculate::{Ask, PromptLookup, Proposer, Speculation};

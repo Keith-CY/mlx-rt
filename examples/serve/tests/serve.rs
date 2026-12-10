@@ -334,8 +334,8 @@ fn a_text_model_refuses_images() {
     assert_eq!(status, 400, "{reply}");
 }
 
-/// Speculative decoding: with a draft model (here the model itself) and with prompt lookup, the
-/// answers are those of the server without them, and the counters say what was proposed.
+/// Speculative decoding: with prompt lookup the answers are those of the server without it, and
+/// the counters say what was proposed.
 #[test]
 fn proposed_tokens_change_no_answer() {
     let prompt: String = (0..90).map(|i| char::from(b'a' + (i * 5 % 7) as u8)).collect();
@@ -350,8 +350,7 @@ fn proposed_tokens_change_no_answer() {
     drop(plain);
     let always = ["--speculation", "always"];
     for options in [
-        &["--draft-model", MODEL, always[0], always[1]][..],
-        &["--prompt-lookup", "on", "--prompt-lookup-min", "1", always[0], always[1]],
+        &["--prompt-lookup", "on", "--prompt-lookup-min", "1", always[0], always[1]][..],
         &["--prompt-lookup", "on", "--prompt-lookup-min", "1"],
     ] {
         let server = start(options);
@@ -366,10 +365,6 @@ fn proposed_tokens_change_no_answer() {
         if options.contains(&"always") {
             assert!(stats["proposed_tokens"].as_u64() > Some(0), "{options:?}: {stats}");
         }
-        if options[0] == "--draft-model" {
-            // the model's own choices, proposed by itself
-            assert!(stats["accepted_tokens"].as_u64() > Some(20), "{options:?}: {stats}");
-        }
         // a request that asks for none is given none
         let before = stats["proposed_tokens"].clone();
         let mut none = asks[0].clone();
@@ -380,13 +375,6 @@ fn proposed_tokens_change_no_answer() {
         let stats = stats_when(&server, |stats| stats["running"] == 0);
         assert_eq!(stats["proposed_tokens"], before, "{options:?}: {stats}");
     }
-    // one or the other
-    let both = Command::new(env!("CARGO_BIN_EXE_mlx-rt-serve"))
-        .args(["--model", MODEL, "--tokenizer", TEXT, "--draft-model", MODEL, "--prompt-lookup", "on"])
-        .stderr(Stdio::null())
-        .status()
-        .unwrap();
-    assert!(!both.success());
 }
 
 const TOOLS_TEXT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/tiny-tools");

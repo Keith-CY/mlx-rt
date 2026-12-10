@@ -3502,17 +3502,21 @@ from builds made for them and are not kept.
 
 ## Speculative decoding: prompt lookup and a draft model
 
-`examples/serve` with `--prompt-lookup on` or `--draft-model <dir>` proposes the next tokens of
-a decoding request and has the model check them in one forward pass with the request's last
-token ([design.md](design.md), 9c). Off by default. With `--prompt-lookup on` up to 10 tokens
-are proposed at a step: those that followed the request's last 3 tokens (or its last 2, until
-e823ed2) where they last occurred in its own prompt and output. With `--draft-model` up to 3 (mlx-lm's
-default): the best next tokens of a second, smaller checkpoint. The draft model here is
-`mlx-community/Qwen3.5-0.8B-4bit` (public, revision da28692: 24 layers of 1024 features, 4-bit
-weights, 0.63 GB, the model's tokenizer and vocabulary). Its output layer is its embedding
-table, which `examples/qwen35` reads since this change; alone, its answers to the gate's three
-prompts are mlx-lm's in two, and in the third they part at the 20th token, where mlx-lm's
-scores of the two tokens are 0.0625 apart
+`examples/serve` with `--prompt-lookup on` proposes the next tokens of a decoding request and
+has the model check them in one forward pass with the request's last token
+([design.md](design.md), 9c). Off by default. With `--prompt-lookup on` up to 10 tokens are
+proposed at a step: those that followed the request's last 3 tokens (or its last 2, until
+e823ed2) where they last occurred in its own prompt and output.
+
+The rounds below also measured a draft model as the proposer (`--draft-model <dir>`, up to 3
+tokens, mlx-lm's default: the best next tokens of a second, smaller checkpoint). It is left out
+of this change and is [#77](https://github.com/Keith-CY/mlx-rt/pull/77): under the adaptive rule it gained nothing measured, and
+switched on it lengthened the other clients' time per token at the 95th percentile. Its numbers
+are kept here as measured. The draft model was `mlx-community/Qwen3.5-0.8B-4bit` (public,
+revision da28692: 24 layers of 1024 features, 4-bit weights, 0.63 GB, the model's tokenizer and
+vocabulary). Its output layer is its embedding table, which `examples/qwen35` reads with that
+change; alone, its answers to the gate's three prompts are mlx-lm's in two, and in the third
+they part at the 20th token, where mlx-lm's scores of the two tokens are 0.0625 apart
 ([`gate-draft-alone.json`](bench/speculative/gate-draft-alone.json)).
 
 ### The adaptive rule measured (25e6cf9)
@@ -3699,9 +3703,11 @@ at 8 sequences. A step with proposed tokens costs what a plain step of as many r
 What this says. With the rule, prompt lookup is safe to turn on: three to four times as fast
 where a request repeats its input, and off's rates, to under 1 %, in every other workload
 measured, alone and beside other clients; on a machine busy with other work the gain can go
-missing, the rates without it staying. The draft model measured here is safe and useless:
-the rule keeps it from slowing anything but a tail, and from gaining anything. Both stay off
-by default: a text checked with proposals is still not always the text without them.
+missing, the rates without it staying. The draft model measured here gains nothing, and
+switched on it lengthens the other clients' time per token at the 95th percentile (up to 3 ms
+at 8 clients): the rule keeps it from slowing anything but that tail, and from gaining
+anything. It is left out of this change ([#77](https://github.com/Keith-CY/mlx-rt/pull/77)). Prompt lookup stays off by default: a
+text checked with proposals is still not always the text without them.
 
 Files: `25e6cf9-round-<round>-<server>.json` (`main`, `off`, `lookup`, `draft`),
 `25e6cf9-one-stream-<variant>.json`, `25e6cf9-clients-<variant>.json`, `25e6cf9-gate.json`,
@@ -3977,7 +3983,7 @@ serve against mlx-lm), `more-*.json`, `holds.txt`.
 
 ```sh
 mlx-rt-serve --model <dir> --port <port> --prompt-lookup on                    # up to 10 tokens, runs of 3
-mlx-rt-serve --model <dir> --port <port> --draft-model <dir of Qwen3.5-0.8B-4bit>   # up to 3 tokens
+mlx-rt-serve --model <dir> --port <port> --draft-model <dir of Qwen3.5-0.8B-4bit>   # up to 3 tokens; pull request #77 only
 python tools/bench/bench.py run --server serve-lookup --model <dir> --out res --workloads 1,6,3 \
    --command 'target/size/mlx-rt-serve --model {model} --port {port} --prompt-lookup on'
 python tools/bench/bench.py gate --stories --model <dir> --out res-gate --server mlx-lm --server serve --server serve-lookup \
@@ -4122,8 +4128,9 @@ python tools/bench/bench.py gate --stories --model <dir> --out res-gate --server
   took 14 to 15 ms at the median in the traced runs, where one sent ahead takes 8.4 and one
   waited for 9.4: not explained. With a draft model at 4 clients four
   plain steps of thirty took 51 to 95 ms: not explained either (the rule no longer takes them
-  for the step's time). The draft model: a request's first proposals weighed at the best case
-  and what the draft must read counted, so that predictable text is found; a draft model
+  for the step's time). The draft model (left out of this change,
+  [#77](https://github.com/Keith-CY/mlx-rt/pull/77)): a request's first proposals weighed at
+  the best case and what the draft must read counted, so that predictable text is found; a draft model
   small enough to pay (asked at every step, 0.8B beside 9B gains at 93 % accepted and loses
   at 34 %); its passes measured apart. Not tried: a request without proposals beside requests with them, apart
   from workload 9; sampled output (the tests draw tokens, the benchmark is greedy); any of
