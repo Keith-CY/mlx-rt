@@ -2514,9 +2514,12 @@ arguments, and writing files to memory and as `.npz`.
   minijinja with its Python-compatible methods, tokenizers from the `tokenizers` crate, streaming as
   server-sent events in chunked transfer encoding. `tools/bench`: the harness (`bench.py`) and the
   Swift server (`swift-server`, on mlx-swift-lm 3.33.0, which has no batched generation, so it runs
-  one request at a time). CI builds the server in the size profile, copies it alone into an empty
+  one request at a time; on mlx-swift 0.33.1 with every package pinned exactly since 2026-12-09,
+  on 0.33.0 before). CI builds the server in the size profile, copies it alone into an empty
   directory, runs every endpoint and a client that disconnects mid-stream against the small model,
-  and runs the harness's smoke workload against it.
+  and runs the harness's smoke workload against it. The items below are in the order they were
+  done; where every line stands now, against the other servers at their latest releases on both
+  machines, is the last item before "Not done".
   - First machine, Apple M6 32 GB, results in `docs/bench.md`. Met: prefill (1.05 times), time to
     first token under concurrency (809 ms at the 95th percentile against 24.5 s), throughput at
     4 clients (1.03 times), start-up to the first token (0.34 times mlx-lm's, 0.73 times the
@@ -2732,8 +2735,42 @@ arguments, and writing files to memory and as `.npz`.
     mlx-lm's scores on the machine it was made on, and they differ between the two machines by
     up to 1.06. Against a reference made on that machine two prompts pass (0.04 and 0.03) and the
     Chinese one is 0.53 off, not explained.
-  - Not done: workload 5 on the second machine against the Swift server with the tower's norms,
-    and against mlx-vlm; a check of the text model that holds on both machines.
+  - The other servers at their latest releases, measured again on 2026-12-09 on both machines
+    (`docs/bench.md`, "The other servers at their latest releases"): mlx-swift-lm 3.33.0 (no
+    newer release; no batched generation, released or on its main branch, so the Swift server
+    still runs one request at a time) on mlx-swift 0.33.1, which vendors MLX 0.32.5 where 0.33.0
+    vendored 0.32.4, every package of the Swift server pinned exactly; mlx-lm 0.32.2 with mlx
+    0.32.5 (no newer release of either); mlx-vlm 0.8.4 (from 0.8.3); serve at e69110b, one
+    executable for both machines. The three servers in turns in one session a machine, two
+    rounds or more, ratios within a round. The gates pass under milestone 4's rule with the
+    answers serve gave before. First machine: met: decode (1.00 times the Swift server's),
+    prefill (1.09 and 1.08 times), time to first token under concurrency (0.024 times), 4
+    clients (1.11 and 1.12 times), time per output token at 8 clients (0.99 and 0.97 times),
+    prefix reuse (0.77 times mlx-lm's, 0.06 of its cold time), size (0.37 times the Swift
+    server's, 0.026 times mlx-lm's environment), workload 5's time to first token (0.953 and
+    0.966 times the Swift server's; the image gate as before, two answers equal and the first
+    parting at a tie), start-up in three rounds of four (0.24 to 0.26 times mlx-lm's, 0.08 to
+    1.00 times the Swift server's); missed: tokens per second at 8 clients in one round of two
+    (1.148 times, and 1.162 in the other), peak memory against the Swift server (1.27 times: its
+    peak is 0.2 GiB lower than in the earlier sessions, and serve's MLX cache, sized by the
+    largest step, is larger after workloads 1 and 2 in the same server), start-up in one round
+    of four (0.84 s, 0.69 times mlx-lm's and 2.58 times the Swift server's). Second machine:
+    met: decode (1.04 and 1.03 times the Swift server's), prefill (1.00 times mlx-lm's), time to
+    first token under concurrency (0.036 and 0.031 times), 4 clients (1.03 and 1.02 times), time
+    per output token at 8 clients (0.77 and 0.84 times), the prefix reuse ratio (0.066),
+    workload 5's time to first token (0.98 to 0.99 times the better of mlx-vlm and the Swift
+    server in four rounds, where it was 1.05 times; level with the Swift server on mlx-swift
+    0.33.0 in the same holds), size (0.21 and 0.026 times), start-up (0.18 and 0.22 times
+    mlx-lm's, 0.08 and 0.88 times the Swift server's); missed: tokens per second at 8 clients
+    (1.00 times), turn 4 in absolute time (1.09 and 1.07 times mlx-lm's), peak memory (1.64
+    times the Swift server's) and the KV clause (2.50 times the run's tokens in a server that
+    ran workloads 1 and 2 first). The Swift server on mlx-swift 0.33.1 against the same sources
+    on 0.33.0, alternated: on Qwen3.5 decode the same within 1 % and prefill within 4 %; on
+    Gemma 4 with an image it decodes a third slower on the second machine (71 to 78 tok/s
+    against 117.3 to 117.8), and not on the first (0.99 times); why was not looked into.
+  - Not done: a check of the text model that holds on both machines. (Workload 5 on the second
+    machine against the Swift server with the tower's norms and against mlx-vlm, not done
+    before, is in the item above.)
 
 The order is the order of dependence: 9's paged kernel is written with 8a and its batched RoPE is
 8c's; 11 needs 8b and 8c for its second model, 9 for every concurrent workload and 10 for its

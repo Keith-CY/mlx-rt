@@ -1,0 +1,66 @@
+2026-12-09 21:00:45 hold r1a start: lowpowermode 0, load averages 9.60 8.00 4.90
+21:00:45 gate:round-1 start
+21:00:58 gate:round-1 rc=0
+21:00:58 run:round-1:serve:1,2,3,4:380 start
+21:06:49 run:round-1:serve:1,2,3,4:380 rc=0
+21:06:49 run:round-1:mlx-lm:1,2,3,4:470 start
+21:15:09 run:round-1:mlx-lm:1,2,3,4:470 rc=0
+2026-12-09 21:15:09 hold r1a end: lowpowermode 0, load averages 2.00 2.35 3.07
+2026-12-09 21:15:24 hold r1b start: lowpowermode 0, load averages 2.15 2.37 3.06
+21:15:24 run:round-1:swift:1,2,3,4:1100 start
+21:33:01 run:round-1:swift:1,2,3,4:1100 rc=0
+2026-12-09 21:33:01 hold r1b end: lowpowermode 0, load averages 2.62 2.39 2.48
+2026-12-09 21:33:20 hold r2a start: lowpowermode 0, load averages 2.58 2.39 2.48
+21:33:20 run:round-2:swift:1,2,3,4:1100 start
+21:50:56 run:round-2:swift:1,2,3,4:1100 rc=0
+2026-12-09 21:50:56 hold r2a end: lowpowermode 0, load averages 2.02 2.09 2.18
+2026-12-09 21:51:11 hold r2b start: lowpowermode 0, load averages 2.24 2.14 2.20
+21:51:11 run:round-2:mlx-lm:1,2,3,4:470 start
+21:59:25 run:round-2:mlx-lm:1,2,3,4:470 rc=0
+21:59:25 run:round-2:serve:1,2,3,4:380 start
+22:05:14 run:round-2:serve:1,2,3,4:380 rc=0
+2026-12-09 22:05:14 hold r2b end: lowpowermode 0, load averages 2.57 2.27 2.19
+2026-12-09 23:05:29 hold vision start: lowpowermode 0, load averages 2.45 2.66 2.68
+23:05:29 igate:vision-gate start
+23:06:03 igate:vision-gate rc=0
+23:06:03 run:vision-round-1:serve:5:60 start
+23:06:14 run:vision-round-1:serve:5:60 rc=0
+23:06:14 run:vision-round-1:mlx-vlm:5:90 start
+23:06:28 run:vision-round-1:mlx-vlm:5:90 rc=0
+23:06:28 run:vision-round-1:swift:5:60 start
+23:06:42 run:vision-round-1:swift:5:60 rc=0
+23:06:42 run:vision-round-2:swift:5:60 start
+23:06:53 run:vision-round-2:swift:5:60 rc=0
+23:06:53 run:vision-round-2:mlx-vlm:5:90 start
+23:07:07 run:vision-round-2:mlx-vlm:5:90 rc=0
+23:07:07 run:vision-round-2:serve:5:60 start
+23:07:17 run:vision-round-2:serve:5:60 rc=0
+23:07:17 run:mlx-swift-0.33.1/workload-5-round-1:swift:5:60 start
+23:07:28 run:mlx-swift-0.33.1/workload-5-round-1:swift:5:60 rc=0
+23:07:28 run:mlx-swift-0.33.0/workload-5-round-1:swift-old:5:60 start
+23:07:45 run:mlx-swift-0.33.0/workload-5-round-1:swift-old:5:60 rc=0
+23:07:45 run:mlx-swift-0.33.0/workload-5-round-2:swift-old:5:60 start
+23:07:56 run:mlx-swift-0.33.0/workload-5-round-2:swift-old:5:60 rc=0
+23:07:56 run:mlx-swift-0.33.1/workload-5-round-2:swift:5:60 start
+23:08:07 run:mlx-swift-0.33.1/workload-5-round-2:swift:5:60 rc=0
+23:08:07 run:mlx-swift-0.33.1/workload-1-round-1:swift:1:80 start
+23:09:15 run:mlx-swift-0.33.1/workload-1-round-1:swift:1:80 rc=0
+23:09:15 run:mlx-swift-0.33.0/workload-1-round-1:swift-old:1:80 start
+23:10:23 run:mlx-swift-0.33.0/workload-1-round-1:swift-old:1:80 rc=0
+23:10:23 run:mlx-swift-0.33.0/workload-1-round-2:swift-old:1:80 start
+23:11:30 run:mlx-swift-0.33.0/workload-1-round-2:swift-old:1:80 rc=0
+23:11:30 run:mlx-swift-0.33.1/workload-1-round-2:swift:1:80 start
+23:12:37 run:mlx-swift-0.33.1/workload-1-round-2:swift:1:80 rc=0
+23:12:37 run:start-up-round-3:serve:smoke:25 start
+23:12:42 run:start-up-round-3:serve:smoke:25 rc=0
+23:12:42 run:start-up-round-3:mlx-lm:smoke:30 start
+23:12:48 run:start-up-round-3:mlx-lm:smoke:30 rc=0
+23:12:48 run:start-up-round-3:swift:smoke:25 start
+23:13:01 run:start-up-round-3:swift:smoke:25 rc=0
+23:13:01 run:start-up-round-4:swift:smoke:25 start
+23:13:13 run:start-up-round-4:swift:smoke:25 rc=0
+23:13:13 run:start-up-round-4:mlx-lm:smoke:30 start
+23:13:20 run:start-up-round-4:mlx-lm:smoke:30 rc=0
+23:13:20 run:start-up-round-4:serve:smoke:25 start
+23:13:25 run:start-up-round-4:serve:smoke:25 rc=0
+2026-12-09 23:13:25 hold vision end: lowpowermode 0, load averages 1.80 2.25 2.50

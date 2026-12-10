@@ -1,0 +1,4 @@
+Xcode 27.2
+Build version 27B52
+27.0.1
+Python 3.12.16
