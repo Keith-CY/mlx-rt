@@ -11,8 +11,11 @@
 //!   both decayed so that the last few steps count most; how many tokens it is asked for at most
 //!   (two more after a step that accepted all, one fewer after one that did not, as the
 //!   heuristic schedule of Hugging Face transformers' assisted generation does); and a back-off:
-//!   a sequence that is not asked for a while is asked again with its record as at the start,
-//!   for one token, after 16 steps, then 32, and so on up to 256 while those probes fail.
+//!   a sequence that is not asked for a while is asked again with its record as at the start
+//!   (when that pays, as it does for a new request), after 16 steps, then 32, and so on up to
+//!   256 while those probes fail. A probe of one token would not do: where a step that asks
+//!   costs a restart of the steps sent ahead, one token rarely pays, and a sequence that once
+//!   backed off would never be asked again.
 //! - [`Curve`]: the measured time of a step by its number of rows, one for steps sent ahead, one
 //!   for steps waited for and one for the steps sent ahead but built while nothing ran (after
 //!   one waited for), filled in as steps run, without the time the proposer took (a draft model
@@ -46,7 +49,6 @@ const PRIOR_RATE: f64 = 0.8;
 const PRIOR_WEIGHT: f64 = 2.0;
 /// How many tokens a sequence is asked for at most at the start and after a back-off
 const FIRST_CAP: usize = 3;
-const PROBE_CAP: usize = 1;
 /// Steps without being asked before a sequence is asked again, at first and at most
 const QUIET: u32 = 16;
 const MOST_QUIET: u32 = 256;
@@ -134,13 +136,13 @@ impl Record {
     }
 
     /// A step went by in which the sequence could have been asked and was not. After `quiet`
-    /// of them, it starts again from the prior, asked for few tokens, and the next back-off is
-    /// twice as long (unless the probe has something accepted).
+    /// of them, its record is as at the start again, and the next back-off is twice as long
+    /// (unless the probe has something accepted).
     pub(crate) fn passed(&mut self) {
         self.idle += 1;
         if self.idle >= self.quiet {
             let quiet = (self.quiet * 2).min(MOST_QUIET);
-            *self = Record { cap: PROBE_CAP, quiet, ..Record::default() };
+            *self = Record { quiet, ..Record::default() };
         }
     }
 }
@@ -437,10 +439,10 @@ mod tests {
                 assert!(record.rate() < 0.5);
             }
             record.passed();
-            // a probe: the prior again, for few tokens
-            assert_eq!((record.rate(), record.cap()), (PRIOR_RATE, PROBE_CAP));
-            record.asked(1);
-            record.checked(1, 0);
+            // a probe: the record as at the start
+            assert_eq!((record.rate(), record.cap()), (PRIOR_RATE, FIRST_CAP));
+            record.asked(3);
+            record.checked(3, 0);
         }
         // a probe with something accepted: the back-off starts over
         for _ in 0..MOST_QUIET {

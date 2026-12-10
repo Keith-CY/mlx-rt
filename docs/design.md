@@ -2167,8 +2167,10 @@ arguments, and writing files to memory and as `.npz`.
       `acceptance_estimator.py`); here they come from what was accepted, which works for a
       proposer without probabilities, as prompt lookup is.
     - Back-off: a request that is passed over for 16 steps is asked again with its record as
-      at the start, for one token; while those probes fail, the wait doubles, to 256 steps at
-      most, and one accepted token starts it over. llama.cpp's n-gram pool does the
+      at the start (if that pays, as for a new request); while those probes fail, the wait
+      doubles, to 256 steps at most, and one accepted token starts it over. Probes of one
+      token, tried first, were never asked for where a step that asks costs a restart (one
+      token is not worth it), so a request that had backed off once was never asked again. llama.cpp's n-gram pool does the
       like (`common/speculative.cpp` at f7c9e79: five checks in a row with under a quarter
       accepted reset it).
     - Nothing is proposed while a prompt is read: a step with prompt tokens is the step the

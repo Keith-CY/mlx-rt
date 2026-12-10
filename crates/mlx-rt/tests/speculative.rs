@@ -670,11 +670,13 @@ fn drawn_tokens_are_those_drawn_without_proposals() {
 
 /// Adaptive speculation: proposals that are always accepted go on being asked for, and more of
 /// them; proposals that never are stop being asked for, but for a probe now and then. The
-/// model's steps take 6 ms and 2 more for each row, so that what pays is the same on every
-/// machine: a step with 2 proposed tokens takes 12 ms against 8 for a plain one.
+/// model's steps take 10 ms and 1 more for each row, spent while the step is built, so that
+/// what pays is the same on every machine: a step with 3 proposed tokens takes 14 ms against
+/// 11 for a plain one, and the plain step after it 11 more, for building it is not hidden
+/// behind the step before.
 #[test]
 fn adaptive_speculation_asks_where_proposals_pay() {
-    let delay = Some((Duration::from_millis(6), Duration::from_millis(2)));
+    let delay = Some((Duration::from_millis(10), Duration::from_millis(1)));
     for kind in [Kind::Attention(32), Kind::Settled] {
         for pattern in [Pattern::All, Pattern::Wrong] {
             let rig = rig_adapting(kind, true, Some(pattern), 64, small(), true, delay);
@@ -686,10 +688,9 @@ fn adaptive_speculation_asks_where_proposals_pay() {
             let stats = rig.settled();
             match pattern {
                 Pattern::All => assert!(stats.proposed > 60 && stats.accepted == stats.proposed, "{kind:?}: {stats:?}"),
-                // asked at first for 3 and then 1 while it may still pay, then probed for 1 after
-                // 16 and 32 steps; and the first request a few more times while the steps with
-                // proposals are timed (the first time at a number of rows is not used). Asked
-                // every step, it would be 12 a step.
+                // asked at first for 3, then for 3 again after 16 and 48 steps; and the first
+                // request a few more times while the steps with proposals are timed (the first
+                // time at a number of rows is not used). Asked every step, it would be 12 a step.
                 Pattern::Wrong => assert!(stats.proposed <= 60 && stats.accepted == 0, "{kind:?}: {stats:?}"),
                 Pattern::Mixed(_) => {}
             }

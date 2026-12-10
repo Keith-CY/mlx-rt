@@ -117,7 +117,7 @@ pub struct Speculation {
     /// per second are 5% more than those of the plain step, and no request's expected rate of
     /// tokens falls below 95% of what the plain step gives it: one request's proposals do not
     /// slow the others. Nothing is proposed while a prompt is read. A request whose proposals
-    /// were not worth asking for is asked again, for one token, after 16 steps, then after
+    /// were not worth asking for is asked again as at the start after 16 steps, then after
     /// twice as many as long as those tries fail, up to 256. The tokens are the same either
     /// way.
     pub adaptive: bool,
