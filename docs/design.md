@@ -2366,6 +2366,30 @@ arguments, and writing files to memory and as `.npz`.
     defaults a server was slower on everything but copying, for every client. What the second
     version changed for it: a step with proposed tokens that costs what its rows cost (the
     settling), and proposals asked for only where they are expected to pay (`adaptive`).
+  The second version (25e6cf9; main at 0c45583 in the same rounds, two rounds, the second in
+  the reverse order):
+  - **The step costs what its rows cost, which is more than was aimed at.** One sequence with
+    1, 2 and 4 proposed tokens: 1.24, 1.45 and 1.62 times a plain step (the aim was 1.3 with up
+    to 4); eight sequences with 1 to 4 each: 1.67 to 5.05 times, where a plain step of 16
+    sequences is itself 1.62 times one of 8. Against a plain step of as many rows it is within
+    4 %.
+  - **Off is main**, to 1.1 % in every line of both rounds, with the same answers.
+  - **Prompt lookup: 3.5 and 2.9 times on the text to repeat** (409 and 336 tok/s against 117),
+    and off's rates elsewhere: the story 117.9 and 116.5 tok/s against 118.1 and 118.4, 4 and
+    8 clients to 0.5 %, the other clients beside one that repeats a text unchanged. Counting
+    was 0.9 and 1.9 % slower with runs of 2 tokens, and is off's with runs of 3, the default
+    since.
+  - **The draft model is not asked.** Its rates are off's in every line; the other clients'
+    time per token at the 95th percentile is up to 3 ms longer where it reads a new request's
+    prompt. Asked at every step it reaches 133 and 141 tok/s on the two texts it predicts
+    (117 without) and 79 on the story (118): the rule weighs a new request at 80 % accepted,
+    where by its measured costs three passes of this draft model do not pay, and so never
+    learns that a text is predicted. Not done: weighing a request's first proposals at the best case, and counting
+    what a draft model must read before it proposes.
+  - **The text**: with either proposer workload 6's stories are those without in both rounds,
+    nothing having been checked while they were written. In the gate, started on a new server,
+    one story of five with the draft model had proposals checked and parts from the server's
+    own. The reservation stands.
 
 
 ### 10. Shipping form
