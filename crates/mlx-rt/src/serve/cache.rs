@@ -654,6 +654,10 @@ pub struct PagedCache {
     kept: Vec<Kept>,
 }
 
+/// The state of one slot in every state layer, held as the step that wrote it left it: no copy,
+/// but the arrays of that step stay alive with it ([`PagedCache::hold_state`]).
+pub struct HeldState(Vec<Option<Row>>);
+
 /// The state of one state layer for one sequence, kept inside a span.
 struct Kept {
     slot: u32,
@@ -1167,6 +1171,31 @@ impl PagedCache {
             states.push((group[0].slot, group[0].at, arrays));
         }
         Ok(states)
+    }
+
+    /// One slot's state in every state layer as it is now, to put back later with
+    /// [`PagedCache::restore_state`]: what a caller does that reads tokens ahead and then goes
+    /// back to where it was. Nothing is copied.
+    pub fn hold_state(&self, slot: u32) -> HeldState {
+        let rows = self.pools.iter().filter_map(|pool| match pool {
+            Pool::State(states) => Some(states.slots.get(slot as usize).cloned().flatten()),
+            _ => None,
+        });
+        HeldState(rows.collect())
+    }
+
+    /// Puts back into `slot` a state that [`PagedCache::hold_state`] held, of this cache.
+    pub fn restore_state(&mut self, slot: u32, held: HeldState) -> Result<()> {
+        if slot >= self.slots {
+            return Err(Error::new(format!("slot {slot} of a cache of {} slots", self.slots)));
+        }
+        let mut rows = held.0.into_iter();
+        for pool in &mut self.pools {
+            if let Pool::State(states) = pool {
+                states.slots[slot as usize] = rows.next().ok_or_else(|| Error::new("a held state of fewer layers"))?;
+            }
+        }
+        Ok(())
     }
 
     /// Writes into one slot what [`PagedCache::read_state`] gave.

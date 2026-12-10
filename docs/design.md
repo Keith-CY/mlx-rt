@@ -1681,9 +1681,10 @@ arguments, and writing files to memory and as `.npz`.
   by the batcher does not pass its budget except by one step's worth of new blocks. Not promised:
   a bound in time; fairness between requests of one priority beyond taking turns at admission;
   that a preempted request keeps its place.
-- Left out: draft models and multi-token prediction heads (speculative decoding with proposals
-  looked up in the sequence is 9c); several adapters (LoRA) in one batch; splitting one model
-  across workers or machines; any HTTP, chat template or tokenizer, which are the engine's (11).
+- Left out: multi-token prediction heads (speculative decoding with proposals looked up in the
+  sequence or made by a draft model is 9c); several adapters (LoRA) in one batch; splitting one
+  model across workers or machines; any HTTP, chat template or tokenizer, which are the
+  engine's (11).
 - Open questions. Is one mixed forward faster than a decode forward plus a prompt forward on
   Apple GPUs, and from which number of decode sequences? Which block size makes the paged decode
   kernel as fast as MLX's attention on a contiguous cache (the target: within 5 % for one
@@ -2134,8 +2135,7 @@ arguments, and writing files to memory and as `.npz`.
       then only what was left of it, its building having been counted with that one; such tails
       (3.7 ms where a step takes 8.4) made plain steps look cheaper than they are. The
       proposer's time is kept apart, per token of the longest proposal it gave and by the
-      number of sequences asked. Without that split, a draft model (the proposer this was
-      measured with, left out of this change: [#77](https://github.com/Keith-CY/mlx-rt/pull/77)) reading the prompts of four
+      number of sequences asked. Without that split, a draft model reading the prompts of four
       requests (85 ms a step) was counted as the plain step's time, which then looked so slow
       that proposals of eight sequences always looked worth it. Its first time at a number of
       sequences is not used either: the draft model's first call compiles its kernels (8.2 ms
@@ -2161,11 +2161,11 @@ arguments, and writing files to memory and as `.npz`.
       built so, and so is a step whose proposers gave nothing. Without the restart, and with a
       proposer that seldom answers priced by the share of steps it answers, asking looked
       nearly free, and a request whose prompt lookup found nothing was asked at every step.
-    - A proposer that gives nothing because it is still reading a request's tokens
-      (`Proposer::reading`: a draft model behind on a prompt) does not count as one that did
-      not answer. Before, with the draft model of [#77](https://github.com/Keith-CY/mlx-rt/pull/77), the four or so steps in which
-      it read a 1,000-token prompt took the request's share of answers from 1 to 0.1, and on a
-      text it would have copied its proposals then looked worth little.
+    - A draft model that gives nothing because it is still reading a request's prompt
+      (`Proposer::reading`) does not count as a proposer that did not answer. Before, the four
+      or so steps in which it read a 1,000-token prompt took the request's share of answers
+      from 1 to 0.1, and on a text it would have copied its proposals then looked worth
+      little.
     - The choice (`choose`): every slot `j` of every request with the chance that it is
       filled and it and the `j - 1` before it accepted, `answers × rate^j`; slots ranked by it
       and taken while the expected tokens per millisecond of the step grow, if they come to
@@ -2198,24 +2198,35 @@ arguments, and writing files to memory and as `.npz`.
       batcher builds a decoding step on the tokens of the one before while it runs (9); a
       proposer needs those tokens. With `adaptive` only the steps that ask wait; without it,
       while any running request allows proposals every step waits for the last one's tokens.
-    - The proposer's own time, inside the step. Looking up tokens is microseconds.
+    - The proposer's own time, inside the step. Looking up tokens is microseconds. A draft
+      model's passes are not: `most` forward passes of the draft model per step, and up to
+      `DraftOptions::catch_up` (256) prompt tokens of it per step and request while it is
+      behind.
     - Memory: for a model with state, what the settling reads (the span's queries, keys and
       values, the memory it started from) until the step is evaluated, or for a model that
       keeps its state inside a span the states after each proposed token until the step's
       tokens are read, `k` states per sequence (for Qwen3.5-9B 50 MiB each); blocks
       for the proposed positions, at most `ceil(k / block_size)` per sequence beyond what it
-      would hold.
+      would hold; the draft model's weights and its own cache.
     - Nobody is preempted for proposed tokens. They can take a cached block of an earlier
       request sooner than the sequence would have, or one it would not have needed had it
       ended first: at most `ceil(k / block_size)` blocks per sequence.
-  - **The proposer in the library.** `PromptLookup`: the longest run of the sequence's last
+  - **Proposers in the library.** `PromptLookup`: the longest run of the sequence's last
     tokens (`max_ngram` down to `min_ngram`, both 3 by default) that occurs earlier in it,
     prompt and output alike, at its latest occurrence; what followed it is proposed (vLLM's
     choice of match; the first match and a run of one token, as in the original, propose more
     and are right less often). The least run was 2 until 25e6cf9: on a text that counts, two
     tokens have nearly always occurred before, and the 21 to 23 checks that the adaptive rule
     still made there, 5 to 8 of 61 to 66 proposed tokens accepted, cost 1 to 2 % of the
-    decode rate; with 3, 4 checks and no difference measured.
+    decode rate; with 3, 4 checks and no difference measured. `Draft<M>`:
+    a second `BatchModel` on the same worker with a paged cache of its own. Per step it reads,
+    in one pass for all sequences, what they hold that it has not read, then picks its best next
+    tokens in `most - 1` further passes of one token per sequence, each on the token ids of the
+    pass before as an array not yet computed, so that all of them are one evaluation; then its
+    state goes back to the end of what the sequence holds (`PagedCache::hold_state`,
+    `restore_state`: the arrays as the pass left them, no copy), and its guesses' positions are
+    written over by the next call. A draft model with a recurrent state therefore needs nothing
+    beyond `BatchModel`.
 - API.
 
   ```rust
@@ -2240,6 +2251,7 @@ arguments, and writing files to memory and as `.npz`.
       pub fn aside(&self, layer: usize) -> Option<&[Array]>;
   }
   pub struct PromptLookup { pub max_ngram: usize, pub min_ngram: usize }
+  pub struct Draft<M: BatchModel> { .. }      // Draft::new(Owned<M>, DraftOptions)
   pub struct BatcherOptions { .., pub speculation: Option<Speculation> }
   pub struct Request { .., pub speculate: u32 }
   pub struct Span { .., pub every: bool }     // a row of the logits per token
@@ -2247,12 +2259,11 @@ arguments, and writing files to memory and as `.npz`.
   pub struct BatchStats { .., pub verified: u64, pub proposed: u64, pub accepted: u64 }
   ```
 
-  `examples/serve`: `--prompt-lookup on` with `--prompt-lookup-max` and `--prompt-lookup-min`
-  (vLLM's names), `--num-draft-tokens` (mlx-lm's name: the most tokens proposed for a request at
-  a step, 10 by default), `--draft-step-tokens` (the most over all requests in a step, 32),
-  `--speculation adaptive|always` (adaptive by default); a request's `num_draft_tokens` lowers
-  its own number, to 0 for none; `/v1/stats` has `verified`, `proposed_tokens` and
-  `accepted_tokens`.
+  `examples/serve`: `--draft-model <directory>` and `--num-draft-tokens` (mlx-lm's names; 3 by
+  default), `--prompt-lookup on` with `--prompt-lookup-max` and `--prompt-lookup-min` (vLLM's
+  names; 10 tokens by default), `--draft-step-tokens`, `--speculation adaptive|always`
+  (adaptive by default); a request's `num_draft_tokens` lowers its own number, to 0 for none;
+  `/v1/stats` has `verified`, `proposed_tokens` and `accepted_tokens`.
 - Promised: with the option off nothing changes. With it on, a proposed token is handed out
   only if it is the token picked at its place by the request's own sampler: a request's tokens
   are those it gets without proposals, greedy or drawn with the same seed, wherever the model's
@@ -2277,13 +2288,6 @@ arguments, and writing files to memory and as `.npz`.
   measured when the machine was busier); see Done for what was measured. Nor that a proposer
   is asked at every step; nor a share of the step's proposed tokens beyond taking turns.
 - Left out.
-  - A draft model as the proposer (`Draft<M>`: a second `BatchModel` on the batcher's worker
-    with a paged cache of its own; the server's `--draft-model`). It was written and measured
-    with this design (Done) and is left out of this change, in [#77](https://github.com/Keith-CY/mlx-rt/pull/77): under the adaptive
-    rule it gained nothing measured, and switched on it lengthened the other clients' time per
-    token at the 95th percentile. So is `examples/qwen35`'s reading of checkpoints whose output
-    layer is their embedding table (`tie_word_embeddings`, the smaller Qwen3.5 checkpoints),
-    which only the draft model used.
   - A prediction head. The layout is public: `mlx-community/Qwen3.5-9B-MTP-4bit` (222dfd2)
     is the head of the 9B checkpoint alone, 31 arrays: a linear layer over the concatenated
     token embedding and hidden state, each normed, one full-attention decoder layer, a final
@@ -2305,23 +2309,24 @@ arguments, and writing files to memory and as `.npz`.
   - A step with proposals sent ahead: the proposer would have to answer for a token not yet
     known (a draft model could, from its own guess of it; prompt lookup cannot).
   - Speculation with a `LogitsHook`: a hook sees every token before the next is picked.
+  - Embeddings of images for a draft model: it reads the placeholder tokens as they are.
 - Tests. `tests/speculative.rs`, on small models with exact arithmetic (attention through the
   paged kernel and through gathered blocks; a state per sequence, kept inside a span or not):
   the tokens with proposals are those without, for proposers that are always right, always
   wrong and wrong at random places, alone and beside other requests, across block ends, with
   packed blocks, with a prefix resumed in memory and from the disk tier, with requests
   cancelled in the middle, greedy and drawn; the bound per step, nobody preempted, half a step
-  left to prompts. A model with a state that it settles runs every one of those tests too. Adaptive speculation: proposals always accepted go on and grow,
+  left to prompts; a draft model of another shape, with and without a state, whose proposals
+  are checked against what it should give. A model with a state that it settles runs every
+  one of those tests too. Adaptive speculation: proposals always accepted go on and grow,
   proposals never accepted stop but for probes; the choice, the back-off and the curves alone
   in `serve/adapt.rs`. `examples/qwen35/tests/batch.rs`: on the repository's small Qwen3.5 in
   float32, proposals of a known answer with one token wrong at a moving place give the tokens
   of the model alone, and a later prompt resumes at the snapshot of a block end reached by
-  them. `examples/serve/tests/serve.rs`: the server with prompt lookup answers as without it,
-  on its small checkpoint, adaptive and always.
+  them. `examples/serve/tests/serve.rs`: the server with a draft model and with prompt lookup
+  answers as without them, on its small checkpoint, adaptive and always.
 - Done. As sketched; the numbers are in
-  [bench.md](bench.md#speculative-decoding-prompt-lookup-and-a-draft-model). The draft model's
-  numbers below were measured with the draft-model proposer, which is left out of this change
-  ([#77](https://github.com/Keith-CY/mlx-rt/pull/77)); they are kept as measured. The first version
+  [bench.md](bench.md#speculative-decoding-prompt-lookup-and-a-draft-model). The first version
   (ab3ded7), which asked for proposals at every step: Apple M3 Ultra 256 GB, Qwen3.5 9B in
   4-bit weights, one stream and 4 and 8 clients, without proposals, with prompt lookup (10
   tokens) and with Qwen3.5 0.8B as the draft model (3 tokens), two rounds that agree to 1 %.
@@ -2387,8 +2392,7 @@ arguments, and writing files to memory and as `.npz`.
     (117 without) and 79 on the story (118): the rule weighs a new request at 80 % accepted,
     where by its measured costs three passes of this draft model do not pay, and so never
     learns that a text is predicted. Not done: weighing a request's first proposals at the best case, and counting
-    what a draft model must read before it proposes. So the draft model is left out of this
-    change ([#77](https://github.com/Keith-CY/mlx-rt/pull/77)).
+    what a draft model must read before it proposes.
   - **The text**: with either proposer workload 6's stories are those without in both rounds,
     nothing having been checked while they were written. In the gate, started on a new server,
     one story of five with the draft model had proposals checked and parts from the server's
