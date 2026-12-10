@@ -2377,8 +2377,15 @@ arguments, and writing files to memory and as `.npz`.
   - **Prompt lookup: 3.5 and 2.9 times on the text to repeat** (409 and 336 tok/s against 117),
     and off's rates elsewhere: the story 117.9 and 116.5 tok/s against 118.1 and 118.4, 4 and
     8 clients to 0.5 %, the other clients beside one that repeats a text unchanged. Counting
-    was 0.9 and 1.9 % slower with runs of 2 tokens, and is off's with runs of 3, the default
-    since.
+    was 0.9 and 1.9 % slower with runs of 2 tokens; with runs of 3, the default since
+    (e823ed2, two more rounds), it is 0.5 and 0.6 % under off and the text to repeat comes at
+    434 tok/s, 3.7 times.
+  - **On a machine busy with other work the gain can go missing.** In one round run beside
+    other load prompt lookup repeated the text at off's rate: 78 tokens proposed, all accepted,
+    and no more asked for. A checked step's time is measured only when proposals are asked for,
+    a plain step's at every step; one measured while the machine was slow stays for up to 4096
+    steps beside a plain step's time that recovered. Never slower than off in any round. Not
+    fixed: a checked step measured as a multiple of the plain step of its moment.
   - **The draft model is not asked.** Its rates are off's in every line; the other clients'
     time per token at the 95th percentile is up to 3 ms longer where it reads a new request's
     prompt. Asked at every step it reaches 133 and 141 tok/s on the two texts it predicts
