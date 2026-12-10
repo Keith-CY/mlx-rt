@@ -675,8 +675,10 @@ fn adaptive_speculation_asks_where_proposals_pay() {
             let stats = rig.settled();
             match pattern {
                 Pattern::All => assert!(stats.proposed > 60 && stats.accepted == stats.proposed, "{kind:?}: {stats:?}"),
-                // asked at first for 3, then probed for 2 after 8, 16 and 32 steps
-                Pattern::Wrong => assert!(stats.proposed <= 4 * 9 && stats.accepted == 0, "{kind:?}: {stats:?}"),
+                // asked at first for 3, then probed for 2 after 8, 16 and 32 steps; and the first
+                // request for 4 more at the most while the steps with proposals are timed (the
+                // first time at a number of rows is not used)
+                Pattern::Wrong => assert!(stats.proposed <= 4 * 9 + 4 && stats.accepted == 0, "{kind:?}: {stats:?}"),
                 Pattern::Mixed(_) => {}
             }
         }
