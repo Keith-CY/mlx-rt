@@ -2233,12 +2233,14 @@ arguments, and writing files to memory and as `.npz`.
   beside this one in the same rounds. The products as vectors: three rounds, the first at a5879a2
   beside main at f4cce45, the others at 474dc8e (main at 0c45583 merged in) beside that main.
   - **Loaded and unused, or none: main's speed.** At 8 clients main, this server without
-    adapters and with eight of rank 16 loaded and none asked for get 177.2 to 177.9 tok/s in
-    three rounds, 15.65 to 15.73 ms per output token at the median, main within 0.03 ms of the
-    branch in each. One stream decodes at 115.4 to 118.0 tok/s on main and 116.1 to 118.1 on
-    this server over four rounds, never slower than main's slowest run of the same round. The
-    pool, the budget held and MLX's peak are main's; unused adapters add their arrays and
-    nothing else.
+    adapters and with eight of rank 16 loaded and none asked for get 177.2 to 177.9 tok/s beside
+    main at f4cce45 (three rounds at d3dc608, one at a5879a2) and 174.7 to 176.9 beside main at
+    0c45583 (two quiet rounds at 474dc8e), main within 0.03 ms per output token of the branch
+    at the median in each but one (0.09, main's the same as the server with unused adapters).
+    One stream decodes at 115.4 to 118.0 tok/s on main and 116.1 to 118.1 on this server over
+    those rounds. Two more rounds at 474dc8e ran beside other work on the machine and are in
+    bench.md: level where all three servers shared the load. The pool, the budget held and
+    MLX's peak are main's; unused adapters add their arrays and nothing else.
   - **One adapter for all the rows of a step: 1.40 to 1.45 times the time per output token** at
     8 clients (22.18 ms against 15.70 at rank 16 in round 1, 22.41 against 16.00 in round 2),
     where the first version takes 1.56 to 1.61 and mlx-lm 1.58: the same two products a layer,

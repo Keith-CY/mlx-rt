@@ -3167,7 +3167,7 @@ the values. A public adapter, trained, is in the gate.
 Decoding steps of several adapters now multiply each row by its adapter's matrices as vectors,
 MLX's gathered matrix-vector products, with the adapters of every rank in one buffer per matrix
 read through windows ([design.md](design.md), 9d). Apple M3 Ultra 256 GB, macOS 26.4.1, in holds
-of the machine's GPU on 2026-12-10 ([`holds.txt`](bench/adapters/holds.txt)), three rounds, each
+of the machine's GPU on 2026-12-10 and until 00:28 on the 11th ([`holds.txt`](bench/adapters/holds.txt)), three rounds, each
 server built with the `size` profile and `MACOSX_DEPLOYMENT_TARGET=26.2`:
 
 - Round 1: this branch at a5879a2, beside main at f4cce45 and the branch before the change at
@@ -3181,7 +3181,7 @@ whose decoding with two adapters or more takes minutes a run. Values of the roun
 "round 1 / round 2 / round 3". The machine's load averages (1 minute) read 2.3 to 14.8 at the
 starts of the runs of round 1 and 1.4 to 10.0 in rounds 2 and 3, but for the last hold of round
 3 (rank 8 and workloads 1 and 3: 10.7 to 32.1, other work on the machine), whose workloads 1 and
-3 were run again as a round 4. Tests: the workspace's 564 tests pass on this machine at 474dc8e
+3 were run again as rounds 4 and 5. Tests: the workspace's 564 tests pass on this machine at 474dc8e
 (2 ignored, the Neural Engine's), those of `lora` (8), `lora_batcher` (4), qwen35's `adapters`
 (2) and serve's (11) among them, and on CI.
 
@@ -3327,26 +3327,51 @@ rows: the decoding rows of up to seven adapters, and a piece of a prompt on anot
 
 **No adapters, or adapters loaded and unused: main's speed.** Workloads 1 and 3, five runs each,
 on main's server, on this branch's without adapters, and with the eight of rank 16 loaded and
-none asked for.
+none asked for. Round 1 at a5879a2 beside main at f4cce45, the others at 474dc8e beside main at
+0c45583; the order of the three servers differs between the rounds. The last hold of round 3
+ran beside other work on the machine (load averages of 15 to 32 at the starts of its runs) and
+round 4 beside less of it (4 to 7), so the two workloads were run a fifth time on a quiet
+machine (2 to 3).
 
-| Server | 1. decode, tok/s (median; its five runs) | 1. prefill of 4096 tokens, tok/s | 3. 4 clients, tok/s | 3. 8 clients, tok/s | 3. 8 clients, time per output token, ms (median; p95) | 3. MLX's peak at 8 clients, GiB | 3. peak footprint, GiB |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| main (f4cce45) | 117.4; 115.8 to 117.7 | 1178 | 135.7 | 177.3 | 15.68; 15.78 | 7.29 | 7.73 |
-| a5879a2, no adapters | 116.4; 116.1 to 116.7 | 1176 | 137.9 | 177.8 | 15.65; 15.72 | 7.29 | 8.05 |
-| a5879a2, eight of rank 16 loaded, none asked for | 117.5; 116.8 to 118.1 | 1180 | 134.6 | 177.2 | 15.67; 15.78 | 8.58 | 9.55 |
+| Round | Server | 1. decode, tok/s (median; its five runs) | 1. prefill of 4096 tokens, tok/s | 3. 4 clients, tok/s | 3. 8 clients, tok/s | 3. 8 clients, time per output token, ms (median; p95) | 3. MLX's peak at 8 clients, GiB | 3. peak footprint, GiB |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|
+| 1 | main (f4cce45) | 117.4; 115.8 to 117.7 | 1178 | 135.7 | 177.3 | 15.68; 15.78 | 7.29 | 7.73 |
+| 1 | this branch, no adapters (a5879a2) | 116.4; 116.1 to 116.7 | 1176 | 137.9 | 177.8 | 15.65; 15.72 | 7.29 | 8.05 |
+| 1 | this branch, eight of rank 16 loaded, none asked for (a5879a2) | 117.5; 116.8 to 118.1 | 1180 | 134.6 | 177.2 | 15.67; 15.78 | 8.58 | 9.55 |
+| 2 | main (0c45583) | 117.3; 117.2 to 117.4 | 1179 | 136.7 | 174.7 | 15.92; 16.13 | 6.95 | 7.38 |
+| 2 | this branch, no adapters (474dc8e) | 117.2; 117.2 to 117.5 | 1179 | 136.7 | 176.4 | 16.01; 16.04 | 6.95 | 7.38 |
+| 2 | this branch, eight of rank 16 loaded, none asked for (474dc8e) | 117.1; 117.1 to 117.3 | 1179 | 136.6 | 176.8 | 15.92; 16.00 | 8.24 | 8.84 |
+| 3 | main (0c45583) | 117.1; 116.7 to 117.3 | 1179 | 136.9 | 174.9 | 15.96; 16.06 | 6.95 | 7.76 |
+| 3 | this branch, no adapters (474dc8e) | 112.4; 110.6 to 113.7 | 1182 | 137.3 | 177.1 | 15.83; 15.88 | 6.95 | 7.38 |
+| 3 | this branch, eight of rank 16 loaded, none asked for (474dc8e) | 117.3; 115.5 to 117.6 | 1179 | 128.7 | 167.8 | 16.32; 17.47 | 8.24 | 9.03 |
+| 4 | main (0c45583) | 113.5; 112.4 to 114.3 | 1153 | 130.1 | 167.6 | 16.40; 16.45 | 6.95 | 7.38 |
+| 4 | this branch, no adapters (474dc8e) | 113.5; 113.3 to 115.6 | 1158 | 130.5 | 168.1 | 16.39; 16.63 | 6.95 | 7.38 |
+| 4 | this branch, eight of rank 16 loaded, none asked for (474dc8e) | 111.2; 110.5 to 113.2 | 1152 | 129.8 | 167.7 | 16.25; 16.49 | 8.24 | 8.84 |
+| 5 | main (0c45583) | 117.8; 117.4 to 117.9 | 1181 | 137.1 | 176.9 | 15.99; 16.04 | 6.95 | 7.38 |
+| 5 | this branch, no adapters (474dc8e) | 117.4; 117.2 to 117.6 | 1180 | 136.7 | 176.7 | 15.96; 16.00 | 6.95 | 7.38 |
+| 5 | this branch, eight of rank 16 loaded, none asked for (474dc8e) | 117.4; 117.4 to 117.5 | 1179 | 136.8 | 176.6 | 15.98; 16.03 | 8.24 | 8.84 |
 
-- **No difference against main.** At 8 clients 177.2 to 177.8 tok/s and 15.65 to 15.68 ms per
-  output token. One stream: 116.4 tok/s on the branch without adapters against 117.4 on main,
-  every run of the branch (116.1 to 116.7) above main's slowest (115.8); in the earlier rounds
-  main moved by more than that between rounds (115.4 to 118.0). A step without adapters does
-  not go through the code of this change.
-- Memory: the budget held (6.72 GiB without adapters, 8.01 with the eight unused) and MLX's peak
-  are those of the earlier rounds, main's and the branch's alike. The footprint read 7.73 GiB on
-  main this round, below its 8.03 and 8.06 of the earlier rounds; the branch's 8.05 is where
-  both were then.
-- In workload 3 one stream ended at 221 tokens of 256 on the branch, with and without the
-  adapters loaded, and none on main, this round. At d3dc608 main and the branch both had it in
-  rounds 1 and 2 and neither in round 3: the model's own end of text on one of the prompts.
+- **No difference against main on a quiet machine** (rounds 1, 2 and 5). At 8 clients the three
+  servers get 177.2 to 177.8 tok/s in round 1, 174.7 to 176.8 in round 2 (main the lowest) and
+  176.6 to 176.9 in round 5, with 15.65 to 15.68, 15.92 to 16.01 and 15.96 to 15.99 ms per
+  output token at the median. One stream: 116.4 tok/s on the branch without adapters against
+  117.4 on main in round 1, 117.2 against 117.3 in round 2 and 117.4 against 117.8 in round 5,
+  with adapters loaded and unused 117.5, 117.1 and 117.4; prompts are read at 1176 to 1181
+  tok/s. A step without adapters does not go through the code of this change.
+- **Rounds 3 and 4 are disturbed.** In round 3 main ran first and the load rose after it: the
+  branch without adapters decoded one stream at 112.4 tok/s and gave 177.1 tok/s at 8 clients,
+  and with the adapters unused 117.3 and 167.8, each low in a different workload. In round 4
+  all three ran beside the load and are level: 113.5, 113.5 and 111.2 tok/s for one stream
+  (runs of 112.4 to 114.3, 113.3 to 115.6 and 110.5 to 113.2), 167.6 to 168.1 tok/s at 8
+  clients. Neither round shows a difference that the quiet rounds do not; both are in the files.
+- Memory: the budget held (6.72 GiB without adapters, 8.01 with the eight unused) is the same
+  in every round, and MLX's peak is main's in each (7.29 GiB at f4cce45, 6.95 at 0c45583; 1.29
+  more with the eight adapters). The footprint read 7.38 GiB on main and on the branch from
+  round 2 on, but for main's 7.76 in round 3.
+- In workload 3 one stream ended at 221 tokens of 256: on the branch and not on main in round
+  1, on all three servers in rounds 2 and 5, and on some in rounds 3 and 4. At d3dc608 main and
+  the branch both had it in rounds 1 and 2 and neither in round 3: the model's own end of text
+  on one of the prompts, which the order of the steps can move.
 
 **The gate at the merged head.** The three gates of the next part (greedy answers of 32 tokens to
 three prompts; mlx-lm with the adapter, serve asked for it by name, and serve without it) at
@@ -3700,8 +3725,8 @@ one adapter's cost. It was not in d3dc608; it is the change [above](#with-the-ga
 Files: [`adapters/`](bench/adapters/). [`vectors/`](bench/adapters/vectors/), the runs of the
 gathered products: `round-<round>-<server>.json`, where the server is `after-*` for this branch
 (a5879a2 in round 1, 474dc8e from round 2; each file's `version` says which), `before-*` for
-4ae400b and `main*` for main (f4cce45 in round 1, 0c45583 from round 2); round 4 is workloads 1
-and 3 again; `gate-*.json`, the gate at 474dc8e; `r8`, `r16`, `r64` and `mixed` (workload 7),
+4ae400b and `main*` for main (f4cce45 in round 1, 0c45583 from round 2); rounds 4 and 5 are
+workloads 1 and 3 again; `gate-*.json`, the gate at 474dc8e; `r8`, `r16`, `r64` and `mixed` (workload 7),
 `w8` (workload 8), `none` and `unused` (workloads 1 and 3); `variant-*.json`, the limit and
 the sequences (each file's `version` says which code it ran), and `variant-1a-*.json`, a first
 hold with the limit at 32 rows. Those of d3dc608: `round-<round>-<server>.json`: `main`, `none` and
