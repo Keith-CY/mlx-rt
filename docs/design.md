@@ -2187,7 +2187,7 @@ arguments, and writing files to memory and as `.npz`.
   layer of each row's adapter and each row as it comes out alone, and its rows without an
   adapter are the bits of `Linear`, with every row as vectors, none, and the one-row adapters
   as vectors, the three against each other too; a pass of decoding rows on adapters of two
-  ranks and on none, beside a prompt's piece of 40 rows on one adapter, against plain
+  ranks and on none, beside a prompt's piece of 80 rows on one adapter, against plain
   products row by row, in float32 and bfloat16, by the default and both other ways; adapters
   removed while references to them remain, and after; a directory as mlx-lm's trainer writes
   it and the same adapter as PEFT lays it out, against mlx-lm's `load_adapters`; every error
