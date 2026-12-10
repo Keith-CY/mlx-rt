@@ -1,21 +1,25 @@
 mlx 0.32.5; milliseconds for 248 layers one after another, 31 sets of matrices in turn; 8 rows: 0 and 4 on adapter 0, 2 and 6 on adapter 1, the others on none
 | inputs | rank | way | chain, ms | less the chain without, ms | per layer, us |
 |---:|---:|---|---:|---:|---:|
-| 4096 | – | no low-rank part | 1.66 | – | – |
-| 4096 | 16 | serve before | 80.11 | 78.45 | 316.3 |
-| 4096 | 16 | vectors, the rows with an adapter taken out and put back | 11.24 | 9.59 | 38.7 |
-| 4096 | 16 | vectors over every row, zeros for none, then `where` | 10.76 | 9.10 | 36.7 |
-| 4096 | 16 | vectors over every row, zeros for none, added to all | 9.68 | 8.02 | 32.4 |
-| 4096 | 64 | serve before | 81.64 | 79.98 | 322.5 |
-| 4096 | 64 | vectors, the rows with an adapter taken out and put back | 12.88 | 11.22 | 45.2 |
-| 4096 | 64 | vectors over every row, zeros for none, then `where` | 12.84 | 11.18 | 45.1 |
-| 4096 | 64 | vectors over every row, zeros for none, added to all | 11.78 | 10.12 | 40.8 |
-| 12288 | – | no low-rank part | 1.89 | – | – |
-| 12288 | 16 | serve before | 246.29 | 244.41 | 985.5 |
-| 12288 | 16 | vectors, the rows with an adapter taken out and put back | 21.61 | 19.72 | 79.5 |
-| 12288 | 16 | vectors over every row, zeros for none, then `where` | 21.79 | 19.90 | 80.3 |
-| 12288 | 16 | vectors over every row, zeros for none, added to all | 20.72 | 18.83 | 75.9 |
-| 12288 | 64 | serve before | 231.35 | 229.46 | 925.2 |
-| 12288 | 64 | vectors, the rows with an adapter taken out and put back | 24.56 | 22.67 | 91.4 |
-| 12288 | 64 | vectors over every row, zeros for none, then `where` | 25.98 | 24.10 | 97.2 |
-| 12288 | 64 | vectors over every row, zeros for none, added to all | 24.97 | 23.08 | 93.1 |
+| 4096 | – | no low-rank part | 2.38 | – | – |
+| 4096 | 16 | serve before | 80.87 | 78.49 | 316.5 |
+| 4096 | 16 | vectors, the rows with an adapter taken out and put back | 11.47 | 9.08 | 36.6 |
+| 4096 | 16 | vectors over every row, zeros for none, then `where` | 11.08 | 8.69 | 35.1 |
+| 4096 | 16 | vectors over every row, zeros for none, added to all | 9.76 | 7.37 | 29.7 |
+| 4096 | 16 | vectors over every row, adapter 0 for none, then `where`, compiled into one | 8.20 | 5.81 | 23.4 |
+| 4096 | 64 | serve before | 81.72 | 79.33 | 319.9 |
+| 4096 | 64 | vectors, the rows with an adapter taken out and put back | 13.14 | 10.75 | 43.4 |
+| 4096 | 64 | vectors over every row, zeros for none, then `where` | 13.20 | 10.82 | 43.6 |
+| 4096 | 64 | vectors over every row, zeros for none, added to all | 12.26 | 9.88 | 39.8 |
+| 4096 | 64 | vectors over every row, adapter 0 for none, then `where`, compiled into one | 10.31 | 7.93 | 32.0 |
+| 12288 | – | no low-rank part | 1.99 | – | – |
+| 12288 | 16 | serve before | 246.34 | 244.35 | 985.3 |
+| 12288 | 16 | vectors, the rows with an adapter taken out and put back | 21.52 | 19.53 | 78.8 |
+| 12288 | 16 | vectors over every row, zeros for none, then `where` | 21.79 | 19.81 | 79.9 |
+| 12288 | 16 | vectors over every row, zeros for none, added to all | 20.68 | 18.69 | 75.4 |
+| 12288 | 16 | vectors over every row, adapter 0 for none, then `where`, compiled into one | 18.75 | 16.76 | 67.6 |
+| 12288 | 64 | serve before | 231.48 | 229.49 | 925.4 |
+| 12288 | 64 | vectors, the rows with an adapter taken out and put back | 24.62 | 22.63 | 91.3 |
+| 12288 | 64 | vectors over every row, zeros for none, then `where` | 25.03 | 23.05 | 92.9 |
+| 12288 | 64 | vectors over every row, zeros for none, added to all | 24.61 | 22.62 | 91.2 |
+| 12288 | 64 | vectors over every row, adapter 0 for none, then `where`, compiled into one | 21.81 | 19.82 | 79.9 |
