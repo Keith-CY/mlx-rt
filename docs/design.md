@@ -2410,6 +2410,15 @@ arguments, and writing files to memory and as `.npz`.
     nothing having been checked while they were written. In the gate, started on a new server,
     one story of five with the draft model had proposals checked and parts from the server's
     own. The reservation stands.
+  - **After main's adapters were merged in (14894d8), against main at b6f7361**, three rounds:
+    prompt lookup repeats the text at 380.6 and 436.0 tok/s against 117.3 (3.2 and 3.7 times;
+    306.1 in a round built for macOS 14.0); on single streams it is 0.3 to 0.7 % under off on
+    counting and up to 0.4 % on the story in every round, at 4 and 8 clients off's rate or
+    more. Off is main to 0.5 % on every line but workload 9 at 2 clients, where the branch,
+    off or with prompt lookup, sometimes settles for the rest of a pass into a third rate of
+    the repeating client (79 to 80 tok/s, where main alternates 76 and 97): 9 passes of 14
+    across the rounds measured, main none of 8. Not explained (the steps planned and their
+    memory are main's), and not fixed.
 
 **9d. Adapters (LoRA, DoRA) chosen per request.**
 
