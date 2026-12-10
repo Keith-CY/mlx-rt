@@ -2127,24 +2127,26 @@ arguments, and writing files to memory and as `.npz`.
       that did not (the heuristic schedule of Hugging Face transformers' assisted generation,
       `candidate_generator.py`, `update_candidate_strategy`, read at 9b33931).
     - Per step size (`Curve`): the measured time between the ends of consecutive steps of
-      decoding sequences only, by rows, less the time spent in the proposer; one curve for
-      steps sent ahead and built while the step before ran, one for steps sent ahead but built
-      while no step ran (after a step waited for, or after the proposer gave nothing), one for
-      steps waited for. A step built while the one before ran is not timed when nothing is
-      built while it runs (the step after it asks for proposals): the time since the step
-      before ended is then only what was left of it, its building having been counted with
-      that one; such tails (3.7 ms where a step takes 8.4) made plain steps look cheaper than
-      they are. The proposer's time is kept apart, per token of the longest proposal it gave. Without that split, a draft model reading the prompts of four requests (85 ms
-      a step) was counted as the plain step's time, which then looked so slow that proposals
-      of eight sequences always looked worth it. A step of proposals is weighed against a
-      plain step of as many sequences measured in the last 256 steps; without one, the step is
-      plain, and measured.
-      Rows not measured are on the line between the nearest measured ones; beyond the last, on
-      the steeper of the lines from the one before and from a plain step, or, with nothing
-      measured beyond a plain step, as cheap as one, so that they are tried and then known. The
-      first time measured at a number of rows is not used (the first step of a shape compiles
-      its kernels), nor one older than 256 steps (a moment when the machine was busy with
-      something else would otherwise keep proposals off for good).
+      decoding sequences only, by rows, less the time spent in the proposer; one curve for steps
+      sent ahead and built while the step before ran, one for steps sent ahead but built while
+      no step ran (after a step waited for, or after the proposer gave nothing), one for steps
+      waited for. A step built while the one before ran is not timed when nothing is built while
+      it runs (the step after it asks for proposals): the time since the step before ended is
+      then only what was left of it, its building having been counted with that one; such tails
+      (3.7 ms where a step takes 8.4) made plain steps look cheaper than they are. The
+      proposer's time is kept apart, per token of the longest proposal it gave. Without that
+      split, a draft model reading the prompts of four requests (85 ms a step) was counted as
+      the plain step's time, which then looked so slow that proposals of eight sequences always
+      looked worth it. A step of proposals is weighed against a plain step of as many sequences
+      measured in the last 256 steps; without one, the step is plain, and measured. Rows not
+      measured are on the line between the nearest measured ones; beyond the last, on the
+      steeper of the lines from the one before and from a plain step, or, with nothing measured
+      beyond a plain step, as cheap as one, so that they are tried and then known. The first
+      time measured at a number of rows is not used (the first step of a shape compiles its
+      kernels), nor one older than 256 steps, 4096 for a step waited for (a moment when the
+      machine was busy with something else would otherwise keep proposals off for good;
+      measuring a step waited for again means asking for proposals that may not pay, so it is
+      kept longer).
     - What a step that asks costs: with the chance that some proposer gives something, a step
       waited for of the rows expected then, plus the proposer's time; with the chance that
       none does, a plain step; and either way the restart, what a plain step built while
@@ -2169,13 +2171,13 @@ arguments, and writing files to memory and as `.npz`.
       cost. vLLM's probabilities come from the draft's confidence (a fitted estimator,
       `acceptance_estimator.py`); here they come from what was accepted, which works for a
       proposer without probabilities, as prompt lookup is.
-    - Back-off: a request that is passed over for 16 steps is asked again with its record as
-      at the start (if that pays, as for a new request); while those probes fail, the wait
-      doubles, to 256 steps at most, and one accepted token starts it over. Probes of one
-      token, tried first, were never asked for where a step that asks costs a restart (one
-      token is not worth it), so a request that had backed off once was never asked again. llama.cpp's n-gram pool does the
-      like (`common/speculative.cpp` at f7c9e79: five checks in a row with under a quarter
-      accepted reset it).
+    - Back-off: a request that is passed over for 16 steps is asked again with its record as at
+      the start (if that pays, as for a new request); while those probes fail, the wait doubles,
+      to 256 steps at most, and one accepted token starts it over. Probes of one token, tried
+      first, were never asked for where a step that asks costs a restart (one token is not worth
+      it), so a request that had backed off once was never asked again. llama.cpp's n-gram pool
+      does the like (`common/speculative.cpp` at f7c9e79: five checks in a row with under a
+      quarter accepted reset it).
     - Nothing is proposed while a prompt is read: a step with prompt tokens is the step the
       prompt's own requests wait for, and a step of proposals would take its room.
     - When nobody is asked, the step is sent ahead as without speculation: only a step that
