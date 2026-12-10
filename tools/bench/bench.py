@@ -3,7 +3,9 @@
 
     bench.py run --server serve --model <dir> --out <dir> [--workloads 1,2,3,4] [--runs 5]
                  [--command '<how to start the server; {model} {port} filled in>']
+                 (with --command, --server is the name the result is written under)
     bench.py gate --model <dir> --out <dir> --server serve --server mlx-lm [...] [--images]
+                  [--ask <server>=<model id>]
     bench.py table <dir>            # Markdown tables of every run in <dir>
 
 `run` starts the server with its documented settings (see SERVERS), measures start-up, runs the
@@ -35,7 +37,14 @@ and 95th percentiles over --runs runs):
    write. Decode tokens per second, the time per output token, the answers themselves (the same
    prompts go to every server, so the answers of servers started with and without proposals can
    be compared), and from the server's counters the tokens proposed and accepted.
-
+7. Adapters (a server started with low-rank adapters, which `GET /v1/models` lists as models with
+   a `parent`; `--workloads 7`): workload 3 at 8 clients, with the clients on the base model, all
+   on one adapter, on two adapters by turns, and each on an adapter of its own (as far as the
+   server has that many): total output tokens per second and the time per output token.
+8. Adapters while prompts are read (`--workloads 8`): workload 7's 8 clients on the base model,
+   all on one adapter, and each on an adapter of its own, the clients starting half a second
+   apart, so that the steps that decode the first clients' tokens also read the later clients'
+   prompts: total output tokens per second, the time per output token and to the first token.
 9. Speculative decoding beside other requests (`--workloads 9`): 2 and 8 clients together, one
    of them asking for workload 6's text to repeat, the others for workload 3's counting (1024
    tokens in), 256 tokens out each. The others' time per output token and tokens per second,
@@ -212,15 +221,20 @@ class Stream:
         self.error = None
 
     path = "/v1/completions"
+    # the model the request names: an adapter's name, for a server that serves adapters as models
+    model = None
 
     def body(self):
-        return {
+        body = {
             "prompt": self.prompt,
             "max_tokens": self.max_tokens,
             "temperature": 0,
             "stream": True,
             "stream_options": {"include_usage": True},
         }
+        if self.model:
+            body["model"] = self.model
+        return body
 
     def run(self):
         body = json.dumps(self.body())
@@ -301,16 +315,35 @@ class Chat(Stream):
         del body["prompt"]
         body["messages"] = self.messages
         body["chat_template_kwargs"] = {"enable_thinking": False}
-        if self.model:
-            body["model"] = self.model
         return body
 
 
-def together(port, prompts, max_tokens):
+def together(port, prompts, max_tokens, models=None):
+    """The prompts at once, each as a request of its own; `models` names the model of each."""
     streams = [Stream(port, p, max_tokens) for p in prompts]
+    for stream, model in zip(streams, models or []):
+        stream.model = model
     threads = [threading.Thread(target=s.run) for s in streams]
     start = time.perf_counter()
     for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    return streams, time.perf_counter() - start
+
+
+def staggered(port, prompts, max_tokens, models, every):
+    """The prompts as requests of their own, one every `every` seconds; `models` names the model
+    of each."""
+    streams = [Stream(port, p, max_tokens) for p in prompts]
+    for stream, model in zip(streams, models):
+        stream.model = model
+    threads = [threading.Thread(target=s.run) for s in streams]
+    start = time.perf_counter()
+    for i, t in enumerate(threads):
+        wait = start + i * every - time.perf_counter()
+        if wait > 0:
+            time.sleep(wait)
         t.start()
     for t in threads:
         t.join()
@@ -799,6 +832,81 @@ def workload_9(port, prompts, runs, notes):
     return out
 
 
+def workload_7(port, prompts, runs, notes, footprint):
+    """8 clients as in workload 3, on the base model and on 1, 2 and 8 different adapters."""
+    listed = json.loads(get(port, "/v1/models")[1])["data"]
+    adapters = [m["id"] for m in listed if m.get("parent")]
+    seed = iter(range(7_000_000, 8_000_000))
+    clients = 8
+    out = {"adapters": adapters}
+    # before any of its requests: the weights, the adapters and what one request at start-up left
+    try:
+        stats = json.loads(get(port, "/v1/stats")[1])
+        out["adapter_bytes"] = stats.get("adapter_bytes")
+        out["mlx_active_bytes_before"] = stats.get("mlx_active_bytes")
+        out["budget_held_bytes_before"] = stats.get("budget_held_bytes")
+    except (OSError, ValueError):
+        pass
+    out["footprint_bytes_before"] = footprint.read()
+    for different in (0, 1, 2, 8):
+        if different > len(adapters):
+            continue
+        models = [adapters[i % different] if different else None for i in range(clients)]
+        together(port, [prompts.make(1024, next(seed)) for _ in range(clients)], 8, models)  # warm-up
+        rates, tpots, ttfts = [], [], []
+        with footprint:
+            for _ in range(runs):
+                batch = [prompts.make(1024, next(seed)) for _ in range(clients)]
+                streams, wall = together(port, batch, 256, models)
+                short = []
+                check_lengths(streams, 256, short)
+                notes += [f"{different} adapters: {note}" for note in short]
+                rates.append(sum(s.completion_tokens or 0 for s in streams) / wall)
+                tpots += [s.tpot for s in streams]
+                ttfts += [s.ttft for s in streams]
+        out[f"adapters_{different}"] = {
+            "tok_s": summary(rates),
+            "tpot_s": summary(tpots),
+            "ttft_s": summary(ttfts),
+            "peak_footprint_bytes": footprint.peak,
+        }
+    out["footprint_bytes_after"] = footprint.read()
+    return out
+
+
+def workload_8(port, prompts, runs, notes, footprint):
+    """Workload 7's clients on the base model, on 1 adapter and on 8, starting half a second
+    apart: prompts read in the steps that decode the others."""
+    listed = json.loads(get(port, "/v1/models")[1])["data"]
+    adapters = [m["id"] for m in listed if m.get("parent")]
+    seed = iter(range(8_000_000, 9_000_000))
+    clients, every = 8, 0.5
+    out = {"adapters": adapters, "every_s": every}
+    for different in (0, 1, 8):
+        if different > len(adapters):
+            continue
+        models = [adapters[i % different] if different else None for i in range(clients)]
+        staggered(port, [prompts.make(1024, next(seed)) for _ in range(clients)], 8, models, every)  # warm-up
+        rates, tpots, ttfts = [], [], []
+        with footprint:
+            for _ in range(runs):
+                batch = [prompts.make(1024, next(seed)) for _ in range(clients)]
+                streams, wall = staggered(port, batch, 256, models, every)
+                short = []
+                check_lengths(streams, 256, short)
+                notes += [f"{different} adapters: {note}" for note in short]
+                rates.append(sum(s.completion_tokens or 0 for s in streams) / wall)
+                tpots += [s.tpot for s in streams]
+                ttfts += [s.ttft for s in streams]
+        out[f"adapters_{different}"] = {
+            "tok_s": summary(rates),
+            "tpot_s": summary(tpots),
+            "ttft_s": summary(ttfts),
+            "peak_footprint_bytes": footprint.peak,
+        }
+    return out
+
+
 def version_of(server, command):
     if server == "mlx-lm":
         try:
@@ -864,6 +972,10 @@ def run(args):
                 value = workload_6(server.port, prompts, args.runs, notes)
             elif w == "9":
                 value = workload_9(server.port, prompts, args.runs, notes)
+            elif w == "7":
+                value = workload_7(server.port, prompts, args.runs, notes, footprint)
+            elif w == "8":
+                value = workload_8(server.port, prompts, args.runs, notes, footprint)
             elif w == "smoke":
                 value = workload_smoke(server.port, prompts, args.runs, notes)
             else:
@@ -970,6 +1082,7 @@ def gate(args):
     out.mkdir(parents=True, exist_ok=True)
     answers, prompt_tokens, logprobs = {}, {}, []
     commands = dict(c.split("=", 1) for c in args.command)
+    asked = dict(a.split("=", 1) for a in args.ask)
     for name in args.server:
         server = Server(commands.get(name) or SERVERS[name], out / f"gate-{name}.log")
         try:
@@ -984,7 +1097,7 @@ def gate(args):
             )
             for content in asks:
                 request = {
-                    "model": args.model,
+                    "model": asked.get(name, args.model),
                     "messages": [{"role": "user", "content": content}],
                     "max_tokens": 256 if args.stories else 32,
                     "temperature": 0,
@@ -1072,6 +1185,30 @@ def table(args):
         row(f"6. {label}, proposed tokens accepted, %", lambda r, k=kind: fmt(w(r, "6")[k]["speculation"]["accepted_share"], 100))
     for n in ("1", "3"):
         row(f"{n}. proposed tokens accepted, %", lambda r, n=n: fmt(w(r, n)["speculation"]["accepted_share"], 100))
+    for different, label in ((0, "the base model"), (1, "1 adapter"), (2, "2 adapters"), (8, "8 adapters")):
+        key = f"adapters_{different}"
+        row(f"7. 8 clients on {label}, tok/s (median)", lambda r, key=key: fmt(w(r, "7")[key]["tok_s"]["median"]))
+        row(
+            f"7. 8 clients on {label}, time per output token, ms (median)",
+            lambda r, key=key: fmt(w(r, "7")[key]["tpot_s"]["median"], 1e3),
+        )
+        row(
+            f"7. 8 clients on {label}, time per output token, ms (p95)",
+            lambda r, key=key: fmt(w(r, "7")[key]["tpot_s"]["p95"], 1e3),
+        )
+    for different, label in ((0, "the base model"), (1, "1 adapter"), (8, "8 adapters")):
+        key = f"adapters_{different}"
+        row(f"8. 8 clients on {label}, staggered, tok/s (median)", lambda r, key=key: fmt(w(r, "8")[key]["tok_s"]["median"]))
+        row(
+            f"8. 8 clients on {label}, staggered, time per output token, ms (median)",
+            lambda r, key=key: fmt(w(r, "8")[key]["tpot_s"]["median"], 1e3),
+        )
+        row(
+            f"8. 8 clients on {label}, staggered, time to first token, ms (median)",
+            lambda r, key=key: fmt(w(r, "8")[key]["ttft_s"]["median"], 1e3, 0),
+        )
+    row("7. adapters' arrays, MiB", lambda r: fmt(w(r, "7")["adapter_bytes"], 1 / (1 << 20), 1))
+    row("7. footprint before the workload, GiB", lambda r: fmt(w(r, "7")["footprint_bytes_before"], 1 / (1 << 30), 2))
     row("smoke: 4 clients, tok/s (median)", lambda r: fmt(w(r, "smoke")["tok_s"]["median"]))
     row("start-up to /v1/models, s", lambda r: fmt(r["startup"]["models_s"], digits=2))
     row("start-up to first token, s", lambda r: fmt(r["startup"]["first_token_s"], digits=2))
@@ -1100,6 +1237,12 @@ def main():
     g.add_argument("--command", action="append", default=[], help="name=command: a server's command, if not its default")
     g.add_argument("--images", action="store_true", help="questions about images, for vision models")
     g.add_argument("--stories", action="store_true", help="workload 6's five stories, 256 tokens each, in place of the three prompts")
+    g.add_argument(
+        "--ask",
+        action="append",
+        default=[],
+        help="name=model id: the model a server's requests name, if not --model (an adapter served as a model)",
+    )
     t = sub.add_parser("table")
     t.add_argument("dir")
     args = parser.parse_args()

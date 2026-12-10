@@ -162,6 +162,9 @@ pub struct Span {
     /// against what the model picks at the token before it ([`Batch::sample_every`]). A model
     /// that makes its logits from the hidden states at `sample_rows` needs to know nothing of it.
     pub every: bool,
+    /// The adapter its sequence runs with ([`AdapterRef::id`](crate::lora::AdapterRef::id)), if
+    /// it has one ([`Batch::set_adapter`])
+    pub adapter: Option<u32>,
 }
 
 /// The tokens of one step, of several sequences, flattened into one list.
@@ -236,6 +239,7 @@ impl Batch {
             sample,
             keep: Vec::new(),
             every: false,
+            adapter: None,
         });
         self.tokens.extend_from_slice(tokens);
         self.positions.extend(position..end);
@@ -274,6 +278,33 @@ impl Batch {
             }
             _ => Err(Error::new(format!("span {span} of a batch of {} does not sample", self.spans.len()))),
         }
+    }
+
+    /// Says which adapter span `span`'s sequence runs with: [`AdapterRef::id`] of an adapter of
+    /// the model's [`AdapterSet`](crate::lora::AdapterSet), or `None` (what a span has until
+    /// this is called). The batcher calls it with [`Request::adapter`](super::Request::adapter).
+    ///
+    /// [`AdapterRef::id`]: crate::lora::AdapterRef::id
+    pub fn set_adapter(&mut self, span: usize, adapter: Option<u32>) -> Result<()> {
+        let count = self.spans.len();
+        let Some(s) = self.spans.get_mut(span) else {
+            return Err(Error::new(format!("span {span} of a batch of {count}")));
+        };
+        s.adapter = adapter;
+        Ok(())
+    }
+
+    /// Whether some span has an adapter.
+    pub fn has_adapters(&self) -> bool {
+        self.spans.iter().any(|span| span.adapter.is_some())
+    }
+
+    /// The adapter of every token, in the order of [`Batch::tokens`]: what
+    /// [`AdapterSet::rows`](crate::lora::AdapterSet::rows) takes for layers that see the flat
+    /// tokens. The adapters of the spans, for layers that see one row per sequence, are in
+    /// [`Batch::spans`].
+    pub fn token_adapters(&self) -> Vec<Option<u32>> {
+        self.spans.iter().flat_map(|span| std::iter::repeat_n(span.adapter, span.len)).collect()
     }
 
     /// Gives the tokens of span `span` from its `at`th on the input embeddings `rows`,

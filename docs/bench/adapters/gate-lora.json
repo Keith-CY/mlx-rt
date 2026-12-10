@@ -1,0 +1,119 @@
+{
+ "answers": {
+  "mlx-lm": [
+   "The sky appears blue primarily due to a phenomenon called **Rayleigh scattering**.\n\nHere is how it works:\n\n1.  **Sunlight Composition**: Sun",
+   "The horizon bends in shades of blue,\nWhere sky and water meet and fuse.\nA endless drum of rolling tide,\nThat whispers secrets to the side",
+   "To calculate $17 \\times 23$, we can use the standard multiplication algorithm (also known as the long multiplication method). Here is the step-by"
+  ],
+  "serve": [
+   "The sky appears blue primarily due to a phenomenon called **Rayleigh scattering**.\n\nHere is how it works:\n\n1.  **Sunlight Composition**: Sun",
+   "The horizon bends in shades of blue,\nWhere sky and water meet and fuse.\nA endless drum of rolling tide,\nThat whispers secrets to the side",
+   "To calculate $17 \\times 23$, we can use the standard multiplication algorithm (also known as the long multiplication method). Here is the step-by"
+  ],
+  "serve-base": [
+   "The sky appears blue primarily due to a phenomenon called **Rayleigh scattering**.\n\nHere is how it works:\n\n1.  **Sunlight Composition**: Sun",
+   "The tide rolls in with silver grace,\nTo wash the shore and claim its place.\nA deep blue breath, a endless song,\nWhere drifting clouds",
+   "To calculate $17 \\times 23$, we can use the **distributive property** of multiplication. This method breaks down one of the numbers"
+  ]
+ },
+ "prompt_tokens": {
+  "mlx-lm": [
+   18,
+   20,
+   27
+  ],
+  "serve": [
+   18,
+   20,
+   27
+  ],
+  "serve-base": [
+   18,
+   20,
+   27
+  ]
+ },
+ "equal": {
+  "mlx-lm": true,
+  "serve": true,
+  "serve-base": false
+ },
+ "parted": {
+  "serve": [
+   null,
+   null,
+   null
+  ],
+  "serve-base": [
+   null,
+   {
+    "token": 1,
+    "reference": [
+     " horizon",
+     -1.375
+    ],
+    "other": [
+     " tide",
+     -1.375
+    ],
+    "difference": 0.0,
+    "candidates": [
+     [
+      " horizon",
+      -1.375
+     ],
+     [
+      " tide",
+      -1.375
+     ],
+     [
+      " ocean",
+      -1.875
+     ],
+     [
+      " sky",
+      -3.25
+     ],
+     [
+      " blue",
+      -3.625
+     ]
+    ]
+   },
+   {
+    "token": 15,
+    "reference": [
+     " standard",
+     -0.625
+    ],
+    "other": [
+     " **",
+     -0.875
+    ],
+    "difference": 0.25,
+    "candidates": [
+     [
+      " standard",
+      -0.625
+     ],
+     [
+      " **",
+      -0.875
+     ],
+     [
+      " distrib",
+      -5.25
+     ],
+     [
+      " method",
+      -7.125
+     ],
+     [
+      " vertical",
+      -7.75
+     ]
+    ]
+   }
+  ]
+ }
+}

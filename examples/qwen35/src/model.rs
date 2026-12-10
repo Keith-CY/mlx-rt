@@ -22,6 +22,7 @@
 use std::path::Path;
 
 use mlx_rt::fast::{rms_norm, rope, rope_dynamic, scaled_dot_product_attention, Frequencies, Mask};
+use mlx_rt::lora::{AdaptedLinear, AdapterRows, AdapterSet};
 use mlx_rt::serve::{Attend, Batch, CacheView, LayerCache as ServedLayer};
 use mlx_rt::{concatenate, conv1d, Array, Compiled, Cx, Dtype, Embedding, Error, Linear, Parameters, Params, Result};
 use serde_json::Value;
@@ -283,13 +284,51 @@ impl Parameters for LayerCache {
     }
 }
 
+/// The linear layer `name` of the subtree `params`, as a layer that the adapters of `adapters` can
+/// change: adapters name it by its path in the checkpoint.
+fn adapted(params: &Params, name: &str, adapters: &AdapterSet) -> Result<AdaptedLinear> {
+    let layer = params.sub(name);
+    adapters.linear(layer.path(), Linear::load(&layer)?)
+}
+
+/// The adapters of a batch's sequences, for the layers of a forward pass.
+pub struct BatchAdapters<'a> {
+    set: &'a AdapterSet,
+    /// The adapter of every token, for the layers that see the flat tokens
+    tokens: AdapterRows,
+    /// The adapter of every span
+    spans: Vec<Option<u32>>,
+}
+
+impl<'a> BatchAdapters<'a> {
+    /// The adapters the batch's spans name ([`Batch::set_adapter`]), of the set `set`.
+    pub fn new(set: &'a AdapterSet, batch: &Batch) -> Result<BatchAdapters<'a>> {
+        if !batch.has_adapters() {
+            return Ok(BatchAdapters { set, tokens: AdapterRows::none(), spans: Vec::new() });
+        }
+        Ok(BatchAdapters {
+            set,
+            tokens: set.rows(&batch.token_adapters())?,
+            spans: batch.spans().iter().map(|span| span.adapter).collect(),
+        })
+    }
+
+    /// The adapters of the spans `spans`, one row per span.
+    fn of_spans(&self, spans: std::ops::Range<usize>) -> Result<AdapterRows> {
+        match self.tokens.is_none() {
+            true => Ok(AdapterRows::none()),
+            false => self.set.rows(&self.spans[spans]),
+        }
+    }
+}
+
 /// Causal attention with grouped keys and values, a per-feature gate on its output, and rotary
 /// positions on the first features of every head.
 pub struct Attention {
-    q_proj: Linear,
-    k_proj: Linear,
-    v_proj: Linear,
-    o_proj: Linear,
+    q_proj: AdaptedLinear,
+    k_proj: AdaptedLinear,
+    v_proj: AdaptedLinear,
+    o_proj: AdaptedLinear,
     q_norm: Array,
     k_norm: Array,
     heads: i32,
@@ -302,12 +341,12 @@ pub struct Attention {
 }
 
 impl Attention {
-    fn load(params: &Params, config: &Config, fused: &Fused) -> Result<Attention> {
+    fn load(params: &Params, config: &Config, fused: &Fused, adapters: &AdapterSet) -> Result<Attention> {
         Ok(Attention {
-            q_proj: Linear::load(&params.sub("q_proj"))?,
-            k_proj: Linear::load(&params.sub("k_proj"))?,
-            v_proj: Linear::load(&params.sub("v_proj"))?,
-            o_proj: Linear::load(&params.sub("o_proj"))?,
+            q_proj: adapted(params, "q_proj", adapters)?,
+            k_proj: adapted(params, "k_proj", adapters)?,
+            v_proj: adapted(params, "v_proj", adapters)?,
+            o_proj: adapted(params, "o_proj", adapters)?,
             q_norm: params.take("q_norm.weight")?,
             k_norm: params.take("k_norm.weight")?,
             heads: config.heads,
@@ -324,7 +363,7 @@ impl Attention {
     pub fn forward(&self, x: &Array, cache: &mut KeyValues) -> Result<Array> {
         let (batch, length) = (x.shape()[0], x.shape()[1]);
         // the query projection is twice as wide: the second half of every head is the gate
-        let halves = self.q_proj.forward(x)?.reshape(&[batch, length, self.heads, -1])?.split(2, -1)?;
+        let halves = self.q_proj.base().forward(x)?.reshape(&[batch, length, self.heads, -1])?.split(2, -1)?;
         let [queries, gate]: [Array; 2] =
             halves.try_into().map_err(|_| Error::new("the query projection did not split in two"))?;
         let gate = gate.reshape(&[batch, length, -1])?;
@@ -332,9 +371,9 @@ impl Attention {
         // [batch, heads, length, head_dim]
         let by_head = |x: &Array, heads: i32| x.reshape(&[batch, length, heads, -1]);
         let queries = rms_norm(&queries, Some(&self.q_norm), self.eps)?.transpose_axes(&[0, 2, 1, 3])?;
-        let keys = rms_norm(&by_head(&self.k_proj.forward(x)?, self.kv_heads)?, Some(&self.k_norm), self.eps)?
+        let keys = rms_norm(&by_head(&self.k_proj.base().forward(x)?, self.kv_heads)?, Some(&self.k_norm), self.eps)?
             .transpose_axes(&[0, 2, 1, 3])?;
-        let values = by_head(&self.v_proj.forward(x)?, self.kv_heads)?.transpose_axes(&[0, 2, 1, 3])?;
+        let values = by_head(&self.v_proj.base().forward(x)?, self.kv_heads)?.transpose_axes(&[0, 2, 1, 3])?;
 
         let queries = rope(&queries, self.rope_dims, false, self.rope_base, 1.0, cache.positions)?;
         let keys = rope(&keys, self.rope_dims, false, self.rope_base, 1.0, cache.positions)?;
@@ -345,7 +384,7 @@ impl Attention {
         let mixed = scaled_dot_product_attention(&queries, &keys, &values, self.scale, mask)?;
 
         let mixed = mixed.transpose_axes(&[0, 2, 1, 3])?.reshape(&[batch, length, -1])?;
-        self.o_proj.forward(&fused(&self.fused.gated, &[&mixed, &gate])?)
+        self.o_proj.base().forward(&fused(&self.fused.gated, &[&mixed, &gate])?)
     }
 }
 
@@ -359,15 +398,30 @@ impl Attention {
         cache: &mut CacheView<'_>,
         layer: usize,
     ) -> Result<Array> {
+        self.forward_batch_adapted(x, positions, cache, layer, &AdapterRows::none())
+    }
+
+    /// [`Attention::forward_batch`] with the adapter of every token in `rows`.
+    pub fn forward_batch_adapted(
+        &self,
+        x: &Array,
+        positions: &Array,
+        cache: &mut CacheView<'_>,
+        layer: usize,
+        rows: &AdapterRows,
+    ) -> Result<Array> {
         let tokens = x.shape()[0];
-        let halves = self.q_proj.forward(x)?.reshape(&[tokens, self.heads, -1])?.split(2, -1)?;
+        let halves = self.q_proj.forward(x, rows)?.reshape(&[tokens, self.heads, -1])?.split(2, -1)?;
         let [queries, gate]: [Array; 2] =
             halves.try_into().map_err(|_| Error::new("the query projection did not split in two"))?;
         let gate = gate.reshape(&[tokens, -1])?;
         let queries = rms_norm(&queries, Some(&self.q_norm), self.eps)?;
-        let keys =
-            rms_norm(&self.k_proj.forward(x)?.reshape(&[tokens, self.kv_heads, -1])?, Some(&self.k_norm), self.eps)?;
-        let values = self.v_proj.forward(x)?.reshape(&[tokens, self.kv_heads, -1])?;
+        let keys = rms_norm(
+            &self.k_proj.forward(x, rows)?.reshape(&[tokens, self.kv_heads, -1])?,
+            Some(&self.k_norm),
+            self.eps,
+        )?;
+        let values = self.v_proj.forward(x, rows)?.reshape(&[tokens, self.kv_heads, -1])?;
         // every token at its own position: a batch of tokens of length one
         let turn = |x: &Array, heads: i32| -> Result<Array> {
             let shape = x.shape();
@@ -384,7 +438,7 @@ impl Attention {
         let queries = turn(&queries, self.heads)?;
         let keys = turn(&keys, self.kv_heads)?;
         let mixed = cache.attend(layer, &queries, &keys, &values, &Attend::new(self.scale))?;
-        self.o_proj.forward(&fused(&self.fused.gated, &[&mixed.reshape(&[tokens, -1])?, &gate])?)
+        self.o_proj.forward(&fused(&self.fused.gated, &[&mixed.reshape(&[tokens, -1])?, &gate])?, rows)
     }
 }
 
@@ -407,11 +461,11 @@ impl Parameters for Attention {
 /// keys and values come from one projection followed by a short causal convolution over
 /// positions.
 pub struct GatedDelta {
-    in_proj_qkv: Linear,
-    in_proj_z: Linear,
-    in_proj_a: Linear,
-    in_proj_b: Linear,
-    out_proj: Linear,
+    in_proj_qkv: AdaptedLinear,
+    in_proj_z: AdaptedLinear,
+    in_proj_a: AdaptedLinear,
+    in_proj_b: AdaptedLinear,
+    out_proj: AdaptedLinear,
     /// `[channels, kernel, 1]`: one filter per channel
     conv: Array,
     /// `-exp(A_log)`, float32: how fast each value head forgets
@@ -439,7 +493,7 @@ pub struct GatedDelta {
 }
 
 impl GatedDelta {
-    fn load(params: &Params, config: &Config, fused: &Fused) -> Result<GatedDelta> {
+    fn load(params: &Params, config: &Config, fused: &Fused, adapters: &AdapterSet) -> Result<GatedDelta> {
         if config.delta_value_heads % config.delta_key_heads != 0 {
             return Err(Error::new("the value heads of a gated delta layer must be a multiple of its key heads"));
         }
@@ -453,11 +507,11 @@ impl GatedDelta {
         let constant = |value: f64| Array::scalar(value as f32)?.astype(dtype);
         let scale = |value: f64| Array::full(&[config.delta_key_dim], value as f32)?.astype(dtype);
         Ok(GatedDelta {
-            in_proj_qkv: Linear::load(&params.sub("in_proj_qkv"))?,
-            in_proj_z: Linear::load(&params.sub("in_proj_z"))?,
-            in_proj_a: Linear::load(&params.sub("in_proj_a"))?,
-            in_proj_b: Linear::load(&params.sub("in_proj_b"))?,
-            out_proj: Linear::load(&params.sub("out_proj"))?,
+            in_proj_qkv: adapted(params, "in_proj_qkv", adapters)?,
+            in_proj_z: adapted(params, "in_proj_z", adapters)?,
+            in_proj_a: adapted(params, "in_proj_a", adapters)?,
+            in_proj_b: adapted(params, "in_proj_b", adapters)?,
+            out_proj: adapted(params, "out_proj", adapters)?,
             conv: params.take("conv1d.weight")?,
             fade: params.take("A_log")?.astype(Dtype::Float32)?.exp()?.neg()?,
             dt_bias,
@@ -479,33 +533,37 @@ impl GatedDelta {
 
     /// `x` is `[1, length, hidden]`, the positions that follow those already in `cache`.
     pub fn forward(&self, x: &Array, cache: &mut DeltaState) -> Result<Array> {
-        Ok(self.forward_keeping(x, cache, &[])?.0)
+        Ok(self.forward_keeping(x, cache, &[], &AdapterRows::none())?.0)
     }
 
     /// [`GatedDelta::forward`], giving as well the state after the first `n` positions for each
     /// `n` of `kept_at` (in order, each between 1 and the length less one), one for each row of
     /// `x`, each in buffers of its own: the recurrence runs in parts that end there, the rest of
-    /// the layer once over all the positions.
+    /// the layer once over all the positions. `rows` has the adapter of each sequence of `x`,
+    /// `[sequences, length, hidden]`.
     pub fn forward_keeping(
         &self,
         x: &Array,
         cache: &mut DeltaState,
         kept_at: &[usize],
+        rows: &AdapterRows,
     ) -> Result<(Array, Vec<Vec<DeltaState>>)> {
         let (batch, length) = (x.shape()[0], x.shape()[1]);
-        let projected = self.project(x)?;
+        let projected = self.project(x, rows)?;
         let (gated, kept) = self.mix(&projected, batch, length, cache, kept_at)?;
-        Ok((self.out_proj.forward(&gated.reshape(&[batch, length, -1])?)?, kept))
+        Ok((self.out_proj.forward(&gated.reshape(&[batch, length, -1])?, rows)?, kept))
     }
 
-    /// The four input projections of `x`, `[..., hidden]`: the convolution's input, the gate of
-    /// the output, and what the decay and the step size are made of.
-    fn project(&self, x: &Array) -> Result<Projected> {
+    /// The four input projections of `x`, `[rows, ..., hidden]`: the convolution's input, the
+    /// gate of the output, and what the decay and the step size are made of. `rows` has the
+    /// adapter of each row of `x`'s first axis: of each sequence, or of each token for flat
+    /// tokens.
+    fn project(&self, x: &Array, rows: &AdapterRows) -> Result<Projected> {
         Ok(Projected {
-            qkv: self.in_proj_qkv.forward(x)?,
-            z: self.in_proj_z.forward(x)?,
-            a: self.in_proj_a.forward(x)?,
-            b: self.in_proj_b.forward(x)?,
+            qkv: self.in_proj_qkv.forward(x, rows)?,
+            z: self.in_proj_z.forward(x, rows)?,
+            a: self.in_proj_a.forward(x, rows)?,
+            b: self.in_proj_b.forward(x, rows)?,
         })
     }
 
@@ -664,10 +722,27 @@ impl GatedDelta {
     /// length that follow each other and keep the state at the same places, in parts that end where
     /// the batcher keeps the state ([`Span::keep`](mlx_rt::serve::Span::keep)).
     pub fn forward_batch(&self, x: &Array, batch: &Batch, cache: &mut CacheView<'_>, layer: usize) -> Result<Array> {
+        self.forward_batch_adapted(x, batch, cache, layer, None)
+    }
+
+    /// [`GatedDelta::forward_batch`] with the adapters of the batch's sequences.
+    pub fn forward_batch_adapted(
+        &self,
+        x: &Array,
+        batch: &Batch,
+        cache: &mut CacheView<'_>,
+        layer: usize,
+        adapters: Option<&BatchAdapters<'_>>,
+    ) -> Result<Array> {
         if batch.spans().iter().any(|span| span.every) {
-            return self.forward_checking(x, batch, cache, layer);
+            return self.forward_checking(x, batch, cache, layer, adapters);
         }
         let hidden = x.shape()[1];
+        // the adapters of the sequences of a run: one row per sequence
+        let rows_of = |spans: std::ops::Range<i32>| match adapters {
+            Some(adapters) => adapters.of_spans(spans.start as usize..spans.end as usize),
+            None => Ok(AdapterRows::none()),
+        };
         let [conv, memory]: [Array; 2] =
             cache.state(layer)?.try_into().map_err(|_| Error::new("a gated delta layer keeps two arrays"))?;
         let spans = batch.spans();
@@ -679,9 +754,11 @@ impl GatedDelta {
         let mut run = |x: &Array, rows: std::ops::Range<i32>, length: i32, keep: &[usize]| -> Result<Kept> {
             let count = rows.end - rows.start;
             // the convolution's inputs as kept, in float32, which holds the values of the stream's type
+            let adapters_of_rows = rows_of(rows.clone())?;
             let mut state =
                 DeltaState { conv: Some(conv.range(0, rows.clone())?), memory: Some(memory.range(0, rows)?) };
-            let (out, kept) = self.forward_keeping(&x.reshape(&[count, length, hidden])?, &mut state, keep)?;
+            let (out, kept) =
+                self.forward_keeping(&x.reshape(&[count, length, hidden])?, &mut state, keep, &adapters_of_rows)?;
             outputs.push(out.reshape(&[count * length, hidden])?);
             // every state comes back with its convolution's inputs in the type they were given in
             let parts = |state: DeltaState| -> Result<Vec<Array>> {
@@ -740,12 +817,23 @@ const PADDING: usize = usize::MAX;
 /// size of zero leave the memory as it was, bit for bit), and takes the convolution's inputs
 /// there. The other spans run as [`GatedDelta::forward_batch`] runs them.
 impl GatedDelta {
-    fn forward_checking(&self, x: &Array, batch: &Batch, cache: &mut CacheView<'_>, layer: usize) -> Result<Array> {
+    fn forward_checking(
+        &self,
+        x: &Array,
+        batch: &Batch,
+        cache: &mut CacheView<'_>,
+        layer: usize,
+        adapters: Option<&BatchAdapters<'_>>,
+    ) -> Result<Array> {
         let [conv, memory]: [Array; 2] =
             cache.state(layer)?.try_into().map_err(|_| Error::new("a gated delta layer keeps two arrays"))?;
         let spans = batch.spans();
         let tokens = x.shape()[0];
-        let projected = self.project(x)?;
+        // the projections see the flat tokens: the adapter of every token, those of a span with
+        // proposed tokens included ([`Batch::token_adapters`])
+        let none = AdapterRows::none();
+        let token_rows = adapters.map_or(&none, |adapters| &adapters.tokens);
+        let projected = self.project(x, token_rows)?;
         let rows = |p: &Projected, from: i32, to: i32| -> Result<Projected> {
             Ok(Projected {
                 qkv: p.qkv.range(0, from..to)?,
@@ -877,7 +965,7 @@ impl GatedDelta {
             cache.put_aside(layer, aside);
         }
         cache.set_state(layer, vec![conv, memory])?;
-        self.out_proj.forward(&join(&gated)?)
+        self.out_proj.forward(&join(&gated)?, token_rows)
     }
 
     /// The state of the spans with proposed tokens after their first tokens that stay
@@ -973,25 +1061,26 @@ impl Parameters for GatedDelta {
 
 /// The gated MLP: `down(silu(gate(x)) * up(x))`.
 struct Mlp {
-    gate_proj: Linear,
-    up_proj: Linear,
-    down_proj: Linear,
+    gate_proj: AdaptedLinear,
+    up_proj: AdaptedLinear,
+    down_proj: AdaptedLinear,
     fused: Fused,
 }
 
 impl Mlp {
-    fn load(params: &Params, fused: &Fused) -> Result<Mlp> {
+    fn load(params: &Params, fused: &Fused, adapters: &AdapterSet) -> Result<Mlp> {
         Ok(Mlp {
-            gate_proj: Linear::load(&params.sub("gate_proj"))?,
-            up_proj: Linear::load(&params.sub("up_proj"))?,
-            down_proj: Linear::load(&params.sub("down_proj"))?,
+            gate_proj: adapted(params, "gate_proj", adapters)?,
+            up_proj: adapted(params, "up_proj", adapters)?,
+            down_proj: adapted(params, "down_proj", adapters)?,
             fused: fused.clone(),
         })
     }
 
-    fn forward(&self, x: &Array) -> Result<Array> {
-        let gated = fused(&self.fused.swiglu, &[&self.gate_proj.forward(x)?, &self.up_proj.forward(x)?])?;
-        self.down_proj.forward(&gated)
+    /// `rows` has the adapter of each row of `x`: of each token, for flat tokens.
+    fn forward(&self, x: &Array, rows: &AdapterRows) -> Result<Array> {
+        let gated = fused(&self.fused.swiglu, &[&self.gate_proj.forward(x, rows)?, &self.up_proj.forward(x, rows)?])?;
+        self.down_proj.forward(&gated, rows)
     }
 }
 
@@ -1020,16 +1109,16 @@ pub struct Layer {
 
 impl Layer {
     /// `params` is the layer's subtree of the checkpoint, `index` its place in the stack.
-    fn load(params: &Params, index: i32, config: &Config, fused: &Fused) -> Result<Layer> {
+    fn load(params: &Params, index: i32, config: &Config, fused: &Fused, adapters: &AdapterSet) -> Result<Layer> {
         let mixer = match config.is_delta(index) {
-            true => Mixer::Delta(GatedDelta::load(&params.sub("linear_attn"), config, fused)?),
-            false => Mixer::Attention(Attention::load(&params.sub("self_attn"), config, fused)?),
+            true => Mixer::Delta(GatedDelta::load(&params.sub("linear_attn"), config, fused, adapters)?),
+            false => Mixer::Attention(Attention::load(&params.sub("self_attn"), config, fused, adapters)?),
         };
         Ok(Layer {
             mixer,
             input_norm: params.take("input_layernorm.weight")?,
             post_norm: params.take("post_attention_layernorm.weight")?,
-            mlp: Mlp::load(&params.sub("mlp"), fused)?,
+            mlp: Mlp::load(&params.sub("mlp"), fused, adapters)?,
             eps: config.norm_eps,
         })
     }
@@ -1052,7 +1141,7 @@ impl Layer {
     /// The stream after the layer: the mixer's output `mixed` added to `x`, then the MLP's.
     pub fn after_mixer(&self, x: &Array, mixed: &Array) -> Result<Array> {
         let h = x.add(mixed)?;
-        h.add(&self.mlp.forward(&rms_norm(&h, Some(&self.post_norm), self.eps)?)?)
+        h.add(&self.mlp.forward(&rms_norm(&h, Some(&self.post_norm), self.eps)?, &AdapterRows::none())?)
     }
 
     /// [`Layer::forward`] for the flat tokens of a batch, `x` `[tokens, hidden]` at `positions`,
@@ -1065,13 +1154,28 @@ impl Layer {
         cache: &mut CacheView<'_>,
         index: usize,
     ) -> Result<Array> {
+        self.forward_batch_adapted(x, positions, batch, cache, index, None)
+    }
+
+    /// [`Layer::forward_batch`] with the adapters of the batch's sequences.
+    pub fn forward_batch_adapted(
+        &self,
+        x: &Array,
+        positions: &Array,
+        batch: &Batch,
+        cache: &mut CacheView<'_>,
+        index: usize,
+        adapters: Option<&BatchAdapters<'_>>,
+    ) -> Result<Array> {
+        let none = AdapterRows::none();
+        let tokens = adapters.map_or(&none, |adapters| &adapters.tokens);
         let normed = rms_norm(x, Some(&self.input_norm), self.eps)?;
         let mixed = match &self.mixer {
-            Mixer::Attention(attention) => attention.forward_batch(&normed, positions, cache, index)?,
-            Mixer::Delta(delta) => delta.forward_batch(&normed, batch, cache, index)?,
+            Mixer::Attention(attention) => attention.forward_batch_adapted(&normed, positions, cache, index, tokens)?,
+            Mixer::Delta(delta) => delta.forward_batch_adapted(&normed, batch, cache, index, adapters)?,
         };
         let mid = x.add(&mixed)?;
-        mid.add(&self.mlp.forward(&rms_norm(&mid, Some(&self.post_norm), self.eps)?)?)
+        mid.add(&self.mlp.forward(&rms_norm(&mid, Some(&self.post_norm), self.eps)?, tokens)?)
     }
 }
 
@@ -1097,6 +1201,9 @@ pub struct Model {
     pub layers: Vec<Layer>,
     norm: Array,
     head: Linear,
+    /// The adapters loaded beside the weights: every linear layer of the model's layers is one
+    /// of its layers, under its path in the checkpoint
+    pub adapters: AdapterSet,
 }
 
 impl Parameters for Model {
@@ -1113,6 +1220,15 @@ impl Model {
     /// is left there afterwards the model does not know: [`Params::finish`] reports it. The
     /// arrays are read from disk when first used, or all at once by `model.eval()`.
     pub fn new(config: &Config, params: &Params) -> Result<Model> {
+        Model::with_adapters(config, params, AdapterSet::new())
+    }
+
+    /// [`Model::new`] with the set its adapters are loaded into ([`Model::adapters`]). The
+    /// linear layers of the attention, gated delta and MLP parts can be adapted: what mlx-lm's
+    /// `linear_to_lora_layers` converts by default. A batch's spans name their adapters
+    /// ([`Batch::set_adapter`]); the passes over one sequence with a cache of its own
+    /// ([`Model::hidden`]) run the model without adapters.
+    pub fn with_adapters(config: &Config, params: &Params, adapters: AdapterSet) -> Result<Model> {
         let fused = Fused::new()?;
         let text = params.sub("language_model");
         let body = text.sub("model");
@@ -1121,10 +1237,11 @@ impl Model {
             config: config.clone(),
             embedding: Embedding::load(&body.sub("embed_tokens"))?,
             layers: (0..config.layers)
-                .map(|index| Layer::load(&layers.sub(index), index, config, &fused))
+                .map(|index| Layer::load(&layers.sub(index), index, config, &fused, &adapters))
                 .collect::<Result<_>>()?,
             norm: body.take("norm.weight")?,
             head: Linear::load(&text.sub("lm_head"))?,
+            adapters,
         })
     }
 
@@ -1265,8 +1382,9 @@ impl Model {
         let ids = batch.tokens()?;
         let positions = batch.positions()?;
         let mut h = batch.with_embeddings(&self.embedding.rows(ids)?)?;
+        let adapters = BatchAdapters::new(&self.adapters, batch)?;
         for (index, layer) in self.layers.iter().enumerate() {
-            h = layer.forward_batch(&h, positions, batch, cache, index)?;
+            h = layer.forward_batch_adapted(&h, positions, batch, cache, index, Some(&adapters))?;
             if let Some(boundary) = boundary.as_mut() {
                 let mut built = cache.layer_arrays(index);
                 built.push(&h);
