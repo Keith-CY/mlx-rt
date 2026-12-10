@@ -76,6 +76,10 @@ py/bin/python tools/bench/siliconbench.py level --benchmark SiliconBench/scripts
 py/bin/python tools/bench/siliconbench.py level --benchmark SiliconBench/scripts/benchmark.py \
     --name mlx_lm --command 'py/bin/python -m mlx_lm.server --model {model} --port {port}' \
     --request-model <dir> --model <dir> --split chat --concurrency 1 --out res
+# the agent split at 16 with the shortest rest of a prompt first
+py/bin/python tools/bench/siliconbench.py level --benchmark SiliconBench/scripts/benchmark.py \
+    --name serve_shortest --command 'target/size/mlx-rt-serve --model {model} --port {port} --prompt-share shortest' \
+    --model <dir> --split agent --concurrency 16 --out res
 py/bin/python tools/bench/siliconbench.py table res
 
 # the prompts of both splits, token for token against mlx-lm's (the server running)
@@ -260,6 +264,7 @@ over requests; "Output" is all output tokens of the level over its wall time.
 | agent | 8 | `mlx-rt-serve` | 0 of 100 | 13902.1 | 51928.4 | 4.5 | 20.3 | 224.1 | 27.22 | 403.2 | 13.67 |
 | agent | 16 | mlx-lm | 51 of 100 | 21935.3 | 76378.1 | 1.7 | 14.2 | 603.9 | 105.69 | 482.4 | 48.56 |
 | agent | 16 | `mlx-rt-serve` | 0 of 100 | 50616.0 | 156813.2 | 3.6 | 17.6 | 281.5 | 71.61 | 465.1 | 16.85 |
+| agent | 16 | `mlx-rt-serve --prompt-share shortest` | 1 of 100 | 35716.9 | 236126.9 | 4.0 | 19.4 | 251.5 | 35.71 | 391.9 | 14.55 |
 
 mlx-lm's agent lines are over the 48 or 49 requests it answered with text: the requests it
 sent no text for (its tool calls) are failures to the script and out of its averages (but not out
@@ -289,7 +294,16 @@ Read the agent lines side by side with that in mind.
   at 8 clients): the prompts waiting share each step's prompt tokens evenly, so with 16 prompts
   of several thousand tokens waiting, a prompt's first token comes when most of the others are
   read too, and in a closed loop, where each answered request is replaced at once, a long prompt
-  keeps sharing with new arrivals (not measured request by request). TODO_SHORTEST
+  keeps sharing with new arrivals (not measured request by request).
+- Agent at 16 with the batcher's other share, `--prompt-share shortest` (the prompt with the
+  shortest rest first), one run in a later session (load average 7.9 at its start): the first
+  token after 35.7 s on average and 7.8 s at the median against 50.6 and 42.5 s with the even
+  share, the level in 391.9 s against 465.1, the footprint 14.55 GiB. But the longest prompts now
+  wait behind the shorter ones that keep arriving: 236.1 s at the 99th percentile, and one
+  request, `a022_vlong_bfcl_v3` (one of the split's longest prompts), failed at the script's limit
+  of 300 s (its error has no text, as a timeout of the script's HTTP client has). Its averages are
+  over the other 99. Neither share is better than mlx-lm's server on the 99th percentile at 16; a
+  share that also bounds how long a prompt waits was not tried.
 
 The script's warning that a server "bundles multiple tokens per SSE delta" (13 to 19 of 100
 requests, for both servers) is not about bundling here: the usage's completion tokens count the

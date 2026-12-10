@@ -1,0 +1,15 @@
+Framework: serve_shortest
+Model: Qwen3.5-9B-4bit
+Endpoint: http://localhost:62793
+
+--- Concurrency: 16 ---
+  Warming up (3 requests)...
+  Running 100 requests at concurrency 16...
+  1/100 requests FAILED
+    > 
+  ⚠ WARNING: 13/99 requests had server completion_tokens diverging >5% from SSE chunk count (avg ratio 1.06x): the framework bundles multiple tokens per SSE delta. throughput_avg_tps and itl_avg_ms use the server token count and are unaffected; itl_p50_ms is still chunk-derived and is NOT comparable against a non-bundling framework.
+  TTFT avg: 35716.9ms | Throughput avg: 4.0 tok/s | Output: 19.4 tok/s | ITL avg: 251.5ms | Wall: 391.9s | FAILED: 1
+
+Total benchmark duration: 408.9s
+Results saved to: res/serve_shortest_agent_c16.json
+Outputs saved to: res/serve_shortest_agent_c16_outputs.jsonl (99 records)
