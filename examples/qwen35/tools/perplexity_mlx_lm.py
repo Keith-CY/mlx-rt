@@ -193,6 +193,8 @@ def main():
         emit(line)
         if args.losses:
             np.array(total["losses"], dtype="<f4").tofile(f"{args.losses}-{s['name']}.f32")
+            if total["divergence"]:
+                np.array(total["divergence"], dtype="<f4").tofile(f"{args.losses}-{s['name']}.kl.f32")
     if args.one_pass:
         data = mx.array(tokens[: windows * args.window]).reshape(windows, args.window)
         started = time.perf_counter()

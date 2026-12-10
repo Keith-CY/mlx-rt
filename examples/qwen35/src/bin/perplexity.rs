@@ -19,7 +19,8 @@
 //!   `:g128` after one for a group size other than `--group-size`'s.
 //! - `--out`: a line of JSON per window and setting, then one per setting over all the windows,
 //!   which is also printed. `--losses <prefix>`: every scored token's loss per setting in
-//!   `<prefix>-<setting>.f32` (little-endian float32, in the order of the text), to compare with
+//!   `<prefix>-<setting>.f32` (little-endian float32, in the order of the text), and for the
+//!   settings after the first its divergence in `<prefix>-<setting>.kl.f32`, to compare with
 //!   another program's (`tools/perplexity_mlx_lm.py` writes the same).
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -227,9 +228,14 @@ fn run() -> Result<()> {
         println!("{line}");
         emit(line)?;
         if let Some(prefix) = &args.losses {
-            let path = format!("{prefix}-{}.f32", setting.name);
-            let bytes: Vec<u8> = total.losses.iter().flat_map(|l| l.to_le_bytes()).collect();
-            std::fs::write(&path, bytes).map_err(|e| Error::new(format!("{path}: {e}")))?;
+            for (kind, values) in [("", &total.losses), (".kl", &total.divergence)] {
+                if values.is_empty() {
+                    continue;
+                }
+                let path = format!("{prefix}-{}{kind}.f32", setting.name);
+                let bytes: Vec<u8> = values.iter().flat_map(|l| l.to_le_bytes()).collect();
+                std::fs::write(&path, bytes).map_err(|e| Error::new(format!("{path}: {e}")))?;
+            }
         }
     }
     Ok(())
