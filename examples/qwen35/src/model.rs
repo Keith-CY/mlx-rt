@@ -706,6 +706,10 @@ impl GatedDelta {
     }
 }
 
+/// Where the gated delta layers of a step put aside what they share
+/// ([`CacheView::put_aside`]): the gather that pads the spans with proposed tokens.
+const PADDING: usize = usize::MAX;
+
 /// A step with proposed tokens (speculative decoding): spans of a decoding sequence's last token
 /// and the tokens proposed after it, which sample at every token ([`Span::every`](mlx_rt::serve::Span::every)).
 ///
@@ -763,23 +767,42 @@ impl GatedDelta {
         if checking > 0 {
             let (from, to) = (decoding, decoding + checking);
             let longest = spans[from..to].iter().map(|span| span.len).max().unwrap_or(1) as i32;
-            // where each padded position reads from: a row of the step, or a row of zeros after them
-            let mut padded = Vec::with_capacity(checking * longest as usize);
-            let mut real = Vec::new();
-            for (j, span) in spans[from..to].iter().enumerate() {
-                for t in 0..longest as usize {
-                    padded.push(if t < span.len { (span.start + t) as i32 } else { tokens });
-                    if t < span.len {
-                        real.push(j as i32 * longest + t as i32);
+            let count = checking as i32;
+            let first = spans[from].start as i32;
+            let last = (spans[to - 1].start + spans[to - 1].len) as i32;
+            // where each padded position reads from, and where each real one is among them; made
+            // by the first gated delta layer of the step and put aside for the others
+            let same = spans[from..to].iter().all(|span| span.len as i32 == longest);
+            let gather = match (same, cache.aside(PADDING).map(<[Array]>::to_vec)) {
+                (true, _) => None,
+                (false, Some(made)) => Some(made),
+                (false, None) => {
+                    let (mut padded, mut real) = (Vec::new(), Vec::new());
+                    for (j, span) in spans[from..to].iter().enumerate() {
+                        for t in 0..longest as usize {
+                            padded.push(if t < span.len { (span.start + t) as i32 } else { tokens });
+                            if t < span.len {
+                                real.push(j as i32 * longest + t as i32);
+                            }
+                        }
+                    }
+                    let made = vec![
+                        Array::from_i32(&padded, &[padded.len() as i32])?,
+                        Array::from_i32(&real, &[real.len() as i32])?,
+                    ];
+                    cache.put_aside(PADDING, made.clone());
+                    Some(made)
+                }
+            };
+            let pad = |a: &Array, shape: &[i32]| -> Result<Array> {
+                match &gather {
+                    None => a.range(0, first..last)?.reshape(shape),
+                    Some(gather) => {
+                        let zeros = Array::zeros(&[1, a.shape()[1]], a.dtype().unwrap_or(Dtype::Bfloat16))?;
+                        concatenate(&[a, &zeros], 0)?.take(&gather[0], 0)?.reshape(shape)
                     }
                 }
-            }
-            let padded = Array::from_i32(&padded, &[padded.len() as i32])?;
-            let pad = |a: &Array, shape: &[i32]| -> Result<Array> {
-                let zeros = Array::zeros(&[1, a.shape()[1]], a.dtype().unwrap_or(Dtype::Bfloat16))?;
-                concatenate(&[a, &zeros], 0)?.take(&padded, 0)?.reshape(shape)
             };
-            let count = checking as i32;
             let qkv = pad(&projected.qkv, &[count, longest, -1])?;
             let a = pad(&projected.a, &[count, longest, self.value_heads])?;
             let b = pad(&projected.b, &[count, longest, self.value_heads])?;
@@ -791,9 +814,10 @@ impl GatedDelta {
             let (read, _) = self.recurrence.run(&q, &k, &v, &decay, &step, Some(&memory_in), None)?;
             // the real positions' outputs, in the order of the step's tokens
             let read = read.reshape(&[count * longest, self.value_heads, self.value_dim])?;
-            let read = read.take(&Array::from_i32(&real, &[real.len() as i32])?, 0)?;
-            let first = spans[from].start as i32;
-            let last = (spans[to - 1].start + spans[to - 1].len) as i32;
+            let read = match &gather {
+                None => read,
+                Some(gather) => read.take(&gather[1], 0)?,
+            };
             let z = projected.z.range(0, first..last)?.reshape(&[last - first, self.value_heads, self.value_dim])?;
             gated.push(self.gate(&read, &z)?.reshape(&[last - first, -1])?);
             // until the step's tokens say which positions stay ([`GatedDelta::settle`]): the
@@ -840,40 +864,32 @@ impl GatedDelta {
         self.out_proj.forward(&join(&gated)?)
     }
 
-    /// The state of the spans with proposed tokens after their first `stay` tokens (`[spans]`,
-    /// int32, of every span of the batch), from what [`GatedDelta::forward_checking`] put aside.
-    pub fn settle(&self, batch: &Batch, cache: &mut CacheView<'_>, layer: usize, stay: &Array) -> Result<()> {
+    /// The state of the spans with proposed tokens after their first tokens that stay
+    /// ([`Settling`]), from what [`GatedDelta::forward_checking`] put aside.
+    fn settle(&self, batch: &Batch, cache: &mut CacheView<'_>, layer: usize, settling: &Settling) -> Result<()> {
         let Some(aside) = cache.aside(layer) else { return Ok(()) };
         let [q, k, v, decay, step, memory_in, conv_input, conv, memory]: [Array; 9] =
             aside.to_vec().try_into().map_err(|_| Error::new("not what a gated delta layer put aside"))?;
-        let spans = batch.spans();
-        let from = spans.iter().take_while(|span| span.len == 1).count();
-        let to = from + spans[from..].iter().take_while(|span| span.every).count();
-        let (count, longest) = (k.shape()[0], k.shape()[1]);
-        let stay = stay.range(0, from as i32..to as i32)?.reshape(&[count, 1])?;
-        // the positions that stay, `[spans, longest]`
-        let staying = Array::arange(0.0, longest as f64, 1.0, Dtype::Int32)?.reshape(&[1, longest])?.lt(&stay)?;
-        let staying = staying.reshape(&[count, longest, 1])?;
-        let one = Array::scalar(1.0f32)?.astype(decay.dtype().unwrap_or(Dtype::Float32))?;
-        let zero = Array::scalar(0.0f32)?.astype(step.dtype().unwrap_or(Dtype::Float32))?;
-        let decay = mlx_rt::where_(&staying, &decay, &one)?;
-        let step = mlx_rt::where_(&staying, &step, &zero)?;
+        let Settling { from, to, staying, at, one, zero } = settling;
+        let typed = |a: &Array, like: &Array| match (a.dtype(), like.dtype()) {
+            (x, y) if x == y => Ok(a.clone()),
+            (_, Some(dtype)) => a.astype(dtype),
+            (_, None) => Ok(a.clone()),
+        };
+        let decay = mlx_rt::where_(staying, &decay, &typed(one, &decay)?)?;
+        let step = mlx_rt::where_(staying, &step, &typed(zero, &step)?)?;
         let (_, settled) = self.recurrence.run(&q, &k, &v, &decay, &step, Some(&memory_in), None)?;
         // the convolution's inputs before the first position that does not stay
-        let keep = self.kernel - 1;
-        let taps = Array::arange(0.0, keep as f64, 1.0, Dtype::Int32)?.reshape(&[1, keep])?;
-        let at = taps.add(&stay)?.reshape(&[count, keep, 1])?;
-        // the state of every span of the step as `forward_checking` left it
-        let kept_type = conv.dtype().unwrap_or(Dtype::Float32);
-        let settled_conv = conv_input.take_along_axis(&at, 1)?.astype(kept_type)?;
+        let settled_conv = typed(&conv_input.take_along_axis(at, 1)?, &conv)?;
+        let spans = batch.spans().len();
         let spliced = |all: &Array, rows: Array| -> Result<Array> {
             let mut parts = Vec::new();
-            if from > 0 {
-                parts.push(all.range(0, ..from as i32)?);
+            if *from > 0 {
+                parts.push(all.range(0, ..*from as i32)?);
             }
             parts.push(rows);
-            if to < spans.len() {
-                parts.push(all.range(0, to as i32..)?);
+            if *to < spans {
+                parts.push(all.range(0, *to as i32..)?);
             }
             match parts.len() {
                 1 => Ok(parts.remove(0)),
@@ -881,6 +897,42 @@ impl GatedDelta {
             }
         };
         cache.set_state(layer, vec![spliced(&conv, settled_conv)?, spliced(&memory, settled)?])
+    }
+}
+
+/// What every gated delta layer's [`GatedDelta::settle`] needs of a step, made once: the spans
+/// with proposed tokens (`from..to` of the batch's spans, after those of one token), which of
+/// their positions stay (`[spans, longest, 1]`, bool), the rows of the convolution's input that
+/// are its state after the last that stays (`[spans, kernel - 1, 1]`), and the decay and step
+/// size of a position left out.
+struct Settling {
+    from: usize,
+    to: usize,
+    staying: Array,
+    at: Array,
+    one: Array,
+    zero: Array,
+}
+
+impl Settling {
+    /// For `stay`, how many tokens of each span of `batch` stay (int32 `[spans]`); none without
+    /// spans with proposed tokens.
+    fn new(batch: &Batch, stay: &Array, keep: i32) -> Result<Option<Settling>> {
+        let spans = batch.spans();
+        let from = spans.iter().take_while(|span| span.len == 1).count();
+        let to = from + spans[from..].iter().take_while(|span| span.every).count();
+        if to == from {
+            return Ok(None);
+        }
+        let count = (to - from) as i32;
+        let longest = spans[from..to].iter().map(|span| span.len).max().unwrap_or(1) as i32;
+        let stay = stay.range(0, from as i32..to as i32)?.reshape(&[count, 1])?;
+        let positions = Array::arange(0.0, longest as f64, 1.0, Dtype::Int32)?.reshape(&[1, longest])?;
+        let staying = positions.lt(&stay)?.reshape(&[count, longest, 1])?;
+        let taps = Array::arange(0.0, keep as f64, 1.0, Dtype::Int32)?.reshape(&[1, keep])?;
+        let at = taps.add(&stay)?.reshape(&[count, keep, 1])?;
+        let (one, zero) = (Array::scalar(1.0f32)?, Array::scalar(0.0f32)?);
+        Ok(Some(Settling { from, to, staying, at, one, zero }))
     }
 }
 
@@ -1219,9 +1271,10 @@ impl Model {
     /// layers for those spans as it was after their first `stay` tokens
     /// ([`mlx_rt::serve::BatchModel::settle_state`]).
     pub fn settle_batch(&self, batch: &Batch, cache: &mut CacheView<'_>, stay: &Array) -> Result<()> {
+        let Some(settling) = Settling::new(batch, stay, self.config.conv_kernel - 1)? else { return Ok(()) };
         for (index, layer) in self.layers.iter().enumerate() {
             if let Mixer::Delta(delta) = &layer.mixer {
-                delta.settle(batch, cache, index, stay)?;
+                delta.settle(batch, cache, index, &settling)?;
             }
         }
         Ok(())

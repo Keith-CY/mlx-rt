@@ -3166,6 +3166,8 @@ prompts are mlx-lm's in two, and in the third they part at the 20th token, where
 scores of the two tokens are 0.0625 apart
 ([`gate-draft-alone.json`](bench/speculative/gate-draft-alone.json)).
 
+### The first version (ab3ded7): proposals at every step
+
 Apple M3 Ultra 256 GB, macOS 26.4.1, one session on 2026-12-09 between 21:01 and 22:31 in
 holds of the machine's GPU ([`holds.txt`](bench/speculative/holds.txt)); ab3ded7 built with
 the `size` profile and `MACOSX_DEPLOYMENT_TARGET=26.2`, mlx-lm 0.32.2 with mlx 0.32.5, the

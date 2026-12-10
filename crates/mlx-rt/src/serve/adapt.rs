@@ -17,6 +17,10 @@
 //!   one for steps waited for, filled in as steps run. Nothing is proposed until a plain step of
 //!   as many sequences has been measured in the last [`STALE`] steps: the time of a step grows
 //!   with the context, and what proposals cost is weighed against what a plain step costs now.
+//!   A time measured longer ago than that is not used either, so that one slow step (the
+//!   machine busy with something else for a moment) keeps nothing from being tried for long;
+//!   and the first time measured at a number of rows is not used at all: the first step of a
+//!   shape pays for compiling the GPU's kernels for it, many times what it costs after.
 //! - [`choose`]: vLLM's adaptive verification (`vllm/v1/worker/gpu/spec_decode/
 //!   adaptive_verification.py`, Apache-2.0) ranks every proposal slot of every request by the
 //!   chance that it and every slot before it are accepted and takes the number of slots that
@@ -133,21 +137,30 @@ pub(crate) struct Curve {
     ms: Vec<f64>,
     /// The step of the last measurement at each number of rows
     when: Vec<u64>,
+    /// How many times each was measured
+    seen: Vec<u32>,
 }
 
 impl Default for Curve {
     fn default() -> Curve {
-        Curve { ms: vec![f64::NAN; MOST_ROWS + 1], when: vec![0; MOST_ROWS + 1] }
+        Curve { ms: vec![f64::NAN; MOST_ROWS + 1], when: vec![0; MOST_ROWS + 1], seen: vec![0; MOST_ROWS + 1] }
     }
 }
 
 impl Curve {
     /// A step of `rows` rows took `ms`, at step `now`.
+    /// A step of `rows` rows took `ms` at step `now`. The first at a number of rows is not used
+    /// (it compiled kernels); one after [`STALE`] steps without replaces what was there.
     pub(crate) fn add(&mut self, rows: usize, ms: f64, now: u64) {
         let Some(slot) = self.ms.get_mut(rows) else { return };
-        *slot = match slot.is_nan() {
-            true => ms,
-            false => *slot + NEW_TIME * (ms - *slot),
+        let seen = &mut self.seen[rows];
+        *seen = seen.saturating_add(1);
+        let stale = now.saturating_sub(self.when[rows]) > STALE;
+        *slot = match *seen {
+            1 => f64::NAN,
+            2 => ms,
+            _ if stale || slot.is_nan() => ms,
+            _ => *slot + NEW_TIME * (ms - *slot),
         };
         self.when[rows] = now;
     }
@@ -168,12 +181,13 @@ impl Curve {
         Some(t0 + (t1 - t0) * (rows - below) as f64 / (above - below) as f64)
     }
 
-    /// The time at `rows`: measured, or on the line between the nearest measured rows below and
-    /// above, or beyond the last two measured below. With `floor`, a point below every
-    /// measured one. None when nothing tells.
-    pub(crate) fn at(&self, rows: f64, floor: Option<(f64, f64)>) -> Option<f64> {
-        let below = |from: f64| (1..self.ms.len()).rev().filter(move |&r| r as f64 <= from && !self.ms[r].is_nan());
-        let above = (1..self.ms.len()).find(|&r| r as f64 >= rows && !self.ms[r].is_nan());
+    /// The time at `rows`: measured since step `since`, or on the line between the nearest such
+    /// measurements below and above, or beyond the last two below. With `floor`, a point below
+    /// every measured one. None when nothing tells.
+    pub(crate) fn at(&self, rows: f64, floor: Option<(f64, f64)>, since: u64) -> Option<f64> {
+        let fresh = move |r: usize| !self.ms[r].is_nan() && self.when[r] >= since;
+        let below = move |from: f64| (1..self.ms.len()).rev().filter(move |&r| r as f64 <= from && fresh(r));
+        let above = (1..self.ms.len()).find(|&r| r as f64 >= rows && fresh(r));
         let mut lower = below(rows).map(|r| (r as f64, self.ms[r]));
         let first = lower.next().or(floor.filter(|&(r, _)| r <= rows));
         match (first, above) {
@@ -185,10 +199,7 @@ impl Curve {
             (None, Some(r1)) => Some(self.ms[r1]),
             (Some((r0, t0)), None) => {
                 let second = lower.next().or(floor.filter(|&(r, _)| r < r0));
-                match second {
-                    Some((r1, t1)) => Some(t0 + (t0 - t1).max(0.0) * (rows - r0) / (r0 - r1)),
-                    None => None,
-                }
+                second.map(|(r1, t1)| t0 + (t0 - t1).max(0.0) * (rows - r0) / (r0 - r1))
             }
             (None, None) => None,
         }
@@ -228,6 +239,7 @@ pub(crate) fn choose(sequences: usize, candidates: &[Candidate<'_>], costs: &Cos
     let ask: Vec<usize> = candidates.iter().map(|c| c.most.min(c.record.cap())).collect();
     let b = sequences as f64;
     let plain = costs.plain(sequences)?;
+    let since = costs.now.saturating_sub(STALE);
     // every slot: the chance it is filled and accepted, the chance it is filled, its sequence
     let mut slots: Vec<(f64, f64, usize)> = Vec::new();
     for (i, (candidate, &most)) in candidates.iter().zip(&ask).enumerate() {
@@ -252,7 +264,7 @@ pub(crate) fn choose(sequences: usize, candidates: &[Candidate<'_>], costs: &Cos
         tokens += survive;
         rows += answers;
         // unmeasured: as cheap as the plain step, so that it is tried and measured
-        let time = costs.waited.at(rows, Some((b, plain))).unwrap_or(plain).max(f64::MIN_POSITIVE);
+        let time = costs.waited.at(rows, Some((b, plain)), since).unwrap_or(plain).max(f64::MIN_POSITIVE);
         let least = match without {
             0 => 1.0 + extra.iter().copied().fold(f64::INFINITY, f64::min),
             _ => 1.0,
@@ -273,13 +285,19 @@ pub(crate) fn choose(sequences: usize, candidates: &[Candidate<'_>], costs: &Cos
 mod tests {
     use super::*;
 
+    /// `rows` measured at `ms` at step `now`, after a first measurement that compiled kernels
+    fn measure(curve: &mut Curve, rows: usize, ms: f64, now: u64) {
+        curve.add(rows, 100.0 * ms, now);
+        curve.add(rows, ms, now);
+    }
+
     /// Plain steps of `b` sequences at `plain` ms sent ahead; steps waited for at `base` ms plus
     /// `per_row` for every row beyond the first, measured at 1 to 64 rows.
     fn costs(b: usize, plain: f64, base: f64, per_row: f64) -> Costs {
         let mut costs = Costs { now: 1000, ..Costs::default() };
-        costs.ahead.add(b, plain, 1000);
+        measure(&mut costs.ahead, b, plain, 1000);
         for rows in 1..=64 {
-            costs.waited.add(rows, base + per_row * (rows - 1) as f64, 1000);
+            measure(&mut costs.waited, rows, base + per_row * (rows - 1) as f64, 1000);
         }
         costs
     }
@@ -320,14 +338,20 @@ mod tests {
         let candidates = [Candidate { most: 10, record: &record }];
         let mut costs = Costs::default();
         assert_eq!(choose(1, &candidates, &costs), None);
-        // a plain step measured, a step with proposals not: tried at its cost
+        // the first plain step compiled kernels; the second is measured; a step with proposals
+        // is not: tried at its cost
+        costs.ahead.add(1, 70.0, 0);
+        assert_eq!(choose(1, &candidates, &costs), None);
         costs.ahead.add(1, 7.0, 0);
+        assert_eq!(choose(1, &candidates, &costs), Some(vec![FIRST_CAP]));
+        // and so is one whose first time paid for compiling kernels
+        costs.waited.add(1 + FIRST_CAP, 700.0, 0);
         assert_eq!(choose(1, &candidates, &costs), Some(vec![FIRST_CAP]));
         // the plain step's time gets old: measured again first
         costs.now = STALE + 1;
         assert_eq!(choose(1, &candidates, &costs), None);
         // measured at other numbers of sequences around it is as good
-        costs.ahead.add(4, 12.0, STALE);
+        measure(&mut costs.ahead, 4, 12.0, STALE);
         assert_eq!(choose(1, &candidates, &costs), None);
         costs.ahead.add(1, 7.0, STALE);
         assert_eq!(choose(2, &candidates, &costs), Some(vec![FIRST_CAP]));
@@ -368,19 +392,26 @@ mod tests {
     #[test]
     fn curves_interpolate_and_extend() {
         let mut curve = Curve::default();
-        assert_eq!(curve.at(3.0, None), None);
+        assert_eq!(curve.at(3.0, None, 0), None);
+        // the first time at a number of rows is not used
+        curve.add(2, 1000.0, 1);
+        assert_eq!(curve.at(2.0, None, 0), None);
         curve.add(2, 10.0, 1);
-        assert_eq!(curve.at(2.0, None), Some(10.0));
-        assert_eq!(curve.at(1.0, None), Some(10.0));
-        assert_eq!(curve.at(3.0, None), None);
-        assert_eq!(curve.at(3.0, Some((1.0, 8.0))), Some(12.0));
-        curve.add(6, 18.0, 2);
-        assert_eq!(curve.at(4.0, None), Some(14.0));
-        assert_eq!(curve.at(8.0, None), Some(22.0));
+        assert_eq!(curve.at(2.0, None, 0), Some(10.0));
+        assert_eq!(curve.at(1.0, None, 0), Some(10.0));
+        assert_eq!(curve.at(3.0, None, 0), None);
+        assert_eq!(curve.at(3.0, Some((1.0, 8.0)), 0), Some(12.0));
+        measure(&mut curve, 6, 18.0, 2);
+        assert_eq!(curve.at(4.0, None, 0), Some(14.0));
+        assert_eq!(curve.at(8.0, None, 0), Some(22.0));
         curve.add(6, 22.0, 3);
-        assert_eq!(curve.at(6.0, None), Some(19.0));
+        assert_eq!(curve.at(6.0, None, 0), Some(19.0));
         assert_eq!(curve.recent(4, 1), Some(14.5));
         assert_eq!(curve.recent(4, 2), None);
         assert_eq!(curve.recent(6, 3), Some(19.0));
+        // measured too long ago: not used, and the next time replaces it
+        assert_eq!(curve.at(6.0, None, 4), None);
+        curve.add(6, 30.0, 4 + STALE);
+        assert_eq!(curve.at(6.0, None, 4), Some(30.0));
     }
 }

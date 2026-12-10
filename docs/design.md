@@ -2052,14 +2052,34 @@ arguments, and writing files to memory and as `.npz`.
     passes its end: a name is a hash of accepted tokens, and a named block holds accepted
     positions only. Rows kept beside the keys (9a) follow the keys: a row of a group that ends
     beyond the length is not the sequence's yet.
-  - **State is put back to the last accepted token.** Layers with a state per sequence read
-    the whole span, so after it their state is that after the last proposed token. The batcher
-    asks the model for the state after each token of the span (`Span::keep`, as for snapshots
-    inside a prompt) and, when not all were accepted, writes back the one after the last token
-    that stays. Those states are not computed for nothing: they are what the recurrence passes
-    through, and only the one put back is copied. Snapshots at block ends are taken from the
-    same states, for accepted positions only. A model with state that does not keep it inside
-    a span (`BatchModel::keeps_state_inside` false) is not speculated.
+  - **State is set to the last accepted token in the step itself.** Layers with a state per
+    sequence read the whole span, so after it their state is that after the last proposed
+    token. A model that settles its state (`BatchModel::settles_state`, Qwen3.5) is given,
+    after its forward pass and before anything of the step is evaluated, how many tokens of
+    each span stay (`BatchModel::settle_state`): an int32 array that the batcher computes from
+    the group's picked tokens and the proposals (misses counted with a cumulative sum, no
+    reading of the tokens), so that the number is known only on the GPU, in the step's one
+    evaluation. Qwen3.5's gated delta layers keep what they need for it
+    (`CacheView::put_aside`: queries, keys, values, decay and step size of the spans, the
+    memory they started from, the convolution's input) and run the recurrence of those spans
+    once more from the start with every position after the last that stays left out: a decay
+    of one and a step size of zero leave the memory as it was, bit for bit, so that one
+    kernel launch gives the state at a different place in each span; the convolution's state
+    is three rows of its input, taken where the stay ends. The first version (ab3ded7) asked
+    for the state after every token of the span (`Span::keep`), ran the recurrence in one part
+    per token for it, and wrote back the one after the last accepted token in a second
+    evaluation after the tokens were read; a model that only keeps its state inside a span
+    (`BatchModel::keeps_state_inside`) is still served that way, and one that does neither is
+    not speculated. With settling, a span ends at the end of a block at the latest: the
+    state at a block end is a snapshot, and the span's own end gives it when every proposed
+    token stays (and the next step's, when not).
+  - **One pass of the projections, spans padded to one shape.** In a step with proposed
+    tokens Qwen3.5's gated delta layers run their four input projections and their output
+    projection once over all the step's tokens, as the attention and the MLPs do, where the
+    spans of different lengths were grouped and projected group by group; and the spans with
+    proposed tokens run their convolution and recurrence as one batch, each padded at its end
+    to the longest (what comes after a span's end changes nothing before it, and the state
+    after the padding is not kept).
   - **In a step with the others.** The spans with proposed tokens stand with the decoding
     sequences, before the prompt chunks; they come out of the step's token budget, so a step
     with proposals reads that many fewer prompt tokens and aims at the same length. A step of
@@ -2072,20 +2092,63 @@ arguments, and writing files to memory and as `.npz`.
     for prompts once every decoding sequence has its one. Without that, in a batcher whose
     step is smaller than what is proposed, a prompt was not read at all until the proposals
     of the others ended.
+  - **Asked only where it pays** (`Speculation::adaptive`, on by default; `false` asks every
+    step for as many as the bounds allow, the first version's rule). A step with proposed
+    tokens costs more than a plain one twice over: its rows go through every product (on the
+    Apple M3 Ultra a decoding step of Qwen3.5 9B in 4-bit weights takes 9.2 ms for one row,
+    15.7 for four, 28 for sixteen, waited for), and it cannot be sent ahead, so the 2 ms in
+    which the next step is built are no longer hidden behind the one before (a plain step of
+    one sequence sent ahead: 7.4 ms). So the batcher decides each step whom to ask and for
+    how many:
+    - Per request (`Record`): the share of checked positions accepted and of asks answered,
+      both weighted 0.7 per step to the past, from a prior of 80 % and one answer so that a
+      request's proposals are tried before anything is known of them; and the most tokens it
+      is asked for, 3 at first, two more after a step that accepted all, one fewer after one
+      that did not (the heuristic schedule of Hugging Face transformers' assisted generation,
+      `candidate_generator.py`, `update_candidate_strategy`, read at 9b33931).
+    - Per step size (`Curve`): the measured time between the ends of consecutive steps of
+      decoding sequences only, by rows; one curve for steps sent ahead after one that was, one
+      for steps waited for. A step of proposals is weighed against a plain step of as many
+      sequences measured in the last 256 steps; without one, the step is plain, and measured.
+      Rows not measured are on the line between the nearest measured ones; beyond the last,
+      as cheap as the plain step, so that they are tried once and then known.
+    - The choice (`choose`): every slot `j` of every request with the chance that it is
+      filled and it and the `j - 1` before it accepted, `answers × rate^j`; slots ranked by it
+      and taken while the expected tokens per millisecond of the step grow, against the plain
+      step's; and no request's expected tokens per millisecond below 95 % of what the plain
+      step gives it, so a request's proposals never slow the others' tokens by more than that.
+      This is vLLM's adaptive verification (`vllm/v1/worker/gpu/spec_decode/
+      adaptive_verification.py`, read at 302223b): survival probabilities ranked over all
+      requests, the draft budget the argmax of expected accepted tokens over profiled step
+      cost. vLLM's probabilities come from the draft's confidence (a fitted estimator,
+      `acceptance_estimator.py`); here they come from what was accepted, which works for a
+      proposer without probabilities, as prompt lookup is.
+    - Back-off: a request that is passed over for 8 steps is asked again with its record as
+      at the start and at most 2 tokens; while those probes fail, the wait doubles, to 256
+      steps at most, and one accepted token starts it over. llama.cpp's n-gram pool does the
+      like (`common/speculative.cpp` at f7c9e79: five checks in a row with under a quarter
+      accepted reset it).
+    - Nothing is proposed while a prompt is read: a step with prompt tokens is the step the
+      prompt's own requests wait for, and a step of proposals would take its room.
+    - When nobody is asked, the step is sent ahead as without speculation: only a step that
+      will check proposals waits for the tokens of the one before.
   - **What one request's speculation may cost the others**, each bounded:
     - Rows: at most `step_tokens` more tokens in a step, each a row of every matrix product
       and of the attention kernel. Measured below.
     - Prompt tokens: a step with proposed tokens reads that many fewer tokens of prompts, at
       most half of what it would have read.
-    - Steps are no longer sent ahead: without speculation the batcher builds a decoding step
-      on the tokens of the one before while it runs (9); a proposer needs those tokens, so
+    - Steps are not sent ahead when proposals are asked for: without speculation the
+      batcher builds a decoding step on the tokens of the one before while it runs (9); a
+      proposer needs those tokens. With `adaptive` only the steps that ask wait; without it,
       while any running request allows proposals every step waits for the last one's tokens.
     - The proposer's own time, inside the step. Looking up tokens is microseconds. A draft
       model's passes are not: `most` forward passes of the draft model per step, and up to
       `DraftOptions::catch_up` (256) prompt tokens of it per step and request while it is
       behind.
-    - Memory: for a model with state, the states after each proposed token are alive until
-      the step's tokens are read, `k` states per sequence (for Qwen3.5-9B 50 MiB each); blocks
+    - Memory: for a model with state, what the settling reads (the span's queries, keys and
+      values, the memory it started from) until the step is evaluated, or for a model that
+      keeps its state inside a span the states after each proposed token until the step's
+      tokens are read, `k` states per sequence (for Qwen3.5-9B 50 MiB each); blocks
       for the proposed positions, at most `ceil(k / block_size)` per sequence beyond what it
       would hold; the draft model's weights and its own cache.
     - Nobody is preempted for proposed tokens. They can take a cached block of an earlier
@@ -2112,7 +2175,20 @@ arguments, and writing files to memory and as `.npz`.
       fn ended(&mut self, cx: &mut Cx<'_>, requests: &[u64]) {}   // their sequences left
   }
   pub struct Ask<'a> { pub request: u64, pub tokens: &'a [u32], pub prompt: usize, pub most: usize }
-  pub struct Speculation { pub proposer: Box<dyn Proposer>, pub max_tokens: usize, pub step_tokens: usize }
+  pub struct Speculation {
+      pub proposer: Box<dyn Proposer>, pub max_tokens: usize, pub step_tokens: usize,
+      pub adaptive: bool,                     // ask only where it pays; true in Speculation::new
+  }
+  pub trait BatchModel {
+      ..
+      fn settles_state(&self) -> bool { false }
+      // after forward, on the same view: state of each span after its first stay[i] tokens
+      fn settle_state(&self, cx: &mut Cx<'_>, batch: &Batch, cache: &mut CacheView<'_>, stay: &Array) -> Result<()>;
+  }
+  impl CacheView<'_> {
+      pub fn put_aside(&mut self, layer: usize, arrays: Vec<Array>);   // kept for the step
+      pub fn aside(&self, layer: usize) -> Option<&[Array]>;
+  }
   pub struct PromptLookup { pub max_ngram: usize, pub min_ngram: usize }
   pub struct Draft<M: BatchModel> { .. }      // Draft::new(Owned<M>, DraftOptions)
   pub struct BatcherOptions { .., pub speculation: Option<Speculation> }
@@ -2124,9 +2200,9 @@ arguments, and writing files to memory and as `.npz`.
 
   `examples/serve`: `--draft-model <directory>` and `--num-draft-tokens` (mlx-lm's names; 3 by
   default), `--prompt-lookup on` with `--prompt-lookup-max` and `--prompt-lookup-min` (vLLM's
-  names; 10 tokens by default), `--draft-step-tokens`; a request's `num_draft_tokens` lowers
-  its own number, to 0 for none; `/v1/stats` has `verified`, `proposed_tokens` and
-  `accepted_tokens`.
+  names; 10 tokens by default), `--draft-step-tokens`, `--speculation adaptive|always`
+  (adaptive by default); a request's `num_draft_tokens` lowers its own number, to 0 for none;
+  `/v1/stats` has `verified`, `proposed_tokens` and `accepted_tokens`.
 - Promised: with the option off nothing changes. With it on, a proposed token is handed out
   only if it is the token picked at its place by the request's own sampler: a request's tokens
   are those it gets without proposals, greedy or drawn with the same seed, wherever the model's
@@ -2135,7 +2211,8 @@ arguments, and writing files to memory and as `.npz`.
   disk tier do not change that. No block that is named, shared, cached or written to a file
   holds a position of a token that was not accepted, and no snapshot is of a state that read
   one. A request's proposed tokens preempt nobody, are at most `step_tokens` rows of a step,
-  and take at most half of what a step has for prompts.
+  and take at most half of what a step has for prompts; with `adaptive`, none while a prompt
+  is read, and a step that asks for none is sent ahead as without speculation.
   Not promised: the same text from a real model. The scores of a step with proposed tokens are
   rounded otherwise than those of a step without: it has more rows (milestone 9's own
   reservation for a step with more sequences), and a layer with a state per sequence reads the
@@ -2143,10 +2220,12 @@ arguments, and writing files to memory and as `.npz`.
   the model's two best tokens are that close, the other one can be picked, and the text goes
   on from it: in bfloat16 the scores come in steps (0.125 at their usual size), and free text
   meets such a place within a few hundred tokens (see Done). Nor is it promised that
-  speculation is faster, for the request or for the others (see Done); that a proposer is
-  asked at every step (no step is sent ahead while a running request allows proposals, and a
-  request with the number 0 on such a server is decoded by the same steps as the others); a
-  share of the step's proposed tokens beyond taking turns.
+  speculation is faster, for the request or for the others: `adaptive` asks for proposals
+  where the measured costs and the record of what was accepted expect them to pay and no
+  request's expected rate to fall below 95 % of the plain step's, and expectations can be
+  wrong for a step (a probe, a request whose text changes from copying to writing, a cost
+  measured when the machine was busier); see Done for what was measured. Nor that a proposer
+  is asked at every step; nor a share of the step's proposed tokens beyond taking turns.
 - Left out.
   - A prediction head. The layout is public: `mlx-community/Qwen3.5-9B-MTP-4bit` (222dfd2)
     is the head of the 9B checkpoint alone, 31 arrays: a linear layer over the concatenated
@@ -2164,8 +2243,10 @@ arguments, and writing files to memory and as `.npz`.
     likes), but a step would wait for the other worker; a proposer that answers from what
     another worker finished earlier, late by a step, is the form that would not block.
   - Proposers chained (look up first, draft where nothing is found), a draft that stops where
-    its own probability is low (llama.cpp's `p-min`), a number of tokens that follows the
-    acceptance rate.
+    its own probability is low (llama.cpp's `p-min`), probabilities of acceptance from the
+    draft's own confidence (vLLM's estimator) in place of the record of what was accepted.
+  - A step with proposals sent ahead: the proposer would have to answer for a token not yet
+    known (a draft model could, from its own guess of it; prompt lookup cannot).
   - Speculation with a `LogitsHook`: a hook sees every token before the next is picked.
   - Embeddings of images for a draft model: it reads the placeholder tokens as they are.
 - Tests. `tests/speculative.rs`, on small models with exact arithmetic (attention through the
@@ -2175,8 +2256,14 @@ arguments, and writing files to memory and as `.npz`.
   packed blocks, with a prefix resumed in memory and from the disk tier, with requests
   cancelled in the middle, greedy and drawn; the bound per step, nobody preempted, half a step
   left to prompts; a draft model of another shape, with and without a state, whose proposals
-  are checked against what it should give. `examples/serve/tests/serve.rs`: the server with a
-  draft model and with prompt lookup answers as without them, on its small checkpoint.
+  are checked against what it should give. A model with a state that it settles runs every
+  one of those tests too. Adaptive speculation: proposals always accepted go on and grow,
+  proposals never accepted stop but for probes; the choice, the back-off and the curves alone
+  in `serve/adapt.rs`. `examples/qwen35/tests/batch.rs`: on the repository's small Qwen3.5 in
+  float32, proposals of a known answer with one token wrong at a moving place give the tokens
+  of the model alone, and a later prompt resumes at the snapshot of a block end reached by
+  them. `examples/serve/tests/serve.rs`: the server with a draft model and with prompt lookup
+  answers as without them, on its small checkpoint, adaptive and always.
 - Done. As sketched; the numbers are in
   [bench.md](bench.md#speculative-decoding-prompt-lookup-and-a-draft-model): Apple M3 Ultra
   256 GB, Qwen3.5 9B in 4-bit weights, one stream and 4 and 8 clients, without proposals, with

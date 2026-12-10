@@ -35,6 +35,12 @@ and 95th percentiles over --runs runs):
    prompts go to every server, so the answers of servers started with and without proposals can
    be compared), and from the server's counters the tokens proposed and accepted.
 
+9. Speculative decoding beside other requests (`--workloads 9`): 2 and 8 clients together, one
+   of them asking for workload 6's text to repeat, the others for workload 3's counting (1024
+   tokens in), 256 tokens out each. The others' time per output token and tokens per second,
+   and the repeating client's decode tokens per second: what one request's proposals cost the
+   requests beside it.
+
 Where the server counts them (`GET /v1/stats` of examples/serve), every workload's result has
 under `speculation` the steps that read proposed tokens, the tokens proposed and those accepted
 during it.
@@ -721,6 +727,38 @@ def workload_6(port, prompts, runs, notes):
     return out
 
 
+def workload_9(port, prompts, runs, notes):
+    """One client repeating a text beside others counting: what its proposals cost the others."""
+    seed = iter(range(9_000_000, 10_000_000))
+    copy = "Repeat the following text exactly, word for word, with nothing before or after it:\n\n"
+    out = {}
+    for clients in (2, 8):
+        together(port, [prompts.make(1024, next(seed)) for _ in range(clients)], 8)  # warm-up
+        rates, tpots, copying = [], [], []
+        for _ in range(runs):
+            copier = Chat(port, [{"role": "user", "content": copy + prompts.filler(384, next(seed))}], 256)
+            others = [Stream(port, prompts.make(1024, next(seed)), 256) for _ in range(clients - 1)]
+            threads = [threading.Thread(target=s.run) for s in [copier, *others]]
+            start = time.perf_counter()
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+            check_lengths([copier, *others], 256, notes)
+            last = max((s.times[-1] for s in others if s.times), default=None)
+            if last:
+                rates.append(sum(s.completion_tokens or 0 for s in others) / (last - start))
+            tpots += [s.tpot for s in others]
+            if len(copier.times) > 1 and copier.completion_tokens:
+                copying.append((copier.completion_tokens - 1) / (copier.times[-1] - copier.times[0]))
+        out[f"clients_{clients}"] = {
+            "others_tok_s": summary(rates),
+            "others_tpot_s": summary(tpots),
+            "copier_decode_tok_s": summary(copying),
+        }
+    return out
+
+
 def version_of(server, command):
     if server == "mlx-lm":
         try:
@@ -784,6 +822,8 @@ def run(args):
                 value = workload_5(server.port, prompts, args.runs, notes)
             elif w == "6":
                 value = workload_6(server.port, prompts, args.runs, notes)
+            elif w == "9":
+                value = workload_9(server.port, prompts, args.runs, notes)
             elif w == "smoke":
                 value = workload_smoke(server.port, prompts, args.runs, notes)
             else:

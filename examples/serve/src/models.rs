@@ -51,6 +51,20 @@ impl BatchModel for Served {
             Served::Gemma(m) => m.keeps_state_inside(),
         }
     }
+
+    fn settles_state(&self) -> bool {
+        match self {
+            Served::Qwen(m) => m.settles_state(),
+            Served::Gemma(m) => m.settles_state(),
+        }
+    }
+
+    fn settle_state(&self, cx: &mut Cx<'_>, batch: &Batch, cache: &mut CacheView<'_>, stay: &Array) -> Result<()> {
+        match self {
+            Served::Qwen(m) => m.settle_state(cx, batch, cache, stay),
+            Served::Gemma(m) => m.settle_state(cx, batch, cache, stay),
+        }
+    }
 }
 
 /// What reads images, when the model has a vision tower.
