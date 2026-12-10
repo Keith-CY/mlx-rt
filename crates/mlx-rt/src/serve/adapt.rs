@@ -20,7 +20,9 @@
 //!   for steps waited for and one for the steps sent ahead but built while nothing ran (after
 //!   one waited for), filled in as steps run, without the time the proposer took (a draft model
 //!   reading a prompt would otherwise make a plain step look slow); the proposer's own time is
-//!   counted apart, per token of the longest proposal. Nothing is proposed until a plain step
+//!   counted apart, per token of the longest proposal and by the number of sequences asked. A
+//!   new time counts as one and a half times the known one at most: one step in thirty that
+//!   takes five times as long would otherwise make plain steps look slow and proposals cheap. Nothing is proposed until a plain step
 //!   of as many sequences has been measured in the last [`STALE`] steps: the time of a step
 //!   grows with the context, and what proposals cost is weighed against what a plain step
 //!   costs now. A step waited for measured longer ago than [`STALE_ROWS`] steps is not used
@@ -59,6 +61,9 @@ pub(crate) const SLACK: f64 = 0.95;
 const GAIN: f64 = 1.05;
 /// The weight of a new measurement of a step's time
 const NEW_TIME: f64 = 0.25;
+/// How many times the time known a new measurement counts as at most: one step that took six
+/// times as long (the machine busy, a buffer made anew) is not what steps cost
+const SPIKE: f64 = 1.5;
 /// Steps after which the measured time of a plain step is not used
 pub(crate) const STALE: u64 = 256;
 /// Steps after which the measured time of a step waited for is not used
@@ -165,7 +170,8 @@ impl Default for Curve {
 
 impl Curve {
     /// A step of `rows` rows took `ms` at step `now`. The first at a number of rows is not used
-    /// (it compiled kernels); one after [`STALE`] steps without replaces what was there.
+    /// (it compiled kernels); one after [`STALE`] steps without replaces what was there; any
+    /// other counts as [`SPIKE`] times what was there at most.
     pub(crate) fn add(&mut self, rows: usize, ms: f64, now: u64) {
         let Some(slot) = self.ms.get_mut(rows) else { return };
         let seen = &mut self.seen[rows];
@@ -175,7 +181,7 @@ impl Curve {
             1 => f64::NAN,
             2 => ms,
             _ if stale || slot.is_nan() => ms,
-            _ => *slot + NEW_TIME * (ms - *slot),
+            _ => *slot + NEW_TIME * (ms.min(*slot * SPIKE) - *slot),
         };
         self.when[rows] = now;
     }
@@ -232,34 +238,52 @@ impl Curve {
 /// The step times measured so far, without the time spent in the proposer: steps sent before
 /// the step before them was read, by number of sequences; steps waited for, by number of rows;
 /// steps sent ahead after one that was waited for (built while nothing ran), by number of
-/// sequences. And the proposer's time for each token of the longest proposal it gave.
+/// sequences. And the proposer's time for each token of the longest proposal it gave, by the
+/// number of sequences it was asked about.
 #[derive(Clone, Debug)]
 pub(crate) struct Costs {
     pub(crate) ahead: Curve,
     pub(crate) waited: Curve,
     pub(crate) after: Curve,
-    pub(crate) proposer: f64,
+    pub(crate) proposer: Curve,
     /// The batcher's step count
     pub(crate) now: u64,
 }
 
 impl Default for Costs {
     fn default() -> Costs {
-        Costs { ahead: Curve::default(), waited: Curve::default(), after: Curve::default(), proposer: f64::NAN, now: 0 }
+        Costs {
+            ahead: Curve::default(),
+            waited: Curve::default(),
+            after: Curve::default(),
+            proposer: Curve::default(),
+            now: 0,
+        }
     }
 }
 
 impl Costs {
-    /// The proposer took `ms` for proposals of which the longest had `longest` tokens.
-    pub(crate) fn proposed(&mut self, ms: f64, longest: usize) {
+    /// The proposer took `ms` for proposals to `asked` sequences of which the longest had
+    /// `longest` tokens. Like a step's time, the first for a number of sequences is not used: a
+    /// draft model's first passes of a shape compile its kernels.
+    pub(crate) fn proposed(&mut self, ms: f64, longest: usize, asked: usize) {
         if longest == 0 {
             return;
         }
-        let each = ms / longest as f64;
-        self.proposer = match self.proposer.is_nan() {
-            true => each,
-            false => self.proposer + NEW_TIME * (each - self.proposer),
-        };
+        self.proposer.add(asked, ms / longest as f64, self.now);
+    }
+
+    /// What the proposer takes for each token of the longest proposal when `asked` sequences
+    /// are asked: measured in the last [`STALE_ROWS`] steps at that number or around it, or at
+    /// the nearest number below; nothing when not measured, so that it is.
+    fn proposing(&self, asked: usize) -> f64 {
+        let since = self.now.saturating_sub(STALE_ROWS);
+        let asked = asked.min(MOST_ROWS);
+        let below = || (1..asked).rev().find(|&r| self.proposer.recent(r, since).is_some());
+        self.proposer
+            .at(asked as f64, None, since)
+            .or_else(|| below().and_then(|r| self.proposer.recent(r, since)))
+            .unwrap_or(0.0)
     }
 
     /// What a plain decoding step of `sequences` costs now: sent ahead, or else waited for,
@@ -294,7 +318,6 @@ pub(crate) fn choose(sequences: usize, candidates: &[Candidate<'_>], costs: &Cos
     let base =
         costs.waited.recent(sequences, rows_since).or_else(|| costs.after.recent(sequences, since)).unwrap_or(plain);
     let base = base.max(plain);
-    let each = if costs.proposer.is_nan() { 0.0 } else { costs.proposer };
     // every slot: the chance it is filled and accepted, the chance it is filled, its sequence
     let mut slots: Vec<(f64, f64, usize)> = Vec::new();
     for (i, (candidate, &most)) in candidates.iter().zip(&ask).enumerate() {
@@ -311,11 +334,12 @@ pub(crate) fn choose(sequences: usize, candidates: &[Candidate<'_>], costs: &Cos
     let mut extra = vec![0.0; candidates.len()];
     let mut count = vec![0; candidates.len()];
     let mut without = sequences.max(candidates.len());
-    let (mut tokens, mut filled, mut silent, mut longest) = (b, 0.0, 1.0, 0);
+    let (mut tokens, mut filled, mut silent, mut longest, mut asked) = (b, 0.0, 1.0, 0, 0);
     let (mut best, mut taken) = (GAIN * b / plain, 0);
     for (n, &(survive, answers, i)) in slots.iter().enumerate() {
         if count[i] == 0 {
             without -= 1;
+            asked += 1;
             silent *= 1.0 - answers;
         }
         count[i] += 1;
@@ -328,7 +352,8 @@ pub(crate) fn choose(sequences: usize, candidates: &[Candidate<'_>], costs: &Cos
         let any = 1.0 - silent;
         let rows = b + if any > 0.0 { filled / any } else { 0.0 };
         // unmeasured: as cheap as a plain step waited for, so that it is tried and measured
-        let checking = costs.waited.at(rows, Some((b, base)), rows_since).unwrap_or(base) + each * longest as f64;
+        let checking = costs.waited.at(rows, Some((b, base)), rows_since).unwrap_or(base)
+            + costs.proposing(asked) * longest as f64;
         let time = (any * checking + (1.0 - any) * plain + restart).max(f64::MIN_POSITIVE);
         let least = match without {
             0 => 1.0 + extra.iter().copied().fold(f64::INFINITY, f64::min),
@@ -483,5 +508,28 @@ mod tests {
         assert_eq!(curve.at(6.0, None, 4), None);
         curve.add(6, 30.0, 4 + STALE);
         assert_eq!(curve.at(6.0, None, 4), Some(30.0));
+        // one slow step counts as one and a half times what is known
+        curve.add(6, 300.0, 5 + STALE);
+        assert_eq!(curve.at(6.0, None, 4), Some(30.0 + 0.25 * 15.0));
+    }
+
+    #[test]
+    fn the_proposers_time_is_counted_by_the_sequences_asked() {
+        // one sequence, proposals always accepted: 7.4 ms plain, 9.4 + 2 per row waited for
+        let mut costs = costs(1, 7.4, 9.4, 2.0);
+        let sure = record(1.0, 3);
+        let candidates = [Candidate { most: 3, record: &sure }];
+        assert_eq!(choose(1, &candidates, &costs), Some(vec![3]));
+        // the first time the proposer took compiled kernels: not used
+        costs.proposed(300.0, 3, 1);
+        assert_eq!(choose(1, &candidates, &costs), Some(vec![3]));
+        // 30 ms for each token: not worth asking
+        costs.proposed(90.0, 3, 1);
+        assert_eq!(choose(1, &candidates, &costs), Some(vec![0]));
+        // measured for two sequences and not for three: as for two
+        assert_eq!(costs.proposing(1), 30.0);
+        assert_eq!(costs.proposing(2), 30.0);
+        measure(&mut costs.proposer, 2, 1.0, 1000);
+        assert_eq!(costs.proposing(3), 1.0);
     }
 }

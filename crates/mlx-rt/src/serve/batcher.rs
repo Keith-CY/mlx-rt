@@ -1481,7 +1481,7 @@ impl Engine {
             *proposing += ms;
             match proposals {
                 Ok(proposals) => {
-                    costs.proposed(ms, proposals.iter().map(Vec::len).max().unwrap_or(0));
+                    costs.proposed(ms, proposals.iter().map(Vec::len).max().unwrap_or(0), asks.len());
                     proposals
                 }
                 Err(error) if error.is_cancelled() => return Err(error),
