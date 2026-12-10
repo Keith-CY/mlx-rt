@@ -1595,6 +1595,9 @@ arguments, and writing files to memory and as `.npz`.
     runs no model is not measured: an idle batcher's copy of the pools made smaller would
     otherwise count as a decoding step. The pools grow and shrink one array at a time, each copy
     evaluated before the next is made, so that the old and new pools are not both held whole.
+    With no step in flight, what a step kept is read once MLX has let go of what its work used
+    (`synchronize`): Metal reports the work complete on a thread of its own, and until then its
+    buffers count as active, so that the step would seem to keep them.
   - **Disk tier, optional.** Given a directory, named blocks that leave memory are written there
     rather than dropped, and found there by name: on every way out of memory (taken by an
     allocation, given back for the prefix-cache limit, the snapshot limit or the budget, or
@@ -2565,6 +2568,26 @@ arguments, and writing files to memory and as `.npz`.
     on 0.33.0, alternated: on Qwen3.5 decode the same within 1 % and prefill within 4 %; on
     Gemma 4 with an image it decodes a third slower on the second machine (71 to 78 tok/s
     against 117.3 to 117.8), and not on the first (0.99 times); why was not looked into.
+  - Peak memory, fourth pass (`docs/bench.md`, "Peak memory, fourth pass"), on the first
+    machine, main and the branch in turns in the same holds, six rounds. At 8 clients main's
+    peak was in a step that read the eight prompts and kept snapshots of the state inside its
+    piece: the batcher copied each row's state out of the batch's with gathers that nothing in
+    the step read, which MLX evaluates last, so every gated delta layer's state at that place
+    stayed to the end of the step (about 0.37 GiB), in some runs and not others with where the
+    steps cut the prompts. The copies are now made where each part of the recurrence ends; MLX's
+    cache is sized by the kind of step (decoding only, reading prompts, a prompt read alone);
+    a step that keeps snapshots makes room for them first; and a step that runs no model is not
+    measured. The peak at 8 clients is 6.68 to 6.83 GiB after workloads 1 and 2 where main's is
+    7.16 to 7.40, and 6.56 to 6.68 GiB in a server of its own where main's is 7.00 to 7.29, with
+    the same rates and the same answers: 1.15 to 1.18 and 1.13 to 1.16 times the Swift server's
+    5.77 and 5.79, still missed. (Workload 2's short requests, which it sends at the end of a
+    step, start a step later more often than with main; sent at any point of a step, their first
+    token is main's.) Without the snapshots the prefix cache keeps, what is left (the weights, the eight
+    sequences' pools, the step and what is outside MLX) is 5.94 GiB, 1.03 times: the rest is the
+    prefix cache's 0.78 GiB, a 32nd of the budget, mostly snapshots of 50 MiB. A smaller share
+    lowers the peak and slows turn 4 (154 and 370 ms at 0.39 and 0.2 GiB, against 123), and
+    snapshots at the end of prompts only lose a shared system text's reuse; neither is a
+    default. Second machine: not measured, its GPU in use by other work during the pass.
   - Not done: a check of the text model that holds on both machines. (Workload 5 on the second
     machine against the Swift server with the tower's norms and against mlx-vlm, not done
     before, is in the item above.)
