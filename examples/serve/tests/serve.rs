@@ -439,7 +439,7 @@ fn adapters_are_models_chosen_by_name() {
 }
 
 #[test]
-fn an_adapter_that_does_not_fit_the_model_stops_the_start() {
+fn an_adapter_that_does_not_fit_the_model_or_has_its_name_stops_the_start() {
     // one directory that is an adapter and one that is not there
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../qwen35/tests/reference/adapters/lora");
     let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
@@ -451,6 +451,16 @@ fn an_adapter_that_does_not_fit_the_model_stops_the_start() {
     assert!(!output.status.success());
     let said = String::from_utf8_lossy(&output.stderr);
     assert!(said.contains("adapter missing") && said.contains("adapters.safetensors"), "{said}");
+
+    // an adapter by the name `--served-model-name` gives the model
+    let output = Command::new(env!("CARGO_BIN_EXE_mlx-rt-serve"))
+        .args(["--model", MODEL, "--tokenizer", TEXT, "--port", &port.to_string()])
+        .args(["--served-model-name", "here", "--lora-modules", &format!("here={dir}")])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(said.contains("which is the model's name"), "{said}");
 }
 
 const TOOLS_TEXT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/tiny-tools");
