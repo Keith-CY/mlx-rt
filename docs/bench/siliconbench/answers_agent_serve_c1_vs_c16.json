@@ -1,0 +1,261 @@
+{
+ "a": "serve_agent_c1_outputs.jsonl",
+ "b": "serve_agent_c16_outputs.jsonl",
+ "without_tool_calls": false,
+ "requests_a": 100,
+ "requests_b": 100,
+ "in_both": 100,
+ "identical": 75,
+ "different": [
+  {
+   "name": "a001_vlong_hermes",
+   "first_different_token": 3,
+   "tokens": [
+    190,
+    233
+   ],
+   "next_a": 279,
+   "next_b": 1017
+  },
+  {
+   "name": "a005_vlong_hermes",
+   "first_different_token": 23,
+   "tokens": [
+    87,
+    87
+   ],
+   "next_a": 88205,
+   "next_b": 7593
+  },
+  {
+   "name": "a006_vlong_bfcl_v3",
+   "first_different_token": 24,
+   "tokens": [
+    185,
+    209
+   ],
+   "next_a": 318,
+   "next_b": 25
+  },
+  {
+   "name": "a008_vlong_hermes",
+   "first_different_token": 96,
+   "tokens": [
+    115,
+    122
+   ],
+   "next_a": 5427,
+   "next_b": 884
+  },
+  {
+   "name": "a014_vlong_bfcl_v3",
+   "first_different_token": 40,
+   "tokens": [
+    50,
+    45
+   ],
+   "next_a": 5813,
+   "next_b": 1070
+  },
+  {
+   "name": "a016_vlong_bfcl_v3",
+   "first_different_token": 17,
+   "tokens": [
+    70,
+    74
+   ],
+   "next_a": 488,
+   "next_b": 303
+  },
+  {
+   "name": "a017_vlong_hermes",
+   "first_different_token": 19,
+   "tokens": [
+    106,
+    105
+   ],
+   "next_a": 3404,
+   "next_b": 2972
+  },
+  {
+   "name": "a026_vlong_bfcl_v3",
+   "first_different_token": 11,
+   "tokens": [
+    30,
+    53
+   ],
+   "next_a": 1876,
+   "next_b": 13
+  },
+  {
+   "name": "a028_vlong_bfcl_v3",
+   "first_different_token": 28,
+   "tokens": [
+    54,
+    57
+   ],
+   "next_a": 70426,
+   "next_b": 1675
+  },
+  {
+   "name": "a030_vlong_hermes",
+   "first_different_token": 11,
+   "tokens": [
+    256,
+    256
+   ],
+   "next_a": 12152,
+   "next_b": 8213
+  },
+  {
+   "name": "a031_vlong_hermes",
+   "first_different_token": 150,
+   "tokens": [
+    174,
+    173
+   ],
+   "next_a": 430,
+   "next_b": 9971
+  },
+  {
+   "name": "a032_vlong_bfcl_v3",
+   "first_different_token": 19,
+   "tokens": [
+    41,
+    55
+   ],
+   "next_a": 2923,
+   "next_b": 440
+  },
+  {
+   "name": "a037_vlong_hermes",
+   "first_different_token": 22,
+   "tokens": [
+    256,
+    256
+   ],
+   "next_a": 52560,
+   "next_b": 19504
+  },
+  {
+   "name": "a039_vlong_hermes",
+   "first_different_token": 4,
+   "tokens": [
+    256,
+    256
+   ],
+   "next_a": 1791,
+   "next_b": 1420
+  },
+  {
+   "name": "a041_long_clawsbench",
+   "first_different_token": 110,
+   "tokens": [
+    138,
+    139
+   ],
+   "next_a": 1,
+   "next_b": 8687
+  },
+  {
+   "name": "a048_vlong_hermes",
+   "first_different_token": 179,
+   "tokens": [
+    256,
+    256
+   ],
+   "next_a": 2083,
+   "next_b": 16
+  },
+  {
+   "name": "a049_vlong_bfcl_v3",
+   "first_different_token": 8,
+   "tokens": [
+    14,
+    16
+   ],
+   "next_a": 95171,
+   "next_b": 2571
+  },
+  {
+   "name": "a056_vlong_hermes",
+   "first_different_token": 75,
+   "tokens": [
+    214,
+    217
+   ],
+   "next_a": 7027,
+   "next_b": 3622
+  },
+  {
+   "name": "a072_vlong_hermes",
+   "first_different_token": 19,
+   "tokens": [
+    256,
+    256
+   ],
+   "next_a": 424,
+   "next_b": 579
+  },
+  {
+   "name": "a074_vlong_hermes",
+   "first_different_token": 59,
+   "tokens": [
+    100,
+    99
+   ],
+   "next_a": 2400,
+   "next_b": 1752
+  },
+  {
+   "name": "a075_vlong_clawsbench",
+   "first_different_token": 47,
+   "tokens": [
+    227,
+    216
+   ],
+   "next_a": 9,
+   "next_b": 12
+  },
+  {
+   "name": "a077_vlong_bfcl_v3",
+   "first_different_token": 12,
+   "tokens": [
+    14,
+    12
+   ],
+   "next_a": 198,
+   "next_b": null
+  },
+  {
+   "name": "a080_vlong_hermes",
+   "first_different_token": 2,
+   "tokens": [
+    208,
+    244
+   ],
+   "next_a": 353,
+   "next_b": 5514
+  },
+  {
+   "name": "a085_long_clawsbench",
+   "first_different_token": 46,
+   "tokens": [
+    256,
+    256
+   ],
+   "next_a": 2128,
+   "next_b": 14
+  },
+  {
+   "name": "a090_vlong_hermes",
+   "first_different_token": 32,
+   "tokens": [
+    207,
+    256
+   ],
+   "next_a": 332,
+   "next_b": 550
+  }
+ ]
+}

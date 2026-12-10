@@ -1,0 +1,18 @@
+Framework: mlx_lm
+Model: Qwen3.5-9B-4bit
+Endpoint: http://localhost:56607
+
+--- Concurrency: 8 ---
+  Warming up (3 requests)...
+  Warmup error: silent failure: server returned OK but generated only 0 token(s) for prompt 'a000_vlong_bfcl_v3' (requested max_tokens=256, finish_reason=tool_calls)
+  Running 100 requests at concurrency 8...
+  51/100 requests FAILED
+    > silent failure: server returned OK but generated only 0 token(s) for prompt 'a000_vlong_bfcl_v3' (requested max_tokens=256, finish_reason=tool_calls)
+    > silent failure: server returned OK but generated only 0 token(s) for prompt 'a003_vlong_hermes' (requested max_tokens=256, finish_reason=tool_calls)
+    > silent failure: server returned OK but generated only 0 token(s) for prompt 'a004_vlong_clawsbench' (requested max_tokens=256, finish_reason=tool_calls)
+  ⚠ WARNING: 20/49 requests had server completion_tokens diverging >5% from SSE chunk count (avg ratio 3.24x): the framework bundles multiple tokens per SSE delta. throughput_avg_tps and itl_avg_ms use the server token count and are unaffected; itl_p50_ms is still chunk-derived and is NOT comparable against a non-bundling framework.
+  TTFT avg: 14546.9ms | Throughput avg: 3.8 tok/s | Output: 14.9 tok/s | ITL avg: 262.3ms | Wall: 452.7s | FAILED: 51
+
+Total benchmark duration: 470.6s
+Results saved to: res/mlx_lm_agent_c8.json
+Outputs saved to: res/mlx_lm_agent_c8_outputs.jsonl (49 records)

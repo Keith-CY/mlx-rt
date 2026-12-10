@@ -2768,6 +2768,30 @@ arguments, and writing files to memory and as `.npz`.
     on 0.33.0, alternated: on Qwen3.5 decode the same within 1 % and prefill within 4 %; on
     Gemma 4 with an image it decodes a third slower on the second machine (71 to 78 tok/s
     against 117.3 to 117.8), and not on the first (0.99 times); why was not looked into.
+  - A third-party benchmark: `examples/serve` as one engine under SiliconBench's `benchmark.py`
+    (arXiv 2609.19169, run unmodified; `docs/bench-siliconbench.md`), beside mlx-lm's server, on the
+    second machine. What it needed, read from the script and from mlx-lm's server: the chat template
+    rendered as transformers renders it (blocks trimmed, `tojson` as `json.dumps`, values as Python
+    writes them, keys in the request's order) with earlier tool calls' arguments read from strings
+    of JSON, without which main refused 99 of the agent split's 100 requests;
+    `stream_options.include_usage`; `POST /tokenize`; `--api-key`, `--served-model-name`; status 0
+    on SIGTERM. The model's tool calls stay text in `content`: the script records only `content`,
+    and mlx-lm's server, which reads them out, has 51 or 52 of the agent split's 100 requests
+    counted as failed for it. The prompts of both splits are mlx-lm's token for token (200 of 200).
+    Answers at concurrency 1: chat 64 of 100 equal to mlx-lm's, the others parting where mlx-lm's
+    scores of the two tokens are within one bfloat16 step but one (two steps); agent 28 of the 48
+    mlx-lm's server sends text for, the other 20 within one step, and 48 of the other 52 equal to
+    mlx-lm's `generate`. Each server against itself at 8 and 16 parts about as often. No request of
+    `examples/serve` failed at any level of either split with its defaults. Chat at 1: decode 1.20
+    times mlx-lm's; at 8 and 16: 1.69 and 1.86 times its output rate, first tokens 4.0 and 3.0 times
+    sooner, a half and a third of its footprint. Agent: prompts are most of the work and neither
+    server reads them faster for having more at once; the footprint is a half and a third of
+    mlx-lm's at 8 and 16, but the time to first token at 16 is worse than mlx-lm's, 50.6 s on
+    average and 156.8 s at the 99th percentile against 21.9 and 76.4 s, from the even share of a
+    step's prompt tokens among 16 long prompts waiting. With the shortest rest first
+    (`--prompt-share shortest`) the average is 35.7 s and the median 7.8 s, but the longest prompts
+    wait behind the short ones that keep arriving: 236.1 s at the 99th percentile and one request
+    past the script's limit of 300 s. A share that also bounds a prompt's wait was not tried.
   - Not done: a check of the text model that holds on both machines. (Workload 5 on the second
     machine against the Swift server with the tower's norms and against mlx-vlm, not done
     before, is in the item above.)
