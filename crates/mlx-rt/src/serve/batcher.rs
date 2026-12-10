@@ -768,8 +768,12 @@ struct Engine {
     gone: Vec<u64>,
     /// What decoding steps have cost, by size ([`Speculation::adaptive`])
     costs: Costs,
-    /// When the last step ended and whether it was sent ahead; none after the batcher waited
-    done: Option<(Instant, bool)>,
+    /// When the last step ended; none after the batcher waited
+    done: Option<Instant>,
+    /// Whether the step sent ahead was built while no other step ran
+    built_alone: bool,
+    /// Milliseconds spent in the proposer since the last step ended
+    proposing: f64,
 }
 
 /// A request whose prefix is being read from the disk tier.
@@ -1060,6 +1064,8 @@ impl Engine {
             gone: Vec::new(),
             costs: Costs::default(),
             done: None,
+            built_alone: true,
+            proposing: 0.0,
         })
     }
 
@@ -1113,6 +1119,8 @@ impl Engine {
             if let Some(next) = self.step_ahead(model, cx, &ahead)? {
                 self.settle(ahead)?;
                 self.timed(true, rows);
+                // built while `ahead` ran
+                self.built_alone = false;
                 self.ahead = Some(next);
                 self.stats.steps += 1;
                 self.publish(inbox);
@@ -1167,6 +1175,7 @@ impl Engine {
             match self.decode_ahead(model, cx, &pieces, None) {
                 Ok(ahead) => {
                     self.ahead = Some(ahead);
+                    self.built_alone = true;
                     self.stats.steps += 1;
                     self.publish(inbox);
                     return Ok(Step::More);
@@ -1341,7 +1350,7 @@ impl Engine {
             }
             asking.retain(|&(_, most)| most > 0);
         }
-        let Engine { speculation, running, .. } = self;
+        let Engine { speculation, running, costs, proposing, .. } = self;
         let Some(speculation) = speculation.as_mut() else { return Ok(()) };
         if asking.is_empty() {
             return Ok(());
@@ -1376,8 +1385,15 @@ impl Engine {
                     Ask { request: s.id, tokens: &s.tokens, prompt: s.tokens.len() - s.generated, most }
                 })
                 .collect();
-            match speculation.proposer.propose(cx, &asks) {
-                Ok(proposals) => proposals,
+            let start = Instant::now();
+            let proposals = speculation.proposer.propose(cx, &asks);
+            let ms = start.elapsed().as_secs_f64() * 1e3;
+            *proposing += ms;
+            match proposals {
+                Ok(proposals) => {
+                    costs.proposed(ms, proposals.iter().map(Vec::len).max().unwrap_or(0));
+                    proposals
+                }
                 Err(error) if error.is_cancelled() => return Err(error),
                 // a step without proposed tokens
                 Err(_) => return Ok(()),
@@ -1386,7 +1402,9 @@ impl Engine {
         for (&(i, most), mut proposal) in asking.iter().zip(proposals) {
             proposal.truncate(most.min(left));
             left -= proposal.len();
-            if adaptive {
+            // nothing, from a proposer still reading the request's tokens, is not held against
+            // its proposals
+            if adaptive && !(proposal.is_empty() && speculation.proposer.reading(cx, running[i].id)) {
                 running[i].record.asked(proposal.len());
             }
             running[i].proposal = proposal;
@@ -1429,19 +1447,22 @@ impl Engine {
         choose(self.running.len(), &candidates, &self.costs)
     }
 
-    /// Counts the time since the last step ended for the step that ends now, of `rows` rows,
-    /// sent ahead or waited for: a step sent ahead after one that was, one waited for after any.
+    /// Counts the time since the last step ended, less the proposer's, for the step that ends
+    /// now, of `rows` rows (sequences, for a step sent ahead): sent ahead while another step ran,
+    /// sent ahead but built while none did, or waited for.
     fn timed(&mut self, ahead: bool, rows: Option<usize>) {
         let now = Instant::now();
-        if let (Some((then, was_ahead)), Some(rows)) = (self.done, rows) {
-            let ms = (now - then).as_secs_f64() * 1e3;
-            match (ahead, was_ahead) {
-                (true, true) => self.costs.ahead.add(rows, ms, self.stats.steps),
-                (false, _) => self.costs.waited.add(rows, ms, self.stats.steps),
-                (true, false) => {}
-            }
+        if let (Some(then), Some(rows)) = (self.done, rows) {
+            let ms = ((now - then).as_secs_f64() * 1e3 - self.proposing).max(0.0);
+            let curve = match (ahead, self.built_alone) {
+                (true, false) => &mut self.costs.ahead,
+                (true, true) => &mut self.costs.after,
+                (false, _) => &mut self.costs.waited,
+            };
+            curve.add(rows, ms, self.stats.steps);
         }
-        self.done = Some((now, ahead));
+        self.done = Some(now);
+        self.proposing = 0.0;
     }
 
     /// Moves waiting requests into the running set, most urgent first, as far as there are slots.

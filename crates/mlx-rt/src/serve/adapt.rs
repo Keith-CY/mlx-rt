@@ -13,8 +13,11 @@
 //!   heuristic schedule of Hugging Face transformers' assisted generation does); and a back-off:
 //!   a sequence that is not asked for a while is asked again with its record as at the start,
 //!   for one token, after 16 steps, then 32, and so on up to 256 while those probes fail.
-//! - [`Curve`]: the measured time of a step by its number of rows, one for steps sent ahead and
-//!   one for steps waited for, filled in as steps run. Nothing is proposed until a plain step of
+//! - [`Curve`]: the measured time of a step by its number of rows, one for steps sent ahead, one
+//!   for steps waited for and one for the steps sent ahead right after one waited for (built
+//!   while nothing ran), filled in as steps run, without the time the proposer took (a draft
+//!   model reading a prompt would otherwise make a plain step look slow); the proposer's own
+//!   time is counted apart, per token of the longest proposal. Nothing is proposed until a plain step of
 //!   as many sequences has been measured in the last [`STALE`] steps: the time of a step grows
 //!   with the context, and what proposals cost is weighed against what a plain step costs now.
 //!   A time measured longer ago than that is not used either, so that one slow step (the
@@ -25,11 +28,12 @@
 //!   adaptive_verification.py`, Apache-2.0) ranks every proposal slot of every request by the
 //!   chance that it and every slot before it are accepted and takes the number of slots that
 //!   gives the most expected tokens per unit of step time, from profiled step costs. The same
-//!   here, with the measured curves, against the plain step sent ahead: a step that asks costs a
-//!   step waited for and makes the plain step after it one too, and it must be expected to
-//!   give [`GAIN`] times the plain step's tokens per millisecond; and no request's expected rate
-//!   of tokens may fall below [`SLACK`] of what the plain step gives it: one request's proposals
-//!   do not slow the others' tokens.
+//!   here, with the measured curves, against the plain step sent ahead: a step that asks is a
+//!   step waited for if a proposer gives something and a plain one built while nothing ran if
+//!   none does, and the plain step after it is built while nothing runs too; it must be
+//!   expected to give [`GAIN`] times the plain step's tokens per millisecond; and no request's
+//!   expected rate of tokens may fall below [`SLACK`] of what the plain step gives it: one
+//!   request's proposals do not slow the others' tokens.
 
 /// The weight of what came before against a new outcome
 const DECAY: f64 = 0.7;
@@ -153,7 +157,6 @@ impl Default for Curve {
 }
 
 impl Curve {
-    /// A step of `rows` rows took `ms`, at step `now`.
     /// A step of `rows` rows took `ms` at step `now`. The first at a number of rows is not used
     /// (it compiled kernels); one after [`STALE`] steps without replaces what was there.
     pub(crate) fn add(&mut self, rows: usize, ms: f64, now: u64) {
@@ -219,17 +222,39 @@ impl Curve {
     }
 }
 
-/// The step times measured so far: steps sent before the step before them was read, by number
-/// of sequences; steps waited for, by number of rows.
-#[derive(Clone, Debug, Default)]
+/// The step times measured so far, without the time spent in the proposer: steps sent before
+/// the step before them was read, by number of sequences; steps waited for, by number of rows;
+/// steps sent ahead after one that was waited for (built while nothing ran), by number of
+/// sequences. And the proposer's time for each token of the longest proposal it gave.
+#[derive(Clone, Debug)]
 pub(crate) struct Costs {
     pub(crate) ahead: Curve,
     pub(crate) waited: Curve,
+    pub(crate) after: Curve,
+    pub(crate) proposer: f64,
     /// The batcher's step count
     pub(crate) now: u64,
 }
 
+impl Default for Costs {
+    fn default() -> Costs {
+        Costs { ahead: Curve::default(), waited: Curve::default(), after: Curve::default(), proposer: f64::NAN, now: 0 }
+    }
+}
+
 impl Costs {
+    /// The proposer took `ms` for proposals of which the longest had `longest` tokens.
+    pub(crate) fn proposed(&mut self, ms: f64, longest: usize) {
+        if longest == 0 {
+            return;
+        }
+        let each = ms / longest as f64;
+        self.proposer = match self.proposer.is_nan() {
+            true => each,
+            false => self.proposer + NEW_TIME * (each - self.proposer),
+        };
+    }
+
     /// What a plain decoding step of `sequences` costs now: sent ahead, or else waited for,
     /// measured in the last [`STALE`] steps.
     fn plain(&self, sequences: usize) -> Option<f64> {
@@ -253,11 +278,14 @@ pub(crate) fn choose(sequences: usize, candidates: &[Candidate<'_>], costs: &Cos
     let b = sequences as f64;
     let plain = costs.plain(sequences)?;
     let since = costs.now.saturating_sub(STALE);
-    // a step that asks is waited for, whatever the proposer gives: from a plain step of as many
-    // sequences waited for, once one is measured; and the plain step after it is not sent ahead
-    // either, so it costs that much more again
-    let base = costs.waited.recent(sequences, since).unwrap_or(plain).max(plain);
-    let restart = base - plain;
+    // a step that asks is not sent ahead, and neither is the plain step after it, built while
+    // nothing runs: that one costs `restart` more than a plain step sent ahead (and so does
+    // the step that asks when nothing comes of it)
+    let restart = costs.after.recent(sequences, since).map_or(0.0, |after| (after - plain).max(0.0));
+    // the step checking proposals is waited for: from a plain step waited for, once measured
+    let base = costs.waited.recent(sequences, since).or_else(|| costs.after.recent(sequences, since)).unwrap_or(plain);
+    let base = base.max(plain);
+    let each = if costs.proposer.is_nan() { 0.0 } else { costs.proposer };
     // every slot: the chance it is filled and accepted, the chance it is filled, its sequence
     let mut slots: Vec<(f64, f64, usize)> = Vec::new();
     for (i, (candidate, &most)) in candidates.iter().zip(&ask).enumerate() {
@@ -269,20 +297,30 @@ pub(crate) fn choose(sequences: usize, candidates: &[Candidate<'_>], costs: &Cos
         }
     }
     slots.sort_by(|a, b| b.0.total_cmp(&a.0));
-    // expected tokens per sequence beyond its one; sequences that are not candidates have none
+    // expected tokens per sequence beyond its one, and slots taken; sequences that are not
+    // candidates have none
     let mut extra = vec![0.0; candidates.len()];
+    let mut count = vec![0; candidates.len()];
     let mut without = sequences.max(candidates.len());
-    let (mut tokens, mut rows) = (b, b);
+    let (mut tokens, mut filled, mut silent, mut longest) = (b, 0.0, 1.0, 0);
     let (mut best, mut taken) = (GAIN * b / plain, 0);
     for (n, &(survive, answers, i)) in slots.iter().enumerate() {
-        if extra[i] == 0.0 {
+        if count[i] == 0 {
             without -= 1;
+            silent *= 1.0 - answers;
         }
+        count[i] += 1;
+        longest = longest.max(count[i]);
         extra[i] += survive;
         tokens += survive;
-        rows += answers;
-        // unmeasured: as cheap as a plain step, so that it is tried and measured
-        let time = costs.waited.at(rows, Some((b, base)), since).unwrap_or(base).max(f64::MIN_POSITIVE) + restart;
+        filled += answers;
+        // the step checks proposals if any proposer gives some, with the rows they give then;
+        // else it is a plain step, not sent ahead
+        let any = 1.0 - silent;
+        let rows = b + if any > 0.0 { filled / any } else { 0.0 };
+        // unmeasured: as cheap as a plain step waited for, so that it is tried and measured
+        let checking = costs.waited.at(rows, Some((b, base)), since).unwrap_or(base) + each * longest as f64;
+        let time = (any * checking + (1.0 - any) * plain + restart).max(f64::MIN_POSITIVE);
         let least = match without {
             0 => 1.0 + extra.iter().copied().fold(f64::INFINITY, f64::min),
             _ => 1.0,
@@ -317,6 +355,7 @@ mod tests {
         for rows in 1..=64 {
             measure(&mut costs.waited, rows, base + per_row * (rows - 1) as f64, 1000);
         }
+        measure(&mut costs.after, b, base + per_row * (b - 1) as f64, 1000);
         costs
     }
 
@@ -337,7 +376,7 @@ mod tests {
         assert!(middle > 0 && middle < 10, "{middle}");
         // a proposer that seldom gives anything, however right: a step that asks is not sent
         // ahead, and that alone costs more than its proposals are worth
-        let seldom = Record { asked: 10.0, answered: 0.5, ..record(0.99, 10) };
+        let seldom = Record { asked: 10.0, answered: 0.2, ..record(0.99, 10) };
         assert_eq!(choose(1, &[Candidate { most: 10, record: &seldom }], &costs).unwrap(), vec![0]);
     }
 

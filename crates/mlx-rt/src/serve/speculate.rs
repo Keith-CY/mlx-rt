@@ -45,6 +45,14 @@ pub trait Proposer: Send + 'static {
     /// the waiting line): what was kept for them can go. A request put back in the waiting line
     /// is asked about again, under the same id, once it has read its prompt again.
     fn ended(&mut self, _cx: &mut Cx<'_>, _requests: &[u64]) {}
+
+    /// Whether the proposer gave the request of this id nothing in its last call because it
+    /// is still reading the request's tokens (a draft model behind on a long prompt), and will
+    /// propose once it has: an adaptive batcher does not count that against its proposals.
+    /// False by default.
+    fn reading(&mut self, _cx: &mut Cx<'_>, _request: u64) -> bool {
+        false
+    }
 }
 
 /// Speculative decoding in a [`Batcher`](super::Batcher): [`BatcherOptions::speculation`].
@@ -100,16 +108,18 @@ pub struct Speculation {
     /// Whether proposals are asked for only where they are expected to pay (true by default);
     /// otherwise every step asks for as many as the bounds allow.
     ///
-    /// A step with proposed tokens costs more than a plain one: its rows, and it is not sent
-    /// before the step before it is read (a plain decoding step is, so that building it costs no
-    /// time). With this, the batcher measures what plain steps and steps with proposed tokens
-    /// cost by their size, keeps per request what share of its proposed tokens were accepted
-    /// lately, and asks for proposals only when the tokens expected per second are more than
-    /// those of the plain step, and no request's expected rate of tokens falls below 95% of
-    /// what the plain step gives it: one request's proposals do not slow the others. Nothing
-    /// is proposed while a prompt is read. A request whose proposals were not worth asking for
-    /// is asked again after 8 steps, then after twice as many as long as those tries fail, up
-    /// to 256. The tokens are the same either way.
+    /// A step with proposed tokens costs more than a plain one: its rows, the proposer's time,
+    /// and it is not sent before the step before it is read (a plain decoding step is, so that
+    /// building it costs no time), nor is the step after it. With this, the batcher measures
+    /// what plain steps and steps with proposed tokens cost by their size, and the proposer's
+    /// time apart, keeps per request what share of its proposed tokens were accepted lately and
+    /// how often the proposer gave any, and asks for proposals only when the tokens expected
+    /// per second are 5% more than those of the plain step, and no request's expected rate of
+    /// tokens falls below 95% of what the plain step gives it: one request's proposals do not
+    /// slow the others. Nothing is proposed while a prompt is read. A request whose proposals
+    /// were not worth asking for is asked again, for one token, after 16 steps, then after
+    /// twice as many as long as those tries fail, up to 256. The tokens are the same either
+    /// way.
     pub adaptive: bool,
 }
 
@@ -235,6 +245,8 @@ struct Drafted {
     read: usize,
     slot: u32,
     fresh: bool,
+    /// Whether it was too far behind to propose in the last call
+    behind: bool,
 }
 
 /// What a [`Draft`] keeps on the worker.
@@ -326,7 +338,8 @@ impl DraftState {
             let known = ask.tokens.len();
             if !self.requests.contains_key(&ask.request) {
                 let Some(slot) = self.free_slots.pop() else { continue };
-                self.requests.insert(ask.request, Drafted { table: Vec::new(), read: 0, slot, fresh: true });
+                let drafted = Drafted { table: Vec::new(), read: 0, slot, fresh: true, behind: false };
+                self.requests.insert(ask.request, drafted);
             }
             let Some(drafted) = self.requests.get_mut(&ask.request) else { continue };
             if drafted.read >= known {
@@ -336,7 +349,8 @@ impl DraftState {
             }
             let read = drafted.read;
             let behind = known - read;
-            let (len, most) = match behind > self.catch_up {
+            drafted.behind = behind > self.catch_up;
+            let (len, most) = match drafted.behind {
                 true => (self.catch_up, 0),
                 false => (behind, ask.most),
             };
@@ -495,6 +509,11 @@ impl<D: BatchModel> Proposer for Draft<D> {
                 state.forget(request);
             }
         }
+    }
+
+    fn reading(&mut self, cx: &mut Cx<'_>, request: u64) -> bool {
+        let Some(state) = self.state.as_ref() else { return false };
+        cx.borrow(state).is_ok_and(|state| state.requests.get(&request).is_some_and(|d| d.behind))
     }
 }
 

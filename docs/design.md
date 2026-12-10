@@ -2107,25 +2107,48 @@ arguments, and writing files to memory and as `.npz`.
       that did not (the heuristic schedule of Hugging Face transformers' assisted generation,
       `candidate_generator.py`, `update_candidate_strategy`, read at 9b33931).
     - Per step size (`Curve`): the measured time between the ends of consecutive steps of
-      decoding sequences only, by rows; one curve for steps sent ahead after one that was, one
-      for steps waited for. A step of proposals is weighed against a plain step of as many
-      sequences measured in the last 256 steps; without one, the step is plain, and measured.
-      Rows not measured are on the line between the nearest measured ones; beyond the last,
-      as cheap as the plain step, so that they are tried once and then known.
+      decoding sequences only, by rows, less the time spent in the proposer; one curve for
+      steps sent ahead and built while the step before ran, one for steps sent ahead but built
+      while no step ran (after a step waited for, or after the proposer gave nothing), one for
+      steps waited for. The proposer's time is kept apart, per token of the longest proposal
+      it gave. Without that split, a draft model reading the prompts of four requests (85 ms
+      a step) was counted as the plain step's time, which then looked so slow that proposals
+      of eight sequences always looked worth it. A step of proposals is weighed against a
+      plain step of as many sequences measured in the last 256 steps; without one, the step is
+      plain, and measured.
+      Rows not measured are on the line between the nearest measured ones; beyond the last, on
+      the steeper of the lines from the one before and from a plain step, or, with nothing
+      measured beyond a plain step, as cheap as one, so that they are tried and then known. The
+      first time measured at a number of rows is not used (the first step of a shape compiles
+      its kernels), nor one older than 256 steps (a moment when the machine was busy with
+      something else would otherwise keep proposals off for good).
+    - What a step that asks costs: with the chance that some proposer gives something, a step
+      waited for of the rows expected then, plus the proposer's time; with the chance that
+      none does, a plain step; and either way the restart, what a plain step built while
+      nothing ran costs more than one sent ahead: the step after one that checked proposals is
+      built so, and so is a step whose proposers gave nothing. Without the restart, and with a
+      proposer that seldom answers priced by the share of steps it answers, asking looked
+      nearly free, and a request whose prompt lookup found nothing was asked at every step.
+    - A draft model that gives nothing because it is still reading a request's prompt
+      (`Proposer::reading`) does not count as a proposer that did not answer. Before, the four
+      or so steps in which it read a 1,000-token prompt took the request's share of answers
+      from 1 to 0.1, and on a text it would have copied its proposals then looked worth
+      little.
     - The choice (`choose`): every slot `j` of every request with the chance that it is
       filled and it and the `j - 1` before it accepted, `answers × rate^j`; slots ranked by it
-      and taken while the expected tokens per millisecond of the step grow, against the plain
-      step's; and no request's expected tokens per millisecond below 95 % of what the plain
-      step gives it, so a request's proposals never slow the others' tokens by more than that.
+      and taken while the expected tokens per millisecond of the step grow, if they come to
+      1.05 times the plain step's at least (the estimates are of a few steps each); and no
+      request's expected tokens per millisecond below 95 % of what the plain step gives it, so
+      a request's proposals are not expected to slow the others' tokens by more than that.
       This is vLLM's adaptive verification (`vllm/v1/worker/gpu/spec_decode/
       adaptive_verification.py`, read at 302223b): survival probabilities ranked over all
       requests, the draft budget the argmax of expected accepted tokens over profiled step
       cost. vLLM's probabilities come from the draft's confidence (a fitted estimator,
       `acceptance_estimator.py`); here they come from what was accepted, which works for a
       proposer without probabilities, as prompt lookup is.
-    - Back-off: a request that is passed over for 8 steps is asked again with its record as
-      at the start and at most 2 tokens; while those probes fail, the wait doubles, to 256
-      steps at most, and one accepted token starts it over. llama.cpp's n-gram pool does the
+    - Back-off: a request that is passed over for 16 steps is asked again with its record as
+      at the start, for one token; while those probes fail, the wait doubles, to 256 steps at
+      most, and one accepted token starts it over. llama.cpp's n-gram pool does the
       like (`common/speculative.cpp` at f7c9e79: five checks in a row with under a quarter
       accepted reset it).
     - Nothing is proposed while a prompt is read: a step with prompt tokens is the step the
