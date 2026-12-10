@@ -1,0 +1,43 @@
+{
+ "made_with": {
+  "transformers": "5.27.0",
+  "mlx-lm": "0.32.2"
+ },
+ "cases": [
+  {
+   "name": "one user message",
+   "body": "{\"messages\": [{\"role\": \"user\", \"content\": \"hi\"}]}",
+   "text": "<user>hi</user>\n<assistant> flags  None 1.5 1e-05 [1, 'a', True, None, {'k': 2.0}]"
+  },
+  {
+   "name": "thinking off, a system message",
+   "body": "{\"messages\": [{\"role\": \"system\", \"content\": \"  Be brief. \\n\"}, {\"role\": \"user\", \"content\": \"hi\"}], \"chat_template_kwargs\": {\"enable_thinking\": false}}",
+   "text": "<system>Be brief.</system>\n<user>hi</user>\n<assistant><think></think> flags False None 1.5 1e-05 [1, 'a', True, None, {'k': 2.0}]"
+  },
+  {
+   "name": "thinking on",
+   "body": "{\"messages\": [{\"role\": \"user\", \"content\": \"hi\"}], \"chat_template_kwargs\": {\"enable_thinking\": true}}",
+   "text": "<user>hi</user>\n<assistant> flags True None 1.5 1e-05 [1, 'a', True, None, {'k': 2.0}]"
+  },
+  {
+   "name": "tools",
+   "body": "{\"messages\": [{\"role\": \"user\", \"content\": \"Is it raining in Zürich?\"}], \"tools\": [{\"type\": \"function\", \"function\": {\"name\": \"weather\", \"description\": \"The weather in a town — today's, <now> & later\", \"parameters\": {\"type\": \"object\", \"required\": [\"town\"], \"properties\": {\"town\": {\"type\": \"string\", \"description\": \"名前 of the town\"}, \"days\": {\"type\": \"integer\", \"default\": 1}, \"detail\": {\"type\": \"boolean\", \"default\": false}, \"scale\": {\"type\": \"number\", \"default\": 1.0, \"minimum\": 1e-05, \"maximum\": 2.5e+16}, \"units\": {\"enum\": [\"metric\", \"imperial\", null]}}}}}, {\"type\": \"function\", \"function\": {\"name\": \"now\", \"parameters\": {\"type\": \"object\", \"properties\": {}}}}]}",
+   "text": "<system>\ntools:\n{\"type\": \"function\", \"function\": {\"name\": \"weather\", \"description\": \"The weather in a town — today's, <now> & later\", \"parameters\": {\"type\": \"object\", \"required\": [\"town\"], \"properties\": {\"town\": {\"type\": \"string\", \"description\": \"名前 of the town\"}, \"days\": {\"type\": \"integer\", \"default\": 1}, \"detail\": {\"type\": \"boolean\", \"default\": false}, \"scale\": {\"type\": \"number\", \"default\": 1.0, \"minimum\": 1e-05, \"maximum\": 2.5e+16}, \"units\": {\"enum\": [\"metric\", \"imperial\", null]}}}}}\n{\"type\": \"function\", \"function\": {\"name\": \"now\", \"parameters\": {\"type\": \"object\", \"properties\": {}}}}\n[\n  {\n    \"type\": \"function\",\n    \"function\": {\n      \"name\": \"weather\",\n      \"description\": \"The weather in a town — today's, <now> & later\",\n      \"parameters\": {\n        \"type\": \"object\",\n        \"required\": [\n          \"town\"\n        ],\n        \"properties\": {\n          \"town\": {\n            \"type\": \"string\",\n            \"description\": \"名前 of the town\"\n          },\n          \"days\": {\n            \"type\": \"integer\",\n            \"default\": 1\n          },\n          \"detail\": {\n            \"type\": \"boolean\",\n            \"default\": false\n          },\n          \"scale\": {\n            \"type\": \"number\",\n            \"default\": 1.0,\n            \"minimum\": 1e-05,\n            \"maximum\": 2.5e+16\n          },\n          \"units\": {\n            \"enum\": [\n              \"metric\",\n              \"imperial\",\n              null\n            ]\n          }\n        }\n      }\n    }\n  },\n  {\n    \"type\": \"function\",\n    \"function\": {\n      \"name\": \"now\",\n      \"parameters\": {\n        \"type\": \"object\",\n        \"properties\": {}\n      }\n    }\n  }\n]\n</system>\n<user>Is it raining in Zürich?</user>\n<assistant> flags  None 1.5 1e-05 [1, 'a', True, None, {'k': 2.0}]"
+  },
+  {
+   "name": "tools and a system message",
+   "body": "{\"messages\": [{\"role\": \"system\", \"content\": \"Use the tools.\"}, {\"role\": \"user\", \"content\": \"hi\"}], \"tools\": [{\"type\": \"function\", \"function\": {\"name\": \"now\", \"parameters\": {\"type\": \"object\", \"properties\": {}}}}], \"chat_template_kwargs\": {\"enable_thinking\": false}}",
+   "text": "<system>\ntools:\n{\"type\": \"function\", \"function\": {\"name\": \"now\", \"parameters\": {\"type\": \"object\", \"properties\": {}}}}\n[\n  {\n    \"type\": \"function\",\n    \"function\": {\n      \"name\": \"now\",\n      \"parameters\": {\n        \"type\": \"object\",\n        \"properties\": {}\n      }\n    }\n  }\n]\n\nUse the tools.\n</system>\n<user>hi</user>\n<assistant><think></think> flags False None 1.5 1e-05 [1, 'a', True, None, {'k': 2.0}]"
+  },
+  {
+   "name": "earlier tool calls with arguments as strings of JSON, and their results",
+   "body": "{\"messages\": [{\"role\": \"system\", \"content\": \"Tools are described here in words.\"}, {\"role\": \"user\", \"content\": \"Is it raining in Zürich? And what time is it?\"}, {\"role\": \"assistant\", \"content\": null, \"tool_calls\": [{\"id\": \"call_0\", \"type\": \"function\", \"function\": {\"name\": \"weather\", \"arguments\": \"{\\\"town\\\": \\\"Zürich\\\", \\\"days\\\": 2, \\\"detail\\\": true, \\\"brief\\\": false, \\\"scale\\\": 1.0, \\\"tiny\\\": 1e-05, \\\"huge\\\": 2.5e+16, \\\"half\\\": 0.5, \\\"units\\\": null, \\\"alphabet\\\": \\\"z before a\\\", \\\"about\\\": {\\\"b\\\": [1, 2.0, \\\"three\\\", true, null], \\\"a\\\": {\\\"x\\\": \\\"<y> & 'z'\\\"}}, \\\"list\\\": [\\\"é\\\", \\\"\\\\\\\"quoted\\\\\\\"\\\", \\\"line\\\\nbreak\\\", \\\"tab\\\\there\\\"], \\\"empty\\\": {}, \\\"none\\\": []}\"}}, {\"id\": \"call_1\", \"type\": \"function\", \"function\": {\"name\": \"now\", \"arguments\": \"{}\"}}]}, {\"role\": \"tool\", \"tool_call_id\": \"call_0\", \"content\": \"{\\\"rain\\\": true, \\\"mm\\\": 2.5}\"}, {\"role\": \"tool\", \"tool_call_id\": \"call_1\", \"content\": \"12:00\"}, {\"role\": \"assistant\", \"content\": \"It rains. One more look.\", \"tool_calls\": [{\"id\": \"call_2\", \"type\": \"function\", \"function\": {\"name\": \"now\", \"arguments\": \"{\\\"zone\\\": \\\"UTC\\\"}\"}}]}, {\"role\": \"tool\", \"tool_call_id\": \"call_2\", \"content\": \"12:01\"}, {\"role\": \"user\", \"content\": \"Thanks. And tomorrow?\"}, {\"role\": \"assistant\", \"content\": \"\", \"tool_calls\": [{\"id\": \"call_3\", \"type\": \"function\", \"function\": {\"name\": \"weather\", \"arguments\": {\"town\": \"Zürich\", \"days\": 3, \"detail\": false}}}]}, {\"role\": \"tool\", \"tool_call_id\": \"call_3\", \"content\": \"sun\"}], \"chat_template_kwargs\": {\"enable_thinking\": false}}",
+   "text": "<system>Tools are described here in words.</system>\n<user>Is it raining in Zürich? And what time is it?</user>\n<assistant>\n<call weather>\ntown=Zürich\ndays=2\ndetail=True\nbrief=False\nscale=1.0\ntiny=1e-05\nhuge=2.5e+16\nhalf=0.5\nunits=None\nalphabet=z before a\nabout={\"b\": [1, 2.0, \"three\", true, null], \"a\": {\"x\": \"<y> & 'z'\"}}\nlist=[\"é\", \"\\\"quoted\\\"\", \"line\\nbreak\", \"tab\\there\"]\nempty={}\nnone=[]\n</call>\n<call now>\n</call></assistant>\n<user>\n<result>{\"rain\": true, \"mm\": 2.5}</result>\n<result>12:00</result></user>\n<assistant>It rains. One more look.\n<call now>\nzone=UTC\n</call></assistant>\n<user>\n<result>12:01</result></user>\n<user>Thanks. And tomorrow?</user>\n<assistant last>\n<call weather>\ntown=Zürich\ndays=3\ndetail=False\n</call></assistant>\n<user>\n<result>sun</result></user>\n<assistant><think></think> flags False None 1.5 1e-05 [1, 'a', True, None, {'k': 2.0}]"
+  },
+  {
+   "name": "ends with an assistant message",
+   "body": "{\"messages\": [{\"role\": \"user\", \"content\": \"Count.\"}, {\"role\": \"assistant\", \"content\": \"One, two\"}], \"chat_template_kwargs\": {\"enable_thinking\": false}}",
+   "text": "<user>Count.</user>\n<assistant last>One, two</assistant>\n<assistant><think></think> flags False None 1.5 1e-05 [1, 'a', True, None, {'k': 2.0}]"
+  }
+ ]
+}

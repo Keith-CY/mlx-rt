@@ -1,11 +1,380 @@
 //! Text: the tokenizer, the chat template, stop strings and text that arrives token by token.
+//!
+//! Chat templates are rendered as Hugging Face transformers renders them (its
+//! `chat_template_utils.py`), which is what mlx-lm's server calls: blocks trimmed
+//! (`trim_blocks`, `lstrip_blocks`), `tojson` as Python's `json.dumps` writes it (`", "` and
+//! `": "` between items, no escaping of non-ASCII or HTML characters, keys in the order given),
+//! and values written as Python's `str` writes them (`True`, `None`, `1e-05`). The keys of the
+//! request's objects keep their order on the way to the template ([`Json`]).
+use std::fmt::Write as _;
 use std::path::Path;
 
+use minijinja::value::{Kwargs, ValueKind};
 use minijinja::{Environment, Error as JinjaError, ErrorKind, Value as JinjaValue};
+use serde::de::{MapAccess, SeqAccess, Visitor};
+use serde::ser::{SerializeMap, SerializeSeq};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 use tokenizers::Tokenizer;
 
 pub type Failure = Box<dyn std::error::Error + Send + Sync>;
+
+/// A JSON value whose objects keep the order of their keys: what a chat template is given.
+/// (`serde_json::Value` sorts them unless a feature is set for every crate of the build.)
+#[derive(Clone, Debug, PartialEq)]
+pub enum Json {
+    Null,
+    Bool(bool),
+    Number(serde_json::Number),
+    String(String),
+    Array(Vec<Json>),
+    Object(Vec<(String, Json)>),
+}
+
+impl Json {
+    pub fn parse(text: &str) -> Result<Json, serde_json::Error> {
+        serde_json::from_str(text)
+    }
+
+    pub fn get(&self, key: &str) -> Option<&Json> {
+        match self {
+            Json::Object(entries) => entries.iter().find(|(name, _)| name == key).map(|(_, value)| value),
+            _ => None,
+        }
+    }
+
+    pub fn get_mut(&mut self, key: &str) -> Option<&mut Json> {
+        match self {
+            Json::Object(entries) => entries.iter_mut().find(|(name, _)| name == key).map(|(_, value)| value),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(&self) -> Option<&str> {
+        match self {
+            Json::String(text) => Some(text),
+            _ => None,
+        }
+    }
+
+    pub fn as_array_mut(&mut self) -> Option<&mut Vec<Json>> {
+        match self {
+            Json::Array(items) => Some(items),
+            _ => None,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Json {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Json, D::Error> {
+        struct Reader;
+        impl<'de> Visitor<'de> for Reader {
+            type Value = Json;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a JSON value")
+            }
+            fn visit_unit<E>(self) -> Result<Json, E> {
+                Ok(Json::Null)
+            }
+            fn visit_bool<E>(self, v: bool) -> Result<Json, E> {
+                Ok(Json::Bool(v))
+            }
+            fn visit_i64<E>(self, v: i64) -> Result<Json, E> {
+                Ok(Json::Number(v.into()))
+            }
+            fn visit_u64<E>(self, v: u64) -> Result<Json, E> {
+                Ok(Json::Number(v.into()))
+            }
+            fn visit_f64<E>(self, v: f64) -> Result<Json, E> {
+                Ok(serde_json::Number::from_f64(v).map_or(Json::Null, Json::Number))
+            }
+            fn visit_str<E>(self, v: &str) -> Result<Json, E> {
+                Ok(Json::String(v.to_string()))
+            }
+            fn visit_string<E>(self, v: String) -> Result<Json, E> {
+                Ok(Json::String(v))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Json, A::Error> {
+                let mut items = Vec::new();
+                while let Some(item) = seq.next_element()? {
+                    items.push(item);
+                }
+                Ok(Json::Array(items))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Json, A::Error> {
+                let mut entries: Vec<(String, Json)> = Vec::new();
+                while let Some((key, value)) = map.next_entry::<String, Json>()? {
+                    // a key given twice: the last value, at the first one's place, as Python's dict
+                    match entries.iter_mut().find(|(name, _)| *name == key) {
+                        Some(entry) => entry.1 = value,
+                        None => entries.push((key, value)),
+                    }
+                }
+                Ok(Json::Object(entries))
+            }
+        }
+        deserializer.deserialize_any(Reader)
+    }
+}
+
+impl Serialize for Json {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Json::Null => serializer.serialize_unit(),
+            Json::Bool(v) => serializer.serialize_bool(*v),
+            Json::Number(v) => v.serialize(serializer),
+            Json::String(v) => serializer.serialize_str(v),
+            Json::Array(items) => {
+                let mut seq = serializer.serialize_seq(Some(items.len()))?;
+                for item in items {
+                    seq.serialize_element(item)?;
+                }
+                seq.end()
+            }
+            Json::Object(entries) => {
+                let mut map = serializer.serialize_map(Some(entries.len()))?;
+                for (key, value) in entries {
+                    map.serialize_entry(key, value)?;
+                }
+                map.end()
+            }
+        }
+    }
+}
+
+/// The messages of a chat request as mlx-lm's server gives them to the template
+/// (`process_message_content`): a `content` of `null` is the empty string, and the `arguments` of a
+/// tool call given as a string of JSON (as the OpenAI interface has them) are the object, so that
+/// a template can go through the arguments one by one.
+pub fn template_messages(messages: &mut Json) -> Result<(), Failure> {
+    for message in messages.as_array_mut().ok_or("`messages` is a list")? {
+        if let Some(content) = message.get_mut("content") {
+            if *content == Json::Null {
+                *content = Json::String(String::new());
+            }
+        }
+        let Some(calls) = message.get_mut("tool_calls").and_then(Json::as_array_mut) else { continue };
+        for call in calls {
+            let Some(arguments) = call.get_mut("function").and_then(|function| function.get_mut("arguments")) else {
+                continue;
+            };
+            if let Some(text) = arguments.as_str().filter(|text| !text.is_empty()) {
+                *arguments =
+                    Json::parse(text).map_err(|e| format!("the arguments of a tool call are not JSON: {e}"))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A float as Python's `repr` writes it: the shortest digits that read back the same, `1.0` for
+/// a whole number, an exponent of at least two digits below 1e-4 and from 1e16.
+fn python_float(value: f64) -> String {
+    if value.is_nan() {
+        return "nan".into();
+    }
+    if value.is_infinite() {
+        return if value > 0.0 { "inf".into() } else { "-inf".into() };
+    }
+    let scientific = format!("{value:e}");
+    let (mantissa, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
+    let exponent: i32 = exponent.parse().unwrap_or(0);
+    if (-4..16).contains(&exponent) || value == 0.0 {
+        let plain = format!("{value}");
+        return if plain.contains('.') { plain } else { format!("{plain}.0") };
+    }
+    format!("{mantissa}e{}{:02}", if exponent < 0 { '-' } else { '+' }, exponent.abs())
+}
+
+/// A string as Python's `repr` writes it, for the strings inside a list or a dict.
+fn python_repr(text: &str, out: &mut String) {
+    let quote = if text.contains('\'') && !text.contains('"') { '"' } else { '\'' };
+    out.push(quote);
+    for c in text.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c == quote => {
+                out.push('\\');
+                out.push(c);
+            }
+            c if (c as u32) < 0x20 || c as u32 == 0x7f => {
+                let _ = write!(out, "\\x{:02x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push(quote);
+}
+
+fn number(value: &JinjaValue) -> Option<String> {
+    if value.is_integer() {
+        return i128::try_from(value.clone()).ok().map(|n| n.to_string());
+    }
+    f64::try_from(value.clone()).ok().map(python_float)
+}
+
+/// A value as Python's `str` writes it (`inside` a list or a dict, as `repr`).
+fn python_str(value: &JinjaValue, inside: bool, out: &mut String) {
+    match value.kind() {
+        ValueKind::Undefined if !inside => {}
+        ValueKind::Undefined | ValueKind::None => out.push_str("None"),
+        ValueKind::Bool => out.push_str(if value.is_true() { "True" } else { "False" }),
+        ValueKind::Number => out.push_str(&number(value).unwrap_or_else(|| value.to_string())),
+        ValueKind::String if inside => python_repr(value.as_str().unwrap_or(""), out),
+        ValueKind::Seq | ValueKind::Iterable => {
+            out.push('[');
+            for (i, item) in value.try_iter().into_iter().flatten().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                python_str(&item, true, out);
+            }
+            out.push(']');
+        }
+        ValueKind::Map => {
+            out.push('{');
+            for (i, key) in value.try_iter().into_iter().flatten().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                python_str(&key, true, out);
+                out.push_str(": ");
+                python_str(&value.get_item(&key).unwrap_or_default(), true, out);
+            }
+            out.push('}');
+        }
+        _ => out.push_str(&value.to_string()),
+    }
+}
+
+/// A string as Python's `json.dumps` writes it.
+fn json_string(text: &str, ensure_ascii: bool, out: &mut String) {
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{8}' => out.push_str("\\b"),
+            '\u{c}' => out.push_str("\\f"),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c if ensure_ascii && !c.is_ascii() => {
+                for unit in c.encode_utf16(&mut [0u16; 2]) {
+                    let _ = write!(out, "\\u{unit:04x}");
+                }
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+/// How `tojson` writes: the arguments of Python's `json.dumps` that transformers passes on.
+struct Dumps {
+    ensure_ascii: bool,
+    indent: Option<usize>,
+    sort_keys: bool,
+}
+
+impl Dumps {
+    fn line(&self, depth: usize, out: &mut String) {
+        if let Some(indent) = self.indent {
+            out.push('\n');
+            out.extend(std::iter::repeat_n(' ', indent * depth));
+        }
+    }
+
+    fn write(&self, value: &JinjaValue, depth: usize, out: &mut String) -> Result<(), JinjaError> {
+        let between = if self.indent.is_some() { "," } else { ", " };
+        match value.kind() {
+            ValueKind::Undefined | ValueKind::None => out.push_str("null"),
+            ValueKind::Bool => out.push_str(if value.is_true() { "true" } else { "false" }),
+            ValueKind::Number => match number(value) {
+                // json.dumps writes these three so
+                Some(text) => out.push_str(match text.as_str() {
+                    "nan" => "NaN",
+                    "inf" => "Infinity",
+                    "-inf" => "-Infinity",
+                    text => text,
+                }),
+                None => out.push_str(&value.to_string()),
+            },
+            ValueKind::String => json_string(value.as_str().unwrap_or(""), self.ensure_ascii, out),
+            ValueKind::Seq | ValueKind::Iterable => {
+                let items: Vec<JinjaValue> = value.try_iter()?.collect();
+                if items.is_empty() {
+                    out.push_str("[]");
+                    return Ok(());
+                }
+                out.push('[');
+                for (i, item) in items.iter().enumerate() {
+                    if i > 0 {
+                        out.push_str(between);
+                    }
+                    self.line(depth + 1, out);
+                    self.write(item, depth + 1, out)?;
+                }
+                self.line(depth, out);
+                out.push(']');
+            }
+            ValueKind::Map => {
+                let mut keys: Vec<JinjaValue> = value.try_iter()?.collect();
+                if keys.is_empty() {
+                    out.push_str("{}");
+                    return Ok(());
+                }
+                if self.sort_keys {
+                    keys.sort();
+                }
+                out.push('{');
+                for (i, key) in keys.iter().enumerate() {
+                    if i > 0 {
+                        out.push_str(between);
+                    }
+                    self.line(depth + 1, out);
+                    match key.as_str() {
+                        Some(name) => json_string(name, self.ensure_ascii, out),
+                        None => {
+                            let mut name = String::new();
+                            python_str(key, false, &mut name);
+                            json_string(&name, self.ensure_ascii, out);
+                        }
+                    }
+                    out.push_str(": ");
+                    self.write(&value.get_item(key).unwrap_or_default(), depth + 1, out)?;
+                }
+                self.line(depth, out);
+                out.push('}');
+            }
+            other => {
+                return Err(JinjaError::new(ErrorKind::InvalidOperation, format!("tojson of a value of kind {other}")))
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The `tojson` filter of transformers' chat templates: `json.dumps(x, ensure_ascii=False,
+/// indent=None, sort_keys=False)`, with those three as keyword arguments.
+fn tojson(value: JinjaValue, kwargs: Kwargs) -> Result<JinjaValue, JinjaError> {
+    let dumps = Dumps {
+        ensure_ascii: kwargs.get::<Option<bool>>("ensure_ascii")?.unwrap_or(false),
+        indent: kwargs.get::<Option<usize>>("indent")?,
+        sort_keys: kwargs.get::<Option<bool>>("sort_keys")?.unwrap_or(false),
+    };
+    kwargs.assert_all_used()?;
+    let mut out = String::new();
+    dumps.write(&value, 0, &mut out)?;
+    Ok(JinjaValue::from_safe_string(out))
+}
 
 /// The tokenizer and chat template of a model.
 pub struct Text {
@@ -73,36 +442,52 @@ impl Text {
 
     /// The prompt of a conversation, with the model's chat template, up to where the answer
     /// starts. `extra` are the request's `chat_template_kwargs` (such as `enable_thinking`).
-    pub fn chat_prompt(
-        &self,
-        messages: &Value,
-        tools: Option<&Value>,
-        extra: Option<&Value>,
-    ) -> Result<String, Failure> {
+    pub fn chat_prompt(&self, messages: &Json, tools: Option<&Json>, extra: Option<&Json>) -> Result<String, Failure> {
         let template = self.template.as_deref().ok_or("the model has no chat template")?;
         let mut env = Environment::new();
         minijinja_contrib::add_to_environment(&mut env);
         env.set_unknown_method_callback(minijinja_contrib::pycompat::unknown_method_callback);
+        // as transformers compiles chat templates
+        env.set_trim_blocks(true);
+        env.set_lstrip_blocks(true);
         env.add_function("raise_exception", |message: String| -> Result<JinjaValue, JinjaError> {
             Err(JinjaError::new(ErrorKind::InvalidOperation, message))
         });
         env.add_function("strftime_now", |_format: String| -> String { String::new() });
+        env.add_filter("tojson", tojson);
+        // values written as Python writes them: `True`, `None`, `1e-05`, `['a']`
+        env.add_filter("string", |value: JinjaValue| -> JinjaValue {
+            if value.kind() == ValueKind::String {
+                return value;
+            }
+            let mut out = String::new();
+            python_str(&value, false, &mut out);
+            JinjaValue::from(out)
+        });
+        env.set_formatter(|out, state, value| match value.kind() {
+            ValueKind::None | ValueKind::Bool | ValueKind::Number | ValueKind::Seq | ValueKind::Map => {
+                let mut text = String::new();
+                python_str(value, false, &mut text);
+                out.write_str(&text).map_err(|_| JinjaError::new(ErrorKind::WriteFailure, "formatting failed"))
+            }
+            _ => minijinja::escape_formatter(out, state, value),
+        });
         env.add_template("chat", template)?;
-        let mut context = serde_json::Map::new();
-        context.insert("messages".into(), messages.clone());
-        context.insert("add_generation_prompt".into(), Value::Bool(true));
-        if let Some(tools) = tools {
-            context.insert("tools".into(), tools.clone());
+        let mut context = std::collections::BTreeMap::new();
+        context.insert("messages".to_string(), JinjaValue::from_serialize(messages));
+        context.insert("add_generation_prompt".to_string(), JinjaValue::from(true));
+        if let Some(tools) = tools.filter(|tools| **tools != Json::Null) {
+            context.insert("tools".to_string(), JinjaValue::from_serialize(tools));
         }
         if let Some(bos) = &self.bos {
-            context.insert("bos_token".into(), Value::String(bos.clone()));
+            context.insert("bos_token".to_string(), JinjaValue::from(bos.as_str()));
         }
         if let Some(eos) = &self.eos {
-            context.insert("eos_token".into(), Value::String(eos.clone()));
+            context.insert("eos_token".to_string(), JinjaValue::from(eos.as_str()));
         }
-        if let Some(Value::Object(extra)) = extra {
+        if let Some(Json::Object(extra)) = extra {
             for (key, value) in extra {
-                context.insert(key.clone(), value.clone());
+                context.insert(key.clone(), JinjaValue::from_serialize(value));
             }
         }
         Ok(env.get_template("chat")?.render(JinjaValue::from_serialize(&context))?)

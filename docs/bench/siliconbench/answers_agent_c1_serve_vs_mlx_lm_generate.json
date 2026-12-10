@@ -1,0 +1,102 @@
+{
+ "a": "serve_agent_c1_outputs.jsonl",
+ "b": "mlx_lm_generate_agent_outputs.jsonl",
+ "without_tool_calls": false,
+ "requests_a": 100,
+ "requests_b": 52,
+ "in_both": 52,
+ "identical": 48,
+ "different": [
+  {
+   "name": "a049_vlong_bfcl_v3",
+   "first_different_token": 8,
+   "tokens": [
+    14,
+    16
+   ],
+   "next_a": 95171,
+   "next_b": 2571,
+   "scores": {
+    "a": 19.75,
+    "b": 19.75,
+    "gap": 0.0,
+    "best_two": [
+     [
+      2571,
+      19.75
+     ],
+     [
+      95171,
+      19.75
+     ]
+    ],
+    "a_text": ".ls",
+    "b_text": ".find"
+   }
+  },
+  {
+   "name": "a077_vlong_bfcl_v3",
+   "first_different_token": 12,
+   "tokens": [
+    14,
+    12
+   ],
+   "next_a": 198,
+   "next_b": null
+  },
+  {
+   "name": "a079_vlong_bfcl_v3",
+   "first_different_token": 7,
+   "tokens": [
+    16,
+    16
+   ],
+   "next_a": 14267,
+   "next_b": 652,
+   "scores": {
+    "a": 21.25,
+    "b": 21.125,
+    "gap": 0.125,
+    "best_two": [
+     [
+      14267,
+      21.25
+     ],
+     [
+      652,
+      21.125
+     ]
+    ],
+    "a_text": ".resolve",
+    "b_text": ".get"
+   }
+  },
+  {
+   "name": "a085_long_clawsbench",
+   "first_different_token": 13,
+   "tokens": [
+    256,
+    256
+   ],
+   "next_a": 3425,
+   "next_b": 279,
+   "scores": {
+    "a": 22.875,
+    "b": 22.875,
+    "gap": 0.0,
+    "best_two": [
+     [
+      279,
+      22.875
+     ],
+     [
+      3425,
+      22.875
+     ]
+    ],
+    "a_text": " files",
+    "b_text": " the"
+   }
+  }
+ ]
+}

@@ -1,0 +1,56 @@
+{
+  "framework": "serve_main",
+  "framework_version": {
+    "version": null
+  },
+  "run_config": {
+    "concurrency_levels": [
+      16
+    ],
+    "levels_share_server": false,
+    "requests_per_level": 100,
+    "warmup": 3,
+    "split": "agent",
+    "prompts": "hub@3e9fa20c6fc6de333c5cb40e5da46d001194443c",
+    "serve_env": {}
+  },
+  "model": "Qwen3",
+  "endpoint": "http://localhost:53740",
+  "timestamp": "2026-12-09T23:09:01",
+  "machine": {
+    "host": "",
+    "chip": "Apple M3 Ultra",
+    "os": "Darwin 25.4.0"
+  },
+  "concurrency_results": [
+    {
+      "concurrency": 16,
+      "num_requests": 100,
+      "successful": 1,
+      "failed": 99,
+      "total_tokens_generated": 107,
+      "total_output_tokens": 108,
+      "tokens_per_chunk": 1.0093457943925233,
+      "total_input_tokens": 6207,
+      "server_usage_available": true,
+      "ttft_avg_ms": 5301.26054212451,
+      "ttft_p50_ms": 5301.26054212451,
+      "ttft_p99_ms": 5301.26054212451,
+      "throughput_avg_tps": 110.66675851974419,
+      "throughput_p50_tps": 109.62460955806627,
+      "itl_avg_ms": 9.036137078340365,
+      "itl_p50_ms": 9.036137078340365,
+      "latency_avg_s": 6.27731875050813,
+      "latency_p50_s": 6.27731875050813,
+      "latency_p99_s": 6.27731875050813,
+      "output_throughput_tps": 17.15346869455671,
+      "input_throughput_tps": 985.8479646954954,
+      "total_token_throughput_tps": 1003.0014333900522,
+      "wall_time_s": 6.296102667227387,
+      "error_samples": [
+        "400, message='Bad Request', url='http://localhost:53740/v1/chat/completions'"
+      ]
+    }
+  ],
+  "total_duration_s": 6.308888167142868
+}

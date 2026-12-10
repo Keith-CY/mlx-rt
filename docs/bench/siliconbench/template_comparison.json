@@ -1,0 +1,24 @@
+{
+ "requests": 200,
+ "equal": 200,
+ "prompt_tokens": 561167,
+ "different": [],
+ "files": [
+  {
+   "file": "chat_benchmark_prompts.json",
+   "sha256": "3bd0cb44d6719032c4019a49df611cda2b3e0d7694affda3b47fdfc304ffeddd",
+   "requests": 100,
+   "longest_prompt_tokens": 3480
+  },
+  {
+   "file": "agent_benchmark_prompts.json",
+   "sha256": "76d3ff55f4026a50679fd60becd07a9cad93549dc46d98a59bcd642c90d0f81e",
+   "requests": 100,
+   "longest_prompt_tokens": 10087
+  }
+ ],
+ "reference": {
+  "transformers": "5.27.0",
+  "mlx-lm": "0.32.2"
+ }
+}
