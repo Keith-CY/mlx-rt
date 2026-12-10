@@ -5,9 +5,11 @@
 //! layers: `y = W x + scale * B (A x)`. Here the adapters stay apart from the weights. A model is
 //! loaded once; adapters are loaded beside it into an [`AdapterSet`], and every row of a forward
 //! pass says which adapter it uses, or none. One pass computes `W x` for all rows together and
-//! the low-rank part for the rows that have an adapter, each with its own matrices, picked out of
-//! a stack by index ([`gather_mm`]): nothing is merged into the weights, and there is no pass per
-//! adapter.
+//! the low-rank part for the rows that have an adapter, each with its own matrices: as vectors,
+//! each row with its adapter's matrices picked out by index ([`gather_mm`]), for the rows of
+//! adapters with few rows each (a decoding step), and the rows of an adapter together by two
+//! products otherwise (a prompt's piece). Nothing is merged into the weights, and there is no
+//! pass per adapter.
 //!
 //! - [`Adapter`]: the arrays of one adapter by the path of the layer they belong to, read from a
 //!   directory as mlx-lm writes it (`adapters.safetensors` and `adapter_config.json`) or as PEFT
@@ -43,7 +45,7 @@
 //! q_proj.forward(x, &rows) // x: [4, inputs]
 //! # }
 //! ```
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::rc::Rc;
@@ -51,15 +53,16 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
 use crate::array::Array;
+use crate::compile::Compiled;
 use crate::dtype::Dtype;
 use crate::error::{Error, Result};
 use crate::eval::eval_all;
 use crate::io::load_safetensors;
 use crate::layers::Linear;
-use crate::ops::gather_mm;
+use crate::ops::{gather_mm, where_};
 use crate::params::Parameters;
 use crate::serve::siphash128;
-use crate::shape::concatenate;
+use crate::shape::{concatenate, stack};
 
 /// The arrays an adapter has for one layer.
 struct Module {
@@ -460,18 +463,23 @@ impl PartialEq for AdapterRef {
 
 impl Eq for AdapterRef {}
 
-/// The adapters of one kind loaded for a layer, as one stack: those of one rank and element
-/// type, with or without magnitudes.
+/// The adapters of one kind loaded for a layer: those of one element type, with magnitudes or
+/// without, of any rank. Their matrices are kept in two buffers, the rows of one adapter after
+/// those of another, by rank from the smallest: a window as many rows high as the largest rank
+/// of some of the adapters, starting at the first row of any of them, stays within the buffers.
 #[derive(Clone)]
 struct Class {
-    rank: i32,
     dtype: Option<Dtype>,
     dora: bool,
-    /// The adapter of each entry of the stacks
+    /// The adapters, by rank from the smallest
     ids: Vec<u32>,
-    /// `[adapters, inputs, rank]`
-    a: Array,
-    /// `[adapters, rank, outputs]`
+    ranks: Vec<i32>,
+    /// The first row of each adapter's matrices in the buffers
+    starts: Vec<i32>,
+    /// `[rows, inputs]`: each adapter's `lora_a` transposed, `[rank, inputs]`, which is how MLX's
+    /// gathered matrix-vector product reads a matrix
+    a_t: Array,
+    /// `[rows, outputs]`: each adapter's `lora_b`, `[rank, outputs]`
     b: Array,
     /// `[adapters, 1, 1]`
     scale: Array,
@@ -479,82 +487,143 @@ struct Class {
     gain: Option<Array>,
 }
 
+/// Where each of the matrices of adapters of `ranks`, one after another, starts.
+fn starts_of(ranks: &[i32]) -> Vec<i32> {
+    ranks
+        .iter()
+        .scan(0, |row, &rank| {
+            let start = *row;
+            *row += rank;
+            Some(start)
+        })
+        .collect()
+}
+
 impl Class {
     fn arrays(&self) -> Vec<&Array> {
-        [&self.a, &self.b, &self.scale].into_iter().chain(self.gain.as_ref()).collect()
+        [&self.a_t, &self.b, &self.scale].into_iter().chain(self.gain.as_ref()).collect()
     }
 
-    fn of(parts: &[&Class]) -> Result<Class> {
-        let join = |pick: &dyn Fn(&Class) -> &Array| -> Result<Array> {
-            match parts {
-                [one] => Ok(pick(one).clone()),
-                _ => concatenate(&parts.iter().map(|p| pick(p)).collect::<Vec<_>>(), 0),
+    /// The rows of the buffers.
+    fn height(&self) -> i32 {
+        self.a_t.shape()[0]
+    }
+
+    /// The class with the adapter of `one`, a class of one adapter, among its own by rank.
+    fn with(&self, one: &Class) -> Result<Class> {
+        let rank = one.ranks[0];
+        let at = self.ranks.iter().take_while(|&&r| r <= rank).count();
+        let row = self.starts.get(at).copied().unwrap_or(self.height());
+        // a new buffer, nothing shared with the old
+        let around = |all: &Array, mine: &Array, cut: i32| -> Result<Array> {
+            let end = all.shape()[0];
+            let mut parts = Vec::new();
+            if cut > 0 {
+                parts.push(all.range(0, 0..cut)?);
             }
+            parts.push(mine.clone());
+            if cut < end {
+                parts.push(all.range(0, cut..end)?);
+            }
+            concatenate(&parts.iter().collect::<Vec<_>>(), 0)
         };
-        let first = parts[0];
+        let mut ids = self.ids.clone();
+        ids.insert(at, one.ids[0]);
+        let mut ranks = self.ranks.clone();
+        ranks.insert(at, rank);
         Ok(Class {
-            rank: first.rank,
-            dtype: first.dtype,
-            dora: first.dora,
-            ids: parts.iter().flat_map(|p| p.ids.iter().copied()).collect(),
-            a: join(&|c| &c.a)?,
-            b: join(&|c| &c.b)?,
-            scale: join(&|c| &c.scale)?,
-            gain: match first.gain {
-                Some(_) => Some(concatenate(&parts.iter().filter_map(|p| p.gain.as_ref()).collect::<Vec<_>>(), 0)?),
-                None => None,
+            dtype: self.dtype,
+            dora: self.dora,
+            ids,
+            starts: starts_of(&ranks),
+            ranks,
+            a_t: around(&self.a_t, &one.a_t, row)?,
+            b: around(&self.b, &one.b, row)?,
+            scale: around(&self.scale, &one.scale, at as i32)?,
+            gain: match (&self.gain, &one.gain) {
+                (Some(gain), Some(mine)) => Some(around(gain, mine, at as i32)?),
+                _ => None,
             },
         })
     }
 
-    /// The stack without the entry of adapter `id`; `None` if nothing is left.
+    /// The class without adapter `id`, in buffers of its own; `None` if nothing is left.
     fn without(&self, id: u32) -> Result<Option<Class>> {
-        let keep: Vec<i32> = (0..self.ids.len() as i32).filter(|&i| self.ids[i as usize] != id).collect();
-        if keep.is_empty() {
+        let Some(at) = self.ids.iter().position(|&i| i == id) else {
+            return Ok(Some(self.clone()));
+        };
+        if self.ids.len() == 1 {
             return Ok(None);
         }
-        let index = Array::from_i32(&keep, &[keep.len() as i32])?;
+        let (from, to) = (self.starts[at], self.starts[at] + self.ranks[at]);
+        let kept_rows: Vec<i32> = (0..from).chain(to..self.height()).collect();
+        let kept_rows = Array::from_i32(&kept_rows, &[kept_rows.len() as i32])?;
+        let kept: Vec<i32> = (0..self.ids.len() as i32).filter(|&i| i as usize != at).collect();
+        let kept = Array::from_i32(&kept, &[kept.len() as i32])?;
+        let mut ids = self.ids.clone();
+        ids.remove(at);
+        let mut ranks = self.ranks.clone();
+        ranks.remove(at);
         Ok(Some(Class {
-            rank: self.rank,
             dtype: self.dtype,
             dora: self.dora,
-            ids: keep.iter().map(|&i| self.ids[i as usize]).collect(),
-            a: self.a.take(&index, 0)?,
-            b: self.b.take(&index, 0)?,
-            scale: self.scale.take(&index, 0)?,
+            ids,
+            starts: starts_of(&ranks),
+            ranks,
+            a_t: self.a_t.take(&kept_rows, 0)?,
+            b: self.b.take(&kept_rows, 0)?,
+            scale: self.scale.take(&kept, 0)?,
             gain: match &self.gain {
-                Some(gain) => Some(gain.take(&index, 0)?),
+                Some(gain) => Some(gain.take(&kept, 0)?),
                 None => None,
             },
         }))
     }
 }
 
-/// How one kind of adapter is applied to the rows of a pass.
-struct Group {
+/// How the rows of a [`Piece`] are multiplied by their adapters' matrices.
+enum Way {
+    /// Each row by its adapter's matrices as vectors, in the order of the pass: MLX's gathered
+    /// matrix-vector products, over windows of `width` rows of the buffers, one starting at the
+    /// first row of each row's adapter. Rows past an adapter's rank, which are the next adapter's,
+    /// are left out of the sum by `within`.
+    Vectors {
+        width: i32,
+        /// `[rows]`, uint32: the first row of each row's adapter in the buffers
+        starts: Array,
+        /// `[rows]`, uint32: 0, 1, 2 and so on, the row of `x` each product takes
+        order: Array,
+        /// `[rows, width, 1]`, whether each row of a row's window is its adapter's, and a zero:
+        /// when the adapters are of different ranks
+        within: Option<(Array, Array)>,
+    },
+    /// All the rows of one adapter together, by two products with its matrices, `[rank, inputs]`
+    /// and `[rank, outputs]`
+    Together { a_t: Array, b: Array },
+}
+
+/// Rows of a pass, with adapters of one class, multiplied one way.
+struct Piece {
     class: usize,
-    /// The rows that use an adapter of the class, in the order of their adapters in the stack;
-    /// `None` when they are all the rows, in order
+    way: Way,
+    /// The rows, in the order of the pass; `None` when they are all the rows of the pass
     rows: Option<Array>,
-    /// `[rows]`, uint32: each row's entry of the stacks, ascending; `None` when the rows all use
-    /// the one adapter of `one`
-    index: Option<Array>,
-    /// The matrices to multiply by when all the rows use one adapter: `[inputs, rank]` and
-    /// `[rank, outputs]`
-    one: Option<(Array, Array)>,
-    /// `[1, 1]` or `[rows, 1, 1]`
+    /// `[rows, 1, 1]`, or `[1, 1]` for one adapter
     scale: Array,
-    /// `[1, outputs]` or `[rows, 1, outputs]`
+    /// `[rows, 1, outputs]`, or `[1, outputs]` for one adapter
     gain: Option<Array>,
+    /// `[rows, 1, 1]`: which rows have an adapter, when rows without one go along (with another
+    /// row's matrices, as `where` costs less than taking the others out and putting them back)
+    /// and are then given the layer's output
+    adapted: Option<Array>,
 }
 
 /// What a layer does for the rows of one [`AdapterRows`].
 struct Plan {
-    groups: Vec<Group>,
-    /// One group over all the rows in order: nothing to pick out or put back
-    whole: bool,
-    /// The rows of every group, one group after the other, `[adapted rows]`
-    rows: Option<Array>,
+    pieces: Vec<Piece>,
+    /// The rows of the pieces, one piece after another: where their outputs go in the layer's;
+    /// `None` when one piece has all the rows
+    places: Option<Array>,
 }
 
 /// A layer's adapters, shared between the [`AdapterSet`] and the [`AdaptedLinear`].
@@ -564,8 +633,9 @@ struct Layer {
     /// The layer's weights, for the norms DoRA needs
     base: Linear,
     classes: Vec<Class>,
-    /// The plans of the rows seen last, the latest first
-    plans: Vec<(RowIds, Rc<Plan>)>,
+    /// The plans of the rows seen last, the latest first, with the [`AdapterRows::vector_rows`]
+    /// and whether each row was one position they were made for
+    plans: Vec<(RowIds, usize, bool, Rc<Plan>)>,
 }
 
 /// The adapter of every row, as interned by [`AdapterSet::rows`].
@@ -579,66 +649,210 @@ impl Layer {
         self.classes.iter().enumerate().find_map(|(c, class)| Some((c, class.ids.iter().position(|&i| i == id)?)))
     }
 
-    fn plan(&mut self, ids: &Rc<Vec<Option<u32>>>) -> Result<Rc<Plan>> {
-        if let Some(at) = self.plans.iter().position(|(known, _)| Rc::ptr_eq(known, ids)) {
+    /// The plan for rows `ids`. An adapter with at most `vector_rows` rows, each of one position,
+    /// has them multiplied as vectors, with the other such rows of its class; an adapter with
+    /// more has them multiplied together. An adapter that has all the rows has them multiplied
+    /// together whatever their number, as without the others. Rows without an adapter go along
+    /// with the vectors when they are all of one class and these rows are no more than
+    /// `vector_rows`; otherwise the adapted rows are taken out and put back.
+    fn plan(&mut self, ids: &RowIds, vector_rows: usize, one_position: bool) -> Result<Rc<Plan>> {
+        let known = |(rows, most, one, _): &(RowIds, usize, bool, Rc<Plan>)| {
+            Rc::ptr_eq(rows, ids) && *most == vector_rows && *one == one_position
+        };
+        if let Some(at) = self.plans.iter().position(known) {
             let found = self.plans.remove(at);
-            let plan = found.1.clone();
+            let plan = found.3.clone();
             self.plans.insert(0, found);
             return Ok(plan);
         }
-        let mut per_class: Vec<Vec<(usize, i32)>> = vec![Vec::new(); self.classes.len()];
-        for (row, id) in ids.iter().enumerate() {
-            if let Some((class, entry)) = id.and_then(|id| self.place(id)) {
-                per_class[class].push((entry, row as i32));
-            }
+        // the class and entry of each row whose adapter has matrices for this layer
+        let places: Vec<Option<(usize, usize)>> = ids.iter().map(|id| id.and_then(|id| self.place(id))).collect();
+        let mut count: BTreeMap<(usize, usize), usize> = BTreeMap::new();
+        for &place in places.iter().flatten() {
+            *count.entry(place).or_default() += 1;
         }
-        let mut groups = Vec::new();
-        let mut all_rows: Vec<i32> = Vec::new();
-        for (class, mut pairs) in per_class.into_iter().enumerate() {
-            if pairs.is_empty() {
-                continue;
-            }
-            // by adapter, the rows of each in their order: sorted indices let MLX read each
-            // adapter's matrices once for all its rows
-            pairs.sort();
-            let stack = &self.classes[class];
-            let rows: Vec<i32> = pairs.iter().map(|&(_, row)| row).collect();
-            let in_order = rows.len() == ids.len() && rows.windows(2).all(|pair| pair[0] < pair[1]);
-            let single = pairs.iter().all(|&(entry, _)| entry == pairs[0].0);
-            let (index, one, scale, gain) = if single {
-                let entry = pairs[0].0 as i32;
-                let gain = match &stack.gain {
-                    Some(gain) => Some(gain.at(0, entry)?),
-                    None => None,
-                };
-                (None, Some((stack.a.at(0, entry)?, stack.b.at(0, entry)?)), stack.scale.at(0, entry)?, gain)
-            } else {
-                let entries: Vec<u32> = pairs.iter().map(|&(entry, _)| entry as u32).collect();
-                let index = Array::from_slice(&entries, &[entries.len() as i32])?;
-                let gain = match &stack.gain {
-                    Some(gain) => Some(gain.take(&index, 0)?),
-                    None => None,
-                };
-                let scale = stack.scale.take(&index, 0)?;
-                (Some(index), None, scale, gain)
-            };
-            all_rows.extend_from_slice(&rows);
-            let rows = match in_order {
-                true => None,
-                false => Some(Array::from_i32(&rows, &[rows.len() as i32])?),
-            };
-            groups.push(Group { class, rows, index, one, scale, gain });
-        }
-        let whole = groups.len() == 1 && groups[0].rows.is_none();
-        let rows = match whole || groups.is_empty() {
-            true => None,
-            false => Some(Array::from_i32(&all_rows, &[all_rows.len() as i32])?),
+        let unadapted = places.iter().filter(|place| place.is_none()).count();
+        let few = |place: &(usize, usize)| one_position && count[place] <= vector_rows;
+        let classes: Vec<usize> = {
+            let mut classes: Vec<usize> = count.keys().map(|&(class, _)| class).collect();
+            classes.dedup();
+            classes
         };
-        let plan = Rc::new(Plan { groups, whole, rows });
-        self.plans.insert(0, (ids.clone(), plan.clone()));
+        let mut pieces = Vec::new();
+        match (count.len(), classes.as_slice()) {
+            (0, _) => {}
+            (1, _) if unadapted == 0 => {
+                // every row with one adapter: two products, as for the adapter alone
+                let (&(class, entry), _) = count.iter().next().ok_or_else(|| Error::new("no adapter"))?;
+                pieces.push(self.together(class, entry, None)?);
+            }
+            (_, &[class]) if count.keys().all(few) && unadapted <= vector_rows => {
+                // every row as vectors, those without an adapter with the matrices of the
+                // adapter of the smallest rank and then given the layer's output
+                let stand_in = count.keys().map(|&(_, entry)| entry).min().unwrap_or(0);
+                let entries: Vec<usize> = places.iter().map(|place| place.map_or(stand_in, |(_, e)| e)).collect();
+                let adapted = match unadapted {
+                    0 => None,
+                    _ => {
+                        let has: Vec<f32> = places.iter().map(|place| f32::from(u8::from(place.is_some()))).collect();
+                        Some(Array::from_f32(&has, &[has.len() as i32, 1, 1])?.astype(Dtype::Bool)?)
+                    }
+                };
+                pieces.push(self.vectors(class, &entries, None, adapted)?);
+            }
+            (_, classes) => {
+                for &class in classes {
+                    let (mut rows, mut entries) = (Vec::new(), Vec::new());
+                    let mut together: BTreeMap<usize, Vec<i32>> = BTreeMap::new();
+                    for (row, place) in places.iter().enumerate() {
+                        let Some(place @ (of, entry)) = *place else { continue };
+                        if of != class {
+                            continue;
+                        }
+                        match few(&place) {
+                            true => {
+                                rows.push(row as i32);
+                                entries.push(entry);
+                            }
+                            false => together.entry(entry).or_default().push(row as i32),
+                        }
+                    }
+                    if !rows.is_empty() {
+                        let rows = Array::from_i32(&rows, &[rows.len() as i32])?;
+                        pieces.push(self.vectors(class, &entries, Some(rows), None)?);
+                    }
+                    for (entry, rows) in together {
+                        let rows = Array::from_i32(&rows, &[rows.len() as i32])?;
+                        pieces.push(self.together(class, entry, Some(rows))?);
+                    }
+                }
+            }
+        }
+        let places = match pieces.as_slice() {
+            [] | [Piece { rows: None, .. }] => None,
+            _ => {
+                let rows = pieces
+                    .iter()
+                    .map(|piece| piece.rows.as_ref().ok_or_else(|| Error::new("a piece of a pass without its rows")))
+                    .collect::<Result<Vec<_>>>()?;
+                Some(match rows.as_slice() {
+                    [one] => (*one).clone(),
+                    _ => concatenate(&rows, 0)?,
+                })
+            }
+        };
+        let plan = Rc::new(Plan { pieces, places });
+        self.plans.insert(0, (ids.clone(), vector_rows, one_position, plan.clone()));
         self.plans.truncate(PLANS);
         Ok(plan)
     }
+
+    /// Rows with adapters `entries` of class `class`, multiplied as vectors.
+    fn vectors(&self, class: usize, entries: &[usize], rows: Option<Array>, adapted: Option<Array>) -> Result<Piece> {
+        let stack = &self.classes[class];
+        let count = entries.len() as i32;
+        let width = entries.iter().map(|&entry| stack.ranks[entry]).max().unwrap_or(1);
+        let starts: Vec<u32> = entries.iter().map(|&entry| stack.starts[entry] as u32).collect();
+        let within = match entries.iter().all(|&entry| stack.ranks[entry] == width) {
+            true => None,
+            false => {
+                let within: Vec<f32> = entries
+                    .iter()
+                    .flat_map(|&entry| (0..width).map(move |row| f32::from(u8::from(row < stack.ranks[entry]))))
+                    .collect();
+                let zero = Array::from_f32(&[0.0], &[])?;
+                let zero = match stack.dtype {
+                    Some(dtype) => zero.astype(dtype)?,
+                    None => zero,
+                };
+                Some((Array::from_f32(&within, &[count, width, 1])?.astype(Dtype::Bool)?, zero))
+            }
+        };
+        let entries: Vec<u32> = entries.iter().map(|&entry| entry as u32).collect();
+        let entries = Array::from_slice(&entries, &[count])?;
+        Ok(Piece {
+            class,
+            way: Way::Vectors {
+                width,
+                starts: Array::from_slice(&starts, &[count])?,
+                order: Array::from_slice(&(0..count as u32).collect::<Vec<_>>(), &[count])?,
+                within,
+            },
+            rows,
+            scale: stack.scale.take(&entries, 0)?,
+            gain: match &stack.gain {
+                Some(gain) => Some(gain.take(&entries, 0)?),
+                None => None,
+            },
+            adapted,
+        })
+    }
+
+    /// Rows of adapter `entry` of class `class`, multiplied together.
+    fn together(&self, class: usize, entry: usize, rows: Option<Array>) -> Result<Piece> {
+        let stack = &self.classes[class];
+        let (start, rank) = (stack.starts[entry], stack.ranks[entry]);
+        Ok(Piece {
+            class,
+            way: Way::Together {
+                a_t: stack.a_t.range(0, start..start + rank)?,
+                b: stack.b.range(0, start..start + rank)?,
+            },
+            rows,
+            scale: stack.scale.at(0, entry as i32)?,
+            gain: match &stack.gain {
+                Some(gain) => Some(gain.at(0, entry as i32)?),
+                None => None,
+            },
+            adapted: None,
+        })
+    }
+}
+
+thread_local! {
+    /// The end of every LoRA row, compiled into one kernel each: [`lora_tail`] and
+    /// [`lora_where_tail`]. Compiled per thread, as [`Compiled`] keeps its recordings per thread.
+    static TAIL: OnceCell<Compiled> = const { OnceCell::new() };
+    static WHERE_TAIL: OnceCell<Compiled> = const { OnceCell::new() };
+}
+
+/// `function` of `inputs`, compiled once per thread into `cell`.
+fn compiled(
+    cell: &'static std::thread::LocalKey<OnceCell<Compiled>>,
+    function: fn(&[Array]) -> Result<Vec<Array>>,
+    inputs: &[&Array],
+) -> Result<Array> {
+    cell.with(|cell| {
+        let compiled = match cell.get() {
+            Some(compiled) => compiled,
+            None => {
+                let _ = cell.set(Compiled::shapeless(function)?);
+                cell.get().ok_or_else(|| Error::new("a compiled tail of a LoRA layer"))?
+            }
+        };
+        Ok(compiled.call(inputs)?.remove(0))
+    })
+}
+
+/// `base + (z * scale)` cast to the type of `base`, the scale and the cast as `LoRALinear` does
+/// them.
+fn lora_sum(base: &Array, z: &Array, scale: &Array) -> Result<Array> {
+    let dtype = base.dtype().ok_or_else(|| Error::new("no usable element type"))?;
+    base.add(&z.mul(scale)?.astype(dtype)?)
+}
+
+/// [`lora_sum`] in one kernel.
+fn lora_tail(base: &Array, z: &Array, scale: &Array) -> Result<Array> {
+    compiled(&TAIL, |inputs| Ok(vec![lora_sum(&inputs[0], &inputs[1], &inputs[2])?]), &[base, z, scale])
+}
+
+/// [`lora_sum`] where `adapted`, `base` elsewhere, in one kernel.
+fn lora_where_tail(adapted: &Array, base: &Array, z: &Array, scale: &Array) -> Result<Array> {
+    compiled(
+        &WHERE_TAIL,
+        |inputs| Ok(vec![where_(&inputs[0], &lora_sum(&inputs[1], &inputs[2], &inputs[3])?, &inputs[1])?]),
+        &[adapted, base, z, scale],
+    )
 }
 
 /// A [`Linear`] layer and the adapters loaded for it: made by [`AdapterSet::linear`].
@@ -665,20 +879,21 @@ impl AdaptedLinear {
     ///
     /// `x` is `[rows, ..., inputs]`, its first axis the rows of `rows`: flat tokens `[tokens,
     /// inputs]` with an adapter per token, or `[sequences, length, inputs]` with one per
-    /// sequence. The rows of one adapter are multiplied by its matrices together; rows of
-    /// different adapters of one rank pick theirs out of a stack by index. Rows without an
-    /// adapter are the layer's own output, untouched: when no row has one, nothing is computed
-    /// besides the layer.
+    /// sequence. Rows of one position each (flat tokens, or sequences of one) whose adapter has
+    /// no more of them than [`AdapterSet::set_vector_rows`] says, as in a decoding step, are each
+    /// multiplied by their adapter's matrices as vectors, in the order they come, those of all
+    /// such adapters of one element type in the same two products: that costs about what one
+    /// adapter's products cost, however many adapters and ranks there are. The rows of an
+    /// adapter with more rows, of sequences of several positions, or of the one adapter of all
+    /// the rows, are multiplied by its matrices together. Rows without an adapter are the
+    /// layer's own output, to the bit: when no row has one, nothing is computed besides the
+    /// layer.
     pub fn forward(&self, x: &Array, rows: &AdapterRows) -> Result<Array> {
         let Some(ids) = &rows.ids else {
             return self.base.forward(x);
         };
         let mut layer = self.layer.borrow_mut();
         if layer.classes.is_empty() {
-            return self.base.forward(x);
-        }
-        let plan = layer.plan(ids)?;
-        if plan.groups.is_empty() {
             return self.base.forward(x);
         }
         let shape = x.shape();
@@ -689,67 +904,90 @@ impl AdaptedLinear {
                 ids.len()
             )));
         }
+        // one position per row: what the products as vectors take
+        let one_position = shape[1..shape.len() - 1].iter().all(|&d| d == 1);
+        let plan = layer.plan(ids, rows.vector_rows, one_position)?;
+        if plan.pieces.is_empty() {
+            return self.base.forward(x);
+        }
+        let layer = &*layer;
         let dtype = x.dtype().ok_or_else(|| Error::new("x has no usable element type"))?;
         let product = self.base.product(x)?;
         let with_bias = |product: Array| match self.base.bias() {
             Some(bias) => product.add(bias),
             None => Ok(product),
         };
-        // the low-rank part of a group for its rows `x`, `[rows, ..., inputs]`
-        let low_rank = |group: &Group, x: &Array| -> Result<Array> {
-            let class = &layer.classes[group.class];
-            let z = match (&group.one, &group.index) {
-                (Some((a, b)), _) => x.matmul(a)?.matmul(b)?,
-                (None, Some(index)) => {
-                    gather_mm(&gather_mm(x, &class.a, None, Some(index), true)?, &class.b, None, Some(index), true)?
+        // the low-rank part of a piece's rows `x` before the scale: `[rows, ..., outputs]`, in
+        // the element type of the matrices
+        let low = |piece: &Piece, x: &Array| -> Result<Array> {
+            match &piece.way {
+                Way::Together { a_t, b } => x.matmul(&a_t.transpose()?)?.matmul(b),
+                Way::Vectors { width, starts, order, within } => {
+                    let class = &layer.classes[piece.class];
+                    let count = x.shape()[0];
+                    // a window of `width` rows starting at every row of the buffers
+                    let windows = |buffer: &Array, features: i32| {
+                        let step = i64::from(features);
+                        buffer.as_strided(&[class.height() - width + 1, *width, features], &[step, step, 1], 0)
+                    };
+                    let column = x.reshape(&[count, layer.inputs, 1])?;
+                    let z = gather_mm(&windows(&class.a_t, layer.inputs)?, &column, Some(starts), Some(order), false)?;
+                    let z = match within {
+                        Some((within, zero)) => where_(within, &z, zero)?,
+                        None => z,
+                    };
+                    let z = z.reshape(&[count, 1, *width])?;
+                    gather_mm(&z, &windows(&class.b, layer.outputs)?, Some(order), Some(starts), false)
                 }
-                (None, None) => return Err(Error::new("a group of adapted rows without matrices")),
-            };
-            z.mul(&group.scale)?.astype(dtype)
-        };
-        // a group's rows from what the layer gave them (`product`, without the bias, for DoRA)
-        let adapted = |group: &Group, base: Array, z: &Array| -> Result<Array> {
-            match &group.gain {
-                Some(gain) => with_bias(base.add(z)?.mul(&gain.astype(dtype)?)?),
-                None => base.add(z),
             }
         };
-        if plan.whole {
-            let group = &plan.groups[0];
-            if group.one.is_some() {
-                // every row with the same adapter: two plain products, in the shape of `x`
-                let base = if group.gain.is_some() { product } else { with_bias(product)? };
-                return adapted(group, base, &low_rank(group, x)?);
+        // a piece's rows from the layer's product for them, without the bias
+        let finish = |piece: &Piece, product: Array, z: &Array| -> Result<Array> {
+            match (&piece.gain, &piece.adapted) {
+                (None, None) => lora_tail(&with_bias(product)?, z, &piece.scale),
+                (None, Some(adapted)) => lora_where_tail(adapted, &with_bias(product)?, z, &piece.scale),
+                (Some(gain), adapted) => {
+                    let low = z.mul(&piece.scale)?.astype(dtype)?;
+                    let rows = with_bias(product.add(&low)?.mul(&gain.astype(dtype)?)?)?;
+                    match adapted {
+                        Some(adapted) => where_(adapted, &rows, &with_bias(product)?),
+                        None => Ok(rows),
+                    }
+                }
             }
-        }
-        // as [rows, M, features], which is what the gathered product takes
-        let rows_of = |array: &Array, features: i32| array.reshape(&[shape[0], -1, features]);
-        let x3 = rows_of(x, layer.inputs)?;
-        let product3 = rows_of(&product, layer.outputs)?;
+        };
         let mut out_shape = shape.clone();
         out_shape[shape.len() - 1] = layer.outputs;
-        if plan.whole {
-            let group = &plan.groups[0];
-            let base = if group.gain.is_some() { product3 } else { with_bias(product3)? };
-            return adapted(group, base, &low_rank(group, &x3)?)?.reshape(&out_shape);
-        }
-        let y3 = with_bias(product3.clone())?;
-        let mut changed = Vec::with_capacity(plan.groups.len());
-        for group in &plan.groups {
-            let pick = |array: &Array| match &group.rows {
+        // as [rows, M, features], which is what the gathered products take
+        let rows_of = |array: &Array, features: i32| array.reshape(&[shape[0], -1, features]);
+        let Some(places) = &plan.places else {
+            let piece = &plan.pieces[0];
+            return match piece.way {
+                // in the shape of `x`
+                Way::Together { .. } => finish(piece, product, &low(piece, x)?),
+                Way::Vectors { .. } => {
+                    let z = low(piece, &rows_of(x, layer.inputs)?)?;
+                    finish(piece, rows_of(&product, layer.outputs)?, &z)?.reshape(&out_shape)
+                }
+            };
+        };
+        let x3 = rows_of(x, layer.inputs)?;
+        let product3 = rows_of(&product, layer.outputs)?;
+        let mut changed = Vec::with_capacity(plan.pieces.len());
+        for piece in &plan.pieces {
+            let pick = |array: &Array| match &piece.rows {
                 Some(rows) => array.take(rows, 0),
                 None => Ok(array.clone()),
             };
-            let base = pick(if group.gain.is_some() { &product3 } else { &y3 })?;
-            changed.push(adapted(group, base, &low_rank(group, &pick(&x3)?)?)?);
+            let z = low(piece, &pick(&x3)?)?;
+            changed.push(finish(piece, pick(&product3)?, &z)?);
         }
         let changed = match changed.len() {
             1 => changed.remove(0),
             _ => concatenate(&changed.iter().collect::<Vec<_>>(), 0)?,
         };
-        let rows = plan.rows.as_ref().ok_or_else(|| Error::new("adapted rows without their places"))?;
         // the rows with an adapter replaced, the others left as the layer gave them
-        y3.scatter(&[rows], &changed.expand_dims(1)?, &[0])?.reshape(&out_shape)
+        with_bias(product3)?.scatter(&[places], &changed.expand_dims(1)?, &[0])?.reshape(&out_shape)
     }
 }
 
@@ -765,12 +1003,14 @@ impl Parameters for AdaptedLinear {
 #[derive(Clone, Debug)]
 pub struct AdapterRows {
     ids: Option<Rc<Vec<Option<u32>>>>,
+    /// [`AdapterSet::vector_rows`] when the rows were made
+    vector_rows: usize,
 }
 
 impl AdapterRows {
     /// No row has an adapter: every layer computes what it computes without adapters.
     pub fn none() -> AdapterRows {
-        AdapterRows { ids: None }
+        AdapterRows { ids: None, vector_rows: VECTOR_ROWS }
     }
 
     /// Whether no row has an adapter.
@@ -793,10 +1033,16 @@ struct Set {
     /// The rows asked for last, the latest first, so that equal rows are one object and the
     /// layers find their plans again
     rows: Vec<Rc<Vec<Option<u32>>>>,
+    /// [`AdapterSet::set_vector_rows`]
+    vector_rows: usize,
 }
 
 /// The lists of rows a set remembers.
 const ROWS: usize = 32;
+
+/// The most rows of one adapter in a pass that are multiplied by its matrices as vectors, by
+/// default (see [`AdapterSet::set_vector_rows`]).
+pub const VECTOR_ROWS: usize = 32;
 
 /// The adapters loaded beside one model, and the model's layers they can change.
 ///
@@ -807,8 +1053,9 @@ const ROWS: usize = 32;
 ///
 /// Memory: an adapter takes its matrices, `rank * (inputs + outputs)` elements per layer in the
 /// element type they are stored in, and nothing else per layer but a scale (and for DoRA a float32
-/// per output). The adapters of one rank are kept in one array per layer, so inserting or
-/// removing one copies the others of its rank once.
+/// per output). The adapters of one element type are kept in one array per layer and matrix,
+/// whatever their ranks (DoRA adapters in arrays of their own), so inserting or removing one
+/// copies the others of its type once.
 #[derive(Clone)]
 pub struct AdapterSet {
     set: Rc<RefCell<Set>>,
@@ -823,7 +1070,7 @@ impl Default for AdapterSet {
 impl AdapterSet {
     /// A set without layers or adapters.
     pub fn new() -> AdapterSet {
-        let set = Set { layers: BTreeMap::new(), loaded: Vec::new(), rows: Vec::new() };
+        let set = Set { layers: BTreeMap::new(), loaded: Vec::new(), rows: Vec::new(), vector_rows: VECTOR_ROWS };
         AdapterSet { set: Rc::new(RefCell::new(set)) }
     }
 
@@ -860,7 +1107,9 @@ impl AdapterSet {
     ///
     /// Errors, each naming the array, and nothing is loaded: a layer of the adapter that is not a
     /// layer of the set (`... is not an adapted layer of the model`); `lora_a` whose first axis is
-    /// not the layer's inputs, or `lora_b` whose second is not its outputs.
+    /// not the layer's inputs, or `lora_b` whose second is not its outputs; matrices with values
+    /// that are not finite numbers (infinities, NaN), which the products of other adapters' rows
+    /// read past (see [`AdaptedLinear::forward`]).
     pub fn insert(&self, adapter: Adapter) -> Result<AdapterRef> {
         self.sweep()?;
         let key = adapter.key();
@@ -868,6 +1117,7 @@ impl AdapterSet {
         let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         let mut bytes = 0;
         let mut changes = Vec::new();
+        let mut finite_checks: Vec<(String, Array)> = Vec::new();
         for (path, module) in &adapter.modules {
             let Some(layer) = set.layers.get(path) else {
                 return Err(Error::new(format!(
@@ -912,27 +1162,50 @@ impl AdapterSet {
                 None => None,
             };
             let single = Class {
-                rank: a[1],
                 dtype,
                 dora: gain.is_some(),
                 ids: vec![id],
-                // in buffers of their own: a transposed view would be copied by every product
-                a: module.a.expand_dims(0)?.contiguous()?,
-                b: b_same.expand_dims(0)?.contiguous()?,
+                ranks: vec![a[1]],
+                starts: vec![0],
+                // `lora_a` laid [rank, inputs], as the matrix-vector product reads it
+                a_t: module.a.transpose()?.contiguous()?,
+                b: b_same.contiguous()?,
                 scale,
                 gain,
             };
             bytes +=
                 single.arrays().iter().map(|array| array.len() * array.dtype().map_or(0, Dtype::size)).sum::<usize>();
+            // the products as vectors read past an adapter's rank into the next adapter's
+            // matrices and leave out what they read there: values that are not finite would not
+            // be left out
+            let finite = |array: &Array| array.isfinite()?.all(None, false);
+            finite_checks.push((path.clone(), finite(&module.a)?.logical_and(&finite(&module.b)?)?));
             let mut classes = state.classes.clone();
-            let same = |c: &Class| c.rank == single.rank && c.dtype == single.dtype && c.dora == single.dora;
+            let same = |c: &Class| c.dtype == single.dtype && c.dora == single.dora;
             match classes.iter().position(same) {
-                Some(at) => classes[at] = Class::of(&[&classes[at], &single])?,
+                Some(at) => classes[at] = classes[at].with(&single)?,
                 None => classes.push(single),
             }
             changes.push((layer.clone(), classes));
         }
-        eval_all(&changes.iter().flat_map(|(_, classes)| classes.iter().flat_map(Class::arrays)).collect::<Vec<_>>())?;
+        let finite = match finite_checks.as_slice() {
+            [] => None,
+            checks => Some(stack(&checks.iter().map(|(_, check)| check).collect::<Vec<_>>(), 0)?),
+        };
+        let mut arrays: Vec<&Array> = changes.iter().flat_map(|(_, classes)| classes.iter().flat_map(Class::arrays)).collect();
+        arrays.extend(finite.as_ref());
+        eval_all(&arrays)?;
+        if let Some(finite) = &finite {
+            if finite.all(None, false)?.astype(Dtype::Float32)?.item_f32()? != 1.0 {
+                for (path, check) in &finite_checks {
+                    if check.astype(Dtype::Float32)?.item_f32()? != 1.0 {
+                        return Err(Error::new(format!(
+                            "{path}.lora_a or {path}.lora_b has values that are not finite numbers"
+                        )));
+                    }
+                }
+            }
+        }
         for (layer, classes) in changes {
             let mut layer = layer.borrow_mut();
             layer.classes = classes;
@@ -1009,7 +1282,7 @@ impl AdapterSet {
         if let Some(at) = set.rows.iter().position(|known| known.as_slice() == ids) {
             let known = set.rows.remove(at);
             set.rows.insert(0, known.clone());
-            return Ok(AdapterRows { ids: Some(known) });
+            return Ok(AdapterRows { ids: Some(known), vector_rows: set.vector_rows });
         }
         if let Some(unknown) = ids.iter().flatten().find(|&&id| !set.loaded.iter().any(|l| l.id == id)) {
             return Err(Error::new(format!("adapter {unknown} is not loaded")));
@@ -1017,7 +1290,29 @@ impl AdapterSet {
         let rows = Rc::new(ids.to_vec());
         set.rows.insert(0, rows.clone());
         set.rows.truncate(ROWS);
-        Ok(AdapterRows { ids: Some(rows) })
+        Ok(AdapterRows { ids: Some(rows), vector_rows: set.vector_rows })
+    }
+
+    /// Sets the most rows one adapter may have in a forward pass for its rows to be multiplied by
+    /// its matrices as vectors, each row by itself, in the order they come; an adapter with more
+    /// rows has them multiplied by its matrices together, by two products. Rows of several
+    /// positions each (`[sequences, length, inputs]` with a length above one) are always
+    /// multiplied together, and so are the rows of an adapter that has all the rows of a pass.
+    /// Rows without an adapter go along with the vectors, and are then given the layer's output,
+    /// when they are no more than this and the others are all vectors of one element type.
+    /// [`VECTOR_ROWS`] by default; 0 never multiplies rows as vectors.
+    ///
+    /// A decoding step has one row per sequence: as vectors, the rows of any number of adapters
+    /// of any ranks cost about what the rows of one adapter cost together, a little more per row.
+    /// A prompt's piece has many rows of one adapter, for which reading its matrices once costs
+    /// less. The rows given after this call ([`AdapterSet::rows`]) use the new value.
+    pub fn set_vector_rows(&self, rows: usize) {
+        self.set.borrow_mut().vector_rows = rows;
+    }
+
+    /// The most rows of one adapter multiplied as vectors: [`AdapterSet::set_vector_rows`].
+    pub fn vector_rows(&self) -> usize {
+        self.set.borrow().vector_rows
     }
 
     /// How many adapters are loaded, those removed and still in use included.

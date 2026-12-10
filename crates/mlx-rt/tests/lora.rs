@@ -135,6 +135,11 @@ fn picks(case: &Case<'_>, param: &str, adapters: &[AdapterRef]) -> Vec<Option<u3
         .collect()
 }
 
+/// The ways a test runs the rows of a pass ([`AdapterSet::set_vector_rows`]): never as vectors
+/// (each adapter's rows together), as vectors where an adapter has one row and together where it
+/// has more, and always as vectors.
+const WAYS: [usize; 3] = [0, 1, usize::MAX];
+
 #[test]
 fn rows_with_different_adapters_are_what_each_gets_alone() {
     let reference = Reference::load("lora");
@@ -142,57 +147,165 @@ fn rows_with_different_adapters_are_what_each_gets_alone() {
         let (set, layer, adapters) = mixed(&case);
         let plain = base(&case);
         let tolerance = relative(&case);
-        let x = case.array("x");
-        let of_row = picks(&case, "rows", &adapters);
-        let got = layer.forward(x, &set.rows(&of_row).unwrap()).unwrap();
-        // every row as mlx-lm's layer of its adapter gives it alone
-        close(&format!("{}.output", case.name), &got, case.array("output"), tolerance);
-        let unadapted = plain.forward(x).unwrap();
-        for (row, pick) in of_row.iter().enumerate() {
-            let r = row as i32..row as i32 + 1;
-            let (got_row, x_row) = (got.range(0, r.clone()).unwrap(), x.range(0, r.clone()).unwrap());
-            match pick {
-                // a row without an adapter: the bits of the layer without adapters
-                None => same_bits(&format!("{} row {row}", case.name), &got_row, &unadapted.range(0, r).unwrap()),
-                // and a row with one: what this library gives the row alone
-                Some(_) => {
-                    let alone = layer.forward(&x_row, &set.rows(&[*pick]).unwrap()).unwrap();
-                    close(&format!("{} row {row} alone", case.name), &got_row, &alone, tolerance);
+        for ways in WAYS {
+            set.set_vector_rows(ways);
+            assert_eq!(set.vector_rows(), ways);
+            let name = format!("{} (vectors up to {ways} rows)", case.name);
+            let x = case.array("x");
+            let of_row = picks(&case, "rows", &adapters);
+            let got = layer.forward(x, &set.rows(&of_row).unwrap()).unwrap();
+            // every row as mlx-lm's layer of its adapter gives it alone
+            close(&format!("{name}.output"), &got, case.array("output"), tolerance);
+            let unadapted = plain.forward(x).unwrap();
+            for (row, pick) in of_row.iter().enumerate() {
+                let r = row as i32..row as i32 + 1;
+                let (got_row, x_row) = (got.range(0, r.clone()).unwrap(), x.range(0, r.clone()).unwrap());
+                match pick {
+                    // a row without an adapter: the bits of the layer without adapters
+                    None => same_bits(&format!("{name} row {row}"), &got_row, &unadapted.range(0, r).unwrap()),
+                    // and a row with one: what this library gives the row alone
+                    Some(_) => {
+                        let alone = layer.forward(&x_row, &set.rows(&[*pick]).unwrap()).unwrap();
+                        close(&format!("{name} row {row} alone"), &got_row, &alone, tolerance);
+                    }
+                }
+            }
+            // sequences of several positions, an adapter per sequence
+            let x3 = case.array("x3");
+            let of_sequence = picks(&case, "sequences", &adapters);
+            let got = layer.forward(x3, &set.rows(&of_sequence).unwrap()).unwrap();
+            close(&format!("{name}.output3"), &got, case.array("output3"), tolerance);
+            let unadapted = plain.forward(x3).unwrap();
+            for (row, pick) in of_sequence.iter().enumerate() {
+                if pick.is_none() {
+                    let r = row as i32..row as i32 + 1;
+                    same_bits(&name, &got.range(0, r.clone()).unwrap(), &unadapted.range(0, r).unwrap());
+                }
+            }
+            // sequences of one position: rows as vectors where the rows are few
+            let x31 = x.reshape(&[-1, 1, x.shape()[1]]).unwrap();
+            let got = layer.forward(&x31, &set.rows(&of_row).unwrap()).unwrap();
+            let expected = case.array("output").expand_dims(1).unwrap();
+            close(&format!("{name}.output, rows of one position"), &got, &expected, tolerance);
+
+            // the other ways the rows can lie: every row with an adapter of one kind, in the order
+            // of the stack and not; every row with an adapter, of several kinds; one adapted row
+            let id = |a: usize| Some(adapters[a].id());
+            let layouts: [Vec<Option<u32>>; 5] = [
+                vec![id(1), id(1), id(2), id(2), id(2)],
+                vec![id(2), id(1), id(2), id(1), id(1)],
+                vec![id(3), id(0), id(5), id(4), id(1)],
+                vec![None, None, id(4), None, None],
+                vec![id(0), id(0), id(0), id(0), id(0)],
+            ];
+            let x = x.range(0, 0..5).unwrap();
+            for layout in layouts {
+                let got = layer.forward(&x, &set.rows(&layout).unwrap()).unwrap();
+                for (row, pick) in layout.iter().enumerate() {
+                    let r = row as i32..row as i32 + 1;
+                    let alone =
+                        layer.forward(&x.range(0, r.clone()).unwrap(), &set.rows(&[*pick]).unwrap()).unwrap();
+                    close(&format!("{name} {layout:?} row {row}"), &got.range(0, r).unwrap(), &alone, tolerance);
                 }
             }
         }
-        // sequences of several positions, an adapter per sequence
-        let x3 = case.array("x3");
-        let of_sequence = picks(&case, "sequences", &adapters);
-        let got = layer.forward(x3, &set.rows(&of_sequence).unwrap()).unwrap();
-        close(&format!("{}.output3", case.name), &got, case.array("output3"), tolerance);
-        let unadapted = plain.forward(x3).unwrap();
-        for (row, pick) in of_sequence.iter().enumerate() {
+    }
+}
+
+#[test]
+fn rows_as_vectors_give_what_rows_together_give() {
+    // the two ways of multiplying the rows of a pass, against each other and against mlx-lm, over
+    // batches of every kind of adapter and of none: what changes is the order of the sums
+    let reference = Reference::load("lora");
+    for case in reference.cases("mixed_rows") {
+        let (set, layer, adapters) = mixed(&case);
+        let plain = base(&case);
+        let x = case.array("x");
+        let of_row = picks(&case, "rows", &adapters);
+        let mut outputs = Vec::new();
+        for ways in WAYS {
+            set.set_vector_rows(ways);
+            outputs.push(layer.forward(x, &set.rows(&of_row).unwrap()).unwrap());
+        }
+        for (ways, got) in WAYS.iter().zip(&outputs) {
+            let name = format!("{} (vectors up to {ways} rows)", case.name);
+            close(&format!("{name}.output"), got, case.array("output"), relative(&case));
+            close(&format!("{name} against the rows together"), got, &outputs[0], relative(&case));
+        }
+        // rows without an adapter: the layer's bits whichever way the others go
+        let unadapted = plain.forward(x).unwrap();
+        for (row, pick) in of_row.iter().enumerate() {
             if pick.is_none() {
                 let r = row as i32..row as i32 + 1;
-                same_bits(case.name, &got.range(0, r.clone()).unwrap(), &unadapted.range(0, r).unwrap());
+                for got in &outputs {
+                    same_bits(case.name, &got.range(0, r.clone()).unwrap(), &unadapted.range(0, r.clone()).unwrap());
+                }
             }
         }
+    }
+}
 
-        // the other ways the rows can lie: every row with an adapter of one kind, in the order
-        // of the stack and not; every row with an adapter, of several kinds; one adapted row
-        let id = |a: usize| Some(adapters[a].id());
-        let layouts: [Vec<Option<u32>>; 5] = [
-            vec![id(1), id(1), id(2), id(2), id(2)],
-            vec![id(2), id(1), id(2), id(1), id(1)],
-            vec![id(3), id(0), id(5), id(4), id(1)],
-            vec![None, None, id(4), None, None],
-            vec![id(0), id(0), id(0), id(0), id(0)],
-        ];
-        let x = x.range(0, 0..5).unwrap();
-        for layout in layouts {
-            let got = layer.forward(&x, &set.rows(&layout).unwrap()).unwrap();
-            for (row, pick) in layout.iter().enumerate() {
+/// `x @ W^T + b + scale * (x @ a) @ b`, by plain operations, as mlx-lm's `LoRALinear` computes it.
+fn lora_by_hand(base: &Linear, a: &Array, b: &Array, scale: f32, x: &Array) -> Array {
+    let low = x.matmul(a).unwrap().matmul(b).unwrap().mul_scalar(scale).unwrap();
+    base.forward(x).unwrap().add(&low.astype(x.dtype().unwrap()).unwrap()).unwrap()
+}
+
+#[test]
+fn a_prompt_and_decoding_rows_in_one_pass_are_each_their_adapters() {
+    // A step as a batcher makes it: rows of sequences being decoded, each on an adapter of its own
+    // (of two ranks) or on none, and a prompt's piece of 40 rows on one adapter. By default the
+    // decoding rows go as vectors and the prompt's rows together, in the same pass.
+    let (inputs, outputs) = (48, 40);
+    let weight = normal(&[outputs, inputs], 11).mul_scalar(0.25).unwrap();
+    let bias = normal(&[outputs], 12);
+    let matrices: Vec<(Array, Array, f32)> = [4, 4, 8, 8, 4]
+        .into_iter()
+        .enumerate()
+        .map(|(i, rank)| {
+            let a = normal(&[inputs, rank], 20 + i as u64).mul_scalar(0.25).unwrap();
+            let b = normal(&[rank, outputs], 30 + i as u64).mul_scalar(0.25).unwrap();
+            (a, b, 0.5 + i as f32)
+        })
+        .collect();
+    for dtype in [Dtype::Float32, Dtype::Bfloat16] {
+        let set = AdapterSet::new();
+        let plain = Linear::new(weight.astype(dtype).unwrap(), Some(bias.astype(dtype).unwrap()));
+        let layer = set.linear("layer", plain.clone()).unwrap();
+        let loaded: Vec<AdapterRef> = matrices
+            .iter()
+            .enumerate()
+            .map(|(i, (a, b, scale))| {
+                set.insert(Adapter::new([i as u8; 16]).lora("layer", a.clone(), b.clone(), *scale).unwrap()).unwrap()
+            })
+            .collect();
+        // decoding rows 0 to 5, then the prompt's piece on adapter 4
+        let mut of_row: Vec<Option<usize>> = vec![Some(0), Some(2), None, Some(1), Some(3), Some(0)];
+        of_row.extend(std::iter::repeat(Some(4)).take(40));
+        let ids: Vec<Option<u32>> = of_row.iter().map(|a| a.map(|a| loaded[a].id())).collect();
+        let x = normal(&[of_row.len() as i32, inputs], 13).astype(dtype).unwrap();
+        let tolerance = if dtype == Dtype::Float32 { 5e-5 } else { 2e-2 };
+        let unadapted = plain.forward(&x).unwrap();
+        let mut got_by_ways = Vec::new();
+        for ways in [mlx_rt::lora::VECTOR_ROWS, 0, usize::MAX] {
+            set.set_vector_rows(ways);
+            let got = layer.forward(&x, &set.rows(&ids).unwrap()).unwrap();
+            for (row, pick) in of_row.iter().enumerate() {
                 let r = row as i32..row as i32 + 1;
-                let alone = layer.forward(&x.range(0, r.clone()).unwrap(), &set.rows(&[*pick]).unwrap()).unwrap();
-                close(&format!("{} {layout:?} row {row}", case.name), &got.range(0, r).unwrap(), &alone, tolerance);
+                let what = format!("{dtype:?}, vectors up to {ways} rows, row {row}");
+                match pick {
+                    Some(a) => {
+                        let (lora_a, lora_b, scale) = &matrices[*a];
+                        let expected = lora_by_hand(&plain, lora_a, lora_b, *scale, &x.range(0, r.clone()).unwrap());
+                        close(&what, &got.range(0, r).unwrap(), &expected, tolerance);
+                    }
+                    None => same_bits(&what, &got.range(0, r.clone()).unwrap(), &unadapted.range(0, r).unwrap()),
+                }
             }
+            got_by_ways.push(got);
         }
+        close(&format!("{dtype:?}: the default against the rows together"), &got_by_ways[0], &got_by_ways[1], tolerance);
+        close(&format!("{dtype:?}: all as vectors against the rows together"), &got_by_ways[2], &got_by_ways[1], tolerance);
     }
 }
 
@@ -202,7 +315,7 @@ fn adapters_are_removed_when_nothing_uses_them() {
     let case = reference.cases("mixed_rows").into_iter().find(|c| c.name == "mixed_plain_float32").unwrap();
     let (set, layer, mut adapters) = mixed(&case);
     let x = case.array("x").range(0, 0..4).unwrap();
-    // adapters 1, 2 of one stack, 4 of another; 2 goes
+    // adapters 1 and 2 in the arrays of the LoRA adapters, 4 in those of DoRA; 2 goes
     let kept = [Some(adapters[1].id()), None, Some(adapters[4].id()), Some(adapters[1].id())];
     let before = layer.forward(&x, &set.rows(&kept).unwrap()).unwrap();
     before.eval().unwrap();
@@ -436,6 +549,13 @@ fn what_does_not_fit_is_an_error_that_names_the_array() {
     assert!(error.contains("blocks.0.proj.lora_a has shape [16, 2], not [8, rank] for a layer of 8 inputs"), "{error}");
     let error = inserted(Adapter::new([0; 16]).lora("blocks.0.proj", a.clone(), normal(&[2, 5], 4), 1.0).unwrap());
     assert!(error.contains("blocks.0.proj.lora_b has shape [2, 5], not [rank, 6] for a layer of 6 outputs"), "{error}");
+    // matrices with an infinity or a NaN
+    let infinite = a.mul_scalar(f32::INFINITY).unwrap();
+    let error = inserted(Adapter::new([0; 16]).lora("blocks.0.proj", infinite, b.clone(), 1.0).unwrap());
+    assert!(error.contains("blocks.0.proj.lora_a or blocks.0.proj.lora_b has values that are not finite"), "{error}");
+    let nan = b.mul_scalar(f32::NAN).unwrap();
+    let error = inserted(Adapter::new([0; 16]).lora("blocks.0.proj", a.clone(), nan, 1.0).unwrap());
+    assert!(error.contains("has values that are not finite"), "{error}");
     // nothing was loaded by any of them
     assert!(set.is_empty());
     let x = normal(&[3, 8], 5);
