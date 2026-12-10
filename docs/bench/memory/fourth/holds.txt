@@ -1,0 +1,278 @@
+2026-12-10 03:26:53 hold r1 start: lowpowermode 0, load averages 3.09 4.22 4.55
+03:26:53 run:r1/main-w1234: start
+03:32:54 run:r1/main-w1234 end
+03:32:54 run:r1/KB2G-w1234: start
+03:38:41 run:r1/KB2G-w1234 end
+03:38:41 run:r1/KB2G-w3: start
+03:41:41 run:r1/KB2G-w3 end
+03:41:41 run:r1/main-w3: start
+03:44:43 run:r1/main-w3 end
+2026-12-10 03:44:43 hold r1 end: lowpowermode 0, load averages 2.57 2.22 2.83
+2026-12-10 03:55:09 hold sep1 start: lowpowermode 0, load averages 2.41 3.81 4.25
+03:55:11 test:KB2GC:batcher end
+03:55:12 test:KB2GC:batcher_steps end
+03:55:12 run:sep1/main-w3: start
+03:58:31 run:sep1/main-w3 end
+03:58:31 run:sep1/K-w3: start
+04:01:37 run:sep1/K-w3 end
+04:01:37 run:sep1/B2-w3: start
+04:04:42 run:sep1/B2-w3 end
+04:04:42 run:sep1/G-w3: start
+04:07:45 run:sep1/G-w3 end
+04:07:45 run:sep1/KB2G-w3: start
+04:10:47 run:sep1/KB2G-w3 end
+2026-12-10 04:13:40 hold sep1 end: lowpowermode 0, load averages 2.02 2.46 2.91
+2026-12-10 04:24:07 hold lead2a start: lowpowermode 0, load averages 2.66 2.59 2.64
+04:24:07 conv:main-distinct8:distinct: start
+04:26:01 conv:main-distinct8 end
+04:26:01 conv:KB2GC-distinct8:distinct: start
+04:27:56 conv:KB2GC-distinct8 end
+04:27:56 conv:KB2GC-distinct8-S:distinct:--snapshot-every off start
+04:29:43 conv:KB2GC-distinct8-S end
+04:29:43 conv:KB2GC-distinct8-P39:distinct:--prefix-cache 0.39 start
+04:31:37 conv:KB2GC-distinct8-P39 end
+04:31:37 conv:KB2GC-distinct8-P20:distinct:--prefix-cache 0.2 start
+04:33:22 conv:KB2GC-distinct8-P20 end
+04:33:22 conv:main-shared8:shared: start
+04:34:12 conv:main-shared8 end
+04:34:12 conv:KB2GC-shared8:shared: start
+04:34:59 conv:KB2GC-shared8 end
+04:34:59 conv:KB2GC-shared8-S:shared:--snapshot-every off start
+04:36:49 conv:KB2GC-shared8-S end
+04:36:49 conv:KB2GC-shared8-P39:shared:--prefix-cache 0.39 start
+04:37:37 conv:KB2GC-shared8-P39 end
+04:37:37 conv:KB2GC-shared8-P20:shared:--prefix-cache 0.2 start
+04:38:27 conv:KB2GC-shared8-P20 end
+04:38:27 run:lead2/KB2GC-w34: start
+04:42:27 run:lead2/KB2GC-w34 end
+2026-12-10 04:42:27 hold lead2a end: lowpowermode 0, load averages 2.45 2.41 2.58
+2026-12-10 04:44:04 hold lead2b start: lowpowermode 0, load averages 1.72 2.21 2.48
+04:44:04 conv:KB2GC-distinct4:distinct: start
+04:44:53 conv:KB2GC-distinct4 end
+04:44:53 conv:KB2GC-distinct4-S:distinct:--snapshot-every off start
+04:45:38 conv:KB2GC-distinct4-S end
+04:45:38 conv:KB2GC-distinct4-P39:distinct:--prefix-cache 0.39 start
+04:46:30 conv:KB2GC-distinct4-P39 end
+04:46:30 conv:KB2GC-distinct4-P20:distinct:--prefix-cache 0.2 start
+04:47:21 conv:KB2GC-distinct4-P20 end
+04:47:21 conv:main-distinct4:distinct: start
+04:48:11 conv:main-distinct4 end
+04:48:11 run:lead2/KB2GC-S-w34:--snapshot-every off start
+04:51:56 run:lead2/KB2GC-S-w34 end
+04:51:56 run:lead2/KB2GC-P39-w34:--prefix-cache 0.39 start
+04:55:43 run:lead2/KB2GC-P39-w34 end
+04:55:43 run:lead2/KB2GC-P20-w34:--prefix-cache 0.2 start
+04:59:35 run:lead2/KB2GC-P20-w34 end
+2026-12-10 04:59:35 hold lead2b end: lowpowermode 0, load averages 1.96 2.06 2.18
+2026-12-10 05:09:42 hold r2 start: lowpowermode 0, load averages 2.45 2.21 2.15
+05:09:42 run:r2/KB2GC-w1234: start
+05:15:40 run:r2/KB2GC-w1234 end
+05:15:40 run:r2/main-w1234: start
+05:21:26 run:r2/main-w1234 end
+05:21:26 run:r2/main-w3: start
+05:24:24 run:r2/main-w3 end
+05:24:24 run:r2/KB2GC-w3: start
+05:27:25 run:r2/KB2GC-w3 end
+2026-12-10 05:27:25 hold r2 end: lowpowermode 0, load averages 1.83 2.06 2.12
+2026-12-10 05:37:43 hold caps start: lowpowermode 0, load averages 2.31 2.24 2.13
+05:37:43 run:caps/main-w1234: start
+05:43:44 run:caps/main-w1234 end
+05:43:44 run:caps/main-cap0.2-w1234:--mlx-cache 0.2 start
+05:49:31 run:caps/main-cap0.2-w1234 end
+05:49:31 run:caps/main-cap0.39-w1234:--mlx-cache 0.39 start
+05:55:17 run:caps/main-cap0.39-w1234 end
+05:55:17 run:caps/KB2GC-step150-w3:--step-ms 150 start
+05:58:27 run:caps/KB2GC-step150-w3 end
+05:58:27 run:caps/main-w3: start
+06:01:27 run:caps/main-w3 end
+2026-12-10 06:01:27 hold caps end: lowpowermode 0, load averages 1.95 2.19 2.12
+2026-12-10 06:12:17 hold cgate start: lowpowermode 0, load averages 2.30 2.27 2.16
+06:12:17 conv:main-distinct2:distinct: start
+06:12:35 conv:main-distinct2 end
+06:12:35 conv:KB2GC-distinct2:distinct: start
+06:12:53 conv:KB2GC-distinct2 end
+06:12:53 conv:KB2GC-distinct2-S:distinct:--snapshot-every off start
+06:13:09 conv:KB2GC-distinct2-S end
+06:13:09 conv:KB2GC-distinct2-P39:distinct:--prefix-cache 0.39 start
+06:13:41 conv:KB2GC-distinct2-P39 end
+06:13:41 conv:KB2GC-distinct2-P20:distinct:--prefix-cache 0.2 start
+06:14:12 conv:KB2GC-distinct2-P20 end
+06:14:12 conv:main-shared8-again:shared: start
+06:15:04 conv:main-shared8-again end
+06:15:04 conv:KB2GC-shared8-again:shared: start
+06:15:52 conv:KB2GC-shared8-again end
+06:15:52 conv:KB2GC-shared8-S-again:shared:--snapshot-every off start
+06:17:37 conv:KB2GC-shared8-S-again end
+06:17:37 conv:KB2GC-shared8-P20-again:shared:--prefix-cache 0.2 start
+06:18:20 conv:KB2GC-shared8-P20-again end
+06:18:20 gate start
+06:18:29 gate end
+2026-12-10 06:18:29 hold cgate end: lowpowermode 0, load averages 2.36 2.40 2.27
+2026-12-10 06:29:13 hold r3 start: lowpowermode 0, load averages 2.51 2.45 2.34
+06:29:13 run:r3/main-w1234: start
+06:35:21 run:r3/main-w1234 end
+06:35:21 run:r3/KB2GC-w1234: start
+06:41:07 run:r3/KB2GC-w1234 end
+06:41:07 run:r3/KB2GC-w3: start
+06:44:06 run:r3/KB2GC-w3 end
+06:44:06 run:r3/main-w3: start
+06:47:15 run:r3/main-w3 end
+2026-12-10 06:47:15 hold r3 end: lowpowermode 0, load averages 5.69 6.44 4.26
+2026-12-10 06:58:15 hold r4 start: lowpowermode 0, load averages 2.60 3.78 4.51
+06:58:19 test:KB2GCS:batcher_steps:1 end
+06:58:19 test:KB2GCS:batcher_steps:2 end
+06:58:19 test:KB2GCS:batcher_steps:3 end
+06:58:19 test:KB2GCS:batcher_steps:4 end
+06:58:19 test:KB2GCS:batcher_steps:5 end
+06:58:19 test:KB2GCS:batcher_steps:6 end
+06:58:19 test:KB2GCS:batcher_steps:7 end
+06:58:19 test:KB2GCS:batcher_steps:8 end
+06:58:20 test:KB2GCS:batcher_steps:9 end
+06:58:20 test:KB2GCS:batcher_steps:10 end
+06:58:23 test:KB2GCS:batcher end
+06:58:27 test:KB2GCS:batch end
+06:58:27 gate4 start
+06:58:42 gate4 end
+06:58:42 run:r4/KB2GCS-w1234: start
+07:04:38 run:r4/KB2GCS-w1234 end
+07:04:38 run:r4/main-w1234: start
+07:10:24 run:r4/main-w1234 end
+07:10:24 run:r4/main-w3: start
+07:13:24 run:r4/main-w3 end
+07:13:24 run:r4/KB2GCS-w3: start
+07:16:26 run:r4/KB2GCS-w3 end
+2026-12-10 07:16:26 hold r4 end: lowpowermode 0, load averages 2.41 2.32 2.90
+2026-12-10 07:27:13 hold r5 start: lowpowermode 0, load averages 2.32 2.19 2.44
+07:27:13 run:r5/main-w1234: start
+07:33:14 run:r5/main-w1234 end
+07:33:14 run:r5/KB2GCS-w1234: start
+07:39:00 run:r5/KB2GCS-w1234 end
+07:39:00 run:r5/KB2GCS-w3: start
+07:41:59 run:r5/KB2GCS-w3 end
+07:41:59 run:r5/main-w3: start
+07:44:59 run:r5/main-w3 end
+2026-12-10 07:44:59 hold r5 end: lowpowermode 0, load averages 1.81 2.06 2.17
+2026-12-10 07:55:45 hold r6 start: lowpowermode 0, load averages 3.41 2.59 2.30
+07:55:45 run:r6/KB2GCS-w1234: start
+08:01:46 run:r6/KB2GCS-w1234 end
+08:01:46 run:r6/main-w1234: start
+08:07:33 run:r6/main-w1234 end
+08:07:33 run:r6/main-w3: start
+08:10:31 run:r6/main-w3 end
+08:10:31 run:r6/KB2GCS-w3: start
+08:13:32 run:r6/KB2GCS-w3 end
+2026-12-10 08:13:32 hold r6 end: lowpowermode 0, load averages 1.86 1.95 2.05
+2026-12-10 08:24:12 hold w2 start: lowpowermode 0, load averages 2.36 2.20 2.09
+08:24:12 run:w2/main-w12-1: start
+08:26:20 run:w2/main-w12-1 end
+08:26:20 run:w2/KB2GCS-w12-1: start
+08:28:21 run:w2/KB2GCS-w12-1 end
+08:28:21 run:w2/main-w12-2: start
+08:30:20 run:w2/main-w12-2 end
+08:30:20 run:w2/KB2GCS-w12-2: start
+08:32:18 run:w2/KB2GCS-w12-2 end
+08:32:18 run:w2/main-w12-3: start
+08:34:17 run:w2/main-w12-3 end
+08:34:17 run:w2/KB2GCS-w12-3: start
+08:36:16 run:w2/KB2GCS-w12-3 end
+2026-12-10 08:36:16 hold w2 end: lowpowermode 0, load averages 2.32 2.16 2.11
+2026-12-10 08:47:10 hold w2r start: lowpowermode 0, load averages 2.85 2.28 2.10
+08:47:10 run:w2r/main-1: start
+08:50:08 run:w2r/main-1 end
+08:50:08 run:w2r/KB2GCS-1: start
+08:52:57 run:w2r/KB2GCS-1 end
+08:52:57 run:w2r/KB2GCS-2: start
+08:55:45 run:w2r/KB2GCS-2 end
+08:55:45 run:w2r/main-2: start
+08:58:33 run:w2r/main-2 end
+08:58:33 run:w2r/main-3: start
+09:01:29 run:w2r/main-3 end
+09:01:29 run:w2r/KB2GCS-3: start
+09:04:18 run:w2r/KB2GCS-3 end
+09:04:18 run:w2r/KB2GCS-4: start
+09:07:06 run:w2r/KB2GCS-4 end
+09:07:06 run:w2r/main-4: start
+09:09:54 run:w2r/main-4 end
+2026-12-10 09:09:54 hold w2r end: lowpowermode 0, load averages 2.02 2.09 2.11
+2026-12-10 09:20:34 hold w2b start: lowpowermode 0, load averages 2.64 2.61 2.41
+09:20:34 run:w2b/main: start
+09:22:44 run:w2b/main end
+09:22:44 run:w2b/K: start
+09:24:41 run:w2b/K end
+09:24:41 run:w2b/B2: start
+09:27:03 run:w2b/B2 end
+09:27:03 run:w2b/G: start
+09:29:23 run:w2b/G end
+09:29:23 run:w2b/KB2G: start
+09:31:44 run:w2b/KB2G end
+09:31:44 run:w2b/KB2GC: start
+09:33:46 run:w2b/KB2GC end
+09:33:46 run:w2b/KB2GCS: start
+09:36:07 run:w2b/KB2GCS end
+09:36:07 run:w2b/main-again: start
+09:38:04 run:w2b/main-again end
+2026-12-10 09:38:04 hold w2b end: lowpowermode 0, load averages 1.75 2.05 2.19
+2026-12-10 09:48:42 hold w2p start: lowpowermode 0, load averages 3.07 2.82 2.55
+09:48:42 run:w2p/main-1: start
+09:51:24 run:w2p/main-1 end
+09:51:24 run:w2p/KB2GCS-1: start
+09:54:17 run:w2p/KB2GCS-1 end
+09:54:17 run:w2p/KB2GCS-2: start
+09:57:07 run:w2p/KB2GCS-2 end
+09:57:07 run:w2p/main-2: start
+09:59:57 run:w2p/main-2 end
+09:59:57 run:w2p/main-3: start
+10:02:47 run:w2p/main-3 end
+10:02:47 run:w2p/KB2GCS-3: start
+10:05:36 run:w2p/KB2GCS-3 end
+2026-12-10 10:05:36 hold w2p end: lowpowermode 0, load averages 1.88 2.13 2.27
+
+Runs during which another server on the machine was busy (samples every 5 s; system processes
+that passed 20 % of a core in a single sample are not listed):
+r1/main-w1234: another server busy in 1 of 72 samples (at most 30 % of a core)
+sep1/main-w3: another server busy in 5 of 40 samples (at most 174 % of a core)
+main-distinct8: another server busy in 8 of 23 samples (at most 82 % of a core)
+KB2GC-distinct8: another server busy in 11 of 23 samples (at most 81 % of a core)
+KB2GC-distinct8-S: another server busy in 9 of 21 samples (at most 88 % of a core)
+KB2GC-distinct8-P39: another server busy in 12 of 23 samples (at most 87 % of a core)
+KB2GC-distinct8-P20: another server busy in 9 of 22 samples (at most 88 % of a core)
+main-shared8: another server busy in 3 of 10 samples (at most 87 % of a core)
+KB2GC-shared8: another server busy in 3 of 10 samples (at most 56 % of a core)
+KB2GC-shared8-S: another server busy in 13 of 22 samples (at most 94 % of a core)
+KB2GC-shared8-P39: another server busy in 3 of 10 samples (at most 98 % of a core)
+KB2GC-shared8-P20: another server busy in 5 of 10 samples (at most 55 % of a core)
+lead2/KB2GC-w34: another server busy in 2 of 47 samples (at most 60 % of a core)
+r2/KB2GC-w1234: another server busy in 3 of 72 samples (at most 68 % of a core)
+caps/main-w1234: another server busy in 3 of 72 samples (at most 74 % of a core)
+main-distinct2: another server busy in 3 of 4 samples (at most 53 % of a core)
+KB2GC-distinct2: another server busy in 2 of 4 samples (at most 156 % of a core)
+KB2GC-distinct2-S: another server busy in 2 of 3 samples (at most 69 % of a core)
+KB2GC-distinct2-P39: another server busy in 4 of 6 samples (at most 44 % of a core)
+KB2GC-distinct2-P20: another server busy in 2 of 6 samples (at most 40 % of a core)
+main-shared8-again: another server busy in 4 of 10 samples (at most 75 % of a core)
+KB2GC-shared8-again: another server busy in 3 of 10 samples (at most 83 % of a core)
+KB2GC-shared8-S-again: another server busy in 2 of 21 samples (at most 82 % of a core)
+r3/main-w1234: another server busy in 1 of 74 samples (at most 30 % of a core)
+r5/main-w1234: another server busy in 1 of 72 samples (at most 31 % of a core)
+r6/KB2GCS-w1234: another server busy in 1 of 72 samples (at most 30 % of a core)
+w2/main-w12-1: another server busy in 1 of 26 samples (at most 31 % of a core)
+w2r/main-1: another server busy in 2 of 36 samples (at most 39 % of a core)
+w2r/main-3: another server busy in 6 of 35 samples (at most 96 % of a core)
+w2b/main: another server busy in 1 of 26 samples (at most 31 % of a core)
+w2b/KB2GC: another server busy in 4 of 25 samples (at most 109 % of a core)
+w2b/main-again: another server busy in 2 of 23 samples (at most 85 % of a core)
+w2p/main-1: another server busy in 2 of 33 samples (at most 87 % of a core)
+
+The second machine (Apple M3 Ultra 256 GB), two holds; load averages at each hold's start and end:
+2026-12-10 11:10:45 start: load 2.90 5.89 7.30, lowpowermode 0
+2026-12-10 11:10:45 run:m3-w1234 start
+2026-12-10 11:14:29 run:m3-w1234 end
+2026-12-10 11:14:29 run:m3-P2-w1234 start
+2026-12-10 11:18:13 run:m3-P2-w1234 end
+2026-12-10 11:18:13 end: load 1.81 3.35 5.44
+2026-12-10 11:33:50 start: load 1.82 2.68 3.89, lowpowermode 0
+2026-12-10 11:33:50 conv:m3-distinct16 start
+2026-12-10 11:36:14 conv:m3-distinct16 end
+2026-12-10 11:36:14 conv:m3-distinct16-P2 start
+2026-12-10 11:38:37 conv:m3-distinct16-P2 end
+2026-12-10 11:38:37 end: load 1.42 1.87 3.16

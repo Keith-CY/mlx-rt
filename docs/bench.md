@@ -500,7 +500,7 @@ follows "Before" is from the earlier sessions: the Swift server on mlx-swift 0.3
 | Throughput at 8 clients | ≥ 1.15 ×, time per output token ≤ 1.0 × | **[2026-12-09](#the-other-servers-at-their-latest-releases)**: 105.6 and 108.1 tok/s against mlx-lm's 92.0 and 93.0, 1.148 × and 1.162 ×; time per output token at the 95th percentile 47.3 and 45.9 ms against 47.9 and 47.2, 0.99 × and 0.97 ×. Before: Time per output token at the 95th percentile: 46.9 and 46.8 ms against 47.9 ms (mlx-lm) in one session, 0.98 ×, with [prompts submitted together read at one pace](#8-clients-prompts-that-arrive-together-read-together) (51.6 ms without it, 1.08 ×; main 66.5 ms in an earlier session, 1.41 ×; the run in the table above 67.1 against 45.7 ms, 1.47 ×). Tokens per second: 107.5 against 93.0 in one session, 1.16 ×, with prompts read together; in the later session 103.5 and 100.5 against 92.8, 1.12 × and 1.08 × (104.0 and 103.6 without the pacing, 1.12 ×; main in the first session 104.6, 1.12 ×; the run above 104.0 against 91.5, 1.14 ×). Main in the [later session at full power](#main-measured-again-at-full-power), five runs of workload 3: 107.2, 107.0, 104.3, 103.0 and 104.3 tok/s, and 45.2, 45.4, 45.8, 46.5 and 45.6 ms at the 95th percentile; mlx-lm was not run on workload 3 there (91.5 to 94.6 tok/s and 45.7 to 47.9 ms in the sessions above), so neither clause is decided again | 2026-12-09: time per output token met; tokens per second missed in the first round (1.148 ×), met in the second. Before: time per output token met; tokens per second met in one session, missed in the next |
 | Prefix reuse | turn 4 ≤ 0.2 × its cold time, and no slower than the others | **[2026-12-09](#the-other-servers-at-their-latest-releases)**: 0.058 × and 0.057 × its cold time; 123.4 and 122.9 ms against mlx-lm's 159.5 and 159.4, 0.77 ×. Before: 0.06 × and 133.4 ms against 159.7 ms (mlx-lm) in one session, 0.84 ×, with [the next turn resumed after the answer](#prefix-reuse-where-the-next-turn-resumes) (main in the same session 0.08 × and 178.8 ms, 1.12 ×; the run in the table above 0.08 × and 178 against 158 ms). Main in the [later session at full power](#main-measured-again-at-full-power): 133.4, 132.5 and 132.1 ms in three runs, 0.065 ×, 0.060 × and 0.061 ×; mlx-lm was not run on workload 4 there | 2026-12-09: met. Before: met |
 | Vision (Gemma 4) | time to first token ≤ 1.0 × | **[2026-12-09](#the-other-servers-at-their-latest-releases)**: 662.6 and 671.5 ms against the Swift server on mlx-swift 0.33.1 (695.0 and 695.1) and mlx-vlm 0.8.4 (809.8 and 814.9): 0.953 × and 0.966 ×; the Swift server on mlx-swift 0.33.0 in the same hold 710.1 and 710.9 ms. Before: 825 ms against 710 ms (swift): 1.16 × (1.02 × mlx-vlm's 807). With the tower's attention on MLX's kernel for the neural accelerators, in a later session with the machine in Low Power Mode: 1185 ms against 1207 (swift) and 1187 against 1200, 0.98 × and 0.99 × (before the change in that session 1.11 × and 1.12 ×). At full power with that and the decode change: 701.5 ms against 704.2 (swift) and 706.3 against 705.8, 0.996 × and 1.001 × (before the changes in that session 1.17 ×). On the Apple M3 Ultra 256 GB, with the tower's change: 523.9 ms against 498.3, 1.05 ×. With [the tower's norms on MLX's RMS norm kernel](#the-towers-norms-of-queries-keys-and-values) as well, at full power: 672.3 ms against 703.6 (swift) and 671.1 against 704.9, 0.956 × and 0.952 ×; on the second machine the norms' change does not move it, 520.3 and 520.6 ms against 520.8 and 520.9 before it in [one later session](#gemma-4-on-the-second-machine), in which the Swift server did not run | 2026-12-09: met (on the second machine as well). Before: met at full power with the norms' change; missed on the second machine in its one session with the Swift server |
-| Peak memory | ≤ 1.0 ×, and the KV cache within 10 % of the bytes of its tokens | **[2026-12-09](#the-other-servers-at-their-latest-releases)**: 7.33 and 7.38 GiB against the Swift server's 5.77 and 5.79, 1.27 ×, missed, in servers that ran workloads 1 and 2 before workload 3 (MLX's cache, sized by the largest step, 0.90 and 0.92 GiB); 0.60 × mlx-lm's 12.28. Pool: 1.00 × and 1.05 × the bytes of the run's tokens. Before, against mlx-swift 0.33.0: 7.16 GiB (second run 7.14) against 12.16 (mlx-lm; 12.44 in its second session): 0.59 ×, met; against 5.96 (swift, one request at a time): 1.20 ×, missed. With MLX's cache sized by the steps, the default since the [third pass](#peak-memory-third-pass-mlxs-cache-sized-by-the-steps-snapshots-bounded-keys-and-values-in-8-bits): 6.49 to 6.56 GiB in four runs of workload 3, 1.09 to 1.10 × (its base 6.55 to 7.04 in the same session), still missed; with `--snapshot-cache 0.1`, not a default, 5.85 to 5.93 GiB, 0.98 to 0.99 ×. Pool: 1.00 × the bytes of the run's tokens, all of its blocks held by the running requests, met. With the snapshots of generated tokens of [Prefix reuse](#prefix-reuse-where-the-next-turn-resumes): 7.54 GiB, 0.61 × and 1.26 × (without the third pass's changes). The two together, as main is now, in the [later session at full power](#main-measured-again-at-full-power), two rounds against the Swift server's 5.98 and 5.96 GiB in the same rounds: 6.86 and 6.91 GiB with the defaults, 1.15 × and 1.16 × (main before the third pass 7.33 and 7.30, 1.23 × and 1.22 ×), still missed; 6.24 and 6.31 GiB with `--snapshot-cache 0.1`, 1.04 × and 1.06 ×, no longer under; 5.75 and 5.74 GiB with `--snapshot-cache 0`, 0.96 ×, with no prefix resumed at all. The third pass's 1.09 to 1.10 × and 0.98 to 0.99 × were on a base without the snapshots of generated tokens. Pool: 1.00 × the bytes of the run's tokens in every run. mlx-lm was not run on workload 3 there | 2026-12-09: missed against swift (1.27 ×); the KV clause met. Before: missed against swift only, with the defaults |
+| Peak memory | ≤ 1.0 ×, and the KV cache within 10 % of the bytes of its tokens | **[2026-12-10](#peak-memory-fourth-pass-what-the-steps-held-beside-the-eight-sequences)**, the fourth pass: 6.68 to 6.83 GiB in servers that ran workloads 1 and 2 first, and 6.56 to 6.68 GiB in servers that ran workload 3 alone, against main's 7.16 to 7.40 and 7.09 to 7.29 in the same holds (the kernel's maximum of each run): 1.15 to 1.18 × and 1.13 to 1.16 × the Swift server's 5.77 and 5.79, still missed. Without the snapshots that the prefix cache keeps for later requests, what holding the eight sequences takes is 5.94 GiB, 1.03 ×. Before, **[2026-12-09](#the-other-servers-at-their-latest-releases)**: 7.33 and 7.38 GiB against the Swift server's 5.77 and 5.79, 1.27 ×, missed, in servers that ran workloads 1 and 2 before workload 3 (MLX's cache, sized by the largest step, 0.90 and 0.92 GiB); 0.60 × mlx-lm's 12.28. Pool: 1.00 × and 1.05 × the bytes of the run's tokens. Before, against mlx-swift 0.33.0: 7.16 GiB (second run 7.14) against 12.16 (mlx-lm; 12.44 in its second session): 0.59 ×, met; against 5.96 (swift, one request at a time): 1.20 ×, missed. With MLX's cache sized by the steps, the default since the [third pass](#peak-memory-third-pass-mlxs-cache-sized-by-the-steps-snapshots-bounded-keys-and-values-in-8-bits): 6.49 to 6.56 GiB in four runs of workload 3, 1.09 to 1.10 × (its base 6.55 to 7.04 in the same session), still missed; with `--snapshot-cache 0.1`, not a default, 5.85 to 5.93 GiB, 0.98 to 0.99 ×. Pool: 1.00 × the bytes of the run's tokens, all of its blocks held by the running requests, met. With the snapshots of generated tokens of [Prefix reuse](#prefix-reuse-where-the-next-turn-resumes): 7.54 GiB, 0.61 × and 1.26 × (without the third pass's changes). The two together, as main is now, in the [later session at full power](#main-measured-again-at-full-power), two rounds against the Swift server's 5.98 and 5.96 GiB in the same rounds: 6.86 and 6.91 GiB with the defaults, 1.15 × and 1.16 × (main before the third pass 7.33 and 7.30, 1.23 × and 1.22 ×), still missed; 6.24 and 6.31 GiB with `--snapshot-cache 0.1`, 1.04 × and 1.06 ×, no longer under; 5.75 and 5.74 GiB with `--snapshot-cache 0`, 0.96 ×, with no prefix resumed at all. The third pass's 1.09 to 1.10 × and 0.98 to 0.99 × were on a base without the snapshots of generated tokens. Pool: 1.00 × the bytes of the run's tokens in every run. mlx-lm was not run on workload 3 there | 2026-12-10: missed against swift (1.13 to 1.18 ×). 2026-12-09: missed against swift (1.27 ×); the KV clause met. Before: missed against swift only, with the defaults |
 | Size | ≤ 0.5 × the Swift server's, ≤ 0.1 × mlx-lm's environment | **[2026-12-09](#the-other-servers-at-their-latest-releases)**: serve with Gemma 4 (e69110b), 12.7 MB, against the Swift server on mlx-swift 0.33.1 built with Xcode 27.2 (34.4 MB with its resource bundles) and mlx-lm's new environment (498.9 MB): 0.37 × and 0.026 ×; built with Xcode 26.5 the Swift server is 60.2 MB (0.21 ×). Before: without MLX's CPU backend, as serve is built: 11.9 MB, 0.38 × and 0.030 ×; with it (the library's default features): 22.7 MB, 0.73 × and 0.057 × (the first run's build 0.74 × and 0.058 ×) | 2026-12-09: met. Before: met without the CPU backend; with it, half met |
 | Start-up to first token | ≤ 0.5 × mlx-lm's, ≤ 1.0 × the Swift server's | **[2026-12-09](#the-other-servers-at-their-latest-releases)**: one start a run in four rounds, serve 0.34, 0.84, 0.33 and 0.30 s against mlx-lm's 1.42, 1.21, 1.28 and 1.25 s: 0.24 ×, 0.69 ×, 0.26 × and 0.24 ×; against the Swift server's 4.04 s (its first start after the build), 0.32, 0.33 and 0.33 s: 0.08 ×, 2.58 ×, 0.997 × and 0.92 × ([Start-up with the latest releases](#start-up-with-the-latest-releases)). Before: 0.35 × and 0.77 ×. In the [later session at full power](#main-measured-again-at-full-power), one start each: main 0.62 and 0.66 s against mlx-lm's 1.27 and 1.28 s in one hold, 0.49 × and 0.52 ×; 0.64 and 0.66 s against the Swift server's 0.36 and 0.34 s, 1.75 × and 1.96 × | 2026-12-09: met in three rounds of four; missed against both in the second, where serve took 0.84 s. Before: met in the first session; in the later one at the threshold against mlx-lm and missed against swift |
 
@@ -1910,7 +1910,7 @@ releases ([The other servers at their latest releases](#the-other-servers-at-the
 | Throughput at 4 clients | ≥ 1.0 × | **[2026-12-09](#the-other-servers-at-their-latest-releases)**: 136.3 and 136.2 against mlx-lm's 132.9 and 133.0, 1.03 × and 1.02 ×. Before: 129.5 against 131.7 (mlx-lm): 0.98 ×. In the [later session](#second-machine-measured-again), two rounds beside mlx-lm's 133.3 and 133.2: main before the first-piece rule 131.0 and 131.0, 0.98 ×; with the [rule](#prefill-with-the-first-piece-rule-on-the-second-machine), merged since, 138.0 and 138.0, 1.04 × | 2026-12-09: met. Before: missed in the table's run and on main before the rule; met with the rule |
 | Throughput at 8 clients | ≥ 1.15 ×, time per output token ≤ 1.0 × | **[2026-12-09](#the-other-servers-at-their-latest-releases)**: 177.4 and 178.0 tok/s against mlx-lm's 177.7 and 177.6, 1.00 ×; time per output token at the 95th percentile 16.0 and 15.8 ms against 20.7 and 18.9, 0.77 × and 0.84 ×. Before: 164.9 against 176.5: 0.93 ×; 40.2 ms against 19.2 ms: 2.09 ×. In the [later session](#second-machine-measured-again), two rounds beside mlx-lm's 177.8 and 177.6 tok/s and 18.8 ms: main before the first-piece rule 168.6 and 168.6 tok/s, 0.95 ×, and 15.7 ms at the 95th percentile, 0.83 ×; with the [rule](#prefill-with-the-first-piece-rule-on-the-second-machine), merged since, 178.0 and 177.9 tok/s, 1.00 ×, and 15.7 ms | 2026-12-09: time per output token met, tokens per second missed. Before: missed in the table's run; in the later session time per output token met, tokens per second missed |
 | Prefix reuse | turn 4 ≤ 0.2 × its cold time, and no slower than the others | **[2026-12-09](#the-other-servers-at-their-latest-releases)**: 0.066 × and 0.065 × its cold time; 137.3 and 134.6 ms against mlx-lm's 125.5 and 125.6, 1.09 × and 1.07 ×. Before: 0.07 ×; 167 ms against 126 ms (mlx-lm). Main in the [later session](#second-machine-measured-again): 0.070 ×; 158.5 and 157.1 ms against mlx-lm's 126.2 and 126.4 in one hold, 1.26 × and 1.24 ×; with the [first-piece rule's](#prefill-with-the-first-piece-rule-on-the-second-machine) yield points, merged since, 136.7 and 137.0 against 126.0 and 125.9 in that session, 1.09 × | 2026-12-09: half met, the ratio and not the absolute time. Before: the same |
-| Peak memory | ≤ 1.0 ×, and the KV cache within 10 % of the bytes of its tokens | **[2026-12-09](#the-other-servers-at-their-latest-releases)**: 10.17 and 10.14 GiB against the Swift server's 6.19 and 6.18, 1.64 ×; 0.79 × mlx-lm's 12.85. Pool: 2.50 × the bytes of the run's tokens (800 blocks, 320 held by the running requests) in servers that ran workloads 1 and 2 first. Before, against mlx-swift 0.33.0: 10.83 GiB against 14.04 (mlx-lm): 0.77 ×; against 6.21 (swift, one request at a time): 1.75 ×. Pool: 2.50 × the bytes of the run's tokens (800 blocks, 320 held by the running requests). Main in the [later session](#second-machine-measured-again), a server that ran workload 3 only: 7.72 and 7.72 GiB in two rounds, 0.60 × mlx-lm's 12.84 and 12.90 of that session; the Swift server was not run there. Pool: 1.00 × in those runs; in the server that had run workloads 1 and 2 first, 2.50 × again (800 blocks, 320 held) and a peak of 9.97 GiB | 2026-12-09: missed against swift, and the KV clause missed in a server that ran other workloads first. Before: missed against swift in the table's run; the KV clause as now |
+| Peak memory | ≤ 1.0 ×, and the KV cache within 10 % of the bytes of its tokens | **[2026-12-10](#peak-memory-fourth-pass-what-the-steps-held-beside-the-eight-sequences)**, the fourth pass's changes (main not run in that hold): 9.46 to 9.65 GiB at the default prefix cache, a 32nd of the budget (7.0 GiB), 1.53 to 1.56 × the Swift server's 6.19 and 6.18 of 2026-12-09, the pool 2.5 × the run's tokens; 7.87 to 7.99 GiB with `--prefix-cache 2`, 1.27 to 1.29 ×, the pool 1.4 ×, the same rates. Before, **[2026-12-09](#the-other-servers-at-their-latest-releases)**: 10.17 and 10.14 GiB against the Swift server's 6.19 and 6.18, 1.64 ×; 0.79 × mlx-lm's 12.85. Pool: 2.50 × the bytes of the run's tokens (800 blocks, 320 held by the running requests) in servers that ran workloads 1 and 2 first. Before, against mlx-swift 0.33.0: 10.83 GiB against 14.04 (mlx-lm): 0.77 ×; against 6.21 (swift, one request at a time): 1.75 ×. Pool: 2.50 × the bytes of the run's tokens (800 blocks, 320 held by the running requests). Main in the [later session](#second-machine-measured-again), a server that ran workload 3 only: 7.72 and 7.72 GiB in two rounds, 0.60 × mlx-lm's 12.84 and 12.90 of that session; the Swift server was not run there. Pool: 1.00 × in those runs; in the server that had run workloads 1 and 2 first, 2.50 × again (800 blocks, 320 held) and a peak of 9.97 GiB | 2026-12-10: missed against swift (1.53 to 1.56 ×; 1.27 to 1.29 × with `--prefix-cache 2`), and the KV clause missed (2.5 ×; 1.4 ×). 2026-12-09: missed against swift, and the KV clause missed in a server that ran other workloads first. Before: missed against swift in the table's run; the KV clause as now |
 | Vision (Gemma 4) | time to first token ≤ 1.0 × | **[2026-12-09](#the-other-servers-at-their-latest-releases)**: 497.4, 497.3, 496.5 and 497.6 ms in four rounds against the better of mlx-vlm 0.8.4 (506.6, 507.2, 506.3) and the Swift server on mlx-swift 0.33.1 (501.4 in the fourth), 0.98 × to 0.99 ×; against the Swift server on mlx-swift 0.33.0 in the same holds, 497.4 to 498.0 ms, 1.00 ×. Before: 523.9 ms against the Swift server's 498.3 (mlx-swift 0.33.0), 1.05 ×, with the tower's change alone ([Workload 5 on a second machine](#workload-5-on-a-second-machine)) | 2026-12-09: met against the latest releases; level with the Swift server on mlx-swift 0.33.0. Before: missed |
 | Size | ≤ 0.5 × the Swift server's, ≤ 0.1 × mlx-lm's environment | **[2026-12-09](#the-other-servers-at-their-latest-releases)**: the same executable as on the first machine, 12.7 MB, against the Swift server on mlx-swift 0.33.1 built here with Xcode 26.5 (54,713,520 bytes and 5,494,637 of resource bundles: 60.2 MB) and mlx-lm's environment (498,427,760 bytes): 0.21 × and 0.026 × | 2026-12-09: met |
 | Start-up to first token | ≤ 0.5 × mlx-lm's, ≤ 1.0 × the Swift server's | **[2026-12-09](#the-other-servers-at-their-latest-releases)**: 0.32 and 0.34 s against mlx-lm's 1.76 and 1.55, 0.18 × and 0.22 ×; against the Swift server's 4.07 s (its first start after the build) and 0.38 s, 0.08 × and 0.88 × (its later starts on Qwen3.5 in the session 0.38 to 0.41 s). Before: 0.45 × and 0.20 ×. Main in the [later session](#second-machine-measured-again), one start a run in one hold: 0.77, 0.77, 0.77 and 0.79 s against mlx-lm's 1.59, 1.62, 1.60 and 1.58 s, 0.48 to 0.50 ×; the Swift server was not run there | 2026-12-09: met. Before: met in the table's run; in the later session at the threshold against mlx-lm |
@@ -3151,6 +3151,355 @@ branch that pins the Swift server's packages, over serve's sources at e69110b) a
 the M3 Ultra (built from an export without git history): both are the same executable of e69110b
 (SHA-256 `8080535b1a8a17ac96c7d2d77254b11adbe7fbeb4d480c285a6cc959774011f6`).
 
+## Peak memory, fourth pass: what the steps held beside the eight sequences
+
+At 8 clients on the Apple M6 32 GB, main peaked at 6.86 and 6.91 GiB in servers that ran
+workload 3 alone ([Main, measured again at full power](#main-measured-again-at-full-power)), and
+at 7.33 and 7.38 GiB in servers that ran workloads 1 and 2 first ([The other servers at their
+latest releases](#the-other-servers-at-their-latest-releases)); the Swift server at 5.77 and
+5.79 GiB. This pass follows the peak step by step, takes off what steps held beside the
+sequences and the prefix cache for no use, and measures what the prefix cache costs at the peak.
+
+**How it was measured.** The harness now records, beside the sampled peak (a sample every
+50 ms), the kernel's own maximum footprint of each run at 8 clients
+(`ri_interval_max_phys_footprint` of `proc_pid_rusage`, started again for each run with
+`proc_reset_footprint_interval`), and the server's maximum since it started
+(`ri_lifetime_max_phys_footprint`); the peaks below are the kernel's, one per run. Same harness
+and settings as above otherwise: five runs at each client count, Qwen3.5-9B-4bit, the build of
+`examples/serve` in the size profile. Main (a11ec8b) and the branch ran in turns in the same holds
+of the machine, the order changed from round to round. Low Power Mode was off; the load and the
+busiest processes were recorded at the start and the end of each hold and every 5 s in it, and a
+run during which another process kept the machine busy is not counted (its rates; its peak is the
+server's own).
+
+**Where the peak was.** A log of every step from a build made for it (not kept), on main and on
+the changes, workload 3 in a server of its own and workloads 1 to 4 in one server, with MLX's
+active memory, peak and cache and the kernel's footprint before and after each step:
+
+- At 8 clients the footprint's maximum fell, in every run, in a step that keeps snapshots of the
+  state for seven or eight of the prompts at once (at their 16th block of 32 tokens, or at their
+  end; the eight prompts are read together, about 30 tokens of each a step). Before such a step
+  MLX held 5.89 GiB: the weights (4.69), the pools (0.71: the eight sequences' blocks and state
+  slots) and ten snapshots (0.49). The step makes seven or eight snapshots of 50 MiB, and gave
+  back two or three older ones after it, for the prefix cache's limit (0.78 GiB, a 32nd of the
+  budget). Beyond what was active before or after it, such a step took 301 MiB, or 664 to 776,
+  where a prompt step of the same size that keeps nothing takes 180 to 190. The 370 MiB between
+  the two is every gated delta layer's memory at the place kept for the rows that kept it inside
+  the step's piece (24 layers of 2 MiB a row): the batcher copied each row's state out of the
+  batch's with gathers that nothing in the step reads, and MLX evaluates such operations last (its
+  tape is built breadth first from the outputs), so all of it stayed to the end of the step. Which
+  steps had it changes from run to run with where the steps, cut by time, cut the prompts; so
+  main's peak at 8 clients moves between runs, 7.00 to 7.29 GiB by the kernel in ten runs of
+  servers that ran workload 3 alone (the sampled peak's two values,
+  [Open questions](#open-questions)).
+- While decoding, MLX's cache held 0.45 GiB (its limit 0.77 GiB, set by the largest prompt
+  step): the snapshots of generated tokens let go of at each block's end, after the step that
+  made the ones that replace them, and kept as free buffers for steps of the same size.
+- In a server that ran workloads 1 and 2 first, the same steps were larger: the prompt pieces at
+  8 clients were 372 tokens against 240 (the steps are cut by time, from the rates measured, and
+  the long prompts of workloads 1 and 2 read faster).
+  The server's maximum since its start (7.56 GiB) was in workload 3's run at 4 clients, in a step
+  that made the pools larger (0.82 to 0.98 GiB): the copies of all the arrays made in that step,
+  beside the arrays copied.
+- An idle batcher that makes its pools smaller copies what stays. That step ran no model, but was
+  measured as a decoding step: after workloads 1 and 2 it set what decoding takes, and MLX's
+  cache limit while decoding, to 0.57 GiB where a decoding step takes 54 MiB.
+
+What changed (`BatcherOptions`, the batcher and the Qwen3.5 model; no option is added):
+
+1. **MLX's cache by the kind of step** (K; `fit_mlx_cache`, `--mlx-cache steps`, serve's
+   default): the batcher measures the steps by kind, those that only decode, those that read
+   prompts, and those that read a prompt alone (`BatchStats::decode_step_bytes`,
+   `prompt_step_bytes`, `lone_step_bytes`, also in `/v1/stats`), and sets MLX's cache limit
+   before each step to the most a step of its kind or of a smaller kind has taken
+   (`BatchStats::mlx_cache_limit`). Between the steps that read prompts, which give the cache
+   back at their end, it keeps what decoding takes, not what the largest lone step took.
+2. **Snapshots made in room** (B): a step that keeps snapshots of the state lets go first of
+   what keeping them lets go of after it: the snapshot of generated tokens each one replaces,
+   and what the prefix cache's and the snapshots' limits give back with the new ones counted. In
+   a decoding step sent ahead, built on the tokens of the step before, the snapshots at block
+   ends are taken once that step's tokens have been read, so that an answer that stops just
+   before a block's end keeps the snapshot before it
+   (`an_answer_that_stops_before_a_block_end_keeps_its_snapshot_before`).
+3. **The states kept inside a piece copied where they are kept** (G; `examples/qwen35`): each
+   row's state is copied as the part of the recurrence that reaches the place kept ends, and the
+   next part reads the copies, so the copies are what that part reads; `CacheView::keep_state`
+   keeps the arrays as given.
+4. **Steps that run no model are not measured, and the pools are copied one array at a time**
+   (C): a step that runs no model, where an idle batcher makes its pools smaller, no longer sets
+   what decoding steps take; making the pools larger or smaller copies each array as it is made.
+5. **What a step kept read once its work is let go of** (S): with no step in flight, the batcher
+   waits for MLX to let go of the step's buffers and temporaries before it reads what the step
+   kept. Metal reports a command buffer complete on a thread of its own, and until then what the
+   work used counts as active: read before, a step seemed to keep what it had used and to take
+   almost nothing beyond it (a lone step of 64 MiB was measured at 320 bytes, once on CI).
+
+Answers do not change: the correctness gate gives main's answers, three of three, with 6a839bd
+and with 548b895 (`gate.json`, `gate-548b895.json`).
+
+**The prefix cache, and snapshots at prompts' ends only.** What is left above the eight
+sequences at the peak is, for the most part, the snapshots the prefix cache keeps (0.74 GiB
+within its 0.78). Its options with the changes (6a839bd), workloads 3 and 4 in a server of their
+own, five runs each:
+
+| Option | peak at 8 clients, GiB | 8 clients, tok/s | time per output token, p95, ms | turn 4, ms |
+|---|---|---:|---:|---:|
+| None (its rates not counted) | 6.62, 6.67, 6.67, 6.67, 6.67 | – | – | 123.0 |
+| `--snapshot-every off` | 6.56, 6.56, 6.56, 6.56, 6.56 | 109.0 | 45.6 | 122.8 |
+| `--prefix-cache 0.39` | 6.37, 6.37, 6.37, 6.37, 6.37 | 106.8 | 45.4 | 154.1 |
+| `--prefix-cache 0.2` | 6.37, 6.37, 6.37, 6.37, 6.37 | 106.1 | 45.8 | 369.5 |
+
+Several conversations open at once ([`conversations.py`](bench/memory/fourth/conversations.py):
+workload 4's conversations, a system text of 2048 tokens and four turns of 64 tokens in and 32
+out, taken in turns, turn 1 of every conversation, then turn 2 of every one, one request at a
+time). The turns 2 to 4 that resumed a prefix, and how much of those prompts was found cached; in
+turn 1 only the conversations after one system text can resume, 7 of 8 in every run:
+
+| Conversations | main | K+B+G+C | `--snapshot-every off` | `--prefix-cache 0.39` | `--prefix-cache 0.2` |
+|---|---|---|---|---|---|
+| 2 of their own | 6 of 6, 87 to 96 % | 6 of 6, 87 to 96 % | 6 of 6, 94 to 96 % | 0 of 6 | 0 of 6 |
+| 4 of their own | 0 of 12 | 0 of 12 | 3 of 12, 23 to 24 % | 0 of 12 | 0 of 12 |
+| 8 of their own | 0 of 24 | 0 of 24 | 0 of 24 | 0 of 24 | 0 of 24 |
+| 8 after one system text | 24 of 24, 84 to 92 % | 24 of 24, 84 to 92 % | 0 of 24 | 24 of 24, 84 to 92 % | 24 of 24, 84 to 92 % |
+
+(Eight after one system text twice for each but `--prefix-cache 0.39`, with the same counts both
+times. The time to the first token of turn 4, the median of the eight: 364 to 378 ms where the
+system text resumed, 2292 ms where it did not. Another process was busy during most of the
+conversations' runs, which changes their times and not what they found cached; their times are
+in the files and not compared here.)
+
+- A smaller prefix cache lowers the peak, 0.29 GiB at 0.39 GiB and no further at 0.2 (the eight
+  snapshots a step makes while the prompts are read are there whatever the limit), and slows
+  turn 4: 154.1 ms at 0.39 GiB and 369.5 at 0.2 against 123.0, as the snapshot after the third
+  answer no longer stays. Not a default.
+- Snapshots at the end of prompts only (`--snapshot-every off`): 0.06 GiB lower, turn 4 as fast,
+  and eight conversations after one system text no longer resume it (every turn read whole,
+  about 2 s, where it resumed the system text at every size of the prefix cache). Not a default.
+- Two conversations of their own resume every turn at the default (87 to 96 % of each prompt
+  found cached), and nothing at 0.39 or 0.2 GiB. Four or eight resume nothing at any of the
+  three, on main as with the changes: a conversation of workload 4's length keeps a snapshot
+  every 512 tokens of its prompts (50 MiB each, where the keys and values of those 512 tokens
+  are 16 MiB), and by the time its next turn comes the others' have pushed its own out. With
+  snapshots at prompts' ends only, two resume more of each prompt (94 to 96 %) and four resume
+  three turns of twelve (a quarter of each prompt): the snapshots inside the prompts take the
+  room. Which snapshots to keep for later requests, so that more conversations fit, is not tried.
+
+**Rounds.** Main (a11ec8b) and the changes together, in turns in each hold: K+B+G (2192f52) in
+round 1, K+B+G+C (6a839bd) in rounds 2 and 3, K+B+G+C+S (548b895) in rounds 4 to 6. Workloads 1 to
+4 in one server for each build, then workload 3 in a server of its own for each, the order changing
+from round to round. Five runs at each client count; the peaks are the kernel's maximum at 8
+clients in each of the five runs. Three runs' rates are not counted: in round 2 another server on
+the machine was busy during the first build's start and workload 1; in round 3, the system's
+indexing (three processes at up to 1.5 cores) during main's workloads 1 to 4, and a build of the
+next candidate during main's workload 3. Their peaks are the servers' own and are kept.
+
+Workloads 1 to 4 in one server (workload 3 after workloads 1 and 2):
+
+| Round, build (place in the hold) | peak at 8 clients, GiB | 8 clients, tok/s | time per output token, p95, ms | 4 clients, tok/s | turn 4, ms | workload 1 prefill, tok/s | workload 1 decode, tok/s | workload 2 TTFT, ms (median, p95) | MLX's cache at most, GiB |
+|---|---|---:|---:|---:|---:|---:|---:|---|---:|
+| 1, main (1st) | 7.40, 7.40, 7.40, 7.40, 7.40 | 105.3 | 48.1 | 70.9 | 123.4 | 1083 | 30.50 | 493, 587 | 0.91 |
+| 1, K+B+G (2nd) | 6.83, 6.83, 6.83, 6.83, 6.83 | 109.2 | 45.1 | 74.3 | 122.9 | 1127 | 31.23 | 505, 583 | 0.58 |
+| 2, K+B+G+C (1st) (rates not counted) | 6.83, 6.83, 6.83, 6.83, 6.83 | – | – | – | – | – | – | – | 0.41 |
+| 2, main (2nd) | 7.40, 7.40, 7.40, 7.40, 7.40 | 109.5 | 45.1 | 74.5 | 122.9 | 1122 | 31.30 | 508, 586 | 0.89 |
+| 3, main (1st) (rates not counted) | 7.26, 7.17, 7.40, 7.16, 7.16 | – | – | – | – | – | – | – | 0.88 |
+| 3, K+B+G+C (2nd) | 6.83, 6.83, 6.83, 6.82, 6.83 | 109.2 | 45.8 | 74.2 | 123.0 | 1122 | 31.25 | 514, 583 | 0.28 |
+| 4, K+B+G+C+S (1st) | 6.68, 6.78, 6.78, 6.78, 6.78 | 106.6 | 47.2 | 72.0 | 123.1 | 1071 | 30.59 | 529, 599 | 0.41 |
+| 4, main (2nd) | 7.40, 7.40, 7.40, 7.40, 7.40 | 109.0 | 45.5 | 74.2 | 122.9 | 1119 | 31.22 | 480, 581 | 0.89 |
+| 5, main (1st) | 7.40, 7.40, 7.40, 7.40, 7.40 | 105.6 | 47.7 | 71.2 | 123.6 | 1049 | 30.14 | 529, 602 | 0.90 |
+| 5, K+B+G+C+S (2nd) | 6.83, 6.82, 6.83, 6.83, 6.83 | 109.5 | 45.1 | 74.5 | 123.2 | 1127 | 31.27 | 514, 583 | 0.31 |
+| 6, K+B+G+C+S (1st) | 6.83, 6.83, 6.83, 6.83, 6.83 | 105.0 | 48.1 | 70.6 | 123.5 | 1073 | 30.35 | 527, 594 | 0.38 |
+| 6, main (2nd) | 7.40, 7.40, 7.40, 7.40, 7.40 | 109.5 | 45.1 | 74.6 | 122.9 | 1123 | 31.27 | 491, 584 | 0.89 |
+
+Workload 3 in a server of its own:
+
+| Round, build (place in the hold) | peak at 8 clients, GiB | 8 clients, tok/s | time per output token, p95, ms | 4 clients, tok/s | MLX's cache at most, GiB |
+|---|---|---:|---:|---:|---:|
+| 1, K+B+G (3rd) | 6.67, 6.67, 6.67, 6.67, 6.67 | 106.7 | 45.5 | 73.7 | 0.33 |
+| 1, main (4th) | 7.29, 7.14, 7.09, 7.09, 7.09 | 105.1 | 46.2 | 72.9 | 0.77 |
+| 2, main (3rd) | 7.19, 7.09, 7.12, 7.12, 7.09 | 107.3 | 45.1 | 74.1 | 0.83 |
+| 2, K+B+G+C (4th) | 6.56, 6.66, 6.66, 6.66, 6.66 | 105.9 | 45.8 | 73.6 | 0.30 |
+| 3, K+B+G+C (3rd) | 6.67, 6.68, 6.67, 6.63, 6.67 | 106.7 | 45.6 | 73.7 | 0.32 |
+| 3, main (4th) (rates not counted) | 7.09, 7.09, 7.09, 7.10, 7.10 | – | – | – | 0.78 |
+| 4, main (3rd) | 7.19, 7.10, 7.12, 7.10, 7.09 | 106.3 | 45.6 | 73.7 | 0.83 |
+| 4, K+B+G+C+S (4th) | 6.57, 6.66, 6.66, 6.66, 6.66 | 105.2 | 46.2 | 72.9 | 0.31 |
+| 5, K+B+G+C+S (3rd) | 6.66, 6.67, 6.66, 6.66, 6.66 | 107.0 | 45.3 | 73.9 | 0.28 |
+| 5, main (4th) | 7.29, 7.14, 7.09, 7.09, 7.09 | 105.9 | 45.8 | 73.3 | 0.78 |
+| 6, main (3rd) | 7.19, 7.09, 7.09, 7.09, 7.09 | 106.8 | 45.3 | 73.8 | 0.83 |
+| 6, K+B+G+C+S (4th) | 6.57, 6.66, 6.66, 6.66, 6.66 | 105.9 | 45.8 | 73.3 | 0.28 |
+
+The first server of a hold reads about 3 % slower at 8 clients than the second, whichever build
+it is (main 105.3 and 105.6 tok/s first, 109.0 to 109.5 second; the changes 105.0 and 106.6
+first, 109.2 to 109.5 second), and the third a little faster than the fourth; hence the order
+changing from round to round, and the rates are compared place for place.
+
+Each change alone (workload 3 in a server of its own, in one hold; main's rates in that hold are
+not given, another process was busy during its run):
+
+| Build | peak at 8 clients, GiB | 8 clients, tok/s | time per output token, p95, ms | MLX's cache at most, GiB | a decoding step at most, GiB |
+|---|---|---:|---:|---:|---:|
+| main | 7.10, 7.00, 7.00, 7.00, 7.12 | – | – | 0.77 | – |
+| K | 7.09, 7.00, 7.12, 7.00, 7.00 | 104.1 | 46.0 | 0.26 | 0.21 |
+| B | 6.84, 6.84, 6.97, 6.94, 6.94 | 104.8 | 45.8 | 0.64 | – |
+| G | 7.10, 6.86, 6.86, 6.86, 6.86 | 105.6 | 45.9 | 0.56 | – |
+| K+B+G | 6.68, 6.67, 6.67, 6.67, 6.67 | 105.6 | 45.9 | 0.25 | 0.05 |
+
+(Main measures no step by kind. K's largest decoding step, 0.21 GiB, is the step of an idle
+batcher making its pools smaller, which C no longer measures.)
+
+**What is left, and what holding eight sequences takes.** At the peak at 8 clients with the
+changes, in a server that ran workload 3 alone (from the step log, MiB): the weights 4803; the
+pools 722 (320 blocks of keys and values of 1 MiB, and the state slots, 402); the snapshots 754,
+of which 402 are the eight the step makes; what the step itself takes beyond what it keeps, 300;
+and 256 outside MLX's arrays. All but the snapshots, 6081 MiB (5.94 GiB), is what holding eight
+sequences and a step over them takes: 1.03 × the Swift server's 5.77 and 5.79, which reads one
+request at a time. The snapshots are what the prefix cache keeps for later requests, within its
+0.78 GiB, a hybrid model's state at 50 MiB a snapshot. After workloads 1 and 2 the steps that
+read prompts at 8 clients are larger (372 tokens against 240, as the steps are cut by time from
+the rates measured), and the kernel's peak is 0.30 GiB above MLX's where it is 0.25: 6.83 GiB.
+
+**Defaults changed.** No option is added and none changes its value; what the defaults do
+changes:
+
+- `--mlx-cache steps` (serve's default) sizes MLX's cache by the kind of step (K): while decoding
+  it keeps 0.05 to 0.06 GiB where it kept up to 0.77 (workload 3 alone) and 0.91 GiB (after
+  workloads 1 and 2). Alone it does not move the peak at 8 clients (7.00 to 7.12 GiB against main's
+  7.00 to 7.29), which is in a step that reads prompts, after which the cache is emptied.
+- Snapshots are made in room (B), the states kept inside a piece are copied where they are kept
+  (G, Qwen3.5), and a step that runs no model is not measured, the pools copied one array at a
+  time (C). Alone, B and G lower the peak at 8 clients to 6.84 to 6.97 and 6.86 to 7.10 GiB;
+  together with K, to 6.56 to 6.68 GiB.
+- All five (548b895), on every workload, against main in the same holds and the same places
+  (rounds 4 to 6, and rounds 1 to 3 for main's other places): the peak at 8 clients after
+  workloads 1 and 2, 6.68 to 6.83 GiB against 7.40; in a server that ran workload 3 alone, 6.57
+  to 6.67 GiB against 7.09 to 7.29; the server's peak over workloads 1 to 4, 7.15 to 7.21 GiB
+  against 7.52 to 7.56. Workload 1: prefill 1071 and 1073 tok/s first against main's 1083 and
+  1049, 1127 second against 1119 to 1123; decode 30.59 and 30.35 tok/s first against 30.50 and
+  30.14, 31.27 second against 31.22 to 31.30. Workload 3: 105.0 and 106.6 tok/s at 8 clients
+  first against 105.3 and 105.6, 109.5 second against 109.0 to 109.5; time per output token at
+  the 95th percentile 47.2 and 48.1 ms first against 48.1 and 47.7, 45.1 second against 45.1 and
+  45.5; in a server of its own, 105.2 and 105.9 tok/s fourth against 105.1 and 105.9, 107.0 third
+  against 106.3 to 107.3. Workload 4: turn 4 123.1 to 123.5 ms against 122.9 to 123.6.
+  Workload 2 (rounds 1 to 6 and three more servers each, the runs counted): the long prompts'
+  first token 23.2 to 25.3 s against 23.0 to 25.7, the median of each server; the short
+  requests' first token, the median of ten, 497 to 529 ms against 431 to 529, as fewer of them
+  start in the step after they come (short requests beside long prompts, below).
+
+**MLX's cache at a fixed limit.** Main with `--mlx-cache 0.2` and `--mlx-cache 0.39`, workloads
+1 to 4 in one server each, in one hold (one run each; main with the default ran first in that
+hold, and its rates are not counted, another process was busy during it):
+
+| Main, workloads 1 to 4 | peak at 8 clients, GiB | the server's peak, GiB | 8 clients, tok/s | time per output token, p95, ms | turn 4, ms | workload 1 prefill, tok/s | workload 1 decode, tok/s | workload 2 TTFT, ms (median, p95) |
+|---|---|---:|---:|---:|---:|---:|---:|---|
+| Default (its rates not counted) | 7.34, 7.29, 7.29, 7.29, 7.29 | 7.81 | – | – | – | – | – | – |
+| `--mlx-cache 0.2` | 7.26, 7.31, 7.31, 7.31, 7.31 | 7.35 | 108.8 | 45.4 | 123.1 | 1121 | 31.23 | 507, 596 |
+| `--mlx-cache 0.39` | 7.38, 7.38, 7.38, 7.38, 7.38 | 7.38 | 108.9 | 45.4 | 122.9 | 1116 | 31.25 | 446, 566 |
+| Default, round 1 (first in its hold) | 7.40, 7.40, 7.40, 7.40, 7.40 | 7.57 | 105.3 | 48.1 | 123.4 | 1083 | 30.50 | 493, 587 |
+| Default, round 2 (second in its hold) | 7.40, 7.40, 7.40, 7.40, 7.40 | 7.56 | 109.5 | 45.1 | 122.9 | 1122 | 31.30 | 508, 586 |
+
+Neither limit costs anything measured on workloads 1, 2 and 4, and neither lowers the peak at
+8 clients by more than 0.1 GiB: that peak is in a step that reads prompts (MLX's peak 6.95 GiB
+at either limit, as with the default), and the steps that read prompts empty the cache at their
+end. What they lower is the server's peak over its life, which is in workload 1 or 2 (a prompt
+read alone, with the cache kept from the step before): 7.35 and 7.38 GiB against 7.52 to 7.81.
+Sizing the cache by the kind of step (K) does it without a number to choose: 7.15 to 7.29 GiB
+with the changes, and the cache holds 0.05 to 0.06 GiB while decoding.
+
+**The steps beside the eight sequences.** A decoding step at 8 clients takes 48 to 57 MiB above
+what is held before and after it; a step that reads prompts beside them, 170 to 460 MiB, 720 to
+960 KiB for each token it reads. Steps that read fewer tokens are smaller: with `--step-ms 150`
+(the default 300) the prompt steps take at most 169 MiB and the peak at 8 clients is 6.50 GiB in
+all five runs, 0.16 GiB lower; and 8 clients read 100.6 tok/s, against 105.9 and 105.2 for the
+changes in the same place of rounds 2 and 4 (106.1 for main right after it): 4 to 5 % slower.
+Not a default.
+
+**Short requests beside long prompts.** In workload 2 three clients send prompts of 8192 tokens
+and a fourth sends 64 tokens for 16 more, the next once one has ended and 2 s have passed since it
+was sent. Its 16 tokens come one a step, about 280 ms a step while the long prompts are read, so
+2 s have always passed: each short request is sent at the end of a step, when the last token of
+the one before arrives. It starts in the next step if it is in before the batcher takes in new
+requests, a first token in about 260 to 290 ms; otherwise it waits for that step, 500 to 560 ms.
+Of 80 short requests (eight servers of each, the runs counted), 30 of main's came in under
+400 ms and 22 of the changes'. Workload 2 alone in one hold, with 30 short requests each sent
+1 to 3 s (at random, the same for every build) after the one before was sent, which still sends
+them at the end of a step while the long prompts are read:
+
+| Build, in the order run | short requests | first token, median, ms | mean, ms | under 200 ms | 200 to 400 | 400 to 640 | 640 or more |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Main (a11ec8b) | 30 | 411 | 405 | 6 | 9 | 14 | 1 |
+| K alone | 30 | 503 | 420 | 6 | 4 | 20 | 0 |
+| B alone | 30 | 505 | 425 | 8 | 1 | 19 | 2 |
+| G alone | 30 | 492 | 415 | 7 | 6 | 15 | 2 |
+| K+B+G (2192f52) | 30 | 506 | 433 | 8 | 2 | 16 | 4 |
+| K+B+G+C (6a839bd), another server busy during it | 30 | 512 | 447 | 5 | 5 | 18 | 2 |
+| All five (548b895) | 30 | 530 | 474 | 6 | 0 | 20 | 4 |
+| Main again, another server busy during it | 30 | 504 | 400 | 7 | 6 | 16 | 1 |
+
+K alone and B alone have fewer of them in 200 to 400 ms than main (4 and 1 against 9, and 6 in
+main's second run), G alone about as many (6), all five none. In another hold, four pairs with
+40 short requests each, sent 1 to 3 s apart at other random gaps: 5, 2, 3 and 2 with the
+changes against 8, 5 and 9 for main (one run of main not counted, another server busy during
+it). What the changes do
+differently is between handing out a step's tokens and taking in new requests: main gives back
+the snapshots over the prefix cache's limit after the step, where B gives them back before it,
+and then empties MLX's cache, which holds more where its limit is the largest step's than where
+it is the step kind's (K); so a request sent the moment a step's tokens arrive is more often in
+before main's next step. That this is the cause is not measured.
+
+Sent at any point of a step instead, each short request 0 to 0.6 s (at random) after the one
+before ended, three pairs in one hold, 40 short requests each: the first token's median 405 ms
+with the changes against 404 for main, the mean 358 against 356, the 95th percentile 605
+against 565 (the two pairs counted; main's first run not counted, another server busy during
+it, and the changes' first, 366 and 360 ms, left out with it). The long prompts' first token,
+25.0 and 24.8 s against 24.9 and 24.8. So a short request that comes at any moment waits as
+long; the one workload 2 sends at the end of a step more often waits a step longer.
+
+**The second machine: a bound in bytes on the prefix cache.** On the Apple M3 Ultra 256 GB the
+prefix cache's share of the budget, a 32nd, is 7.0 GiB. With all five changes (548b895), workloads
+1 to 4 in one server each, at that default and bounded at 2 GiB (`--prefix-cache 2`), one after
+the other in one hold (main not run there; two virtual machines of other work used about one core
+in all during it):
+
+| Prefix cache | peak at 8 clients, GiB | the server's peak, GiB | 8 clients, tok/s | time per output token, p95, ms | turn 4, ms | workload 1 prefill, tok/s | workload 1 decode, tok/s | workload 2 TTFT, ms (median, p95) | the pool, × the run's tokens | snapshots at most, GiB |
+|---|---|---:|---:|---:|---:|---:|---:|---|---:|---:|
+| A 32nd of the budget (7.0 GiB) | 9.46, 9.50, 9.65, 9.65, 9.65 | 9.76 | 176.8 | 15.9 | 136.0 | 1181 | 117.37 | 519, 598 | 2.5 | 3.14 |
+| `--prefix-cache 2` | 7.87, 7.99, 7.99, 7.99, 7.99 | 8.64 | 176.5 | 16.0 | 137.5 | 1185 | 117.15 | 516, 836 | 1.4 | 1.82 |
+
+Bounded at 2 GiB the peak at 8 clients is 1.66 GiB lower, 1.27 to 1.29 × the Swift server's 6.19
+and 6.18 GiB there (on 2026-12-09) where the default's is 1.53 to 1.56 ×: after workload 2's
+prompts of 8192 tokens the pool keeps 1.4 × the tokens of workload 3's run where it kept 2.5 ×,
+and the snapshots 1.82 GiB at most where they took 3.14. The rates are the same within 0.2 %,
+turn 4 is 1.5 ms longer, and workload 2's short requests have the same median (the 95th
+percentile, 836 ms against 598, is one request of ten). With the cache sized by the step's kind
+MLX's cache held at most 0.24 GiB there, where a lone step took up to 1.07 GiB.
+
+Sixteen conversations of workload 4's length, each with its own system text, their turns taken
+in rounds one request at a time, in a second hold: none resumes at either limit (0 of 48 turns
+after the first), and the server's counters at the end are the same: the pool's 256 blocks, 255
+of them kept for later requests, and 19 snapshots, 1.18 GiB in all, under both limits. What
+bounds them there is the pool, which is not made larger for the blocks kept for later requests
+(256 blocks hold three such conversations), not the prefix cache's share. Proposed, not made a
+default here: the prefix cache's default share bounded at 2 GiB, a 32nd of the budget below
+64 GiB as now (on the Apple M6 32 GB nothing changes); measured above with `--prefix-cache 2`
+on workloads 1 to 4 and these conversations, against the default in the same holds, not
+against main.
+
+
+**Files.** [`bench/memory/fourth/`](bench/memory/fourth/): `r<n>-<build>-w1234.json` and
+`r<n>-<build>-w3.json`, the rounds (`main` at a11ec8b, `KB2G` at 2192f52, `KB2GC` at 6a839bd,
+`KB2GCS` at 548b895);
+`sep1-<build>-w3.json`, each change alone (`K`, `B2` for B and `G` on a11ec8b, and `KB2G`);
+`caps-*.json`, MLX's cache at fixed limits and steps of 150 ms; `lead2-*-w34.json` and
+`lead2-conversations-*.json`, the prefix cache's options and the conversations open at once
+(written by `conversations.py`); `w2-<build>-w12-<n>.json`, workloads 1 and 2 in turns;
+`w2r-*.json`, `w2b-*.json` and `w2p-*.json`, workload 2 alone with its short requests sent at
+other times (each file's notes say how: two lines of the harness changed for them, the number of
+short requests and the wait before each); `m3-w1234.json`, `m3-P2-w1234.json`,
+`m3-distinct16.json` and `m3-distinct16-P2.json`, the second machine; `gate.json` and
+`gate-548b895.json`; and
+`holds.txt`, when each run ran, with Low Power Mode and the load averages at each hold's start
+and end, and the runs during which another server on the machine was busy. The step logs came
+from builds made for them and are not kept.
+
 ## Open questions
 
 - The size of a lone step by machine: the M3 Ultra reads fastest in pieces of 2048 tokens, the M6
@@ -3162,11 +3511,14 @@ the M3 Ultra (built from an export without git history): both are the same execu
   measured with it), and why workload 1's prefill drifts within a round on the M6 in some
   rounds.
 - The batcher's largest step is larger with lone steps and yield points sending ahead (0.89 GiB
-  against 0.60 to 0.69 on the M6), and MLX's cache is sized by it: about half a GiB more at
-  MLX's peak for a server that reads long prompts one at a time, not seen in the peak footprint
-  at 8 clients. Which of the two it is, whether to size the cache by the steps that are not
-  lone, and the same on the M3 Ultra, which has not run this change since main's third memory
-  pass was merged into it: not tried.
+  against 0.60 to 0.69 on the M6), and MLX's cache was sized by it. Since the [fourth
+  pass](#peak-memory-fourth-pass-what-the-steps-held-beside-the-eight-sequences) the cache is sized by the kind of step: between the steps that read prompts it
+  keeps what decoding takes, 0.05 to 0.06 GiB on the M6, and the server's peak over workloads 1
+  to 4 is 7.15 to 7.29 GiB where main's is 7.52 to 7.81. Fixed limits of 0.2 and 0.39 GiB
+  bring main's to 7.35 and 7.38 GiB and cost nothing measured on workloads 1, 2 and 4. A lone
+  step still takes up to 0.77 GiB, kept in the cache while lone steps follow one another. On the
+  M3 Ultra with the fourth pass's changes: MLX's cache held at most 0.24 GiB over workloads 1
+  to 4, where a lone step took up to 1.07 GiB (main not run in that hold).
 - Tokens per second at 8 clients between sessions: the same code read 107.5 tok/s in one session
   and 104.0 in another, mlx-lm 93.0 and 92.8; the threshold, 1.15 ×, lies between them. Within
   one later session main read 107.2, 107.0, 104.3, 103.0 and 104.3 tok/s in five runs of workload
@@ -3175,19 +3527,48 @@ the M3 Ultra (built from an export without git history): both are the same execu
   two rounds.
 - The peak of main at 8 clients takes one of two values: 7.55, 7.33, 7.30, 7.54 and 7.30 GiB in
   five runs of workload 3 in one session, with the same pools, snapshots, budget and MLX's active
-  memory in all five to 0.02 GiB. Where the other 0.24 GiB of footprint is, is not found.
+  memory in all five to 0.02 GiB. Found in the [fourth pass](#peak-memory-fourth-pass-what-the-steps-held-beside-the-eight-sequences): in some runs, with where
+  the steps cut the prompts, a step that kept snapshots inside its piece held every gated delta
+  layer's state at the place kept, for the rows that kept it, to the end of the step (about
+  0.37 GiB at 8 clients). Gone with that pass: its peaks read 6.56 to 6.68 GiB in thirty-five
+  runs of workload 3 alone.
+- With the [fourth pass](#peak-memory-fourth-pass-what-the-steps-held-beside-the-eight-sequences),
+  the kernel's peak at 8 clients is 0.30 GiB above MLX's in a server that ran workloads 1 and 2,
+  and 0.25 GiB in one that ran workload 3 alone. What the other 0.05 GiB is, is not looked into.
+- On the M6, nine tests of `tests/batcher.rs` and two of the Qwen3.5 example's batch tests fail
+  on main and with the fourth pass alike (token sequences that differ from the expected ones), and
+  pass on CI. Not looked into.
+- Workload 2 sends each short request once the one before has ended, which while the long
+  prompts are read is at the end of a step: its first token then depends on what a server does
+  between handing out a step's tokens and taking in requests. With the fourth pass's changes
+  fewer of them start in the next step, and it is 497 to 529 ms (the median of ten) against
+  main's 431 to 529; sent at any point of a step, the two match (405 and 404 ms). Whether the
+  workload should send them at random points instead is open.
 - Start-up against the Swift server: its first token came 0.85 s after its launch in the first
   session and 0.31 to 0.38 s after it in every start recorded since, serve's 0.60 to 0.66 s. Each
   is one start a run; the first session's ratio (0.77 ×) has not been seen again.
 - A step measured with the snapshots of generated tokens: 0.60 GiB at the most with the defaults
   on main where the third memory pass, without them, read 0.20 to 0.25 GiB, and MLX's cache is
-  sized by it. What in the step it is, is not looked into.
+  sized by it. Found in the [fourth pass](#peak-memory-fourth-pass-what-the-steps-held-beside-the-eight-sequences): a step that kept snapshots inside its piece
+  (above), and, after workloads 1 and 2, an idle batcher's copy of its pools made smaller,
+  measured as a decoding step; neither is measured so since. A decoding step at 8 clients takes
+  48 to 57 MiB in four servers of five with the defaults; in the fifth, 125 MiB, and 98 and 249
+  with `--prefix-cache 0.39` and `0.2`: which step that was is not looked into.
 - The prefix cache's default share (a 32nd of the budget now): workload 4 does not see the
-  difference from an eighth; what it costs a server with many conversations open is not measured.
-  The snapshots of a hybrid model can now be bounded apart from its blocks (`--snapshot-cache`);
-  what a small bound costs with several conversations open is not measured either. And whether
-  a share of the budget suits a large one (on the second machine a 32nd is 7.0 GiB, and the pool
-  held 2.5 × the run's tokens).
+  difference from an eighth. Measured in the [fourth pass](#peak-memory-fourth-pass-what-the-steps-held-beside-the-eight-sequences) with several conversations open
+  on the M6: four or eight conversations of workload 4's length, each with its own system text and
+  taken in turns, resume nothing at 0.78 GiB (the default), 0.39 or 0.2, on main too, as each
+  keeps a snapshot every 512 tokens of its prompts (50 MiB, where the keys and values of those
+  tokens are 16 MiB); eight after one system text resume it at every turn at all three. A smaller
+  share lowers the peak at 8 clients and slows turn 4 (154 and 370 ms at 0.39 and 0.2 GiB,
+  against 123). Which snapshots to keep for later requests, so that more conversations fit, is
+  not tried. Whether a share of the budget suits a large one (on the second machine a 32nd is
+  7.0 GiB, and the pool held 2.5 × the run's tokens): bounded at 2 GiB (`--prefix-cache 2`) the
+  peak at 8 clients there is 1.66 GiB lower with the same rates and turn 4, and sixteen
+  conversations of their own resume nothing at either, as the pool's 256 blocks, not the share,
+  bound them ([fourth pass](#peak-memory-fourth-pass-what-the-steps-held-beside-the-eight-sequences)).
+  A default share of a 32nd bounded at 2 GiB is proposed, not made. Keeping more blocks for later
+  requests than the pool's free ones is not tried.
 - The third memory pass on the second machine: one usable round. Why the cache sized by the
   steps does not show in the peak there. (What keys and values in 8 bits cost there at 8
   clients, 1 to 8 % in that round, read about 1 % in two later rounds, and mlx-lm's scores

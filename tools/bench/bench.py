@@ -22,7 +22,8 @@ and 95th percentiles over --runs runs):
    fourth's time to first token.
 3. Throughput: 4 and 8 clients, distinct 1024-token prompts, 256 tokens out: total output tokens
    per second and the 95th percentile of time per output token. The server's peak physical
-   footprint is taken at 8 clients.
+   footprint is taken at 8 clients: sampled every 50 ms, and the kernel's own maximum over each
+   run (`ri_interval_max_phys_footprint`), which a sample can miss.
 4. Prefix reuse: a 2048-token system text and a conversation of four turns (64 tokens of user
    text and 32 out each); the time to first token of turn 4, against the same prompt sent cold.
 5. Vision (a model with a vision tower; `--workloads 5`): one image of 640 by 480 pixels and a
@@ -322,20 +323,39 @@ def summary(values):
 
 
 class Footprint:
-    """The physical footprint of a process (`proc_pid_rusage`, `ri_phys_footprint`), sampled."""
+    """The physical footprint of a process (`proc_pid_rusage`, `ri_phys_footprint`), sampled; and
+    the kernel's own maximum of it over the same time (`ri_interval_max_phys_footprint`, started
+    again with `proc_reset_footprint_interval`), which no sample can miss. `kernel_peak` is None
+    where the system does not give it."""
 
     def __init__(self, pid):
         self.pid = pid
         self.lib = ctypes.CDLL("/usr/lib/libproc.dylib")
         self.peak = 0
+        self.kernel_peak = None
+        self.kernel = False
         self.running = False
 
-    def read(self):
-        buffer = ctypes.create_string_buffer(256)
-        # RUSAGE_INFO_V0: ri_uuid[16], then 64-bit fields; ri_phys_footprint is the eighth
-        if self.lib.proc_pid_rusage(self.pid, 0, buffer) != 0:
+    def fields(self, flavor, *indices):
+        """64-bit fields of `struct rusage_info_v<flavor>` (after `ri_uuid[16]`), by index."""
+        buffer = ctypes.create_string_buffer(512)
+        if self.lib.proc_pid_rusage(self.pid, flavor, buffer) != 0:
             return None
-        return int.from_bytes(buffer.raw[16 + 7 * 8 : 16 + 8 * 8], "little")
+        return [int.from_bytes(buffer.raw[16 + i * 8 : 16 + (i + 1) * 8], "little") for i in indices]
+
+    def read(self):
+        # RUSAGE_INFO_V0: ri_phys_footprint is the eighth field
+        value = self.fields(0, 7)
+        return value and value[0]
+
+    def interval_max(self):
+        # RUSAGE_INFO_V4: ri_interval_max_phys_footprint is the 34th field
+        value = self.fields(4, 33)
+        return value and value[0]
+
+    def reset_interval(self):
+        reset = getattr(self.lib, "proc_reset_footprint_interval", None)
+        return reset is not None and reset(self.pid) == 0
 
     def sample(self, every=0.05):
         while self.running:
@@ -346,6 +366,8 @@ class Footprint:
 
     def __enter__(self):
         self.peak = 0
+        self.kernel_peak = None
+        self.kernel = self.reset_interval()
         self.running = True
         self.thread = threading.Thread(target=self.sample, daemon=True)
         self.thread.start()
@@ -354,6 +376,8 @@ class Footprint:
     def __exit__(self, *_):
         self.running = False
         self.thread.join()
+        if self.kernel:
+            self.kernel_peak = self.interval_max()
 
 
 class Stats:
@@ -420,6 +444,10 @@ class Stats:
                     "mlx_cache_bytes",
                     "mlx_peak_bytes",
                     "step_bytes",
+                    "decode_step_bytes",
+                    "prompt_step_bytes",
+                    "lone_step_bytes",
+                    "mlx_cache_limit_bytes",
                     "prompt_token_bytes",
                     "fitted_steps",
                 )
@@ -563,12 +591,14 @@ def workload_3(port, prompts, runs, notes, footprint):
         together(port, [prompts.make(1024, next(seed)) for _ in range(clients)], 8)  # warm-up
         rates, tpots = [], []
         peak = 0
+        kernel_peaks = []
         for _ in range(runs):
             batch = [prompts.make(1024, next(seed)) for _ in range(clients)]
             if clients == 8 and footprint:
                 with footprint, Stats(port) as stats:
                     streams, wall = together(port, batch, 256)
                 peak = max(peak, footprint.peak)
+                kernel_peaks.append(footprint.kernel_peak)
                 if stats.samples:
                     out["kv"] = stats.kv(sum((s.prompt_tokens or 0) + (s.completion_tokens or 0) for s in streams))
             else:
@@ -579,6 +609,16 @@ def workload_3(port, prompts, runs, notes, footprint):
         out[f"clients_{clients}"] = {"tok_s": summary(rates), "tpot_s": summary(tpots)}
         if clients == 8:
             out["peak_footprint_bytes"] = peak
+            if any(kernel_peaks):
+                # the kernel's maximum in each run, which a sample every 50 ms can miss
+                out["kernel_peak_footprint_bytes"] = max(p for p in kernel_peaks if p)
+                out["kernel_peak_footprint_runs"] = kernel_peaks
+            if footprint:
+                # RUSAGE_INFO_V4: ri_lifetime_max_phys_footprint, the 29th field: the most since the
+                # server started, which in a server that ran this workload alone is its peak
+                lifetime = footprint.fields(4, 28)
+                if lifetime:
+                    out["lifetime_peak_footprint_bytes"] = lifetime[0]
     return out
 
 
@@ -882,6 +922,7 @@ def table(args):
         row(f"3. {c} clients, tok/s (median)", lambda r, c=c: fmt(w(r, "3")[f"clients_{c}"]["tok_s"]["median"]))
         row(f"3. {c} clients, time per output token, ms (p95)", lambda r, c=c: fmt(w(r, "3")[f"clients_{c}"]["tpot_s"]["p95"], 1e3))
     row("3. peak footprint at 8 clients, GiB", lambda r: fmt(w(r, "3")["peak_footprint_bytes"], 1 / (1 << 30), 2))
+    row("3. the kernel's peak footprint at 8 clients, GiB", lambda r: fmt(w(r, "3")["kernel_peak_footprint_bytes"], 1 / (1 << 30), 2))
     row("3. KV pool / bytes of the run's tokens", lambda r: fmt(w(r, "3")["kv"]["pool_over_tokens"], digits=2))
     row("3. KV pool / blocks holding tokens", lambda r: fmt(w(r, "3")["kv"]["pool_over_blocks_in_use"], digits=2))
     row("4. turn 4 TTFT, ms (median)", lambda r: fmt(w(r, "4")["turn4_ttft_s"]["median"], 1e3, 0))

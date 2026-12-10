@@ -32,7 +32,8 @@
 //! for instance, none are taken); `off`, the default, leaves them to `--prefix-cache`.
 //!
 //! MLX keeps the buffers of finished computations for the next ones, outside the budget: by
-//! default (`--mlx-cache steps`) at most what one of the batcher's steps has needed
+//! default (`--mlx-cache steps`) at most what one of the batcher's steps of the kind being run
+//! has needed, a decoding step's between the steps that read prompts
 //! ([`BatcherOptions::fit_mlx_cache`]; a 32nd of the budget until a step has run), `--mlx-cache`
 //! GiB of them for a fixed limit, `off` for MLX's own limit.
 //! `--fit-steps off` lets a step read its full share of prompt tokens even when the budget has
@@ -533,6 +534,8 @@ fn handle(state: &State, mut request: Request) {
                     // the largest
                     "mlx_peak_bytes": memory::peak().ok().map(|peak| peak.max(stats.mlx_peak)),
                     "step_bytes": stats.step_bytes, "prompt_token_bytes": stats.prompt_token_bytes,
+                    "decode_step_bytes": stats.decode_step_bytes, "prompt_step_bytes": stats.prompt_step_bytes,
+                    "lone_step_bytes": stats.lone_step_bytes, "mlx_cache_limit_bytes": stats.mlx_cache_limit,
                     "fitted_steps": stats.fitted,
                     // the disk tier (`--disk-cache`): its files; what was sent to it, dropped
                     // unwritten and read back; what is on its way; the worker's time sending
