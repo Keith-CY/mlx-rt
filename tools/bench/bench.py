@@ -35,6 +35,10 @@ and 95th percentiles over --runs runs):
    a `parent`; `--workloads 7`): workload 3 at 8 clients, with the clients on the base model, all
    on one adapter, on two adapters by turns, and each on an adapter of its own (as far as the
    server has that many): total output tokens per second and the time per output token.
+8. Adapters while prompts are read (`--workloads 8`): workload 7's 8 clients on the base model,
+   all on one adapter, and each on an adapter of its own, the clients starting half a second
+   apart, so that the steps that decode the first clients' tokens also read the later clients'
+   prompts: total output tokens per second, the time per output token and to the first token.
 
 `gate --images` asks about images instead of text (the vision models' gate): three pictures of
 shapes, a question each, 32 greedy tokens, compared with the first server's answers and prompt
@@ -304,6 +308,24 @@ def together(port, prompts, max_tokens, models=None):
     threads = [threading.Thread(target=s.run) for s in streams]
     start = time.perf_counter()
     for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    return streams, time.perf_counter() - start
+
+
+def staggered(port, prompts, max_tokens, models, every):
+    """The prompts as requests of their own, one every `every` seconds; `models` names the model
+    of each."""
+    streams = [Stream(port, p, max_tokens) for p in prompts]
+    for stream, model in zip(streams, models):
+        stream.model = model
+    threads = [threading.Thread(target=s.run) for s in streams]
+    start = time.perf_counter()
+    for i, t in enumerate(threads):
+        wait = start + i * every - time.perf_counter()
+        if wait > 0:
+            time.sleep(wait)
         t.start()
     for t in threads:
         t.join()
@@ -700,6 +722,37 @@ def workload_7(port, prompts, runs, notes, footprint):
     return out
 
 
+def workload_8(port, prompts, runs, notes, footprint):
+    """Workload 7's clients on the base model, on 1 adapter and on 8, starting half a second
+    apart: prompts read in the steps that decode the others."""
+    listed = json.loads(get(port, "/v1/models")[1])["data"]
+    adapters = [m["id"] for m in listed if m.get("parent")]
+    seed = iter(range(8_000_000, 9_000_000))
+    clients, every = 8, 0.5
+    out = {"adapters": adapters, "every_s": every}
+    for different in (0, 1, 8):
+        if different > len(adapters):
+            continue
+        models = [adapters[i % different] if different else None for i in range(clients)]
+        staggered(port, [prompts.make(1024, next(seed)) for _ in range(clients)], 8, models, every)  # warm-up
+        rates, tpots, ttfts = [], [], []
+        with footprint:
+            for _ in range(runs):
+                batch = [prompts.make(1024, next(seed)) for _ in range(clients)]
+                streams, wall = staggered(port, batch, 256, models, every)
+                check_lengths(streams, 256, notes)
+                rates.append(sum(s.completion_tokens or 0 for s in streams) / wall)
+                tpots += [s.tpot for s in streams]
+                ttfts += [s.ttft for s in streams]
+        out[f"adapters_{different}"] = {
+            "tok_s": summary(rates),
+            "tpot_s": summary(tpots),
+            "ttft_s": summary(ttfts),
+            "peak_footprint_bytes": footprint.peak,
+        }
+    return out
+
+
 def version_of(server, command):
     if server == "mlx-lm":
         try:
@@ -761,6 +814,8 @@ def run(args):
                 value = workload_5(server.port, prompts, args.runs, notes)
             elif w == "7":
                 value = workload_7(server.port, prompts, args.runs, notes, footprint)
+            elif w == "8":
+                value = workload_8(server.port, prompts, args.runs, notes, footprint)
             elif w == "smoke":
                 value = workload_smoke(server.port, prompts, args.runs, notes)
             else:
@@ -955,6 +1010,17 @@ def table(args):
         row(
             f"7. 8 clients on {label}, time per output token, ms (p95)",
             lambda r, key=key: fmt(w(r, "7")[key]["tpot_s"]["p95"], 1e3),
+        )
+    for different, label in ((0, "the base model"), (1, "1 adapter"), (8, "8 adapters")):
+        key = f"adapters_{different}"
+        row(f"8. 8 clients on {label}, staggered, tok/s (median)", lambda r, key=key: fmt(w(r, "8")[key]["tok_s"]["median"]))
+        row(
+            f"8. 8 clients on {label}, staggered, time per output token, ms (median)",
+            lambda r, key=key: fmt(w(r, "8")[key]["tpot_s"]["median"], 1e3),
+        )
+        row(
+            f"8. 8 clients on {label}, staggered, time to first token, ms (median)",
+            lambda r, key=key: fmt(w(r, "8")[key]["ttft_s"]["median"], 1e3, 0),
         )
     row("7. adapters' arrays, MiB", lambda r: fmt(w(r, "7")["adapter_bytes"], 1 / (1 << 20), 1))
     row("7. footprint before the workload, GiB", lambda r: fmt(w(r, "7")["footprint_bytes_before"], 1 / (1 << 30), 2))
