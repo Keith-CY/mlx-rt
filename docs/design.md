@@ -2130,8 +2130,11 @@ arguments, and writing files to memory and as `.npz`.
       decoding sequences only, by rows, less the time spent in the proposer; one curve for
       steps sent ahead and built while the step before ran, one for steps sent ahead but built
       while no step ran (after a step waited for, or after the proposer gave nothing), one for
-      steps waited for. The proposer's time is kept apart, per token of the longest proposal
-      it gave. Without that split, a draft model reading the prompts of four requests (85 ms
+      steps waited for. A step built while the one before ran is not timed when nothing is
+      built while it runs (the step after it asks for proposals): the time since the step
+      before ended is then only what was left of it, its building having been counted with
+      that one; such tails (3.7 ms where a step takes 8.4) made plain steps look cheaper than
+      they are. The proposer's time is kept apart, per token of the longest proposal it gave. Without that split, a draft model reading the prompts of four requests (85 ms
       a step) was counted as the plain step's time, which then looked so slow that proposals
       of eight sequences always looked worth it. A step of proposals is weighed against a
       plain step of as many sequences measured in the last 256 steps; without one, the step is

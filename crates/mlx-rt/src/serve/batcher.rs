@@ -1206,7 +1206,9 @@ impl Engine {
                 return Ok(Step::More);
             }
             self.settle(ahead)?;
-            self.timed(true, rows);
+            // a step built while the one before ran, when nothing is built while it runs: the
+            // time since the last step ended is what was left of it, not a step's time
+            self.timed(true, rows.filter(|_| self.built_alone));
         }
         self.install_loaded()?;
         self.give_back()?;
