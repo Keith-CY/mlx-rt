@@ -3248,10 +3248,11 @@ prompts on 0, 1, 2 and 8 adapters, round 1 (rank 16 from the table above).
   one adapter at 8 rows hardly do.
 - **Prompts at rank 64: slower than 4ae400b.** The eight prompts read at once reached their
   first token in 10.06 s on two adapters and 10.60 on eight, against 9.69 and 9.81 at 4ae400b
-  (4 and 8% more), in a run where 4ae400b's base model also read slower than usual (8.14 s
-  against 7.52; the load averages were 9.1 and 8.6 at the starts of the two servers' runs). One
-  round; the rows per adapter of the chain were measured at rank 16, where the limit of 64 was
-  chosen, and not at rank 64. At ranks 8 and 16 prompts cost what they did.
+  (4 and 8% more). 4ae400b's times are what d3dc608 read in both its rounds (9.69 to 9.70 and
+  9.81 to 9.83, below), though its base model read slower this time (8.14 s against 7.52). At
+  rank 64 each row read as a vector reads its adapter's matrices four times as long as at rank
+  16, and eight prompts on eight adapters are about 40 rows each, under the limit of 64, which
+  was chosen from the chain at rank 16 only. At ranks 8 and 16 prompts cost what they did.
 - A stream on rank 8 ended at 94 tokens of its 256, in one of the three runs of workload 7 (on
   which adapters the harness did not record then; it does now). At d3dc608 rank 8's runs gave
   every token, and the run with ranks mixed had two such streams (192 and 95 tokens): greedy

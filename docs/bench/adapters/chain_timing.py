@@ -6,6 +6,7 @@ Python package, no model: random arrays.
 
     chain_timing.py [--part ways] > chain_timing.txt
     chain_timing.py --part decode > chain_decode.txt     # and mixed, none, rows
+    chain_timing.py --part rows --rank 64 > chain_rows_64.txt
 
 A layer is `h = h + (scale * (h A) B)`, with `h` of `[rows, inputs]` in bfloat16 and the
 adapters' matrices in float32, as serve has them; the shrink and the expand are what the way
@@ -431,11 +432,10 @@ def part_none():
             del sets
 
 
-def part_rows():
-    header("rows on 1, 2 or 8 adapters, each adapter's rows together, rank 16")
+def part_rows(rank=16):
+    header(f"rows on 1, 2 or 8 adapters, each adapter's rows together, rank {rank}")
     print("| inputs | rows | adapters in the rows | rows per adapter | way | chain, ms | less the chain without, ms | per layer, us |")
     print("|---:|---:|---:|---:|---|---:|---:|---:|")
-    rank = 16
     for inputs in (4096, 12288):
         sets = stacks(lambda: Stack(LOADED, inputs, inputs, rank))
         for count in (8, 16, 32, 64, 128, 256, 512, 2048):
@@ -547,8 +547,10 @@ def part_check():
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--part", default="ways", choices=["ways", "decode", "mixed", "none", "rows", "check"])
+    parser.add_argument("--rank", type=int, default=16, help="the rank of --part rows")
     args = parser.parse_args()
-    parts = {"ways": part_ways, "decode": part_decode, "mixed": part_mixed, "none": part_none, "rows": part_rows}
+    parts = {"ways": part_ways, "decode": part_decode, "mixed": part_mixed, "none": part_none}
+    parts["rows"] = lambda: part_rows(args.rank)
     parts["check"] = part_check
     parts[args.part]()
 
