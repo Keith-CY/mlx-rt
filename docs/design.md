@@ -2313,10 +2313,10 @@ arguments, and writing files to memory and as `.npz`.
   them. `examples/serve/tests/serve.rs`: the server with a draft model and with prompt lookup
   answers as without them, on its small checkpoint, adaptive and always.
 - Done. As sketched; the numbers are in
-  [bench.md](bench.md#speculative-decoding-prompt-lookup-and-a-draft-model): Apple M3 Ultra
-  256 GB, Qwen3.5 9B in 4-bit weights, one stream and 4 and 8 clients, without proposals, with
-  prompt lookup (10 tokens) and with Qwen3.5 0.8B as the draft model (3 tokens), two rounds
-  that agree to 1 %.
+  [bench.md](bench.md#speculative-decoding-prompt-lookup-and-a-draft-model). The first version
+  (ab3ded7), which asked for proposals at every step: Apple M3 Ultra 256 GB, Qwen3.5 9B in
+  4-bit weights, one stream and 4 and 8 clients, without proposals, with prompt lookup (10
+  tokens) and with Qwen3.5 0.8B as the draft model (3 tokens), two rounds that agree to 1 %.
   - **Where the output repeats the input, prompt lookup is 3.3 times as fast.** A text of 384
     tokens to repeat: 389 and 392 tok/s against 118.5 and 117.0; every one of the 1154
     proposed tokens accepted, 11 tokens from each of 119 steps.
@@ -2349,12 +2349,10 @@ arguments, and writing files to memory and as `.npz`.
     at the four places in the stories where they could be read. A step
     with proposed tokens rounds its scores otherwise, and after the first such step the
     sequence's state carries that on.
-  - What this leaves: the mechanism holds, and pays where proposals are right. With these
-    defaults a server is slower on everything but copying, for every client, so the options
-    stay off and nothing in `examples/serve` chooses them. What would change that is in Left
-    out and not done: a number of proposed tokens that follows how many were accepted, and a
-    step with proposed tokens that costs less (the layers with a state run their recurrence
-    in one part per proposed token, to have the state after each).
+  - What that left: the mechanism held, and paid where proposals were right. With those
+    defaults a server was slower on everything but copying, for every client. What the second
+    version changed for it: a step with proposed tokens that costs what its rows cost (the
+    settling), and proposals asked for only where they are expected to pay (`adaptive`).
 
 
 ### 10. Shipping form
