@@ -12,7 +12,7 @@
 //!   (two more after a step that accepted all, one fewer after one that did not, as the
 //!   heuristic schedule of Hugging Face transformers' assisted generation does); and a back-off:
 //!   a sequence that is not asked for a while is asked again with its record as at the start,
-//!   after 8 steps, then 16, and so on up to 256 while those probes fail.
+//!   for one token, after 16 steps, then 32, and so on up to 256 while those probes fail.
 //! - [`Curve`]: the measured time of a step by its number of rows, one for steps sent ahead and
 //!   one for steps waited for, filled in as steps run. Nothing is proposed until a plain step of
 //!   as many sequences has been measured in the last [`STALE`] steps: the time of a step grows
@@ -25,9 +25,11 @@
 //!   adaptive_verification.py`, Apache-2.0) ranks every proposal slot of every request by the
 //!   chance that it and every slot before it are accepted and takes the number of slots that
 //!   gives the most expected tokens per unit of step time, from profiled step costs. The same
-//!   here, with the measured curves, against the plain step sent ahead; and no request's
-//!   expected rate of tokens may fall below [`SLACK`] of what the plain step gives it: one
-//!   request's proposals do not slow the others' tokens.
+//!   here, with the measured curves, against the plain step sent ahead: a step that asks costs a
+//!   step waited for and makes the plain step after it one too, and it must be expected to
+//!   give [`GAIN`] times the plain step's tokens per millisecond; and no request's expected rate
+//!   of tokens may fall below [`SLACK`] of what the plain step gives it: one request's proposals
+//!   do not slow the others' tokens.
 
 /// The weight of what came before against a new outcome
 const DECAY: f64 = 0.7;
@@ -37,12 +39,15 @@ const PRIOR_RATE: f64 = 0.8;
 const PRIOR_WEIGHT: f64 = 2.0;
 /// How many tokens a sequence is asked for at most at the start and after a back-off
 const FIRST_CAP: usize = 3;
-const PROBE_CAP: usize = 2;
+const PROBE_CAP: usize = 1;
 /// Steps without being asked before a sequence is asked again, at first and at most
-const QUIET: u32 = 8;
+const QUIET: u32 = 16;
 const MOST_QUIET: u32 = 256;
 /// The share of its plain rate that no request's expected rate of tokens falls below
 pub(crate) const SLACK: f64 = 0.95;
+/// How much more a step with proposals must be expected to give than a plain step, in tokens
+/// per millisecond: what it is weighed by are estimates, of a few steps each
+const GAIN: f64 = 1.05;
 /// The weight of a new measurement of a step's time
 const NEW_TIME: f64 = 0.25;
 /// Steps after which the measured time of a plain step is not used
@@ -182,8 +187,9 @@ impl Curve {
     }
 
     /// The time at `rows`: measured since step `since`, or on the line between the nearest such
-    /// measurements below and above, or beyond the last two below. With `floor`, a point below
-    /// every measured one. None when nothing tells.
+    /// measurements below and above, or beyond the last below on the steeper of the lines from
+    /// the one before it and from `floor`, a point below every measured one. None when nothing
+    /// tells.
     pub(crate) fn at(&self, rows: f64, floor: Option<(f64, f64)>, since: u64) -> Option<f64> {
         let fresh = move |r: usize| !self.ms[r].is_nan() && self.when[r] >= since;
         let below = move |from: f64| (1..self.ms.len()).rev().filter(move |&r| r as f64 <= from && fresh(r));
@@ -198,8 +204,15 @@ impl Curve {
             }
             (None, Some(r1)) => Some(self.ms[r1]),
             (Some((r0, t0)), None) => {
-                let second = lower.next().or(floor.filter(|&(r, _)| r < r0));
-                second.map(|(r1, t1)| t0 + (t0 - t1).max(0.0) * (rows - r0) / (r0 - r1))
+                // the steeper of the last two measured and the line from the floor: rows cost
+                // more each the more there are
+                let slope = |(r1, t1): (f64, f64)| (t0 - t1).max(0.0) / (r0 - r1);
+                let local = lower.next().map(slope);
+                let wide = floor.filter(|&(r, _)| r < r0).map(slope);
+                match (local, wide) {
+                    (None, None) => None,
+                    (a, b) => Some(t0 + a.unwrap_or(0.0).max(b.unwrap_or(0.0)) * (rows - r0)),
+                }
             }
             (None, None) => None,
         }
@@ -240,6 +253,11 @@ pub(crate) fn choose(sequences: usize, candidates: &[Candidate<'_>], costs: &Cos
     let b = sequences as f64;
     let plain = costs.plain(sequences)?;
     let since = costs.now.saturating_sub(STALE);
+    // a step that asks is waited for, whatever the proposer gives: from a plain step of as many
+    // sequences waited for, once one is measured; and the plain step after it is not sent ahead
+    // either, so it costs that much more again
+    let base = costs.waited.recent(sequences, since).unwrap_or(plain).max(plain);
+    let restart = base - plain;
     // every slot: the chance it is filled and accepted, the chance it is filled, its sequence
     let mut slots: Vec<(f64, f64, usize)> = Vec::new();
     for (i, (candidate, &most)) in candidates.iter().zip(&ask).enumerate() {
@@ -255,7 +273,7 @@ pub(crate) fn choose(sequences: usize, candidates: &[Candidate<'_>], costs: &Cos
     let mut extra = vec![0.0; candidates.len()];
     let mut without = sequences.max(candidates.len());
     let (mut tokens, mut rows) = (b, b);
-    let (mut best, mut taken) = (b / plain, 0);
+    let (mut best, mut taken) = (GAIN * b / plain, 0);
     for (n, &(survive, answers, i)) in slots.iter().enumerate() {
         if extra[i] == 0.0 {
             without -= 1;
@@ -263,8 +281,8 @@ pub(crate) fn choose(sequences: usize, candidates: &[Candidate<'_>], costs: &Cos
         extra[i] += survive;
         tokens += survive;
         rows += answers;
-        // unmeasured: as cheap as the plain step, so that it is tried and measured
-        let time = costs.waited.at(rows, Some((b, plain)), since).unwrap_or(plain).max(f64::MIN_POSITIVE);
+        // unmeasured: as cheap as a plain step, so that it is tried and measured
+        let time = costs.waited.at(rows, Some((b, base)), since).unwrap_or(base).max(f64::MIN_POSITIVE) + restart;
         let least = match without {
             0 => 1.0 + extra.iter().copied().fold(f64::INFINITY, f64::min),
             _ => 1.0,
@@ -317,6 +335,10 @@ mod tests {
         // in between, fewer than allowed
         let middle = ask(0.85);
         assert!(middle > 0 && middle < 10, "{middle}");
+        // a proposer that seldom gives anything, however right: a step that asks is not sent
+        // ahead, and that alone costs more than its proposals are worth
+        let seldom = Record { asked: 10.0, answered: 0.5, ..record(0.99, 10) };
+        assert_eq!(choose(1, &[Candidate { most: 10, record: &seldom }], &costs).unwrap(), vec![0]);
     }
 
     #[test]
@@ -363,7 +385,7 @@ mod tests {
         record.asked(3);
         record.checked(3, 0);
         assert!(record.rate() < 0.5);
-        for quiet in [8, 16, 32, 64, 128, 256, 256] {
+        for quiet in [16, 32, 64, 128, 256, 256] {
             for _ in 0..quiet - 1 {
                 record.passed();
                 assert!(record.rate() < 0.5);
@@ -371,15 +393,15 @@ mod tests {
             record.passed();
             // a probe: the prior again, for few tokens
             assert_eq!((record.rate(), record.cap()), (PRIOR_RATE, PROBE_CAP));
-            record.asked(2);
-            record.checked(2, 0);
+            record.asked(1);
+            record.checked(1, 0);
         }
         // a probe with something accepted: the back-off starts over
         for _ in 0..MOST_QUIET {
             record.passed();
         }
-        record.asked(2);
-        record.checked(2, 1);
+        record.asked(1);
+        record.checked(1, 1);
         assert_eq!(record.quiet, QUIET);
         // a run of full acceptances asks for more each time
         let mut record = Record::default();
