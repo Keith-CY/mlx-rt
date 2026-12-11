@@ -1,9 +1,9 @@
 //! The memory of a step with proposed tokens (speculative decoding) on the small model of the
-//! repository: beyond what MLX holds before and after it, a step in which one sequence of eight
-//! has proposed tokens takes what a plain decoding step of the eight takes and a few times that
+//! repository: beyond what MLX holds before and after it, a step in which one sequence of sixteen
+//! has proposed tokens takes what a plain decoding step of the sixteen takes and a few times that
 //! sequence's state more (the state it started from, which the settling reads again at the
 //! step's end, the state the settling makes, and buffers that the GPU's work holds until it is
-//! done); not copies of every sequence's state held to the step's end, sixteen states' bytes.
+//! done); not copies of every sequence's state held to the step's end, thirty-two states' bytes.
 //!
 //! One test in a test program of its own: MLX's counters are the process's.
 use mlx_rt::serve::{Batch, BatchSequence, PagedCache};
@@ -15,7 +15,7 @@ use qwen35::model::{Config, Model};
 
 const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/reference");
 const BLOCK: i32 = 32;
-const SEQUENCES: u32 = 8;
+const SEQUENCES: u32 = 16;
 
 fn load(file: &str) -> Result<Model> {
     let (mut arrays, mut metadata) = load_safetensors(format!("{DIR}/{file}"))?;
@@ -91,7 +91,7 @@ fn a_step_with_proposed_tokens_takes_no_copy_of_every_sequences_state() {
     // the state of one sequence over the model's gated delta layers
     let state = cache.bytes_per_slot();
     let plain: Vec<(u32, usize)> = (0..SEQUENCES).map(|slot| (slot, 1)).collect();
-    // the eight prompts, then a plain step for every layout, as the batcher runs one between
+    // the prompts, then a plain step for every layout, as the batcher runs one between
     let prompts: Vec<(u32, usize)> = (0..SEQUENCES).map(|slot| (slot, 16)).collect();
     step(&model, &mut cache, &prompts, true, 0).unwrap();
     let mut measure = |spans: &[(u32, usize)]| -> usize {
@@ -110,16 +110,16 @@ fn a_step_with_proposed_tokens_takes_no_copy_of_every_sequences_state() {
     let mut one = moved.clone();
     one[SEQUENCES as usize - 1].1 = 5;
     let one_took = measure(&one);
-    // seven with 2 proposed tokens each, for the record: twice their state and more
-    let seven: Vec<(u32, usize)> = (0..SEQUENCES).map(|slot| (slot, if slot == 0 { 1 } else { 3 })).collect();
-    let seven_took = measure(&seven);
+    // all but one with 2 proposed tokens each, for the record: twice their state and more
+    let most: Vec<(u32, usize)> = (0..SEQUENCES).map(|slot| (slot, if slot == 0 { 1 } else { 3 })).collect();
+    let most_took = measure(&most);
     eprintln!(
         "state of a sequence {state} bytes; beyond what is held before and after: plain step {plain_took}, \
-         one with proposed tokens {one_took}, seven {seven_took}"
+         one with proposed tokens {one_took}, all but one {most_took}"
     );
-    // the state of the eight held to the step's end once in the memory the step started from and
-    // once in the state joined before the settling would be sixteen states' bytes more; half of
-    // that is the bound (measured on an Apple M3 Ultra: 2 to 6 states' bytes with the settling
-    // reading its own copies, 19 before)
-    assert!(one_took < plain_took + 8 * state, "one with proposed tokens took {one_took}: {}", plain_took + 8 * state);
+    // the state of the sixteen held to the step's end once in the memory the step started from
+    // and once in the state joined before the settling would be thirty-two states' bytes more;
+    // half of that is the bound
+    let bound = plain_took + SEQUENCES as usize * state;
+    assert!(one_took < bound, "one with proposed tokens took {one_took}: {bound}");
 }
