@@ -11,7 +11,8 @@
 # The rounds were (round 1 with this script before T16X was added)
 #
 #   for w in conv8 conv8L conv16 agent common; do run.sh r1 $w T0 T16; done
-#   KEEP=1 run.sh r1 sb-c2 T0 T16; run.sh r1 startup T0 T16 T16F; run.sh r1 sb-c2 T16F; rm -r $DISK/full
+#   KEEP=1 run.sh r1 sb-c2 T0 T16; run.sh r1 startup T0 T16F; run.sh r1 sb-c2 T16F; rm -r $DISK/full
+#   run.sh r1 startup T16
 #   for w in conv8 conv8L conv16 agent; do run.sh r2 $w T16X T16 T0; done
 #   run.sh r2 common T16 T0; run.sh r2 sb-c2 T16X T16 T0
 #   for w in conv8 conv8L conv16 agent sb-c2; do run.sh r3 $w T16 T16X; done

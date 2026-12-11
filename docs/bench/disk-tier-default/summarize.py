@@ -246,8 +246,50 @@ def startup():
     table(["Disk tier", "round", "/v1/models answered, s", "first token, s", "stop, s"], rows)
 
 
+OURS = {"mlx-rt-serve", "python", "python3", "Python"}
+
+
+def others():
+    """For each run, from load-r<round>.txt: the 5 s samples, those in which another program than the
+    server and the scripts' Python took more than half a core, the most such a program took, and
+    the highest one-minute load average; and the seconds holds.txt says the run waited to start."""
+    spans, waited, pending = [], {}, None
+    for line in (HERE / "holds.txt").read_text().splitlines():
+        m = re.match(r"^\S+ (\S+) (\S+) (start|end):", line)
+        if m:
+            when, name, edge = m.groups()
+            if edge == "start":
+                spans.append([name, when, None])
+                if pending is not None:
+                    waited[name], pending = pending, None
+            elif spans and spans[-1][0] == name:
+                spans[-1][2] = when
+        m = re.match(r"^\S+ \S+ waited (\d+) s", line)
+        if m:
+            pending = int(m.group(1))
+    samples = []
+    for path in HERE.glob("load-r*.txt"):
+        for line in path.read_text().splitlines():
+            m = re.match(r"^(\d\d:\d\d:\d\d) (\S+) \S+ \S+ .*\| (.*)$", line)
+            if m:
+                busy = [float(p.split(" ", 1)[0]) for p in m.group(3).split("; ") if p.strip()
+                        and p.split(" ", 1)[1].strip() not in OURS]
+                samples.append((m.group(1), float(m.group(2)), max(busy, default=0.0)))
+    rows = []
+    for name, start, end in spans:
+        inside = [s for s in samples if end and start <= s[0] <= end]
+        if not inside:
+            continue
+        rnd, workload, setting = name_of(name)
+        rows.append([f"{workload}, {SETTINGS[setting]}", rnd[1:], str(len(inside)),
+                     str(sum(1 for s in inside if s[2] > 50)), f"{max(s[2] for s in inside):.0f}",
+                     f"{max(s[1] for s in inside):.2f}", str(waited.get(name, 0))])
+    table(["Run", "round", "samples", "another program over half a core", "its most, %CPU",
+           "load average (1 min) at most", "waited to start, s"], rows)
+
+
 if __name__ == "__main__":
-    for part in (prefix_share, siliconbench, common, startup):
+    for part in (prefix_share, siliconbench, common, startup, others):
         print(f"### {part.__name__}\n")
         try:
             part()
