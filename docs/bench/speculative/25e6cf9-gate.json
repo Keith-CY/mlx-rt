@@ -1,0 +1,168 @@
+{
+ "answers": {
+  "mlx-lm": [
+   "The sky appears blue primarily due to a phenomenon called **Rayleigh scattering**.\n\nHere is how it works:\n\n1.  **Sunlight Composition**: Sun",
+   "The tide rolls in with silver grace,\nA shifting mask upon the face\nOf endless blue and shifting gray,\nThat steals the breath from day to day",
+   "To calculate $17 \\times 23$, we can use the **distributive property** of multiplication. This method breaks down one of the numbers"
+  ],
+  "off": [
+   "The sky appears blue primarily due to a phenomenon called **Rayleigh scattering**.\n\nHere is how it works:\n\n1.  **Sunlight Composition**: Sun",
+   "The tide rolls in with silver grace,\nTo wash the shore and claim its place.\nA deep blue breath, a endless song,\nWhere drifting clouds",
+   "To calculate $17 \\times 23$, we can use the **distributive property** of multiplication. This method breaks down one of the numbers"
+  ],
+  "lookup": [
+   "The sky appears blue primarily due to a phenomenon called **Rayleigh scattering**.\n\nHere is how it works:\n\n1.  **Sunlight Composition**: Sun",
+   "The tide rolls in with silver grace,\nTo wash the shore and claim its place.\nA deep blue breath, a endless song,\nWhere drifting clouds",
+   "To calculate $17 \\times 23$, we can use the **distributive property** of multiplication. This method breaks down one of the numbers"
+  ],
+  "draft": [
+   "The sky appears blue primarily due to a phenomenon called **Rayleigh scattering**.\n\nHere is how it works:\n\n1.  **Sunlight Composition**: Sun",
+   "The tide rolls in with silver grace,\nTo wash the shore and claim its place.\nA deep blue breath, a endless song,\nWhere drifting clouds",
+   "To calculate $17 \\times 23$, we can use the **distributive property** of multiplication. This method breaks down one of the numbers"
+  ]
+ },
+ "prompt_tokens": {
+  "mlx-lm": [
+   18,
+   20,
+   27
+  ],
+  "off": [
+   18,
+   20,
+   27
+  ],
+  "lookup": [
+   18,
+   20,
+   27
+  ],
+  "draft": [
+   18,
+   20,
+   27
+  ]
+ },
+ "equal": {
+  "mlx-lm": true,
+  "off": false,
+  "lookup": false,
+  "draft": false
+ },
+ "parted": {
+  "off": [
+   null,
+   {
+    "token": 9,
+    "reference": [
+     "A",
+     -0.75
+    ],
+    "other": [
+     "To",
+     -0.75
+    ],
+    "difference": 0.0,
+    "candidates": [
+     [
+      "A",
+      -0.75
+     ],
+     [
+      "To",
+      -0.75
+     ],
+     [
+      "Across",
+      -3.375
+     ],
+     [
+      "And",
+      -3.625
+     ],
+     [
+      "Upon",
+      -3.75
+     ]
+    ]
+   },
+   null
+  ],
+  "lookup": [
+   null,
+   {
+    "token": 9,
+    "reference": [
+     "A",
+     -0.75
+    ],
+    "other": [
+     "To",
+     -0.75
+    ],
+    "difference": 0.0,
+    "candidates": [
+     [
+      "A",
+      -0.75
+     ],
+     [
+      "To",
+      -0.75
+     ],
+     [
+      "Across",
+      -3.375
+     ],
+     [
+      "And",
+      -3.625
+     ],
+     [
+      "Upon",
+      -3.75
+     ]
+    ]
+   },
+   null
+  ],
+  "draft": [
+   null,
+   {
+    "token": 9,
+    "reference": [
+     "A",
+     -0.75
+    ],
+    "other": [
+     "To",
+     -0.75
+    ],
+    "difference": 0.0,
+    "candidates": [
+     [
+      "A",
+      -0.75
+     ],
+     [
+      "To",
+      -0.75
+     ],
+     [
+      "Across",
+      -3.375
+     ],
+     [
+      "And",
+      -3.625
+     ],
+     [
+      "Upon",
+      -3.75
+     ]
+    ]
+   },
+   null
+  ]
+ }
+}

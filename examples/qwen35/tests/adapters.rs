@@ -6,9 +6,12 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use mlx_rt::lora::{Adapter, AdapterRef, AdapterSet};
-use mlx_rt::serve::{BatchHandle, Batcher, BatcherOptions, HookRow, LogitsHook, Request};
+use mlx_rt::serve::{
+    Ask, BatchHandle, BatchStats, Batcher, BatcherOptions, HookRow, LogitsHook, Proposer, Request, Speculation,
+};
 use mlx_rt::{
-    load_safetensors, weights_fingerprint, Array, Dtype, Error, Parameters, Params, QuantizationConfig, Result, Worker,
+    load_safetensors, weights_fingerprint, Array, Cx, Dtype, Error, Parameters, Params, QuantizationConfig, Result,
+    Worker,
 };
 use qwen35::model::{Config, Model};
 use qwen35::served::Served;
@@ -45,6 +48,14 @@ impl LogitsHook for Record {
 
 /// The model behind a batcher, with the adapters `names` of tests/reference/adapters loaded.
 fn serve(file: &str, names: &[&str]) -> (Worker, BatchHandle, Scores, Vec<AdapterRef>) {
+    let scores = Arc::new(Mutex::new(HashMap::new()));
+    let options = BatcherOptions { hook: Some(Box::new(Record(scores.clone()))), ..Default::default() };
+    let (worker, handle, refs) = serve_with(file, names, options);
+    (worker, handle, scores, refs)
+}
+
+/// [`serve`] with the batcher's options `options`.
+fn serve_with(file: &str, names: &[&str], options: BatcherOptions) -> (Worker, BatchHandle, Vec<AdapterRef>) {
     let worker = Worker::spawn("adapters").unwrap();
     let (path, names) = (file.to_string(), names.iter().map(|n| n.to_string()).collect::<Vec<_>>());
     let (sender, receiver) = std::sync::mpsc::channel();
@@ -60,10 +71,8 @@ fn serve(file: &str, names: &[&str]) -> (Worker, BatchHandle, Scores, Vec<Adapte
             Served::new(model, weights_fingerprint(format!("{DIR}/{path}"))?)
         })
         .unwrap();
-    let scores = Arc::new(Mutex::new(HashMap::new()));
-    let options = BatcherOptions { hook: Some(Box::new(Record(scores.clone()))), ..Default::default() };
     let handle = Batcher::spawn(&worker, model, options).unwrap();
-    (worker, handle, scores, receiver.recv().unwrap())
+    (worker, handle, receiver.recv().unwrap())
 }
 
 /// What mlx-lm got: the prompt, the tokens and the scores of each.
@@ -153,6 +162,131 @@ fn a_model_with_unused_adapters_gives_the_bits_of_one_without() {
         assert_eq!(without.len(), 6);
         for (a, b) in without.iter().zip(&with) {
             assert!(a.iter().zip(b).all(|(a, b)| a.to_bits() == b.to_bits()), "{label}");
+        }
+    }
+}
+
+/// What a proposer that knows a request's answer does with it.
+#[derive(Clone, Copy, Debug)]
+enum Pattern {
+    /// Gives it: every proposed token is accepted
+    All,
+    /// Gives it with the first token wrong: none is accepted
+    Wrong,
+    /// Gives it with one token wrong at a place that moves from call to call: every number of
+    /// accepted tokens comes up, all of them included
+    Mixed,
+}
+
+/// The answers a proposer knows, by request: requests with one prompt and different adapters
+/// get different answers.
+type Answers = Arc<Mutex<HashMap<u64, Vec<u32>>>>;
+
+/// Proposes the answers it was told.
+struct Known {
+    answers: Answers,
+    pattern: Pattern,
+    calls: usize,
+}
+
+impl Proposer for Known {
+    fn propose(&mut self, _cx: &mut Cx<'_>, asks: &[Ask<'_>]) -> Result<Vec<Vec<u32>>> {
+        let answers = self.answers.lock().unwrap();
+        let mut proposals = Vec::new();
+        for ask in asks {
+            self.calls += 1;
+            // nothing until the request's answer is told, just after it is submitted
+            let Some(answer) = answers.get(&ask.request) else {
+                proposals.push(Vec::new());
+                continue;
+            };
+            let done = ask.tokens.len() - ask.prompt;
+            let mut next: Vec<u32> = answer.iter().skip(done).take(ask.most).copied().collect();
+            let wrong = match self.pattern {
+                Pattern::All => None,
+                Pattern::Wrong => Some(0),
+                Pattern::Mixed => Some(self.calls % (ask.most + 2)),
+            };
+            if let Some(token) = wrong.and_then(|at| next.get_mut(at)) {
+                *token = (*token + 1) % 256;
+            }
+            proposals.push(next);
+        }
+        Ok(proposals)
+    }
+}
+
+/// The batcher's counters once nothing runs.
+fn settled(handle: &BatchHandle) -> BatchStats {
+    let start = std::time::Instant::now();
+    loop {
+        let stats = handle.stats();
+        if (stats.running == 0 && stats.steps > 0) || start.elapsed().as_secs() > 10 {
+            return stats;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+/// Speculative decoding with adapters: the gated delta layers' projections, attention and the
+/// MLP read a span of proposed tokens with the request's adapter at every token. Requests with
+/// the LoRA adapter, the DoRA adapter and none, on the same prompts and decoded together, with
+/// proposals always right, always wrong and mixed, get the tokens they get without proposals.
+#[test]
+fn proposed_tokens_are_read_with_the_requests_adapter() {
+    let (file, count) = ("tiny_f32.safetensors", 24);
+    let mut cases = Vec::new();
+    for prompt in ["short", "long"] {
+        for name in ["none", "lora", "dora"] {
+            cases.push((name, reference("adapters_f32.safetensors", name, prompt).0));
+        }
+    }
+    // the tokens of every case, and the batcher's counters
+    let run = |options: BatcherOptions, known: Option<(&Answers, &[Vec<u32>])>| -> (Vec<Vec<u32>>, BatchStats) {
+        let (_worker, handle, refs) = serve_with(file, &["lora", "dora"], options);
+        let threads: Vec<_> = cases
+            .iter()
+            .enumerate()
+            .map(|(i, (name, ids))| {
+                let mut request = Request::new(ids.clone(), count);
+                request.adapter = match *name {
+                    "lora" => Some(refs[0].clone()),
+                    "dora" => Some(refs[1].clone()),
+                    _ => None,
+                };
+                let told = known.map(|(answers, without)| (answers.clone(), without[i].clone()));
+                request.speculate = if told.is_some() { 4 } else { 0 };
+                let handle = handle.clone();
+                std::thread::spawn(move || {
+                    let generation = handle.submit(request).unwrap();
+                    if let Some((answers, answer)) = told {
+                        answers.lock().unwrap().insert(generation.id(), answer);
+                    }
+                    generation.map(|t| t.unwrap()).collect::<Vec<u32>>()
+                })
+            })
+            .collect();
+        let got = threads.into_iter().map(|thread| thread.join().unwrap()).collect();
+        (got, settled(&handle))
+    };
+    let (without, _) = run(BatcherOptions::default(), None);
+    // the adapters change the answers to the long prompt
+    assert_ne!(without[4], without[3]);
+    assert_ne!(without[5], without[3]);
+    for pattern in [Pattern::All, Pattern::Wrong, Pattern::Mixed] {
+        let answers: Answers = Arc::new(Mutex::new(HashMap::new()));
+        let proposer = Box::new(Known { answers: answers.clone(), pattern, calls: 0 });
+        let speculation = Speculation { proposer, max_tokens: 4, step_tokens: 64, adaptive: false };
+        let options = BatcherOptions { speculation: Some(speculation), ..Default::default() };
+        let (got, stats) = run(options, Some((&answers, &without[..])));
+        for (i, (name, _)) in cases.iter().enumerate() {
+            assert_eq!(got[i], without[i], "{pattern:?}: request {i}, adapter {name}");
+        }
+        assert!(stats.proposed > 0, "{pattern:?}: {stats:?}");
+        match pattern {
+            Pattern::All => assert_eq!(stats.accepted, stats.proposed, "{stats:?}"),
+            Pattern::Wrong => assert_eq!(stats.accepted, 0, "{stats:?}"),
+            Pattern::Mixed => assert!(stats.accepted > 0 && stats.accepted < stats.proposed, "{stats:?}"),
         }
     }
 }

@@ -22,6 +22,10 @@
 //!   read a chosen subset of their sequence's positions: attention over the positions a model
 //!   lists per query, and rows of the model's own kept in the blocks beside the keys and values
 //!   (what it picks the positions by).
+//! - [`Speculation`]: tokens proposed for a decoding sequence by a [`Proposer`] (looked up in
+//!   the sequence itself, [`PromptLookup`], or made by a smaller model), read
+//!   with its last token in one step and accepted as far as they are the tokens the model picks.
+mod adapt;
 mod batcher;
 mod blocks;
 mod budget;
@@ -30,6 +34,7 @@ mod disk;
 mod name;
 mod paged;
 mod sample;
+mod speculate;
 
 pub use batcher::{
     BatchHandle, BatchModel, BatchStats, Batcher, BatcherOptions, Finish, Generation, HookRow, LogitsHook, Media,
@@ -45,3 +50,4 @@ pub use paged::{
     supports_packed_bits as paged_supports_packed_bits, PagedKv, PagedOptions,
 };
 pub use sample::Sampling;
+pub use speculate::{Ask, PromptLookup, Proposer, Speculation};

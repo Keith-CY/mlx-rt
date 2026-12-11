@@ -157,6 +157,11 @@ pub struct Span {
     /// its tokens, in order, each between 1 and `len - 1` ([`Batch::keep_state`]). The model
     /// hands the state there to [`CacheView::keep_state`].
     pub keep: Vec<usize>,
+    /// Whether every token of the span has a row in [`Batch::sample_rows`], not its last alone:
+    /// a decoding sequence's last token followed by tokens proposed for it, each to be checked
+    /// against what the model picks at the token before it ([`Batch::sample_every`]). A model
+    /// that makes its logits from the hidden states at `sample_rows` needs to know nothing of it.
+    pub every: bool,
     /// The adapter its sequence runs with ([`AdapterRef::id`](crate::lora::AdapterRef::id)), if
     /// it has one ([`Batch::set_adapter`])
     pub adapter: Option<u32>,
@@ -165,8 +170,10 @@ pub struct Span {
 /// The tokens of one step, of several sequences, flattened into one list.
 ///
 /// Spans of one token are read through the paged attention kernel when they come before every
-/// longer span (a decoding sequence); every other span is read by gathering its blocks into a
-/// contiguous array first. The [`Batcher`](super::Batcher) puts the decoding sequences first.
+/// longer span (a decoding sequence), and so are the spans among them that sample at every token
+/// ([`Batch::sample_every`]), a row of the kernel per token; every other span is read by
+/// gathering its blocks into a contiguous array first. The [`Batcher`](super::Batcher) puts the
+/// decoding sequences first.
 #[derive(Debug)]
 pub struct Batch {
     block_size: i32,
@@ -231,6 +238,7 @@ impl Batch {
             slot,
             sample,
             keep: Vec::new(),
+            every: false,
             adapter: None,
         });
         self.tokens.extend_from_slice(tokens);
@@ -254,6 +262,22 @@ impl Batch {
         }
         s.keep = after.to_vec();
         Ok(())
+    }
+
+    /// Makes span `span` sample at every one of its tokens ([`Span::every`]): the span of a
+    /// decoding sequence that reads its last token and tokens proposed after it. An error for a
+    /// span that does not sample, or a batch whose arrays were made already.
+    pub fn sample_every(&mut self, span: usize) -> Result<()> {
+        if self.arrays.get().is_some() {
+            return Err(Error::new("a span changed in a batch whose arrays were made already"));
+        }
+        match self.spans.get_mut(span) {
+            Some(s) if s.sample => {
+                s.every = true;
+                Ok(())
+            }
+            _ => Err(Error::new(format!("span {span} of a batch of {} does not sample", self.spans.len()))),
+        }
     }
 
     /// Says which adapter span `span`'s sequence runs with: [`AdapterRef::id`] of an adapter of
@@ -336,10 +360,11 @@ impl Batch {
         &self.spans
     }
 
-    /// Whether some sequence reads more than one token: a step with a prompt in it, where yield
-    /// points between layers are worth their cost.
+    /// Whether some sequence reads a piece of its prompt (more than one token, and not the
+    /// proposed tokens of a decoding sequence, [`Span::every`]): a step with a prompt in it,
+    /// where yield points between layers are worth their cost.
     pub fn has_prompt(&self) -> bool {
-        self.spans.iter().any(|span| span.len > 1)
+        self.spans.iter().any(|span| span.len > 1 && !span.every)
     }
 
     /// The token ids as they are on the host.
@@ -357,15 +382,17 @@ impl Batch {
         Ok(&self.arrays()?.positions)
     }
 
-    /// The index in [`Batch::tokens`] of the last token of every span that samples, int32
-    /// `[sampling spans]`: the rows of the hidden states to make logits of.
+    /// The index in [`Batch::tokens`] of the last token of every span that samples, and of every
+    /// token of a span that samples at each ([`Span::every`]), int32 `[rows]` in the order of the
+    /// tokens: the rows of the hidden states to make logits of.
     pub fn sample_rows(&self) -> Result<&Array> {
         Ok(&self.arrays()?.sample_rows)
     }
 
-    /// How many spans sample.
+    /// How many rows [`Batch::sample_rows`] has: one per span that samples, and one per token of
+    /// a span that samples at each.
     pub fn samples(&self) -> usize {
-        self.spans.iter().filter(|span| span.sample).count()
+        self.spans.iter().filter(|span| span.sample).map(|span| if span.every { span.len } else { 1 }).sum()
     }
 
     fn arrays(&self) -> Result<&BatchArrays> {
@@ -373,8 +400,15 @@ impl Batch {
             return Ok(arrays);
         }
         let ids: Vec<i32> = self.tokens.iter().map(|&t| t as i32).collect();
-        let rows: Vec<i32> =
-            self.spans.iter().filter(|span| span.sample).map(|span| (span.start + span.len - 1) as i32).collect();
+        let rows: Vec<i32> = self
+            .spans
+            .iter()
+            .filter(|span| span.sample)
+            .flat_map(|span| {
+                let first = if span.every { span.start } else { span.start + span.len - 1 };
+                (first..span.start + span.len).map(|row| row as i32)
+            })
+            .collect();
         let tokens = match &self.token_array {
             Some(tokens) => tokens.clone(),
             None => Array::from_i32(&ids, &[ids.len() as i32])?,
@@ -387,9 +421,10 @@ impl Batch {
         Ok(self.arrays.get_or_init(|| arrays))
     }
 
-    /// The number of leading spans of one token.
+    /// The number of leading spans read by the paged kernel: those of one token, and those that
+    /// sample at every token.
     fn decoding(&self) -> usize {
-        self.spans.iter().take_while(|span| span.len == 1).count()
+        self.spans.iter().take_while(|span| span.len == 1 || span.every).count()
     }
 }
 
@@ -1208,7 +1243,7 @@ impl PagedCache {
         if let Some(span) = batch.spans.iter().find(|span| span.slot >= self.slots) {
             return Err(Error::new(format!("slot {} of a cache of {} slots", span.slot, self.slots)));
         }
-        Ok(CacheView { cache: self, batch, step: OnceCell::new() })
+        Ok(CacheView { cache: self, batch, step: OnceCell::new(), aside: Vec::new() })
     }
 }
 
@@ -1247,9 +1282,11 @@ struct StepArrays {
     /// The block and the offset in it of every token's position
     write_blocks: Array,
     write_offsets: Array,
-    /// How many leading spans are read by the paged kernel
+    /// How many leading spans are read by the paged kernel, and how many tokens they have: a
+    /// row of the kernel each
     decoding: usize,
-    /// Their block tables `[decoding, width]` and the positions each sees
+    decoding_rows: usize,
+    /// Their block tables `[rows, width]` and the positions each sees
     decode_tables: Option<Array>,
     decode_lengths: Option<Array>,
     longest: i32,
@@ -1263,11 +1300,26 @@ pub struct CacheView<'a> {
     cache: &'a mut PagedCache,
     batch: &'a Batch,
     step: OnceCell<StepArrays>,
+    /// What a model put aside during the step, by layer ([`CacheView::put_aside`])
+    aside: Vec<(usize, Vec<Array>)>,
 }
 
 impl CacheView<'_> {
     pub fn batch(&self) -> &Batch {
         self.batch
+    }
+
+    /// Keeps arrays of layer `layer` until the end of the step, for the model's own use later in
+    /// it: what [`BatchModel::settle_state`](super::BatchModel::settle_state) reads again once
+    /// the step's tokens are known. Replaces what was put aside for the layer before.
+    pub fn put_aside(&mut self, layer: usize, arrays: Vec<Array>) {
+        self.aside.retain(|(l, _)| *l != layer);
+        self.aside.push((layer, arrays));
+    }
+
+    /// What [`CacheView::put_aside`] kept for layer `layer` in this step.
+    pub fn aside(&self, layer: usize) -> Option<&[Array]> {
+        self.aside.iter().find(|(l, _)| *l == layer).map(|(_, arrays)| &arrays[..])
     }
 
     /// The arrays of one layer's pools, to evaluate at a yield point after it.
@@ -1290,20 +1342,26 @@ impl CacheView<'_> {
             }
         }
         let decoding = batch.decoding();
+        let decoding_rows: usize = batch.spans[..decoding].iter().map(|span| span.len).sum();
         let (mut decode_tables, mut decode_lengths, mut longest) = (None, None, 0);
         if decoding > 0 {
             let width = batch.tables[..decoding].iter().map(Vec::len).max().unwrap_or(0).max(1);
-            let mut table = vec![0i32; decoding * width];
-            let mut lengths = Vec::with_capacity(decoding);
-            for (row, (span, blocks)) in batch.spans[..decoding].iter().zip(&batch.tables).enumerate() {
-                for (i, &block) in blocks.iter().enumerate() {
-                    table[row * width + i] = block as i32;
+            let mut table = vec![0i32; decoding_rows * width];
+            let mut lengths = Vec::with_capacity(decoding_rows);
+            for (span, blocks) in batch.spans[..decoding].iter().zip(&batch.tables) {
+                // a row per token: each sees its sequence up to itself, the tokens of the span
+                // before it included, whose keys the step writes before it reads
+                for at in 0..span.len {
+                    let row = lengths.len();
+                    for (i, &block) in blocks.iter().enumerate() {
+                        table[row * width + i] = block as i32;
+                    }
+                    lengths.push(span.position + at as i32 + 1);
                 }
-                lengths.push(span.position + 1);
             }
             longest = lengths.iter().copied().max().unwrap_or(0);
-            decode_tables = Some(Array::from_i32(&table, &[decoding as i32, width as i32])?);
-            decode_lengths = Some(Array::from_i32(&lengths, &[decoding as i32])?);
+            decode_tables = Some(Array::from_i32(&table, &[decoding_rows as i32, width as i32])?);
+            decode_lengths = Some(Array::from_i32(&lengths, &[decoding_rows as i32])?);
         }
         let tables = batch
             .tables
@@ -1321,6 +1379,7 @@ impl CacheView<'_> {
             write_blocks: Array::from_i32(&blocks, &[blocks.len() as i32])?,
             write_offsets: Array::from_i32(&offsets, &[offsets.len() as i32])?,
             decoding,
+            decoding_rows,
             decode_tables,
             decode_lengths,
             longest,
@@ -1375,9 +1434,10 @@ impl CacheView<'_> {
         let mut pieces = Vec::new();
         let decoding = step.decoding;
         if decoding > 0 {
-            let decode_queries = match decoding as i32 == tokens {
+            let rows = step.decoding_rows as i32;
+            let decode_queries = match rows == tokens {
                 true => queries.clone(),
-                false => queries.range(0, ..decoding as i32)?,
+                false => queries.range(0, ..rows)?,
             };
             let reads = |pool: &Kv| match pool {
                 Kv::Plain(_) => paged::supports(head_dim),
@@ -1412,7 +1472,7 @@ impl CacheView<'_> {
                         let table = &self.batch.tables[i];
                         let ids: Vec<i32> = table.iter().map(|&b| b as i32).collect();
                         let table = Array::from_i32(&ids, &[ids.len() as i32])?;
-                        let query = decode_queries.range(0, i as i32..i as i32 + 1)?;
+                        let query = decode_queries.range(0, span.start as i32..(span.start + span.len) as i32)?;
                         let ranges = &self.batch.bidirectional[i];
                         pieces.push(gathered(key_pool, value_pool, &table, span, &query, o, window, ranges, dtype)?);
                     }
@@ -1509,7 +1569,7 @@ impl CacheView<'_> {
         if let Some(tables) = &step.decode_tables {
             if selected.read.gathers(1, width, step.longest) {
                 together = step.decoding;
-                let range = 0..together as i32;
+                let range = 0..step.decoding_rows as i32;
                 let (query, at) = (part(queries, range.clone())?, part(positions, range)?);
                 pieces.push(gathered_rows(key_pool, value_pool, tables, &at, &query, o.scale, dtype)?);
             }

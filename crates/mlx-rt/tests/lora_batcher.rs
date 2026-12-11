@@ -3,11 +3,14 @@
 //! identity for the model as it is and `1 + k` times the token with adapter `k`. The next token is
 //! the sum of the sequence's values modulo the vocabulary, so a request gets the right tokens only
 //! if every one of its positions went through its own adapter, in its step and in the cache.
-use std::time::Duration;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use mlx_rt::lora::{AdaptedLinear, Adapter, AdapterRef, AdapterSet};
 use mlx_rt::serve::{
-    Attend, Batch, BatchHandle, BatchModel, Batcher, BatcherOptions, CacheView, DiskTier, LayerCache, Request,
+    Ask, Attend, Batch, BatchHandle, BatchModel, BatchStats, Batcher, BatcherOptions, CacheView, DiskTier, LayerCache,
+    Proposer, Request, Speculation,
 };
 use mlx_rt::{Array, ChunkSize, Cx, Dtype, Linear, Owned, Result, Worker};
 
@@ -257,4 +260,144 @@ fn blocks_in_files_are_found_only_by_their_adapter() {
     assert!(disk.bytes_read() > 0);
     drop(served);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+type Answers = Arc<Mutex<HashMap<Vec<u32>, Vec<u32>>>>;
+
+/// What a proposer that knows a request's answer does with it.
+#[derive(Clone, Copy, Debug)]
+enum Pattern {
+    /// Gives it: every proposed token is accepted
+    All,
+    /// Gives it with the first token wrong: none is accepted
+    Wrong,
+    /// Cuts it at a length that moves from call to call, zero included, and one time in three
+    /// makes one token wrong
+    Mixed,
+}
+
+/// Proposes from the answers it was told, by prompt.
+struct Knows {
+    answers: Answers,
+    pattern: Pattern,
+    calls: usize,
+}
+
+impl Proposer for Knows {
+    fn propose(&mut self, _cx: &mut Cx<'_>, asks: &[Ask<'_>]) -> Result<Vec<Vec<u32>>> {
+        let answers = self.answers.lock().unwrap();
+        let mut proposals = Vec::new();
+        for ask in asks {
+            self.calls += 1;
+            let (prompt, generated) = ask.tokens.split_at(ask.prompt);
+            let Some(answer) = answers.get(prompt) else {
+                proposals.push(Vec::new());
+                continue;
+            };
+            let mut next: Vec<u32> = answer.iter().skip(generated.len()).take(ask.most).copied().collect();
+            match self.pattern {
+                Pattern::All => {}
+                Pattern::Wrong => {
+                    if let Some(first) = next.first_mut() {
+                        *first = (*first + 1) % VOCABULARY as u32;
+                    }
+                }
+                Pattern::Mixed => {
+                    next.truncate(self.calls % (next.len() + 1));
+                    if self.calls % 3 == 0 && !next.is_empty() {
+                        let at = self.calls % next.len();
+                        next[at] = (next[at] + 1) % VOCABULARY as u32;
+                    }
+                }
+            }
+            proposals.push(next);
+        }
+        Ok(proposals)
+    }
+}
+
+/// The batcher's counters once nothing runs.
+fn settled(handle: &BatchHandle) -> BatchStats {
+    let start = Instant::now();
+    loop {
+        let stats = handle.stats();
+        if stats.running == 0 || start.elapsed() > Duration::from_secs(10) {
+            return stats;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// Speculative decoding with adapters: a request's proposed tokens are read with its adapter, in
+/// the step that checks them and in the blocks they fill. Proposals always right, always wrong,
+/// and cut and wrong at moving places, for requests with adapters 1 to 3 and with none in one
+/// batcher, give the tokens of the same requests in a batcher without proposals; and the blocks
+/// that accepted proposals fill are found again only by requests with the same adapter.
+#[test]
+fn proposed_tokens_are_read_with_the_requests_adapter() {
+    let cases: Vec<(Vec<u32>, usize)> =
+        (0..12usize).map(|i| (prompt(1 + i * 4, i as u32), 10 + (i * 5) % 17)).collect();
+    // without proposals
+    let plain = start();
+    let without: Vec<Vec<u32>> = cases
+        .iter()
+        .enumerate()
+        .map(|(i, (tokens, count))| {
+            let (adapter, times) = pick(&plain, i);
+            let generation = plain.handle.submit(request(tokens, *count as u32, adapter)).unwrap();
+            let got: Vec<u32> = generation.map(|t| t.unwrap()).collect();
+            assert_eq!(got, expected(tokens, *count, times), "request {i} without proposals");
+            got
+        })
+        .collect();
+    for pattern in [Pattern::All, Pattern::Wrong, Pattern::Mixed] {
+        let answers: Answers = Arc::new(Mutex::new(HashMap::new()));
+        let proposer = Box::new(Knows { answers: answers.clone(), pattern, calls: 0 });
+        let speculation = Speculation { proposer, max_tokens: 8, step_tokens: 32, adaptive: false };
+        let served = start_with(BatcherOptions { speculation: Some(speculation), ..options() });
+        std::thread::scope(|scope| {
+            for (i, (tokens, count)) in cases.iter().enumerate() {
+                let (served, answers, without) = (&served, &answers, &without);
+                scope.spawn(move || {
+                    std::thread::sleep(Duration::from_millis(3 * i as u64));
+                    let (adapter, _) = pick(served, i);
+                    answers.lock().unwrap().insert(tokens.clone(), without[i].clone());
+                    let mut asked = request(tokens, *count as u32, adapter);
+                    asked.speculate = 6;
+                    let got: Vec<u32> = served.handle.submit(asked).unwrap().map(|t| t.unwrap()).collect();
+                    assert_eq!(got, without[i], "{pattern:?} request {i}");
+                });
+            }
+        });
+        let stats = settled(&served.handle);
+        assert!(stats.proposed > 0, "{pattern:?}: {stats:?}");
+        match pattern {
+            Pattern::All => assert_eq!(stats.accepted, stats.proposed, "{stats:?}"),
+            Pattern::Wrong => assert_eq!(stats.accepted, 0, "{stats:?}"),
+            Pattern::Mixed => assert!(stats.accepted > 0 && stats.accepted < stats.proposed, "{stats:?}"),
+        }
+        if !matches!(pattern, Pattern::All) {
+            continue;
+        }
+        // 40 tokens and 20 out with adapter 1, the out tokens accepted proposals; then its prompt
+        // and 16 of them: 56 tokens, 7 full blocks of 8, found with adapter 1 and with no other
+        let tokens = prompt(40, 7);
+        answers.lock().unwrap().insert(tokens.clone(), expected(&tokens, 20, 2));
+        let mut asked = request(&tokens, 20, Some(&served.adapters[0]));
+        asked.speculate = 6;
+        let got: Vec<u32> = served.handle.submit(asked).unwrap().map(|t| t.unwrap()).collect();
+        assert_eq!(got, expected(&tokens, 20, 2));
+        let mut longer = tokens.clone();
+        longer.extend(&got[..16]);
+        longer.extend(prompt(5, 9));
+        let run = |adapter: Option<&AdapterRef>, times: u64| {
+            let mut generation = served.handle.submit(request(&longer, 4, adapter)).unwrap();
+            let got: Vec<u32> = generation.by_ref().map(|t| t.unwrap()).collect();
+            assert_eq!(got, expected(&longer, 4, times), "{adapter:?}");
+            generation.cached().unwrap()
+        };
+        assert_eq!(run(Some(&served.adapters[1]), 3), 0);
+        assert_eq!(run(None, 1), 0);
+        assert_eq!(run(Some(&served.adapters[0]), 2), 56);
+    }
 }
