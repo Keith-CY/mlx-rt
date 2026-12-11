@@ -5295,7 +5295,7 @@ p95 is where a turn read again from its start shows.
   1 to 4's peak at 8 clients ([fourth pass](#peak-memory-fourth-pass-what-the-steps-held-beside-the-eight-sequences)).
   The budget, 222.7 GiB, bound nothing in any run.
 
-**Recommendation: keep the default at a 32nd of the budget; do not bound it at 2 GiB.** What
+**Kept: the default stays a 32nd of the budget, not bounded at 2 GiB.** What
 each choice costs on this machine:
 
 - *A 32nd (6.96 GiB), as now:* up to 5 GiB more at the peak than 2 GiB when a workload fills it,
