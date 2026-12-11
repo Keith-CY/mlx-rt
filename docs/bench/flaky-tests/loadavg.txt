@@ -1,0 +1,8 @@
+# Load averages (1, 5 and 15 minutes) between serve-after and the runs marked -load (none were recorded for the earlier runs: adapt-before, adapt-after, serve-before). The runs marked -load had a program that keeps 56 threads busy (twice the 28 cores) running beside them, started just before adapt-before-load and stopped after serve-after-load.
+13:34:01 before serve-after load average { 1.96 2.09 2.55 }
+13:35:26 after serve-after load average { 2.60 2.38 2.62 }
+13:35:32 before adapt-before-load load average { 7.60 3.42 2.99 }
+13:37:27 before adapt-after-load load average { 60.37 24.52 11.38 }
+13:37:43 before serve-before-load load average { 62.40 26.74 12.41 }
+13:41:13 before serve-after-load load average { 79.14 51.91 26.28 }
+13:42:10 end of the load runs load average { 74.49 55.51 29.37 }

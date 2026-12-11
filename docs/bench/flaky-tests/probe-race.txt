@@ -5,3 +5,4 @@
 3000 rounds of 3 threads: 0 of 9000 ports kept by another thread's child
 2000 rounds of 8 threads: 9 of 16000 ports kept by another thread's child
 2000 rounds of 16 threads: 286 of 32000 ports kept by another thread's child
+2000 rounds of 3 threads, beside 56 busy threads: 2 of 6000 ports kept by another thread's child
