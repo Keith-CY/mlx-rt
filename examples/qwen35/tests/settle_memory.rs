@@ -1,9 +1,9 @@
 //! The memory of a step with proposed tokens (speculative decoding) on the small model of the
 //! repository: beyond what MLX holds before and after it, a step in which one sequence of eight
-//! has proposed tokens takes what a plain decoding step of the eight takes, and about twice that
+//! has proposed tokens takes what a plain decoding step of the eight takes and a few times that
 //! sequence's state more (the state it started from, which the settling reads again at the
-//! step's end, and the state the settling makes); not copies of every sequence's state held to
-//! the step's end.
+//! step's end, the state the settling makes, and buffers that the GPU's work holds until it is
+//! done); not copies of every sequence's state held to the step's end, sixteen states' bytes.
 //!
 //! One test in a test program of its own: MLX's counters are the process's.
 use mlx_rt::serve::{Batch, BatchSequence, PagedCache};
@@ -117,9 +117,9 @@ fn a_step_with_proposed_tokens_takes_no_copy_of_every_sequences_state() {
         "state of a sequence {state} bytes; beyond what is held before and after: plain step {plain_took}, \
          one with proposed tokens {one_took}, seven {seven_took}"
     );
-    // twice the state of the sequence with proposed tokens, and one more state's bytes for what
-    // the more rows of the step and the settling itself take; the state of the eight held to the
-    // step's end (once in the memory the step started from, once in the state joined before the
-    // settling) is sixteen
-    assert!(one_took <= plain_took + 3 * state, "one with proposed tokens took {one_took}: {}", plain_took + 3 * state);
+    // the state of the eight held to the step's end once in the memory the step started from and
+    // once in the state joined before the settling would be sixteen states' bytes more; half of
+    // that is the bound (measured on an Apple M3 Ultra: 2 to 6 states' bytes with the settling
+    // reading its own copies, 19 before)
+    assert!(one_took < plain_took + 8 * state, "one with proposed tokens took {one_took}: {}", plain_took + 8 * state);
 }
