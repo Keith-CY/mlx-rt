@@ -181,3 +181,64 @@
       1.5 Activity Monitor
       0.8 (another program)
       0.7 launchd
+2026-12-11 09:13:02 r1-agent-P2 start: lowpowermode 0, load averages 2.13 2.09 2.36
+     88.9 top
+      5.2 WindowServer
+      5.2 loginwindow
+      3.5 (another program)
+      2.5 (another program)
+2026-12-11 09:15:43 r1-agent-P2 end: lowpowermode 0, load averages 1.61 1.89 2.23
+     16.6 launchd
+      7.1 com.apple.Safari.SafeBrowsing.Service
+      2.2 sh
+      1.1 dasd
+      0.9 Activity Monitor
+2026-12-11 09:15:43 r1-agent-P4 start: lowpowermode 0, load averages 1.61 1.89 2.23
+     10.7 launchd
+      7.1 com.apple.Safari.SafeBrowsing.Service
+      2.3 sh
+      1.2 notifyd
+      0.5 dasd
+2026-12-11 09:17:43 r1-agent-P4 end: lowpowermode 0, load averages 1.76 1.81 2.15
+     43.9 launchd
+     23.7 top
+      7.1 Activity Monitor
+      6.0 sysmond
+      2.2 sh
+2026-12-11 09:17:43 r1-agent-P7 start: lowpowermode 0, load averages 1.76 1.81 2.15
+     29.4 launchd
+     23.7 top
+      4.3 Activity Monitor
+      3.7 sysmond
+      2.1 sh
+2026-12-11 09:19:21 r1-agent-P7 end: lowpowermode 0, load averages 1.56 1.76 2.09
+      2.2 sh
+      0.9 (another program)
+      0.4 omlx-server
+      0.3 notifyd
+      0.3 node
+2026-12-11 09:19:22 r1-agent-P2D start: lowpowermode 0, load averages 1.56 1.76 2.09
+      2.1 sh
+      1.1 notifyd
+      0.9 (another program)
+      0.8 Finder
+      0.7 Finder
+    disk tier at the end: 6292700 KiB
+2026-12-11 09:21:03 r1-agent-P2D end: lowpowermode 0, load averages 2.26 1.93 2.11
+     27.1 mds
+     24.6 fseventsd
+     21.3 find
+     20.6 mds_stores
+      4.7 mdworker_shared
+2026-12-11 09:21:03 r1-agent-Poff start: lowpowermode 0, load averages 2.26 1.93 2.11
+     23.6 fseventsd
+     21.3 find
+     17.6 mds
+     14.3 mds_stores
+      4.7 mdworker_shared
+2026-12-11 09:22:41 r1-agent-Poff end: lowpowermode 0, load averages 1.78 1.88 2.07
+      5.7 (another program)
+      2.1 (another program)
+      1.9 sh
+      0.9 notifyd
+      0.7 launchd
