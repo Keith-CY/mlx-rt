@@ -5028,11 +5028,13 @@ p95 is where a turn read again from its start shows.
 - **SiliconBench's agent split** reads little from any cache in memory: of the 51 % its prompts
   share with earlier ones, most is shared with requests far back (17 requests apart at the median,
   52 at the 90th percentile, counted in its order), whose blocks the pools have given to other
-  requests by then; at concurrency 8 the default's limit was not reached (5.64 GiB of snapshots
-  at most). At concurrency 8 the
-  default and 4 GiB read 18 to 20 % of its prompt tokens from cache, 2 GiB 11 %, 2 GiB with the
-  disk tier 23 %; wall time 408 to 409 s, 442 s and 388 s. At 16: 16.0 %, 9.6 % and 5.3 %;
-  wall time 471, 505 and 531 s, TTFT avg 51, 56 and 60 s.
+  requests by then; at concurrency 8 the default's limit was not reached (5.6 to 5.7 GiB of
+  snapshots at most). At concurrency 8 the default reads 18.5 to 19.7 % of its prompt tokens
+  from cache, 4 GiB 15.6 to 18.3 %, 2 GiB 8.4 to 11.4 %, 2 GiB with the disk tier 23.0 to
+  24.5 %; wall time 406 to 408 s, 409 to 420 s, 442 to 460 s and 378 to 388 s. At 16: 16.0 to
+  20.6 %, 9.5 %, 5.3 % (one round: the second run at 2 GiB was not made) and 24.6 to 26.0 %;
+  wall time 451 to 471 s, 505 to 514 s, 531 s and 422 to 427 s; TTFT avg 48.5 to 50.7 s, 56 to
+  57 s, 60 s and 44 s.
 - **What the share costs.** When a workload fills it, the peak rises by about the share: the
   default's peak is 3.9 to 5.0 GiB above 2 GiB's (13.3 to 16.6 GiB against 9.2 to 11.8), 4 GiB's
   1.9 to 3.4 GiB below the default's. A workload that keeps less costs less: 1.66 GiB at workloads
@@ -5047,9 +5049,11 @@ each choice costs on this machine:
 - *Bounded at 2 GiB:* 3.9 to 5.0 GiB less at the peak of such workloads, for a sixth to a third
   fewer of the prompt tokens read from cache (conversations 66 % against 93 %; long ones 55 to
   61 % against 86 %; sessions 70 to 71 % against 84 to 85 %), a TTFT p95 2.1 to 5 times as long,
-  20 to 40 % less output rate, and on SiliconBench's agent split at 16, 13 % more wall time (531 s against 471).
+  20 to 40 % less output rate, and on SiliconBench's agent split 8 to 18 % more wall time (442 to 460 s
+  against 406 to 408 at 8; 531 against 451 to 471 at 16).
 - *Bounded at 4 GiB:* 1.9 to 3.4 GiB less at the peak, for 4 to 14 points of the prompt tokens
-  read from cache and a TTFT p95 1.1 to 2 times the default's; SiliconBench at 16 7 % more wall time.
+  read from cache and a TTFT p95 1.1 to 2 times the default's; SiliconBench at 16 7 to 14 % more
+  wall time.
 - *Relative to something else:* what was kept here followed the model's snapshot (50.25 MiB, the
   keys and values of 1,608 tokens), the snapshots a conversation keeps (eight for one of 1,100 to
   1,400 tokens: one every 512 prompt tokens, one at each prompt's end, one at each answer's last
@@ -5064,7 +5068,12 @@ each choice costs on this machine:
   (16 GiB by default; 6 GiB measured here). Turning it on by default is a separate decision, not
   made here.
 
-Not measured: the disk tier at its default limit of 16 GiB, or with the default share; models
+Other processes (a virtual machine, compilers, the system's indexing) used more than two cores
+during parts of seven of SiliconBench's runs (named in `holds.txt` and the load files); the two
+rounds of a setting agree within 5 % in wall time, and none is left out.
+
+Not measured: the second round of SiliconBench's split at 16 with 2 GiB (stopped before it ran);
+the disk tier at its default limit of 16 GiB, or with the default share; models
 other than Qwen3.5-9B-4bit, more than 16 clients, and any other machine; SiliconBench's agent
 split with no limit; a share sized from the sequences as above.
 
