@@ -236,7 +236,8 @@ pub struct BatcherOptions {
     /// as the last one that has a snapshot (in memory or in a file) for a model with state, and
     /// that one snapshot. The pools grow for them as they do for a running request, and no more
     /// is read than there is room for. The snapshots before it stay in their files: a later
-    /// request that shares less of the prompt reads the one it resumes from then.
+    /// request that shares less of the prompt reads the one it resumes from then. Blocks and
+    /// snapshots still on their way to the files count as in them: the read waits for their writes.
     pub disk: Option<DiskTier>,
     /// With a disk tier: the most bytes on their way to it at once, the gathered blocks and the
     /// snapshots whose files are not written yet. What a step lets go of beyond that is dropped
@@ -1707,13 +1708,16 @@ impl Engine {
 
     /// The same with what the disk tier holds too: as far as every block is in memory or in a
     /// file, or for a model with state as far as the last of those that has a snapshot, in memory
-    /// or in a file.
+    /// or in a file. A block or a snapshot on its way to the tier counts as in a file: the tier's
+    /// thread takes its jobs in the order they were sent, so a read sent now comes after its write.
     fn restorable_prefix(&self, names: &[BlockName], disk: &DiskTier) -> usize {
-        let found = names.iter().take_while(|name| self.cache.contains(name) || disk.has(name, Part::Block)).count();
+        let block = |name: &BlockName| disk.has(name, Part::Block) || self.sent_blocks.contains(name);
+        let state = |name: &BlockName| disk.has(name, Part::State) || self.sent_states.contains(name);
+        let found = names.iter().take_while(|name| self.cache.contains(name) || block(name)).count();
         match self.has_state {
             true => names[..found]
                 .iter()
-                .rposition(|name| self.snapshots.contains_key(name) || disk.has(name, Part::State))
+                .rposition(|name| self.snapshots.contains_key(name) || state(name))
                 .map_or(0, |i| i + 1),
             false => found,
         }
