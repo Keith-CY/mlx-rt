@@ -549,3 +549,28 @@
      12.8 (another program)
      11.9 mds_stores
       9.2 Finder
+2026-12-11 12:09:21 r2-sb-c16-P2D start: lowpowermode 0, load averages 2.17 2.18 2.57
+      3.7 (another program)
+      2.8 sh
+      0.6 com.apple.DriverKit-AppleBCMWLAN
+      0.4 bluetoothd
+      0.4 (another program)
+    disk tier at the end: 6295612 KiB
+2026-12-11 12:16:44 r2-sb-c16-P2D end: lowpowermode 0, load averages 2.75 2.42 2.53
+     56.7 fseventsd
+     13.7 mds_stores
+      9.3 Finder
+      7.7 Finder
+      4.6 mds
+2026-12-11 12:16:44 r2-sb-c8-P7 start: lowpowermode 0, load averages 2.75 2.42 2.53
+     58.6 fseventsd
+     12.2 mds_stores
+     10.1 Finder
+      8.0 Finder
+      3.9 mds
+2026-12-11 12:23:49 r2-sb-c8-P7 end: lowpowermode 0, load averages 1.48 1.69 2.08
+      2.3 sh
+      1.0 (another program)
+      0.5 omlx-server
+      0.4 node
+      0.4 notifyd
