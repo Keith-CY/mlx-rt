@@ -2,13 +2,13 @@
 //! shape, counts and determinism, not sense): every endpoint, streamed and not, a client that
 //! goes away in the middle of a stream, a prefix read back from the disk cache, images given to
 //! the small Gemma 4 model, adapters chosen by name, the chat template with tools against
-//! transformers' rendering, the requests of a benchmark client, the API key, and the start and the
-//! end of the process.
+//! transformers' rendering, the requests of a benchmark client, the API key, the line on standard
+//! error for an answer the server fails with, and the start and the end of the process.
 use std::io::{BufRead, BufReader, Lines, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::process::{Child, ChildStderr, Command, Stdio};
 use std::sync::mpsc::{channel, RecvTimeoutError};
-use std::sync::{PoisonError, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -21,6 +21,8 @@ const GEMMA_TEXT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/tiny-gemma4
 struct Server {
     child: Child,
     port: u16,
+    /// The lines the server wrote on its standard error after the one that says it listens
+    said: Arc<Mutex<Vec<String>>>,
 }
 
 impl Drop for Server {
@@ -47,18 +49,21 @@ fn start_model(model: &str, text: &str, extra: &[&str]) -> Server {
     );
     let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
     let (port_sender, port) = channel();
+    let said = Arc::new(Mutex::new(Vec::new()));
+    let kept = said.clone();
     std::thread::spawn(move || {
         let found = listens(&mut lines).map(|(_, port)| port);
         let _ = port_sender.send(found);
-        // the rest to the test's standard error, as when the server wrote there itself
+        // the rest to the test's standard error, as when the server wrote there itself, and kept
         for line in lines.map_while(Result::ok) {
             let _ = writeln!(std::io::stderr(), "{line}");
+            kept.lock().unwrap_or_else(PoisonError::into_inner).push(line);
         }
     });
     let start = Instant::now();
     loop {
         match port.recv_timeout(Duration::from_millis(100)) {
-            Ok(Some(port)) => return Server { child, port },
+            Ok(Some(port)) => return Server { child, port, said },
             Ok(None) | Err(RecvTimeoutError::Disconnected) => {
                 panic!("the server ended before it listened: {:?}", child.wait())
             }
@@ -730,6 +735,57 @@ fn an_api_key_is_asked_for_when_one_is_set() {
     assert_eq!(status, 200, "{body}");
 }
 
+/// The lines the server wrote on its standard error after it listened that start with `start`,
+/// once there are `count` of them (for up to 20 s: the test reads them on a thread of its own).
+fn said(server: &Server, start: &str, count: usize) -> Vec<String> {
+    let begun = Instant::now();
+    loop {
+        let all = server.said.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let lines: Vec<String> = all.into_iter().filter(|line| line.starts_with(start)).collect();
+        if lines.len() >= count {
+            return lines;
+        }
+        assert!(begun.elapsed() < Duration::from_secs(20), "{lines:?}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// An answer the server fails with is said on its standard error in one line, with the error as
+/// the batcher gave it and nothing of the prompt; a request refused for what it asks is not. The
+/// failure: a prompt that can never fit, longer than the 256 blocks of 8 positions the pools start
+/// with, in a memory budget of about a kilobyte, which the weights alone are over.
+#[test]
+fn a_failed_answer_is_said_on_standard_error() {
+    let server = start(&["--memory-budget", "0.000001", "--block-size", "8", "--fit-steps", "off"]);
+    // refused for what it asks: 400, and nothing said
+    let (status, reply) = post(&server, "/v1/completions", json!({"prompt": "", "max_tokens": 3}));
+    assert_eq!(status, 400, "{reply}");
+
+    // 2100 tokens (a byte each)
+    let prompt: String = (0..2100).map(|i| char::from(b'a' + (i * 11 % 26) as u8)).collect();
+    let ask = json!({"prompt": prompt, "max_tokens": 2, "temperature": 0, "ignore_eos": true});
+    let (status, answer) = post(&server, "/v1/completions", ask);
+    assert_eq!(status, 500, "{answer}");
+    let message = answer["error"]["message"].as_str().unwrap();
+    assert!(message.contains("does not fit"), "{answer}");
+    let lines = said(&server, "mlx-rt-serve: ", 1);
+    assert_eq!(lines, [format!("mlx-rt-serve: /v1/completions 500 (tiny): {message}")]);
+
+    // streamed: the failure comes after the status line and ends the stream with an error
+    let chat = json!({"messages": [{"role": "user", "content": prompt}], "max_tokens": 2, "stream": true});
+    let (status, text) = call(&server, "POST", "/v1/chat/completions", Some(&chat)).unwrap();
+    assert_eq!(status, 200, "{text}");
+    let error = text
+        .split("\n\n")
+        .filter_map(|event| serde_json::from_str::<Value>(event.strip_prefix("data: ")?).ok())
+        .find_map(|event| event["error"]["message"].as_str().map(str::to_string))
+        .unwrap_or_else(|| panic!("no error in {text}"));
+    let lines = said(&server, "mlx-rt-serve: ", 2);
+    assert_eq!(lines[1], format!("mlx-rt-serve: /v1/chat/completions stream (tiny): {error}"));
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(lines.iter().all(|line| !line.contains(&prompt[..26])), "{lines:?}");
+}
+
 /// The line on standard error that says the server listens, and SIGTERM: status 0, soon, also
 /// with a request running.
 #[test]
@@ -748,7 +804,7 @@ fn says_when_it_listens_and_ends_on_sigterm() {
     // the port the system picked
     assert!(port != 0 && said.starts_with(&format!("mlx-rt-serve: tiny on http://127.0.0.1:{port} (")), "{said}");
     // it listens by then: the first request is answered, with no waiting for the server
-    let server = Server { child, port };
+    let server = Server { child, port, said: Default::default() };
     let (status, body) = call(&server, "GET", "/v1/models", None).unwrap();
     assert_eq!(status, 200, "{body}");
 

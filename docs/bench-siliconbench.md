@@ -111,7 +111,8 @@ For another harness, the server is started as
 mlx-rt-serve --model {model_path} --served-model-name {model} --host 127.0.0.1 --port {port} [--api-key {key}]
 ```
 
-It writes one line to standard error when it listens (the model is loaded by then), answers
+It writes one line to standard error when it listens (the model is loaded by then) and one for
+each answer it fails with (a 5xx, or a stream ended by an error; never the prompt), answers
 `GET /health` and `GET /v1/models` (whose one id is `{model}`), and ends with status 0 on SIGTERM
 or SIGINT. The `model` of a request is not checked. `benchmark.py` sends no `Authorization`
 header, so under it the server runs without `--api-key`; with it, every endpoint but `/health`
