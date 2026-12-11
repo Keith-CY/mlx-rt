@@ -282,6 +282,13 @@ pub struct BatcherOptions {
     /// that reads it. `None` (the default): every sequence reads one token a step. See
     /// [`Speculation`] for what is promised and what a request's speculation costs the others.
     pub speculation: Option<Speculation>,
+    /// The clock by which adaptive speculation ([`Speculation::adaptive`]) times the steps and
+    /// the proposer: the time since any fixed moment. `None` (the default): the system's
+    /// monotonic clock. For tests: a clock that the model moves on by a known time at each step
+    /// makes what the adaptive rule weighs the same on every machine and in every run. Nothing
+    /// else the batcher times reads it.
+    #[doc(hidden)]
+    pub speculation_clock: Option<Arc<dyn Fn() -> Duration + Send + Sync>>,
 }
 
 impl Default for BatcherOptions {
@@ -308,6 +315,7 @@ impl Default for BatcherOptions {
             fit_mlx_cache: false,
             fit_steps: true,
             speculation: None,
+            speculation_clock: None,
         }
     }
 }
@@ -800,12 +808,30 @@ struct Engine {
     gone: Vec<u64>,
     /// What decoding steps have cost, by size ([`Speculation::adaptive`])
     costs: Costs,
-    /// When the last step ended; none after the batcher waited
-    done: Option<Instant>,
+    /// What `costs` are timed by
+    clock: Clock,
+    /// When the last step ended, by `clock`; none after the batcher waited
+    done: Option<Duration>,
     /// Whether the step sent ahead was built while no other step ran
     built_alone: bool,
     /// Milliseconds spent in the proposer since the last step ended
     proposing: f64,
+}
+
+/// The clock adaptive speculation times steps by ([`BatcherOptions::speculation_clock`]).
+struct Clock {
+    given: Option<Arc<dyn Fn() -> Duration + Send + Sync>>,
+    /// The fixed moment of the system's clock
+    start: Instant,
+}
+
+impl Clock {
+    fn now(&self) -> Duration {
+        match &self.given {
+            Some(clock) => clock(),
+            None => self.start.elapsed(),
+        }
+    }
 }
 
 /// The kinds of step MLX's cache is sized for ([`BatcherOptions::fit_mlx_cache`]), from the
@@ -1111,6 +1137,7 @@ impl Engine {
             speculation: options.speculation.filter(|s| s.max_tokens > 0 && s.step_tokens > 0),
             gone: Vec::new(),
             costs: Costs::default(),
+            clock: Clock { given: options.speculation_clock, start: Instant::now() },
             done: None,
             built_alone: true,
             proposing: 0.0,
@@ -1457,7 +1484,7 @@ impl Engine {
             }
             asking.retain(|&(_, most)| most > 0);
         }
-        let Engine { speculation, running, costs, proposing, .. } = self;
+        let Engine { speculation, running, costs, clock, proposing, .. } = self;
         let Some(speculation) = speculation.as_mut() else { return Ok(()) };
         if asking.is_empty() {
             return Ok(());
@@ -1492,9 +1519,9 @@ impl Engine {
                     Ask { request: s.id, tokens: &s.tokens, prompt: s.tokens.len() - s.generated, most }
                 })
                 .collect();
-            let start = Instant::now();
+            let start = clock.now();
             let proposals = speculation.proposer.propose(cx, &asks);
-            let ms = start.elapsed().as_secs_f64() * 1e3;
+            let ms = clock.now().saturating_sub(start).as_secs_f64() * 1e3;
             *proposing += ms;
             match proposals {
                 Ok(proposals) => {
@@ -1558,9 +1585,9 @@ impl Engine {
     /// now, of `rows` rows (sequences, for a step sent ahead): sent ahead while another step ran,
     /// sent ahead but built while none did, or waited for.
     fn timed(&mut self, ahead: bool, rows: Option<usize>) {
-        let now = Instant::now();
+        let now = self.clock.now();
         if let (Some(then), Some(rows)) = (self.done, rows) {
-            let ms = ((now - then).as_secs_f64() * 1e3 - self.proposing).max(0.0);
+            let ms = (now.saturating_sub(then).as_secs_f64() * 1e3 - self.proposing).max(0.0);
             let curve = match (ahead, self.built_alone) {
                 (true, false) => &mut self.costs.ahead,
                 (true, true) => &mut self.costs.after,

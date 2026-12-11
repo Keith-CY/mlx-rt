@@ -4,9 +4,11 @@
 //! the small Gemma 4 model, adapters chosen by name, the chat template with tools against
 //! transformers' rendering, the requests of a benchmark client, the API key, and the start and the
 //! end of the process.
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Lines, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStderr, Command, Stdio};
+use std::sync::mpsc::{channel, RecvTimeoutError};
+use std::sync::{PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -32,28 +34,75 @@ fn start(extra: &[&str]) -> Server {
     start_model(MODEL, TEXT, extra)
 }
 
+/// The server on a port the system picks when it listens (`--port 0`), read from the line that
+/// says it listens: a port picked by the test and given up before the server takes it could be
+/// taken by then.
 fn start_model(model: &str, text: &str, extra: &[&str]) -> Server {
-    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    let child = Command::new(env!("CARGO_BIN_EXE_mlx-rt-serve"))
-        .args(["--model", model, "--tokenizer", text, "--name", "tiny", "--port", &port.to_string()])
-        .args(extra)
-        .stdout(Stdio::null())
-        .spawn()
-        .unwrap();
-    let server = Server { child, port };
-    let start = Instant::now();
-    while start.elapsed() < Duration::from_secs(60) {
-        // the health check: it needs no key when the server asks for one
-        if let Ok((200, _)) = call(&server, "GET", "/health", None) {
-            return server;
+    let mut child = spawn(
+        Command::new(env!("CARGO_BIN_EXE_mlx-rt-serve"))
+            .args(["--model", model, "--tokenizer", text, "--name", "tiny", "--port", "0"])
+            .args(extra)
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped()),
+    );
+    let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
+    let (port_sender, port) = channel();
+    std::thread::spawn(move || {
+        let found = listens(&mut lines).map(|(_, port)| port);
+        let _ = port_sender.send(found);
+        // the rest to the test's standard error, as when the server wrote there itself
+        for line in lines.map_while(Result::ok) {
+            let _ = writeln!(std::io::stderr(), "{line}");
         }
-        std::thread::sleep(Duration::from_millis(100));
+    });
+    let start = Instant::now();
+    loop {
+        match port.recv_timeout(Duration::from_millis(100)) {
+            Ok(Some(port)) => return Server { child, port },
+            Ok(None) | Err(RecvTimeoutError::Disconnected) => {
+                panic!("the server ended before it listened: {:?}", child.wait())
+            }
+            Err(RecvTimeoutError::Timeout) if start.elapsed() > Duration::from_secs(60) => {
+                panic!("the server did not say that it listens")
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+        }
     }
-    panic!("the server did not start");
+}
+
+/// Reads a server's standard error up to the line that says it listens, passing every line on
+/// to the test's: that line and its port, or none if the server ended before it.
+fn listens(lines: &mut Lines<BufReader<ChildStderr>>) -> Option<(String, u16)> {
+    for line in lines.map_while(Result::ok) {
+        let _ = writeln!(std::io::stderr(), "{line}");
+        // mlx-rt-serve: <name> on http://<host>:<port> (memory budget ...
+        let address = line.strip_prefix("mlx-rt-serve: ").and_then(|rest| rest.split_once(" on http://"));
+        let port = address.and_then(|(_, address)| address.split(' ').next()?.rsplit_once(':')?.1.parse().ok());
+        if let Some(port) = port {
+            return Some((line, port));
+        }
+    }
+    None
+}
+
+/// Taken to read while a test makes a socket, and to write while it starts a process. On macOS
+/// the standard library marks a new socket or pipe to be closed in a child process with a call
+/// after the one that makes it, and a child started between the two keeps it open: a server
+/// started by one test would keep another test's socket, and a listening socket its port.
+static DESCRIPTORS: RwLock<()> = RwLock::new(());
+
+fn spawn(command: &mut Command) -> Child {
+    let _alone = DESCRIPTORS.write().unwrap_or_else(PoisonError::into_inner);
+    command.spawn().unwrap()
+}
+
+fn connect(port: u16) -> std::io::Result<TcpStream> {
+    let _shared = DESCRIPTORS.read().unwrap_or_else(PoisonError::into_inner);
+    TcpStream::connect(("127.0.0.1", port))
 }
 
 fn send(server: &Server, method: &str, path: &str, body: Option<&Value>) -> std::io::Result<TcpStream> {
-    let mut stream = TcpStream::connect(("127.0.0.1", server.port))?;
+    let mut stream = connect(server.port)?;
     stream.set_read_timeout(Some(Duration::from_secs(60)))?;
     let body = body.map(Value::to_string).unwrap_or_default();
     write!(
@@ -485,22 +534,18 @@ fn adapters_are_models_chosen_by_name() {
 fn an_adapter_that_does_not_fit_the_model_or_has_its_name_stops_the_start() {
     // one directory that is an adapter and one that is not there
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../qwen35/tests/reference/adapters/lora");
-    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    let output = Command::new(env!("CARGO_BIN_EXE_mlx-rt-serve"))
-        .args(["--model", MODEL, "--tokenizer", TEXT, "--port", &port.to_string()])
-        .args(["--lora-modules", &format!("here={dir}"), &format!("missing={dir}/none")])
-        .output()
-        .unwrap();
+    let run = |extra: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_mlx-rt-serve"));
+        command.args(["--model", MODEL, "--tokenizer", TEXT, "--port", "0"]).args(extra);
+        spawn(command.stdout(Stdio::piped()).stderr(Stdio::piped())).wait_with_output().unwrap()
+    };
+    let output = run(&["--lora-modules", &format!("here={dir}"), &format!("missing={dir}/none")]);
     assert!(!output.status.success());
     let said = String::from_utf8_lossy(&output.stderr);
     assert!(said.contains("adapter missing") && said.contains("adapters.safetensors"), "{said}");
 
     // an adapter by the name `--served-model-name` gives the model
-    let output = Command::new(env!("CARGO_BIN_EXE_mlx-rt-serve"))
-        .args(["--model", MODEL, "--tokenizer", TEXT, "--port", &port.to_string()])
-        .args(["--served-model-name", "here", "--lora-modules", &format!("here={dir}")])
-        .output()
-        .unwrap();
+    let output = run(&["--served-model-name", "here", "--lora-modules", &format!("here={dir}")]);
     assert!(!output.status.success());
     let said = String::from_utf8_lossy(&output.stderr);
     assert!(said.contains("which is the model's name"), "{said}");
@@ -510,7 +555,7 @@ const TOOLS_TEXT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/tiny-tools"
 
 /// Status, head and body of a request with a body sent as it is, and other header lines.
 fn raw(server: &Server, method: &str, path: &str, headers: &str, body: &str) -> (u16, String, String) {
-    let mut stream = TcpStream::connect(("127.0.0.1", server.port)).unwrap();
+    let mut stream = connect(server.port).unwrap();
     stream.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
     write!(
         stream,
@@ -665,17 +710,16 @@ fn says_when_it_listens_and_ends_on_sigterm() {
     extern "C" {
         fn kill(pid: i32, signal: i32) -> i32;
     }
-    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_mlx-rt-serve"))
-        .args(["--model", MODEL, "--tokenizer", TEXT, "--name", "tiny", "--host", "127.0.0.1"])
-        .args(["--port", &port.to_string()])
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+    let mut child = spawn(
+        Command::new(env!("CARGO_BIN_EXE_mlx-rt-serve"))
+            .args(["--model", MODEL, "--tokenizer", TEXT, "--name", "tiny", "--host", "127.0.0.1", "--port", "0"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped()),
+    );
     let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
-    let listening = format!("mlx-rt-serve: tiny on http://127.0.0.1:{port}");
-    assert!(lines.by_ref().any(|line| line.unwrap().starts_with(&listening)), "no line that says it listens");
+    let (said, port) = listens(&mut lines).expect("no line that says it listens");
+    // the port the system picked
+    assert!(port != 0 && said.starts_with(&format!("mlx-rt-serve: tiny on http://127.0.0.1:{port} (")), "{said}");
     // it listens by then: the first request is answered, with no waiting for the server
     let server = Server { child, port };
     let (status, _) = call(&server, "GET", "/v1/models", None).unwrap();
@@ -699,5 +743,6 @@ fn says_when_it_listens_and_ends_on_sigterm() {
     assert!(asked.elapsed() < Duration::from_secs(5), "stopping took {:?}", asked.elapsed());
     assert!(lines.any(|line| line.unwrap().contains("stopped by a signal")));
     // the port is free again
+    let _shared = DESCRIPTORS.read().unwrap_or_else(PoisonError::into_inner);
     assert!(TcpListener::bind(("127.0.0.1", port)).is_ok());
 }

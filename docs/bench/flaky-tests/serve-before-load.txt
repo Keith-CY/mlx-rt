@@ -1,0 +1,21 @@
+1 pass 15.0
+2 pass 4.3
+3 pass 2.7
+4 pass 0.8
+5 pass 3.2
+6 FAIL 60.1
+7 pass 11.8
+8 pass 9.4
+9 pass 0.8
+10 pass 8.1
+11 pass 2.1
+12 pass 1.6
+13 pass 0.8
+14 pass 0.8
+15 pass 8.3
+16 FAIL 60.1
+17 pass 8.6
+18 pass 1.0
+19 pass 8.2
+20 pass 0.8
+passed 18 failed 2

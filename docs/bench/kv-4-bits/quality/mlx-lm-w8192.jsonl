@@ -1,0 +1,52 @@
+{"program": "mlx-lm, tools/perplexity_mlx_lm.py", "mlx": "0.32.5", "mlx_lm": "0.32.2", "model": "Qwen3.5-9B-4bit", "tokens_file": "wikitext-2-raw-test.u32", "tokens": 131072, "window": 8192, "piece": 512, "windows": 16, "settings": ["plain", "kv8-g64", "kv4-g64"]}
+{"window": 0, "first_token": 0, "scored": 8191, "setting": "plain", "loss_sum": 17873.536528650744, "kl_sum": null, "same_top": null, "seconds": 8.333714164793491}
+{"window": 0, "first_token": 0, "scored": 8191, "setting": "kv8-g64", "loss_sum": 17864.59789510981, "kl_sum": 36.05292609236808, "same_top": 8073, "seconds": 8.406363040208817}
+{"window": 0, "first_token": 0, "scored": 8191, "setting": "kv4-g64", "loss_sum": 17826.713437652, "kl_sum": 174.45843793790314, "same_top": 7862, "seconds": 8.401827873662114}
+{"window": 1, "first_token": 8192, "scored": 8191, "setting": "plain", "loss_sum": 14035.860206846733, "kl_sum": null, "same_top": null, "seconds": 8.303891664370894}
+{"window": 1, "first_token": 8192, "scored": 8191, "setting": "kv8-g64", "loss_sum": 14049.020125559458, "kl_sum": 23.99489151575399, "same_top": 8077, "seconds": 8.396646000444889}
+{"window": 1, "first_token": 8192, "scored": 8191, "setting": "kv4-g64", "loss_sum": 14123.780231861074, "kl_sum": 219.26170058186432, "same_top": 7850, "seconds": 8.398989955894649}
+{"window": 2, "first_token": 16384, "scored": 8191, "setting": "plain", "loss_sum": 19606.571476174573, "kl_sum": null, "same_top": null, "seconds": 8.30784924980253}
+{"window": 2, "first_token": 16384, "scored": 8191, "setting": "kv8-g64", "loss_sum": 19592.698583485133, "kl_sum": 64.78961866380726, "same_top": 8048, "seconds": 8.402160125784576}
+{"window": 2, "first_token": 16384, "scored": 8191, "setting": "kv4-g64", "loss_sum": 19697.371750495768, "kl_sum": 335.36349382314376, "same_top": 7727, "seconds": 8.403032081201673}
+{"window": 3, "first_token": 24576, "scored": 8191, "setting": "plain", "loss_sum": 18433.29070013408, "kl_sum": null, "same_top": null, "seconds": 8.310085458680987}
+{"window": 3, "first_token": 24576, "scored": 8191, "setting": "kv8-g64", "loss_sum": 18444.02432656501, "kl_sum": 46.39287435806251, "same_top": 8073, "seconds": 8.405426209792495}
+{"window": 3, "first_token": 24576, "scored": 8191, "setting": "kv4-g64", "loss_sum": 18548.994149405076, "kl_sum": 192.91483644162258, "same_top": 7816, "seconds": 8.403631208464503}
+{"window": 4, "first_token": 32768, "scored": 8191, "setting": "plain", "loss_sum": 17390.488784012432, "kl_sum": null, "same_top": null, "seconds": 8.309546168893576}
+{"window": 4, "first_token": 32768, "scored": 8191, "setting": "kv8-g64", "loss_sum": 17388.969342387092, "kl_sum": 64.15070150455365, "same_top": 8097, "seconds": 8.404587958008051}
+{"window": 4, "first_token": 32768, "scored": 8191, "setting": "kv4-g64", "loss_sum": 17452.489870057772, "kl_sum": 305.12265179873543, "same_top": 7856, "seconds": 8.408511540852487}
+{"window": 5, "first_token": 40960, "scored": 8191, "setting": "plain", "loss_sum": 17005.36700830685, "kl_sum": null, "same_top": null, "seconds": 8.310377418063581}
+{"window": 5, "first_token": 40960, "scored": 8191, "setting": "kv8-g64", "loss_sum": 17009.714479945334, "kl_sum": 7.052162595652614, "same_top": 8092, "seconds": 8.403430504724383}
+{"window": 5, "first_token": 40960, "scored": 8191, "setting": "kv4-g64", "loss_sum": 17023.394123761005, "kl_sum": 70.4072211162887, "same_top": 7870, "seconds": 8.406780789606273}
+{"window": 6, "first_token": 49152, "scored": 8191, "setting": "plain", "loss_sum": 18559.98815843129, "kl_sum": null, "same_top": null, "seconds": 8.308785581961274}
+{"window": 6, "first_token": 49152, "scored": 8191, "setting": "kv8-g64", "loss_sum": 18560.403939419666, "kl_sum": 6.5080243669562705, "same_top": 8104, "seconds": 8.404408499598503}
+{"window": 6, "first_token": 49152, "scored": 8191, "setting": "kv4-g64", "loss_sum": 18602.92496630993, "kl_sum": 70.86216224049188, "same_top": 7871, "seconds": 8.404023456387222}
+{"window": 7, "first_token": 57344, "scored": 8191, "setting": "plain", "loss_sum": 18028.77422578958, "kl_sum": null, "same_top": null, "seconds": 8.310958749614656}
+{"window": 7, "first_token": 57344, "scored": 8191, "setting": "kv8-g64", "loss_sum": 18016.51228046322, "kl_sum": 27.143652235611498, "same_top": 8078, "seconds": 8.404584208503366}
+{"window": 7, "first_token": 57344, "scored": 8191, "setting": "kv4-g64", "loss_sum": 18051.986861541656, "kl_sum": 316.8393514721881, "same_top": 7836, "seconds": 8.404044209979475}
+{"window": 8, "first_token": 65536, "scored": 8191, "setting": "plain", "loss_sum": 16181.278493965885, "kl_sum": null, "same_top": null, "seconds": 8.306659168563783}
+{"window": 8, "first_token": 65536, "scored": 8191, "setting": "kv8-g64", "loss_sum": 16201.601339311692, "kl_sum": 63.71126004605287, "same_top": 8080, "seconds": 8.40143125038594}
+{"window": 8, "first_token": 65536, "scored": 8191, "setting": "kv4-g64", "loss_sum": 16148.281227385754, "kl_sum": 349.91231189021875, "same_top": 7861, "seconds": 8.399600001983345}
+{"window": 9, "first_token": 73728, "scored": 8191, "setting": "plain", "loss_sum": 14135.181027747563, "kl_sum": null, "same_top": null, "seconds": 8.30739850178361}
+{"window": 9, "first_token": 73728, "scored": 8191, "setting": "kv8-g64", "loss_sum": 14148.762818100136, "kl_sum": 34.28101593511831, "same_top": 8084, "seconds": 8.402114496566355}
+{"window": 9, "first_token": 73728, "scored": 8191, "setting": "kv4-g64", "loss_sum": 14261.496013295087, "kl_sum": 430.66219335352133, "same_top": 7850, "seconds": 8.403714627027512}
+{"window": 10, "first_token": 81920, "scored": 8191, "setting": "plain", "loss_sum": 19351.371650054578, "kl_sum": null, "same_top": null, "seconds": 8.30716812144965}
+{"window": 10, "first_token": 81920, "scored": 8191, "setting": "kv8-g64", "loss_sum": 19373.009798789844, "kl_sum": 14.174383391024147, "same_top": 8065, "seconds": 8.400376331992447}
+{"window": 10, "first_token": 81920, "scored": 8191, "setting": "kv4-g64", "loss_sum": 19380.997749411254, "kl_sum": 160.0804712476546, "same_top": 7825, "seconds": 8.401876831427217}
+{"window": 11, "first_token": 90112, "scored": 8191, "setting": "plain", "loss_sum": 20230.91869831279, "kl_sum": null, "same_top": null, "seconds": 8.310856209136546}
+{"window": 11, "first_token": 90112, "scored": 8191, "setting": "kv8-g64", "loss_sum": 20226.41671205801, "kl_sum": 18.071839200426947, "same_top": 8069, "seconds": 8.40281929448247}
+{"window": 11, "first_token": 90112, "scored": 8191, "setting": "kv4-g64", "loss_sum": 20363.979717567097, "kl_sum": 202.0038832328047, "same_top": 7808, "seconds": 8.404760331846774}
+{"window": 12, "first_token": 98304, "scored": 8191, "setting": "plain", "loss_sum": 18919.02242147032, "kl_sum": null, "same_top": null, "seconds": 8.310959628783166}
+{"window": 12, "first_token": 98304, "scored": 8191, "setting": "kv8-g64", "loss_sum": 18954.39766864148, "kl_sum": 51.027409724871475, "same_top": 8071, "seconds": 8.40392978861928}
+{"window": 12, "first_token": 98304, "scored": 8191, "setting": "kv4-g64", "loss_sum": 18766.003748323314, "kl_sum": 366.5447145003055, "same_top": 7804, "seconds": 8.40482066385448}
+{"window": 13, "first_token": 106496, "scored": 8191, "setting": "plain", "loss_sum": 14366.532355991581, "kl_sum": null, "same_top": null, "seconds": 8.311111626215279}
+{"window": 13, "first_token": 106496, "scored": 8191, "setting": "kv8-g64", "loss_sum": 14364.722866353606, "kl_sum": 9.429013141598144, "same_top": 8083, "seconds": 8.40722983609885}
+{"window": 13, "first_token": 106496, "scored": 8191, "setting": "kv4-g64", "loss_sum": 14386.280516835717, "kl_sum": 136.6476839054606, "same_top": 7899, "seconds": 8.403482913039625}
+{"window": 14, "first_token": 114688, "scored": 8191, "setting": "plain", "loss_sum": 15225.618728321162, "kl_sum": null, "same_top": null, "seconds": 8.310718668624759}
+{"window": 14, "first_token": 114688, "scored": 8191, "setting": "kv8-g64", "loss_sum": 15240.20507447009, "kl_sum": 39.867097992571175, "same_top": 8060, "seconds": 8.403551459312439}
+{"window": 14, "first_token": 114688, "scored": 8191, "setting": "kv4-g64", "loss_sum": 15142.202412413506, "kl_sum": 356.2580998796551, "same_top": 7849, "seconds": 8.406875292770565}
+{"window": 15, "first_token": 122880, "scored": 8191, "setting": "plain", "loss_sum": 19005.04642996493, "kl_sum": null, "same_top": null, "seconds": 8.309672539122403}
+{"window": 15, "first_token": 122880, "scored": 8191, "setting": "kv8-g64", "loss_sum": 19000.28808630389, "kl_sum": 16.331766703989956, "same_top": 8077, "seconds": 8.4023712053895}
+{"window": 15, "first_token": 122880, "scored": 8191, "setting": "kv4-g64", "loss_sum": 19054.5539813923, "kl_sum": 150.98780526403596, "same_top": 7858, "seconds": 8.403107413090765}
+{"summary": true, "setting": "plain", "keys": "plain", "values": "plain", "window": 8192, "piece": 512, "windows": 16, "scored": 131056, "mean_loss": 2.1238924344873573, "perplexity": 8.36362908925546, "perplexity_se": 0.06400431392617545, "seconds": 132.96975291986018, "tokens_per_second": 985.6076071600014}
+{"summary": true, "setting": "kv8-g64", "keys": {"bits": 8, "group_size": 64}, "values": {"bits": 8, "group_size": 64}, "window": 8192, "piece": 512, "windows": 16, "scored": 131056, "mean_loss": 2.124552445801516, "perplexity": 8.369151001143505, "perplexity_se": 0.0640739942224745, "seconds": 134.45143020991236, "tokens_per_second": 974.7460461773353, "delta_mean_loss": 0.000660011314158713, "delta_mean_loss_se": 0.0003548056141463865, "delta_perplexity": 0.0055219118880458495, "delta_perplexity_percent": 0.06602291695527729, "mean_kl": 0.003990497477936294, "median_kl": 0.00045456926454789937, "p99_kl": 0.008774162270128727, "max_kl": 19.49211883544922, "same_top": 0.9860746551092663}
+{"summary": true, "setting": "kv4-g64", "keys": {"bits": 4, "group_size": 64}, "values": {"bits": 4, "group_size": 64}, "window": 8192, "piece": 512, "windows": 16, "scored": 131056, "mean_loss": 2.1275748592793025, "perplexity": 8.394484300494751, "perplexity_se": 0.06420713177474566, "seconds": 134.45907919108868, "tokens_per_second": 974.6905957443578, "delta_mean_loss": 0.003682424791945663, "delta_mean_loss_se": 0.0010474183988719522, "delta_perplexity": 0.03085521123929169, "delta_perplexity_percent": 0.3689213248221579, "mean_kl": 0.029287686322533073, "median_kl": 0.003697490319609642, "p99_kl": 0.13909144699573517, "max_kl": 25.925445556640625, "same_top": 0.9571633500183128}

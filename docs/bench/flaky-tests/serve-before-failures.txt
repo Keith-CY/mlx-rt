@@ -1,0 +1,28 @@
+8: test says_when_it_listens_and_ends_on_sigterm ... FAILED
+8: thread 'says_when_it_listens_and_ends_on_sigterm' (285212986) panicked at examples/serve/tests/serve.rs:678:5:
+8: no line that says it listens
+13: mlx-rt-serve: listening: Address already in use (os error 48)
+13: test the_chat_template_is_rendered_as_transformers_renders_it ... FAILED
+13: thread 'the_chat_template_is_rendered_as_transformers_renders_it' (285216723) panicked at examples/serve/tests/serve.rs:52:5:
+13: the server did not start
+15: mlx-rt-serve: listening: Address already in use (os error 48)
+15: test an_api_key_is_asked_for_when_one_is_set ... FAILED
+15: thread 'an_api_key_is_asked_for_when_one_is_set' (285221516) panicked at examples/serve/tests/serve.rs:52:5:
+15: the server did not start
+17: mlx-rt-serve: listening: Address already in use (os error 48)
+17: test says_when_it_listens_and_ends_on_sigterm ... FAILED
+17: test a_prefix_that_left_memory_comes_back_from_the_disk_cache ... FAILED
+17: thread 'says_when_it_listens_and_ends_on_sigterm' (285226247) panicked at examples/serve/tests/serve.rs:678:5:
+17: no line that says it listens
+17: thread 'a_prefix_that_left_memory_comes_back_from_the_disk_cache' (285226239) panicked at examples/serve/tests/serve.rs:52:5:
+17: the server did not start
+23: test says_when_it_listens_and_ends_on_sigterm ... FAILED
+23: mlx-rt-serve: listening: Address already in use (os error 48)
+23: test images_go_to_the_vision_tower ... FAILED
+23: thread 'says_when_it_listens_and_ends_on_sigterm' (285233371) panicked at examples/serve/tests/serve.rs:678:5:
+23: no line that says it listens
+23: thread 'images_go_to_the_vision_tower' (285233369) panicked at examples/serve/tests/serve.rs:52:5:
+23: the server did not start
+27: test says_when_it_listens_and_ends_on_sigterm ... FAILED
+27: thread 'says_when_it_listens_and_ends_on_sigterm' (285238978) panicked at examples/serve/tests/serve.rs:678:5:
+27: no line that says it listens

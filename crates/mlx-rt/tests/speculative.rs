@@ -7,7 +7,7 @@
 //! the state after the last token that was accepted). The proposers here know the answer and
 //! give it whole, wrong from the first token, or cut and wrong at random places.
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -39,8 +39,11 @@ struct Toy {
     /// The most tokens a step without a prompt read beyond one per sequence
     extra: Arc<AtomicUsize>,
     /// A step that takes this long and this much more for each of its rows, as a large model's
-    /// does (reading the weights, then each row's products), whatever the machine
-    delay: Option<(Duration, Duration)>,
+    /// does (reading the weights, then each row's products), on a clock that only the model's
+    /// steps move on, in nanoseconds: the clock the batcher times steps by
+    /// ([`BatcherOptions::speculation_clock`]), so that what they take is the same on every
+    /// machine and in every run
+    delay: Option<(Duration, Duration, Arc<AtomicU64>)>,
 }
 
 impl Toy {
@@ -94,8 +97,8 @@ impl BatchModel for Toy {
     }
 
     fn forward(&self, _cx: &mut Cx<'_>, batch: &Batch, cache: &mut CacheView<'_>) -> Result<Array> {
-        if let Some((step, row)) = self.delay {
-            std::thread::sleep(step + row * batch.len() as u32);
+        if let Some((step, row, clock)) = &self.delay {
+            clock.fetch_add((*step + *row * batch.len() as u32).as_nanos() as u64, Ordering::SeqCst);
         }
         if !batch.has_prompt() {
             self.extra.fetch_max(batch.len() - batch.spans().len(), Ordering::SeqCst);
@@ -246,8 +249,8 @@ fn rig_with(kind: Kind, peaked: bool, pattern: Option<Pattern>, step_tokens: usi
     rig_adapting(kind, peaked, pattern, step_tokens, options, false, None)
 }
 
-/// [`rig_with`], with [`Speculation::adaptive`] or not, and the model's steps taking `delay`
-/// ([`Toy::delay`]).
+/// [`rig_with`], with [`Speculation::adaptive`] or not, and the model's steps taking `delay` on
+/// the clock the batcher times them by ([`Toy::delay`]).
 fn rig_adapting(
     kind: Kind,
     peaked: bool,
@@ -260,6 +263,12 @@ fn rig_adapting(
     let worker = Worker::spawn("speculative").unwrap();
     let extra = Arc::new(AtomicUsize::new(0));
     let counted = extra.clone();
+    let clock = Arc::new(AtomicU64::new(0));
+    let read = clock.clone();
+    let speculation_clock = delay.map(|_| {
+        Arc::new(move || Duration::from_nanos(read.load(Ordering::SeqCst))) as Arc<dyn Fn() -> Duration + Send + Sync>
+    });
+    let delay = delay.map(|(step, row)| (step, row, clock));
     let model = worker.own(move || Ok(Toy { kind, peaked, extra: counted, delay })).unwrap();
     let answers: Answers = Arc::new(Mutex::new(HashMap::new()));
     let ended = Arc::new(Mutex::new(Vec::new()));
@@ -269,7 +278,7 @@ fn rig_adapting(
         step_tokens,
         adaptive,
     });
-    let handle = Batcher::spawn(&worker, model, BatcherOptions { speculation, ..options }).unwrap();
+    let handle = Batcher::spawn(&worker, model, BatcherOptions { speculation, speculation_clock, ..options }).unwrap();
     Rig { handle, answers, ended, extra, _worker: worker }
 }
 
@@ -663,10 +672,11 @@ fn drawn_tokens_are_those_drawn_without_proposals() {
 
 /// Adaptive speculation: proposals that are always accepted go on being asked for, and more of
 /// them; proposals that never are stop being asked for, but for a probe now and then. The
-/// model's steps take 10 ms and 1 more for each row, spent while the step is built, so that
-/// what pays is the same on every machine: a step with 3 proposed tokens takes 14 ms against
-/// 11 for a plain one, and the plain step after it 11 more, for building it is not hidden
-/// behind the step before.
+/// model's steps take 10 ms and 1 more for each row, while the step is built, on the clock the
+/// batcher times steps by ([`BatcherOptions::speculation_clock`]), which nothing else moves on:
+/// what the rule weighs is the same on every machine and in every run. A step with 3 proposed
+/// tokens takes 14 ms against 11 for a plain one, and the plain step after it 11 more, for
+/// building it is not hidden behind the step before.
 #[test]
 fn adaptive_speculation_asks_where_proposals_pay() {
     let delay = Some((Duration::from_millis(10), Duration::from_millis(1)));
@@ -680,13 +690,14 @@ fn adaptive_speculation_asks_where_proposals_pay() {
             }
             let stats = rig.settled();
             match pattern {
+                // 204 with attention, 193 with a settled state (spans end at the ends of blocks)
                 Pattern::All => assert!(stats.proposed > 60 && stats.accepted == stats.proposed, "{kind:?}: {stats:?}"),
-                // asked at first for 3, then for 3 again after 16 and 48 steps; and the first
-                // request a few more times while the steps with proposals are timed (the first
-                // time at a number of rows is not used). The times are measured ones: on a
-                // busy machine a slow plain step makes proposals look worth more, and 71 were
-                // seen where 60 was the bound. Asked every step, it would be 12 a step, 2880.
-                Pattern::Wrong => assert!(stats.proposed <= 120 && stats.accepted == 0, "{kind:?}: {stats:?}"),
+                // each request asked at first for 3, then for 3 again after 16 and 48 steps: 36
+                // at most; and the first request a few more times while the steps with
+                // proposals are timed (the first time at a number of rows is not used). 37 with
+                // attention, 28 with a settled state (asked for fewer at the end of a block); 4
+                // more allowed. Asked every step, it would be 12 a step, 2880.
+                Pattern::Wrong => assert!(stats.proposed <= 4 * 9 + 4 && stats.accepted == 0, "{kind:?}: {stats:?}"),
                 Pattern::Mixed(_) => {}
             }
         }

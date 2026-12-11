@@ -1,0 +1,12 @@
+6: mlx-rt-serve: listening: Address already in use (os error 48)
+6: mlx-rt-serve: listening: Address already in use (os error 48)
+6: test a_prefix_that_left_memory_comes_back_from_the_disk_cache ... FAILED
+6: test a_benchmark_client_gets_what_it_reads ... FAILED
+6: thread 'a_prefix_that_left_memory_comes_back_from_the_disk_cache' (285322999) panicked at examples/serve/tests/serve.rs:52:5:
+6: the server did not start
+6: thread 'a_benchmark_client_gets_what_it_reads' (285322997) panicked at examples/serve/tests/serve.rs:52:5:
+6: the server did not start
+16: mlx-rt-serve: listening: Address already in use (os error 48)
+16: test proposed_tokens_change_no_answer ... FAILED
+16: thread 'proposed_tokens_change_no_answer' (285332136) panicked at examples/serve/tests/serve.rs:52:5:
+16: the server did not start
