@@ -178,7 +178,7 @@ def common():
         "| w3 8 clients TPOT p95, ms | w3 peak, GiB | w6 copy, tok/s | w6 free, tok/s | w9 2: others, tok/s "
         "| w9 8: others, tok/s | w9 8: others' TPOT p95, ms | written to disk, GiB | written to files, GiB |"
     )
-    print("|---|" + "---:|" * 14)
+    print("|---|" + "---:|" * 13)
     for path in sorted(HERE.glob("r*-common-T*/serve.json")):
         r = json.loads(path.read_text())
         w = r["workloads"]

@@ -8,11 +8,13 @@
 #
 #   run.sh <tag> <workload> <setting>...
 #
-# The rounds were
+# The rounds were (round 1 with this script before T16X was added)
 #
 #   for w in conv8 conv8L conv16 agent common; do run.sh r1 $w T0 T16; done
 #   KEEP=1 run.sh r1 sb-c2 T0 T16; run.sh r1 startup T0 T16 T16F; run.sh r1 sb-c2 T16F; rm -r $DISK/full
-#   for w in conv8 conv8L conv16 agent common sb-c2; do run.sh r2 $w T16 T0; done
+#   for w in conv8 conv8L conv16 agent; do run.sh r2 $w T16X T16 T0; done
+#   run.sh r2 common T16 T0; run.sh r2 sb-c2 T16X T16 T0
+#   for w in conv8 conv8L conv16 agent sb-c2; do run.sh r3 $w T16 T16X; done
 #
 # Workloads, those of prefix-share/run.sh scaled to an Apple M2 16 GB (8 clients at most, shorter
 # texts: see docs/bench.md): conv8 (8 conversations with histories of 1024 tokens of their own, 8
@@ -29,13 +31,13 @@
 # T16X (T16 with the build $SERVEX: the change that reads back blocks and snapshots still on their
 # way to the files).
 #
-# Environment: ROOT (a checkout of this repository, for tools/bench), PY (a Python with
-# `tokenizers` and `aiohttp`), MODEL, SERVE (the build), SB (SiliconBench's scripts directory at
-# 58cc538), PROMPTS (its prompt files at 3e9fa20), SERVEX (the build of T16X), OUT (where the results go), DISK (a directory
-# for the disk tier's directories), FLOOR (the free space in GiB below which nothing starts, 20 by
-# default; a run with the tier starts only with room for a full tier, 17 GiB, above it), PYF (what
-# runs SiliconBench's benchmark.py, which needs Python 3.10 or later: with Python 3.9, a script
-# that runs `$PY future.py "$@"`; PY when not set).
+# Environment: ROOT (a checkout of this repository, for tools/bench), PY (a Python with `tokenizers`
+# and `aiohttp`), MODEL, SERVE (the build), SB (SiliconBench's scripts directory at 58cc538),
+# PROMPTS (its prompt files at 3e9fa20), SERVEX (the build of T16X), OUT (where the results go),
+# DISK (a directory for the disk tier's directories), FLOOR (the free space in GiB below which
+# nothing starts, 20 by default; a run with the tier starts only with room for a full tier, 17 GiB,
+# above it), PYF (what runs SiliconBench's benchmark.py, which needs Python 3.10 or later: with
+# Python 3.9, a script that runs `$PY future.py "$@"`; PY when not set).
 set -eu
 tag=$1
 workload=$2
