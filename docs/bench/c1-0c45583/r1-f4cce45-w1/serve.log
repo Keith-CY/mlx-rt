@@ -1,0 +1,2 @@
+mlx-rt-serve: Qwen3.5-9B-4bit on http://127.0.0.1:50638 (memory budget 222.7 GiB, prefix cache 7.0 GiB, MLX's cache 7.0 GiB until fitted to the steps)
+mlx-rt-serve: stopped by a signal

@@ -1,0 +1,13 @@
+Framework: r2-f4cce45
+Model: Qwen3.5-9B-4bit
+Endpoint: http://localhost:52047
+
+--- Concurrency: 1 ---
+  Warming up (3 requests)...
+  Running 100 requests at concurrency 1...
+  ⚠ WARNING: 16/100 requests had server completion_tokens diverging >5% from SSE chunk count (avg ratio 1.32x): the framework bundles multiple tokens per SSE delta. throughput_avg_tps and itl_avg_ms use the server token count and are unaffected; itl_p50_ms is still chunk-derived and is NOT comparable against a non-bundling framework.
+  TTFT avg: 803.5ms | Throughput avg: 116.9 tok/s | Output: 57.2 tok/s | ITL avg: 8.6ms | Wall: 156.6s
+
+Total benchmark duration: 162.4s
+Results saved to: c1/sb/r2-f4cce45_chat_c1.json
+Outputs saved to: c1/sb/r2-f4cce45_chat_c1_outputs.jsonl (100 records)
