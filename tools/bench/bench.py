@@ -431,6 +431,42 @@ class Footprint:
             self.kernel_peak = self.interval_max()
 
 
+def disk_io(pid):
+    """What a process has read from and written to storage so far (`proc_pid_rusage`,
+    RUSAGE_INFO_V4): `ri_diskio_bytesread` and `ri_diskio_byteswritten`, its 17th and 18th 64-bit
+    fields, and `ri_logical_writes`, the 28th (bytes written to files, also those the system has
+    not put on the disk yet, or never will, as for a file removed first). None where the system
+    does not give them."""
+    fields = Footprint(pid).fields(4, 16, 17, 27)
+    return dict(zip(("bytes_read", "bytes_written", "logical_writes"), fields)) if fields else None
+
+
+# examples/serve's counters of its disk tier (`--disk-cache`), and of the prompt tokens it found
+# cached: what disk_io's figures are read beside
+TIER_KEYS = (
+    "cached_tokens",
+    "disk_files",
+    "disk_bytes",
+    "disk_read_bytes",
+    "spilled_blocks",
+    "spilled_snapshots",
+    "unspilled",
+    "restored_blocks",
+    "spill_micros",
+    "spill_micros_max",
+)
+
+
+def tier_counters(port):
+    """TIER_KEYS of the server's `/v1/stats`, or None where it has none."""
+    try:
+        status, body = get(port, "/v1/stats")
+        stats = json.loads(body) if status == 200 else {}
+    except (OSError, ValueError):
+        return None
+    return {key: stats.get(key) for key in TIER_KEYS} if "steps" in stats else None
+
+
 class Stats:
     """The server's own counters (`GET /v1/stats`, examples/serve only), sampled: the bytes of its
     KV pools against the bytes the tokens it holds need, and MLX's peak of active memory since the
@@ -959,6 +995,7 @@ def run(args):
             started = time.perf_counter()
             notes = []
             counted = speculation(server.port)
+            io, tier = disk_io(server.process.pid), tier_counters(server.port)
             if w == "1":
                 value = workload_1(server.port, prompts, args.runs, notes)
             elif w == "2":
@@ -982,6 +1019,13 @@ def run(args):
             else:
                 raise SystemExit(f"no workload {w}")
             value["seconds"] = time.perf_counter() - started
+            # the server's reads and writes of files during the workload, and its disk tier's counters
+            value["disk"] = {
+                "io_before": io,
+                "io_after": disk_io(server.process.pid),
+                "tier_before": tier,
+                "tier_after": tier_counters(server.port),
+            }
             counted = speculated(counted, speculation(server.port))
             if counted:
                 value["speculation"] = counted
@@ -990,7 +1034,10 @@ def run(args):
             print(f"{args.server}: workload {w} done in {value['seconds']:.0f} s", file=sys.stderr)
             (out / f"{args.server}.json").write_text(json.dumps(result, indent=1))
     finally:
+        asked = time.perf_counter()
         server.stop()
+        # from SIGTERM to the process's end
+        result["stopping_s"] = time.perf_counter() - asked
     (out / f"{args.server}.json").write_text(json.dumps(result, indent=1))
 
 

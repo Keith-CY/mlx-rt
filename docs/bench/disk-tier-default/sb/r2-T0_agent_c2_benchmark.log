@@ -1,0 +1,13 @@
+Framework: r2-T0
+Model: Qwen3.5-9B-4bit
+Endpoint: http://localhost:56709
+
+--- Concurrency: 2 ---
+  Warming up (3 requests)...
+  Running 20 requests at concurrency 2...
+  ⚠ WARNING: 2/20 requests had server completion_tokens diverging >5% from SSE chunk count (avg ratio 1.06x): the framework bundles multiple tokens per SSE delta. throughput_avg_tps and itl_avg_ms use the server token count and are unaffected; itl_p50_ms is still chunk-derived and is NOT comparable against a non-bundling framework.
+  TTFT avg: 60379.0ms | Throughput avg: 2.2 tok/s | Output: 1.6 tok/s | ITL avg: 449.7ms | Wall: 930.7s
+
+Total benchmark duration: 1079.0s
+Results saved to: out/sb/r2-T0_agent_c2.json
+Outputs saved to: out/sb/r2-T0_agent_c2_outputs.jsonl (20 records)

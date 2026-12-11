@@ -1,0 +1,21 @@
+{
+ "command": "bin/mlx-rt-serve --model {model} --port {port} ",
+ "machine": "Apple M2 16 GB, macOS 26.4.1",
+ "runs": [
+  {
+   "models_s": 2.948049917,
+   "first_token_s": 3.1275774579999998,
+   "stopping_s": 0.12485170899999964
+  },
+  {
+   "models_s": 0.6167823749999997,
+   "first_token_s": 0.8936925840000001,
+   "stopping_s": 0.12260304199999972
+  },
+  {
+   "models_s": 0.6212243750000006,
+   "first_token_s": 0.8686395830000002,
+   "stopping_s": 0.11505437499999971
+  }
+ ]
+}

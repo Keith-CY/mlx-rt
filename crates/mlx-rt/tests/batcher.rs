@@ -4,12 +4,12 @@
 //! token is that sum modulo the vocabulary. Every token a sequence gets therefore depends on every
 //! key and value of its own sequence being in the cache where it should be, and on nothing of
 //! another sequence's.
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use mlx_rt::serve::{
-    Attend, Batch, BatchHandle, BatchModel, Batcher, BatcherOptions, CacheView, DiskTier, Finish, Grant, HookRow,
-    LayerCache, Level, LogitsHook, MemoryBudget, Pressure, PromptShare, Request, Sampling,
+    Attend, Batch, BatchHandle, BatchModel, Batcher, BatcherOptions, BlockCodec, CacheView, DiskTier, Finish, Grant,
+    HookRow, LayerCache, Level, LogitsHook, MemoryBudget, Pressure, PromptShare, Request, Sampling,
 };
 use mlx_rt::{concatenate, Array, ChunkSize, Cx, Dtype, Priority, Quantization, Result, Step, Worker};
 
@@ -766,6 +766,71 @@ fn blocks_given_back_for_the_cache_limit_come_back_from_the_disk() {
     let stats = settled(&handle);
     assert_eq!(stats.restored_blocks, 4, "{stats:?}");
     assert!(stats.cached <= 4, "{stats:?}");
+}
+
+/// Holds the disk tier's writes until it is opened: what leaves memory stays on its way to the
+/// files for as long as a test wants.
+#[derive(Default)]
+struct Gate {
+    open: Mutex<bool>,
+    opened: Condvar,
+}
+
+impl Gate {
+    fn open(&self) {
+        *self.open.lock().unwrap() = true;
+        self.opened.notify_all();
+    }
+}
+
+struct Gated(Arc<Gate>);
+
+impl BlockCodec for Gated {
+    fn seal(&self, bytes: Vec<u8>) -> Result<Vec<u8>> {
+        let mut open = self.0.open.lock().unwrap();
+        while !*open {
+            open = self.0.opened.wait(open).unwrap();
+        }
+        Ok(bytes)
+    }
+
+    fn open(&self, bytes: Vec<u8>) -> Result<Vec<u8>> {
+        Ok(bytes)
+    }
+}
+
+#[test]
+fn a_prefix_on_its_way_to_the_disk_is_read_back_once_written() {
+    for state in [false, true] {
+        let dir = Scratch::new(if state { "on-its-way-state" } else { "on-its-way" });
+        let gate = Arc::new(Gate::default());
+        let disk = DiskTier::with_codec(&dir.0, 1 << 24, Arc::new(Gated(gate.clone()))).unwrap();
+        // 4 blocks kept in memory; every prompt is 5 blocks with what it generates
+        let options = BatcherOptions { cache_limit: Some(4 * BLOCK_BYTES), disk: Some(disk.clone()), ..small() };
+        let (_worker, handle) = if state { start_running(options) } else { start(options) };
+        let first = prompt(40, 0);
+        assert_eq!(ask(&handle, &first, 3), 0);
+        // the next prompt pushes the first one's 5 full blocks out of memory, to the disk, where they
+        // wait for the gate; with state, and the snapshot at the end of the fourth, the last block
+        // before the prompt's last token
+        assert_eq!(ask(&handle, &prompt(40, 1), 3), 0);
+        let stats = settled(&handle);
+        assert!(stats.spilling_bytes > 0 && stats.spilled_blocks >= 5 && disk.is_empty(), "{stats:?}");
+        // the first prompt and more, while they are still on their way: read once they are written
+        let opener = {
+            let gate = gate.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(50));
+                gate.open();
+            })
+        };
+        let longer = [&first[..], &prompt(10, 4)[..]].concat();
+        let blocks = if state { 4 } else { 5 };
+        assert_eq!(ask(&handle, &longer, 3), 8 * blocks, "with state: {state}");
+        opener.join().unwrap();
+        let stats = settled(&handle);
+        assert_eq!(stats.restored_blocks, blocks as u64, "with state: {state}: {stats:?}");
+    }
 }
 
 #[test]

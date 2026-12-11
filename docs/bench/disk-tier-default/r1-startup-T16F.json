@@ -1,0 +1,21 @@
+{
+ "command": "bin/mlx-rt-serve --model {model} --port {port} --disk-cache tier/full",
+ "machine": "Apple M2 16 GB, macOS 26.4.1",
+ "runs": [
+  {
+   "models_s": 0.5902229160000001,
+   "first_token_s": 0.854102041,
+   "stopping_s": 0.1267549590000001
+  },
+  {
+   "models_s": 0.4995622500000001,
+   "first_token_s": 0.7121692500000001,
+   "stopping_s": 0.116450583
+  },
+  {
+   "models_s": 0.5210546669999998,
+   "first_token_s": 0.755268667,
+   "stopping_s": 0.11486829100000007
+  }
+ ]
+}

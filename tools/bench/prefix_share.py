@@ -31,7 +31,9 @@ tokens the server found cached (`usage.prompt_tokens_details.cached_tokens`), th
 token and the time per output token; for the run: the output tokens over the wall time, the
 server process's peak physical footprint (the kernel's maximum over the run, which no sample can
 miss, and its maximum since it started), and the server's counters (`/v1/stats`) every 0.25 s:
-the pool's blocks, those held and cached, the snapshots' bytes, the disk tier's files.
+the pool's blocks, those held and cached, the snapshots' bytes, the disk tier's files; the bytes
+the server process read from and wrote to files during the run (`bench.disk_io`), and the time
+it took to end on SIGTERM.
 
 Only the standard library and bench.py (and through it `tokenizers`) are used.
 """
@@ -253,10 +255,13 @@ def run(args):
         # a warm-up of its own text, which no request of the run shares
         Request(server.port, prompts.make(256, 1), 8).run()
         footprint = bench.Footprint(server.process.pid)
+        io = bench.disk_io(server.process.pid)
         started = time.time()
         with footprint, Counters(server.port) as counters:
             rows, later = (conversations if args.what == "conversations" else agent)(server.port, prompts, args)
         result["seconds"] = time.time() - started
+        # the server's reads and writes of files during the run (its disk tier's, with --disk-cache)
+        result["disk_io"] = {"start": io, "end": bench.disk_io(server.process.pid)}
         lifetime = footprint.fields(4, 28)
         result["footprint"] = {
             "kernel_peak_bytes": footprint.kernel_peak,
@@ -272,7 +277,10 @@ def run(args):
         result[f"by_{key}"] = {n: part([r for r in rows if r[key] == n]) for n in sorted({r[key] for r in rows})}
         result["requests"] = rows
     finally:
+        asked = time.time()
         server.stop()
+        # from SIGTERM to the process's end
+        result["stopping_s"] = time.time() - asked
     out.write_text(json.dumps(result, indent=1))
     later = result.get("later", {})
     print(

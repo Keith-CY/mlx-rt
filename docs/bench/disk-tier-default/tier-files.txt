@@ -1,0 +1,180 @@
+r1-conv8-T16
+  on the volume: 4106100 KiB
+  block files: 340
+  snapshot files: 73
+  partial files: 0
+  bytes of the files: 4203711488
+r1-conv8L-T16
+  on the volume: 3884540 KiB
+  block files: 575
+  snapshot files: 64
+  partial files: 0
+  bytes of the files: 3976191664
+r1-conv16-T16
+  on the volume: 4837668 KiB
+  block files: 501
+  snapshot files: 84
+  partial files: 0
+  bytes of the files: 4952395920
+r1-agent-T16
+  on the volume: 5056992 KiB
+  block files: 414
+  snapshot files: 90
+  partial files: 0
+  bytes of the files: 5177221344
+r1-common-T16
+  on the volume: 16766552 KiB
+  block files: 2694
+  snapshot files: 272
+  partial files: 0
+  bytes of the files: 17161561056
+r1-sb-c2-T16
+  on the volume: 10901920 KiB
+  block files: 2045
+  snapshot files: 171
+  partial files: 1
+  bytes of the files: 11157960016
+r1-startup-T16F
+  on the volume: 10901920 KiB
+  block files: 2045
+  snapshot files: 171
+  partial files: 0
+  bytes of the files: 11157960016
+r1-sb-c2-T16F
+  on the volume: 11404124 KiB
+  block files: 2083
+  snapshot files: 180
+  partial files: 0
+  bytes of the files: 11672112368
+r1-startup-T16
+  on the volume: 0 KiB
+  block files: 0
+  snapshot files: 0
+  partial files: 0
+  bytes of the files: 0
+r2-conv8-T16X
+  on the volume: 3544212 KiB
+  block files: 294
+  snapshot files: 63
+  partial files: 0
+  bytes of the files: 3628464672
+r2-conv8-T16
+  on the volume: 4210048 KiB
+  block files: 341
+  snapshot files: 75
+  partial files: 0
+  bytes of the files: 4310151376
+r2-conv8L-T16X
+  on the volume: 3663340 KiB
+  block files: 510
+  snapshot files: 61
+  partial files: 0
+  bytes of the files: 3749860896
+r2-conv8L-T16
+  on the volume: 3884540 KiB
+  block files: 575
+  snapshot files: 63
+  partial files: 1
+  bytes of the files: 3923496688
+r2-conv16-T16X
+  on the volume: 4837668 KiB
+  block files: 501
+  snapshot files: 84
+  partial files: 0
+  bytes of the files: 4952395920
+r2-conv16-T16
+  on the volume: 4837668 KiB
+  block files: 501
+  snapshot files: 83
+  partial files: 1
+  bytes of the files: 4899700944
+r2-agent-T16X
+  on the volume: 4904728 KiB
+  block files: 366
+  snapshot files: 88
+  partial files: 0
+  bytes of the files: 5021434464
+r2-agent-T16
+  on the volume: 5013816 KiB
+  block files: 372
+  snapshot files: 90
+  partial files: 0
+  bytes of the files: 5133124032
+r2-common-T16
+  on the volume: 16753188 KiB
+  block files: 2681
+  snapshot files: 272
+  partial files: 0
+  bytes of the files: 17147911888
+r2-sb-c2-T16X
+  on the volume: 10881300 KiB
+  block files: 2074
+  snapshot files: 170
+  partial files: 1
+  bytes of the files: 11135713184
+r2-sb-c2-T16
+  on the volume: 10987304 KiB
+  block files: 2078
+  snapshot files: 172
+  partial files: 0
+  bytes of the files: 11245302880
+r3-conv8-T16
+  on the volume: 4158588 KiB
+  block files: 341
+  snapshot files: 74
+  partial files: 0
+  bytes of the files: 4257456400
+r3-conv8-T16X
+  on the volume: 3445404 KiB
+  block files: 298
+  snapshot files: 61
+  partial files: 0
+  bytes of the files: 3527274464
+r3-conv8L-T16
+  on the volume: 3730160 KiB
+  block files: 575
+  snapshot files: 60
+  partial files: 1
+  bytes of the files: 3765411760
+r3-conv8L-T16X
+  on the volume: 3600692 KiB
+  block files: 399
+  snapshot files: 62
+  partial files: 0
+  bytes of the files: 3686012976
+r3-conv16-T16
+  on the volume: 4889128 KiB
+  block files: 501
+  snapshot files: 85
+  partial files: 0
+  bytes of the files: 5005090896
+r3-conv16-T16X
+  on the volume: 4837668 KiB
+  block files: 501
+  snapshot files: 84
+  partial files: 0
+  bytes of the files: 4952395920
+r3-agent-T16
+  on the volume: 5153744 KiB
+  block files: 408
+  snapshot files: 92
+  partial files: 0
+  bytes of the files: 5276311680
+r3-agent-T16X
+  on the volume: 4956188 KiB
+  block files: 366
+  snapshot files: 89
+  partial files: 0
+  bytes of the files: 5074129440
+r3-sb-c2-T16
+  on the volume: 10986336 KiB
+  block files: 2027
+  snapshot files: 173
+  partial files: 0
+  bytes of the files: 11244451120
+r3-sb-c2-T16X
+  on the volume: 10913168 KiB
+  block files: 2106
+  snapshot files: 170
+  partial files: 0
+  bytes of the files: 11169311136

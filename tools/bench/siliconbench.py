@@ -22,7 +22,9 @@ docs/bench-siliconbench.md were made with its commit 58cc538.
 Files written, per level: `<name>_<split>_c<N>.json` (benchmark.py's result, with its `machine.host`
 field emptied), `..._outputs.jsonl` (its outputs file), `..._memory.json` (the footprint: peak,
 the samples, the kernel's maximum since the server started, how long the server took to answer
-`/v1/models`, how it ended on SIGTERM) and `..._benchmark.log` (what benchmark.py printed).
+`/v1/models`, how it ended on SIGTERM, the bytes the server read from and wrote to files by the
+time it answered, when the measured requests started and when they ended) and `..._benchmark.log`
+(what benchmark.py printed).
 With `--stats` (examples/serve only), `..._memory.json` also has the server's counters
 (`GET /v1/stats`) every second: their largest values, and the counters when the measured requests
 start (after the warm-ups) and when they have ended, so that the prompt tokens found cached
@@ -64,6 +66,17 @@ def lifetime_peak(lib, pid):
     return int.from_bytes(buffer.raw[16 + 28 * 8 : 16 + 29 * 8], "little")
 
 
+def disk_io(lib, pid):
+    """What a process has read from and written to storage so far, or None: `ri_diskio_bytesread`,
+    `ri_diskio_byteswritten` and `ri_logical_writes` (writes to files, also those not on the disk
+    yet), the 17th, 18th and 28th 64-bit fields of RUSAGE_INFO_V4."""
+    buffer = ctypes.create_string_buffer(512)
+    if lib.proc_pid_rusage(pid, 4, buffer) != 0:
+        return None
+    field = lambda i: int.from_bytes(buffer.raw[16 + i * 8 : 16 + (i + 1) * 8], "little")
+    return {"bytes_read": field(16), "bytes_written": field(17), "logical_writes": field(27)}
+
+
 def server_stats(port):
     """examples/serve's counters, or None."""
     try:
@@ -94,6 +107,8 @@ def level(args):
     # with --stats: the largest of each of the server's counters, and the counters at the measured
     # requests' start and end
     counters = {"max": {}, "at_start": None, "at_end": None}
+    # the server's reads and writes of files when it answers, and as the measured requests start and end
+    io = {"ready": None, "at_start": None, "at_end": None}
 
     def sample():
         while sampling:
@@ -122,6 +137,7 @@ def level(args):
                     raise SystemExit("the server did not answer /v1/models within 300 s")
                 time.sleep(0.2)
         ready = time.time() - started
+        io["ready"] = disk_io(lib, server.pid)
         benchmark = [
             args.python,
             args.benchmark,
@@ -154,9 +170,12 @@ def level(args):
                 sys.stdout.write(line)
                 log.write(line)
                 # benchmark.py prints this after its warm-ups, as the measured requests start
-                if args.stats and line.strip().startswith("Running "):
-                    counters["at_start"] = server_stats(port)
+                if line.strip().startswith("Running "):
+                    io["at_start"] = disk_io(lib, server.pid)
+                    if args.stats:
+                        counters["at_start"] = server_stats(port)
             status = run.wait()
+        io["at_end"] = disk_io(lib, server.pid)
         if args.stats:
             counters["at_end"] = server_stats(port)
     finally:
@@ -186,6 +205,7 @@ def level(args):
         "status_after_sigterm": ended,
         "stopping_s": round(stopping, 2),
         "benchmark_status": status,
+        "disk_io": io,
     }
     if args.stats:
         memory["server_stats"] = counters
