@@ -668,7 +668,8 @@ fn handle(state: &State, mut request: Request) {
                     // the largest
                     "mlx_peak_bytes": memory::peak().ok().map(|peak| peak.max(stats.mlx_peak)),
                     "step_bytes": stats.step_bytes, "prompt_token_bytes": stats.prompt_token_bytes,
-                    "decode_step_bytes": stats.decode_step_bytes, "prompt_step_bytes": stats.prompt_step_bytes,
+                    "decode_step_bytes": stats.decode_step_bytes, "checked_step_bytes": stats.checked_step_bytes,
+                    "prompt_step_bytes": stats.prompt_step_bytes,
                     "lone_step_bytes": stats.lone_step_bytes, "mlx_cache_limit_bytes": stats.mlx_cache_limit,
                     "fitted_steps": stats.fitted,
                     // the adapters loaded beside the weights, and the bytes of their arrays
