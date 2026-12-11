@@ -336,7 +336,7 @@
       0.3 launchd
 2026-12-11 10:32:46 r2-conv16-P4 end: lowpowermode 0, load averages 3.25 4.12 4.01
     188.8 com.apple.Virtualization.VirtualMachine
-     17.3 sshd-session: chenyu [priv]
+     17.3 sshd-session
      10.0 (another program)
       4.3 top
       3.3 opendirectoryd
