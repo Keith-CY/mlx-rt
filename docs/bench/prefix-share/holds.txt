@@ -242,3 +242,27 @@
       1.9 sh
       0.9 notifyd
       0.7 launchd
+2026-12-11 09:33:08 r1-sb-c8-P2 start: lowpowermode 0, load averages 2.51 2.17 2.10
+     40.8 find
+     10.3 (another program)
+      6.1 (another program)
+      2.1 sh
+      1.4 (sleep)
+2026-12-11 09:40:48 r1-sb-c8-P2 end: lowpowermode 0, load averages 1.58 1.72 1.90
+      7.4 (another program)
+      2.4 sh
+      1.2 notifyd
+      0.7 (another program)
+      0.5 logd
+2026-12-11 09:40:48 r1-sb-c8-P4 start: lowpowermode 0, load averages 1.58 1.72 1.90
+      4.6 (another program)
+      2.4 sh
+      1.2 notifyd
+      0.9 (sleep)
+      0.7 bash
+2026-12-11 09:47:55 r1-sb-c8-P4 end: lowpowermode 0, load averages 7.67 4.92 3.17
+     99.7 (another program)
+      6.7 (another program)
+      1.6 sh
+      0.7 mDNSResponder
+      0.4 omlx-server
