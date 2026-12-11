@@ -3,7 +3,7 @@
 //! proposed tokens after it, against the plain decoding step, whole and by part.
 //!
 //! ```text
-//! verify_parts <model directory> [--position N] [--steps N] [--sequences 1,8] [--proposed 1,2,4,10] [--rows 1,2,4,8,16,32]
+//! verify_parts <model directory> [--position N] [--steps N] [--sequences 1,8] [--proposed 1,2,4,10] [--rows 1,2,4,8,16,32] [--memory]
 //! ```
 //!
 //! Every measurement builds a step, evaluates it and waits, `--steps` times (30) after five
@@ -22,6 +22,12 @@
 //!   over the sampled rows.
 //! - `--rows`: plain decoding steps of that many sequences, one at a time and sent ahead: what a
 //!   row of a step costs.
+//! - `--memory`: instead of the times, what a step takes beyond what MLX holds before and after
+//!   it (MLX's peak, started again for each step, against its active memory before and after,
+//!   read once the step is done): a plain decoding step of the sequences, one whose rows come in
+//!   another order than the step before (the state is gathered), one with `k` tokens proposed for
+//!   one sequence, whose row the batcher moves after the others, and one with `k` proposed for
+//!   every sequence, each with the state settled as the batcher settles it.
 //!
 //! The first version of this program (commit b5490b5) measured the branch before the step was
 //! changed: the state kept after every token of a span and written back after the step.
@@ -29,7 +35,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use mlx_rt::serve::{Batch, BatchSequence, PagedCache};
-use mlx_rt::{async_eval, eval_all, Array, Cx, Dtype, Error, Priority, Result, Step, Worker};
+use mlx_rt::{async_eval, eval_all, memory, synchronize, Array, Cx, Dtype, Error, Priority, Result, Step, Worker};
 use qwen35::model::{Mixer, Model};
 
 const BLOCK: i32 = 32;
@@ -41,6 +47,7 @@ struct Args {
     sequences: Vec<usize>,
     proposed: Vec<usize>,
     rows: Vec<usize>,
+    memory: bool,
 }
 
 fn list(value: Option<String>, flag: &str) -> Vec<usize> {
@@ -61,6 +68,7 @@ fn args() -> Args {
         sequences: vec![1, 8],
         proposed: vec![1, 2, 4, 10],
         rows: vec![1, 2, 4, 8, 16, 24, 32, 48],
+        memory: false,
     };
     while let Some(flag) = argv.next() {
         match flag.as_str() {
@@ -69,6 +77,7 @@ fn args() -> Args {
             "--sequences" => args.sequences = list(argv.next(), "--sequences"),
             "--proposed" => args.proposed = list(argv.next(), "--proposed"),
             "--rows" => args.rows = list(argv.next(), "--rows"),
+            "--memory" => args.memory = true,
             other => panic!("unknown argument {other}"),
         }
     }
@@ -148,14 +157,20 @@ fn paged(model: &Model, sequences: usize, positions: i32) -> Result<(PagedCache,
 
 /// The step's batch: span `i` in slot `i`, every span at `position`.
 fn batch(specs: &[usize], tables: &[Vec<u32>], position: i32) -> Result<Batch> {
+    let spans: Vec<(u32, usize)> = specs.iter().enumerate().map(|(i, &len)| (i as u32, len)).collect();
+    slotted(&spans, tables, position)
+}
+
+/// The step's batch of `spans`, each a slot and a number of tokens, every span at `position`.
+fn slotted(spans: &[(u32, usize)], tables: &[Vec<u32>], position: i32) -> Result<Batch> {
     let mut batch = Batch::new(BLOCK);
-    for (i, &len) in specs.iter().enumerate() {
+    for (i, &(slot, len)) in spans.iter().enumerate() {
         let tokens: Vec<u32> = (0..len).map(|t| 1000 + t as u32 * 7).collect();
         batch.push(BatchSequence {
             tokens: &tokens,
             position,
-            table: &tables[i],
-            slot: i as u32,
+            table: &tables[slot as usize],
+            slot,
             fresh: false,
             sample: true,
             bidirectional: &[],
@@ -190,16 +205,22 @@ fn one_step(
     settle: bool,
 ) -> Result<Vec<Array>> {
     let batch = batch(specs, tables, position)?;
+    step_of(model, cx, cache, &batch, settle)
+}
+
+/// [`one_step`] of a batch already made.
+fn step_of(model: &Model, cx: &mut Cx<'_>, cache: &mut PagedCache, batch: &Batch, settle: bool) -> Result<Vec<Array>> {
+    let specs: Vec<usize> = batch.spans().iter().map(|span| span.len).collect();
     let picked = {
-        let mut view = cache.view(&batch)?;
-        let logits = model.forward_batch(cx, &batch, &mut view)?;
+        let mut view = cache.view(batch)?;
+        let logits = model.forward_batch(cx, batch, &mut view)?;
         let picked = logits.argmax(Some(-1), false)?.astype(Dtype::Int32)?;
         if settle && specs.iter().any(|&len| len > 1) {
             // a span's first row, and one token staying of every span with proposed tokens: a
             // number that depends on the picked tokens, as the batcher's does
             let mut first = Vec::new();
             let mut row = 0;
-            for &len in specs {
+            for &len in &specs {
                 first.push(row);
                 row += if len > 1 { len as i32 } else { 1 };
             }
@@ -209,13 +230,83 @@ fn one_step(
             let one = first.mul(&Array::scalar(0i32)?)?.add(&Array::scalar(1i32)?)?;
             let proposed = Array::from_i32(&lengths, &[count])?.gt(&Array::scalar(1i32)?)?;
             let stay = mlx_rt::where_(&proposed, &one, &Array::from_i32(&lengths, &[count])?)?;
-            model.settle_batch(&batch, &mut view, &stay)?;
+            model.settle_batch(batch, &mut view, &stay)?;
         }
         picked
     };
     let mut out: Vec<Array> = cache.arrays().into_iter().cloned().collect();
     out.push(picked);
     Ok(out)
+}
+
+/// What a step of `spans` (slot, tokens) takes beyond what MLX holds before and after it, in
+/// MiB, with the state settled where tokens are proposed; and what MLX holds before it.
+fn step_memory(
+    model: &Model,
+    cx: &mut Cx<'_>,
+    cache: &mut PagedCache,
+    spans: &[(u32, usize)],
+    tables: &[Vec<u32>],
+    position: i32,
+) -> Result<(f64, f64)> {
+    let batch = slotted(spans, tables, position)?;
+    synchronize()?;
+    let before = memory::active()?;
+    memory::reset_peak()?;
+    let out = step_of(model, cx, cache, &batch, true)?;
+    eval_all(&out.iter().collect::<Vec<_>>())?;
+    drop(out);
+    // what the work used is let go of once Metal reports it complete
+    synchronize()?;
+    let (peak, after) = (memory::peak()?, memory::active()?);
+    let mib = |bytes: usize| bytes as f64 / (1u64 << 20) as f64;
+    Ok((mib(peak.saturating_sub(before.max(after))), mib(before)))
+}
+
+/// `--memory`: per number of sequences, what a plain step, one in another order than the step
+/// before, and steps with proposed tokens take beyond what is held before and after them.
+fn memory_table(model: &Model, cx: &mut Cx<'_>, args: &Args) -> Result<()> {
+    println!("context of {} positions; MiB a step takes beyond what MLX holds before and after it\n", args.position);
+    println!("| sequences | step | MiB beyond | MLX active before, MiB |");
+    println!("|---:|---|---:|---:|");
+    for &n in &args.sequences {
+        let (mut cache, tables) = paged(model, n, args.position + 64)?;
+        let n32 = n as u32;
+        let plain: Vec<(u32, usize)> = (0..n32).map(|slot| (slot, 1)).collect();
+        // the first sequence's row after the others, as the batcher lays out a span with
+        // proposed tokens
+        let moved: Vec<(u32, usize)> = (1..n32).chain(std::iter::once(0)).map(|slot| (slot, 1)).collect();
+        let mut row = |what: String, spans: &[(u32, usize)], before: &[(u32, usize)]| -> Result<()> {
+            // twice, after a step of `before` each time: the second is printed
+            let mut got = (0.0, 0.0);
+            for _ in 0..2 {
+                step_memory(model, cx, &mut cache, before, &tables, args.position)?;
+                got = step_memory(model, cx, &mut cache, spans, &tables, args.position)?;
+            }
+            println!("| {n} | {what} | {:.1} | {:.0} |", got.0, got.1);
+            Ok(())
+        };
+        row("plain".to_string(), &plain, &plain)?;
+        if n > 1 {
+            row("plain, rows in another order than the step before".to_string(), &moved, &plain)?;
+        }
+        for &k in &args.proposed {
+            if n > 1 {
+                let mut one = moved.clone();
+                one[n - 1].1 = 1 + k;
+                row(format!("{} plain, 1 with {k} proposed (its row moved last)", n - 1), &one, &plain)?;
+                let half: Vec<(u32, usize)> =
+                    (0..n32).map(|slot| (slot, if slot < n32 - n32 / 2 { 1 } else { 1 + k })).collect();
+                row(format!("{} plain, {} with {k} proposed", n - n / 2, n / 2), &half, &plain)?;
+                let most: Vec<(u32, usize)> = (0..n32).map(|slot| (slot, if slot == 0 { 1 } else { 1 + k })).collect();
+                row(format!("1 plain, {} with {k} proposed", n - 1), &most, &plain)?;
+            }
+            let all: Vec<(u32, usize)> = (0..n32).map(|slot| (slot, 1 + k)).collect();
+            row(format!("{n} with {k} proposed"), &all, &plain)?;
+        }
+    }
+    println!();
+    Ok(())
 }
 
 /// The whole step of `specs`, with or without the settling.
@@ -293,6 +384,9 @@ fn parts(model: &Model, specs: &[usize], args: &Args) -> Result<Vec<(String, [f6
 }
 
 fn run(model: &Model, cx: &mut Cx<'_>, args: &Args) -> Result<()> {
+    if args.memory {
+        return memory_table(model, cx, args);
+    }
     println!("context of {} positions, {} steps each, milliseconds per step\n", args.position, args.steps);
     if !args.rows.is_empty() {
         println!("| plain decoding step | built | sent | waited for | one at a time | sent ahead |");

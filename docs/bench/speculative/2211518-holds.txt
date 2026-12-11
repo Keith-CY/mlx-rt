@@ -1,0 +1,215 @@
+# When each part ran, with the machine's load averages (1, 5 and 15 minutes) at its start
+# and end; other users' programs ran beside them. Holds of the machine's GPU, in order:
+#  1. r1 (main off and with prompt lookup, workloads 1, 6, 3) and t1 (main with a temporary
+#     step trace, prompt lookup on)
+#  2. h2 (verify_parts --memory and a first settle_memory on main's model and a first version
+#     of the change) and t2 (that version with the trace)
+#  3. h3 (the same at 235822c) and t3 (235822c with the trace)
+#  4. f1: round 1 of main and 235822c, off and on (workloads 1, 6, 3, then 9)
+#  5. ab1, ab2: workload 6 alone, main, 235822c and variants a and b with prompt lookup
+#  6. tests: the workspace's tests at 235822c
+#  7. f2: round 2 of main and 235822c, in the reverse order
+#  8. h8 (settle_memory at sixteen sequences, main's model and the change's) and v1
+#     (workloads 1, 6, 3: main, 235822c, variants a and b with prompt lookup)
+#  9. g1: round 1 of main and 2211518, off and on
+# 10. tests2 (settle_memory of 4308bca on main's model and the change's, then the workspace's
+#     tests) and g1b (main off again)
+# 11. g2: round 2 of main and 2211518, in the reverse order
+2026-12-11 16:54:22 r1 start (workloads 1,6,3, runs 3) load { 11.51 9.58 5.60 }
+2026-12-11 16:54:22 r1 main-off start load { 11.51 9.58 5.60 }
+2026-12-11 16:56:10 r1 main-off end (exit 0) load { 3.02 7.10 5.11 }
+2026-12-11 16:56:10 r1 main-on start load { 3.02 7.10 5.11 }
+2026-12-11 16:57:50 r1 main-on end (exit 0) load { 1.77 5.54 4.72 }
+2026-12-11 16:57:50 r1 end load { 1.77 5.54 4.72 }
+2026-12-11 16:57:50 t1 start (workloads 1,6,3, runs 3) load { 1.77 5.54 4.72 }
+2026-12-11 16:57:50 t1 trace-on start load { 1.77 5.54 4.72 }
+2026-12-11 16:59:35 t1 trace-on end (exit 0) load { 1.93 4.45 4.39 }
+2026-12-11 16:59:35 t1 end load { 1.93 4.45 4.39 }
+2026-12-11 17:08:05 h2 start load { 5.94 8.29 6.25 }
+2026-12-11 17:08:05 h2 verify_parts base load { 5.94 8.29 6.25 }
+2026-12-11 17:08:11 h2 settle_memory base load { 5.78 8.22 6.24 }
+2026-12-11 17:08:20 h2 verify_parts fix load { 7.52 8.50 6.36 }
+2026-12-11 17:08:26 h2 settle_memory fix load { 7.23 8.42 6.34 }
+2026-12-11 17:08:33 h2 end of parts load { 7.06 8.37 6.34 }
+2026-12-11 17:08:33 t2 start (workloads 1,6,3, runs 3) load { 7.06 8.37 6.34 }
+2026-12-11 17:08:33 t2 fixtrace-on start load { 7.06 8.37 6.34 }
+2026-12-11 17:10:17 t2 fixtrace-on end (exit 0) load { 3.60 6.96 6.04 }
+2026-12-11 17:10:17 t2 end load { 3.60 6.96 6.04 }
+2026-12-11 17:20:53 h3 start load { 2.10 4.32 5.14 }
+2026-12-11 17:21:57 h3 end of parts load { 11.03 6.77 6.01 }
+2026-12-11 17:21:58 t3 start (workloads 1,6,3, runs 3) load { 11.03 6.77 6.01 }
+2026-12-11 17:21:58 t3 fix2trace-on start load { 11.03 6.77 6.01 }
+2026-12-11 17:23:42 t3 fix2trace-on end (exit 0) load { 3.52 5.35 5.54 }
+2026-12-11 17:23:42 t3 end load { 3.52 5.35 5.54 }
+2026-12-11 17:34:02 f1-w163 start (workloads 1,6,3, runs 3) load { 2.25 3.78 4.83 }
+2026-12-11 17:34:02 f1-w163 main-off start load { 2.25 3.78 4.83 }
+2026-12-11 17:35:47 f1-w163 main-off end (exit 0) load { 1.98 3.24 4.50 }
+2026-12-11 17:35:47 f1-w163 end load { 1.98 3.24 4.50 }
+2026-12-11 17:35:47 f1-w9 start (workloads 9, runs 8) load { 1.98 3.24 4.50 }
+2026-12-11 17:35:47 f1-w9 main-off start load { 1.98 3.24 4.50 }
+2026-12-11 17:38:01 f1-w9 main-off end (exit 0) load { 1.76 2.81 4.15 }
+2026-12-11 17:38:01 f1-w9 end load { 1.76 2.81 4.15 }
+2026-12-11 17:38:01 f1-w163 start (workloads 1,6,3, runs 3) load { 1.76 2.81 4.15 }
+2026-12-11 17:38:01 f1-w163 main-on start load { 1.76 2.81 4.15 }
+2026-12-11 17:39:41 f1-w163 main-on end (exit 0) load { 1.88 2.56 3.90 }
+2026-12-11 17:39:41 f1-w163 end load { 1.88 2.56 3.90 }
+2026-12-11 17:39:41 f1-w9 start (workloads 9, runs 8) load { 1.88 2.56 3.90 }
+2026-12-11 17:39:41 f1-w9 main-on start load { 1.88 2.56 3.90 }
+2026-12-11 17:41:55 f1-w9 main-on end (exit 0) load { 1.85 2.31 3.61 }
+2026-12-11 17:41:55 f1-w9 end load { 1.85 2.31 3.61 }
+2026-12-11 17:41:55 f1-w163 start (workloads 1,6,3, runs 3) load { 1.85 2.31 3.61 }
+2026-12-11 17:41:55 f1-w163 fix-off start load { 1.85 2.31 3.61 }
+2026-12-11 17:43:40 f1-w163 fix-off end (exit 0) load { 1.90 2.23 3.42 }
+2026-12-11 17:43:40 f1-w163 end load { 1.90 2.23 3.42 }
+2026-12-11 17:43:40 f1-w9 start (workloads 9, runs 8) load { 1.90 2.23 3.42 }
+2026-12-11 17:43:40 f1-w9 fix-off start load { 1.90 2.23 3.42 }
+2026-12-11 17:45:55 f1-w9 fix-off end (exit 0) load { 1.66 2.05 3.17 }
+2026-12-11 17:45:55 f1-w9 end load { 1.66 2.05 3.17 }
+2026-12-11 17:45:55 f1-w163 start (workloads 1,6,3, runs 3) load { 1.66 2.05 3.17 }
+2026-12-11 17:45:55 f1-w163 fix-on start load { 1.66 2.05 3.17 }
+2026-12-11 17:47:35 f1-w163 fix-on end (exit 0) load { 1.84 2.06 3.06 }
+2026-12-11 17:47:35 f1-w163 end load { 1.84 2.06 3.06 }
+2026-12-11 17:47:35 f1-w9 start (workloads 9, runs 8) load { 1.84 2.06 3.06 }
+2026-12-11 17:47:35 f1-w9 fix-on start load { 1.84 2.06 3.06 }
+2026-12-11 17:49:50 f1-w9 fix-on end (exit 0) load { 1.51 1.89 2.84 }
+2026-12-11 17:49:50 f1-w9 end load { 1.51 1.89 2.84 }
+2026-12-11 18:00:08 ab1 start (workloads 6, runs 6) load { 2.16 2.60 2.91 }
+2026-12-11 18:00:08 ab1 main-on start load { 2.16 2.60 2.91 }
+2026-12-11 18:00:28 ab1 main-on end (exit 0) load { 1.99 2.53 2.88 }
+2026-12-11 18:00:28 ab1 fix2-on start load { 1.99 2.53 2.88 }
+2026-12-11 18:00:48 ab1 fix2-on end (exit 0) load { 2.05 2.51 2.86 }
+2026-12-11 18:00:48 ab1 fix3-on start load { 2.05 2.51 2.86 }
+2026-12-11 18:01:09 ab1 fix3-on end (exit 0) load { 2.41 2.56 2.87 }
+2026-12-11 18:01:09 ab1 fix4-on start load { 2.41 2.56 2.87 }
+2026-12-11 18:01:30 ab1 fix4-on end (exit 0) load { 2.30 2.52 2.85 }
+2026-12-11 18:01:30 ab1 end load { 2.30 2.52 2.85 }
+2026-12-11 18:01:30 ab2 start (workloads 6, runs 6) load { 2.30 2.52 2.85 }
+2026-12-11 18:01:30 ab2 fix4-on start load { 2.30 2.52 2.85 }
+2026-12-11 18:01:51 ab2 fix4-on end (exit 0) load { 1.95 2.42 2.80 }
+2026-12-11 18:01:51 ab2 fix3-on start load { 1.95 2.42 2.80 }
+2026-12-11 18:02:11 ab2 fix3-on end (exit 0) load { 1.90 2.38 2.78 }
+2026-12-11 18:02:11 ab2 fix2-on start load { 1.90 2.38 2.78 }
+2026-12-11 18:02:32 ab2 fix2-on end (exit 0) load { 2.07 2.38 2.77 }
+2026-12-11 18:02:32 ab2 main-on start load { 2.07 2.38 2.77 }
+2026-12-11 18:02:52 ab2 main-on end (exit 0) load { 2.12 2.37 2.75 }
+2026-12-11 18:02:52 ab2 end load { 2.12 2.37 2.75 }
+2026-12-11 18:12:55 tests start load { 2.94 4.21 3.72 }
+2026-12-11 18:16:19 tests end (exit 0) load { 3.25 5.35 4.48 }
+2026-12-11 18:26:24 f2-w163 start (workloads 1,6,3, runs 3) load { 2.70 4.03 4.09 }
+2026-12-11 18:26:24 f2-w163 fix-on start load { 2.70 4.03 4.09 }
+2026-12-11 18:28:09 f2-w163 fix-on end (exit 0) load { 2.14 3.44 3.85 }
+2026-12-11 18:28:09 f2-w163 end load { 2.14 3.44 3.85 }
+2026-12-11 18:28:09 f2-w9 start (workloads 9, runs 8) load { 2.14 3.44 3.85 }
+2026-12-11 18:28:09 f2-w9 fix-on start load { 2.14 3.44 3.85 }
+2026-12-11 18:30:24 f2-w9 fix-on end (exit 0) load { 3.06 3.79 3.97 }
+2026-12-11 18:30:24 f2-w9 end load { 3.06 3.79 3.97 }
+2026-12-11 18:30:24 f2-w163 start (workloads 1,6,3, runs 3) load { 3.06 3.79 3.97 }
+2026-12-11 18:30:24 f2-w163 fix-off start load { 3.06 3.79 3.97 }
+2026-12-11 18:32:08 f2-w163 fix-off end (exit 0) load { 1.94 3.14 3.69 }
+2026-12-11 18:32:08 f2-w163 end load { 1.94 3.14 3.69 }
+2026-12-11 18:32:08 f2-w9 start (workloads 9, runs 8) load { 1.94 3.14 3.69 }
+2026-12-11 18:32:08 f2-w9 fix-off start load { 1.94 3.14 3.69 }
+2026-12-11 18:34:23 f2-w9 fix-off end (exit 0) load { 2.01 2.69 3.42 }
+2026-12-11 18:34:23 f2-w9 end load { 2.01 2.69 3.42 }
+2026-12-11 18:34:23 f2-w163 start (workloads 1,6,3, runs 3) load { 2.01 2.69 3.42 }
+2026-12-11 18:34:23 f2-w163 main-on start load { 2.01 2.69 3.42 }
+2026-12-11 18:36:03 f2-w163 main-on end (exit 0) load { 1.56 2.33 3.20 }
+2026-12-11 18:36:03 f2-w163 end load { 1.56 2.33 3.20 }
+2026-12-11 18:36:03 f2-w9 start (workloads 9, runs 8) load { 1.56 2.33 3.20 }
+2026-12-11 18:36:03 f2-w9 main-on start load { 1.56 2.33 3.20 }
+2026-12-11 18:38:17 f2-w9 main-on end (exit 0) load { 1.47 1.98 2.93 }
+2026-12-11 18:38:17 f2-w9 end load { 1.47 1.98 2.93 }
+2026-12-11 18:38:17 f2-w163 start (workloads 1,6,3, runs 3) load { 1.47 1.98 2.93 }
+2026-12-11 18:38:17 f2-w163 main-off start load { 1.47 1.98 2.93 }
+2026-12-11 18:40:02 f2-w163 main-off end (exit 0) load { 1.52 1.91 2.79 }
+2026-12-11 18:40:02 f2-w163 end load { 1.52 1.91 2.79 }
+2026-12-11 18:40:02 f2-w9 start (workloads 9, runs 8) load { 1.52 1.91 2.79 }
+2026-12-11 18:40:02 f2-w9 main-off start load { 1.52 1.91 2.79 }
+2026-12-11 18:42:16 f2-w9 main-off end (exit 0) load { 2.34 1.99 2.68 }
+2026-12-11 18:42:16 f2-w9 end load { 2.34 1.99 2.68 }
+2026-12-11 18:52:23 h8 settle_memory start load { 4.14 3.84 3.27 }
+2026-12-11 18:52:55 h8 settle_memory end load { 13.25 6.20 4.16 }
+2026-12-11 18:52:55 v1 start (workloads 1,6,3, runs 3) load { 13.25 6.20 4.16 }
+2026-12-11 18:52:55 v1 main-on start load { 13.25 6.20 4.16 }
+2026-12-11 18:54:34 v1 main-on end (exit 0) load { 7.10 6.17 4.37 }
+2026-12-11 18:54:34 v1 fix2-on start load { 7.10 6.17 4.37 }
+2026-12-11 18:56:15 v1 fix2-on end (exit 0) load { 4.06 5.54 4.34 }
+2026-12-11 18:56:15 v1 fix3-on start load { 4.06 5.54 4.34 }
+2026-12-11 18:57:55 v1 fix3-on end (exit 0) load { 2.38 4.58 4.10 }
+2026-12-11 18:57:55 v1 fix4-on start load { 2.38 4.58 4.10 }
+2026-12-11 18:59:36 v1 fix4-on end (exit 0) load { 3.29 4.25 4.02 }
+2026-12-11 18:59:36 v1 end load { 3.29 4.25 4.02 }
+2026-12-11 19:09:48 g1-w163 start (workloads 1,6,3, runs 3) load { 3.59 4.81 4.67 }
+2026-12-11 19:09:48 g1-w163 main-off start load { 3.59 4.81 4.67 }
+2026-12-11 19:11:44 g1-w163 main-off end (exit 0) load { 3.35 4.40 4.53 }
+2026-12-11 19:11:44 g1-w163 end load { 3.35 4.40 4.53 }
+2026-12-11 19:11:44 g1-w9 start (workloads 9, runs 8) load { 3.35 4.40 4.53 }
+2026-12-11 19:11:44 g1-w9 main-off start load { 3.35 4.40 4.53 }
+2026-12-11 19:14:08 g1-w9 main-off end (exit 0) load { 2.14 3.63 4.20 }
+2026-12-11 19:14:08 g1-w9 end load { 2.14 3.63 4.20 }
+2026-12-11 19:14:08 g1-w163 start (workloads 1,6,3, runs 3) load { 2.14 3.63 4.20 }
+2026-12-11 19:14:08 g1-w163 main-on start load { 2.14 3.63 4.20 }
+2026-12-11 19:15:48 g1-w163 main-on end (exit 0) load { 1.40 2.94 3.87 }
+2026-12-11 19:15:48 g1-w163 end load { 1.40 2.94 3.87 }
+2026-12-11 19:15:48 g1-w9 start (workloads 9, runs 8) load { 1.40 2.94 3.87 }
+2026-12-11 19:15:48 g1-w9 main-on start load { 1.40 2.94 3.87 }
+2026-12-11 19:18:02 g1-w9 main-on end (exit 0) load { 1.62 2.40 3.50 }
+2026-12-11 19:18:02 g1-w9 end load { 1.62 2.40 3.50 }
+2026-12-11 19:18:02 g1-w163 start (workloads 1,6,3, runs 3) load { 1.62 2.40 3.50 }
+2026-12-11 19:18:02 g1-w163 fix-off start load { 1.62 2.40 3.50 }
+2026-12-11 19:19:47 g1-w163 fix-off end (exit 0) load { 1.52 2.11 3.26 }
+2026-12-11 19:19:47 g1-w163 end load { 1.52 2.11 3.26 }
+2026-12-11 19:19:47 g1-w9 start (workloads 9, runs 8) load { 1.52 2.11 3.26 }
+2026-12-11 19:19:47 g1-w9 fix-off start load { 1.52 2.11 3.26 }
+2026-12-11 19:22:02 g1-w9 fix-off end (exit 0) load { 2.24 2.21 3.12 }
+2026-12-11 19:22:02 g1-w9 end load { 2.24 2.21 3.12 }
+2026-12-11 19:22:02 g1-w163 start (workloads 1,6,3, runs 3) load { 2.24 2.21 3.12 }
+2026-12-11 19:22:02 g1-w163 fix-on start load { 2.24 2.21 3.12 }
+2026-12-11 19:23:42 g1-w163 fix-on end (exit 0) load { 1.71 2.07 2.97 }
+2026-12-11 19:23:42 g1-w163 end load { 1.71 2.07 2.97 }
+2026-12-11 19:23:42 g1-w9 start (workloads 9, runs 8) load { 1.71 2.07 2.97 }
+2026-12-11 19:23:42 g1-w9 fix-on start load { 1.71 2.07 2.97 }
+2026-12-11 19:25:56 g1-w9 fix-on end (exit 0) load { 1.63 1.88 2.76 }
+2026-12-11 19:25:56 g1-w9 end load { 1.63 1.88 2.76 }
+2026-12-11 19:57:06 tests2 start load { 5.05 4.84 4.35 }
+2026-12-11 20:00:14 tests2 end (exit 0) load { 5.14 5.97 5.01 }
+2026-12-11 20:00:14 g1b-w163 start (workloads 1,6,3, runs 3) load { 5.14 5.97 5.01 }
+2026-12-11 20:00:14 g1b-w163 main-off start load { 5.14 5.97 5.01 }
+2026-12-11 20:01:59 g1b-w163 main-off end (exit 0) load { 2.04 4.65 4.61 }
+2026-12-11 20:01:59 g1b-w163 end load { 2.04 4.65 4.61 }
+2026-12-11 20:01:59 g1b-w9 start (workloads 9, runs 8) load { 2.04 4.65 4.61 }
+2026-12-11 20:01:59 g1b-w9 main-off start load { 2.04 4.65 4.61 }
+2026-12-11 20:04:13 g1b-w9 main-off end (exit 0) load { 1.33 3.47 4.14 }
+2026-12-11 20:04:13 g1b-w9 end load { 1.33 3.47 4.14 }
+2026-12-11 20:30:42 g2-w163 start (workloads 1,6,3, runs 3) load { 2.63 3.07 3.74 }
+2026-12-11 20:30:42 g2-w163 fix-on start load { 2.63 3.07 3.74 }
+2026-12-11 20:32:22 g2-w163 fix-on end (exit 0) load { 1.59 2.56 3.47 }
+2026-12-11 20:32:22 g2-w163 end load { 1.59 2.56 3.47 }
+2026-12-11 20:32:22 g2-w9 start (workloads 9, runs 8) load { 1.59 2.56 3.47 }
+2026-12-11 20:32:22 g2-w9 fix-on start load { 1.59 2.56 3.47 }
+2026-12-11 20:34:36 g2-w9 fix-on end (exit 0) load { 1.79 2.31 3.23 }
+2026-12-11 20:34:36 g2-w9 end load { 1.79 2.31 3.23 }
+2026-12-11 20:34:36 g2-w163 start (workloads 1,6,3, runs 3) load { 1.79 2.31 3.23 }
+2026-12-11 20:34:36 g2-w163 fix-off start load { 1.79 2.31 3.23 }
+2026-12-11 20:36:21 g2-w163 fix-off end (exit 0) load { 2.02 2.23 3.09 }
+2026-12-11 20:36:21 g2-w163 end load { 2.02 2.23 3.09 }
+2026-12-11 20:36:21 g2-w9 start (workloads 9, runs 8) load { 2.02 2.23 3.09 }
+2026-12-11 20:36:21 g2-w9 fix-off start load { 2.02 2.23 3.09 }
+2026-12-11 20:38:35 g2-w9 fix-off end (exit 0) load { 2.00 2.05 2.88 }
+2026-12-11 20:38:35 g2-w9 end load { 2.00 2.05 2.88 }
+2026-12-11 20:38:35 g2-w163 start (workloads 1,6,3, runs 3) load { 2.00 2.05 2.88 }
+2026-12-11 20:38:35 g2-w163 main-on start load { 2.00 2.05 2.88 }
+2026-12-11 20:40:15 g2-w163 main-on end (exit 0) load { 1.70 1.93 2.75 }
+2026-12-11 20:40:15 g2-w163 end load { 1.70 1.93 2.75 }
+2026-12-11 20:40:15 g2-w9 start (workloads 9, runs 8) load { 1.70 1.93 2.75 }
+2026-12-11 20:40:15 g2-w9 main-on start load { 1.70 1.93 2.75 }
+2026-12-11 20:42:29 g2-w9 main-on end (exit 0) load { 1.90 1.86 2.59 }
+2026-12-11 20:42:29 g2-w9 end load { 1.90 1.86 2.59 }
+2026-12-11 20:42:29 g2-w163 start (workloads 1,6,3, runs 3) load { 1.90 1.86 2.59 }
+2026-12-11 20:42:29 g2-w163 main-off start load { 1.90 1.86 2.59 }
+2026-12-11 20:44:14 g2-w163 main-off end (exit 0) load { 1.91 1.92 2.53 }
+2026-12-11 20:44:14 g2-w163 end load { 1.91 1.92 2.53 }
+2026-12-11 20:44:14 g2-w9 start (workloads 9, runs 8) load { 1.91 1.92 2.53 }
+2026-12-11 20:44:14 g2-w9 main-off start load { 1.91 1.92 2.53 }
+2026-12-11 20:46:29 g2-w9 main-off end (exit 0) load { 1.50 1.75 2.36 }
+2026-12-11 20:46:29 g2-w9 end load { 1.50 1.75 2.36 }

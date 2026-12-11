@@ -532,6 +532,7 @@ class Stats:
                     "mlx_peak_bytes",
                     "step_bytes",
                     "decode_step_bytes",
+                    "checked_step_bytes",
                     "prompt_step_bytes",
                     "lone_step_bytes",
                     "mlx_cache_limit_bytes",

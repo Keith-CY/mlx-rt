@@ -4376,6 +4376,180 @@ change; alone, its answers to the gate's three prompts are mlx-lm's in two, and 
 they part at the 20th token, where mlx-lm's scores of the two tokens are 0.0625 apart
 ([`gate-draft-alone.json`](bench/speculative/gate-draft-alone.json)).
 
+### Prompt lookup's peak memory (2211518)
+
+Apple M3 Ultra 256 GB, macOS 26.4.1, 2026-12-11 between 16:54 and 20:46 in holds of the
+machine's GPU ([`2211518-holds.txt`](bench/speculative/2211518-holds.txt)), the model files and
+the harness of [Setup](#setup), `size` profile, `MACOSX_DEPLOYMENT_TARGET=26.2`.
+
+With `--prompt-lookup on` the peak footprint at 8 clients was 8.06 and 8.43 GiB at 2b78eb2,
+against 7.36 to 7.37 off and on main (the section below); on main at 6bc95f8, measured the same
+way here, 7.89 to 8.69 against 7.37 to 7.44 off. Where the difference went was found with a
+temporary trace of every step the batcher measures (MLX's active, cache and peak memory and the
+kernel's footprint at each; [`6bc95f8-w3-steps.md`](bench/speculative/6bc95f8-w3-steps.md)) and
+a new mode of `verify_parts`, `--memory`: what a step takes beyond what MLX holds before and
+after it. Two things, both from the steps with proposed tokens beside other decoding sequences.
+
+- **Such a step held the gated delta state of every sequence twice more, to its end.**
+  Qwen3.5-9B has 24 gated delta layers, each with a state of 2.1 MiB a sequence (a memory of
+  32 × 128 × 128 float32s and the convolution's last three rows of 8,192): 50 MiB a sequence.
+  The settling ([design.md](design.md), 9c) read the memory the spans with proposed tokens
+  started from as a slice of the step's memory, and a slice in MLX is a view of its input's
+  buffer: the memory of every sequence of the step stayed until the settling, at the step's
+  end. And the forward pass set the layer's state to that of all the spans joined, which the
+  settling then split and joined again around the settled rows: a second copy of every
+  sequence's state. At 8 sequences and a context of 576 positions
+  ([`step-memory-6bc95f8.md`](bench/speculative/step-memory-6bc95f8.md),
+  [`step-memory-235822c.md`](bench/speculative/step-memory-235822c.md); the model's part of the
+  change is the same at 2211518):
+
+  | 8 sequences: MiB beyond what MLX holds before and after the step | main | this change |
+  |---|---:|---:|
+  | plain | 219 | 219 |
+  | plain, the rows in another order than the step before | 387 | 387 |
+  | 7 plain, 1 with 2 proposed tokens | 1204 | 576 |
+  | 4 plain, 4 with 2 | 1235 | 714 |
+  | 1 plain, 7 with 2 | 1283 | 921 |
+  | 8 with 2 | 577 | 577 |
+  | 7 plain, 1 with 10 | 1223 | 618 |
+  | 1 plain, 7 with 10 | 1375 | 994 |
+  | 8 with 10 | 676 | 676 |
+
+  When every sequence has proposed tokens nothing else is in the step, and the view held what
+  the settling needs anyway: those steps are as they were.
+- **MLX's cache kept what those steps took between the decoding steps.** The fourth memory pass
+  sizes MLX's cache for a decoding step by the most a decoding step has taken
+  ([Peak memory, fourth pass](#peak-memory-fourth-pass-what-the-steps-held-beside-the-eight-sequences)),
+  and a step with proposed tokens counted as one: main with prompt lookup had a largest
+  decoding step of 1,147 MiB and a cache limit of 1,152 MiB in the rounds, against 106 to 119
+  and 512 off. In the trace, workload 3's kernel maximum at 8 clients came at two places: a
+  step with proposed tokens at 7 sequences (6 of them, 18 tokens), 987 MiB beyond what was held
+  before and after it (7.65 GiB); and the steps at which a sequence ended, 8 running to 7, with
+  675 to 812 MiB of free buffers of the eight's shapes in MLX's cache under its limit of 992
+  MiB: 7.86 and 7.89 GiB. Before that step the maximum was in steps that read prompts, at 7.38
+  GiB, where off has it.
+
+**Ruled out.** The keys and values of proposed tokens not accepted: they are written in the
+sequence's own blocks beyond its length (design.md, 9c); the pool was 722 MiB at its largest
+with and without prompt lookup, 320 blocks. The proposer: prompt lookup keeps nothing, it reads
+the sequence's tokens at each step, and a proposal is 10 token ids at most. The rows of the
+larger step itself: a step of one sequence with 10 proposed tokens takes 101 MiB beyond what is
+held against 32 for a plain one, and 8 sequences with 10 each 676 against 219, where no row's
+state is copied.
+
+**The change.**
+
+- `examples/qwen35/src/model.rs`: the spans with proposed tokens read the memory they start
+  from in a buffer of their own (a gather of their rows), so that what stays to the settling
+  is their memory only; when every span of the step has proposed tokens it is the step's
+  memory, as before. The other spans' state is put aside part by part and joined with the
+  settled state once, in the settling; the state the forward pass sets is replaced before
+  anything is evaluated, and never computed.
+- `crates/mlx-rt/src/serve/batcher.rs`: steps with proposed tokens are measured apart
+  (`BatchStats::checked_step_bytes`, `checked_step_bytes` in `examples/serve`'s `/v1/stats`,
+  recorded by `bench.py`). The plain decoding steps still keep room in MLX's cache for them;
+  steps that read prompts, which give the cache back at their end, are sized without them.
+- Tests: `examples/qwen35/tests/settle_memory.rs`, on the repository's small Qwen3.5 at 8
+  sequences, one with proposed tokens: once the step's tokens are picked and before the
+  settling, what MLX holds beyond what the step leaves is less than half the state of the eight
+  (0.84 of one sequence's state with the change, 7.1 with main's model, a plain step 0:
+  [`settle-memory-2211518.md`](bench/speculative/settle-memory-2211518.md)). It
+  measures MLX's active memory with the GPU's work done, not the step's peak: a CI runner put
+  the peak of such a step at 16 sequences at 21.6 states over a plain one, this machine at 2 to
+  8 (22 with main's model), as what a step holds at its peak depends on how far behind the GPU
+  is. And `steps_with_proposed_tokens_are_measured_apart_and_kept_room_for` in
+  `crates/mlx-rt/tests/batcher_steps.rs`.
+
+**Sizing the decoding steps' cache without the steps with proposed tokens** was the first
+version of the change (235822c): it took the cache's room for them off, and the peak at 8
+clients came to 7.48 and 8.09 GiB against 8.30 and 8.69 on main with prompt lookup in two rounds
+([`235822c-round-*.json`](bench/speculative/)). But each step with proposed tokens after a plain
+one then made its buffers again, and in workloads 1, 6 and 3 run in one server the adaptive rule
+backed off more often: the text to repeat at 305.1 and 295.5 tok/s against 390.1 and 394.9 on
+main, its runs 295 to 306 but one. A pass of four servers in one hold
+([`235822c-variants-w1-6-3-*.json`](bench/speculative/)), the text to repeat run by run:
+
+| | main | 235822c | decoding steps sized by both kinds (variant a) | a decoding step right after one with proposed tokens keeps its room (variant b) |
+|---|---:|---:|---:|---:|
+| 6. A text to repeat, decode tok/s | 412.4, 332.7, 413.0 | 412.2, 313.0, 269.4 | 411.5, 365.5, 451.2 | 408.1, 303.7, 302.4 |
+| Steps that checked, of all steps | 85 of 134 | 74 of 165 | 91 of 125 | 78 of 147 |
+| 3. Peak footprint, GiB, run by run | 7.28, 7.89, 7.66 | 7.34, 8.13, 7.38 | 7.33, 7.79, 7.38 | 7.20, 7.38, 7.40 |
+
+Variant a is what 2211518 does; its peaks in the rounds below (7.56 and 8.06 GiB) are much
+those of 235822c's (7.48 and 8.09): the room in the cache costs no clear part of the peak. In
+servers that ran workload 6 alone none of it showed: 391.1 tok/s on main, 390.6 at 235822c,
+389.4 and 389.6 for the variants (medians of 12 in two passes,
+[`235822c-w6-pass-*.json`](bench/speculative/)).
+
+**What is left** beyond a plain step: the memory the spans with proposed tokens started from
+and the settled state beside it, 1 to 1.5 times their state in the table above (57 MiB a
+sequence with proposed tokens at 8 sequences), the gather of every row's state when the order of
+the rows changes, 168 MiB at 8 (the batcher puts the sequences with proposed tokens after those
+of one token), and MLX's cache room for those steps between the decoding steps. In the trace at
+235822c ([`235822c-w3-steps.md`](bench/speculative/235822c-w3-steps.md)) the kernel's maximum at 8
+clients came in a step with proposed tokens at 7 sequences (6 of them, 23 tokens), 796 MiB beyond
+what was held, 7.84 GiB. Not done: settling in a second evaluation after the tokens are read,
+which would hold none of it but make every such step wait for its tokens before the settling is
+sent; settling layer by layer, which MLX's order of evaluation does not give (the settled states
+of all layers are evaluated before any is joined).
+
+**Two rounds at 2211518**, against main at 6bc95f8: workloads 1, 6 and 3 (medians of 3), then
+workload 9 (medians of 8), off and with `--prompt-lookup on`; round 1 main off, main on, this
+change off, this change on; round 2 in the reverse order; the workspace's tests between them.
+Load averages 1.3 to 5.1 (1 minute) in the two rounds (other users' programs). Raw results:
+[`2211518-round-*.json`](bench/speculative/).
+
+| Round 1 and round 2 | main, off | main, `--prompt-lookup on` | this change, off | this change, `--prompt-lookup on` |
+|---|---:|---:|---:|---:|
+| 1. Counting, decode tok/s | 117.5 and 117.3 | 116.9 and 117.0 | 118.1 and 117.2 | 117.1 and 117.1 |
+| 1. Prefill of 4096 tokens, tok/s | 1181 and 1180 | 1178 and 1178 | 1179 and 1178 | 1178 and 1179 |
+| 6. A text to repeat, decode tok/s | 117.4 and 117.2 | 400.3 and 393.8 | 117.4 and 117.0 | 406.5 and 403.7 |
+| 6. A story to write, decode tok/s | 118.3 and 118.4 | 117.9 and 118.7 | 118.3 and 118.1 | 118.2 and 118.0 |
+| 3. 4 clients, tok/s | 136.8 and 136.8 | 137.3 and 136.7 | 136.9 and 136.8 | 136.6 and 136.5 |
+| 3. 4 clients, ms per output token (p95) | 14.43 and 14.44 | 14.49 and 14.49 | 14.43 and 14.42 | 14.47 and 14.49 |
+| 3. 8 clients, tok/s | 176.2 and 175.5 | 177.0 and 177.7 | 176.1 and 176.2 | 177.0 and 177.1 |
+| 3. 8 clients, ms per output token (p95) | 16.10 and 16.09 | 15.91 and 15.88 | 16.11 and 16.07 | 15.95 and 16.06 |
+| 3. Peak footprint, GiB | 7.39 and 7.39 | 8.35 and 8.20 | 7.38 and 7.38 | 7.56 and 8.06 |
+| 3. Peak footprint, GiB, run by run | 7.34, 7.37, 7.39; 7.19, 7.37, 7.39 | 8.35, 7.89, 7.77; 7.33, 8.20, 7.72 | 7.35, 7.38, 7.38; 7.36, 7.38, 7.38 | 7.33, 7.56, 7.38; 7.33, 8.06, 7.38 |
+| 3. Largest decoding step, MiB | 82 and 106 | 1147 and 1053 | 106 and 119 | 106 and 119 |
+| 3. Largest step with proposed tokens, MiB | – and – | – and – | – and – | 465 and 731 |
+| 3. MLX's cache limit, most, MiB | 512 and 512 | 1152 and 1056 | 512 and 512 | 512 and 736 |
+| 3. MLX's peak, MiB | 7117 and 7117 | 7117 and 7740 | 7117 and 7117 | 7197 and 7204 |
+| 9. 2 clients: the other's tok/s | 64.7 and 64.8 | 64.4 and 64.4 | 64.8 and 64.8 | 64.6 and 64.4 |
+| 9. 2 clients: the repeating client's decode tok/s | 89.6 and 89.9 | 89.3 and 89.2 | 89.9 and 89.9 | 89.0 and 89.3 |
+| 9. 8 clients: the others' tok/s | 157.7 and 157.6 | 158.0 and 158.2 | 157.6 and 157.6 | 158.2 and 158.0 |
+| 9. 8 clients: the others' ms per output token (p95) | 16.02 and 15.99 | 15.87 and 15.83 | 15.98 and 15.99 | 15.87 and 15.86 |
+| 9. 8 clients: the repeating client's decode tok/s | 26.2 and 26.2 | 26.3 and 26.4 | 26.3 and 26.2 | 26.3 and 26.3 |
+
+| Accepted of proposed (steps that checked, of all steps) | main | this change |
+|---|---:|---:|
+| 1. Counting | 1 of 6 (2 of 808) and 1 of 6 (2 of 808) | 1 of 6 (2 of 808) and 1 of 6 (2 of 808) |
+| 6. A text to repeat | 667 of 669 (87 of 104) and 660 of 662 (81 of 111) | 641 of 643 (86 of 130) and 673 of 675 (83 of 98) |
+| 3. 4 and 8 clients | 10 of 23 (12 of 1684) and 3 of 7 (5 of 1685) | 3 of 8 (6 of 1688) and 10 of 32 (18 of 1684) |
+| 9. One client repeating beside others | 279 of 286 (58 of 4332) and 279 of 286 (58 of 4330) | 262 of 272 (54 of 4339) and 279 of 286 (58 of 4330) |
+
+- **Peak footprint at 8 clients: 7.56 and 8.06 GiB with prompt lookup, against 8.35 and 8.20
+  on main with it** and 7.38 to 7.39 off. Run by run, the change's other four runs peaked at
+  7.33 to 7.38, as off; main's at 7.33 to 8.35, five of six over 7.7. MLX's cache held at most
+  491 and 745 MiB against 1,155 and 1,066, and the largest step with proposed tokens took 465
+  and 731 MiB, against a largest decoding step of 1,147 and 1,053 on main, where they counted
+  as decoding steps. What is left over off comes in the runs whose steps check several of the
+  eight sequences at once: the state those started from, and the cache's room for such a step.
+  In round 2 a step with proposed tokens for several of the eight took 731 MiB, and the
+  cache's limit followed it to 736 MiB: 8.06 GiB, 0.14 under main in that round.
+- **Prompt lookup as fast as on main.** The text to repeat at 406.5 and 403.7 tok/s against
+  400.3 and 393.8 (run by run 406.5, 307.2, 434.3 and 408.7, 403.7, 401.9, against 406.7,
+  382.8, 400.3 and 408.8, 393.8, 368.3; 371.3 and 319.9 in #72's rounds). Every other line is
+  within 0.6% of main with prompt lookup but one, 8 clients' p95 time per output token in round
+  2, 16.06 ms against 15.88 (1.1%; 15.95 against 15.91 in round 1). Against off, prompt lookup
+  is within 1% on every line but the text to repeat, as on main (0.7%).
+- **Off is main** on every line to 0.5%, and workload 6's answers are main's, with prompt
+  lookup too.
+- Main off in round 1 ran while another program kept the machine busy (counting at 107.6 tok/s,
+  8 clients at 161.0): it ran again after the round, after the workspace's tests, and that run
+  is the column here; the busy one is kept,
+  [`2211518-round-1-w1-6-3-main-off-disturbed.json`](bench/speculative/2211518-round-1-w1-6-3-main-off-disturbed.json).
+
 ### Off against main in workload 9: the cause, and two rounds after the fix (2b78eb2)
 
 Apple M3 Ultra 256 GB, macOS 26.4.1, 2026-12-11 between 09:48 and 12:09 in holds of the
@@ -4447,6 +4621,8 @@ workspace's tests between them. Load averages 1.4 to 4.1 (other users' programs)
   other client gets 64.4 and 64.7 tok/s against 65.0 and 64.9 (0.9 and 0.3 % less); at 8
   clients the others get more and wait less.
 - Peak footprint at 8 clients: 7.36 to 7.37 GiB off and main, 8.06 and 8.43 with prompt lookup.
+  Where the difference went, and the change that takes most of it off: [Prompt lookup's peak
+  memory](#prompt-lookups-peak-memory-2211518).
 
 ### After main's adapters were merged in (14894d8), against main at b6f7361
 
