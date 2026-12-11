@@ -3626,7 +3626,205 @@ A snapshot is the keys and values of 1,608 tokens: three quarters of what a pref
 snapshots. A share of 2 GiB holds about 15,800 tokens of prompts' prefixes, 4 GiB 31,600, the
 default about 55,000; the two snapshots of each request take more again.
 
-(Measurements in progress.)
+**How it was measured.** Apple M3 Ultra 256 GB, macOS 26.4.1, Low Power Mode off; main at
+0c45583 built as in [One client after the fourth memory pass](#one-client-after-the-fourth-memory-pass);
+Qwen3.5-9B-4bit; a fresh server for every run, so that what it keeps comes only from the run.
+Five settings: `--prefix-cache 2`, `--prefix-cache 4`, the default (6.96 GiB), `--prefix-cache 2`
+with the disk tier on (`--disk-cache <dir> --disk-cache-limit 6`, an empty directory for each
+run, removed after it), and `--prefix-cache off` (no limit: what the pools alone bound) in the
+first round only. The disk tier's files were limited to 6 GiB, not its default 16, to keep the
+files of a run small; what 16 GiB would do is not measured. Two rounds, the
+settings of each workload in the order above in round 1 and the reverse in round 2
+([`prefix-share/run.sh`](bench/prefix-share/run.sh)). The load averages and the busiest processes
+are recorded at the start and end of every run and every 5 s (`holds.txt`, `load-r<round>.txt`).
+
+The synthetic workloads ([`tools/bench/prefix_share.py`](../tools/bench/prefix_share.py), new;
+text from `bench.py`'s word list, 64 tokens out per request with `ignore_eos`, temperature 0):
+
+- **16 conversations** (`conversations`): each with a history of 1024 tokens of its own, then three
+  turns of 64 user tokens, 16 clients; turn 1 of every conversation, then turn 2 of every one,
+  then turn 3. Every later turn sends the whole conversation again. Unbounded, the server keeps
+  6.28 GiB of snapshots for them (128: eight a conversation) and 600 cached blocks: between 2 GiB
+  and the default.
+- **16 long conversations**: histories of 3072 tokens, two turns: 7.85 GiB of snapshots
+  unbounded, more than the default.
+- **32 conversations**: histories of 768 tokens, two turns, 16 clients: more conversations than
+  sequences run at once, so that turn 1 of the second sixteen runs while the first sixteen wait
+  for turn 2.
+- **Agent-like sessions** (`agent`): 16 sessions, 8 clients starting 2 s apart; every session
+  starts with the same system text of 4096 tokens and a task of 64 tokens of its own, then four
+  requests that each add the answer and a tool's output of 1024 tokens of its own: 8.0 GiB of
+  snapshots unbounded.
+
+And SiliconBench's agent split ([bench-siliconbench.md](bench-siliconbench.md): 100 recorded
+agent conversations, 461,760 prompt tokens) at concurrency 8 and 16, `benchmark.py` unmodified as
+above; the server's counters are read after its warm-ups (`siliconbench.py --stats`, new). Counted
+in characters of the messages, 60 of the 100 begin with the equivalent of at least 512 tokens of
+an earlier request's messages, about 51 % of all prompt tokens: the most any cache could find; 34
+different first messages, the most common one the first message of 24 requests.
+
+Measured for every request of the synthetic workloads: the prompt tokens the server read from
+its cache (`usage.prompt_tokens_details.cached_tokens`), the time to first token and the time per
+output token; for the run, the output tokens over the wall time, the kernel's peak of the
+server's footprint, and the server's counters every 0.25 s. The tables give the later requests
+(turns or steps after the first), where the cache can help: the share of their prompt tokens
+read from cache, how many resumed at all, TTFT median and p95, TPOT p95. SiliconBench gives no
+per-request TTFT or TPOT, so its TTFT is its avg, p50 and p99, its "throughput" the decode rate
+of a request; its tokens read from cache are the server's count over the 100 requests.
+
+16 conversations (6.28 GiB of snapshots unbounded):
+
+| Prefix cache | round | later requests: prompt tokens read from cache | resumed | TTFT median, s | TTFT p95, s | TPOT p95, ms | output, tok/s | peak, GiB | snapshots at most, GiB | disk tier, GiB |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 2 GiB | 1 | 66.0% | 23 of 32 | 1.67 | 8.00 | 161 | 82.0 | 9.23 | 1.96 | – |
+| 2 GiB | 2 | 65.9% | 23 of 32 | 1.69 | 7.69 | 138 | 84.1 | 9.24 | 1.96 | – |
+| 4 GiB | 1 | 87.2% | 30 of 32 | 1.80 | 3.03 | 60 | 109.7 | 11.28 | 3.97 | – |
+| 4 GiB | 2 | 86.9% | 30 of 32 | 1.52 | 2.99 | 77 | 108.2 | 11.24 | 3.97 | – |
+| 6.96 GiB (default) | 1 | 93.4% | 32 of 32 | 1.53 | 1.66 | 47 | 119.8 | 13.47 | 6.28 | – |
+| 6.96 GiB (default) | 2 | 93.4% | 32 of 32 | 1.56 | 1.58 | 28 | 120.7 | 13.31 | 6.28 | – |
+| 2 GiB, disk tier on | 1 | 81.1% | 29 of 32 | 1.35 | 4.47 | 78 | 98.8 | 9.89 | 1.96 | 4.91 |
+| 2 GiB, disk tier on | 2 | 79.5% | 28 of 32 | 1.38 | 4.74 | 76 | 100.7 | 9.82 | 1.96 | 4.93 |
+| off (no limit) | 1 | 93.4% | 32 of 32 | 1.60 | 1.67 | 39 | 117.8 | 13.46 | 6.28 | – |
+
+16 long conversations (7.85 GiB unbounded):
+
+| Prefix cache | round | later requests: prompt tokens read from cache | resumed | TTFT median, s | TTFT p95, s | TPOT p95, ms | output, tok/s | peak, GiB | snapshots at most, GiB | disk tier, GiB |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 2 GiB | 1 | 54.8% | 9 of 16 | 1.72 | 25.25 | 264 | 25.4 | 10.36 | 1.96 | – |
+| 2 GiB | 2 | 60.7% | 10 of 16 | 2.07 | 22.13 | 261 | 26.9 | 10.44 | 1.96 | – |
+| 4 GiB | 1 | 76.8% | 13 of 16 | 1.47 | 13.12 | 211 | 29.2 | 12.34 | 3.97 | – |
+| 4 GiB | 2 | 71.9% | 12 of 16 | 1.78 | 16.56 | 239 | 29.0 | 12.39 | 3.97 | – |
+| 6.96 GiB (default) | 1 | 86.3% | 15 of 16 | 1.73 | 8.10 | 142 | 33.8 | 15.24 | 6.92 | – |
+| 6.96 GiB (default) | 2 | 86.3% | 15 of 16 | 1.93 | 8.18 | 119 | 32.8 | 15.23 | 6.92 | – |
+| 2 GiB, disk tier on | 1 | 60.7% | 10 of 16 | 2.07 | 21.96 | 260 | 26.8 | 11.22 | 1.96 | 5.99 |
+| 2 GiB, disk tier on | 2 | 66.5% | 12 of 16 | 1.81 | 20.79 | 290 | 27.2 | 11.30 | 1.96 | 6.00 |
+| off (no limit) | 1 | 97.5% | 16 of 16 | 1.64 | 1.64 | 37 | 34.8 | 16.26 | 7.85 | – |
+
+Agent-like sessions (8.0 GiB unbounded):
+
+| Prefix cache | round | later requests: prompt tokens read from cache | resumed | TTFT median, s | TTFT p95, s | TPOT p95, ms | output, tok/s | peak, GiB | snapshots at most, GiB | disk tier, GiB |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 2 GiB | 1 | 71.0% | 61 of 64 | 3.65 | 22.51 | 256 | 32.3 | 9.36 | 1.96 | – |
+| 2 GiB | 2 | 70.3% | 62 of 64 | 4.14 | 19.13 | 284 | 31.7 | 9.35 | 1.96 | – |
+| 4 GiB | 1 | 80.3% | 64 of 64 | 4.03 | 9.78 | 194 | 43.7 | 11.63 | 3.97 | – |
+| 4 GiB | 2 | 80.1% | 64 of 64 | 3.98 | 10.41 | 193 | 43.7 | 11.43 | 3.97 | – |
+| 6.96 GiB (default) | 1 | 84.4% | 64 of 64 | 3.29 | 6.56 | 138 | 53.3 | 14.35 | 6.92 | – |
+| 6.96 GiB (default) | 2 | 84.8% | 64 of 64 | 2.91 | 8.90 | 144 | 53.8 | 14.34 | 6.92 | – |
+| 2 GiB, disk tier on | 1 | 83.3% | 64 of 64 | 2.67 | 4.44 | 158 | 51.9 | 9.60 | 1.96 | 6.00 |
+| 2 GiB, disk tier on | 2 | 83.7% | 64 of 64 | 2.85 | 5.58 | 157 | 52.5 | 9.69 | 1.96 | 6.00 |
+| off (no limit) | 1 | 84.8% | 64 of 64 | 2.99 | 9.23 | 146 | 53.7 | 15.35 | 8.00 | – |
+
+32 conversations at 16 clients:
+
+| Prefix cache | round | later requests: prompt tokens read from cache | resumed | TTFT median, s | TTFT p95, s | TPOT p95, ms | output, tok/s | peak, GiB | snapshots at most, GiB | disk tier, GiB |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 2 GiB | 1 | 0.0% | 0 of 32 | 16.14 | 16.33 | 27 | 62.8 | 8.98 | 1.96 | – |
+| 2 GiB | 2 | 0.0% | 0 of 32 | 15.10 | 15.99 | 27 | 63.9 | 8.94 | 1.96 | – |
+| 4 GiB | 1 | 4.5% | 2 of 32 | 14.23 | 15.02 | 163 | 63.5 | 9.70 | 2.94 | – |
+| 4 GiB | 2 | 4.5% | 2 of 32 | 13.94 | 15.30 | 36 | 64.7 | 9.77 | 2.94 | – |
+| 6.96 GiB (default) | 1 | 4.5% | 2 of 32 | 14.40 | 14.83 | 161 | 63.3 | 9.70 | 2.94 | – |
+| 6.96 GiB (default) | 2 | 1.6% | 1 of 32 | 14.48 | 15.35 | 36 | 63.7 | 9.84 | 2.94 | – |
+| 2 GiB, disk tier on | 1 | 68.7% | 24 of 32 | 1.92 | 4.97 | 147 | 94.9 | 9.82 | 1.96 | 5.99 |
+| 2 GiB, disk tier on | 2 | 68.7% | 24 of 32 | 2.04 | 5.72 | 140 | 91.1 | 9.74 | 1.96 | 5.99 |
+| off (no limit) | 1 | 4.5% | 2 of 32 | 14.74 | 14.92 | 72 | 63.4 | 9.75 | 2.94 | – |
+
+SiliconBench's agent split at concurrency 8 ("decode" is the script's "throughput", a request's
+tokens after its first over the time after its first text; none failed):
+
+| Prefix cache | round | prompt tokens read from cache | TTFT avg, s | TTFT p50, s | TTFT p99, s | decode, tok/s | output, tok/s | latency p50, s | wall, s | peak, GiB | snapshots at most, GiB |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 2 GiB | 1 | 11.4% | 17.0 | 13.0 | 51.7 | 4.4 | 18.4 | 29.0 | 442 | 9.64 | 1.96 |
+| 4 GiB | 1 | 18.3% | 14.1 | 9.5 | 51.3 | 4.4 | 19.8 | 27.1 | 409 | 11.63 | 3.97 |
+| 6.96 GiB (default) | 1 | 19.7% | 14.7 | 10.6 | 54.8 | 4.6 | 20.1 | 29.0 | 408 | 13.50 | 5.64 |
+| 2 GiB, disk tier on | 1 | 23.0% | 12.1 | 8.9 | 47.4 | 4.4 | 21.6 | 24.7 | 388 | 10.33 | 1.96 |
+
+At concurrency 16:
+
+| Prefix cache | round | prompt tokens read from cache | TTFT avg, s | TTFT p50, s | TTFT p99, s | decode, tok/s | output, tok/s | latency p50, s | wall, s | peak, GiB | snapshots at most, GiB |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 2 GiB | 1 | 5.3% | 60.0 | 54.7 | 161.2 | 3.4 | 15.5 | 84.8 | 531 | 11.83 | 1.96 |
+| 4 GiB | 1 | 9.6% | 56.0 | 50.1 | 168.3 | 3.5 | 16.3 | 76.0 | 505 | 13.17 | 3.97 |
+| 6.96 GiB (default) | 1 | 16.0% | 50.7 | 44.9 | 163.6 | 3.5 | 17.0 | 72.4 | 471 | 16.56 | 6.77 |
+
+(The peaks of the synthetic workloads are the kernel's maximum over the run; SiliconBench's the
+server's maximum since it started. The pools grew to the same size at every setting of a
+synthetic workload, 800 blocks (784 once), 1984, 1264 and 640, and of SiliconBench's split at 8,
+1584; at 16, 3104 at 2 GiB and the default and 2480 at 4 GiB. What a larger share adds to the
+peak is snapshots.) The TTFT median of the conversations hardly moves, as the
+16 later turns arrive together and the median one waits for the others' prompts either way; the
+p95 is where a turn read again from its start shows.
+
+- **The share decides, while the pools have room.** 16 conversations whose snapshots need 6.28
+  GiB all resume at the default (93.4 % of their later turns' prompt tokens read from cache, the
+  same as with no limit); at 4 GiB 87 % (30 of 32 resume), at 2 GiB 66 % (23 of 32). The turns
+  that do not resume read their 1,234 or 1,371 tokens again, and the p95 of the first token goes from
+  1.6 s to 3.0 and 7.7 to 8.0 s, the output rate from 120 tok/s to 108 to 110 and 82 to 84.
+  The long conversations, which need more than the default, resume 15 of 16 at it (86.3 %),
+  12 or 13 at 4 GiB, 9 or 10 at 2 GiB (55 to 61 %), with no limit 16 (97.5 %); TTFT p95 8.1 s,
+  13 to 17 s and 22 to 25 s against 1.6 s. The agent-like sessions read 84 to 85 % from cache
+  at the default and with no limit, 80 % at 4 GiB, 70 to 71 % at 2 GiB; TTFT p95 6.6 to 8.9 s,
+  10 s and 19 to 22.5 s; output 53 to 54, 44 and 32 tok/s.
+- **Beyond the pools' room no share helps.** The 32 conversations resume none to two of 32 at
+  every share and with no limit (at most 4.5 %): the pools grow only when every block is held, so
+  the turns 1 of the second sixteen take the first sixteen's cached blocks, and their snapshots
+  with them, before those come back. The first token then waits 14 to 16 s (median).
+- **The disk tier keeps what memory lets go.** With 2 GiB in memory and the tier on, the 32
+  conversations read 68.7 % from cache (24 of 32 resume; TTFT median 1.9 to 2.0 s, output 91 to
+  95 tok/s against 63 to 65); the 16 conversations 80 to 81 %, the agent-like sessions 83.5 %
+  (the default's 84.6, with a lower TTFT p95, 4.4 to 5.6 s), at a peak 0.2 to 0.9 GiB above
+  2 GiB's. The long conversations need more than its 6 GiB of files here: 61 to 67 %, and in
+  round 1 it read nothing back, as the conversations that come back first were the first
+  written, so the least recently used and the first removed.
+- **SiliconBench's agent split** reads little from any cache in memory: of the 51 % its prompts
+  share with earlier ones, most is shared with requests far back (17 requests apart at the median,
+  52 at the 90th percentile, counted in its order), whose blocks the pools have given to other
+  requests by then; at concurrency 8 the default's limit was not reached (5.64 GiB of snapshots
+  at most). At concurrency 8 the
+  default and 4 GiB read 18 to 20 % of its prompt tokens from cache, 2 GiB 11 %, 2 GiB with the
+  disk tier 23 %; wall time 408 to 409 s, 442 s and 388 s. At 16: 16.0 %, 9.6 % and 5.3 %;
+  wall time 471, 505 and 531 s, TTFT avg 51, 56 and 60 s.
+- **What the share costs.** When a workload fills it, the peak rises by about the share: the
+  default's peak is 3.9 to 5.0 GiB above 2 GiB's (13.3 to 16.6 GiB against 9.2 to 11.8), 4 GiB's
+  1.9 to 3.4 GiB below the default's. A workload that keeps less costs less: 1.66 GiB at workloads
+  1 to 4's peak at 8 clients ([fourth pass](#peak-memory-fourth-pass-what-the-steps-held-beside-the-eight-sequences)).
+  The budget, 222.7 GiB, bound nothing in any run.
+
+**Recommendation: keep the default at a 32nd of the budget; do not bound it at 2 GiB.** What
+each choice costs on this machine:
+
+- *A 32nd (6.96 GiB), as now:* up to 5 GiB more at the peak than 2 GiB when a workload fills it,
+  2 % of the budget; nothing when it does not.
+- *Bounded at 2 GiB:* 3.9 to 5.0 GiB less at the peak of such workloads, for a sixth to a third
+  fewer of the prompt tokens read from cache (conversations 66 % against 93 %; long ones 55 to
+  61 % against 86 %; sessions 70 to 71 % against 84 to 85 %), a TTFT p95 2.1 to 5 times as long,
+  20 to 40 % less output rate, and on SiliconBench's agent split at 16, 13 % more wall time (531 s against 471).
+- *Bounded at 4 GiB:* 1.9 to 3.4 GiB less at the peak, for 4 to 14 points of the prompt tokens
+  read from cache and a TTFT p95 1.1 to 2 times the default's; SiliconBench at 16 7 % more wall time.
+- *Relative to something else:* what was kept here followed the model's snapshot (50.25 MiB, the
+  keys and values of 1,608 tokens), the snapshots a conversation keeps (eight for one of 1,100 to
+  1,400 tokens: one every 512 prompt tokens, one at each prompt's end, one at each answer's last
+  block end) and the conversations the pools have room for; not the machine's memory. 16
+  conversations or sessions of 1,200 to 8,600 tokens needed 6.3 to 8.0 GiB of snapshots, near
+  the 32nd here by coincidence. A share sized from the model's snapshot bytes and the sequences
+  run at once (eight snapshots for each of 16 sequences is 6.3 GiB for this model) would follow
+  that need on any machine, under the 32nd where the budget is small (the Apple M6 32 GB keeps
+  0.78 GiB); it is not measured here.
+- *The disk tier* (off by default) recovers most of what 2 GiB loses for these workloads, and the
+  32 conversations that no share helps, at the 2 GiB peak; it writes up to its limit to disk
+  (16 GiB by default; 6 GiB measured here). Turning it on by default is a separate decision, not
+  made here.
+
+Not measured: the disk tier at its default limit of 16 GiB, or with the default share; models
+other than Qwen3.5-9B-4bit, more than 16 clients, and any other machine; SiliconBench's agent
+split with no limit; a share sized from the sequences as above.
+
+Files: [`bench/prefix-share/`](bench/prefix-share/): `r<round>-<workload>-<setting>.json` and
+`.log` (the run and the server's log; `P2`, `P4`, `P7` the default, `P2D` 2 GiB with the disk
+tier, `Poff` no limit; `conv16`, `conv16L`, `conv32` and `agent`), `sb/r<round>-<setting>_agent_c<8|16>*`
+(SiliconBench's result, outputs, log, and footprint with the server's counters), `holds.txt` and
+`load-r<round>.txt`, `run.sh`. The first round's `kept_bytes` in the counters overstates a block
+(the pools' bytes over their blocks counted the running requests' state slots too; fixed before
+round 2); the server's own counters are as it reported them.
 
 ## Open questions
 
