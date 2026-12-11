@@ -1,9 +1,12 @@
-//! The memory of a step with proposed tokens (speculative decoding) on the small model of the
-//! repository: beyond what MLX holds before and after it, a step in which one sequence of sixteen
-//! has proposed tokens takes what a plain decoding step of the sixteen takes and a few times that
-//! sequence's state more (the state it started from, which the settling reads again at the
-//! step's end, the state the settling makes, and buffers that the GPU's work holds until it is
-//! done); not copies of every sequence's state held to the step's end, thirty-two states' bytes.
+//! What a step with proposed tokens (speculative decoding) holds for its settling, on the small
+//! model of the repository: once the step's tokens are picked, and before the settling has run,
+//! the gated delta layers hold beyond what the step leaves the memory that the sequences with
+//! proposed tokens started from, which the settling reads again; not the memory of every
+//! sequence of the step.
+//!
+//! Measured with MLX's active memory once the GPU's work is done, not with its peak: what a
+//! step holds at its peak depends on how far behind the GPU is (a slower one holds more of the
+//! step's buffers at once).
 //!
 //! One test in a test program of its own: MLX's counters are the process's.
 use mlx_rt::serve::{Batch, BatchSequence, PagedCache};
@@ -15,7 +18,7 @@ use qwen35::model::{Config, Model};
 
 const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/reference");
 const BLOCK: i32 = 32;
-const SEQUENCES: u32 = 16;
+const SEQUENCES: u32 = 8;
 
 fn load(file: &str) -> Result<Model> {
     let (mut arrays, mut metadata) = load_safetensors(format!("{DIR}/{file}"))?;
@@ -30,9 +33,10 @@ fn load(file: &str) -> Result<Model> {
 
 /// A step over `spans` (slot and tokens; a span of more than one token is a decoding sequence's
 /// last token and tokens proposed after it, which samples at every token), every sequence at
-/// `position`, as the batcher runs it: the tokens picked greedily and, where tokens were proposed,
-/// the state settled after the first token of each such span, by a number computed from the
-/// picked tokens. Returns the bytes the step took beyond what MLX held before and after it.
+/// `position`, as the batcher runs it, but evaluated in two parts: the tokens picked greedily,
+/// then the cache, with the state settled after the first token of each span with proposed
+/// tokens by a number computed from the picked tokens. Returns the bytes MLX held between the
+/// two beyond what it holds after the step.
 fn step(model: &Model, cache: &mut PagedCache, spans: &[(u32, usize)], fresh: bool, position: i32) -> Result<usize> {
     let tables: Vec<Vec<u32>> = (0..SEQUENCES).map(|s| vec![2 * s, 2 * s + 1]).collect();
     let mut batch = Batch::new(BLOCK);
@@ -51,13 +55,14 @@ fn step(model: &Model, cache: &mut PagedCache, spans: &[(u32, usize)], fresh: bo
             batch.sample_every(i)?;
         }
     }
-    synchronize()?;
-    let before = memory::active()?;
-    memory::reset_peak()?;
-    let picked = {
+    let between = {
         let mut view = cache.view(&batch)?;
         let logits = model.forward_batch_with_boundaries(&batch, &mut view, None)?;
         let picked = logits.argmax(Some(-1), false)?.astype(Dtype::Int32)?;
+        eval_all(&[&picked])?;
+        drop(logits);
+        synchronize()?;
+        let between = memory::active()?;
         if !fresh && spans.iter().any(|&(_, len)| len > 1) {
             let (mut first, mut row) = (Vec::new(), 0);
             for &(_, len) in spans {
@@ -72,20 +77,15 @@ fn step(model: &Model, cache: &mut PagedCache, spans: &[(u32, usize)], fresh: bo
             let stay = mlx_rt::where_(&proposed, &one, &Array::from_i32(&lengths, &[count])?)?;
             model.settle_batch(&batch, &mut view, &stay)?;
         }
-        picked
+        between
     };
-    let mut out = cache.arrays();
-    out.push(&picked);
-    eval_all(&out)?;
-    drop(out);
-    drop(picked);
+    eval_all(&cache.arrays())?;
     synchronize()?;
-    let (peak, after) = (memory::peak()?, memory::active()?);
-    Ok(peak.saturating_sub(before.max(after)))
+    Ok(between.saturating_sub(memory::active()?))
 }
 
 #[test]
-fn a_step_with_proposed_tokens_takes_no_copy_of_every_sequences_state() {
+fn a_step_with_proposed_tokens_holds_no_copy_of_every_sequences_state() {
     let model = load("tiny_f32.safetensors").unwrap();
     let mut cache = PagedCache::new(model.served_layers(Dtype::Float32), BLOCK, 2 * SEQUENCES, SEQUENCES).unwrap();
     // the state of one sequence over the model's gated delta layers
@@ -95,31 +95,25 @@ fn a_step_with_proposed_tokens_takes_no_copy_of_every_sequences_state() {
     let prompts: Vec<(u32, usize)> = (0..SEQUENCES).map(|slot| (slot, 16)).collect();
     step(&model, &mut cache, &prompts, true, 0).unwrap();
     let mut measure = |spans: &[(u32, usize)]| -> usize {
-        // the second time, after a plain step each time
-        let mut took = 0;
-        for _ in 0..2 {
-            step(&model, &mut cache, &plain, false, 16).unwrap();
-            took = step(&model, &mut cache, spans, false, 16).unwrap();
-        }
-        took
+        step(&model, &mut cache, &plain, false, 16).unwrap();
+        step(&model, &mut cache, spans, false, 16).unwrap()
     };
     // plain steps, also one whose rows come in another order than the step before's
     let moved: Vec<(u32, usize)> = (1..SEQUENCES).chain([0]).map(|slot| (slot, 1)).collect();
-    let plain_took = measure(&plain).max(measure(&moved));
+    let plain_held = measure(&plain).max(measure(&moved));
     // one sequence with 4 proposed tokens, its row after the others' as the batcher lays it out
     let mut one = moved.clone();
     one[SEQUENCES as usize - 1].1 = 5;
-    let one_took = measure(&one);
-    // all but one with 2 proposed tokens each, for the record: twice their state and more
+    let one_held = measure(&one);
+    // all but one with 2 proposed tokens each, for the record
     let most: Vec<(u32, usize)> = (0..SEQUENCES).map(|slot| (slot, if slot == 0 { 1 } else { 3 })).collect();
-    let most_took = measure(&most);
+    let most_held = measure(&most);
     eprintln!(
-        "state of a sequence {state} bytes; beyond what is held before and after: plain step {plain_took}, \
-         one with proposed tokens {one_took}, all but one {most_took}"
+        "state of a sequence {state} bytes; held between the tokens and the settling beyond what the step \
+         leaves: plain step {plain_held}, one with proposed tokens {one_held}, all but one {most_held}"
     );
-    // the state of the sixteen held to the step's end once in the memory the step started from
-    // and once in the state joined before the settling would be thirty-two states' bytes more;
-    // half of that is the bound
-    let bound = plain_took + SEQUENCES as usize * state;
-    assert!(one_took < bound, "one with proposed tokens took {one_took}: {bound}");
+    // the memory of the eight, held to the settling, would be eight states' bytes more; half of
+    // that is the bound
+    let bound = plain_held + SEQUENCES as usize / 2 * state;
+    assert!(one_held < bound, "one with proposed tokens held {one_held}: {bound}");
 }
