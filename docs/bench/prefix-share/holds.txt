@@ -523,3 +523,29 @@
       2.6 sh
       2.3 bluetoothd
       1.6 Finder
+2026-12-11 11:40:44 r1-sb-c16-P2D start: lowpowermode 0, load averages 3.02 2.62 2.47
+     38.5 XProtectRemediatorPirrit
+      7.6 sysmond
+      3.1 bash
+      3.1 bash
+      2.8 Activity Monitor
+    disk tier at the end: 6295732 KiB
+2026-12-11 11:48:10 r1-sb-c16-P2D end: lowpowermode 0, load averages 2.29 2.72 2.62
+     44.1 fseventsd
+     32.2 XProtectRemediatorPirrit
+      9.5 find
+      8.1 mds_stores
+      7.1 Finder
+2026-12-11 11:48:10 r2-sb-c8-P2D start: lowpowermode 0, load averages 2.29 2.72 2.62
+     40.3 XProtectRemediatorPirrit
+     38.4 fseventsd
+     11.2 find
+      7.2 mds_stores
+      6.5 Finder
+    disk tier at the end: 6295552 KiB
+2026-12-11 11:54:47 r2-sb-c8-P2D end: lowpowermode 0, load averages 3.43 3.02 2.81
+     52.7 fseventsd
+     52.1 XProtectRemediatorPirrit
+     12.8 (another program)
+     11.9 mds_stores
+      9.2 Finder

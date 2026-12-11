@@ -1,0 +1,13 @@
+Framework: r1-P2D
+Model: Qwen3.5-9B-4bit
+Endpoint: http://localhost:59256
+
+--- Concurrency: 16 ---
+  Warming up (3 requests)...
+  Running 100 requests at concurrency 16...
+  ⚠ WARNING: 13/100 requests had server completion_tokens diverging >5% from SSE chunk count (avg ratio 1.06x): the framework bundles multiple tokens per SSE delta. throughput_avg_tps and itl_avg_ms use the server token count and are unaffected; itl_p50_ms is still chunk-derived and is NOT comparable against a non-bundling framework.
+  TTFT avg: 43946.5ms | Throughput avg: 3.6 tok/s | Output: 19.5 tok/s | ITL avg: 280.7ms | Wall: 426.8s
+
+Total benchmark duration: 443.9s
+Results saved to: ps/sb/r1-P2D_agent_c16.json
+Outputs saved to: ps/sb/r1-P2D_agent_c16_outputs.jsonl (100 records)
