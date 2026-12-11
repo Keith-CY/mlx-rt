@@ -4976,9 +4976,13 @@ tokens after its first over the time after its first text; none failed):
 | Prefix cache | round | prompt tokens read from cache | TTFT avg, s | TTFT p50, s | TTFT p99, s | decode, tok/s | output, tok/s | latency p50, s | wall, s | peak, GiB | snapshots at most, GiB |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | 2 GiB | 1 | 11.4% | 17.0 | 13.0 | 51.7 | 4.4 | 18.4 | 29.0 | 442 | 9.64 | 1.96 |
+| 2 GiB | 2 | 8.4% | 17.6 | 12.8 | 59.9 | 4.3 | 18.1 | 30.3 | 460 | 9.65 | 1.96 |
 | 4 GiB | 1 | 18.3% | 14.1 | 9.5 | 51.3 | 4.4 | 19.8 | 27.1 | 409 | 11.63 | 3.97 |
+| 4 GiB | 2 | 15.6% | 14.8 | 10.0 | 53.2 | 4.3 | 19.3 | 27.5 | 420 | 11.62 | 3.97 |
 | 6.96 GiB (default) | 1 | 19.7% | 14.7 | 10.6 | 54.8 | 4.6 | 20.1 | 29.0 | 408 | 13.50 | 5.64 |
+| 6.96 GiB (default) | 2 | 18.5% | 14.2 | 9.8 | 52.1 | 4.5 | 20.1 | 26.5 | 406 | 13.35 | 5.69 |
 | 2 GiB, disk tier on | 1 | 23.0% | 12.1 | 8.9 | 47.4 | 4.4 | 21.6 | 24.7 | 388 | 10.33 | 1.96 |
+| 2 GiB, disk tier on | 2 | 24.5% | 12.1 | 9.0 | 45.3 | 4.5 | 21.6 | 25.0 | 378 | 10.39 | 1.96 |
 
 At concurrency 16:
 
@@ -4986,7 +4990,11 @@ At concurrency 16:
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | 2 GiB | 1 | 5.3% | 60.0 | 54.7 | 161.2 | 3.4 | 15.5 | 84.8 | 531 | 11.83 | 1.96 |
 | 4 GiB | 1 | 9.6% | 56.0 | 50.1 | 168.3 | 3.5 | 16.3 | 76.0 | 505 | 13.17 | 3.97 |
+| 4 GiB | 2 | 9.5% | 57.2 | 50.0 | 173.6 | 3.5 | 16.0 | 81.3 | 514 | 13.50 | 3.97 |
 | 6.96 GiB (default) | 1 | 16.0% | 50.7 | 44.9 | 163.6 | 3.5 | 17.0 | 72.4 | 471 | 16.56 | 6.77 |
+| 6.96 GiB (default) | 2 | 20.6% | 48.5 | 37.8 | 163.7 | 3.5 | 17.8 | 69.8 | 451 | 16.63 | 6.87 |
+| 2 GiB, disk tier on | 1 | 24.6% | 43.9 | 33.5 | 163.5 | 3.6 | 19.5 | 65.2 | 427 | 12.63 | 1.96 |
+| 2 GiB, disk tier on | 2 | 26.0% | 44.4 | 33.4 | 168.6 | 3.6 | 18.4 | 61.7 | 422 | 12.50 | 1.96 |
 
 (The peaks of the synthetic workloads are the kernel's maximum over the run; SiliconBench's the
 server's maximum since it started. The pools grew to the same size at every setting of a
@@ -5067,7 +5075,6 @@ tier, `Poff` no limit; `conv16`, `conv16L`, `conv32` and `agent`), `sb/r<round>-
 `load-r<round>.txt`, `run.sh`. The first round's `kept_bytes` in the counters overstates a block
 (the pools' bytes over their blocks counted the running requests' state slots too; fixed before
 round 2); the server's own counters are as it reported them.
-
 
 ## Open questions
 
