@@ -1,5 +1,5 @@
 """The tables of docs/bench.md's section on the disk tier at its defaults, from the raw results in
-this directory (run.sh's files): one row per run.
+this directory (run.sh's files): for each workload, one row per setting and round.
 
     python summarize.py [directory]
 
@@ -11,8 +11,19 @@ import re
 import sys
 
 GIB = float(1 << 30)
-MIB = float(1 << 20)
 HERE = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else pathlib.Path(__file__).resolve().parent
+SETTINGS = {
+    "T0": "off (default)",
+    "T16": "on, 16 GiB",
+    "T16X": "on, 16 GiB, with the fix",
+    "T16F": "on, 16 GiB, on the files of the run before",
+}
+WORKLOADS = {
+    "conv8": "8 conversations",
+    "conv8L": "8 long conversations",
+    "conv16": "16 conversations at 8 clients",
+    "agent": "Agent-like sessions",
+}
 
 
 def holds():
@@ -34,8 +45,7 @@ HOLDS = holds() if (HERE / "holds.txt").exists() else {}
 
 
 def memory(name):
-    """Swap used at the start and end of a run, the highest pressure level seen at either, and the
-    pages (16 KiB) swapped in and out during it."""
+    """Swap used at the start and end of a run, and the pages (16 KiB) swapped in and out during it."""
     h = HOLDS.get(name, {})
     if "start" not in h or "end" not in h:
         return "–", "–"
@@ -53,100 +63,112 @@ def gib(value, digits=2):
     return "–" if value is None else f"{value / GIB:.{digits}f}"
 
 
-def written(io_delta):
-    """Bytes written to the disk (as the kernel counts the process's I/O), and to files."""
-    if not io_delta:
-        return "–", "–"
-    return gib(io_delta["bytes_written"]), gib(io_delta["logical_writes"])
+def order(key):
+    """Runs in order of workload as given, setting as in SETTINGS, then round."""
+    rnd, setting = key
+    return list(SETTINGS).index(setting), rnd
 
 
-def tier_row(last, first=None):
-    """The disk tier's counters over a run: blocks and snapshots sent to it, those dropped unwritten,
-    blocks read back, bytes of its files read, its files at the end, the worker's time sending."""
+def name_of(stem):
+    """("r1", "conv8", "T16") from "r1-conv8-T16"."""
+    rnd, rest = stem.split("-", 1)
+    workload, setting = rest.rsplit("-", 1)
+    return rnd, workload, setting
+
+
+def table(header, rows):
+    print("| " + " | ".join(header) + " |")
+    print("|---|---|" + "---:|" * (len(header) - 2))
+    for row in rows:
+        print("| " + " | ".join(row) + " |")
+    print()
+
+
+def tier_cells(last, first, delta, name, start_s, stop_s):
+    """The disk tier's costs over a run: bytes written to and read from the disk (as the kernel
+    counts the server's I/O), blocks and snapshots sent to the tier, those dropped unwritten,
+    blocks read back, bytes of its files read, its files at the end, the worker's time sending
+    (in all, and the longest step), swap and pages swapped, start and stop."""
+    swap, swapped = memory(name)
+    disk = [gib(delta["bytes_written"]), gib(delta["bytes_read"])] if delta else ["–", "–"]
     if not last or last.get("disk_bytes") is None:
-        return ["–"] * 6
-    first = first or {}
-    d = lambda k: (last.get(k) or 0) - (first.get(k) or 0)
-    return [
-        f"{d('spilled_blocks')} / {d('spilled_snapshots')}",
-        f"{d('unspilled')}",
-        f"{d('restored_blocks')}",
-        gib(d("disk_read_bytes")),
-        gib(last.get("disk_bytes")),
-        f"{d('spill_micros') / 1e6:.1f} / {(last.get('spill_micros_max') or 0) / 1e3:.0f}",
-    ]
+        tier = ["–"] * 6
+    else:
+        first = first or {}
+        d = lambda k: (last.get(k) or 0) - (first.get(k) or 0)
+        tier = [
+            f"{d('spilled_blocks')} / {d('spilled_snapshots')}",
+            f"{d('unspilled')}",
+            f"{d('restored_blocks')}",
+            gib(d("disk_read_bytes")),
+            gib(last.get("disk_bytes")),
+            f"{d('spill_micros') / 1e6:.1f} / {(last.get('spill_micros_max') or 0) / 1e3:.0f}",
+        ]
+    return [*disk, *tier, swap, swapped, f"{start_s:.2f}", f"{stop_s:.2f}"]
+
+
+TIER_HEADER = [
+    "written to disk, GiB", "read from disk, GiB", "sent: blocks / snapshots", "dropped unwritten",
+    "blocks read back", "read back, GiB", "files at the end, GiB", "worker's time sending, s / ms at most",
+    "swap, MiB", "swapped in / out, pages",
+]
 
 
 def prefix_share():
-    print(
-        "| Run | later: prompt tokens read from cache | resumed | TTFT median, s | TTFT p95, s | TPOT p95, ms "
-        "| output, tok/s | wall, s | peak, GiB | snapshots at most, GiB | swap, MiB | swapped in / out, pages "
-        "| written to disk, GiB | written to files, GiB | read from disk, GiB |"
-    )
-    print("|---|" + "---:|" * 14)
-    for path in sorted(HERE.glob("r*-*-T*.json")):
+    runs = {}
+    for path in HERE.glob("r*-*-T*.json"):
         r = json.loads(path.read_text())
-        if "later" not in r:
-            continue
-        later, top = r["later"], r["counters"]["max"]
-        delta = io(r["disk_io"]["start"], r["disk_io"]["end"])
-        swap, swapped = memory(path.stem)
-        print("| " + " | ".join([
-            path.stem,
-            f"{later['reused']:.1%}",
-            f"{later['resumed_requests']} of {later['requests']}",
-            f"{later['ttft_s']['median']:.2f}",
-            f"{later['ttft_s']['p95']:.2f}",
-            f"{later['tpot_s']['p95'] * 1e3:.0f}",
-            f"{r['all']['output_tok_s']:.1f}",
-            f"{r['seconds']:.0f}",
-            gib(r["footprint"]["kernel_peak_bytes"]),
-            gib(top.get("snapshot_bytes")),
-            swap,
-            swapped,
-            *written(delta),
-            gib(delta["bytes_read"]) if delta else "–",
-        ]) + " |")
-    print()
-    print(
-        "| Run | sent: blocks / snapshots | dropped unwritten | blocks read back | bytes read back, GiB "
-        "| files at the end, GiB | worker's time sending, s in all / ms at most | start, s | stop, s |"
-    )
-    print("|---|" + "---:|" * 8)
-    for path in sorted(HERE.glob("r*-*-T*.json")):
-        r = json.loads(path.read_text())
-        if "later" not in r:
-            continue
-        print("| " + " | ".join([
-            path.stem,
-            *tier_row(r["counters"]["last"], r["counters"]["first"]),
-            f"{r['startup']['first_token_s']:.2f}",
-            f"{r.get('stopping_s', 0):.2f}",
-        ]) + " |")
+        if "later" in r:
+            rnd, workload, setting = name_of(path.stem)
+            runs.setdefault(workload, {})[rnd, setting] = (path.stem, r)
+    for workload in [w for w in WORKLOADS if w in runs] + [w for w in runs if w not in WORKLOADS]:
+        print(f"{WORKLOADS.get(workload, workload)} (`{workload}`):\n")
+        keys = sorted(runs[workload], key=order)
+        rows = []
+        for key in keys:
+            stem, r = runs[workload][key]
+            later = r["later"]
+            rows.append([
+                SETTINGS[key[1]], key[0][1:],
+                f"{later['reused']:.1%}",
+                f"{later['resumed_requests']} of {later['requests']}",
+                f"{later['ttft_s']['median']:.2f}",
+                f"{later['ttft_s']['p95']:.2f}",
+                f"{later['tpot_s']['p95'] * 1e3:.0f}",
+                f"{r['all']['output_tok_s']:.1f}",
+                f"{r['seconds']:.0f}",
+                gib(r["footprint"]["kernel_peak_bytes"]),
+            ])
+        table(["Disk tier", "round", "later requests: prompt tokens read from cache", "resumed", "TTFT median, s",
+               "TTFT p95, s", "TPOT p95, ms", "output, tok/s", "wall, s", "peak, GiB"], rows)
+        rows = []
+        for key in keys:
+            stem, r = runs[workload][key]
+            delta = io(r["disk_io"]["start"], r["disk_io"]["end"])
+            rows.append([SETTINGS[key[1]], key[0][1:], *tier_cells(
+                r["counters"]["last"], r["counters"]["first"], delta, stem,
+                r["startup"]["first_token_s"], r.get("stopping_s", 0))])
+        table(["Disk tier", "round", *TIER_HEADER, "first token after start, s", "stop, s"], rows)
 
 
 def siliconbench():
-    print(
-        "| Run | prompt tokens read from cache | failed | TTFT avg, s | TTFT p50, s | TTFT p99, s | decode, tok/s "
-        "| output, tok/s | latency p50, s | wall, s | peak, GiB | swap, MiB | swapped in / out, pages "
-        "| written to disk, GiB | written to files, GiB | read from disk, GiB |"
-    )
-    print("|---|" + "---:|" * 15)
-    rows = []
-    for path in sorted((HERE / "sb").glob("*_agent_c*.json")):
+    runs = {}
+    for path in (HERE / "sb").glob("*_agent_c*.json"):
         if path.stem.endswith("_memory"):
             continue
         r = json.loads(path.read_text())["concurrency_results"][0]
         m = json.loads(path.with_name(path.stem + "_memory.json").read_text())
+        rnd, setting = path.stem.split("_")[0].split("-")
+        runs[rnd, setting] = (f"{rnd}-sb-c{r['concurrency']}-{setting}", r, m)
+    keys = sorted(runs, key=order)
+    rows = []
+    for key in keys:
+        name, r, m = runs[key]
         stats = m.get("server_stats") or {}
         start, end = stats.get("at_start") or {}, stats.get("at_end") or {}
         cached = (end.get("cached_tokens") or 0) - (start.get("cached_tokens") or 0)
-        delta = io(m["disk_io"]["at_start"], m["disk_io"]["at_end"])
-        tag, setting = path.stem.split("_")[0].split("-")
-        swap, swapped = memory(f"{tag}-sb-c{r['concurrency']}-{setting}")
-        rows.append((path, r, m, start, end))
-        print("| " + " | ".join([
-            path.stem,
+        rows.append([
+            SETTINGS[key[1]], key[0][1:],
             f"{cached / r['total_input_tokens']:.1%}",
             f"{r.get('failed', 0)} of {r['num_requests']}",
             f"{r['ttft_avg_ms'] / 1e3:.1f}",
@@ -157,39 +179,32 @@ def siliconbench():
             f"{r['latency_p50_s']:.1f}",
             f"{r['wall_time_s']:.0f}",
             gib(m.get("lifetime_peak_footprint_bytes")),
-            swap,
-            swapped,
-            *written(delta),
-            gib(delta["bytes_read"]) if delta else "–",
-        ]) + " |")
-    print()
-    print(
-        "| Run | sent: blocks / snapshots | dropped unwritten | blocks read back | bytes read back, GiB "
-        "| files at the end, GiB | worker's time sending, s in all / ms at most | ready, s | stop, s |"
-    )
-    print("|---|" + "---:|" * 8)
-    for path, r, m, start, end in rows:
-        print("| " + " | ".join([path.stem, *tier_row(end, start), f"{m['ready_s']:.2f}", f"{m['stopping_s']:.2f}"]) + " |")
+        ])
+    table(["Disk tier", "round", "prompt tokens read from cache", "failed", "TTFT avg, s", "TTFT p50, s",
+           "TTFT p99, s", "decode, tok/s", "output, tok/s", "latency p50, s", "wall, s", "peak, GiB"], rows)
+    rows = []
+    for key in keys:
+        name, r, m = runs[key]
+        stats = m.get("server_stats") or {}
+        delta = io(m["disk_io"]["at_start"], m["disk_io"]["at_end"])
+        rows.append([SETTINGS[key[1]], key[0][1:], *tier_cells(
+            stats.get("at_end"), stats.get("at_start"), delta, name, m["ready_s"], m["stopping_s"])])
+    table(["Disk tier", "round", *TIER_HEADER, "ready after start, s", "stop, s"], rows)
 
 
 def common():
-    print(
-        "| Run | w1 decode, tok/s | w1 prefill, tok/s | w3 4 clients, tok/s | w3 8 clients, tok/s "
-        "| w3 8 clients TPOT p95, ms | w3 peak, GiB | w6 copy, tok/s | w6 free, tok/s | w9 2: others, tok/s "
-        "| w9 8: others, tok/s | w9 8: others' TPOT p95, ms | written to disk, GiB | written to files, GiB |"
-    )
-    print("|---|" + "---:|" * 13)
-    for path in sorted(HERE.glob("r*-common-T*/serve.json")):
-        r = json.loads(path.read_text())
+    runs = {}
+    for path in HERE.glob("r*-common-T*/serve.json"):
+        rnd, _, setting = name_of(path.parent.name)
+        runs[rnd, setting] = (path.parent.name, json.loads(path.read_text()))
+    keys = sorted(runs, key=order)
+    med = lambda x: x["median"]
+    rows = []
+    for key in keys:
+        name, r = runs[key]
         w = r["workloads"]
-        med = lambda x: x["median"]
-        total = {"bytes_written": 0, "logical_writes": 0}
-        for value in w.values():
-            delta = io(value["disk"]["io_before"], value["disk"]["io_after"])
-            for k in total:
-                total[k] += delta[k] if delta else 0
-        print("| " + " | ".join([
-            path.parent.name,
+        rows.append([
+            SETTINGS[key[1]], key[0][1:],
             f"{med(w['1']['decode_tok_s']):.2f}",
             f"{med(w['1']['prefill_tok_s']):.1f}",
             f"{med(w['3']['clients_4']['tok_s']):.2f}",
@@ -201,26 +216,34 @@ def common():
             f"{med(w['9']['clients_2']['others_tok_s']):.2f}",
             f"{med(w['9']['clients_8']['others_tok_s']):.2f}",
             f"{w['9']['clients_8']['others_tpot_s']['p95'] * 1e3:.0f}",
-            gib(total["bytes_written"]),
-            gib(total["logical_writes"]),
-        ]) + " |")
-    print()
-    print("| Run | workload | sent: blocks / snapshots | dropped unwritten | blocks read back | bytes read back, GiB "
-          "| files at the end, GiB | worker's time sending, s in all / ms at most |")
-    print("|---|---|" + "---:|" * 6)
-    for path in sorted(HERE.glob("r*-common-T*/serve.json")):
-        r = json.loads(path.read_text())
-        for name, value in r["workloads"].items():
-            print("| " + " | ".join([path.parent.name, name, *tier_row(value["disk"]["tier_after"], value["disk"]["tier_before"])]) + " |")
+        ])
+    table(["Disk tier", "round", "1: decode, tok/s", "1: prefill, tok/s", "3: 4 clients, tok/s",
+           "3: 8 clients, tok/s", "3: 8 clients TPOT p95, ms", "3: peak, GiB", "6: copy, tok/s", "6: free, tok/s",
+           "9: 2 clients, others, tok/s", "9: 8 clients, others, tok/s", "9: 8 clients, others' TPOT p95, ms"], rows)
+    rows = []
+    for key in keys:
+        name, r = runs[key]
+        for workload, value in r["workloads"].items():
+            disk = value["disk"]
+            rows.append([f"{SETTINGS[key[1]]}, workload {workload}", key[0][1:], *tier_cells(
+                disk["tier_after"], disk["tier_before"], io(disk["io_before"], disk["io_after"]), None, 0, 0)[:8]])
+    table(["Disk tier", "round", *TIER_HEADER[:8]], rows)
+    rows = []
+    for key in keys:
+        name, r = runs[key]
+        swap, swapped = memory(name)
+        rows.append([SETTINGS[key[1]], key[0][1:], swap, swapped, f"{r.get('stopping_s', 0):.2f}"])
+    table(["Disk tier", "round", "swap, MiB", "swapped in / out, pages", "stop, s"], rows)
 
 
 def startup():
-    print("| Run | /v1/models, s | first token, s | stop, s |")
-    print("|---|---:|---:|---:|")
-    for path in sorted(HERE.glob("r*-startup-T*.json")):
+    rows = []
+    for path in sorted(HERE.glob("r*-startup-T*.json"), key=lambda p: order(name_of(p.stem)[::2])):
+        rnd, _, setting = name_of(path.stem)
         r = json.loads(path.read_text())
         cells = lambda key: ", ".join(f"{run[key]:.2f}" for run in r["runs"])
-        print(f"| {path.stem} | {cells('models_s')} | {cells('first_token_s')} | {cells('stopping_s')} |")
+        rows.append([SETTINGS[setting], rnd[1:], cells("models_s"), cells("first_token_s"), cells("stopping_s")])
+    table(["Disk tier", "round", "/v1/models answered, s", "first token, s", "stop, s"], rows)
 
 
 if __name__ == "__main__":
@@ -229,5 +252,4 @@ if __name__ == "__main__":
         try:
             part()
         except (KeyError, IndexError, TypeError, ValueError, FileNotFoundError) as error:
-            print(f"(incomplete: {error!r})")
-        print()
+            print(f"(incomplete: {error!r})\n")
