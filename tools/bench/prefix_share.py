@@ -111,13 +111,19 @@ class Counters:
             return None
 
     def sample(self):
+        # A block's bytes, from a sample with nothing running: the pools' bytes then are their
+        # blocks only (a running request's state slot is counted in them too).
+        per_block = None
         while self.running:
             stats = self.read()
             if stats:
                 self.last = stats
-                per_block = stats["pool_bytes"] / max(1, stats["blocks"])
-                kept = stats["cached_blocks"] * per_block + (stats.get("snapshot_bytes") or 0)
-                for key, value in list((k, stats.get(k)) for k in self.KEYS) + [("kept_bytes", kept)]:
+                if per_block is None and not stats.get("running") and stats.get("blocks"):
+                    per_block = stats["pool_bytes"] / stats["blocks"]
+                pairs = [(k, stats.get(k)) for k in self.KEYS]
+                if per_block is not None:
+                    pairs.append(("kept_bytes", stats["cached_blocks"] * per_block + (stats.get("snapshot_bytes") or 0)))
+                for key, value in pairs:
                     if isinstance(value, (int, float)):
                         self.top[key] = max(self.top.get(key, 0), value)
             time.sleep(self.every)
