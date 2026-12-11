@@ -1695,7 +1695,8 @@ arguments, and writing files to memory and as `.npz`.
   pass: 50 MiB for Qwen3.5-9B, where the keys and values of the 512 tokens between two snapshots
   are 16 MiB, so that the snapshots are most of what the prefix cache keeps)? Quantized KV: does a dequantizing kernel keep decode at
   the same speed while halving the cache? (Answered in 9b: yes within 1 %, in 8 bits and in 4;
-  what 4 bits cost is in the answers, not in the speed.)
+  what 4 bits cost is in the answers, not in the speed: 0.6 % of perplexity at windows of 2,048
+  tokens, as in mlx-lm.)
 - Tests. CI, on the small model of the repository made to implement `BatchModel` and on a
   fake model for the scheduling: batched greedy output equal to the output of each sequence alone
   for mixed prompt lengths; sequences joining and leaving at every step; a prefix hit giving the
@@ -1953,7 +1954,12 @@ arguments, and writing files to memory and as `.npz`.
   sequence's tokens are those it would get alone, and joins, leaves, preemption, prefix hits
   and blocks that come back from the disk tier do not change them. Not promised: that the
   answers are those of the model with a plain cache, or close to them by any measure; in 4
-  bits they are not (see Done). The option stays off by default.
+  bits they are not (see Done). The option stays off by default. What packing costs in
+  perplexity is measured (Done), not promised. `qwen35::score` and `--bin perplexity` of
+  `examples/qwen35` score a text through the batched pass and the paged cache the batcher runs,
+  plain or packed as the options pack it; on the small model of the tests their losses are
+  mlx-lm's read the same way, within float tolerance plain and within 1e-3 of the largest loss
+  packed.
 - Left out.
   - Per-channel scales for the keys, uneven levels, calibration, outliers kept apart (KIVI,
     KVQuant): each needs positions kept plain until a group is complete, or data from outside
@@ -1973,7 +1979,12 @@ arguments, and writing files to memory and as `.npz`.
   written whole and several at once, their bytes. `tests/selected.rs`: a selection over
   pools in 4 bits. `tests/batcher.rs`: blocks packed in 4 bits (and the keys in 8) leave
   memory for the disk tier and come back in the same batcher and in a later one, and a
-  batcher that packs otherwise finds none of them.
+  batcher that packs otherwise finds none of them. `examples/qwen35/tests/perplexity.rs`: the
+  losses of `qwen35::score` on the small model, read through the cache in pieces, against
+  mlx-lm's read the same way (`tools/loss_reference.py`): plain in float32 within 1e-4 of the
+  largest loss and in bfloat16 within 5e-2, packed in 8 and 4 bits (groups of 32) within 1e-3
+  and ten times closer to mlx-lm's packed losses than those are to its plain ones, so that a
+  run that did not pack fails; settings read together give what each gives alone.
 - Done. As sketched; the numbers are in [bench.md](bench.md#keys-and-values-in-4-bits), Apple
   M3 Ultra 256 GB, Qwen3.5 9B in 4-bit weights, bfloat16 against 8 and 4 bits in one session.
   - **Speed: the same.** One stream decodes at 114.3 to 116.9 tok/s in all three, each at both
@@ -1993,12 +2004,56 @@ arguments, and writing files to memory and as `.npz`.
     scores are within three steps of bfloat16; by milestone 4's rule of one step, 4 bits fail
     by one prompt against either reference. In 8 bits the one difference is the bfloat16 tie
     of the gate, as without packing.
-  - serve and mlx-lm differ in when they pack: mlx-lm after a forward pass, so that a prompt's
-    tokens (or a piece's) read each other's keys and values plain and the answer's first
-    token is the plain model's; serve before the step reads, so that every token reads
-    rounded keys and values and a sequence's tokens do not depend on how its prompt was cut.
-    Reading a piece's own keys plain as mlx-lm does would take rounding out of the reading of
-    a prompt, at the price of that promise; it is not tried.
+  - **Perplexity: mlx-rt's packed cache loses what mlx-lm's loses.** WikiText-2's test text,
+    its first 131,072 tokens in windows of 2,048, 8,192 and 32,768 tokens, each read from an
+    empty cache in pieces of 512 through the engine's own cache with every position scored, so
+    that every read of attention is of the keys and values as the cache stores them, in both
+    engines ([bench.md](bench.md#keys-and-values-in-4-and-8-bits-quality)). Perplexity; its
+    change against the plain cache of the same engine, in perplexity and in the mean loss in
+    nats a token (standard error over windows); and mlx-rt's change of the mean loss less
+    mlx-lm's, token by token (standard error over tokens):
+
+    | Window | Tokens scored | Setting | mlx-rt | change | mlx-lm | change | mlx-rt's change less mlx-lm's, nats a token |
+    |---:|---:|---|---:|---:|---:|---:|---:|
+    | 2,048 | 131,008 | bfloat16 | 8.7908 | – | 8.7908 | – | – |
+    | | | 8 bits | 8.8011 | +0.12 %; +0.0012 ± 0.0004 | 8.8009 | +0.12 %; +0.0012 ± 0.0004 | +0.000019 ± 0.000014 |
+    | | | 4 bits | 8.8433 | +0.60 %; +0.0060 ± 0.0012 | 8.8433 | +0.60 %; +0.0060 ± 0.0012 | +0.000009 ± 0.000014 |
+    | | | keys 8, values 4 | 8.8232 | +0.37 %; +0.0037 ± 0.0009 | – | – | – |
+    | | | 4 bits, groups of 32 | 8.8254 | +0.39 %; +0.0039 ± 0.0011 | – | – | – |
+    | | | 4 bits, groups of 128 | 8.8095 | +0.21 %; +0.0021 ± 0.0017 | – | – | – |
+    | 8,192 | 131,056 | bfloat16 | 8.3636 | – | 8.3636 | – | – |
+    | | | 8 bits | 8.3692 | +0.07 %; +0.0007 ± 0.0004 | 8.3692 | +0.07 %; +0.0007 ± 0.0004 | +0.000001 ± 0.000010 |
+    | | | 4 bits | 8.3945 | +0.37 %; +0.0037 ± 0.0024 | 8.3945 | +0.37 %; +0.0037 ± 0.0024 | +0.000007 ± 0.000013 |
+    | | | keys 8, values 4 | 8.3776 | +0.17 %; +0.0017 ± 0.0016 | – | – | – |
+    | 32,768 | 131,068 | bfloat16 | 7.9027 | – | 7.9027 | – | – |
+    | | | 8 bits | 7.9064 | +0.05 %; +0.0005 ± 0.0011 | 7.9064 | +0.05 %; +0.0005 ± 0.0011 | +0.000002 ± 0.000003 |
+    | | | 4 bits | 7.8698 | -0.42 %; -0.0042 ± 0.0046 | 7.8698 | -0.42 %; -0.0042 ± 0.0046 | +0.000001 ± 0.000003 |
+    | | | keys 8, values 4 | 7.8964 | -0.08 %; -0.0008 ± 0.0013 | – | – | – |
+
+    With the plain cache the engines give every token the same loss within 1e-6 nats. In 4
+    bits mlx-rt's mean loss rises by 0.000009, 0.000007 and 0.000001 nats a token more than
+    mlx-lm's, each within one standard error: the same, the difference under 0.2 % of the rise
+    that 4 bits cause. 4 bits change the most likely next token at 4.0 to 4.3 % of the
+    positions (a mean KL divergence of 0.020 to 0.029 nats from the plain cache's
+    distribution), 8 bits at 1.4 % (0.0026 to 0.0043), keys in 8 bits with values in 4 at 2.8
+    to 3.1 % (0.010 to 0.014). Perplexity rises by 0.60 % in 4 bits at windows of 2,048 (five
+    standard errors) and 0.37 % at 8,192 (1.5); at 32,768 it falls within one standard error,
+    four windows being too few to resolve a change of this size (keys in 8 bits and values in 4
+    likewise). Groups of 32 and 128 put the divergence at 0.016 and 0.024 nats against 0.020
+    for 64.
+  - serve and mlx-lm's generation differ in when they pack: mlx-lm starts from a plain cache
+    and packs it after the first forward pass that leaves `--quantized-kv-start` positions in
+    it, so that with `--quantized-kv-start 0` the first piece of a prompt read from an empty
+    cache (up to 2,048 tokens; all but the last token of the gate's prompts) reads its own keys
+    and values plain, and every pass after it, the one that gives the answer's first token
+    included, reads them packed, its own piece's too (`QuantizedKVCache.update_and_fetch`
+    packs a piece before it returns the cache); serve packs before the step reads, so that
+    every token reads rounded keys and values and a sequence's tokens do not depend on how its
+    prompt was cut. Reading a piece's own keys plain would take rounding out of the reading of
+    a prompt, at the price of that promise; it is not tried. (This said at first that every
+    piece of a prompt, and the answer's first token, read plain in mlx-lm: only the first
+    piece does. Read through a packed cache in the same pieces, the two engines' losses are
+    the same; the perplexity above.)
   - What this leaves: 4 bits are for a caller who has measured its own task with them. The
     schemes that keep answers at 4 bits and under in the papers (scales per channel for the
     keys, outliers kept apart, a plain part) are the ones left out above.
