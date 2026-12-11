@@ -24,12 +24,14 @@
 # /v1/models and to give a first token, and from SIGTERM to the process's end).
 # Settings: T0 (the defaults: the prefix cache a 32nd of the memory budget, 0.37 GiB on the Apple
 # M2 16 GB, and no disk tier), T16 (the same with `--disk-cache <dir>` at its default limit of
-# 16 GiB, in a new directory removed after the run, or kept as $DISK/full when KEEP=1), and T16F
-# (the directory kept as $DISK/full, left in place: a server started again on a full tier).
+# 16 GiB, in a new directory removed after the run, or kept as $DISK/full when KEEP=1), T16F
+# (the directory kept as $DISK/full, left in place: a server started again on a full tier), and
+# T16X (T16 with the build $SERVEX: the change that reads back blocks and snapshots still on their
+# way to the files).
 #
 # Environment: ROOT (a checkout of this repository, for tools/bench), PY (a Python with
 # `tokenizers` and `aiohttp`), MODEL, SERVE (the build), SB (SiliconBench's scripts directory at
-# 58cc538), PROMPTS (its prompt files at 3e9fa20), OUT (where the results go), DISK (a directory
+# 58cc538), PROMPTS (its prompt files at 3e9fa20), SERVEX (the build of T16X), OUT (where the results go), DISK (a directory
 # for the disk tier's directories), FLOOR (the free space in GiB below which nothing starts, 20 by
 # default; a run with the tier starts only with room for a full tier, 17 GiB, above it), PYF (what
 # runs SiliconBench's benchmark.py, which needs Python 3.10 or later: with Python 3.9, a script
@@ -106,7 +108,7 @@ quiet() {
 floor=${FLOOR:-20}
 for setting in "$@"; do
 	need=$floor
-	[ "$setting" = T16 ] && need=$((floor + 17))
+	[ "${setting#T16}" != "$setting" ] && [ "$setting" != T16F ] && need=$((floor + 17))
 	if [ "$(free_gib | cut -d. -f1)" -lt $need ]; then
 		echo "less than $need GiB free: not starting $tag-$workload-$setting" | tee -a "$OUT/holds.txt" >&2
 		exit 3
@@ -115,7 +117,7 @@ for setting in "$@"; do
 	disk=""
 	case $setting in
 	T0) flags="" ;;
-	T16)
+	T16 | T16X)
 		disk="$DISK/$tag-$workload"
 		rm -rf "$disk"
 		flags="--disk-cache $disk"
@@ -126,7 +128,9 @@ for setting in "$@"; do
 		;;
 	*) echo "no setting $setting" >&2 && exit 2 ;;
 	esac
-	command="$SERVE --model {model} --port {port} $flags"
+	serve=$SERVE
+	[ "$setting" = T16X ] && serve=$SERVEX
+	command="$serve --model {model} --port {port} $flags"
 	name="$tag-$workload-$setting"
 	state "$name start"
 	case $workload in
