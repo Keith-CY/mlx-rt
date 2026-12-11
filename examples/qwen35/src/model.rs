@@ -583,7 +583,10 @@ impl GatedDelta {
         let z = z.reshape(&[batch, length, self.value_heads, self.value_dim])?;
         let a = a.reshape(&[batch, length, self.value_heads])?;
         let b = b.reshape(&[batch, length, self.value_heads])?;
-        let qkv = qkv.reshape(&[batch, length, -1])?;
+        // the width spelled out: a projection already of this shape (every call but those of
+        // `forward_checking`) is used as it is, with no reshape added to the graph
+        let channels = 2 * self.key_heads * self.key_dim + self.value_heads * self.value_dim;
+        let qkv = qkv.reshape(&[batch, length, channels])?;
         let (q, k, v, stay, step, conv_input) = self.convolve(&qkv, &a, &b, cache)?;
 
         // the recurrence over the positions of this call, from the memory the last call left
