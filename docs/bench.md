@@ -5339,6 +5339,390 @@ tier, `Poff` no limit; `conv16`, `conv16L`, `conv32` and `agent`), `sb/r<round>-
 (the pools' bytes over their blocks counted the running requests' state slots too; fixed before
 round 2); the server's own counters are as it reported them.
 
+## The disk tier at its defaults, on a 16 GB machine
+
+The prefix cache's disk tier (`--disk-cache <dir>`) is off by default; its default limit is 16 GiB
+of files. [The prefix cache's share on a large machine](#the-prefix-caches-share-on-a-large-machine)
+measured it only with a 6 GiB limit and a 2 GiB share in memory on the Apple M3 Ultra 256 GB. This
+section measures it where memory is short: on an Apple M2 16 GB the default share in memory, a 32nd
+of the memory budget, is 0.37 GiB: seven of Qwen3.5-9B's snapshots (50.25 MiB each). The default
+share with the tier off against the tier on at its default limit, to decide whether it should be on
+by default.
+
+**What the tier writes, when, where, and what it reads back** (read from
+`crates/mlx-rt/src/serve/disk.rs`, `batcher.rs` and `examples/serve/src/main.rs` at 6bc95f8):
+
+- *Where:* only where `--disk-cache` names a directory (`BatcherOptions::disk` in the library);
+  there is no default directory. The files are made with the process's default permissions, so
+  whoever can read the directory can read what the server kept of the prompts (their keys and
+  values, and the snapshots' state), and they stay after the server ends.
+- *What:* two files per block at most, `<name>.block.safetensors` with its keys and values (for
+  Qwen3.5-9B 1 MiB and a header of about 1.3 KiB) and `<name>.snapshot.safetensors` with the state
+  of the gated delta layers at its end when one was kept (50.25 MiB), each with the model's
+  fingerprint and a checksum. Written to a `.partial` file and renamed; not synced to the disk.
+- *When:* whenever a block or a snapshot leaves memory: given back for `--prefix-cache` (cached
+  blocks, the least recently released first, with their snapshots, and then the snapshots of running
+  requests, which count against it too), for `--snapshot-cache` or the memory budget; and the oldest
+  cached blocks (at least 8) whenever a request is about to take one because no block is free. The
+  worker gathers the blocks out of the pools on the GPU in the step that lets them go
+  (`spill_micros`), and a thread of the tier checksums and writes them; at most 1 GiB is on its way
+  at once (counted in the budget), and what leaves memory beyond that is dropped (`unspilled`). Over
+  the limit the least recently written or read files are removed, a block's snapshot with it. When
+  the server is stopped (SIGTERM or SIGINT) it ends at once (`_exit`): what is in memory is not
+  written, and a file half written is removed when the tier is opened next.
+- *Read back:* when a request is admitted, once: if the files make its resumable prefix longer than
+  memory does, the blocks memory lacks up to the last block with a snapshot (in memory or in a
+  file), and that one snapshot, on the tier's thread while the request waits; then it resumes as
+  from memory. At start the tier indexes the directory's files by their names and times (it reads
+  none of them) and removes `.partial` files; the limit is applied at the next write.
+
+**How it was measured.** Apple M2 16 GB, macOS 26.4.1, Low Power Mode off: a test machine with a
+desktop session and programs of its own running, no other measurements on it. The memory budget is
+the working set the GPU recommends, 11.8 GiB; the prefix cache's default share 0.37 GiB (shown as
+0.4 by the server). main at 6bc95f8 built as in [One client after the fourth memory
+pass](#one-client-after-the-fourth-memory-pass) (the `size` profile of `examples/serve`, Rust
+1.97.1, the prebuilt core without Core ML, so `--features cpu` and macOS 14.0) on the Apple M3 Ultra
+and copied over. Qwen3.5-9B-4bit (`mlx-community/Qwen3.5-9B-4bit` at 8b2b98c, the same files as the
+earlier sections). A fresh server for every run. The settings:
+
+- `T0`: the defaults (the prefix cache 0.37 GiB, no disk tier).
+- `T16`: the defaults with `--disk-cache <dir>`, at the tier's default limit of 16 GiB, in an empty
+  directory on the internal SSD for each run, removed after it.
+- `T16X`: `T16` with this change's fix below (the same build otherwise).
+- `T16F`: `T16` in the directory one `T16` run of SiliconBench left, kept: a server started again on
+  its files.
+
+Three rounds ([`disk-tier-default/run.sh`](bench/disk-tier-default/run.sh)): in each workload `T0`
+then `T16` in round 1; `T16X`, `T16`, `T0` in round 2 (bench.py's workloads `T16`, `T0`); `T16` then
+`T16X` in round 3 (not bench.py's workloads). Before every run the script waited until no other
+program took more than half a core; the load averages, swap, the pages swapped in and out and the
+memory pressure level are recorded at the start and end of every run, and all but the pages every 5
+s (`holds.txt`, `load-r<round>.txt`); the server's reads and writes of the disk (`proc_pid_rusage`:
+`ri_diskio_bytesread`, `ri_diskio_byteswritten`, and `ri_logical_writes` for what it wrote to files)
+and the tier's counters around every workload.
+
+The workloads are those of the earlier section scaled down to what this machine reads in minutes: it
+reads a prompt at about 136 tokens a second and decodes one stream at 19 (workload 1 below), about
+an eighth of the Apple M3 Ultra, and its budget leaves about 5 GiB beside the weights. What was
+changed, and why:
+
+- **8 conversations** (`conv8`, for the earlier section's 16): histories of 1024 tokens, three turns
+  of 64 user tokens, 8 clients. Unbounded, they keep about 3.1 GiB of snapshots (eight a
+  conversation), eight times the share.
+- **8 long conversations** (`conv8L`, for 16 of 3072 tokens): histories of 2048, two turns, 8
+  clients.
+- **16 conversations at 8 clients** (`conv16`, for 32 at 16): histories of 768, two turns: more
+  conversations than clients, so that turn 1 of the second eight runs while the first eight wait for
+  turn 2.
+- **Agent-like sessions** (`agent`, for 16 sessions at 8 clients after a system text of 4096 tokens
+  with four tool outputs of 1024): 8 sessions, 4 clients 2 s apart, a system text of 2048 tokens,
+  three tool outputs of 512 tokens each.
+- **SiliconBench's agent split** at concurrency 2, its first 20 requests (`benchmark.py --requests
+  20`; 3 warm-ups, as before), for the 100 at 8 and 16: at 8 and 16 on this machine a request would
+  wait longer than the script's limit of 300 s, and the 100 requests would take more than an hour a
+  run. 111,853 prompt tokens, 5,600 a request on average. Counted in characters (a common start of
+  at least 2,048 characters, about 512 tokens), 12 of the 20 begin with an earlier request's
+  messages, 40 % of their characters; counting the three warm-ups, which are the first three
+  requests again, 15 of the 20 and 56 %: the most any cache could find. `benchmark.py` is
+  unmodified; this machine's Python is 3.9, which evaluates its annotation `int | None`, so it is
+  run through [`future.py`](bench/disk-tier-default/future.py), which compiles it with `from
+  __future__ import annotations`.
+- **bench.py's workloads 1, 3, 6 and 9** in one server, three runs each where the other sections ran
+  five.
+
+**A request that comes while its prefix is on its way to the disk does not find it** (fixed in this
+change, measured beside main as `T16X`). A request looks for its prefix in the files once, when it
+is admitted, by the tier's index; what is still on its way there (gathered, not written yet) is not
+in the index, so the request reads its whole prompt again, and is not looked up a second time. With
+0.37 GiB in memory, a conversation's blocks and snapshots leave memory as its turn ends, and its
+next turn comes at once: in every round of `conv8`, 3 of the 8 second turns and 1 or 2 of the 8
+third turns read their prompts again (cached 0) though their files were written a moment later, and
+in `conv8L` 4 of the 8 second turns; in `conv16` at 8 clients, whose second turns come after eight
+other first turns, all 16 resumed. A test on main with the tier's writes held back
+(`BlockCodec::seal` waiting on a gate) finds 0 of the 40 tokens on their way; with the change, 40
+(and 32 with state: up to the snapshot at the end of the fourth block). The change counts what is on
+its way to the tier as in its files (`restorable_prefix`): the tier's thread takes its jobs in the
+order they were sent, so the read sent for the request runs after those writes.
+
+Measured for every request and run as in the earlier section: the later requests are the turns or
+steps after the first; SiliconBench's counters are read after its warm-ups, and its "decode" is the
+script's "throughput". The peaks are the kernel's maximum of the server's footprint over the run
+(SiliconBench's since the server started). "Written to disk" and "read from disk" are what the
+kernel counted for the server's process (`ri_diskio_*`; SiliconBench's after its warm-ups; reads the
+file cache answered are not in it), "read back" the bytes of the tier's files the tier read, "files
+at the end" the bytes of its files when the run ended. The worker's time sending is its time
+gathering blocks and snapshots to send to the tier, in all and in its longest step (since the server
+started). Swap stayed at 251 MiB used in every run, the memory pressure level was 1 (normal) at
+every start, end and 5 s sample, and no run swapped out a page; 0 to 94 pages (of 16 KiB) were
+swapped in during a run, with the tier off as well as on.
+
+8 conversations (`conv8`):
+
+| Disk tier | round | later requests: prompt tokens read from cache | resumed | TTFT median, s | TTFT p95, s | TPOT p95, ms | output, tok/s | wall, s | peak, GiB |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| off (default) | 1 | 28.9% | 5 of 16 | 47.91 | 53.93 | 781 | 7.0 | 221 | 6.31 |
+| off (default) | 2 | 28.9% | 5 of 16 | 53.88 | 69.46 | 1011 | 7.3 | 211 | 6.39 |
+| on, 16 GiB | 1 | 63.0% | 11 of 16 | 13.46 | 41.81 | 507 | 9.4 | 163 | 6.73 |
+| on, 16 GiB | 2 | 69.6% | 12 of 16 | 7.59 | 41.48 | 594 | 10.4 | 148 | 6.77 |
+| on, 16 GiB | 3 | 69.6% | 12 of 16 | 7.58 | 35.90 | 506 | 10.8 | 143 | 6.84 |
+| on, 16 GiB, with the fix | 2 | 93.4% | 16 of 16 | 6.30 | 6.46 | 98 | 15.2 | 101 | 6.99 |
+| on, 16 GiB, with the fix | 3 | 93.4% | 16 of 16 | 6.30 | 6.45 | 98 | 15.1 | 102 | 7.00 |
+
+| Disk tier | round | written to disk, GiB | read from disk, GiB | sent: blocks / snapshots | dropped unwritten | blocks read back | read back, GiB | files at the end, GiB | worker's time sending, s / ms at most | swap, MiB | swapped in / out, pages | first token after start, s | stop, s |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| off (default) | 1 | 0.00 | 0.00 | – | – | – | – | – | – | 251 → 251 | 0 / 0 | 2.31 | 0.13 |
+| off (default) | 2 | 0.00 | 0.00 | – | – | – | – | – | – | 251 → 251 | 0 / 0 | 2.69 | 0.13 |
+| on, 16 GiB | 1 | 3.92 | 0.18 | 340 / 73 | 0 | 76 | 0.37 | 3.92 | 0.6 / 60 | 251 → 251 | 16 / 0 | 2.42 | 0.13 |
+| on, 16 GiB | 2 | 3.97 | 0.09 | 341 / 75 | 0 | 116 | 0.41 | 3.96 | 0.7 / 55 | 251 → 251 | 0 / 0 | 2.75 | 0.12 |
+| on, 16 GiB | 3 | 3.97 | 0.18 | 341 / 74 | 0 | 117 | 0.41 | 3.97 | 0.6 / 55 | 251 → 251 | 0 / 0 | 2.45 | 0.14 |
+| on, 16 GiB, with the fix | 2 | 3.33 | 0.00 | 294 / 65 | 0 | 230 | 0.72 | 3.33 | 0.5 / 56 | 251 → 251 | 0 / 0 | 1.68 | 0.14 |
+| on, 16 GiB, with the fix | 3 | 3.23 | 0.00 | 298 / 65 | 0 | 230 | 0.72 | 3.22 | 0.5 / 55 | 251 → 251 | 0 / 0 | 2.94 | 0.12 |
+
+8 long conversations (`conv8L`):
+
+| Disk tier | round | later requests: prompt tokens read from cache | resumed | TTFT median, s | TTFT p95, s | TPOT p95, ms | output, tok/s | wall, s | peak, GiB |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| off (default) | 1 | 24.1% | 2 of 8 | 119.80 | 119.80 | 1151 | 3.8 | 269 | 6.63 |
+| off (default) | 2 | 24.1% | 2 of 8 | 117.54 | 117.55 | 1116 | 3.8 | 267 | 6.63 |
+| on, 16 GiB | 1 | 47.8% | 4 of 8 | 43.39 | 79.10 | 1036 | 4.5 | 228 | 7.08 |
+| on, 16 GiB | 2 | 47.8% | 4 of 8 | 43.37 | 79.06 | 1036 | 4.4 | 234 | 7.08 |
+| on, 16 GiB | 3 | 47.8% | 4 of 8 | 46.18 | 84.69 | 1125 | 4.4 | 234 | 7.12 |
+| on, 16 GiB, with the fix | 2 | 96.4% | 8 of 8 | 6.28 | 6.28 | 105 | 6.4 | 162 | 7.40 |
+| on, 16 GiB, with the fix | 3 | 96.4% | 8 of 8 | 6.52 | 6.52 | 159 | 6.6 | 156 | 7.34 |
+
+| Disk tier | round | written to disk, GiB | read from disk, GiB | sent: blocks / snapshots | dropped unwritten | blocks read back | read back, GiB | files at the end, GiB | worker's time sending, s / ms at most | swap, MiB | swapped in / out, pages | first token after start, s | stop, s |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| off (default) | 1 | 0.00 | 0.00 | – | – | – | – | – | – | 251 → 251 | 0 / 0 | 3.10 | 0.15 |
+| off (default) | 2 | 0.00 | 0.00 | – | – | – | – | – | – | 251 → 251 | 0 / 0 | 2.61 | 0.13 |
+| on, 16 GiB | 1 | 3.70 | 0.05 | 575 / 64 | 0 | 0 | 0.10 | 3.65 | 0.3 / 49 | 251 → 251 | 0 / 0 | 2.76 | 0.12 |
+| on, 16 GiB | 2 | 3.61 | 0.00 | 575 / 64 | 0 | 0 | 0.10 | 3.60 | 0.3 / 54 | 251 → 251 | 0 / 0 | 2.86 | 0.12 |
+| on, 16 GiB | 3 | 3.50 | 0.05 | 568 / 60 | 0 | 0 | 0.10 | 3.50 | 0.3 / 55 | 251 → 251 | 0 / 0 | 2.75 | 0.12 |
+| on, 16 GiB, with the fix | 2 | 3.44 | 0.00 | 510 / 65 | 0 | 273 | 0.56 | 3.39 | 0.4 / 46 | 251 → 251 | 0 / 0 | 1.55 | 0.12 |
+| on, 16 GiB, with the fix | 3 | 3.38 | 0.22 | 326 / 62 | 0 | 273 | 0.56 | 3.36 | 0.4 / 44 | 251 → 251 | 0 / 0 | 2.60 | 0.08 |
+
+16 conversations at 8 clients (`conv16`):
+
+| Disk tier | round | later requests: prompt tokens read from cache | resumed | TTFT median, s | TTFT p95, s | TPOT p95, ms | output, tok/s | wall, s | peak, GiB |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| off (default) | 1 | 0.0% | 0 of 16 | 61.04 | 62.91 | 155 | 8.1 | 254 | 6.20 |
+| off (default) | 2 | 0.0% | 0 of 16 | 62.11 | 65.06 | 94 | 8.1 | 253 | 6.20 |
+| on, 16 GiB | 1 | 91.6% | 16 of 16 | 5.35 | 6.46 | 166 | 14.5 | 142 | 6.98 |
+| on, 16 GiB | 2 | 91.6% | 16 of 16 | 6.38 | 6.45 | 174 | 14.4 | 143 | 6.96 |
+| on, 16 GiB | 3 | 91.6% | 16 of 16 | 5.37 | 6.46 | 181 | 13.9 | 148 | 6.93 |
+| on, 16 GiB, with the fix | 2 | 91.6% | 16 of 16 | 6.44 | 6.44 | 174 | 14.5 | 142 | 6.98 |
+| on, 16 GiB, with the fix | 3 | 91.6% | 16 of 16 | 6.38 | 6.45 | 174 | 14.5 | 142 | 6.98 |
+
+| Disk tier | round | written to disk, GiB | read from disk, GiB | sent: blocks / snapshots | dropped unwritten | blocks read back | read back, GiB | files at the end, GiB | worker's time sending, s / ms at most | swap, MiB | swapped in / out, pages | first token after start, s | stop, s |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| off (default) | 1 | 0.00 | 0.00 | – | – | – | – | – | – | 251 → 251 | 0 / 0 | 2.38 | 0.12 |
+| off (default) | 2 | 0.00 | 0.00 | – | – | – | – | – | – | 251 → 251 | 0 / 0 | 2.54 | 0.15 |
+| on, 16 GiB | 1 | 4.56 | 1.22 | 501 / 84 | 0 | 448 | 1.22 | 4.51 | 1.0 / 56 | 251 → 251 | 0 / 0 | 2.60 | 0.12 |
+| on, 16 GiB | 2 | 4.52 | 1.23 | 501 / 84 | 0 | 448 | 1.22 | 4.51 | 1.0 / 57 | 251 → 251 | 0 / 0 | 2.95 | 0.12 |
+| on, 16 GiB | 3 | 4.65 | 1.23 | 493 / 85 | 0 | 448 | 1.22 | 4.65 | 1.0 / 41 | 251 → 251 | 0 / 0 | 2.51 | 0.08 |
+| on, 16 GiB, with the fix | 2 | 4.61 | 1.23 | 501 / 84 | 0 | 448 | 1.22 | 4.56 | 1.0 / 55 | 251 → 251 | 0 / 0 | 2.41 | 0.12 |
+| on, 16 GiB, with the fix | 3 | 4.61 | 1.23 | 501 / 84 | 0 | 448 | 1.22 | 4.61 | 1.0 / 56 | 251 → 251 | 0 / 0 | 2.87 | 0.14 |
+
+Agent-like sessions (`agent`):
+
+| Disk tier | round | later requests: prompt tokens read from cache | resumed | TTFT median, s | TTFT p95, s | TPOT p95, ms | output, tok/s | wall, s | peak, GiB |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| off (default) | 1 | 45.0% | 18 of 24 | 27.38 | 96.05 | 993 | 4.1 | 505 | 6.22 |
+| off (default) | 2 | 48.2% | 20 of 24 | 20.18 | 96.08 | 797 | 4.3 | 480 | 6.22 |
+| on, 16 GiB | 1 | 79.8% | 24 of 24 | 17.82 | 27.87 | 283 | 8.4 | 245 | 6.26 |
+| on, 16 GiB | 2 | 81.4% | 24 of 24 | 14.53 | 21.14 | 290 | 9.0 | 228 | 6.22 |
+| on, 16 GiB | 3 | 79.7% | 24 of 24 | 15.46 | 25.57 | 337 | 8.3 | 248 | 6.32 |
+| on, 16 GiB, with the fix | 2 | 83.6% | 24 of 24 | 18.29 | 22.52 | 123 | 9.2 | 223 | 6.35 |
+| on, 16 GiB, with the fix | 3 | 83.6% | 24 of 24 | 18.29 | 19.81 | 179 | 9.2 | 223 | 6.35 |
+
+| Disk tier | round | written to disk, GiB | read from disk, GiB | sent: blocks / snapshots | dropped unwritten | blocks read back | read back, GiB | files at the end, GiB | worker's time sending, s / ms at most | swap, MiB | swapped in / out, pages | first token after start, s | stop, s |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| off (default) | 1 | 0.00 | 0.00 | – | – | – | – | – | – | 251 → 251 | 0 / 0 | 2.79 | 0.08 |
+| off (default) | 2 | 0.00 | 0.00 | – | – | – | – | – | – | 251 → 251 | 0 / 0 | 1.81 | 0.12 |
+| on, 16 GiB | 1 | 4.80 | 0.05 | 414 / 90 | 0 | 4 | 0.45 | 4.77 | 1.2 / 60 | 251 → 251 | 0 / 0 | 2.36 | 0.11 |
+| on, 16 GiB | 2 | 4.78 | 0.05 | 372 / 90 | 0 | 10 | 0.55 | 4.78 | 1.2 / 36 | 251 → 251 | 0 / 0 | 2.67 | 0.13 |
+| on, 16 GiB | 3 | 4.91 | 0.05 | 408 / 92 | 0 | 2 | 0.44 | 4.91 | 1.3 / 40 | 251 → 251 | 0 / 0 | 2.80 | 0.11 |
+| on, 16 GiB, with the fix | 2 | 4.66 | 0.05 | 366 / 90 | 0 | 120 | 0.76 | 4.61 | 0.9 / 44 | 251 → 251 | 0 / 0 | 2.01 | 0.13 |
+| on, 16 GiB, with the fix | 3 | 4.68 | 0.05 | 366 / 90 | 0 | 120 | 0.76 | 4.61 | 0.9 / 68 | 251 → 251 | 0 / 0 | 2.15 | 0.14 |
+
+SiliconBench's agent split, its first 20 requests at concurrency 2 (none failed):
+
+| Disk tier | round | prompt tokens read from cache | failed | TTFT avg, s | TTFT p50, s | TTFT p99, s | decode, tok/s | output, tok/s | latency p50, s | wall, s | peak, GiB |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| off (default) | 1 | 0.0% | 0 of 20 | 60.4 | 60.9 | 116.2 | 2.2 | 1.5 | 91.6 | 931 | 6.27 |
+| off (default) | 2 | 0.0% | 0 of 20 | 60.4 | 54.7 | 122.2 | 2.2 | 1.6 | 94.2 | 931 | 6.27 |
+| on, 16 GiB | 1 | 40.5% | 0 of 20 | 35.5 | 38.0 | 91.6 | 3.2 | 2.5 | 69.6 | 587 | 6.70 |
+| on, 16 GiB | 2 | 40.5% | 0 of 20 | 34.4 | 37.0 | 79.6 | 3.1 | 2.6 | 63.1 | 589 | 6.82 |
+| on, 16 GiB | 3 | 40.5% | 0 of 20 | 34.1 | 38.8 | 80.0 | 3.1 | 2.6 | 58.3 | 583 | 6.78 |
+| on, 16 GiB, with the fix | 2 | 47.8% | 0 of 20 | 32.0 | 32.4 | 85.8 | 3.7 | 2.8 | 47.5 | 526 | 6.83 |
+| on, 16 GiB, with the fix | 3 | 47.8% | 0 of 20 | 32.4 | 30.6 | 86.3 | 3.9 | 2.9 | 47.4 | 526 | 6.92 |
+| on, 16 GiB, on the files of the run before | 1 | 91.0% | 0 of 20 | 5.3 | 0.7 | 62.7 | 7.9 | 10.0 | 4.9 | 145 | 6.68 |
+
+| Disk tier | round | written to disk, GiB | read from disk, GiB | sent: blocks / snapshots | dropped unwritten | blocks read back | read back, GiB | files at the end, GiB | worker's time sending, s / ms at most | swap, MiB | swapped in / out, pages | ready after start, s | stop, s |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| off (default) | 1 | 0.00 | 0.00 | – | – | – | – | – | – | 251 → 251 | 0 / 0 | 2.84 | 0.12 |
+| off (default) | 2 | 0.00 | 0.00 | – | – | – | – | – | – | 251 → 251 | 0 / 0 | 3.04 | 0.12 |
+| on, 16 GiB | 1 | 8.56 | 1.19 | 1827 / 144 | 0 | 1086 | 1.80 | 10.35 | 1.0 / 36 | 251 → 251 | 64 / 0 | 2.03 | 0.12 |
+| on, 16 GiB | 2 | 8.65 | 1.36 | 1767 / 141 | 0 | 1163 | 1.87 | 10.43 | 1.0 / 36 | 251 → 251 | 0 / 0 | 3.24 | 0.12 |
+| on, 16 GiB | 3 | 8.65 | 1.36 | 1716 / 142 | 0 | 1163 | 1.87 | 10.43 | 1.1 / 43 | 251 → 251 | 0 / 0 | 2.43 | 0.12 |
+| on, 16 GiB, with the fix | 2 | 8.55 | 0.77 | 1765 / 139 | 0 | 1408 | 2.11 | 10.33 | 1.1 / 62 | 251 → 251 | 94 / 0 | 2.47 | 0.12 |
+| on, 16 GiB, with the fix | 3 | 8.58 | 0.94 | 1796 / 139 | 0 | 1408 | 2.11 | 10.37 | 1.1 / 37 | 251 → 251 | 4 / 0 | 2.64 | 0.12 |
+| on, 16 GiB, on the files of the run before | 1 | 0.45 | 2.40 | 8 / 9 | 0 | 2882 | 3.80 | 10.84 | 0.1 / 31 | 251 → 251 | 0 / 0 | 0.63 | 0.12 |
+
+bench.py's workloads 1, 3, 6 and 9 (medians of three runs; in workload 9 "others" are the clients
+beside the one repeating a text), and the tier's counters over each workload:
+
+| Disk tier | round | 1: decode, tok/s | 1: prefill, tok/s | 3: 4 clients, tok/s | 3: 8 clients, tok/s | 3: 8 clients TPOT p95, ms | 3: peak, GiB | 6: copy, tok/s | 6: free, tok/s | 9: 2 clients, others, tok/s | 9: 8 clients, others, tok/s | 9: 8 clients, others' TPOT p95, ms |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| off (default) | 1 | 18.56 | 136.1 | 18.50 | 22.92 | 94 | 6.11 | 18.63 | 18.65 | 6.73 | 20.90 | 99 |
+| off (default) | 2 | 18.56 | 136.1 | 19.11 | 23.09 | 94 | 6.13 | 18.66 | 18.70 | 9.34 | 17.97 | 142 |
+| on, 16 GiB | 1 | 18.61 | 135.9 | 19.08 | 22.87 | 94 | 6.54 | 18.56 | 18.66 | 9.33 | 21.23 | 114 |
+| on, 16 GiB | 2 | 18.61 | 136.0 | 19.08 | 23.25 | 94 | 6.54 | 18.52 | 16.82 | 9.32 | 20.61 | 94 |
+
+| Disk tier | round | written to disk, GiB | read from disk, GiB | sent: blocks / snapshots | dropped unwritten | blocks read back | read back, GiB | files at the end, GiB | worker's time sending, s / ms at most |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| on, 16 GiB, workload 1 | 1 | 1.51 | 0.00 | 314 / 23 | 0 | 0 | 0.00 | 1.51 | 0.1 / 23 |
+| on, 16 GiB, workload 3 | 1 | 8.95 | 0.00 | 1749 / 155 | 0 | 0 | 0.00 | 10.46 | 1.5 / 47 |
+| on, 16 GiB, workload 6 | 1 | 0.97 | 0.00 | 243 / 9 | 0 | 0 | 0.00 | 11.43 | 0.2 / 47 |
+| on, 16 GiB, workload 9 | 1 | 7.92 | 0.00 | 1121 / 139 | 0 | 0 | 0.00 | 15.96 | 1.8 / 58 |
+| on, 16 GiB, workload 1 | 2 | 1.51 | 0.00 | 314 / 23 | 0 | 0 | 0.00 | 1.51 | 0.1 / 23 |
+| on, 16 GiB, workload 3 | 2 | 8.95 | 0.00 | 1748 / 155 | 0 | 0 | 0.00 | 10.46 | 1.6 / 52 |
+| on, 16 GiB, workload 6 | 2 | 0.97 | 0.00 | 243 / 9 | 0 | 0 | 0.00 | 11.43 | 0.2 / 52 |
+| on, 16 GiB, workload 9 | 2 | 7.92 | 0.00 | 1121 / 139 | 0 | 0 | 0.00 | 15.96 | 1.7 / 52 |
+
+| Disk tier | round | swap, MiB | swapped in / out, pages | stop, s |
+|---|---|---:|---:|---:|
+| off (default) | 1 | 251 → 251 | 0 / 0 | 0.15 |
+| off (default) | 2 | 251 → 251 | 10 / 0 | 0.13 |
+| on, 16 GiB | 1 | 251 → 251 | 14 / 0 | 0.13 |
+| on, 16 GiB | 2 | 251 → 251 | 20 / 0 | 0.08 |
+
+Start and stop: the server started three times in a row, each time answering `/v1/models` and giving
+one first token, then stopped with SIGTERM; with the tier on, in an empty directory and in the 10.4
+GiB SiliconBench's round 1 left (2,216 files and one `.partial`, which it removed):
+
+| Disk tier | round | /v1/models answered, s | first token, s | stop, s |
+|---|---|---:|---:|---:|
+| off (default) | 1 | 2.95, 0.62, 0.62 | 3.13, 0.89, 0.87 | 0.12, 0.12, 0.12 |
+| on, 16 GiB | 1 | 3.06, 0.50, 0.47 | 3.18, 0.64, 0.61 | 0.08, 0.13, 0.13 |
+| on, 16 GiB, on the files of the run before | 1 | 0.59, 0.50, 0.52 | 0.85, 0.71, 0.76 | 0.13, 0.12, 0.11 |
+
+The first start after another run takes 1.6 to 3.2 s to its first token in every setting, the next
+ones 0.6 to 0.9 s; the tier's index of 2,216 files is not seen in it. From SIGTERM to the end of the
+process: 0.08 to 0.15 s in every setting.
+
+- **With the tier on, the later turns resume.** The default share keeps seven snapshots, fewer than
+  eight conversations need, and every turn's blocks and snapshots leave memory as it ends. With the
+  tier off, 5 of the 16 later turns of the conversations resumed (28.9 % of their prompt tokens read
+  from cache), 2 of 8 long ones (24.1 %), none of the 16 conversations at 8 clients, 18 to 20 of the
+  24 agent steps (45 to 48 %). With the tier on (main), 11 or 12 of 16 (63 to 70 %), 4 of 8 (47.8
+  %), all 16 (91.6 %) and all 24 (80 to 81 %); the median first token of the later turns came after
+  7.6 to 13.5 s instead of 48 to 54, 43 to 46 s instead of 118 to 120, 5.4 to 6.4 s instead of 61 to
+  62, 14.5 to 17.8 s instead of 20 to 27 (p95 21 to 28 s instead of 96); wall time 143 to 163 s
+  against 211 to 221, 228 to 234 against 267 to 269, 142 to 148 against 253 to 254, 228 to 248
+  against 480 to 505.
+- **With the fix, every turn resumes.** The conversations whose next turns came while their blocks
+  were on their way to the files resume all 16 (93.4 %, against 63 to 70 % on main) and all 8 long
+  ones (96.4 %, against 47.8 %): TTFT p95 6.5 s against 36 to 42 s and 6.3 to 6.5 s against 79 to 85
+  s, wall time 101 to 102 s against 143 to 163 and 156 to 162 s against 228 to 234; the agent steps
+  read 83.6 % (80 to 81 % on main), their TPOT p95 123 to 179 ms against 283 to 337, wall time 223 s
+  against 228 to 248; the 16 conversations at 8 clients, whose second turns come after the writes,
+  are the same. Against the tier off, with the fix: wall time 2.1, 1.7, 1.8 and 2.2 times shorter,
+  the median first token of the later turns 7.6 to 8.6, 18 to 19, 9.6 and 1.1 to 1.5 times sooner.
+- **SiliconBench's agent split.** Each of its prompts takes more snapshots than the share holds, so
+  with the tier off it read nothing from cache, not even the first three requests, which are the
+  warm-ups again (0.0 %, both rounds; 931 s). With the tier on 40.5 % (583 to 589 s, TTFT avg 34 to
+  35.5 s against 60.4), with the fix 47.8 % (526 s, TTFT avg 32 s); latency p50 58 to 70 s and 47.4
+  s against 92 to 94.
+- **bench.py's workloads are as fast with the tier on.** Decode 18.61 tok/s against 18.56, prefill
+  136.0 against 136.1, 8 clients 22.87 to 23.25 tok/s against 22.92 to 23.09 (TPOT p95 94 ms in all
+  four runs), workload 6's copy 18.52 to 18.56 against 18.63 to 18.66, workload 9's others at 8
+  clients 20.6 to 21.2 tok/s against 18.0 to 20.9. Single runs of one stream fell to 14 tok/s in
+  both settings (workload 6's free text in round 2 with the tier on, one of its three runs at 14.5;
+  its copy in round 2 with it off, one at 13.9), as other programs ran (below); workload 9 at 2
+  clients swings between 5.6 and 9.3 tok/s from run to run with either. The peak of workload 3 is
+  0.41 to 0.43 GiB higher (6.54 against 6.11 to 6.13 GiB). Their prompts never repeat, so the tier
+  read nothing back and wrote 19.35 GiB in 20 minutes.
+- **What the tier costs while it runs.** *Writes:* 3.2 to 4.9 GiB per run of the conversations and
+  sessions, 8.6 GiB for SiliconBench's 20 requests, 19.35 GiB for bench.py's workloads: 0.9 to 2.0
+  GiB a minute while the server is busy (53 to 120 GiB an hour), 80 to 93 % of it snapshots (50.25
+  MiB each against 1 MiB a block), whether or not anything is read back. What the process wrote to
+  the disk and to files are the same within 1 %; its reads from the disk are at most what the tier
+  read back, often less (the rest came from the file cache). *Memory:* the peak is 0.0 to 0.8 GiB
+  higher (synthetic workloads 0.0 to 0.78 GiB on main, 0.13 to 0.78 with the fix; SiliconBench 0.43
+  to 0.65), what is on its way to the files (up to 0.54 GiB at once here; it is bounded at 1 GiB and
+  counted in the budget) and what is read back. *Time:* the worker spends 0.3 to 1.8 s a run
+  gathering what it sends, at most 23 to 68 ms in one step (a step at 8 streams takes 94 ms), and
+  nothing was dropped unwritten (`unspilled` 0 in every run). *Space:* 3.2 to 4.9 GiB of files at
+  the end of a synthetic run, 10.3 to 10.8 GiB after SiliconBench's 20 requests, 15.96 GiB after
+  bench.py's workloads.
+- **At the limit.** Only bench.py's workloads filled 16 GiB: 10.46 GiB of files after workloads 1
+  and 3, 11.43 after 6, and in workload 9, which wrote 7.92 GiB more, the least recently used files
+  were removed to stay under it (15.96 GiB at the end, both rounds). Nothing was dropped, the
+  worker's longest step since the start went from 47 to 58 ms in round 1 and stayed at 52 in round
+  2, and workload 9 ran as fast as with the tier off. The time the tier's thread took to remove
+  files is not counted by itself.
+- **After a restart.** A server started on the files SiliconBench's round 1 left, given the same 20
+  requests again, read 91.0 % of their prompt tokens from cache (3.80 GiB read back, 2,882 blocks),
+  in 145 s (TTFT avg 5.3 s, p50 0.7 s) against 587 s with an empty directory and 931 s with the tier
+  off. The same requests again are the most a restart could find; one run.
+
+Other programs: the machine's own programs (in the load files, `node` and "(another program)") took
+more than half a core, up to 1.7 cores, in 10 to 47 % of the 5 s samples of every run but the start
+and stop ones (28 % of the samples with the tier off, 24 % with it on, 28 % with the fix), and the
+script waited 30 or 60 s for them before 11 of the 43 runs. The settings ran in turn under the same
+load, and none is left out; `summarize.py` prints the samples per run.
+
+**Recommendation: keep the tier off by default, and take the fix.** Measured, the tier should be on
+wherever the share in memory is small and requests come back to earlier prefixes: with the fix it
+made every conversation and session here resume and none of bench.py's workloads slower. What stands
+against a default is the files, not the speed: the server has no directory of its own to put them
+in, they keep what it kept of every prompt after it ends, readable by whoever can read the
+directory, and the tier writes 1 to 2 GiB a minute while the server is busy whether or not anything
+comes back. A server that writes its prompts to the disk should be asked to. On a 16 GB machine
+serving conversations or agents, `--disk-cache <dir>` is worth turning on, and the server's help
+could say so. What each choice costs on this machine:
+
+- *Off by default, as now:* conversations and agent sessions read 0 to 48 % of their later prompts
+  from cache instead of 84 to 96 % (with the fix); their first tokens come 1.1 to 19 times later
+  (median), and they take 1.6 to 2.3 times as long (SiliconBench's 20 requests: 931 s against 526 s
+  with the tier). Nothing is written.
+- *On by default:* those gains, and 0.9 to 2.0 GiB written a minute while busy (53 to 120 GiB an
+  hour of such load), all of it for nothing where prompts do not come back (bench.py's workloads:
+  19.35 GiB in 20 minutes); up to 16 GiB of disk kept (7 % of this machine's 228 GiB volume, two
+  fifths of the 40 GiB free before the runs); what the server kept of every prompt left on disk
+  after it ends; 0.0 to 0.8 GiB more at the peak; up to 68 ms in a step that sends blocks. It needs
+  what does not exist today: a default directory per user, made readable by its owner only, and a
+  rule for two servers on one directory (each keeps its own index and limit, so together they can
+  keep twice the limit, and each removes files the other indexed; read from the code, not measured).
+  Start, stop and bench.py's workloads are as fast.
+- *On by default only where the share is small:* the same costs, on the machines where the gains
+  were measured; with a larger share there is less to gain (on the Apple M3 Ultra the default share
+  resumed all of 16 conversations from memory, but none of 32 at 16 clients, which the tier
+  recovered: the earlier section). Where the bound would be is not measured.
+- *A smaller default limit:* the synthetic runs kept 3.2 to 4.9 GiB of files and SiliconBench's 20
+  requests 10.3 to 10.8 GiB; only bench.py's 20 minutes reached 16 GiB. A lower limit would lose the
+  oldest files sooner; not measured here.
+
+Not measured: any machine but the Apple M2 16 GB (nothing on the Apple M3 Ultra); models other than
+Qwen3.5-9B-4bit; the earlier section's workloads at their full size, and SiliconBench's split at 8
+and 16 and its 100 requests (scaled as above); other limits than 16 GiB, other disks than the
+internal SSD, and the SSD's own wear (the writes are the process's I/O as the kernel counts it);
+bench.py's workloads, start and stop with the fix (bench.py's workloads read nothing back, the only
+thing the fix changes); more than one round of the start, stop and restart runs, or a restart with
+requests other than the same ones again; the time the tier's thread spends removing files at the
+limit; two servers on one directory; a stop while files are written beyond the one `.partial` found.
+No default is changed here.
+
+Files: [`bench/disk-tier-default/`](bench/disk-tier-default/): `r<round>-<workload>-<setting>.json`
+and `.log` (`prefix_share.py`'s result and the server's log; `conv8`, `conv8L`, `conv16`, `agent`),
+`r<round>-common-<setting>/` (bench.py's result and the server's log), `r1-startup-<setting>.json`
+and `-<n>.log`, `sb/r<round>-<setting>_agent_c2*` (SiliconBench's result, outputs, log, and
+footprint with the server's counters and I/O; the prompt file's path given relative to the run's
+directory), `holds.txt`, `load-r<round>.txt`, `tier-files.txt` (each tier directory's files at the
+end of its run), `run.sh`, `future.py`, and `summarize.py`, which prints the tables above from them.
+`bench.py`, `prefix_share.py` and `siliconbench.py` now record the server's reads and writes of the
+disk (`ri_diskio_bytesread`, `ri_diskio_byteswritten`, `ri_logical_writes`), the disk tier's
+counters around every workload, and the time from SIGTERM to the process's end.
 ## Open questions
 
 - The size of a lone step by machine: the M3 Ultra reads fastest in pieces of 2048 tokens, the M6
