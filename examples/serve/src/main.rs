@@ -9,8 +9,8 @@
 //!              [--alone-step-ms 1000] [--prompt-share even] [--together-ms 20] [--kv-bits 8|4]
 //!              [--kv-group-size 64] [--key-bits 8|4] [--disk-cache <directory>]
 //!              [--disk-cache-limit 16] [--lora-modules <name>=<directory> ...]
-//!              [--prompt-lookup on] [--num-draft-tokens 10] [--prompt-lookup-max 3]
-//!              [--prompt-lookup-min 3] [--draft-step-tokens 32]
+//!              [--draft-model <directory>] [--prompt-lookup on] [--num-draft-tokens <n>]
+//!              [--prompt-lookup-max 3] [--prompt-lookup-min 3] [--draft-step-tokens 32]
 //!              [--speculation adaptive|always]
 //! ```
 //!
@@ -66,18 +66,21 @@
 //! every proposed token up to the first that is not the model's own choice. No token is given
 //! out that the model did not pick; what changes is how many forward passes an answer takes,
 //! and, where two tokens score alike, which of them a step that reads several tokens rounds
-//! to: free text can part from the answer without it there (docs/bench.md). `--prompt-lookup
-//! on` proposes what followed the last `--prompt-lookup-max` (3) down to `--prompt-lookup-min`
-//! (3) tokens where they occurred earlier in the request's own prompt and output, without a
-//! second model. `--num-draft-tokens` is how many tokens are proposed for a request at a step
-//! (mlx-lm's name; 10 by default, 16 at most), which a request may lower, or set to 0 for none,
-//! with `num_draft_tokens` in its body. `--draft-step-tokens` (32) bounds the proposed tokens of
-//! one step over all requests. `--speculation adaptive` (the default) asks for proposals only
-//! where they are expected to pay, from the measured cost of steps and the share of each
-//! request's proposed tokens accepted lately, and never so that another request's tokens come
-//! more slowly ([`Speculation::adaptive`]); `always` asks every step for as many as allowed.
-//! A request with an adapter is speculated the same way, its proposed tokens read with its
-//! adapter.
+//! to: free text can part from the answer without it there (docs/bench.md). `--draft-model
+//! <directory>` proposes with a second, smaller checkpoint of the same vocabulary, loaded
+//! beside the model (mlx-lm's `--draft-model`); `--prompt-lookup on` proposes what followed the
+//! last `--prompt-lookup-max` (3) down to `--prompt-lookup-min` (3) tokens where they occurred
+//! earlier in the request's own prompt and output, without a second model; one or the other.
+//! `--num-draft-tokens` is how many tokens are proposed for a request at a step (mlx-lm's name;
+//! 3 by default with a draft model, 10 with prompt lookup, 16 at most), which a request may
+//! lower, or set to 0 for none, with `num_draft_tokens` in its body. `--draft-step-tokens` (32)
+//! bounds the proposed tokens of one step over all requests. The draft model's forward passes
+//! run inside the batcher's steps: every request waits for them. `--speculation adaptive` (the
+//! default) asks for proposals only where they are expected to pay, from the measured cost of
+//! steps and the share of each request's proposed tokens accepted lately, and never so that
+//! another request's tokens come more slowly ([`Speculation::adaptive`]); `always` asks every
+//! step for as many as allowed. A request with an adapter is speculated the same way, its
+//! proposed tokens read with its adapter; a draft model proposes without one.
 //!
 //! `--step-ms` is the time a step that reads prompts aims at (the batcher's
 //! [`ChunkSize::Target`]): what a decoding sequence waits for its next token while prompts are
@@ -154,8 +157,8 @@ use gemma4::image::{ImageOptions, Prepared};
 use gemma4::vision::VisionConfig;
 use mlx_rt::lora::AdapterRef;
 use mlx_rt::serve::{
-    BatchHandle, Batcher, BatcherOptions, DiskTier, Finish, Media, MemoryBudget, PromptLookup, PromptShare,
-    Request as Generate, Sampling, Speculation,
+    BatchHandle, Batcher, BatcherOptions, DiskTier, Draft, DraftOptions, Finish, Media, MemoryBudget, PromptLookup,
+    PromptShare, Request as Generate, Sampling, Speculation,
 };
 use mlx_rt::{memory, ChunkSize, Error, Owned, Priority, Quantization, Step, Worker};
 use serde_json::{json, Value};
@@ -200,6 +203,8 @@ struct Options {
     disk_cache: Option<PathBuf>,
     /// Bytes of its files
     disk_cache_limit: usize,
+    /// The checkpoint of a draft model that proposes tokens
+    draft_model: Option<PathBuf>,
     /// Tokens proposed from the request's own tokens, by its last `max` down to `min` tokens
     prompt_lookup: Option<PromptLookup>,
     /// Tokens proposed for a request at a step
@@ -258,6 +263,7 @@ fn options() -> Result<Options, Failure> {
         together: BatcherOptions::default().together,
         disk_cache: None,
         disk_cache_limit: DISK_CACHE_LIMIT,
+        draft_model: None,
         prompt_lookup: None,
         num_draft_tokens: 0,
         draft_step_tokens: 32,
@@ -372,6 +378,7 @@ fn options() -> Result<Options, Failure> {
             }
             "--together-ms" => parsed.together = Duration::from_millis(value()?.parse()?),
             "--disk-cache" => parsed.disk_cache = Some(PathBuf::from(value()?)),
+            "--draft-model" => parsed.draft_model = Some(PathBuf::from(value()?)),
             "--prompt-lookup" => match value()?.as_str() {
                 "on" => lookup = true,
                 "off" => lookup = false,
@@ -399,12 +406,19 @@ fn options() -> Result<Options, Failure> {
     if key_bits.is_some() && kv_bits.is_none() {
         return Err("--key-bits needs --kv-bits".into());
     }
+    if lookup && parsed.draft_model.is_some() {
+        return Err("--draft-model and --prompt-lookup on are not combined".into());
+    }
     if lookup {
         if lookup_sizes.min_ngram == 0 || lookup_sizes.min_ngram > lookup_sizes.max_ngram {
             return Err("--prompt-lookup-min is between 1 and --prompt-lookup-max".into());
         }
         parsed.prompt_lookup = Some(lookup_sizes);
-        parsed.num_draft_tokens = draft_tokens.unwrap_or(10).min(MAX_DRAFT_TOKENS);
+    }
+    // mlx-lm's default with a draft model; the prompt lookup's own
+    parsed.num_draft_tokens = draft_tokens.unwrap_or(if lookup { 10 } else { 3 }).min(MAX_DRAFT_TOKENS);
+    if !lookup && parsed.draft_model.is_none() {
+        parsed.num_draft_tokens = 0;
     }
     parsed.kv_quantization = kv_bits.map(|bits| Quantization::Affine { group_size: kv_group_size, bits });
     parsed.key_quantization = key_bits.map(|bits| Quantization::Affine { group_size: kv_group_size, bits });
@@ -445,6 +459,12 @@ struct State {
     /// Tokens proposed for a request at a step, unless it asks for fewer; 0 without speculation
     num_draft_tokens: u32,
     adapters: Vec<Loaded>,
+}
+
+/// The size of the vocabulary a checkpoint directory's `config.json` gives, if it does.
+fn vocabulary(dir: &std::path::Path) -> Option<u64> {
+    let config: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("config.json")).ok()?).ok()?;
+    config["text_config"]["vocab_size"].as_u64().or(config["vocab_size"].as_u64())
 }
 
 fn now() -> u64 {
@@ -506,17 +526,40 @@ fn run() -> Result<(), Failure> {
     // the tokenizer's failure first, as when it was read first
     let text = text.join().map_err(|_| "the tokenizer's thread panicked")??;
     let (model, vision, adapters) = loaded?;
-    let speculation = options.prompt_lookup.clone().map(|lookup| Speculation {
+    let budget = options.memory_budget.map(MemoryBudget::new);
+    let speculation = match (&options.draft_model, &options.prompt_lookup) {
+        (Some(dir), _) => {
+            // a draft model picks tokens of its own vocabulary: it has to be the model's
+            if let (Some(model), Some(draft)) = (vocabulary(&options.model), vocabulary(dir)) {
+                if model != draft {
+                    return Err(format!("the draft model has a vocabulary of {draft} tokens, the model {model}").into());
+                }
+            }
+            let path = dir.clone();
+            let draft = worker
+                .spawn_task(Priority::Normal, move |cx| Ok(Step::Done(cx.own(models::load(&path, &[])?.0))))
+                .wait()?;
+            let draft_options = DraftOptions {
+                block_size: options.block_size,
+                max_sequences: options.max_sequences,
+                budget: budget.clone(),
+                ..DraftOptions::default()
+            };
+            Some(Speculation::new(Draft::new(draft, draft_options)))
+        }
+        (None, Some(lookup)) => Some(Speculation::new(lookup.clone())),
+        (None, None) => None,
+    }
+    .map(|speculation| Speculation {
         max_tokens: MAX_DRAFT_TOKENS as usize,
         step_tokens: options.draft_step_tokens,
         adaptive: options.adaptive,
-        ..Speculation::new(lookup)
+        ..speculation
     });
     let disk = match &options.disk_cache {
         Some(dir) => Some(DiskTier::open(dir, options.disk_cache_limit as u64)?),
         None => None,
     };
-    let budget = options.memory_budget.map(MemoryBudget::new);
     // the budget follows the system's memory pressure for as long as the server runs
     let _pressure = budget.as_ref().map(MemoryBudget::watch_system_pressure).transpose()?;
     let batcher = Batcher::spawn(

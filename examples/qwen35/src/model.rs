@@ -50,6 +50,9 @@ pub struct Config {
     pub delta_key_dim: i32,
     pub delta_value_dim: i32,
     pub conv_kernel: i32,
+    /// Whether the output head is the input embedding table (`tie_word_embeddings`), as in the
+    /// smaller checkpoints, which have no `lm_head` arrays.
+    pub tied_embeddings: bool,
     /// How the gated delta layers run their recurrence: mlx-lm's kernels by default, which is
     /// what the Python reference computes. Not in `config.json`.
     pub recurrence: Recurrence,
@@ -65,9 +68,6 @@ impl Config {
         let int = |key: &str| -> Result<i32> {
             model[key].as_i64().map(|v| v as i32).ok_or_else(|| Error::new(format!("config.json: no integer {key}")))
         };
-        if model["tie_word_embeddings"].as_bool().unwrap_or(false) {
-            return Err(Error::new("config.json: tied input and output embeddings are not written here"));
-        }
         if model["num_experts"].as_i64().unwrap_or(0) > 0 {
             return Err(Error::new("config.json: the mixture-of-experts variant is not written here"));
         }
@@ -99,6 +99,7 @@ impl Config {
             delta_key_dim: int("linear_key_head_dim")?,
             delta_value_dim: int("linear_value_head_dim")?,
             conv_kernel: int("linear_conv_kernel_dim")?,
+            tied_embeddings: model["tie_word_embeddings"].as_bool().unwrap_or(false),
             recurrence: Recurrence::default(),
         })
     }
@@ -1203,7 +1204,8 @@ pub struct Model {
     embedding: Embedding,
     pub layers: Vec<Layer>,
     norm: Array,
-    head: Linear,
+    /// `None` when the head is the embedding table
+    head: Option<Linear>,
     /// The adapters loaded beside the weights: every linear layer of the model's layers is one
     /// of its layers, under its path in the checkpoint
     pub adapters: AdapterSet,
@@ -1214,7 +1216,9 @@ impl Parameters for Model {
         self.embedding.parameters_under("language_model.model.embed_tokens", visit);
         self.layers.parameters_under("language_model.model.layers", visit);
         self.norm.parameters_under("language_model.model.norm.weight", visit);
-        self.head.parameters_under("language_model.lm_head", visit);
+        if let Some(head) = &self.head {
+            head.parameters_under("language_model.lm_head", visit);
+        }
     }
 }
 
@@ -1243,7 +1247,10 @@ impl Model {
                 .map(|index| Layer::load(&layers.sub(index), index, config, &fused, &adapters))
                 .collect::<Result<_>>()?,
             norm: body.take("norm.weight")?,
-            head: Linear::load(&text.sub("lm_head"))?,
+            head: match config.tied_embeddings {
+                true => None,
+                false => Some(Linear::load(&text.sub("lm_head"))?),
+            },
             adapters,
         })
     }
@@ -1420,7 +1427,10 @@ impl Model {
     /// The scores of every token of the vocabulary to come next, for hidden states of any shape
     /// `[..., hidden]`.
     pub fn logits(&self, hidden: &Array) -> Result<Array> {
-        self.head.forward(hidden)
+        match &self.head {
+            Some(head) => head.forward(hidden),
+            None => self.embedding.as_linear(hidden),
+        }
     }
 
     /// Reads the tokens `ids` into the cache and returns the scores of what follows the last of
