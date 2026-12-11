@@ -8,17 +8,24 @@
 #
 #   run.sh <tag> <workload> <setting>...
 #
-# Workloads: conv16 (16 conversations with histories of 1024 tokens of their own, 16 clients, 3
-# turns), conv16L (16 of 3072 tokens, 2 turns), conv32 (32 of 768 tokens, 16 clients, 2 turns),
-# agent (16 sessions after one system text of 4096 tokens, 8 clients, 4 tool outputs of 1024
-# tokens each), sb-c8 and sb-c16 (SiliconBench's agent split at concurrency 8 and 16), common
-# (bench.py's workloads 1, 3, 6 and 9, five runs each, in one server), startup (the server
-# started and stopped three times: the time to answer /v1/models and to give a first token, and
-# from SIGTERM to the process's end).
-# Settings: T0 (the defaults: the prefix cache a 32nd of the memory budget, 6.96 GiB on the Apple
-# M3 Ultra 256 GB, and no disk tier), T16 (the same with `--disk-cache <dir>` at its default
-# limit of 16 GiB, in a new directory removed after the run, or kept as $DISK/full when KEEP=1),
-# and for startup only T16F (the directory kept as $DISK/full, left in place).
+# The rounds were
+#
+#   for w in conv8 conv8L conv16 agent common; do run.sh r1 $w T0 T16; done
+#   KEEP=1 run.sh r1 sb-c2 T0 T16; run.sh r1 startup T0 T16 T16F; run.sh r1 sb-c2 T16F; rm -r $DISK/full
+#   for w in conv8 conv8L conv16 agent common sb-c2; do run.sh r2 $w T16 T0; done
+#
+# Workloads, those of prefix-share/run.sh scaled to an Apple M2 16 GB (8 clients at most, shorter
+# texts: see docs/bench.md): conv8 (8 conversations with histories of 1024 tokens of their own, 8
+# clients, 3 turns), conv8L (8 of 2048 tokens, 2 turns), conv16 (16 of 768 tokens, 8 clients, 2
+# turns: more conversations than clients), agent (8 sessions after one system text of 2048
+# tokens, 4 clients, 3 tool outputs of 512 tokens each), sb-c2 (SiliconBench's agent split, its
+# first 20 requests, at concurrency 2), common (bench.py's workloads 1, 3, 6 and 9, three runs
+# each, in one server), startup (the server started and stopped three times: the time to answer
+# /v1/models and to give a first token, and from SIGTERM to the process's end).
+# Settings: T0 (the defaults: the prefix cache a 32nd of the memory budget, 0.37 GiB on the Apple
+# M2 16 GB, and no disk tier), T16 (the same with `--disk-cache <dir>` at its default limit of
+# 16 GiB, in a new directory removed after the run, or kept as $DISK/full when KEEP=1), and T16F
+# (the directory kept as $DISK/full, left in place: a server started again on a full tier).
 #
 # Environment: ROOT (a checkout of this repository, for tools/bench), PY (a Python with
 # `tokenizers` and `aiohttp`), MODEL, SERVE (the build), SB (SiliconBench's scripts directory at
@@ -114,7 +121,7 @@ for setting in "$@"; do
 		flags="--disk-cache $disk"
 		;;
 	T16F)
-		[ "$workload" = startup ] && [ -d "$DISK/full" ] || { echo "T16F needs startup and $DISK/full" >&2 && exit 2; }
+		[ -d "$DISK/full" ] || { echo "T16F needs $DISK/full" >&2 && exit 2; }
 		flags="--disk-cache $DISK/full"
 		;;
 	*) echo "no setting $setting" >&2 && exit 2 ;;
@@ -123,29 +130,29 @@ for setting in "$@"; do
 	name="$tag-$workload-$setting"
 	state "$name start"
 	case $workload in
+	conv8)
+		"$PY" "$ROOT/tools/bench/prefix_share.py" conversations --model "$MODEL" --out "$OUT/$name.json" \
+			--command "$command" --conversations 8 --clients 8 --history 1024 --turns 3
+		;;
+	conv8L)
+		"$PY" "$ROOT/tools/bench/prefix_share.py" conversations --model "$MODEL" --out "$OUT/$name.json" \
+			--command "$command" --conversations 8 --clients 8 --history 2048 --turns 2
+		;;
 	conv16)
 		"$PY" "$ROOT/tools/bench/prefix_share.py" conversations --model "$MODEL" --out "$OUT/$name.json" \
-			--command "$command" --conversations 16 --clients 16 --history 1024 --turns 3
-		;;
-	conv16L)
-		"$PY" "$ROOT/tools/bench/prefix_share.py" conversations --model "$MODEL" --out "$OUT/$name.json" \
-			--command "$command" --conversations 16 --clients 16 --history 3072 --turns 2
-		;;
-	conv32)
-		"$PY" "$ROOT/tools/bench/prefix_share.py" conversations --model "$MODEL" --out "$OUT/$name.json" \
-			--command "$command" --conversations 32 --clients 16 --history 768 --turns 2
+			--command "$command" --conversations 16 --clients 8 --history 768 --turns 2
 		;;
 	agent)
 		"$PY" "$ROOT/tools/bench/prefix_share.py" agent --model "$MODEL" --out "$OUT/$name.json" \
-			--command "$command" --sessions 16 --clients 8 --system 4096 --steps 4 --tool 1024
+			--command "$command" --sessions 8 --clients 4 --system 2048 --steps 3 --tool 512
 		;;
-	sb-c8 | sb-c16)
+	sb-c2)
 		"$PY" "$ROOT/tools/bench/siliconbench.py" level --benchmark "$SB/benchmark.py" --python "${PYF:-$PY}" \
-			--name "$tag-$setting" --command "$command" --model "$MODEL" --split agent \
-			--concurrency "${workload#sb-c}" --prompts "$PROMPTS/agent_benchmark_prompts.json" --stats --out "$OUT/sb"
+			--name "$tag-$setting" --command "$command" --model "$MODEL" --split agent --concurrency 2 \
+			--requests 20 --prompts "$PROMPTS/agent_benchmark_prompts.json" --stats --out "$OUT/sb"
 		;;
 	common)
-		"$PY" "$ROOT/tools/bench/bench.py" run --server serve --model "$MODEL" --workloads 1,3,6,9 --runs 5 \
+		"$PY" "$ROOT/tools/bench/bench.py" run --server serve --model "$MODEL" --workloads 1,3,6,9 --runs 3 \
 			--out "$OUT/$name" --command "$command"
 		;;
 	startup)
@@ -168,6 +175,7 @@ PY
 		;;
 	*) echo "no workload $workload" >&2 && exit 2 ;;
 	esac
+	[ "$setting" = T16F ] && tier_files "$DISK/full" "$name"
 	if [ -n "$disk" ]; then
 		tier_files "$disk" "$name"
 		if [ "${KEEP:-0}" = 1 ]; then
