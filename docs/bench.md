@@ -3893,8 +3893,14 @@ round 2); the server's own counters are as it reported them.
   peak at 8 clients there is 1.66 GiB lower with the same rates and turn 4, and sixteen
   conversations of their own resume nothing at either, as the pool's 256 blocks, not the share,
   bound them ([fourth pass](#peak-memory-fourth-pass-what-the-steps-held-beside-the-eight-sequences)).
-  A default share of a 32nd bounded at 2 GiB is proposed, not made. Keeping more blocks for later
-  requests than the pool's free ones is not tried.
+  A default share of a 32nd bounded at 2 GiB was proposed, not made; measured since ([The prefix
+  cache's share on a large machine](#the-prefix-caches-share-on-a-large-machine)): where the
+  conversations fit in the pools, 2 GiB reads a sixth to a third fewer of their prompt tokens
+  from cache than the default and their TTFT p95 is 2 to 5 times as long, for 4 to 5 GiB less at
+  the peak; the 32nd stays. A share sized from the model's snapshot bytes and the sequences run at
+  once is not tried. Keeping more blocks for later requests than the pool's free ones is not
+  tried in memory: 32 conversations at 16 clients resume none to two of 32 at any share, and 24
+  with the disk tier (off by default); whether the tier should be on by default is open.
 - The third memory pass on the second machine: one usable round. Why the cache sized by the
   steps does not show in the peak there. (What keys and values in 8 bits cost there at 8
   clients, 1 to 8 % in that round, read about 1 % in two later rounds, and mlx-lm's scores
