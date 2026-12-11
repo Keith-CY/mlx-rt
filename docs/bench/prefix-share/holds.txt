@@ -266,3 +266,28 @@
       1.6 sh
       0.7 mDNSResponder
       0.4 omlx-server
+2026-12-11 09:58:04 r1-sb-c8-P7 start: lowpowermode 0, load averages 1.95 2.40 2.61
+     15.7 (audioaccessoryd)
+     11.2 (another program)
+      6.3 (another program)
+      3.8 mds_stores
+      2.9 Activity Monitor
+2026-12-11 10:05:10 r1-sb-c8-P7 end: lowpowermode 0, load averages 3.84 3.48 3.05
+    152.3 mds_stores
+     94.5 com.apple.Virtualization.VirtualMachine
+     37.0 mds
+     20.6 mdworker_shared
+     18.9 mdworker_shared
+2026-12-11 10:05:10 r1-sb-c8-P2D start: lowpowermode 0, load averages 3.84 3.48 3.05
+    152.3 mds_stores
+     94.5 com.apple.Virtualization.VirtualMachine
+     37.0 mds
+     20.6 mdworker_shared
+     18.9 mdworker_shared
+    disk tier at the end: 6284364 KiB
+2026-12-11 10:11:58 r1-sb-c8-P2D end: lowpowermode 0, load averages 2.84 4.47 3.86
+     43.8 fseventsd
+     10.8 mds_stores
+      9.8 Finder
+      8.6 Finder
+      7.8 mds
