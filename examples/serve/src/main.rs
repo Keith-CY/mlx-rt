@@ -93,7 +93,11 @@
 //! `--api-key`, every endpoint but `/health` answers 401 unless the request has `Authorization:
 //! Bearer <key>`. A line on standard error says when the server listens (`mlx-rt-serve: <name> on
 //! http://<host>:<port> ...`): the model is loaded by then. With `--port 0` the system picks a free
-//! port, and the line says which. SIGTERM and SIGINT end the process with status 0; requests that
+//! port, and the line says which. Every answer the server fails with, a 500 or 503 or a stream
+//! that ends with an error after its status line, is said there too, in one line: `mlx-rt-serve:
+//! <endpoint> <status, or stream> (<model>): <error>`, the error as MLX or the batcher gave it.
+//! Never the prompt, the messages or the output. A request refused for what it asks (a 4xx) is
+//! not: its client is told why. SIGTERM and SIGINT end the process with status 0; requests that
 //! are running are cut off.
 //!
 //! Adapters (LoRA and DoRA; Qwen3.5): `--lora-modules name=directory`, with as many pairs as there
@@ -619,6 +623,15 @@ fn error_body(message: &str, kind: &str) -> Value {
     json!({"error": {"message": message, "type": kind}})
 }
 
+/// The line on standard error for an answer the server failed with: a 5xx, or `stream` for a
+/// stream that ended with an error after its status line. The endpoint, the model (the one the
+/// request chose, or the server's) and the error as MLX or the batcher gave it, its line breaks
+/// written as `\n` to keep it one line; never the prompt, the messages or the output.
+fn failed(endpoint: &str, status: &str, model: &str, message: &str) {
+    let message = message.replace('\r', "\\r").replace('\n', "\\n");
+    eprintln!("mlx-rt-serve: {endpoint} {status} ({model}): {message}");
+}
+
 /// The model a request names, and its adapter if it names one. With adapters loaded, a name that
 /// is neither the model's nor an adapter's is answered as vLLM answers it: 404, with this body.
 fn chosen(state: &State, body: &Value) -> Result<(String, Option<AdapterRef>), Value> {
@@ -697,7 +710,10 @@ fn handle(state: &State, mut request: Request) {
                 state.batcher.reset_peak();
                 reply(request, 200, json!({"status": "ok"}))
             }
-            Err(e) => reply(request, 500, error_body(&e.to_string(), "server_error")),
+            Err(e) => {
+                failed("/v1/stats/reset-peak", "500", &state.name, &e.to_string());
+                reply(request, 500, error_body(&e.to_string(), "server_error"))
+            }
         },
         // the model, and every adapter as a model whose parent it is
         (Method::Get, "/v1/models") => {
@@ -1009,6 +1025,7 @@ fn media(state: &State, start: usize, image: Prepared) -> mlx_rt::Result<Media> 
 }
 
 fn generate(state: &State, request: Request, mut job: Job) {
+    let endpoint = if job.chat { "/v1/chat/completions" } else { "/v1/completions" };
     let prompt_tokens = job.prompt.len();
     let mut submit = Generate::new(job.prompt.clone(), job.max_tokens);
     submit.sampling = job.sampling.clone();
@@ -1020,6 +1037,7 @@ fn generate(state: &State, request: Request, mut job: Job) {
         match media(state, start, image) {
             Ok(media) => submit.media.push(media),
             Err(e) => {
+                failed(endpoint, "500", &job.model, &e.to_string());
                 let _ = request.respond(json_response(500, &error_body(&e.to_string(), "server_error")));
                 return;
             }
@@ -1028,6 +1046,7 @@ fn generate(state: &State, request: Request, mut job: Job) {
     let mut generation = match state.batcher.submit(submit) {
         Ok(g) => g,
         Err(e) => {
+            failed(endpoint, "503", &job.model, &e.to_string());
             let _ = request.respond(json_response(503, &error_body(&e.to_string(), "server_error")));
             return;
         }
@@ -1061,6 +1080,7 @@ fn generate(state: &State, request: Request, mut job: Job) {
             }
         }
         if let Some(message) = failure {
+            failed(endpoint, "500", &job.model, &message);
             let _ = request.respond(json_response(500, &error_body(&message, "server_error")));
             return;
         }
@@ -1087,7 +1107,7 @@ fn generate(state: &State, request: Request, mut job: Job) {
     if job.chat && !send(&shaped(&job, &id, "", None, None, true)) {
         return;
     }
-    let mut failed = None;
+    let mut failure = None;
     for token in generation.by_ref() {
         match token {
             Ok(token) => {
@@ -1098,7 +1118,7 @@ fn generate(state: &State, request: Request, mut job: Job) {
                 let piece = match detok.push(&state.text, token) {
                     Ok(piece) => piece,
                     Err(e) => {
-                        failed = Some(e.to_string());
+                        failure = Some(e.to_string());
                         break;
                     }
                 };
@@ -1111,12 +1131,13 @@ fn generate(state: &State, request: Request, mut job: Job) {
                 }
             }
             Err(e) => {
-                failed = Some(e.to_string());
+                failure = Some(e.to_string());
                 break;
             }
         }
     }
-    if let Some(message) = failed {
+    if let Some(message) = failure {
+        failed(endpoint, "stream", &job.model, &message);
         if send(&error_body(&message, "server_error")) {
             chunk(b"");
         }

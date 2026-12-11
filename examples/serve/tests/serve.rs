@@ -2,13 +2,13 @@
 //! shape, counts and determinism, not sense): every endpoint, streamed and not, a client that
 //! goes away in the middle of a stream, a prefix read back from the disk cache, images given to
 //! the small Gemma 4 model, adapters chosen by name, the chat template with tools against
-//! transformers' rendering, the requests of a benchmark client, the API key, and the start and the
-//! end of the process.
+//! transformers' rendering, the requests of a benchmark client, the API key, the line on standard
+//! error for an answer the server fails with, and the start and the end of the process.
 use std::io::{BufRead, BufReader, Lines, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::process::{Child, ChildStderr, Command, Stdio};
 use std::sync::mpsc::{channel, RecvTimeoutError};
-use std::sync::{PoisonError, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -21,6 +21,8 @@ const GEMMA_TEXT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/tiny-gemma4
 struct Server {
     child: Child,
     port: u16,
+    /// The lines the server wrote on its standard error after the one that says it listens
+    said: Arc<Mutex<Vec<String>>>,
 }
 
 impl Drop for Server {
@@ -47,18 +49,21 @@ fn start_model(model: &str, text: &str, extra: &[&str]) -> Server {
     );
     let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
     let (port_sender, port) = channel();
+    let said = Arc::new(Mutex::new(Vec::new()));
+    let kept = said.clone();
     std::thread::spawn(move || {
         let found = listens(&mut lines).map(|(_, port)| port);
         let _ = port_sender.send(found);
-        // the rest to the test's standard error, as when the server wrote there itself
+        // the rest to the test's standard error, as when the server wrote there itself, and kept
         for line in lines.map_while(Result::ok) {
             let _ = writeln!(std::io::stderr(), "{line}");
+            kept.lock().unwrap_or_else(PoisonError::into_inner).push(line);
         }
     });
     let start = Instant::now();
     loop {
         match port.recv_timeout(Duration::from_millis(100)) {
-            Ok(Some(port)) => return Server { child, port },
+            Ok(Some(port)) => return Server { child, port, said },
             Ok(None) | Err(RecvTimeoutError::Disconnected) => {
                 panic!("the server ended before it listened: {:?}", child.wait())
             }
@@ -144,17 +149,24 @@ fn dechunk(mut rest: &str) -> String {
 
 fn post(server: &Server, path: &str, body: Value) -> (u16, Value) {
     let (status, text) = call(server, "POST", path, Some(&body)).unwrap();
-    (status, serde_json::from_str(&text).unwrap_or_else(|e| panic!("{e}: {text}")))
+    (status, serde_json::from_str(&text).unwrap_or_else(|e| panic!("{e}: status {status}: {text}")))
 }
 
-/// The events of a streamed response, `[DONE]` as `Value::Null`.
+/// The events of a streamed response, `[DONE]` as `Value::Null`. A failure after the status line
+/// comes as an event with an error: the test fails on it, with the whole stream.
 fn events(server: &Server, path: &str, body: Value) -> Vec<Value> {
     let (status, text) = call(server, "POST", path, Some(&body)).unwrap();
     assert_eq!(status, 200, "{text}");
-    text.split("\n\n")
+    let events: Vec<Value> = text
+        .split("\n\n")
         .filter_map(|event| event.strip_prefix("data: "))
-        .map(|data| if data == "[DONE]" { Value::Null } else { serde_json::from_str(data).unwrap() })
-        .collect()
+        .map(|data| match data {
+            "[DONE]" => Value::Null,
+            _ => serde_json::from_str(data).unwrap_or_else(|e| panic!("{e}: {text}")),
+        })
+        .collect();
+    assert!(events.iter().all(|event| event.get("error").is_none()), "{text}");
+    events
 }
 
 #[test]
@@ -162,7 +174,7 @@ fn every_endpoint() {
     let server = start(&[]);
 
     let (status, models) = call(&server, "GET", "/v1/models", None).unwrap();
-    assert_eq!(status, 200);
+    assert_eq!(status, 200, "{models}");
     let models: Value = serde_json::from_str(&models).unwrap();
     assert_eq!(models["data"][0]["id"], "tiny");
 
@@ -175,13 +187,15 @@ fn every_endpoint() {
     assert_eq!(first["usage"]["completion_tokens"], 8);
     assert_eq!(first["usage"]["total_tokens"], 13);
     assert_eq!(first["choices"][0]["finish_reason"], "length");
-    let (_, second) = post(&server, "/v1/completions", ask.clone());
-    assert_eq!(first["choices"][0]["text"], second["choices"][0]["text"]);
+    let (status, second) = post(&server, "/v1/completions", ask.clone());
+    assert_eq!(status, 200, "{second}");
+    assert_eq!(first["choices"][0]["text"], second["choices"][0]["text"], "{first}\n{second}");
 
     // token ids as the prompt: "hello" is these bytes
     let ids = json!({"prompt": [104, 101, 108, 108, 111], "max_tokens": 8, "temperature": 0, "ignore_eos": true});
-    let (_, by_ids) = post(&server, "/v1/completions", ids);
-    assert_eq!(by_ids["choices"][0]["text"], first["choices"][0]["text"]);
+    let (status, by_ids) = post(&server, "/v1/completions", ids);
+    assert_eq!(status, 200, "{by_ids}");
+    assert_eq!(by_ids["choices"][0]["text"], first["choices"][0]["text"], "{by_ids}\n{first}");
 
     // streamed: a chunk per token, the last with the finish reason and the usage, then [DONE]
     let mut streamed = ask.clone();
@@ -194,7 +208,7 @@ fn every_endpoint() {
     assert_eq!(last["choices"][0]["finish_reason"], "length");
     assert_eq!(last["usage"]["completion_tokens"], 8);
     let text: String = data.iter().map(|c| c["choices"][0]["text"].as_str().unwrap()).collect();
-    assert_eq!(text, first["choices"][0]["text"].as_str().unwrap());
+    assert_eq!(text, first["choices"][0]["text"].as_str().unwrap(), "{data:?}\n{first}");
 
     // chat, with the template of tests/tiny
     let chat = json!({
@@ -215,13 +229,15 @@ fn every_endpoint() {
     assert_eq!(chunks[chunks.len() - 2]["usage"]["completion_tokens"], 6);
     let text: String =
         chunks[..chunks.len() - 1].iter().map(|c| c["choices"][0]["delta"]["content"].as_str().unwrap()).collect();
-    assert_eq!(text, answer["choices"][0]["message"]["content"].as_str().unwrap());
+    assert_eq!(text, answer["choices"][0]["message"]["content"].as_str().unwrap(), "{chunks:?}\n{answer}");
 
     // sampling with a seed is repeatable too
     let seeded = json!({"prompt": "hello", "max_tokens": 8, "temperature": 0.8, "seed": 7, "ignore_eos": true});
-    let (_, a) = post(&server, "/v1/completions", seeded.clone());
-    let (_, b) = post(&server, "/v1/completions", seeded);
-    assert_eq!(a["choices"][0]["text"], b["choices"][0]["text"]);
+    let (status, a) = post(&server, "/v1/completions", seeded.clone());
+    assert_eq!(status, 200, "{a}");
+    let (status, b) = post(&server, "/v1/completions", seeded);
+    assert_eq!(status, 200, "{b}");
+    assert_eq!(a["choices"][0]["text"], b["choices"][0]["text"], "{a}\n{b}");
 
     // what is wrong with a request is said, with 400
     let (status, text) = call(&server, "POST", "/v1/completions", Some(&json!({"max_tokens": 3}))).unwrap();
@@ -263,7 +279,8 @@ fn a_client_that_goes_away_ends_its_request() {
 fn stats_when(server: &Server, ready: impl Fn(&Value) -> bool) -> Value {
     let start = Instant::now();
     loop {
-        let (_, text) = call(server, "GET", "/v1/stats", None).unwrap();
+        let (status, text) = call(server, "GET", "/v1/stats", None).unwrap();
+        assert_eq!(status, 200, "{text}");
         let stats: Value = serde_json::from_str(&text).unwrap();
         if ready(&stats) {
             return stats;
@@ -291,26 +308,28 @@ fn a_prefix_that_left_memory_comes_back_from_the_disk_cache() {
     let server = start(&options);
     let (status, first) = post(&server, "/v1/completions", ask.clone());
     assert_eq!(status, 200, "{first}");
-    assert_eq!(first["usage"]["prompt_tokens_details"]["cached_tokens"], 0);
-    assert_eq!(first["choices"][0]["text"], expected["choices"][0]["text"]);
+    assert_eq!(first["usage"]["prompt_tokens_details"]["cached_tokens"], 0, "{first}");
+    assert_eq!(first["choices"][0]["text"], expected["choices"][0]["text"], "{first}\n{expected}");
     let written = |stats: &Value| {
         stats["cached_blocks"] == 0 && stats["spilling_bytes"] == 0 && stats["disk_files"].as_u64() >= Some(7)
     };
     let stats = stats_when(&server, written);
     assert_eq!(stats["unspilled"], 0, "{stats}");
     // read back from the files: the same answer, the 6 blocks not read again
-    let (_, second) = post(&server, "/v1/completions", ask.clone());
-    assert_eq!(second["usage"]["prompt_tokens_details"]["cached_tokens"], 192);
-    assert_eq!(second["choices"][0]["text"], expected["choices"][0]["text"]);
+    let (status, second) = post(&server, "/v1/completions", ask.clone());
+    assert_eq!(status, 200, "{second}");
+    assert_eq!(second["usage"]["prompt_tokens_details"]["cached_tokens"], 192, "{second}");
+    assert_eq!(second["choices"][0]["text"], expected["choices"][0]["text"], "{second}\n{expected}");
     let stats = stats_when(&server, |stats| stats["running"] == 0);
     assert_eq!(stats["restored_blocks"], 6, "{stats}");
     assert!(stats["disk_read_bytes"].as_u64() > Some(0), "{stats}");
     drop(server);
     // and after a restart with the same directory
     let server = start(&options);
-    let (_, third) = post(&server, "/v1/completions", ask);
-    assert_eq!(third["usage"]["prompt_tokens_details"]["cached_tokens"], 192);
-    assert_eq!(third["choices"][0]["text"], expected["choices"][0]["text"]);
+    let (status, third) = post(&server, "/v1/completions", ask);
+    assert_eq!(status, 200, "{third}");
+    assert_eq!(third["usage"]["prompt_tokens_details"]["cached_tokens"], 192, "{third}");
+    assert_eq!(third["choices"][0]["text"], expected["choices"][0]["text"], "{third}\n{expected}");
     drop(server);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -354,8 +373,9 @@ fn images_go_to_the_vision_tower() {
     assert_eq!(added, 14);
     assert_eq!(first["usage"]["completion_tokens"], 6);
     // the same answer again (greedy), from the cached block of the image's tokens this time
-    let (_, second) = post(&server, "/v1/chat/completions", ask(json!([image_url("picture.png"), question])));
-    assert_eq!(first["choices"][0]["message"], second["choices"][0]["message"]);
+    let (status, second) = post(&server, "/v1/chat/completions", ask(json!([image_url("picture.png"), question])));
+    assert_eq!(status, 200, "{second}");
+    assert_eq!(first["choices"][0]["message"], second["choices"][0]["message"], "{first}\n{second}");
     assert_eq!(second["usage"]["prompt_tokens_details"]["cached_tokens"], 16, "{second}");
 
     // another image: its own blocks, and streamed
@@ -394,7 +414,14 @@ fn proposed_tokens_change_no_answer() {
         json!({"prompt": "hello", "max_tokens": 24, "temperature": 0.9, "seed": 11, "top_k": 30, "ignore_eos": true}),
     ];
     let plain = start(&[]);
-    let expected: Vec<Value> = asks.iter().map(|ask| post(&plain, "/v1/completions", ask.clone()).1).collect();
+    let expected: Vec<Value> = asks
+        .iter()
+        .map(|ask| {
+            let (status, answer) = post(&plain, "/v1/completions", ask.clone());
+            assert_eq!(status, 200, "without prompt lookup: {answer}");
+            answer
+        })
+        .collect();
     let stats = stats_when(&plain, |stats| stats["running"] == 0);
     assert_eq!(stats["proposed_tokens"], 0, "{stats}");
     drop(plain);
@@ -407,8 +434,11 @@ fn proposed_tokens_change_no_answer() {
         for (ask, expected) in asks.iter().zip(&expected) {
             let (status, answer) = post(&server, "/v1/completions", ask.clone());
             assert_eq!(status, 200, "{options:?}: {answer}");
-            assert_eq!(answer["choices"][0]["text"], expected["choices"][0]["text"], "{options:?}");
-            assert_eq!(answer["usage"], expected["usage"], "{options:?}");
+            assert_eq!(
+                answer["choices"][0]["text"], expected["choices"][0]["text"],
+                "{options:?}:\n{answer}\n{expected}"
+            );
+            assert_eq!(answer["usage"], expected["usage"], "{options:?}:\n{answer}\n{expected}");
         }
         let stats = stats_when(&server, |stats| stats["running"] == 0);
         // adaptive: proposals where they pay, which on a model this small may be nowhere
@@ -420,8 +450,8 @@ fn proposed_tokens_change_no_answer() {
         let mut none = asks[0].clone();
         none["num_draft_tokens"] = json!(0);
         none["prompt"] = json!("another prompt, read by nobody before");
-        let (status, _) = post(&server, "/v1/completions", none);
-        assert_eq!(status, 200);
+        let (status, answer) = post(&server, "/v1/completions", none);
+        assert_eq!(status, 200, "{options:?}: {answer}");
         let stats = stats_when(&server, |stats| stats["running"] == 0);
         assert_eq!(stats["proposed_tokens"], before, "{options:?}: {stats}");
     }
@@ -438,14 +468,16 @@ fn adapters_are_models_chosen_by_name() {
     let server = start_model(model, TEXT, &["--served-model-name", "base", "--lora-modules", &lora, &dora]);
 
     // the model, and each adapter as a model whose parent it is
-    let (_, models) = call(&server, "GET", "/v1/models", None).unwrap();
+    let (status, models) = call(&server, "GET", "/v1/models", None).unwrap();
+    assert_eq!(status, 200, "{models}");
     let models: Value = serde_json::from_str(&models).unwrap();
     let ids: Vec<&str> = models["data"].as_array().unwrap().iter().map(|m| m["id"].as_str().unwrap()).collect();
     assert_eq!(ids, ["base", "lora", "dora"]);
     assert_eq!(models["data"][1]["parent"], "base");
     assert_eq!(models["data"][1]["root"], format!("{dir}/lora"));
     assert!(models["data"][0].get("parent").is_none());
-    let (_, stats) = call(&server, "GET", "/v1/stats", None).unwrap();
+    let (status, stats) = call(&server, "GET", "/v1/stats", None).unwrap();
+    assert_eq!(status, 200, "{stats}");
     let stats: Value = serde_json::from_str(&stats).unwrap();
     assert_eq!(stats["adapters"], 2);
     assert!(stats["adapter_bytes"].as_u64().unwrap() > 0);
@@ -468,7 +500,7 @@ fn adapters_are_models_chosen_by_name() {
     assert_eq!(base["model"], "base");
     assert_eq!(cached(&base), 0);
     let named = ask(Some("base"));
-    assert_eq!(named["choices"][0]["text"], base["choices"][0]["text"]);
+    assert_eq!(named["choices"][0]["text"], base["choices"][0]["text"], "{named}\n{base}");
     assert_eq!(cached(&named), 64);
     // an adapter's first request finds nothing of what the model or another adapter left; its
     // second finds its own, and answers the same
@@ -478,7 +510,7 @@ fn adapters_are_models_chosen_by_name() {
         assert_eq!(cached(&first), 0, "{name}");
         let second = ask(Some(name));
         assert_eq!(cached(&second), 64, "{name}");
-        assert_eq!(first["choices"][0]["text"], second["choices"][0]["text"]);
+        assert_eq!(first["choices"][0]["text"], second["choices"][0]["text"], "{name}:\n{first}\n{second}");
     }
     assert_eq!(cached(&ask(None)), 64);
 
@@ -498,13 +530,13 @@ fn adapters_are_models_chosen_by_name() {
                     }
                     let chunks = events(server, "/v1/completions", body);
                     let data = &chunks[..chunks.len() - 1];
-                    assert!(data.iter().all(|c| c["model"] == model.unwrap_or("base")));
+                    assert!(data.iter().all(|c| c["model"] == model.unwrap_or("base")), "{data:?}");
                     data.iter().map(|c| c["choices"][0]["text"].as_str().unwrap()).collect::<String>()
                 })
             })
             .collect();
         for (thread, alone) in threads.into_iter().zip(&alone) {
-            assert_eq!(thread.join().unwrap(), alone["choices"][0]["text"].as_str().unwrap());
+            assert_eq!(thread.join().unwrap(), alone["choices"][0]["text"].as_str().unwrap(), "{alone}");
         }
     });
 
@@ -601,7 +633,7 @@ fn the_chat_template_is_rendered_as_transformers_renders_it() {
 
     // /tokenize of a plain prompt; arguments that are not JSON are refused
     let (status, plain) = post(&server, "/tokenize", json!({"prompt": "hello"}));
-    assert_eq!(status, 200);
+    assert_eq!(status, 200, "{plain}");
     assert_eq!(plain, json!({"count": 5, "tokens": [104, 101, 108, 108, 111]}));
     let call = json!({"function": {"name": "now", "arguments": "{not json"}});
     let bad = json!({"messages": [{"role": "user", "content": "hi"},
@@ -699,8 +731,59 @@ fn an_api_key_is_asked_for_when_one_is_set() {
 
     // without the option no key is asked for, and one that is sent is not looked at
     let open = start(&[]);
-    let (status, _, _) = raw(&open, "POST", "/v1/completions", "Authorization: Bearer anything\r\n", &ask);
-    assert_eq!(status, 200);
+    let (status, _, body) = raw(&open, "POST", "/v1/completions", "Authorization: Bearer anything\r\n", &ask);
+    assert_eq!(status, 200, "{body}");
+}
+
+/// The lines the server wrote on its standard error after it listened that start with `start`,
+/// once there are `count` of them (for up to 20 s: the test reads them on a thread of its own).
+fn said(server: &Server, start: &str, count: usize) -> Vec<String> {
+    let begun = Instant::now();
+    loop {
+        let all = server.said.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let lines: Vec<String> = all.into_iter().filter(|line| line.starts_with(start)).collect();
+        if lines.len() >= count {
+            return lines;
+        }
+        assert!(begun.elapsed() < Duration::from_secs(20), "{lines:?}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// An answer the server fails with is said on its standard error in one line, with the error as
+/// the batcher gave it and nothing of the prompt; a request refused for what it asks is not. The
+/// failure: a prompt that can never fit, longer than the 256 blocks of 8 positions the pools start
+/// with, in a memory budget of about a kilobyte, which the weights alone are over.
+#[test]
+fn a_failed_answer_is_said_on_standard_error() {
+    let server = start(&["--memory-budget", "0.000001", "--block-size", "8", "--fit-steps", "off"]);
+    // refused for what it asks: 400, and nothing said
+    let (status, reply) = post(&server, "/v1/completions", json!({"prompt": "", "max_tokens": 3}));
+    assert_eq!(status, 400, "{reply}");
+
+    // 2100 tokens (a byte each)
+    let prompt: String = (0..2100).map(|i| char::from(b'a' + (i * 11 % 26) as u8)).collect();
+    let ask = json!({"prompt": prompt, "max_tokens": 2, "temperature": 0, "ignore_eos": true});
+    let (status, answer) = post(&server, "/v1/completions", ask);
+    assert_eq!(status, 500, "{answer}");
+    let message = answer["error"]["message"].as_str().unwrap();
+    assert!(message.contains("does not fit"), "{answer}");
+    let lines = said(&server, "mlx-rt-serve: ", 1);
+    assert_eq!(lines, [format!("mlx-rt-serve: /v1/completions 500 (tiny): {message}")]);
+
+    // streamed: the failure comes after the status line and ends the stream with an error
+    let chat = json!({"messages": [{"role": "user", "content": prompt}], "max_tokens": 2, "stream": true});
+    let (status, text) = call(&server, "POST", "/v1/chat/completions", Some(&chat)).unwrap();
+    assert_eq!(status, 200, "{text}");
+    let error = text
+        .split("\n\n")
+        .filter_map(|event| serde_json::from_str::<Value>(event.strip_prefix("data: ")?).ok())
+        .find_map(|event| event["error"]["message"].as_str().map(str::to_string))
+        .unwrap_or_else(|| panic!("no error in {text}"));
+    let lines = said(&server, "mlx-rt-serve: ", 2);
+    assert_eq!(lines[1], format!("mlx-rt-serve: /v1/chat/completions stream (tiny): {error}"));
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(lines.iter().all(|line| !line.contains(&prompt[..26])), "{lines:?}");
 }
 
 /// The line on standard error that says the server listens, and SIGTERM: status 0, soon, also
@@ -721,9 +804,9 @@ fn says_when_it_listens_and_ends_on_sigterm() {
     // the port the system picked
     assert!(port != 0 && said.starts_with(&format!("mlx-rt-serve: tiny on http://127.0.0.1:{port} (")), "{said}");
     // it listens by then: the first request is answered, with no waiting for the server
-    let server = Server { child, port };
-    let (status, _) = call(&server, "GET", "/v1/models", None).unwrap();
-    assert_eq!(status, 200);
+    let server = Server { child, port, said: Default::default() };
+    let (status, body) = call(&server, "GET", "/v1/models", None).unwrap();
+    assert_eq!(status, 200, "{body}");
 
     // a request that would run for long
     let long = json!({"prompt": "hello", "max_tokens": 1000000, "temperature": 0, "ignore_eos": true, "stream": true});
