@@ -1,0 +1,285 @@
+{
+ "server": "lookup",
+ "command": "{root}/target/size/mlx-rt-serve --model {model} --port {port} --prompt-lookup on",
+ "version": "mlx-rt e823ed2, MACOSX_DEPLOYMENT_TARGET=26.2, size profile",
+ "model": "Qwen3.5-9B-4bit",
+ "machine": "Apple M3 Ultra 256 GB, macOS 26.4.1",
+ "runs": 5,
+ "workloads": {
+  "1": {
+   "decode_tok_s": {
+    "median": 86.25821869934846,
+    "p95": 91.95519799170076,
+    "n": 5,
+    "values": [
+     83.00715386848974,
+     86.16573138072815,
+     87.48558324542343,
+     86.25821869934846,
+     93.07260167827009
+    ]
+   },
+   "prefill_tok_s": {
+    "median": 1122.332918059404,
+    "p95": 1181.9062956507314,
+    "n": 5,
+    "values": [
+     1176.435854883433,
+     1183.273905842556,
+     986.1414938750216,
+     1112.332527660199,
+     1122.332918059404
+    ]
+   },
+   "seconds": 36.975349167361856,
+   "speculation": {
+    "steps": 1334,
+    "verified": 5,
+    "proposed_tokens": 13,
+    "accepted_tokens": 3,
+    "accepted_share": 0.23076923076923078
+   }
+  },
+  "6": {
+   "copy": {
+    "decode_tok_s": {
+     "median": 262.315723272419,
+     "p95": 283.44162641998287,
+     "n": 5,
+     "values": [
+      90.7659767766078,
+      274.4655301613567,
+      262.315723272419,
+      254.82622961532041,
+      285.6856504846394
+     ]
+    },
+    "tpot_s": {
+     "median": 0.003812199999012199,
+     "p95": 0.00959872385377393,
+     "n": 5,
+     "values": [
+      0.011017344114096725,
+      0.0036434447685000943,
+      0.003812199999012199,
+      0.00392424281248275,
+      0.0035003508167231784
+     ]
+    },
+    "answers": [
+     "night line information father morning thing house friend point team area state company others month friend window team art law life others idea person state information minute life family group government country hand research room night word information work history business education water money law man job service work mother information information kind people word child idea night year team right community student member fact program idea information idea person side year teacher fact game team home kind education student group history teacher number face story face case morning life case number life lot eye history night system story way area month place student area air business minute problem hand country area city reason school minute right word president program place point place body water party country end teacher group fact group community history information eye house study back car thing water morning lot area fact program fact teacher health research woman idea eye kid name issue lot company week family side mother teacher community garden level word girl window area war month side art place country fact office child world house father power side problem child book air reason garden business girl mother company problem face result game group side reason number air mother health end team business level eye side reason week month woman office health research idea name game education service party body house time idea person world place minute health city minute guy parent house history president reason girl idea power door work lot end change city moment student end company car",
+     "Text 7000001: school side way art water idea year money parent car word woman team research teacher part room day hand day student government head problem hand city kid kid member word kid back minute river kind level system city member team window girl money student morning night friend teacher home service others garden river people war information time parent community program life name job hour moment study company side teacher team family level hour part kind study side thing hand day time child office company child reason group morning way study friend student state way war number back friend law name issue country power back teacher group office body education team history home father line part kid country area others river force level party door guy area level system father study air fact study kind team door hour president study history day country law morning hand student room service day guy work kind moment number name others research river kid study book student air community month point party window lot head car kind friend life research child area hand name result year country job day money side man country day art area mother city case guy thing system art power job government water information team kind month line garden level year law year kid hand river information part people result car game car side thing week lot house hand service man community hand power country time life minute result right idea study point way others parent week",
+     "Text 7000002: home war problem hour water war parent power door president car head moment idea teacher thing history country thing company hand business book state force community company hour member community level teacher guy water father reason hand work others way lot city water game river health idea area lot art case health right time story job thing air student way service community president night air reason way issue problem man idea company name line book person state community government result room person program friend student reason state word room body war law family president book time week kid name parent result party side idea service part law father area team week home word hour power health house president area state kid line member window reason story art window life day thing morning country water member area way river point student student window river house door home school level student community community question month friend group day guy party system guy thing time change hour kind kid information end year day window case reason back change state others system word level hour issue law window water point education story company name level parent man parent teacher president door word study person window case right day year system end thing question reason water study friend book minute teacher back system kind kid city car house river book force garden member thing right line side people woman company fact day force room system word team head body day part",
+     "Text 7000003: level case book father teacher life teacher garden door others mother war company system idea person time system war program guy place city education name school community kind others girl money business job others girl question problem school community art hand minute garden school business teacher question story eye river war group life parent fact teacher end system government girl group game parent place word thing guy health kid health name information man body eye word change name force way team city game change door head case program person world part force way month community change result research force school word house work side name book service life year family result information point number side education case question door party girl history president group minute power world business problem company story area friend time body fact company child head garden man week right case history others car thing change parent party friend people kind face way people world student system week air moment week family family minute education person level work life game city line night system month story friend research word place time side book city company fact woman research fact end information question work side person house line level book right room friend result father issue study guy issue program area information kind fact mother year year level family community day issue people question back system hand month government hour minute others office eye fact school city education government system force job hand community",
+     "Text 7000004: air side kid city thing hand art work water word idea student day hand school lot level right child people year state number time kind story work back back hand question window side case teacher reason child state day mother hour story life morning room time health name art war water area office word research house thing year information study story mother money study woman parent time end line history head lot service idea right people side book office system year kid result right life job world study level kind education day car member family education guy people game state case program education room right others water month president guy question result research president others father night morning work case moment head education fact art minute man girl thing car day kid fact health education art problem reason question problem money work home problem others history world air community mother point point research head house week month system kid state air law word end state member party end number hour person hour moment air government office time back system world question end result end hour art problem study kid community law child body name question time research company morning program research kind mother night woman kid family group question study river office point lot force lot door way information word point power party study history family back morning side system point system system month community point office window girl president president door room line community word"
+    ],
+    "speculation": {
+     "steps": 436,
+     "verified": 105,
+     "proposed_tokens": 855,
+     "accepted_tokens": 852,
+     "accepted_share": 0.9964912280701754
+    }
+   },
+   "free": {
+    "decode_tok_s": {
+     "median": 90.5552099810818,
+     "p95": 98.56944576547205,
+     "n": 5,
+     "values": [
+      99.3168606429961,
+      95.57978625537586,
+      90.5552099810818,
+      87.73452299921287,
+      87.9239929875793
+     ]
+    },
+    "tpot_s": {
+     "median": 0.01104298692707922,
+     "p95": 0.011393109348182585,
+     "n": 5,
+     "values": [
+      0.010068783825080769,
+      0.010462463238075669,
+      0.01104298692707922,
+      0.011398021734374411,
+      0.01137345980341528
+     ]
+    },
+    "answers": [
+     "The wind on the Blackwood Shelf did not blow; it hammered. It was a relentless, gray force that seemed to have been born from the very bones of the earth, battering the white stone of the lighthouse against the churning black water below. For forty years, Elias Thorne had lived in this tower, a solitary sentinel guarding the treacherous waters where the Great Shoal lay hidden beneath the surface. His life was a rhythm of shifting gears, polishing brass, and staring out the window until his eyes burned with the salt spray. The world outside the tower was a blur of storm and calm, but inside, time moved with a heavy, deliberate slowness.\n\nElias was a man of few words and even fewer possessions. His days were dictated by the rotation of the great Fresnel lens, a complex prism of glass and brass that swung overhead, casting a beam of light that cut through the darkest nights like a sword. He knew the sound of the gale better than he knew the sound of his own voice. He knew the specific creak of the iron stairs when the humidity was high, and he knew the exact moment the oil lamp would need a fresh wick before the flame sputtered. In this isolated existence, he had",
+     "The morning mist clung to the riverbank like a heavy, damp wool blanket, muffling the sounds of the waking world until it felt as though the forest itself was holding its breath. Elias stood on the muddy shore, his boots sinking slightly into the silt, staring at the hulk of the *Silverfin*. It was a vessel of another era, a sturdy riverboat that had seen better days, its hull scarred by decades of shallow waters and careless navigation. Beside him, leaning against the rotting pilings of the old dock, was Julian. They had been friends since childhood, bound by a shared love of the water and a stubborn refusal to let the past simply wash away. For years, they had talked about fixing the boat, but the cost of materials and the sheer scale of the decay had always been a barrier. Today, however, the barrier had been broken by a sudden, unexplainable urge, a feeling that the river was waiting for them, that the silence of the morning demanded a story be told.\n\n\"Right then,\" Elias said, his voice cracking slightly before he cleared his throat. \"Let's see what we're working with.\" He approached the bow, running his hand over the varnished wood. It was",
+     "The dust in Oakhaven did not merely sit; it hung, a thick, golden haze that seemed to swallow the light of the sun before it could touch the ground. For a year, the sky had been a relentless, unbroken dome of pale, bleached blue, offering no mercy, no relief, and no promise of the cooling embrace of rain. The town, once a place of lush green verges and singing birds, had slowly surrendered to a slow, agonizing desiccation. The people of Oakhaven had learned to speak in hushed tones, their voices sounding dry and brittle, as if the very air had sucked the moisture from their throats.\n\nThe first sign of the drought had been subtle, a trick of the light that made the riverbed look like a shimmering mirage, but within weeks, the river had ceased to flow, leaving behind a cracked, white scar that cut through the heart of the valley. By the end of the second month, the wells had begun to gurgle, the water turning thick and muddy, tasting of iron and ancient silt. The farmers, who had spent generations coaxing life from the stubborn soil, watched their crops withered into brittle straw, their fields turning into a mosaic of cracked earth that",
+     "The smell of rain on hot asphalt was the first thing Elias noticed when he moved into the house on Elm Street. It was a heavy, earthy scent that clung to his coat and seemed to seep into the very floorboards of his new, slightly too-large apartment. He was twelve years old, a boy who felt perpetually out of sync with the world, a child who preferred the silence of his room to the noise of the neighborhood. His mother had left him a small, chipped ceramic bowl and a recipe for something called \"sourdough,\" a task she had never attempted herself, leaving Elias with a sense of inherited failure and a mountain of flour he didn't know how to conquer.\n\nDown the hall, separated by a thin wall of brick and plaster, lived Mrs. Gable. She was a woman of indeterminate age, perhaps sixty, perhaps eighty, whose presence was announced not by a doorbell but by the rhythmic thud of a rolling pin against a wooden board. For the first week, Elias tried to ignore her, retreating into his books whenever the sound grew louder, convinced that baking was a messy, chaotic endeavor best left to adults with more patience than he possessed. But the aroma was relentless. It was a complex",
+     "The night train did not arrive with the usual fanfare of screeching brakes or the blare of a whistle that could be heard for miles. Instead, it seemed to materialize out of the thick, suffocating fog that had been clinging to the valley floor since dusk. It was a locomotive of a bygone era, painted in a faded, peeling shade of emerald green, its brass fittings tarnished by decades of soot and rain. The engine coughed, a sound like a dying animal's rattle, before settling into a rhythmic, heavy chug that vibrated through the floorboards of the carriages. Passengers who had boarded in the bustling city hub of Oakhaven found themselves suddenly transported to a place that did not exist on any map, a location that defied the logic of geography and time.\n\nThe station itself was a structure of impossible architecture, a blend of Victorian Gothic grandeur and something far older, perhaps prehistoric. The roof was a sweeping arch of dark slate, supported by pillars that looked like twisted, petrified tree trunks. There were no ticket windows, no waiting rooms, and certainly no conductor to announce the arrival. The only light came from a single, flickering lantern hanging from the center"
+    ],
+    "speculation": {
+     "steps": 1285,
+     "verified": 0,
+     "proposed_tokens": 0,
+     "accepted_tokens": 0,
+     "accepted_share": null
+    }
+   },
+   "seconds": 23.365121374838054,
+   "speculation": {
+    "steps": 1730,
+    "verified": 105,
+    "proposed_tokens": 855,
+    "accepted_tokens": 852,
+    "accepted_share": 0.9964912280701754
+   }
+  },
+  "3": {
+   "clients_4": {
+    "tok_s": {
+     "median": 127.45669261450449,
+     "p95": 137.24990513564418,
+     "n": 5,
+     "values": [
+      114.5135869541229,
+      114.83898677057833,
+      127.45669261450449,
+      134.67399572152797,
+      137.89388248917322
+     ]
+    },
+    "tpot_s": {
+     "median": 0.01467102001622027,
+     "p95": 0.018152032172964776,
+     "n": 20,
+     "values": [
+      0.017473693955324443,
+      0.01815198382326201,
+      0.018152950817317354,
+      0.018151008169732842,
+      0.018118074182055743,
+      0.018118379411159777,
+      0.018118156047136177,
+      0.018118445425495212,
+      0.014670817480952131,
+      0.014670667483233937,
+      0.014672111274272788,
+      0.014671222551488408,
+      0.014536782193417643,
+      0.014535729572469113,
+      0.014536036109076996,
+      0.014535669116851162,
+      0.014207812420585577,
+      0.014208569447053414,
+      0.01420967499999439,
+      0.014208000489309723
+     ]
+    }
+   },
+   "kv": {
+    "pool_bytes": 757071872,
+    "blocks": 320,
+    "held_blocks": 320,
+    "held_or_cached_blocks": 320,
+    "pool_over_blocks_in_use": 1.0,
+    "bytes_per_token": 73932.8,
+    "tokens": 10240,
+    "pool_over_tokens": 1.0,
+    "max_snapshot_bytes": 1422655488,
+    "max_budget_held_bytes": 7217781296,
+    "max_mlx_active_bytes": 7410461928,
+    "max_mlx_cache_bytes": 670958752,
+    "max_mlx_peak_bytes": 7463152840,
+    "max_step_bytes": 1088950816,
+    "max_decode_step_bytes": 641863980,
+    "max_prompt_step_bytes": 463475424,
+    "max_lone_step_bytes": 1088950816,
+    "max_mlx_cache_limit_bytes": 654311424,
+    "max_prompt_token_bytes": 850742,
+    "max_fitted_steps": 0
+   },
+   "clients_8": {
+    "tok_s": {
+     "median": 177.81656131299385,
+     "p95": 178.40288484856129,
+     "n": 5,
+     "values": [
+      175.4922946992519,
+      175.3604077919951,
+      177.81656131299385,
+      178.3249861176987,
+      178.42235953127692
+     ]
+    },
+    "tpot_s": {
+     "median": 0.015669778270610408,
+     "p95": 0.015745938784607193,
+     "n": 40,
+     "values": [
+      0.015654952776636564,
+      0.015656561766038923,
+      0.015656025331540434,
+      0.01565449444175351,
+      0.015656372382506435,
+      0.015613597534088926,
+      0.01565645375453374,
+      0.015654904249252057,
+      0.01568103382254348,
+      0.015679156539194723,
+      0.015679853106392364,
+      0.01568213235221657,
+      0.01568250702511446,
+      0.015680973856326413,
+      0.015681202289666615,
+      0.015681064380880665,
+      0.015745042647947283,
+      0.015744441338613923,
+      0.015743696569081617,
+      0.015743506860499287,
+      0.015746209967662305,
+      0.015746713725521284,
+      0.015745924511814818,
+      0.01574511470674884,
+      0.015669403597712517,
+      0.015671792480291106,
+      0.0156701529435083,
+      0.015669085129218944,
+      0.015668194280827746,
+      0.015672347548545577,
+      0.015670807842238278,
+      0.01566877777816034,
+      0.015659603761399493,
+      0.015658726305792146,
+      0.015658155394097168,
+      0.015659240362983124,
+      0.015658941010341924,
+      0.015660228594845418,
+      0.0156598782678153,
+      0.015658521243170197
+     ]
+    }
+   },
+   "peak_footprint_bytes": 8258114336,
+   "kernel_peak_footprint_bytes": 8398017312,
+   "kernel_peak_footprint_runs": [
+    8398017312,
+    7927452472,
+    7928697656,
+    7929090872,
+    8144147256
+   ],
+   "lifetime_peak_footprint_bytes": 8398017312,
+   "seconds": 112.62878199946135,
+   "speculation": {
+    "steps": 2800,
+    "verified": 10,
+    "proposed_tokens": 20,
+    "accepted_tokens": 13,
+    "accepted_share": 0.65
+   }
+  }
+ },
+ "notes": [
+  "workload 3: 221 tokens out where 256 were asked for"
+ ],
+ "startup": {
+  "models_s": 0.8554094154387712,
+  "first_token_s": 0.9134610407054424
+ }
+}

@@ -9,9 +9,11 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use mlx_rt::serve::{BatchHandle, Batcher, BatcherOptions, DiskTier, HookRow, LogitsHook, Request};
+use mlx_rt::serve::{
+    Ask, BatchHandle, Batcher, BatcherOptions, DiskTier, HookRow, LogitsHook, Proposer, Request, Speculation,
+};
 use mlx_rt::{
-    eval_all, load_safetensors, weights_fingerprint, Array, ChunkSize, Dtype, Error, Parameters, Params, Priority,
+    eval_all, load_safetensors, weights_fingerprint, Array, ChunkSize, Cx, Dtype, Error, Parameters, Params, Priority,
     QuantizationConfig, Result, Step, Worker,
 };
 use qwen35::model::{token_ids, Cache, Config, Model};
@@ -303,4 +305,82 @@ fn snapshots_inside_a_piece_resume_like_those_at_its_end() {
             assert!(error <= 1e-4, "{shared} tokens shared: scores off by {error}");
         }
     }
+}
+
+/// Proposes the tokens a request gets alone, known in advance, with one of them wrong at a place
+/// that moves from call to call: every number of accepted tokens comes up, all of them included.
+struct Known {
+    answers: HashMap<Vec<u32>, Vec<u32>>,
+    calls: usize,
+}
+
+impl Proposer for Known {
+    fn propose(&mut self, _cx: &mut Cx<'_>, asks: &[Ask<'_>]) -> Result<Vec<Vec<u32>>> {
+        let mut proposals = Vec::new();
+        for ask in asks {
+            self.calls += 1;
+            let Some(answer) = self.answers.get(&ask.tokens[..ask.prompt]) else {
+                proposals.push(Vec::new());
+                continue;
+            };
+            let done = ask.tokens.len() - ask.prompt;
+            let mut next: Vec<u32> = answer.iter().skip(done).take(ask.most).copied().collect();
+            if let Some(token) = next.get_mut(self.calls % (ask.most + 2)) {
+                *token = (*token + 1) % 256;
+            }
+            proposals.push(next);
+        }
+        Ok(proposals)
+    }
+}
+
+#[test]
+fn proposed_tokens_leave_the_state_where_the_accepted_ones_end() {
+    // the gated delta layers read a span of proposed tokens and are set back to the state after
+    // the last accepted one; the state at the end of a block, kept when a span ending there is
+    // accepted in full, resumes a later prompt
+    let model = load("tiny_f32.safetensors").unwrap();
+    let requests: Vec<(Vec<u32>, usize)> = (0..5).map(|i| (prompt(5 + 9 * i, 70 + i as u32), 40 + 3 * i)).collect();
+    let expected: Vec<Vec<u32>> = requests.iter().map(|(p, n)| alone(&model, p, *n).unwrap().0).collect();
+    let answers = requests.iter().map(|(p, _)| p.clone()).zip(expected.iter().cloned()).collect();
+    let proposer = Box::new(Known { answers, calls: 0 });
+    let speculation = Speculation { proposer, max_tokens: 6, step_tokens: 64, adaptive: false };
+    let options = BatcherOptions {
+        block_size: 16,
+        snapshot_every: Some(1),
+        speculation: Some(speculation),
+        ..BatcherOptions::default()
+    };
+    let worker = Worker::spawn("proposed").unwrap();
+    let served = worker
+        .own(|| Served::new(load("tiny_f32.safetensors")?, weights_fingerprint(format!("{DIR}/tiny_f32.safetensors"))?))
+        .unwrap();
+    let handle = Batcher::spawn(&worker, served, options).unwrap();
+    let threads: Vec<_> = requests
+        .iter()
+        .cloned()
+        .map(|(tokens, count)| {
+            let handle = handle.clone();
+            std::thread::spawn(move || {
+                let mut request = Request::new(tokens, count as u32);
+                request.speculate = 6;
+                handle.submit(request).unwrap().map(|t| t.unwrap()).collect::<Vec<u32>>()
+            })
+        })
+        .collect();
+    for (i, thread) in threads.into_iter().enumerate() {
+        assert_eq!(thread.join().unwrap(), expected[i], "request {i}");
+    }
+    let stats = settled(&handle);
+    assert!(stats.accepted > 0 && stats.accepted < stats.proposed, "{stats:?}");
+    // the last request's prompt and answer, 41 + 52 tokens: a later prompt of its first 85
+    // tokens and others resumes at 80, the last block end among the generated tokens
+    let (first, _) = &requests[4];
+    let mut tokens = [&first[..], &expected[4][..]].concat()[..85].to_vec();
+    tokens.extend(prompt(12, 5));
+    let want = alone(&model, &tokens, 6).unwrap().0;
+    let mut generation = handle.submit(Request::new(tokens, 6)).unwrap();
+    let got: Vec<u32> = generation.by_ref().map(|t| t.unwrap()).collect();
+    assert_eq!(got, want);
+    assert_eq!(generation.cached(), Some(80));
 }

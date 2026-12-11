@@ -1,0 +1,70 @@
+{
+ "answers": {
+  "mlx-lm": [
+   "The sky appears blue because of a phenomenon known as **Rayleigh scattering**, which occurs when sunlight passes through the Earth's atmosphere.\n\nHere is the step-by",
+   "### The Ocean's Whisper\n\nThe waves are not just water,\nBut stories of ships and lovers,\nWho sailed across the endless blue,\nWhere every",
+   "To find the product of 17 and 23, we will perform the multiplication step by step.\n\n### Step-by-Step Explanation\n\n**1"
+  ],
+  "serve": [
+   "The sky appears blue because of a phenomenon known as **Rayleigh scattering**, which occurs when sunlight passes through the Earth's atmosphere.\n\nHere is the step-by",
+   "### The Ocean's Whisper\n\nThe waves are not just water,\nBut stories of ships and dreams.\nThey rise like mountains of stone,\nAnd crash",
+   "To find the product of 17 and 23, we will perform the multiplication step by step.\n\n### Step-by-Step Explanation\n\n**1"
+  ]
+ },
+ "prompt_tokens": {
+  "mlx-lm": [
+   18,
+   20,
+   27
+  ],
+  "serve": [
+   18,
+   20,
+   27
+  ]
+ },
+ "equal": {
+  "mlx-lm": true,
+  "serve": false
+ },
+ "parted": {
+  "serve": [
+   null,
+   {
+    "token": 19,
+    "reference": [
+     " lovers",
+     -2.4375
+    ],
+    "other": [
+     " dreams",
+     -2.5
+    ],
+    "difference": 0.0625,
+    "candidates": [
+     [
+      " lovers",
+      -2.4375
+     ],
+     [
+      " dreams",
+      -2.5
+     ],
+     [
+      " men",
+      -3.3125
+     ],
+     [
+      " birds",
+      -3.4375
+     ],
+     [
+      " winds",
+      -3.5
+     ]
+    ]
+   },
+   null
+  ]
+ }
+}

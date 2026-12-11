@@ -32,6 +32,11 @@ and 95th percentiles over --runs runs):
    64-token question in a chat message, 128 tokens out, thinking off: time to first token and
    decode tokens per second. Every run has an image and a question of its own, so that no cache
    of image features or prefixes serves it.
+6. Speculative decoding (`--workloads 6`): two chat requests of 256 tokens out, thinking off,
+   one at a time. Copy-heavy: a 384-token text to repeat word for word. Free-form: a story to
+   write. Decode tokens per second, the time per output token, the answers themselves (the same
+   prompts go to every server, so the answers of servers started with and without proposals can
+   be compared), and from the server's counters the tokens proposed and accepted.
 7. Adapters (a server started with low-rank adapters, which `GET /v1/models` lists as models with
    a `parent`; `--workloads 7`): workload 3 at 8 clients, with the clients on the base model, all
    on one adapter, on two adapters by turns, and each on an adapter of its own (as far as the
@@ -40,6 +45,18 @@ and 95th percentiles over --runs runs):
    all on one adapter, and each on an adapter of its own, the clients starting half a second
    apart, so that the steps that decode the first clients' tokens also read the later clients'
    prompts: total output tokens per second, the time per output token and to the first token.
+9. Speculative decoding beside other requests (`--workloads 9`): 2 and 8 clients together, one
+   of them asking for workload 6's text to repeat, the others for workload 3's counting (1024
+   tokens in), 256 tokens out each. The others' time per output token and tokens per second,
+   and the repeating client's decode tokens per second: what one request's proposals cost the
+   requests beside it.
+
+Where the server counts them (`GET /v1/stats` of examples/serve), every workload's result has
+under `speculation` the steps that read proposed tokens, the tokens proposed and those accepted
+during it.
+
+`gate --stories` asks for workload 6's five stories, 256 greedy tokens each, in place of the
+three prompts of 32: free text is where two close scores are most often met.
 
 `gate --images` asks about images instead of text (the vision models' gate): three pictures of
 shapes, a question each, 32 greedy tokens, compared with the first server's answers and prompt
@@ -722,6 +739,99 @@ def workload_5(port, prompts, runs, notes):
     return {"ttft_s": summary(ttft), "decode_tok_s": summary(decode), "prompt_tokens": prompt_tokens}
 
 
+STORIES = [
+    "a lighthouse keeper who finds a letter in a bottle",
+    "two friends who repair an old boat and sail it down a river",
+    "a town where it has not rained for a year",
+    "a child who learns to bake bread from a neighbour",
+    "a night train that stops at a station nobody knows",
+]
+
+
+def story(n):
+    return f"Write a long story, in plain prose and many paragraphs, about {STORIES[n % len(STORIES)]}."
+
+
+def speculation(port):
+    """The server's counters of proposed tokens, or None where it has none."""
+    try:
+        status, body = get(port, "/v1/stats")
+        stats = json.loads(body) if status == 200 else {}
+    except (OSError, ValueError):
+        return None
+    if "proposed_tokens" not in stats:
+        return None
+    return {key: stats.get(key) or 0 for key in ("steps", "verified", "proposed_tokens", "accepted_tokens")}
+
+
+def speculated(before, after):
+    """What was proposed and accepted between two readings of the counters."""
+    if not before or not after:
+        return None
+    delta = {key: after[key] - before[key] for key in after}
+    delta["accepted_share"] = delta["accepted_tokens"] / delta["proposed_tokens"] if delta["proposed_tokens"] else None
+    return delta
+
+
+def workload_6(port, prompts, runs, notes):
+    """A text to repeat and a story to write, 256 tokens out each, one request at a time."""
+    seed = iter(range(7_000_000, 8_000_000))
+    kinds = {
+        "copy": lambda n: "Repeat the following text exactly, word for word, with nothing before or after it:\n\n"
+        + prompts.filler(384, n),
+        "free": story,
+    }
+    Chat(port, [{"role": "user", "content": "Say hello."}], 8).run()  # warm-up
+    out = {}
+    for kind, text in kinds.items():
+        decode, tpot, answers = [], [], []
+        before = speculation(port)
+        for _ in range(runs):
+            s = Chat(port, [{"role": "user", "content": text(next(seed))}], 256).run()
+            check_lengths([s], 256, notes)
+            decode.append((s.completion_tokens - 1) / (s.times[-1] - s.times[0]) if len(s.times) > 1 and s.completion_tokens else None)
+            # the pieces of a step arrive together: the time per token is over the whole answer
+            tpot.append(s.tpot)
+            answers.append(s.text)
+        out[kind] = {"decode_tok_s": summary(decode), "tpot_s": summary(tpot), "answers": answers}
+        counted = speculated(before, speculation(port))
+        if counted:
+            out[kind]["speculation"] = counted
+    return out
+
+
+def workload_9(port, prompts, runs, notes):
+    """One client repeating a text beside others counting: what its proposals cost the others."""
+    seed = iter(range(9_000_000, 10_000_000))
+    copy = "Repeat the following text exactly, word for word, with nothing before or after it:\n\n"
+    out = {}
+    for clients in (2, 8):
+        together(port, [prompts.make(1024, next(seed)) for _ in range(clients)], 8)  # warm-up
+        rates, tpots, copying = [], [], []
+        for _ in range(runs):
+            copier = Chat(port, [{"role": "user", "content": copy + prompts.filler(384, next(seed))}], 256)
+            others = [Stream(port, prompts.make(1024, next(seed)), 256) for _ in range(clients - 1)]
+            threads = [threading.Thread(target=s.run) for s in [copier, *others]]
+            start = time.perf_counter()
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+            check_lengths([copier, *others], 256, notes)
+            last = max((s.times[-1] for s in others if s.times), default=None)
+            if last:
+                rates.append(sum(s.completion_tokens or 0 for s in others) / (last - start))
+            tpots += [s.tpot for s in others]
+            if len(copier.times) > 1 and copier.completion_tokens:
+                copying.append((copier.completion_tokens - 1) / (copier.times[-1] - copier.times[0]))
+        out[f"clients_{clients}"] = {
+            "others_tok_s": summary(rates),
+            "others_tpot_s": summary(tpots),
+            "copier_decode_tok_s": summary(copying),
+        }
+    return out
+
+
 def workload_7(port, prompts, runs, notes, footprint):
     """8 clients as in workload 3, on the base model and on 1, 2 and 8 different adapters."""
     listed = json.loads(get(port, "/v1/models")[1])["data"]
@@ -814,6 +924,7 @@ def version_of(server, command):
             return f"mlx-vlm {mlx_vlm.__version__}, mlx {mx.__version__}"
         except ImportError:
             return "mlx-vlm (version unknown)"
+    # examples/serve under another name (`--server serve-draft --command ...`) is still it
     if server == "serve" or server.startswith("serve-"):
         try:
             sha = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip()
@@ -846,6 +957,7 @@ def run(args):
         for w in args.workloads.split(","):
             started = time.perf_counter()
             notes = []
+            counted = speculation(server.port)
             if w == "1":
                 value = workload_1(server.port, prompts, args.runs, notes)
             elif w == "2":
@@ -856,6 +968,10 @@ def run(args):
                 value = workload_4(server.port, prompts, args.runs, notes)
             elif w == "5":
                 value = workload_5(server.port, prompts, args.runs, notes)
+            elif w == "6":
+                value = workload_6(server.port, prompts, args.runs, notes)
+            elif w == "9":
+                value = workload_9(server.port, prompts, args.runs, notes)
             elif w == "7":
                 value = workload_7(server.port, prompts, args.runs, notes, footprint)
             elif w == "8":
@@ -865,6 +981,9 @@ def run(args):
             else:
                 raise SystemExit(f"no workload {w}")
             value["seconds"] = time.perf_counter() - started
+            counted = speculated(counted, speculation(server.port))
+            if counted:
+                value["speculation"] = counted
             result["workloads"][w] = value
             result["notes"] += [f"workload {w}: {n}" for n in sorted(set(notes))]
             print(f"{args.server}: workload {w} done in {value['seconds']:.0f} s", file=sys.stderr)
@@ -924,19 +1043,32 @@ def parted(reference, answer, logprobs, text=lambda token: token):
     token it picked there, and the candidate the other answer goes on with, if it is among them.
     The difference of two log probabilities is the difference of the two scores. `text` gives what
     a token of the log probabilities reads as."""
+    def found(at, step, read):
+        """What the reference picked at `at` and the candidate there that `answer` goes on with."""
+        rest = answer[len(read) :]
+        token = text(step["token"])
+        candidates = [(text(c["token"]), c["logprob"]) for c in step.get("top_logprobs") or []]
+        going_on = (c for c in candidates if c[0] and c[0] != token and rest.startswith(c[0]))
+        other = max(going_on, key=lambda c: len(c[0]), default=None)
+        return {
+            "token": at,
+            "reference": [token, step["logprob"]],
+            "other": other and list(other),
+            "difference": other and step["logprob"] - other[1],
+            "candidates": [list(c) for c in candidates],
+        }
+
     read = ""
+    before = None
     for at, step in enumerate((logprobs or {}).get("content") or []):
         if not answer.startswith(read + text(step["token"])):
-            rest = answer[len(read) :]
-            candidates = [(text(c["token"]), c["logprob"]) for c in step.get("top_logprobs") or []]
-            other = max((c for c in candidates if c[0] and rest.startswith(c[0])), key=lambda c: len(c[0]), default=None)
-            return {
-                "token": at,
-                "reference": [text(step["token"]), step["logprob"]],
-                "other": other and list(other),
-                "difference": other and step["logprob"] - other[1],
-                "candidates": [list(c) for c in candidates],
-            }
+            here = found(at, step, read)
+            # the answers can have parted one token earlier, at a token that begins as the
+            # reference's does (" settle" where the reference has " se" and then "ep")
+            earlier = found(*before) if before and not here["other"] else None
+            longer = earlier and earlier["other"] and len(earlier["other"][0]) > len(earlier["reference"][0])
+            return earlier if longer else here
+        before = (at, step, read)
         read += text(step["token"])
     return None
 
@@ -959,13 +1091,15 @@ def gate(args):
             asks = (
                 [[image_part(seed), {"type": "text", "text": question}] for seed, question in GATE_IMAGES]
                 if args.images
+                else [story(n) for n in range(len(STORIES))]
+                if args.stories
                 else GATE_PROMPTS
             )
             for content in asks:
                 request = {
                     "model": asked.get(name, args.model),
                     "messages": [{"role": "user", "content": content}],
-                    "max_tokens": 32,
+                    "max_tokens": 256 if args.stories else 32,
                     "temperature": 0,
                     "chat_template_kwargs": {"enable_thinking": False},
                 }
@@ -1045,6 +1179,12 @@ def table(args):
     row("5. image and question, TTFT, ms (median)", lambda r: fmt(w(r, "5")["ttft_s"]["median"], 1e3, 0))
     row("5. image and question, TTFT, ms (p95)", lambda r: fmt(w(r, "5")["ttft_s"]["p95"], 1e3, 0))
     row("5. decode after an image, tok/s (median)", lambda r: fmt(w(r, "5")["decode_tok_s"]["median"]))
+    for kind, label in (("copy", "a text to repeat"), ("free", "a story to write")):
+        row(f"6. {label}, decode tok/s (median)", lambda r, k=kind: fmt(w(r, "6")[k]["decode_tok_s"]["median"]))
+        row(f"6. {label}, time per output token, ms (median)", lambda r, k=kind: fmt(w(r, "6")[k]["tpot_s"]["median"], 1e3))
+        row(f"6. {label}, proposed tokens accepted, %", lambda r, k=kind: fmt(w(r, "6")[k]["speculation"]["accepted_share"], 100))
+    for n in ("1", "3"):
+        row(f"{n}. proposed tokens accepted, %", lambda r, n=n: fmt(w(r, n)["speculation"]["accepted_share"], 100))
     for different, label in ((0, "the base model"), (1, "1 adapter"), (2, "2 adapters"), (8, "8 adapters")):
         key = f"adapters_{different}"
         row(f"7. 8 clients on {label}, tok/s (median)", lambda r, key=key: fmt(w(r, "7")[key]["tok_s"]["median"]))
@@ -1096,6 +1236,7 @@ def main():
     g.add_argument("--out", required=True)
     g.add_argument("--command", action="append", default=[], help="name=command: a server's command, if not its default")
     g.add_argument("--images", action="store_true", help="questions about images, for vision models")
+    g.add_argument("--stories", action="store_true", help="workload 6's five stories, 256 tokens each, in place of the three prompts")
     g.add_argument(
         "--ask",
         action="append",
