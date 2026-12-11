@@ -120,3 +120,64 @@
       1.0 gh
       0.4 node
       0.4 launchservicesd
+2026-12-11 08:56:29 r1-conv16L-P2 start: lowpowermode 0, load averages 3.60 2.69 3.13
+     10.0 Activity Monitor
+      8.1 (another program)
+      3.7 bash
+      3.0 bash
+      2.8 sh
+2026-12-11 08:57:52 r1-conv16L-P2 end: lowpowermode 0, load averages 1.99 2.42 2.99
+     15.7 Spotlight
+     15.6 Spotlight
+     10.3 fseventsd
+      3.0 coreduetd
+      2.6 corespotlightd
+2026-12-11 08:57:52 r1-conv16L-P4 start: lowpowermode 0, load averages 1.99 2.42 2.99
+     15.7 Spotlight
+     15.6 Spotlight
+     10.3 fseventsd
+      3.0 coreduetd
+      2.6 corespotlightd
+2026-12-11 08:59:05 r1-conv16L-P4 end: lowpowermode 0, load averages 1.73 2.24 2.87
+      3.3 Finder
+      2.4 sh
+      1.2 (another program)
+      1.1 Activity Monitor
+      0.6 omlx-server
+2026-12-11 08:59:05 r1-conv16L-P7 start: lowpowermode 0, load averages 1.73 2.24 2.87
+      6.7 (another program)
+      2.1 sh
+      2.0 Finder
+      1.0 notifyd
+      0.8 sleep
+2026-12-11 09:00:08 r1-conv16L-P7 end: lowpowermode 0, load averages 1.99 2.20 2.81
+     51.6 find
+      4.5 audioaccessoryd
+      3.9 (another program)
+      1.7 launchd
+      1.7 sh
+2026-12-11 09:00:08 r1-conv16L-P2D start: lowpowermode 0, load averages 1.99 2.20 2.81
+     51.6 find
+      4.5 (audioaccessoryd)
+      3.9 (another program)
+      1.7 launchd
+      1.7 sh
+    disk tier at the end: 6274084 KiB
+2026-12-11 09:01:27 r1-conv16L-P2D end: lowpowermode 0, load averages 2.58 2.29 2.78
+     54.1 fseventsd
+     11.7 mds_stores
+     10.8 Finder
+      8.4 Finder
+      7.6 mds
+2026-12-11 09:01:27 r1-conv16L-Poff start: lowpowermode 0, load averages 2.58 2.29 2.78
+     54.1 fseventsd
+     11.7 mds_stores
+     10.8 Finder
+      9.4 Finder
+      7.6 mds
+2026-12-11 09:02:29 r1-conv16L-Poff end: lowpowermode 0, load averages 2.10 2.22 2.72
+      3.0 sysmond
+      2.2 sh
+      1.5 Activity Monitor
+      0.8 (another program)
+      0.7 launchd
