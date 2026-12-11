@@ -291,3 +291,113 @@
       9.8 Finder
       8.6 Finder
       7.8 mds
+2026-12-11 10:22:07 r1-sb-c16-P2 start: lowpowermode 0, load averages 4.74 4.88 4.13
+     14.2 Activity Monitor
+      8.2 sysmond
+      2.9 sh
+      1.4 Finder
+      1.1 WindowServer
+2026-12-11 10:31:16 r1-sb-c16-P2 end: lowpowermode 0, load averages 3.79 4.48 4.11
+    103.9 com.apple.Virtualization.VirtualMachine
+      1.6 mdworker_shared
+      1.5 sh
+      0.9 mds_stores
+      0.6 Activity Monitor
+2026-12-11 10:31:16 r2-conv16-P2D start: lowpowermode 0, load averages 3.79 4.48 4.11
+    103.9 com.apple.Virtualization.VirtualMachine
+      1.6 mdworker_shared
+      1.5 sh
+      0.9 mds_stores
+      0.6 Activity Monitor
+    disk tier at the end: 5432752 KiB
+2026-12-11 10:31:48 r2-conv16-P2D end: lowpowermode 0, load averages 3.30 4.28 4.05
+    103.9 com.apple.Virtualization.VirtualMachine
+     17.4 mds
+     14.6 fseventsd
+     13.4 mds_stores
+      3.7 mdworker_shared
+2026-12-11 10:31:49 r2-conv16-P7 start: lowpowermode 0, load averages 3.30 4.28 4.05
+    103.9 com.apple.Virtualization.VirtualMachine
+     17.3 fseventsd
+     11.1 mds
+      9.3 mds_stores
+      3.7 mdworker_shared
+2026-12-11 10:32:16 r2-conv16-P7 end: lowpowermode 0, load averages 3.72 4.29 4.06
+    100.3 com.apple.Virtualization.VirtualMachine
+      1.7 sh
+      1.5 (another program)
+      0.6 opendirectoryd
+      0.4 dasd
+2026-12-11 10:32:16 r2-conv16-P4 start: lowpowermode 0, load averages 3.72 4.29 4.06
+    100.3 com.apple.Virtualization.VirtualMachine
+      1.8 sh
+      1.1 notifyd
+      0.8 (another program)
+      0.3 launchd
+2026-12-11 10:32:46 r2-conv16-P4 end: lowpowermode 0, load averages 3.25 4.12 4.01
+    188.8 com.apple.Virtualization.VirtualMachine
+     17.3 sshd-session: chenyu [priv]
+     10.0 (another program)
+      4.3 top
+      3.3 opendirectoryd
+2026-12-11 10:32:46 r2-conv16-P2 start: lowpowermode 0, load averages 3.25 4.12 4.01
+    188.7 com.apple.Virtualization.VirtualMachine
+     10.0 (another program)
+      4.3 top
+      3.3 opendirectoryd
+      2.6 (another program)
+2026-12-11 10:33:24 r2-conv16-P2 end: lowpowermode 0, load averages 3.42 4.08 4.00
+      7.3 (another program)
+      2.6 runningboardd
+      2.4 sh
+      2.1 Activity Monitor
+      2.1 com.apple.DriverKit-AppleBCMWLAN
+2026-12-11 10:33:24 r2-conv32-P2D start: lowpowermode 0, load averages 3.42 4.08 4.00
+      7.3 (another program)
+      2.6 runningboardd
+      2.4 sh
+      2.1 com.apple.DriverKit-AppleBCMWLAN
+      2.1 Activity Monitor
+    disk tier at the end: 6286472 KiB
+2026-12-11 10:34:11 r2-conv32-P2D end: lowpowermode 0, load averages 2.63 3.77 3.89
+     31.7 fseventsd
+      8.9 mds_stores
+      6.3 Finder
+      5.8 Finder
+      5.0 mds
+2026-12-11 10:34:11 r2-conv32-P7 start: lowpowermode 0, load averages 2.63 3.77 3.89
+     31.7 fseventsd
+      8.9 mds_stores
+      6.3 Finder
+      5.8 Finder
+      5.0 mds
+2026-12-11 10:35:17 r2-conv32-P7 end: lowpowermode 0, load averages 2.03 3.36 3.72
+     96.4 XProtectRemediatorAdload
+     43.5 (another program)
+      1.9 sh
+      1.7 (another program)
+      0.9 Activity Monitor
+2026-12-11 10:35:18 r2-conv32-P4 start: lowpowermode 0, load averages 2.03 3.36 3.72
+     96.4 XProtectRemediatorAdload
+     43.5 (another program)
+      1.9 sh
+      1.7 (another program)
+      0.9 Activity Monitor
+2026-12-11 10:36:23 r2-conv32-P4 end: lowpowermode 0, load averages 2.81 3.36 3.69
+    100.0 XProtectRemediatorAdload
+      1.8 sh
+      1.5 Activity Monitor
+      1.2 (sleep)
+      1.2 (another program)
+2026-12-11 10:36:23 r2-conv32-P2 start: lowpowermode 0, load averages 2.81 3.36 3.69
+    100.0 XProtectRemediatorAdload
+      1.8 sh
+      1.5 Activity Monitor
+      1.2 (another program)
+      0.7 notifyd
+2026-12-11 10:37:29 r2-conv32-P2 end: lowpowermode 0, load averages 2.84 3.26 3.63
+     94.3 XProtectRemediatorSnowBeagle
+      2.8 Activity Monitor
+      2.0 sh
+      1.6 sysmond
+      0.9 Finder
