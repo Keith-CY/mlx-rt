@@ -1,0 +1,7 @@
+# probe-race: threads that each pick a free loopback port, give it up and start /bin/sleep (what the serve tests did at their start, without a server); ports that could not be listened on again while the children ran. Apple M3 Ultra 256 GB, macOS 26.4.1. Source: probe_race.rs
+1000 rounds of 3 threads: 0 of 3000 ports kept by another thread's child
+1000 rounds of 3 threads, locked: 0 of 3000 ports kept by another thread's child
+2000 rounds of 16 threads, locked: 0 of 32000 ports kept by another thread's child
+3000 rounds of 3 threads: 0 of 9000 ports kept by another thread's child
+2000 rounds of 8 threads: 9 of 16000 ports kept by another thread's child
+2000 rounds of 16 threads: 286 of 32000 ports kept by another thread's child

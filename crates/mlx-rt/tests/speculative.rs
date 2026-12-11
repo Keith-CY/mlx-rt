@@ -690,13 +690,14 @@ fn adaptive_speculation_asks_where_proposals_pay() {
             }
             let stats = rig.settled();
             match pattern {
+                // 204 with attention, 193 with a settled state (spans end at the ends of blocks)
                 Pattern::All => assert!(stats.proposed > 60 && stats.accepted == stats.proposed, "{kind:?}: {stats:?}"),
-                // asked at first for 3, then for 3 again after 16 and 48 steps; and the first
-                // request a few more times while the steps with proposals are timed (the first
-                // time at a number of rows is not used). The times are measured ones: on a
-                // busy machine a slow plain step makes proposals look worth more, and 71 were
-                // seen where 60 was the bound. Asked every step, it would be 12 a step, 2880.
-                Pattern::Wrong => assert!(stats.proposed <= 120 && stats.accepted == 0, "{kind:?}: {stats:?}"),
+                // each request asked at first for 3, then for 3 again after 16 and 48 steps: 36
+                // at most; and the first request a few more times while the steps with
+                // proposals are timed (the first time at a number of rows is not used). 37 with
+                // attention, 28 with a settled state (asked for fewer at the end of a block); 4
+                // more allowed. Asked every step, it would be 12 a step, 2880.
+                Pattern::Wrong => assert!(stats.proposed <= 4 * 9 + 4 && stats.accepted == 0, "{kind:?}: {stats:?}"),
                 Pattern::Mixed(_) => {}
             }
         }
