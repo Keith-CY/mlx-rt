@@ -598,3 +598,27 @@
       1.2 (sleep)
       0.6 distnoted
       0.6 notifyd
+2026-12-11 13:00:26 r2-sb-c16-P4 start: lowpowermode 0, load averages 1.58 2.84 3.25
+     68.1 mds_stores
+      8.3 (another program)
+      5.2 (another program)
+      2.9 bash
+      2.4 bash
+2026-12-11 13:09:18 r2-sb-c16-P4 end: lowpowermode 0, load averages 2.22 2.13 2.62
+     86.0 fseventsd
+     68.7 rm
+     18.9 mds_stores
+     10.1 dasd
+      9.7 mds
+2026-12-11 13:09:18 r2-sb-c8-P2 start: lowpowermode 0, load averages 2.22 2.13 2.62
+     86.0 fseventsd
+     68.7 rm
+     18.9 mds_stores
+     10.1 dasd
+      9.7 mds
+2026-12-11 13:17:17 r2-sb-c8-P2 end: lowpowermode 0, load averages 1.83 3.66 3.50
+      9.1 top
+      2.5 sh
+      2.3 (another program)
+      1.4 sleep
+      1.0 (another program)
