@@ -183,7 +183,7 @@ impl Proposer for Early {
 }
 
 #[test]
-fn steps_with_proposed_tokens_do_not_size_the_cache_of_decoding_steps() {
+fn steps_with_proposed_tokens_are_measured_apart_and_kept_room_for() {
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let worker = Worker::spawn("batcher").unwrap();
     let model = worker.own(|| Ok(Wide)).unwrap();
@@ -209,12 +209,12 @@ fn steps_with_proposed_tokens_do_not_size_the_cache_of_decoding_steps() {
     assert_eq!(got.len(), 40);
     let stats = settled(&handle);
     assert_eq!((stats.verified, stats.proposed, stats.accepted), (3, 93, 0), "{stats:?}");
-    // a step with proposed tokens made a buffer of 32 MiB, a decoding step one of 1
+    // a step with proposed tokens made a buffer of 32 MiB, a decoding step one of 1: measured
+    // apart
     assert!(stats.checked_step_bytes >= 32 << 20, "{stats:?}");
     assert!(stats.decode_step_bytes < 16 << 20, "{stats:?}");
-    // after the decoding steps, MLX keeps what a decoding step takes, not what the steps with
-    // proposed tokens took
-    assert_eq!(stats.mlx_cache_limit, 16 << 20, "{stats:?}");
+    // and the decoding steps after them kept room for their buffers
+    assert_eq!(stats.mlx_cache_limit, stats.checked_step_bytes.div_ceil(16 << 20) * (16 << 20), "{stats:?}");
 }
 
 #[test]

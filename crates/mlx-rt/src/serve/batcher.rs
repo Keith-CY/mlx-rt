@@ -262,17 +262,18 @@ pub struct BatcherOptions {
     pub snapshot_limit: Option<usize>,
     /// MLX's cache of free buffers bounded by what the batcher's steps need: before each step
     /// the batcher sets MLX's cache limit ([`memory::set_cache_limit`]) to the most memory a step
-    /// of its kind, or of a smaller kind, has taken ([`BatchStats::decode_step_bytes`] for a step
-    /// that only decodes; with [`BatchStats::checked_step_bytes`] for one that decodes with
-    /// proposed tokens ([`BatcherOptions::speculation`]); with [`BatchStats::prompt_step_bytes`]
-    /// for one that reads prompts, with [`BatchStats::lone_step_bytes`] too for a prompt read
-    /// alone). A decoding step reuses the buffers of the step before it of the same shape; a step
-    /// that reads prompts, evaluated layer by layer, those of the layer before, and gives MLX's
-    /// cache back when it ends ([`memory::clear_cache`]). So the buffers kept between the steps
-    /// that read prompts are no more than a decoding step takes, however large a lone prompt step
-    /// or a step with proposed tokens was. What the cache holds beyond that is buffers of shapes
-    /// no longer run, such as the state of a batch before a sequence finished. Off by default:
-    /// the cache limit is the program's.
+    /// of its kind, or of a smaller kind, has taken ([`BatchStats::decode_step_bytes`] and
+    /// [`BatchStats::checked_step_bytes`] for a step that only decodes, with or without proposed
+    /// tokens ([`BatcherOptions::speculation`]); [`BatchStats::decode_step_bytes`] and
+    /// [`BatchStats::prompt_step_bytes`] for one that reads prompts, with
+    /// [`BatchStats::lone_step_bytes`] too for a prompt read alone). A decoding step reuses the
+    /// buffers of the step before it of the same shape, and a step with proposed tokens those of
+    /// the last such step: the plain steps between them keep room for them; a step that reads
+    /// prompts, evaluated layer by layer, reuses those of the layer before, and gives MLX's cache
+    /// back when it ends ([`memory::clear_cache`]). So the buffers kept between the steps that
+    /// read prompts are no more than a decoding step takes, however large a lone prompt step was.
+    /// What the cache holds beyond that is buffers of shapes no longer run, such as the state of
+    /// a batch before a sequence finished. Off by default: the cache limit is the program's.
     pub fit_mlx_cache: bool,
     /// With a budget: a step that reads prompts reads no more tokens than the memory left under
     /// the budget's limit holds, at the bytes per token of the largest prompt step measured so
@@ -853,13 +854,15 @@ enum StepKind {
 
 impl StepKind {
     /// The kinds whose measured steps MLX's cache is sized by for a step of this kind: its own,
-    /// and the smaller kinds whose buffers it can use. Not those of steps with proposed tokens
-    /// for a step that reads prompts, nor theirs for one that decodes: a step with proposed
-    /// tokens can take several times what a decoding step takes, and those buffers, kept, would
-    /// stay beside every step that follows.
+    /// and the smaller kinds whose buffers it can use. A decoding step keeps room for the steps
+    /// with proposed tokens, which come between plain ones: without it each would make its
+    /// buffers again, and a step that took longer for it would count against proposing (on
+    /// Qwen3.5-9B, a text to repeat at 300 tok/s against 400; docs/bench.md). A step that reads
+    /// prompts does not: it gives the cache back at its end, and a step with proposed tokens
+    /// after it makes its buffers again either way.
     fn sized_by(self) -> &'static [StepKind] {
         match self {
-            StepKind::Decode => &[StepKind::Decode],
+            StepKind::Decode => &[StepKind::Decode, StepKind::Checked],
             StepKind::Checked => &[StepKind::Decode, StepKind::Checked],
             StepKind::Prompt => &[StepKind::Decode, StepKind::Prompt],
             StepKind::Lone => &[StepKind::Decode, StepKind::Prompt, StepKind::Lone],
@@ -1224,7 +1227,7 @@ impl Engine {
     /// step's: the cache holds no more than decoding takes between steps that read prompts, which
     /// give the cache back at their end. A kind not measured yet gets the most any step has
     /// taken, as one limit for all did; but a step with proposed tokens a decoding step's limit,
-    /// as it had before it was a kind of its own.
+    /// as it had when it counted as one.
     fn fit_cache(&mut self, kind: StepKind) -> Result<()> {
         self.step_kind = Some(kind);
         if !self.fit_mlx_cache {

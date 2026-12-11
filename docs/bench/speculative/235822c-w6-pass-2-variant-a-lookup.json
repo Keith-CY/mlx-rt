@@ -104,7 +104,7 @@
   }
  },
  "notes": [
-  "variant a, not kept: 235822c with steps with proposed tokens counted as decoding steps for MLX's cache limit, as before"
+  "variant a: 235822c with steps with proposed tokens counted as decoding steps for MLX's cache limit, as before"
  ],
  "startup": {
   "models_s": 0.2768239174038172,
