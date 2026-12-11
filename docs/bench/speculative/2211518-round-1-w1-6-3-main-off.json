@@ -1,0 +1,239 @@
+{
+ "server": "main-off",
+ "command": "{root}/target/size/mlx-rt-serve --model {model} --port {port}",
+ "version": "6bc95f8",
+ "model": "Qwen3.5-9B-4bit",
+ "machine": "Apple M3 Ultra 256 GB, macOS 26.4.1",
+ "runs": 3,
+ "workloads": {
+  "1": {
+   "decode_tok_s": {
+    "median": 117.48300941982548,
+    "p95": 117.87077587126407,
+    "n": 3,
+    "values": [
+     117.91386103253502,
+     117.39829039543746,
+     117.48300941982548
+    ]
+   },
+   "prefill_tok_s": {
+    "median": 1180.5492977459332,
+    "p95": 1190.4750582215743,
+    "n": 3,
+    "values": [
+     1180.5492977459332,
+     1191.5779204966454,
+     1176.8640058549001
+    ]
+   },
+   "seconds": 19.2126904996112,
+   "speculation": {
+    "steps": 809,
+    "verified": 0,
+    "proposed_tokens": 0,
+    "accepted_tokens": 0,
+    "accepted_share": null
+   }
+  },
+  "6": {
+   "copy": {
+    "decode_tok_s": {
+     "median": 117.42270064555635,
+     "p95": 117.50195234364666,
+     "n": 3,
+     "values": [
+      117.42270064555635,
+      117.33124110601315,
+      117.51075808787893
+     ]
+    },
+    "tpot_s": {
+     "median": 0.00851624085038316,
+     "p95": 0.008522215408510437,
+     "n": 3,
+     "values": [
+      0.00851624085038316,
+      0.008522879248302357,
+      0.008509859150531245
+     ]
+    },
+    "answers": [
+     "night line information father morning thing house friend point team area state company others month friend window team art law life others idea person state information minute life family group government country hand research room night word information work history business education water money law man job service work mother information information kind people word child idea night year team right community student member fact program idea information idea person side year teacher fact game team home kind education student group history teacher number face story face case morning life case number life lot eye history night system story way area month place student area air business minute problem hand country area city reason school minute right word president program place point place body water party country end teacher group fact group community history information eye house study back car thing water morning lot area fact program fact teacher health research woman idea eye kid name issue lot company week family side mother teacher community garden level word girl window area war month side art place country fact office child world house father power side problem child book air reason garden business girl mother company problem face result game group side reason number air mother health end team business level eye side reason week month woman office health research idea name game education service party body house time idea person world place minute health city minute guy parent house history president reason girl idea power door work lot end change city moment student end company car",
+     "Text 7000001: school side way art water idea year money parent car word woman team research teacher part room day hand day student government head problem hand city kid kid member word kid back minute river kind level system city member team window girl money student morning night friend teacher home service others garden river people war information time parent community program life name job hour moment study company side teacher team family level hour part kind study side thing hand day time child office company child reason group morning way study friend student state way war number back friend law name issue country power back teacher group office body education team history home father line part kid country area others river force level party door guy area level system father study air fact study kind team door hour president study history day country law morning hand student room service day guy work kind moment number name others research river kid study book student air community month point party window lot head car kind friend life research child area hand name result year country job day money side man country day art area mother city case guy thing system art power job government water information team kind month line garden level year law year kid hand river information part people result car game car side thing week lot house hand service man community hand power country time life minute result right idea study point way others parent week",
+     "Text 7000002: home war problem hour water war parent power door president car head moment idea teacher thing history country thing company hand business book state force community company hour member community level teacher guy water father reason hand work others way lot city water game river health idea area lot art case health right time story job thing air student way service community president night air reason way issue problem man idea company name line book person state community government result room person program friend student reason state word room body war law family president book time week kid name parent result party side idea service part law father area team week home word hour power health house president area state kid line member window reason story art window life day thing morning country water member area way river point student student window river house door home school level student community community question month friend group day guy party system guy thing time change hour kind kid information end year day window case reason back change state others system word level hour issue law window water point education story company name level parent man parent teacher president door word study person window case right day year system end thing question reason water study friend book minute teacher back system kind kid city car house river book force garden member thing right line side people woman company fact day force room system word team head body day part"
+    ],
+    "speculation": {
+     "steps": 774,
+     "verified": 0,
+     "proposed_tokens": 0,
+     "accepted_tokens": 0,
+     "accepted_share": null
+    }
+   },
+   "free": {
+    "decode_tok_s": {
+     "median": 118.3360604748681,
+     "p95": 118.36561172239959,
+     "n": 3,
+     "values": [
+      118.36889519434753,
+      118.3360604748681,
+      118.196068468411
+     ]
+    },
+    "tpot_s": {
+     "median": 0.008450509472658822,
+     "p95": 0.008459517415247711,
+     "n": 3,
+     "values": [
+      0.008448165359304231,
+      0.008450509472658822,
+      0.008460518297757588
+     ]
+    },
+    "answers": [
+     "The smell of rain on hot asphalt was the first thing Elias noticed when he moved into the house on Elm Street. It was a heavy, earthy scent that clung to his coat and seemed to seep into the very floorboards of his new, slightly too-large apartment. He was twelve years old, a boy who felt perpetually out of sync with the world, a child who preferred the silence of his room to the noise of the neighborhood. His mother had left him a small, chipped ceramic bowl and a recipe for something called \"sourdough,\" a task she had never attempted herself, leaving Elias with a sense of inherited failure and a mountain of flour he didn't know how to conquer.\n\nDown the hall, separated by a thin wall of brick and plaster, lived Mrs. Gable. She was a woman of indeterminate age, perhaps sixty, perhaps eighty, whose presence was announced not by a doorbell but by the rhythmic thud of a rolling pin against a wooden board. For the first week, Elias tried to ignore her, retreating into his books whenever the sound grew louder, convinced that baking was a messy, chaotic endeavor best left to adults with more patience than he possessed. But the aroma was relentless. It was a complex",
+     "The night train did not arrive with the usual fanfare of screeching brakes or the blare of a whistle that could be heard for miles. Instead, it seemed to materialize out of the thick, suffocating fog that had been clinging to the valley floor since dusk. It was a locomotive of a bygone era, painted in a faded, peeling shade of emerald green, its brass fittings tarnished by decades of soot and rain. The engine coughed, a sound like a dying animal's rattle, before settling into a rhythmic, heavy chug that vibrated through the floorboards of the carriages. Passengers who had boarded in the bustling city hub of Oakhaven found themselves suddenly transported to a place that did not exist on any map, a location that defied the logic of geography and time.\n\nThe station itself was a structure of impossible architecture, a blend of Victorian Gothic grandeur and something far older, perhaps prehistoric. The roof was a sweeping arch of dark slate, supported by pillars that looked like twisted, petrified tree trunks. There were no ticket windows, no waiting rooms, and certainly no conductor to announce the arrival. The only light came from a single, flickering lantern hanging from the center",
+     "The wind on the Blackwood Shelf did not blow; it hammered. It was a relentless, gray force that seemed to have been born from the very bones of the earth, battering the white stone of the lighthouse against the churning black water below. For forty years, Elias Thorne had lived in this tower, a solitary sentinel guarding the treacherous waters where the Great Shoal lay hidden beneath the surface. His life was a rhythm of shifting gears, polishing brass, and staring out the window until his eyes burned with the salt spray. The world outside the tower was a blur of storm and calm, but inside, time moved with a heavy, deliberate slowness.\n\nElias was a man of few words and even fewer possessions. His days were dictated by the rotation of the great Fresnel lens, a complex prism of glass and brass that swung overhead, casting a beam of light that cut through the darkest nights like a sword. He knew the sound of the gale better than he knew the sound of his own voice. He knew the specific creak of the iron stairs when the humidity was high, and he knew the exact moment the oil lamp would need a fresh wick before the flame sputtered. In this isolated existence, he had"
+    ],
+    "speculation": {
+     "steps": 771,
+     "verified": 0,
+     "proposed_tokens": 0,
+     "accepted_tokens": 0,
+     "accepted_share": null
+    }
+   },
+   "seconds": 14.460017333738506,
+   "speculation": {
+    "steps": 1554,
+    "verified": 0,
+    "proposed_tokens": 0,
+    "accepted_tokens": 0,
+    "accepted_share": null
+   }
+  },
+  "3": {
+   "clients_4": {
+    "tok_s": {
+     "median": 136.83227918663218,
+     "p95": 136.9240627058796,
+     "n": 3,
+     "values": [
+      136.75184454702068,
+      136.93426087468487,
+      136.83227918663218
+     ]
+    },
+    "tpot_s": {
+     "median": 0.014412659395705251,
+     "p95": 0.014429578243334797,
+     "n": 12,
+     "values": [
+      0.014429015520156598,
+      0.014429319931157664,
+      0.014429241992241028,
+      0.014429893958217957,
+      0.01440335752113777,
+      0.014403719276043715,
+      0.014405222222501157,
+      0.014404021079341571,
+      0.014412342811770298,
+      0.014412975979640204,
+      0.014411956210638963,
+      0.014413841503361861
+     ]
+    }
+   },
+   "kv": {
+    "pool_bytes": 757071872,
+    "blocks": 320,
+    "held_blocks": 320,
+    "held_or_cached_blocks": 320,
+    "pool_over_blocks_in_use": 1.0,
+    "bytes_per_token": 73932.8,
+    "tokens": 10240,
+    "pool_over_tokens": 1.0,
+    "max_snapshot_bytes": 1422655488,
+    "max_budget_held_bytes": 7217781296,
+    "max_mlx_active_bytes": 7409806376,
+    "max_mlx_cache_bytes": 228533568,
+    "max_mlx_peak_bytes": 7463152840,
+    "max_step_bytes": 1088950816,
+    "max_decode_step_bytes": 86200600,
+    "max_prompt_step_bytes": 528537800,
+    "max_lone_step_bytes": 1088950816,
+    "max_mlx_cache_limit_bytes": 536870912,
+    "max_prompt_token_bytes": 850742,
+    "max_fitted_steps": 0
+   },
+   "clients_8": {
+    "tok_s": {
+     "median": 176.19059797276753,
+     "p95": 176.22312716376814,
+     "n": 3,
+     "values": [
+      176.1574383513195,
+      176.19059797276753,
+      176.22674151832376
+     ]
+    },
+    "tpot_s": {
+     "median": 0.0160694642978556,
+     "p95": 0.016097492507348456,
+     "n": 24,
+     "values": [
+      0.016095528430214116,
+      0.016095882679755782,
+      0.016097489868601163,
+      0.016095920100662055,
+      0.0160984702590926,
+      0.016097492973009744,
+      0.016096712418777102,
+      0.016097252286386258,
+      0.016069687745880846,
+      0.01606856552409191,
+      0.016069157352196235,
+      0.01606992353119102,
+      0.016070258332525983,
+      0.016068441340444134,
+      0.016069240849830357,
+      0.016070281863943034,
+      0.01605039134110306,
+      0.01604816535962563,
+      0.016047356369010373,
+      0.01604819869366931,
+      0.01604657287472019,
+      0.016048460128698865,
+      0.01604850931348754,
+      0.01604891993543681
+     ]
+    }
+   },
+   "peak_footprint_bytes": 7888868032,
+   "kernel_peak_footprint_bytes": 7934759616,
+   "kernel_peak_footprint_runs": [
+    7880528576,
+    7917097664,
+    7934759616
+   ],
+   "lifetime_peak_footprint_bytes": 7978209888,
+   "seconds": 70.28656683303416,
+   "speculation": {
+    "steps": 1686,
+    "verified": 0,
+    "proposed_tokens": 0,
+    "accepted_tokens": 0,
+    "accepted_share": null
+   }
+  }
+ },
+ "notes": [
+  "run after round 1, after the workspace's tests: in the round this server ran while another program kept the machine busy (main-off-disturbed)"
+ ],
+ "startup": {
+  "models_s": 0.3099583340808749,
+  "first_token_s": 0.3623867919668555
+ }
+}

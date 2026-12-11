@@ -6,8 +6,8 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use mlx_rt::serve::{
-    Attend, Batch, BatchHandle, BatchModel, BatchStats, Batcher, BatcherOptions, CacheView, HookRow, LayerCache,
-    LogitsHook, Request,
+    Ask, Attend, Batch, BatchHandle, BatchModel, BatchStats, Batcher, BatcherOptions, CacheView, HookRow, LayerCache,
+    LogitsHook, Proposer, Request, Speculation,
 };
 use mlx_rt::{Array, ChunkSize, Cx, Dtype, Result, Worker};
 
@@ -165,6 +165,56 @@ fn mlx_cache_follows_the_kind_of_step() {
     assert_eq!(stats.step_bytes, stats.lone_step_bytes, "{stats:?}");
     // after the decoding steps, MLX keeps what a decoding step takes, not what the lone step took
     assert_eq!(stats.mlx_cache_limit, 16 << 20, "{stats:?}");
+}
+
+/// Proposes as many tokens as it may at its first `times` calls, nothing after: tokens outside
+/// the vocabulary, which are never accepted, so that every such step checks all it was given.
+struct Early {
+    calls: usize,
+    times: usize,
+}
+
+impl Proposer for Early {
+    fn propose(&mut self, _cx: &mut Cx<'_>, asks: &[Ask<'_>]) -> Result<Vec<Vec<u32>>> {
+        self.calls += 1;
+        let proposing = self.calls <= self.times;
+        Ok(asks.iter().map(|ask| if proposing { vec![VOCABULARY as u32 + 1; ask.most] } else { Vec::new() }).collect())
+    }
+}
+
+#[test]
+fn steps_with_proposed_tokens_are_measured_apart_and_kept_room_for() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let worker = Worker::spawn("batcher").unwrap();
+    let model = worker.own(|| Ok(Wide)).unwrap();
+    // three steps with 31 proposed tokens, of a mebibyte each, then decoding steps of one token
+    let speculation = Speculation {
+        proposer: Box::new(Early { calls: 0, times: 3 }),
+        max_tokens: 31,
+        step_tokens: 31,
+        adaptive: false,
+    };
+    let options = BatcherOptions {
+        block_size: 8,
+        blocks: 32,
+        step: ChunkSize::Fixed(64),
+        fit_mlx_cache: true,
+        speculation: Some(speculation),
+        ..BatcherOptions::default()
+    };
+    let handle = Batcher::spawn(&worker, model, options).unwrap();
+    let mut request = Request::new(vec![1, 2, 3, 4], 40);
+    request.speculate = 31;
+    let got: Vec<u32> = handle.submit(request).unwrap().map(|t| t.unwrap()).collect();
+    assert_eq!(got.len(), 40);
+    let stats = settled(&handle);
+    assert_eq!((stats.verified, stats.proposed, stats.accepted), (3, 93, 0), "{stats:?}");
+    // a step with proposed tokens made a buffer of 32 MiB, a decoding step one of 1: measured
+    // apart
+    assert!(stats.checked_step_bytes >= 32 << 20, "{stats:?}");
+    assert!(stats.decode_step_bytes < 16 << 20, "{stats:?}");
+    // and the decoding steps after them kept room for their buffers
+    assert_eq!(stats.mlx_cache_limit, stats.checked_step_bytes.div_ceil(16 << 20) * (16 << 20), "{stats:?}");
 }
 
 #[test]

@@ -847,6 +847,8 @@ impl GatedDelta {
         };
         let (mut gated, mut convs, mut memories) = (Vec::new(), Vec::new(), Vec::new());
         let mut aside = None;
+        // which entry of `convs` and `memories` is that of the spans with proposed tokens
+        let mut checked_at = None;
         // spans of one length side by side: their output before the output projection, their
         // state, and the states kept inside them
         let run = |from: i32, count: i32, length: i32, slots: std::ops::Range<i32>, keep: &[usize]| {
@@ -915,7 +917,13 @@ impl GatedDelta {
             let a = pad(&projected.a, &[count, longest, self.value_heads])?;
             let b = pad(&projected.b, &[count, longest, self.value_heads])?;
             let slots = from as i32..to as i32;
-            let memory_in = memory.range(0, slots.clone())?;
+            // the memory these spans start from, which the settling reads again at the step's end:
+            // in a buffer of its own where other spans are in the step, as a view of the step's
+            // memory would hold every row of it until then
+            let memory_in = match to - from == spans.len() {
+                true => memory.clone(),
+                false => memory.take(&Array::arange(from as f64, to as f64, 1.0, Dtype::Int32)?, 0)?,
+            };
             let mut state = DeltaState { conv: Some(conv.range(0, slots)?), memory: Some(memory_in.clone()) };
             let (q, k, v, decay, step, conv_input) = self.convolve(&qkv, &a, &b, &mut state)?;
             let conv_input = conv_input.ok_or_else(|| Error::new("no convolution input"))?;
@@ -930,9 +938,11 @@ impl GatedDelta {
             gated.push(self.gate(&read, &z)?.reshape(&[last - first, -1])?);
             // until the step's tokens say which positions stay ([`GatedDelta::settle`]): the
             // memory the spans started from, the convolution's inputs after the padding
-            convs.push(state.conv.ok_or_else(|| Error::new("no convolution state"))?);
+            let conv_after = state.conv.ok_or_else(|| Error::new("no convolution state"))?;
+            checked_at = Some(convs.len());
+            convs.push(conv_after.clone());
             memories.push(memory_in.clone());
-            aside = Some(vec![q, k, v, decay, step, memory_in, conv_input]);
+            aside = Some(vec![q, k, v, decay, step, memory_in, conv_input, conv_after]);
         }
         // the other spans: pieces of prompts, as `forward_batch` reads them
         let mut i = decoding + checking;
@@ -962,22 +972,39 @@ impl GatedDelta {
                 _ => concatenate(&arrays.iter().collect::<Vec<_>>(), 0),
             }
         };
-        let (conv, memory) = (join(&convs)?, join(&memories)?);
-        if let Some(mut aside) = aside {
-            aside.extend([conv.clone(), memory.clone()]);
+        if let (Some(mut aside), Some(at)) = (aside, checked_at) {
+            // the state of the other spans as this step leaves it, part by part, which the
+            // settling joins to that of the spans with proposed tokens; not the state of all the
+            // spans joined here, a copy of every row's memory that would be held to the step's end
+            for (i, (conv, memory)) in convs.iter().zip(&memories).enumerate() {
+                if i != at {
+                    aside.extend([conv.clone(), memory.clone()]);
+                }
+            }
             cache.put_aside(layer, aside);
         }
-        cache.set_state(layer, vec![conv, memory])?;
+        // the state until the settling replaces it, as it does after every such step: then
+        // nothing reads these joins, and they are never evaluated
+        cache.set_state(layer, vec![join(&convs)?, join(&memories)?])?;
         self.out_proj.forward(&join(&gated)?, token_rows)
     }
 
     /// The state of the spans with proposed tokens after their first tokens that stay
-    /// ([`Settling`]), from what [`GatedDelta::forward_checking`] put aside.
-    fn settle(&self, batch: &Batch, cache: &mut CacheView<'_>, layer: usize, settling: &Settling) -> Result<()> {
+    /// ([`Settling`]), from what [`GatedDelta::forward_checking`] put aside, joined to the state
+    /// of the other spans in one copy.
+    fn settle(&self, cache: &mut CacheView<'_>, layer: usize, settling: &Settling) -> Result<()> {
         let Some(aside) = cache.aside(layer) else { return Ok(()) };
-        let [q, k, v, decay, step, memory_in, conv_input, conv, memory]: [Array; 9] =
-            aside.to_vec().try_into().map_err(|_| Error::new("not what a gated delta layer put aside"))?;
-        let Settling { from, to, staying, at, one, zero } = settling;
+        if aside.len() < 8 || aside.len() % 2 != 0 {
+            return Err(Error::new("not what a gated delta layer put aside"));
+        }
+        let (checked, others) = aside.split_at(8);
+        let [q, k, v, decay, step, memory_in, conv_input, conv]: [Array; 8] =
+            checked.to_vec().try_into().map_err(|_| Error::new("not what a gated delta layer put aside"))?;
+        // the other spans' parts, in the order of the spans: the decoding sequences of one token,
+        // which run as one part, before those with proposed tokens; the rest after them
+        let others: Vec<&[Array]> = others.chunks(2).collect();
+        let Settling { from, staying, at, one, zero } = settling;
+        let (before, after) = others.split_at(usize::from(*from > 0).min(others.len()));
         let typed = |a: &Array, like: &Array| match (a.dtype(), like.dtype()) {
             (x, y) if x == y => Ok(a.clone()),
             (_, Some(dtype)) => a.astype(dtype),
@@ -988,33 +1015,26 @@ impl GatedDelta {
         let (_, settled) = self.recurrence.run(&q, &k, &v, &decay, &step, Some(&memory_in), None)?;
         // the convolution's inputs before the first position that does not stay
         let settled_conv = typed(&conv_input.take_along_axis(at, 1)?, &conv)?;
-        let spans = batch.spans().len();
-        let spliced = |all: &Array, rows: Array| -> Result<Array> {
-            let mut parts = Vec::new();
-            if *from > 0 {
-                parts.push(all.range(0, ..*from as i32)?);
-            }
+        let joined = |entry: usize, rows: &Array| -> Result<Array> {
+            let mut parts: Vec<&Array> = before.iter().map(|part| &part[entry]).collect();
             parts.push(rows);
-            if *to < spans {
-                parts.push(all.range(0, *to as i32..)?);
-            }
+            parts.extend(after.iter().map(|part| &part[entry]));
             match parts.len() {
-                1 => Ok(parts.remove(0)),
-                _ => concatenate(&parts.iter().collect::<Vec<_>>(), 0),
+                1 => Ok(rows.clone()),
+                _ => concatenate(&parts, 0),
             }
         };
-        cache.set_state(layer, vec![spliced(&conv, settled_conv)?, spliced(&memory, settled)?])
+        cache.set_state(layer, vec![joined(0, &settled_conv)?, joined(1, &settled)?])
     }
 }
 
-/// What every gated delta layer's [`GatedDelta::settle`] needs of a step, made once: the spans
-/// with proposed tokens (`from..to` of the batch's spans, after those of one token), which of
-/// their positions stay (`[spans, longest, 1]`, bool), the rows of the convolution's input that
-/// are its state after the last that stays (`[spans, kernel - 1, 1]`), and the decay and step
-/// size of a position left out.
+/// What every gated delta layer's [`GatedDelta::settle`] needs of a step, made once: where the
+/// spans with proposed tokens start (`from`, after those of one token), which of their positions
+/// stay (`[spans, longest, 1]`, bool), the rows of the convolution's input that are its state
+/// after the last that stays (`[spans, kernel - 1, 1]`), and the decay and step size of a
+/// position left out.
 struct Settling {
     from: usize,
-    to: usize,
     staying: Array,
     at: Array,
     one: Array,
@@ -1039,7 +1059,7 @@ impl Settling {
         let taps = Array::arange(0.0, keep as f64, 1.0, Dtype::Int32)?.reshape(&[1, keep])?;
         let at = taps.add(&stay)?.reshape(&[count, keep, 1])?;
         let (one, zero) = (Array::scalar(1.0f32)?, Array::scalar(0.0f32)?);
-        Ok(Some(Settling { from, to, staying, at, one, zero }))
+        Ok(Some(Settling { from, staying, at, one, zero }))
     }
 }
 
@@ -1418,7 +1438,7 @@ impl Model {
         let Some(settling) = Settling::new(batch, stay, self.config.conv_kernel - 1)? else { return Ok(()) };
         for (index, layer) in self.layers.iter().enumerate() {
             if let Mixer::Delta(delta) = &layer.mixer {
-                delta.settle(batch, cache, index, &settling)?;
+                delta.settle(cache, index, &settling)?;
             }
         }
         Ok(())
