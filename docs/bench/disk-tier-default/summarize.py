@@ -221,7 +221,7 @@ def common():
            "3: 8 clients, tok/s", "3: 8 clients TPOT p95, ms", "3: peak, GiB", "6: copy, tok/s", "6: free, tok/s",
            "9: 2 clients, others, tok/s", "9: 8 clients, others, tok/s", "9: 8 clients, others' TPOT p95, ms"], rows)
     rows = []
-    for key in keys:
+    for key in [k for k in keys if k[1] != "T0"]:
         name, r = runs[key]
         for workload, value in r["workloads"].items():
             disk = value["disk"]

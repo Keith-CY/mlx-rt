@@ -1,0 +1,195 @@
+2026-12-11 16:05:50 r1-conv8-T0 start: lowpowermode 0, load averages 2.61 2.22 1.93, free 41.1 GiB, swap 251.00M used, pressure level 1, Swapins: 10640 Swapouts: 59572 
+    9.8 (another program); 5.7 WindowServer; 5.0 osascript; 3.3 opendirectoryd; 0.9 (another program); 
+2026-12-11 16:09:35 r1-conv8-T0 end: lowpowermode 0, load averages 1.61 1.94 1.87, free 41.1 GiB, swap 251.00M used, pressure level 1, Swapins: 10640 Swapouts: 59572 
+    5.2 WindowServer; 4.7 osascript; 1.5 (another program); 0.3 (another program); 0.2 logd; 
+2026-12-11 16:09:36 r1-conv8-T16 start: lowpowermode 0, load averages 1.61 1.94 1.87, free 41.1 GiB, swap 251.00M used, pressure level 1, Swapins: 10640 Swapouts: 59572 
+    5.2 WindowServer; 4.8 osascript; 1.1 bash; 0.9 (another program); 0.7 notifyd; 
+2026-12-11 16:12:24 r1-conv8-T16 end: lowpowermode 0, load averages 2.20 1.90 1.85, free 41.1 GiB, swap 251.00M used, pressure level 1, Swapins: 10656 Swapouts: 59572 
+    10.2 mds; 6.1 WindowServer; 5.9 (another program); 5.2 mdworker_shared; 4.6 osascript; 
+2026-12-11 16:12:24 r1-conv8L-T0 start: lowpowermode 0, load averages 2.20 1.90 1.85, free 41.1 GiB, swap 251.00M used, pressure level 1, Swapins: 10656 Swapouts: 59572 
+    8.9 (another program); 7.2 mds; 5.7 WindowServer; 4.8 osascript; 3.6 (another program); 
+2026-12-11 16:16:59 r1-conv8L-T0 end: lowpowermode 0, load averages 1.24 1.54 1.69, free 41.1 GiB, swap 251.00M used, pressure level 1, Swapins: 10656 Swapouts: 59572 
+    8.7 syspolicyd; 5.5 WindowServer; 5.2 osascript; 4.7 (another program); 2.8 trustd; 
+2026-12-11 16:16:59 r1-conv8L-T16 start: lowpowermode 0, load averages 1.24 1.54 1.69, free 41.1 GiB, swap 251.00M used, pressure level 1, Swapins: 10656 Swapouts: 59572 
+    8.7 syspolicyd; 5.5 WindowServer; 5.2 osascript; 4.7 (another program); 2.8 trustd; 
+2026-12-11 16:20:53 r1-conv8L-T16 end: lowpowermode 0, load averages 2.83 1.76 1.72, free 41.1 GiB, swap 251.00M used, pressure level 1, Swapins: 10656 Swapouts: 59572 
+    50.1 node; 5.9 (another program); 5.4 WindowServer; 5.1 osascript; 2.1 mds; 
+2026-12-11 16:20:53 waiting for: 50.1 node; 
+2026-12-11 16:21:53 waited 60 s
+2026-12-11 16:21:53 r1-conv16-T0 start: lowpowermode 0, load averages 1.81 1.68 1.69, free 41.1 GiB, swap 251.00M used, pressure level 1, Swapins: 10656 Swapouts: 59572 
+    5.7 WindowServer; 5.0 osascript; 1.5 (another program); 0.3 notifyd; 0.3 (another program); 
+2026-12-11 16:26:13 r1-conv16-T0 end: lowpowermode 0, load averages 1.80 1.95 1.85, free 41.1 GiB, swap 251.00M used, pressure level 1, Swapins: 10656 Swapouts: 59572 
+    6.4 WindowServer; 4.9 osascript; 1.7 (another program); 0.9 syspolicyd; 0.9 (another program); 
+2026-12-11 16:26:13 r1-conv16-T16 start: lowpowermode 0, load averages 1.80 1.95 1.85, free 41.1 GiB, swap 251.00M used, pressure level 1, Swapins: 10656 Swapouts: 59572 
+    5.9 WindowServer; 4.8 osascript; 1.1 (another program); 0.9 (another program); 0.7 bash; 
+2026-12-11 16:28:40 r1-conv16-T16 end: lowpowermode 0, load averages 1.57 1.83 1.81, free 41.1 GiB, swap 251.00M used, pressure level 1, Swapins: 10656 Swapouts: 59572 
+    129.6 (another program); 11.7 (another program); 9.7 launchd; 6.1 mds; 5.8 WindowServer; 
+2026-12-11 16:28:40 waiting for: 129.6 (another program); 
+2026-12-11 16:29:10 waited 30 s
+2026-12-11 16:29:10 r1-agent-T0 start: lowpowermode 0, load averages 1.44 1.78 1.80, free 41.1 GiB, swap 251.00M used, pressure level 1, Swapins: 10656 Swapouts: 59572 
+    42.4 launchd; 6.3 WindowServer; 4.8 osascript; 4.1 (another program); 0.5 (another program); 
+2026-12-11 16:37:41 r1-agent-T0 end: lowpowermode 0, load averages 2.11 1.67 1.69, free 41.1 GiB, swap 251.00M used, pressure level 1, Swapins: 10656 Swapouts: 59572 
+    5.4 WindowServer; 4.9 osascript; 4.2 launchd; 2.7 (another program); 1.2 (another program); 
+2026-12-11 16:37:41 r1-agent-T16 start: lowpowermode 0, load averages 2.11 1.67 1.69, free 41.1 GiB, swap 251.00M used, pressure level 1, Swapins: 10656 Swapouts: 59572 
+    5.4 WindowServer; 4.9 osascript; 4.2 launchd; 2.7 (another program); 1.2 (another program); 
+2026-12-11 16:41:51 r1-agent-T16 end: lowpowermode 0, load averages 1.71 1.53 1.61, free 41.1 GiB, swap 251.00M used, pressure level 1, Swapins: 10656 Swapouts: 59572 
+    29.9 mds; 7.3 mdworker_shared; 6.3 mdworker_shared; 6.0 mdworker_shared; 5.8 mdworker_shared; 
+2026-12-11 16:41:51 r1-common-T0 start: lowpowermode 0, load averages 1.71 1.53 1.61, free 41.1 GiB, swap 251.00M used, pressure level 1, Swapins: 10656 Swapouts: 59572 
+    21.1 mds; 15.7 (another program); 6.3 Finder; 5.4 WindowServer; 4.9 osascript; 
+2026-12-11 17:02:28 r1-common-T0 end: lowpowermode 0, load averages 1.53 1.32 1.35, free 41.1 GiB, swap 251.00M used, pressure level 1, Swapins: 10656 Swapouts: 59572 
+    6.0 WindowServer; 4.8 osascript; 1.4 (another program); 1.1 Finder; 1.0 (another program); 
+2026-12-11 17:02:28 r1-common-T16 start: lowpowermode 0, load averages 1.53 1.32 1.35, free 41.1 GiB, swap 251.00M used, pressure level 1, Swapins: 10656 Swapouts: 59572 
+    6.0 WindowServer; 4.8 osascript; 1.4 (another program); 1.1 Finder; 1.0 (another program); 
+2026-12-11 17:22:43 r1-common-T16 end: lowpowermode 0, load averages 1.25 1.43 1.49, free 41.1 GiB, swap 251.00M used, pressure level 1, Swapins: 10670 Swapouts: 59572 
+    49.4 (another program); 16.4 Finder; 9.5 mds; 5.3 WindowServer; 4.9 osascript; 
+2026-12-11 17:22:43 r1-sb-c2-T0 start: lowpowermode 0, load averages 1.25 1.43 1.49, free 41.1 GiB, swap 251.00M used, pressure level 1, Swapins: 10670 Swapouts: 59572 
+    49.4 (another program); 17.2 Finder; 9.5 mds; 5.3 WindowServer; 4.9 osascript; 
+2026-12-11 17:40:40 r1-sb-c2-T0 end: lowpowermode 0, load averages 1.12 1.25 1.34, free 41.1 GiB, swap 251.00M used, pressure level 1, Swapins: 10670 Swapouts: 59572 
+    6.6 WindowServer; 5.7 (another program); 4.8 osascript; 0.7 (another program); 0.4 (another program); 
+2026-12-11 17:40:40 r1-sb-c2-T16 start: lowpowermode 0, load averages 1.12 1.25 1.34, free 41.1 GiB, swap 251.00M used, pressure level 1, Swapins: 10670 Swapouts: 59572 
+    6.1 WindowServer; 4.9 osascript; 4.1 (another program); 3.4 (another program); 2.0 (another program); 
+2026-12-11 17:52:58 r1-sb-c2-T16 end: lowpowermode 0, load averages 1.70 1.50 1.44, free 30.5 GiB, swap 251.00M used, pressure level 1, Swapins: 10734 Swapouts: 59572 
+    40.5 node; 6.8 (another program); 6.8 WindowServer; 5.9 mdworker_shared; 5.5 mds; 
+2026-12-11 17:52:58 r1-startup-T0 start: lowpowermode 0, load averages 1.70 1.50 1.44, free 30.5 GiB, swap 251.00M used, pressure level 1, Swapins: 10734 Swapouts: 59572 
+    40.5 node; 6.8 (another program); 6.1 WindowServer; 5.9 mdworker_shared; 5.4 mds; 
+2026-12-11 17:53:03 r1-startup-T0 end: lowpowermode 0, load averages 1.72 1.50 1.44, free 30.5 GiB, swap 251.00M used, pressure level 1, Swapins: 10734 Swapouts: 59572 
+    47.4 node; 5.8 osascript; 5.6 WindowServer; 0.4 notifyd; 0.3 (another program); 
+less than 37 GiB free: not starting r1-startup-T16
+2026-12-11 17:54:04 r1-startup-T16F start: lowpowermode 0, load averages 1.86 1.56 1.47, free 30.5 GiB, swap 251.00M used, pressure level 1, Swapins: 10738 Swapouts: 59572 
+    7.3 (another program); 6.3 WindowServer; 5.1 osascript; 4.3 syspolicyd; 3.9 zsh; 
+2026-12-11 17:54:07 r1-startup-T16F end: lowpowermode 0, load averages 1.86 1.56 1.47, free 30.5 GiB, swap 251.00M used, pressure level 1, Swapins: 10738 Swapouts: 59572 
+    6.6 (another program); 6.5 mdworker_shared; 5.4 WindowServer; 5.2 osascript; 2.2 mdworker_shared; 
+2026-12-11 17:54:07 r1-sb-c2-T16F start: lowpowermode 0, load averages 1.86 1.56 1.47, free 30.5 GiB, swap 251.00M used, pressure level 1, Swapins: 10738 Swapouts: 59572 
+    7.9 WindowServer; 6.6 (another program); 6.5 mdworker_shared; 5.1 osascript; 2.2 mdworker_shared; 
+2026-12-11 17:56:50 r1-sb-c2-T16F end: lowpowermode 0, load averages 1.87 1.54 1.46, free 30.0 GiB, swap 251.00M used, pressure level 1, Swapins: 10738 Swapouts: 59572 
+    10.5 mdworker_shared; 10.2 mds; 9.0 mdworker_shared; 7.3 launchd; 7.2 mdworker_shared; 
+2026-12-11 17:56:50 r1-startup-T16 start: lowpowermode 0, load averages 1.87 1.54 1.46, free 40.9 GiB, swap 251.00M used, pressure level 1, Swapins: 10738 Swapouts: 59572 
+    43.1 (another program); 14.6 Finder; 10.6 mds; 5.1 WindowServer; 4.6 osascript; 
+2026-12-11 17:56:55 r1-startup-T16 end: lowpowermode 0, load averages 2.04 1.58 1.47, free 40.9 GiB, swap 251.00M used, pressure level 1, Swapins: 10738 Swapouts: 59572 
+    69.2 node; 6.5 osascript; 6.5 WindowServer; 1.6 (another program); 0.6 (another program); 
+2026-12-11 17:56:55 waiting for: 59.2 node; 
+2026-12-11 17:57:25 waited 30 s
+2026-12-11 17:57:25 r2-conv8-T16X start: lowpowermode 0, load averages 1.91 1.59 1.48, free 40.9 GiB, swap 251.00M used, pressure level 1, Swapins: 10738 Swapouts: 59572 
+    29.8 node; 6.4 (another program); 6.0 WindowServer; 5.1 osascript; 2.7 syspolicyd; 
+2026-12-11 17:59:11 r2-conv8-T16X end: lowpowermode 0, load averages 1.23 1.44 1.43, free 40.9 GiB, swap 251.00M used, pressure level 1, Swapins: 10738 Swapouts: 59572 
+    15.8 mds; 10.5 syspolicyd; 8.2 (another program); 5.9 (another program); 5.3 osascript; 
+2026-12-11 17:59:11 r2-conv8-T16 start: lowpowermode 0, load averages 1.23 1.44 1.43, free 40.9 GiB, swap 251.00M used, pressure level 1, Swapins: 10738 Swapouts: 59572 
+    10.5 syspolicyd; 10.3 mds; 7.6 (another program); 5.9 (another program); 5.3 osascript; 
+2026-12-11 18:01:45 r2-conv8-T16 end: lowpowermode 0, load averages 2.13 1.63 1.50, free 40.9 GiB, swap 251.00M used, pressure level 1, Swapins: 10738 Swapouts: 59572 
+    10.8 mds; 10.7 (another program); 5.2 WindowServer; 4.8 osascript; 4.4 mdworker_shared; 
+2026-12-11 18:01:46 r2-conv8-T0 start: lowpowermode 0, load averages 2.13 1.63 1.50, free 40.9 GiB, swap 251.00M used, pressure level 1, Swapins: 10738 Swapouts: 59572 
+    10.8 mds; 10.7 (another program); 5.2 WindowServer; 4.8 osascript; 4.4 mdworker_shared; 
+2026-12-11 18:05:22 r2-conv8-T0 end: lowpowermode 0, load averages 1.48 1.49 1.46, free 40.9 GiB, swap 251.00M used, pressure level 1, Swapins: 10738 Swapouts: 59572 
+    5.7 WindowServer; 4.8 osascript; 1.0 Finder; 0.8 (another program); 0.5 (another program); 
+2026-12-11 18:05:22 r2-conv8L-T16X start: lowpowermode 0, load averages 1.48 1.49 1.46, free 40.9 GiB, swap 251.00M used, pressure level 1, Swapins: 10738 Swapouts: 59572 
+    5.7 WindowServer; 4.8 osascript; 1.0 Finder; 0.8 (another program); 0.5 (another program); 
+2026-12-11 18:08:09 r2-conv8L-T16X end: lowpowermode 0, load averages 1.96 1.61 1.50, free 40.9 GiB, swap 251.00M used, pressure level 1, Swapins: 10738 Swapouts: 59572 
+    67.8 mds; 21.1 (another program); 16.1 mdworker_shared; 12.0 mdworker_shared; 11.9 mdworker_shared; 
+2026-12-11 18:08:09 waiting for: 67.8 mds; 
+2026-12-11 18:08:39 waited 30 s
+2026-12-11 18:08:39 r2-conv8L-T16 start: lowpowermode 0, load averages 1.72 1.58 1.50, free 40.9 GiB, swap 251.00M used, pressure level 1, Swapins: 10738 Swapouts: 59572 
+    5.8 WindowServer; 5.0 osascript; 4.4 Finder; 2.1 (another program); 0.9 (another program); 
+2026-12-11 18:12:38 r2-conv8L-T16 end: lowpowermode 0, load averages 1.30 1.35 1.40, free 40.9 GiB, swap 251.00M used, pressure level 1, Swapins: 10738 Swapouts: 59572 
+    8.2 (another program); 5.2 WindowServer; 4.6 osascript; 2.8 Finder; 2.6 mds; 
+2026-12-11 18:12:39 r2-conv8L-T0 start: lowpowermode 0, load averages 1.30 1.35 1.40, free 40.9 GiB, swap 251.00M used, pressure level 1, Swapins: 10738 Swapouts: 59572 
+    41.0 node; 13.6 (another program); 5.2 WindowServer; 4.9 osascript; 4.5 Finder; 
+2026-12-11 18:17:11 r2-conv8L-T0 end: lowpowermode 0, load averages 1.74 1.40 1.39, free 40.9 GiB, swap 251.00M used, pressure level 1, Swapins: 10738 Swapouts: 59572 
+    6.3 WindowServer; 5.2 (another program); 4.9 launchd; 4.8 osascript; 0.4 (another program); 
+2026-12-11 18:17:11 r2-conv16-T16X start: lowpowermode 0, load averages 1.74 1.40 1.39, free 40.9 GiB, swap 251.00M used, pressure level 1, Swapins: 10738 Swapouts: 59572 
+    5.9 WindowServer; 4.9 osascript; 3.3 launchd; 3.2 (another program); 1.2 bash; 
+2026-12-11 18:19:38 r2-conv16-T16X end: lowpowermode 0, load averages 2.66 1.75 1.51, free 40.9 GiB, swap 251.00M used, pressure level 1, Swapins: 10738 Swapouts: 59572 
+    112.0 node; 108.5 node; 10.4 (another program); 6.3 osascript; 5.7 WindowServer; 
+2026-12-11 18:19:39 waiting for: 112.0 node; 108.5 node; 
+2026-12-11 18:20:09 waited 30 s
+2026-12-11 18:20:09 r2-conv16-T16 start: lowpowermode 0, load averages 2.26 1.74 1.52, free 40.9 GiB, swap 251.00M used, pressure level 1, Swapins: 10738 Swapouts: 59572 
+    20.5 node; 5.7 WindowServer; 4.9 osascript; 2.9 (another program); 2.7 syspolicyd; 
+2026-12-11 18:22:37 r2-conv16-T16 end: lowpowermode 0, load averages 1.97 1.86 1.60, free 40.9 GiB, swap 251.00M used, pressure level 1, Swapins: 10738 Swapouts: 59572 
+    10.9 (another program); 5.4 WindowServer; 4.6 osascript; 4.5 Finder; 4.0 mds; 
+2026-12-11 18:22:37 r2-conv16-T0 start: lowpowermode 0, load averages 1.97 1.86 1.60, free 40.9 GiB, swap 251.00M used, pressure level 1, Swapins: 10738 Swapouts: 59572 
+    15.2 (another program); 6.2 Finder; 5.3 WindowServer; 4.7 osascript; 3.8 mds; 
+2026-12-11 18:26:56 r2-conv16-T0 end: lowpowermode 0, load averages 1.64 1.66 1.57, free 40.9 GiB, swap 251.00M used, pressure level 1, Swapins: 10738 Swapouts: 59572 
+    88.0 (another program); 5.4 WindowServer; 4.7 osascript; 1.7 (another program); 1.6 (another program); 
+2026-12-11 18:26:56 waiting for: 88.0 (another program); 
+2026-12-11 18:27:26 waited 30 s
+2026-12-11 18:27:26 r2-agent-T16X start: lowpowermode 0, load averages 1.52 1.63 1.56, free 40.9 GiB, swap 251.00M used, pressure level 1, Swapins: 10738 Swapouts: 59572 
+    5.8 WindowServer; 4.9 osascript; 0.3 bash; 0.3 (another program); 0.2 (another program); 
+2026-12-11 18:31:14 r2-agent-T16X end: lowpowermode 0, load averages 2.09 1.65 1.56, free 40.9 GiB, swap 251.00M used, pressure level 1, Swapins: 10738 Swapouts: 59572 
+    15.3 mds; 12.4 (another program); 9.7 mdworker_shared; 7.7 mdworker_shared; 5.0 WindowServer; 
+2026-12-11 18:31:14 r2-agent-T16 start: lowpowermode 0, load averages 2.09 1.65 1.56, free 40.9 GiB, swap 251.00M used, pressure level 1, Swapins: 10738 Swapouts: 59572 
+    15.3 mds; 12.4 (another program); 9.7 mdworker_shared; 7.7 mdworker_shared; 5.0 WindowServer; 
+2026-12-11 18:35:08 r2-agent-T16 end: lowpowermode 0, load averages 1.37 1.47 1.49, free 40.9 GiB, swap 251.00M used, pressure level 1, Swapins: 10738 Swapouts: 59572 
+    15.0 mds; 15.0 (another program); 9.0 Finder; 7.2 (another program); 5.4 mdworker_shared; 
+2026-12-11 18:35:08 r2-agent-T0 start: lowpowermode 0, load averages 1.37 1.47 1.49, free 40.9 GiB, swap 251.00M used, pressure level 1, Swapins: 10738 Swapouts: 59572 
+    15.0 mds; 15.0 (another program); 9.0 Finder; 7.2 (another program); 5.3 WindowServer; 
+2026-12-11 18:43:12 r2-agent-T0 end: lowpowermode 0, load averages 1.48 1.47 1.48, free 40.9 GiB, swap 251.00M used, pressure level 1, Swapins: 10738 Swapouts: 59572 
+    6.5 WindowServer; 5.4 osascript; 2.2 (another program); 1.4 syspolicyd; 1.2 (another program); 
+2026-12-11 18:43:13 r2-common-T16 start: lowpowermode 0, load averages 1.48 1.47 1.48, free 40.9 GiB, swap 251.00M used, pressure level 1, Swapins: 10738 Swapouts: 59572 
+    6.0 WindowServer; 5.3 osascript; 2.5 loginwindow; 1.7 (another program); 1.5 (another program); 
+2026-12-11 19:03:22 r2-common-T16 end: lowpowermode 0, load averages 1.48 1.66 1.56, free 40.9 GiB, swap 251.00M used, pressure level 1, Swapins: 10758 Swapouts: 59572 
+    57.8 (another program); 21.0 Finder; 11.3 mds; 5.6 WindowServer; 4.8 osascript; 
+2026-12-11 19:03:22 waiting for: 57.8 (another program); 
+2026-12-11 19:03:52 waited 30 s
+2026-12-11 19:03:52 r2-common-T0 start: lowpowermode 0, load averages 1.62 1.68 1.57, free 40.9 GiB, swap 251.00M used, pressure level 1, Swapins: 10758 Swapouts: 59572 
+    15.4 syspolicyd; 10.2 (another program); 6.0 WindowServer; 5.7 trustd; 5.2 osascript; 
+2026-12-11 19:24:50 r2-common-T0 end: lowpowermode 0, load averages 1.85 1.44 1.41, free 40.9 GiB, swap 251.00M used, pressure level 1, Swapins: 10768 Swapouts: 59572 
+    128.8 node; 5.5 osascript; 5.5 WindowServer; 2.2 (another program); 1.0 (another program); 
+2026-12-11 19:24:50 waiting for: 128.8 node; 
+2026-12-11 19:25:20 waited 30 s
+2026-12-11 19:25:20 r2-sb-c2-T16X start: lowpowermode 0, load averages 1.78 1.46 1.41, free 40.9 GiB, swap 251.00M used, pressure level 1, Swapins: 10768 Swapouts: 59572 
+    5.7 WindowServer; 4.9 osascript; 1.7 python3; 1.2 (another program); 0.6 Finder; 
+2026-12-11 19:36:38 r2-sb-c2-T16X end: lowpowermode 0, load averages 1.67 1.57 1.56, free 40.9 GiB, swap 251.00M used, pressure level 1, Swapins: 10862 Swapouts: 59572 
+    41.7 (another program); 12.7 Finder; 9.1 mds; 5.1 WindowServer; 5.0 (another program); 
+2026-12-11 19:36:38 r2-sb-c2-T16 start: lowpowermode 0, load averages 1.67 1.57 1.56, free 40.9 GiB, swap 251.00M used, pressure level 1, Swapins: 10862 Swapouts: 59572 
+    39.9 (another program); 17.3 Finder; 7.9 mds; 5.1 WindowServer; 4.5 osascript; 
+2026-12-11 19:48:54 r2-sb-c2-T16 end: lowpowermode 0, load averages 2.08 2.05 1.78, free 40.9 GiB, swap 251.00M used, pressure level 1, Swapins: 10862 Swapouts: 59572 
+    109.4 (another program); 39.5 (another program); 18.2 mdworker_shared; 12.3 Finder; 9.3 mds; 
+2026-12-11 19:48:54 waiting for: 109.4 (another program); 
+2026-12-11 19:49:54 waited 60 s
+2026-12-11 19:49:54 r2-sb-c2-T0 start: lowpowermode 0, load averages 1.89 2.03 1.79, free 40.9 GiB, swap 251.00M used, pressure level 1, Swapins: 10862 Swapouts: 59572 
+    5.7 WindowServer; 5.1 osascript; 4.1 (another program); 1.6 loginwindow; 0.9 python3; 
+2026-12-11 20:07:57 r2-sb-c2-T0 end: lowpowermode 0, load averages 1.48 1.40 1.59, free 40.9 GiB, swap 251.00M used, pressure level 1, Swapins: 10862 Swapouts: 59572 
+    6.6 WindowServer; 5.2 (another program); 5.1 osascript; 3.6 (another program); 1.0 python3; 
+2026-12-11 20:07:57 r3-conv8-T16 start: lowpowermode 0, load averages 1.48 1.40 1.59, free 40.9 GiB, swap 251.00M used, pressure level 1, Swapins: 10862 Swapouts: 59572 
+    6.1 WindowServer; 5.1 osascript; 3.1 (another program); 2.9 (another program); 1.2 Finder; 
+2026-12-11 20:10:25 r3-conv8-T16 end: lowpowermode 0, load averages 2.17 1.59 1.63, free 40.9 GiB, swap 251.00M used, pressure level 1, Swapins: 10862 Swapouts: 59572 
+    128.8 (another program); 10.9 (another program); 8.7 mds; 5.9 WindowServer; 5.4 osascript; 
+2026-12-11 20:10:25 waiting for: 128.8 (another program); 
+2026-12-11 20:10:55 waited 30 s
+2026-12-11 20:10:55 r3-conv8-T16X start: lowpowermode 0, load averages 1.55 1.50 1.59, free 40.9 GiB, swap 251.00M used, pressure level 1, Swapins: 10862 Swapouts: 59572 
+    7.7 (another program); 6.0 WindowServer; 5.7 (another program); 5.3 osascript; 1.7 (another program); 
+2026-12-11 20:12:45 r3-conv8-T16X end: lowpowermode 0, load averages 2.65 2.08 1.82, free 40.9 GiB, swap 251.00M used, pressure level 1, Swapins: 10862 Swapouts: 59572 
+    39.3 mds; 21.7 (another program); 8.3 mdworker_shared; 8.0 mdworker_shared; 7.2 mdworker_shared; 
+2026-12-11 20:12:45 r3-conv8L-T16 start: lowpowermode 0, load averages 2.65 2.08 1.82, free 40.9 GiB, swap 251.00M used, pressure level 1, Swapins: 10862 Swapouts: 59572 
+    26.8 mds; 20.7 (another program); 12.8 (another program); 5.3 WindowServer; 5.3 osascript; 
+2026-12-11 20:16:45 r3-conv8L-T16 end: lowpowermode 0, load averages 1.47 2.01 1.86, free 40.9 GiB, swap 251.00M used, pressure level 1, Swapins: 10862 Swapouts: 59572 
+    5.5 Finder; 5.2 WindowServer; 4.8 osascript; 3.2 (another program); 2.4 (another program); 
+2026-12-11 20:16:45 r3-conv8L-T16X start: lowpowermode 0, load averages 1.47 2.01 1.86, free 40.9 GiB, swap 251.00M used, pressure level 1, Swapins: 10862 Swapouts: 59572 
+    15.2 (another program); 8.2 Finder; 6.4 WindowServer; 4.7 osascript; 3.8 mds; 
+2026-12-11 20:19:26 r3-conv8L-T16X end: lowpowermode 0, load averages 1.76 1.87 1.82, free 40.9 GiB, swap 251.00M used, pressure level 1, Swapins: 10862 Swapouts: 59572 
+    37.0 mds; 18.5 (another program); 11.4 mdworker_shared; 10.7 mdworker_shared; 9.6 mdworker_shared; 
+2026-12-11 20:19:26 r3-conv16-T16 start: lowpowermode 0, load averages 1.76 1.87 1.82, free 40.9 GiB, swap 251.00M used, pressure level 1, Swapins: 10862 Swapouts: 59572 
+    37.0 mds; 18.5 (another program); 9.5 Finder; 9.0 mdworker_shared; 8.0 mdworker_shared; 
+2026-12-11 20:21:59 r3-conv16-T16 end: lowpowermode 0, load averages 1.44 1.79 1.80, free 40.9 GiB, swap 251.00M used, pressure level 1, Swapins: 10862 Swapouts: 59572 
+    17.4 (another program); 7.3 Finder; 5.2 WindowServer; 4.7 osascript; 4.5 mds; 
+2026-12-11 20:21:59 r3-conv16-T16X start: lowpowermode 0, load averages 1.44 1.79 1.80, free 40.9 GiB, swap 251.00M used, pressure level 1, Swapins: 10862 Swapouts: 59572 
+    17.4 (another program); 7.3 Finder; 5.2 WindowServer; 4.7 osascript; 4.5 mds; 
+2026-12-11 20:24:27 r3-conv16-T16X end: lowpowermode 0, load averages 2.06 1.87 1.83, free 40.9 GiB, swap 251.00M used, pressure level 1, Swapins: 10862 Swapouts: 59572 
+    41.2 (another program); 16.3 (another program); 5.2 WindowServer; 4.6 (another program); 4.6 osascript; 
+2026-12-11 20:24:27 r3-agent-T16 start: lowpowermode 0, load averages 2.06 1.87 1.83, free 40.9 GiB, swap 251.00M used, pressure level 1, Swapins: 10862 Swapouts: 59572 
+    17.1 (another program); 15.2 (another program); 10.0 (another program); 6.2 Finder; 5.2 WindowServer; 
+2026-12-11 20:28:41 r3-agent-T16 end: lowpowermode 0, load averages 1.24 1.67 1.74, free 40.9 GiB, swap 251.00M used, pressure level 1, Swapins: 10862 Swapouts: 59572 
+    10.2 mds; 8.4 (another program); 5.7 WindowServer; 4.6 osascript; 3.4 Finder; 
+2026-12-11 20:28:41 r3-agent-T16X start: lowpowermode 0, load averages 1.24 1.67 1.74, free 40.9 GiB, swap 251.00M used, pressure level 1, Swapins: 10862 Swapouts: 59572 
+    10.2 (another program); 7.1 mds; 5.4 WindowServer; 4.6 osascript; 4.3 Finder; 
+2026-12-11 20:32:30 r3-agent-T16X end: lowpowermode 0, load averages 1.88 1.86 1.81, free 40.9 GiB, swap 251.00M used, pressure level 1, Swapins: 10862 Swapouts: 59572 
+    24.1 mds; 8.5 (another program); 7.4 mdworker_shared; 7.0 (another program); 6.8 mdworker_shared; 
+2026-12-11 20:32:30 r3-sb-c2-T16 start: lowpowermode 0, load averages 1.88 1.86 1.81, free 40.9 GiB, swap 251.00M used, pressure level 1, Swapins: 10862 Swapouts: 59572 
+    16.2 mds; 13.5 (another program); 7.3 (another program); 6.7 Finder; 5.2 WindowServer; 
+2026-12-11 20:44:39 r3-sb-c2-T16 end: lowpowermode 0, load averages 1.40 1.64 1.67, free 40.9 GiB, swap 251.00M used, pressure level 1, Swapins: 10862 Swapouts: 59572 
+    113.7 node; 40.3 (another program); 14.8 Finder; 10.2 mds; 6.4 mdworker_shared; 
+2026-12-11 20:44:39 waiting for: 113.7 node; 
+2026-12-11 20:45:39 waited 60 s
+2026-12-11 20:45:39 r3-sb-c2-T16X start: lowpowermode 0, load averages 1.79 1.69 1.68, free 40.9 GiB, swap 251.00M used, pressure level 1, Swapins: 10862 Swapouts: 59572 
+    5.5 WindowServer; 5.0 osascript; 2.8 loginwindow; 1.8 (another program); 1.0 (another program); 
+2026-12-11 20:56:58 r3-sb-c2-T16X end: lowpowermode 0, load averages 1.76 1.67 1.64, free 40.9 GiB, swap 251.00M used, pressure level 1, Swapins: 10866 Swapouts: 59572 
+    43.8 (another program); 17.2 Finder; 9.8 mds; 9.5 mdworker_shared; 5.4 WindowServer; 

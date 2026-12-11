@@ -1,0 +1,13 @@
+Framework: r1-T16F
+Model: Qwen3.5-9B-4bit
+Endpoint: http://localhost:63619
+
+--- Concurrency: 2 ---
+  Warming up (3 requests)...
+  Running 20 requests at concurrency 2...
+  ⚠ WARNING: 2/20 requests had server completion_tokens diverging >5% from SSE chunk count (avg ratio 1.06x): the framework bundles multiple tokens per SSE delta. throughput_avg_tps and itl_avg_ms use the server token count and are unaffected; itl_p50_ms is still chunk-derived and is NOT comparable against a non-bundling framework.
+  TTFT avg: 5254.0ms | Throughput avg: 7.9 tok/s | Output: 10.0 tok/s | ITL avg: 125.8ms | Wall: 145.4s
+
+Total benchmark duration: 161.8s
+Results saved to: out/sb/r1-T16F_agent_c2.json
+Outputs saved to: out/sb/r1-T16F_agent_c2_outputs.jsonl (20 records)
