@@ -1,0 +1,42 @@
+{
+ "server": "serve-unused8-3",
+ "command": "{root}/target/size/mlx-rt-serve --model {model} --port {port} --lora-modules r8-0=<adapters>/r8-0 r8-1=<adapters>/r8-1 r8-2=<adapters>/r8-2 r8-3=<adapters>/r8-3 r8-4=<adapters>/r8-4 r8-5=<adapters>/r8-5 r8-6=<adapters>/r8-6 r8-7=<adapters>/r8-7",
+ "version": "mlx-rt d3dc608, MACOSX_DEPLOYMENT_TARGET=26.2, size profile",
+ "model": "Qwen3.5-9B-4bit",
+ "machine": "Apple M3 Ultra 256 GB, macOS 26.4.1",
+ "runs": 5,
+ "workloads": {
+  "1": {
+   "decode_tok_s": {
+    "median": 117.87912798504847,
+    "p95": 117.94035457291663,
+    "n": 5,
+    "values": [
+     117.94596636735777,
+     117.87912798504847,
+     117.86024723628553,
+     117.91790739515208,
+     117.83359018542136
+    ]
+   },
+   "prefill_tok_s": {
+    "median": 1180.4558755311543,
+    "p95": 1193.535612768724,
+    "n": 5,
+    "values": [
+     1180.449000781719,
+     1191.9698743755039,
+     1180.4558755311543,
+     1193.927047367029,
+     1180.1796663456503
+    ]
+   },
+   "seconds": 31.528098000213504
+  }
+ },
+ "notes": [],
+ "startup": {
+  "models_s": 0.730205999687314,
+  "first_token_s": 0.7795007498934865
+ }
+}

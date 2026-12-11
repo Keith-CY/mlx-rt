@@ -1,0 +1,168 @@
+{
+ "answers": {
+  "mlx-lm": [
+   "The sky appears blue primarily due to a phenomenon called **Rayleigh scattering**.\n\nHere is how it works:\n\n1.  **Sunlight Composition**: Sun",
+   "The tide rolls in with silver grace,\nA shifting mask upon the face\nOf endless blue and shifting gray,\nThat steals the breath from day to day",
+   "To calculate $17 \\times 23$, we can use the **distributive property** of multiplication. This method breaks down one of the numbers"
+  ],
+  "serve": [
+   "The sky appears blue primarily due to a phenomenon called **Rayleigh scattering**.\n\nHere is how it works:\n\n1.  **Sunlight Composition**: Sun",
+   "The tide rolls in with silver grace,\nTo wash the shore and claim its place.\nA deep blue breath, a endless song,\nWhere drifting clouds",
+   "To calculate $17 \\times 23$, we can use the **distributive property** of multiplication. This method breaks down one of the numbers"
+  ],
+  "serve-lookup": [
+   "The sky appears blue primarily due to a phenomenon called **Rayleigh scattering**.\n\nHere is how it works:\n\n1.  **Sunlight Composition**: Sun",
+   "The tide rolls in with silver grace,\nTo wash the shore and claim its place.\nA deep blue breath, a endless song,\nWhere drifting clouds",
+   "To calculate $17 \\times 23$, we can use the **distributive property** of multiplication. This method breaks down one of the numbers"
+  ],
+  "serve-draft": [
+   "The sky appears blue primarily due to a phenomenon called **Rayleigh scattering**.\n\nHere is how it works:\n\n1.  **Sunlight Composition**: Sun",
+   "The tide rolls in with silver feet,\nTo wake the sleeping, sandy street.\nA deep blue breath, a salty sigh,\nBeneath the",
+   "To calculate $17 \\times 23$, we can use the **distributive property** of multiplication. This method breaks down one of the numbers"
+  ]
+ },
+ "prompt_tokens": {
+  "mlx-lm": [
+   18,
+   20,
+   27
+  ],
+  "serve": [
+   18,
+   20,
+   27
+  ],
+  "serve-lookup": [
+   18,
+   20,
+   27
+  ],
+  "serve-draft": [
+   18,
+   20,
+   27
+  ]
+ },
+ "equal": {
+  "mlx-lm": true,
+  "serve": false,
+  "serve-lookup": false,
+  "serve-draft": false
+ },
+ "parted": {
+  "serve": [
+   null,
+   {
+    "token": 9,
+    "reference": [
+     "A",
+     -0.75
+    ],
+    "other": [
+     "To",
+     -0.75
+    ],
+    "difference": 0.0,
+    "candidates": [
+     [
+      "A",
+      -0.75
+     ],
+     [
+      "To",
+      -0.75
+     ],
+     [
+      "Across",
+      -3.375
+     ],
+     [
+      "And",
+      -3.625
+     ],
+     [
+      "Upon",
+      -3.75
+     ]
+    ]
+   },
+   null
+  ],
+  "serve-lookup": [
+   null,
+   {
+    "token": 9,
+    "reference": [
+     "A",
+     -0.75
+    ],
+    "other": [
+     "To",
+     -0.75
+    ],
+    "difference": 0.0,
+    "candidates": [
+     [
+      "A",
+      -0.75
+     ],
+     [
+      "To",
+      -0.75
+     ],
+     [
+      "Across",
+      -3.375
+     ],
+     [
+      "And",
+      -3.625
+     ],
+     [
+      "Upon",
+      -3.75
+     ]
+    ]
+   },
+   null
+  ],
+  "serve-draft": [
+   null,
+   {
+    "token": 6,
+    "reference": [
+     " grace",
+     -1.125
+    ],
+    "other": [
+     " feet",
+     -1.25
+    ],
+    "difference": 0.125,
+    "candidates": [
+     [
+      " grace",
+      -1.125
+     ],
+     [
+      " feet",
+      -1.25
+     ],
+     [
+      " breath",
+      -2.625
+     ],
+     [
+      " shoes",
+      -3.0
+     ],
+     [
+      " teeth",
+      -3.125
+     ]
+    ]
+   },
+   null
+  ]
+ }
+}

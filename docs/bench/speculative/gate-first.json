@@ -1,0 +1,53 @@
+{
+ "answers": {
+  "serve": [
+   "The sky appears blue primarily due to a phenomenon called **Rayleigh scattering**.\n\nHere is how it works:\n\n1.  **Sunlight Composition**: Sun",
+   "The tide rolls in with silver grace,\nTo wash the shore and claim its place.\nA deep blue breath, a endless song,\nWhere drifting clouds",
+   "To calculate $17 \\times 23$, we can use the **distributive property** of multiplication. This method breaks down one of the numbers"
+  ],
+  "serve-lookup": [
+   "The sky appears blue primarily due to a phenomenon called **Rayleigh scattering**.\n\nHere is how it works:\n\n1.  **Sunlight Composition**: Sun",
+   "The tide rolls in with silver grace,\nTo wash the shore and claim its place.\nA deep blue breath, a endless song,\nWhere drifting clouds",
+   "To calculate $17 \\times 23$, we can use the **distributive property** of multiplication. This method breaks down one of the numbers"
+  ],
+  "serve-draft": [
+   "The sky appears blue primarily due to a phenomenon called **Rayleigh scattering**.\n\nHere is how it works:\n\n1.  **Sunlight Composition**: Sun",
+   "The tide rolls in with silver feet,\nTo wake the sleeping, sandy street.\nA deep blue breath, a salty sigh,\nBeneath the",
+   "To calculate $17 \\times 23$, we can use the **distributive property** of multiplication. This method breaks down one of the numbers"
+  ]
+ },
+ "prompt_tokens": {
+  "serve": [
+   18,
+   20,
+   27
+  ],
+  "serve-lookup": [
+   18,
+   20,
+   27
+  ],
+  "serve-draft": [
+   18,
+   20,
+   27
+  ]
+ },
+ "equal": {
+  "serve": true,
+  "serve-lookup": true,
+  "serve-draft": false
+ },
+ "parted": {
+  "serve-lookup": [
+   null,
+   null,
+   null
+  ],
+  "serve-draft": [
+   null,
+   null,
+   null
+  ]
+ }
+}

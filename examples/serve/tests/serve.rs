@@ -1,8 +1,9 @@
 //! The server on the small models of the repository (random weights: the outputs are checked for
 //! shape, counts and determinism, not sense): every endpoint, streamed and not, a client that
 //! goes away in the middle of a stream, a prefix read back from the disk cache, images given to
-//! the small Gemma 4 model, the chat template with tools against transformers' rendering, the
-//! requests of a benchmark client, the API key, and the start and the end of the process.
+//! the small Gemma 4 model, adapters chosen by name, the chat template with tools against
+//! transformers' rendering, the requests of a benchmark client, the API key, and the start and the
+//! end of the process.
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::process::{Child, Command, Stdio};
@@ -332,6 +333,177 @@ fn a_text_model_refuses_images() {
                       "max_tokens": 2});
     let (status, reply) = post(&server, "/v1/chat/completions", body);
     assert_eq!(status, 400, "{reply}");
+}
+
+/// Speculative decoding: with prompt lookup the answers are those of the server without it, and
+/// the counters say what was proposed.
+#[test]
+fn proposed_tokens_change_no_answer() {
+    let prompt: String = (0..90).map(|i| char::from(b'a' + (i * 5 % 7) as u8)).collect();
+    let asks = [
+        json!({"prompt": prompt, "max_tokens": 40, "temperature": 0, "ignore_eos": true}),
+        json!({"prompt": "hello", "max_tokens": 24, "temperature": 0.9, "seed": 11, "top_k": 30, "ignore_eos": true}),
+    ];
+    let plain = start(&[]);
+    let expected: Vec<Value> = asks.iter().map(|ask| post(&plain, "/v1/completions", ask.clone()).1).collect();
+    let stats = stats_when(&plain, |stats| stats["running"] == 0);
+    assert_eq!(stats["proposed_tokens"], 0, "{stats}");
+    drop(plain);
+    let always = ["--speculation", "always"];
+    for options in [
+        &["--prompt-lookup", "on", "--prompt-lookup-min", "1", always[0], always[1]][..],
+        &["--prompt-lookup", "on", "--prompt-lookup-min", "1"],
+    ] {
+        let server = start(options);
+        for (ask, expected) in asks.iter().zip(&expected) {
+            let (status, answer) = post(&server, "/v1/completions", ask.clone());
+            assert_eq!(status, 200, "{options:?}: {answer}");
+            assert_eq!(answer["choices"][0]["text"], expected["choices"][0]["text"], "{options:?}");
+            assert_eq!(answer["usage"], expected["usage"], "{options:?}");
+        }
+        let stats = stats_when(&server, |stats| stats["running"] == 0);
+        // adaptive: proposals where they pay, which on a model this small may be nowhere
+        if options.contains(&"always") {
+            assert!(stats["proposed_tokens"].as_u64() > Some(0), "{options:?}: {stats}");
+        }
+        // a request that asks for none is given none
+        let before = stats["proposed_tokens"].clone();
+        let mut none = asks[0].clone();
+        none["num_draft_tokens"] = json!(0);
+        none["prompt"] = json!("another prompt, read by nobody before");
+        let (status, _) = post(&server, "/v1/completions", none);
+        assert_eq!(status, 200);
+        let stats = stats_when(&server, |stats| stats["running"] == 0);
+        assert_eq!(stats["proposed_tokens"], before, "{options:?}: {stats}");
+    }
+}
+
+#[test]
+fn adapters_are_models_chosen_by_name() {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../qwen35/tests/reference/adapters");
+    let (lora, dora) = (format!("lora={dir}/lora"), format!("dora={dir}/dora"));
+    // the float32 model: the same answer is asked of a prompt read whole and of one resumed from
+    // the cache, which in bfloat16 can round to another token of this random model
+    let model = concat!(env!("CARGO_MANIFEST_DIR"), "/../qwen35/tests/reference/tiny_f32.safetensors");
+    // the base model by the name `--served-model-name` gives it
+    let server = start_model(model, TEXT, &["--served-model-name", "base", "--lora-modules", &lora, &dora]);
+
+    // the model, and each adapter as a model whose parent it is
+    let (_, models) = call(&server, "GET", "/v1/models", None).unwrap();
+    let models: Value = serde_json::from_str(&models).unwrap();
+    let ids: Vec<&str> = models["data"].as_array().unwrap().iter().map(|m| m["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["base", "lora", "dora"]);
+    assert_eq!(models["data"][1]["parent"], "base");
+    assert_eq!(models["data"][1]["root"], format!("{dir}/lora"));
+    assert!(models["data"][0].get("parent").is_none());
+    let (_, stats) = call(&server, "GET", "/v1/stats", None).unwrap();
+    let stats: Value = serde_json::from_str(&stats).unwrap();
+    assert_eq!(stats["adapters"], 2);
+    assert!(stats["adapter_bytes"].as_u64().unwrap() > 0);
+
+    // 70 tokens: two full blocks of 32 to find again
+    let prompt: Vec<u32> = (0..70).map(|i| 97 + (i * 7) % 26).collect();
+    let ask = |model: Option<&str>| {
+        let mut body = json!({"prompt": prompt, "max_tokens": 8, "temperature": 0, "ignore_eos": true});
+        if let Some(model) = model {
+            body["model"] = json!(model);
+        }
+        let (status, answer) = post(&server, "/v1/completions", body);
+        assert_eq!(status, 200, "{answer}");
+        assert_eq!(answer["usage"]["completion_tokens"], 8);
+        answer
+    };
+    let cached = |answer: &Value| answer["usage"]["prompt_tokens_details"]["cached_tokens"].as_u64().unwrap();
+    // without `model` and with the model's name: the model as it is
+    let base = ask(None);
+    assert_eq!(base["model"], "base");
+    assert_eq!(cached(&base), 0);
+    let named = ask(Some("base"));
+    assert_eq!(named["choices"][0]["text"], base["choices"][0]["text"]);
+    assert_eq!(cached(&named), 64);
+    // an adapter's first request finds nothing of what the model or another adapter left; its
+    // second finds its own, and answers the same
+    for name in ["lora", "dora"] {
+        let first = ask(Some(name));
+        assert_eq!(first["model"], name);
+        assert_eq!(cached(&first), 0, "{name}");
+        let second = ask(Some(name));
+        assert_eq!(cached(&second), 64, "{name}");
+        assert_eq!(first["choices"][0]["text"], second["choices"][0]["text"]);
+    }
+    assert_eq!(cached(&ask(None)), 64);
+
+    // all three at once, streamed: each as alone
+    let alone: Vec<Value> = [None, Some("lora"), Some("dora")].into_iter().map(ask).collect();
+    std::thread::scope(|scope| {
+        let threads: Vec<_> = [None, Some("lora"), Some("dora")]
+            .into_iter()
+            .map(|model| {
+                let (server, prompt) = (&server, &prompt);
+                scope.spawn(move || {
+                    let mut body = json!({
+                        "prompt": prompt, "max_tokens": 8, "temperature": 0, "ignore_eos": true, "stream": true,
+                    });
+                    if let Some(model) = model {
+                        body["model"] = json!(model);
+                    }
+                    let chunks = events(server, "/v1/completions", body);
+                    let data = &chunks[..chunks.len() - 1];
+                    assert!(data.iter().all(|c| c["model"] == model.unwrap_or("base")));
+                    data.iter().map(|c| c["choices"][0]["text"].as_str().unwrap()).collect::<String>()
+                })
+            })
+            .collect();
+        for (thread, alone) in threads.into_iter().zip(&alone) {
+            assert_eq!(thread.join().unwrap(), alone["choices"][0]["text"].as_str().unwrap());
+        }
+    });
+
+    // chat too
+    let chat =
+        json!({"model": "dora", "messages": [{"role": "user", "content": "hi"}], "max_tokens": 4, "ignore_eos": true});
+    let (status, answer) = post(&server, "/v1/chat/completions", chat);
+    assert_eq!((status, &answer["model"]), (200, &json!("dora")), "{answer}");
+
+    // the tokens of a prompt do not depend on the adapter
+    let tokens = |model: &str| {
+        let (status, answer) = post(&server, "/tokenize", json!({"model": model, "prompt": "hello there"}));
+        assert_eq!(status, 200, "{answer}");
+        answer["tokens"].clone()
+    };
+    assert_eq!(tokens("lora"), tokens("base"));
+
+    // a model that is neither: 404, as vLLM answers it
+    let (status, answer) = post(&server, "/v1/completions", json!({"model": "other", "prompt": "hello"}));
+    assert_eq!(status, 404);
+    assert_eq!(answer["error"]["type"], "NotFoundError");
+    assert_eq!(answer["error"]["param"], "model");
+    assert_eq!(answer["error"]["message"], "The model `other` does not exist.");
+}
+
+#[test]
+fn an_adapter_that_does_not_fit_the_model_or_has_its_name_stops_the_start() {
+    // one directory that is an adapter and one that is not there
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../qwen35/tests/reference/adapters/lora");
+    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let output = Command::new(env!("CARGO_BIN_EXE_mlx-rt-serve"))
+        .args(["--model", MODEL, "--tokenizer", TEXT, "--port", &port.to_string()])
+        .args(["--lora-modules", &format!("here={dir}"), &format!("missing={dir}/none")])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(said.contains("adapter missing") && said.contains("adapters.safetensors"), "{said}");
+
+    // an adapter by the name `--served-model-name` gives the model
+    let output = Command::new(env!("CARGO_BIN_EXE_mlx-rt-serve"))
+        .args(["--model", MODEL, "--tokenizer", TEXT, "--port", &port.to_string()])
+        .args(["--served-model-name", "here", "--lora-modules", &format!("here={dir}")])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(said.contains("which is the model's name"), "{said}");
 }
 
 const TOOLS_TEXT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/tiny-tools");

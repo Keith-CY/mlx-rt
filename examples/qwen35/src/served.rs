@@ -49,7 +49,8 @@ impl Served {
         fingerprint[..8].copy_from_slice(&first.finish().to_le_bytes());
         fingerprint[8..].copy_from_slice(&second.finish().to_le_bytes());
         let dtype = dtype.ok_or_else(|| Error::new("the embedding table has no floating-point element type"))?;
-        let weight_bytes = memory::held(&model)?;
+        // the adapters loaded beside the weights count as weights
+        let weight_bytes = memory::held(&model)? + model.adapters.held()?;
         Ok(Served { model, dtype, fingerprint, weight_bytes })
     }
 }
@@ -74,5 +75,15 @@ impl BatchModel for Served {
     /// The gated delta layers run a prompt's span in parts that end where the state is kept.
     fn keeps_state_inside(&self) -> bool {
         true
+    }
+
+    /// The gated delta layers run a span with proposed tokens again, from the state it started
+    /// from, up to its last accepted token ([`Model::settle_batch`]).
+    fn settles_state(&self) -> bool {
+        true
+    }
+
+    fn settle_state(&self, _cx: &mut Cx<'_>, batch: &Batch, cache: &mut CacheView<'_>, stay: &Array) -> Result<()> {
+        self.model.settle_batch(batch, cache, stay)
     }
 }

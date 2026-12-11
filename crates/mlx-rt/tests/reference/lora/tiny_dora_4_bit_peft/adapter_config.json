@@ -1,0 +1,14 @@
+{
+    "peft_type": "LORA",
+    "r": 2,
+    "lora_alpha": 8.0,
+    "use_dora": true,
+    "use_rslora": false,
+    "bias": "none",
+    "fan_in_fan_out": false,
+    "rank_pattern": {},
+    "alpha_pattern": {},
+    "target_modules": [
+        "v_proj"
+    ]
+}

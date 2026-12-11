@@ -1,0 +1,16 @@
+{
+    "fine_tune_type": "dora",
+    "num_layers": 2,
+    "lora_parameters": {
+        "rank": 8,
+        "scale": 1.5,
+        "dropout": 0.0,
+        "keys": [
+            "self_attn.q_proj",
+            "self_attn.v_proj",
+            "linear_attn.in_proj_qkv",
+            "linear_attn.out_proj",
+            "mlp.down_proj"
+        ]
+    }
+}

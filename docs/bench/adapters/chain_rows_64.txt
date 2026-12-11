@@ -1,0 +1,171 @@
+mlx 0.32.5; milliseconds for 248 layers one after another, 31 sets of matrices in turn; rows on 1, 2 or 8 adapters, each adapter's rows together, rank 64
+| inputs | rows | adapters in the rows | rows per adapter | way | chain, ms | less the chain without, ms | per layer, us |
+|---:|---:|---:|---:|---|---:|---:|---:|
+| 4096 | 8 | – | – | no low-rank part | 2.73 | – | – |
+| 4096 | 8 | 1 | 8 | serve before | 13.00 | 10.27 | 41.4 |
+| 4096 | 8 | 1 | 8 | vectors, B [rank, outputs] | 11.12 | 8.39 | 33.8 |
+| 4096 | 8 | 2 | 4 | serve before | 81.98 | 79.25 | 319.6 |
+| 4096 | 8 | 2 | 4 | vectors, B [rank, outputs] | 11.49 | 8.76 | 35.3 |
+| 4096 | 8 | 2 | 4 | a plain product per adapter, joined | 19.71 | 16.98 | 68.5 |
+| 4096 | 8 | 8 | 1 | serve before | 79.78 | 77.06 | 310.7 |
+| 4096 | 8 | 8 | 1 | vectors, B [rank, outputs] | 14.46 | 11.73 | 47.3 |
+| 4096 | 8 | 8 | 1 | a plain product per adapter, joined | 39.22 | 36.49 | 147.1 |
+| 4096 | 16 | – | – | no low-rank part | 1.86 | – | – |
+| 4096 | 16 | 1 | 16 | serve before | 12.81 | 10.96 | 44.2 |
+| 4096 | 16 | 1 | 16 | vectors, B [rank, outputs] | 12.74 | 10.88 | 43.9 |
+| 4096 | 16 | 2 | 8 | serve before | 82.63 | 80.78 | 325.7 |
+| 4096 | 16 | 2 | 8 | vectors, B [rank, outputs] | 13.26 | 11.40 | 46.0 |
+| 4096 | 16 | 2 | 8 | a plain product per adapter, joined | 20.27 | 18.41 | 74.2 |
+| 4096 | 16 | 8 | 2 | serve before | 81.90 | 80.04 | 322.8 |
+| 4096 | 16 | 8 | 2 | vectors, B [rank, outputs] | 15.02 | 13.16 | 53.1 |
+| 4096 | 16 | 8 | 2 | a plain product per adapter, joined | 56.25 | 54.39 | 219.3 |
+| 4096 | 32 | – | – | no low-rank part | 2.10 | – | – |
+| 4096 | 32 | 1 | 32 | serve before | 13.65 | 11.55 | 46.6 |
+| 4096 | 32 | 1 | 32 | vectors, B [rank, outputs] | 14.84 | 12.74 | 51.4 |
+| 4096 | 32 | 2 | 16 | serve before | 67.52 | 65.42 | 263.8 |
+| 4096 | 32 | 2 | 16 | vectors, B [rank, outputs] | 15.28 | 13.18 | 53.2 |
+| 4096 | 32 | 2 | 16 | a plain product per adapter, joined | 20.63 | 18.53 | 74.7 |
+| 4096 | 32 | 8 | 4 | serve before | 85.18 | 83.08 | 335.0 |
+| 4096 | 32 | 8 | 4 | vectors, B [rank, outputs] | 17.26 | 15.16 | 61.1 |
+| 4096 | 32 | 8 | 4 | a plain product per adapter, joined | 56.33 | 54.23 | 218.7 |
+| 4096 | 64 | – | – | no low-rank part | 2.41 | – | – |
+| 4096 | 64 | 1 | 64 | serve before | 15.42 | 13.01 | 52.5 |
+| 4096 | 64 | 1 | 64 | vectors, B [rank, outputs] | 21.15 | 18.74 | 75.6 |
+| 4096 | 64 | 2 | 32 | serve before | 66.98 | 64.57 | 260.4 |
+| 4096 | 64 | 2 | 32 | vectors, B [rank, outputs] | 21.17 | 18.76 | 75.7 |
+| 4096 | 64 | 2 | 32 | a plain product per adapter, joined | 22.11 | 19.70 | 79.5 |
+| 4096 | 64 | 8 | 8 | serve before | 86.19 | 83.78 | 337.8 |
+| 4096 | 64 | 8 | 8 | vectors, B [rank, outputs] | 22.40 | 20.00 | 80.6 |
+| 4096 | 64 | 8 | 8 | a plain product per adapter, joined | 58.38 | 55.97 | 225.7 |
+| 4096 | 128 | – | – | no low-rank part | 3.02 | – | – |
+| 4096 | 128 | 1 | 128 | serve before | 18.26 | 15.24 | 61.5 |
+| 4096 | 128 | 1 | 128 | vectors, B [rank, outputs] | 35.40 | 32.38 | 130.6 |
+| 4096 | 128 | 2 | 64 | serve before | 68.51 | 65.50 | 264.1 |
+| 4096 | 128 | 2 | 64 | vectors, B [rank, outputs] | 35.30 | 32.29 | 130.2 |
+| 4096 | 128 | 2 | 64 | a plain product per adapter, joined | 25.93 | 22.91 | 92.4 |
+| 4096 | 128 | 8 | 16 | serve before | 70.31 | 67.30 | 271.4 |
+| 4096 | 128 | 8 | 16 | vectors, B [rank, outputs] | 33.76 | 30.75 | 124.0 |
+| 4096 | 128 | 8 | 16 | a plain product per adapter, joined | 61.03 | 58.02 | 234.0 |
+| 4096 | 256 | – | – | no low-rank part | 4.11 | – | – |
+| 4096 | 256 | 1 | 256 | serve before | 23.94 | 19.82 | 79.9 |
+| 4096 | 256 | 1 | 256 | vectors, B [rank, outputs] | 64.33 | 60.21 | 242.8 |
+| 4096 | 256 | 2 | 128 | serve before | 73.51 | 69.39 | 279.8 |
+| 4096 | 256 | 2 | 128 | vectors, B [rank, outputs] | 64.04 | 59.93 | 241.6 |
+| 4096 | 256 | 2 | 128 | a plain product per adapter, joined | 32.63 | 28.51 | 115.0 |
+| 4096 | 256 | 8 | 32 | serve before | 76.04 | 71.93 | 290.0 |
+| 4096 | 256 | 8 | 32 | vectors, B [rank, outputs] | 62.80 | 58.69 | 236.6 |
+| 4096 | 256 | 8 | 32 | a plain product per adapter, joined | 66.99 | 62.88 | 253.5 |
+| 4096 | 512 | – | – | no low-rank part | 6.79 | – | – |
+| 4096 | 512 | 1 | 512 | serve before | 39.58 | 32.79 | 132.2 |
+| 4096 | 512 | 1 | 512 | vectors, B [rank, outputs] | 118.99 | 112.20 | 452.4 |
+| 4096 | 512 | 2 | 256 | serve before | 88.38 | 81.59 | 329.0 |
+| 4096 | 512 | 2 | 256 | vectors, B [rank, outputs] | 119.07 | 112.28 | 452.7 |
+| 4096 | 512 | 2 | 256 | a plain product per adapter, joined | 52.28 | 45.49 | 183.4 |
+| 4096 | 512 | 8 | 64 | serve before | 90.05 | 83.27 | 335.8 |
+| 4096 | 512 | 8 | 64 | vectors, B [rank, outputs] | 118.64 | 111.85 | 451.0 |
+| 4096 | 512 | 8 | 64 | a plain product per adapter, joined | 79.61 | 72.82 | 293.6 |
+| 4096 | 2048 | – | – | no low-rank part | 19.04 | – | – |
+| 4096 | 2048 | 1 | 2048 | serve before | 117.28 | 98.24 | 396.1 |
+| 4096 | 2048 | 1 | 2048 | vectors, B [rank, outputs] | 436.82 | 417.78 | 1684.6 |
+| 4096 | 2048 | 2 | 1024 | serve before | 151.80 | 132.76 | 535.3 |
+| 4096 | 2048 | 2 | 1024 | vectors, B [rank, outputs] | 437.47 | 418.44 | 1687.2 |
+| 4096 | 2048 | 2 | 1024 | a plain product per adapter, joined | 155.26 | 136.22 | 549.3 |
+| 4096 | 2048 | 8 | 256 | serve before | 151.98 | 132.95 | 536.1 |
+| 4096 | 2048 | 8 | 256 | vectors, B [rank, outputs] | 436.80 | 417.77 | 1684.5 |
+| 4096 | 2048 | 8 | 256 | a plain product per adapter, joined | 180.55 | 161.51 | 651.3 |
+| 4096 | 263 | 8 | 1 and 256 | serve before (sorted gather over all) | 96.60 | 92.02 | 371.0 |
+| 4096 | 263 | 8 | 1 and 256 | vectors over all | 68.02 | 63.43 | 255.8 |
+| 4096 | 263 | 8 | 1 and 256 | vectors for the 7, a plain product for the prompt, joined | 38.12 | 33.54 | 135.2 |
+| 4096 | 263 | 8 | 1 and 256 | a plain product per adapter, joined | 54.62 | 50.04 | 201.8 |
+| 4096 | 1031 | 8 | 1 and 1024 | serve before (sorted gather over all) | 132.30 | 119.85 | 483.3 |
+| 4096 | 1031 | 8 | 1 and 1024 | vectors over all | 226.47 | 214.02 | 863.0 |
+| 4096 | 1031 | 8 | 1 and 1024 | vectors for the 7, a plain product for the prompt, joined | 91.35 | 78.90 | 318.2 |
+| 4096 | 1031 | 8 | 1 and 1024 | a plain product per adapter, joined | 104.47 | 92.02 | 371.0 |
+| 4096 | 2055 | 8 | 1 and 2048 | serve before (sorted gather over all) | 171.70 | 152.37 | 614.4 |
+| 4096 | 2055 | 8 | 1 and 2048 | vectors over all | 439.04 | 419.71 | 1692.4 |
+| 4096 | 2055 | 8 | 1 and 2048 | vectors for the 7, a plain product for the prompt, joined | 152.90 | 133.57 | 538.6 |
+| 4096 | 2055 | 8 | 1 and 2048 | a plain product per adapter, joined | 174.66 | 155.33 | 626.3 |
+| 12288 | 8 | – | – | no low-rank part | 1.99 | – | – |
+| 12288 | 8 | 1 | 8 | serve before | 20.65 | 18.66 | 75.2 |
+| 12288 | 8 | 1 | 8 | vectors, B [rank, outputs] | 21.89 | 19.90 | 80.2 |
+| 12288 | 8 | 2 | 4 | serve before | 233.25 | 231.26 | 932.5 |
+| 12288 | 8 | 2 | 4 | vectors, B [rank, outputs] | 22.90 | 20.91 | 84.3 |
+| 12288 | 8 | 2 | 4 | a plain product per adapter, joined | 31.77 | 29.78 | 120.1 |
+| 12288 | 8 | 8 | 1 | serve before | 227.68 | 225.69 | 910.0 |
+| 12288 | 8 | 8 | 1 | vectors, B [rank, outputs] | 31.15 | 29.16 | 117.6 |
+| 12288 | 8 | 8 | 1 | a plain product per adapter, joined | 94.34 | 92.35 | 372.4 |
+| 12288 | 16 | – | – | no low-rank part | 2.12 | – | – |
+| 12288 | 16 | 1 | 16 | serve before | 21.23 | 19.11 | 77.1 |
+| 12288 | 16 | 1 | 16 | vectors, B [rank, outputs] | 24.68 | 22.56 | 91.0 |
+| 12288 | 16 | 2 | 8 | serve before | 237.03 | 234.91 | 947.2 |
+| 12288 | 16 | 2 | 8 | vectors, B [rank, outputs] | 25.63 | 23.51 | 94.8 |
+| 12288 | 16 | 2 | 8 | a plain product per adapter, joined | 32.41 | 30.29 | 122.1 |
+| 12288 | 16 | 8 | 2 | serve before | 234.59 | 232.48 | 937.4 |
+| 12288 | 16 | 8 | 2 | vectors, B [rank, outputs] | 30.91 | 28.79 | 116.1 |
+| 12288 | 16 | 8 | 2 | a plain product per adapter, joined | 111.37 | 109.25 | 440.5 |
+| 12288 | 32 | – | – | no low-rank part | 2.58 | – | – |
+| 12288 | 32 | 1 | 32 | serve before | 22.96 | 20.38 | 82.2 |
+| 12288 | 32 | 1 | 32 | vectors, B [rank, outputs] | 31.50 | 28.92 | 116.6 |
+| 12288 | 32 | 2 | 16 | serve before | 189.18 | 186.60 | 752.4 |
+| 12288 | 32 | 2 | 16 | vectors, B [rank, outputs] | 31.66 | 29.08 | 117.3 |
+| 12288 | 32 | 2 | 16 | a plain product per adapter, joined | 34.75 | 32.17 | 129.7 |
+| 12288 | 32 | 8 | 4 | serve before | 240.40 | 237.82 | 959.0 |
+| 12288 | 32 | 8 | 4 | vectors, B [rank, outputs] | 36.33 | 33.75 | 136.1 |
+| 12288 | 32 | 8 | 4 | a plain product per adapter, joined | 113.68 | 111.10 | 448.0 |
+| 12288 | 64 | – | – | no low-rank part | 3.62 | – | – |
+| 12288 | 64 | 1 | 64 | serve before | 26.86 | 23.24 | 93.7 |
+| 12288 | 64 | 1 | 64 | vectors, B [rank, outputs] | 48.44 | 44.81 | 180.7 |
+| 12288 | 64 | 2 | 32 | serve before | 187.28 | 183.66 | 740.6 |
+| 12288 | 64 | 2 | 32 | vectors, B [rank, outputs] | 49.25 | 45.63 | 184.0 |
+| 12288 | 64 | 2 | 32 | a plain product per adapter, joined | 39.66 | 36.04 | 145.3 |
+| 12288 | 64 | 8 | 8 | serve before | 244.13 | 240.51 | 969.8 |
+| 12288 | 64 | 8 | 8 | vectors, B [rank, outputs] | 51.81 | 48.19 | 194.3 |
+| 12288 | 64 | 8 | 8 | a plain product per adapter, joined | 117.75 | 114.13 | 460.2 |
+| 12288 | 128 | – | – | no low-rank part | 5.77 | – | – |
+| 12288 | 128 | 1 | 128 | serve before | 37.35 | 31.57 | 127.3 |
+| 12288 | 128 | 1 | 128 | vectors, B [rank, outputs] | 92.69 | 86.92 | 350.5 |
+| 12288 | 128 | 2 | 64 | serve before | 191.98 | 186.21 | 750.8 |
+| 12288 | 128 | 2 | 64 | vectors, B [rank, outputs] | 89.89 | 84.12 | 339.2 |
+| 12288 | 128 | 2 | 64 | a plain product per adapter, joined | 51.60 | 45.83 | 184.8 |
+| 12288 | 128 | 8 | 16 | serve before | 199.86 | 194.08 | 782.6 |
+| 12288 | 128 | 8 | 16 | vectors, B [rank, outputs] | 88.28 | 82.51 | 332.7 |
+| 12288 | 128 | 8 | 16 | a plain product per adapter, joined | 126.13 | 120.35 | 485.3 |
+| 12288 | 256 | – | – | no low-rank part | 9.97 | – | – |
+| 12288 | 256 | 1 | 256 | serve before | 55.85 | 45.89 | 185.0 |
+| 12288 | 256 | 1 | 256 | vectors, B [rank, outputs] | 175.12 | 165.15 | 665.9 |
+| 12288 | 256 | 2 | 128 | serve before | 210.39 | 200.42 | 808.2 |
+| 12288 | 256 | 2 | 128 | vectors, B [rank, outputs] | 174.90 | 164.93 | 665.0 |
+| 12288 | 256 | 2 | 128 | a plain product per adapter, joined | 78.23 | 68.26 | 275.2 |
+| 12288 | 256 | 8 | 32 | serve before | 216.75 | 206.78 | 833.8 |
+| 12288 | 256 | 8 | 32 | vectors, B [rank, outputs] | 173.71 | 163.74 | 660.2 |
+| 12288 | 256 | 8 | 32 | a plain product per adapter, joined | 144.67 | 134.70 | 543.2 |
+| 12288 | 512 | – | – | no low-rank part | 16.21 | – | – |
+| 12288 | 512 | 1 | 512 | serve before | 92.89 | 76.68 | 309.2 |
+| 12288 | 512 | 1 | 512 | vectors, B [rank, outputs] | 330.04 | 313.83 | 1265.4 |
+| 12288 | 512 | 2 | 256 | serve before | 241.94 | 225.74 | 910.2 |
+| 12288 | 512 | 2 | 256 | vectors, B [rank, outputs] | 330.25 | 314.05 | 1266.3 |
+| 12288 | 512 | 2 | 256 | a plain product per adapter, joined | 131.98 | 115.77 | 466.8 |
+| 12288 | 512 | 8 | 64 | serve before | 248.60 | 232.39 | 937.1 |
+| 12288 | 512 | 8 | 64 | vectors, B [rank, outputs] | 332.08 | 315.87 | 1273.7 |
+| 12288 | 512 | 8 | 64 | a plain product per adapter, joined | 182.56 | 166.35 | 670.8 |
+| 12288 | 2048 | – | – | no low-rank part | 62.95 | – | – |
+| 12288 | 2048 | 1 | 2048 | serve before | 329.89 | 266.94 | 1076.4 |
+| 12288 | 2048 | 1 | 2048 | vectors, B [rank, outputs] | 1288.44 | 1225.49 | 4941.5 |
+| 12288 | 2048 | 2 | 1024 | serve before | 446.40 | 383.45 | 1546.2 |
+| 12288 | 2048 | 2 | 1024 | vectors, B [rank, outputs] | 1286.70 | 1223.75 | 4934.5 |
+| 12288 | 2048 | 2 | 1024 | a plain product per adapter, joined | 420.13 | 357.18 | 1440.2 |
+| 12288 | 2048 | 8 | 256 | serve before | 449.40 | 386.45 | 1558.3 |
+| 12288 | 2048 | 8 | 256 | vectors, B [rank, outputs] | 1291.09 | 1228.14 | 4952.2 |
+| 12288 | 2048 | 8 | 256 | a plain product per adapter, joined | 506.49 | 443.54 | 1788.5 |
+| 12288 | 263 | 8 | 1 and 256 | serve before (sorted gather over all) | 272.61 | 262.61 | 1058.9 |
+| 12288 | 263 | 8 | 1 and 256 | vectors over all | 178.57 | 168.57 | 679.7 |
+| 12288 | 263 | 8 | 1 and 256 | vectors for the 7, a plain product for the prompt, joined | 93.88 | 83.88 | 338.2 |
+| 12288 | 263 | 8 | 1 and 256 | a plain product per adapter, joined | 134.68 | 124.68 | 502.7 |
+| 12288 | 1031 | 8 | 1 and 1024 | serve before (sorted gather over all) | 362.28 | 334.65 | 1349.4 |
+| 12288 | 1031 | 8 | 1 and 1024 | vectors over all | 641.67 | 614.04 | 2476.0 |
+| 12288 | 1031 | 8 | 1 and 1024 | vectors for the 7, a plain product for the prompt, joined | 218.56 | 190.93 | 769.9 |
+| 12288 | 1031 | 8 | 1 and 1024 | a plain product per adapter, joined | 265.79 | 238.15 | 960.3 |
+| 12288 | 2055 | 8 | 1 and 2048 | serve before (sorted gather over all) | 511.87 | 446.74 | 1801.4 |
+| 12288 | 2055 | 8 | 1 and 2048 | vectors over all | 1296.94 | 1231.81 | 4967.0 |
+| 12288 | 2055 | 8 | 1 and 2048 | vectors for the 7, a plain product for the prompt, joined | 424.45 | 359.32 | 1448.9 |
+| 12288 | 2055 | 8 | 1 and 2048 | a plain product per adapter, joined | 477.83 | 412.70 | 1664.1 |

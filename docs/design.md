@@ -1662,6 +1662,7 @@ arguments, and writing files to memory and as `.npz`.
       pub tokens: Vec<u32>, pub max_tokens: u32, pub stop: Vec<Vec<u32>>,
       pub sampling: Sampling, pub priority: Priority, pub cache_salt: Option<[u8; 16]>,
       pub media: Vec<Media>,    // embeddings an encoder made, with their content hash and token span
+      pub adapter: Option<AdapterRef>, // a low-rank adapter loaded beside the model (9d)
   }
   ```
 
@@ -1681,9 +1682,10 @@ arguments, and writing files to memory and as `.npz`.
   by the batcher does not pass its budget except by one step's worth of new blocks. Not promised:
   a bound in time; fairness between requests of one priority beyond taking turns at admission;
   that a preempted request keeps its place.
-- Left out: speculative decoding (draft models, multi-token prediction heads; a later milestone
-  over the same interface); several adapters (LoRA) in one batch; splitting one model across
-  workers or machines; any HTTP, chat template or tokenizer, which are the engine's (11).
+- Left out: draft models and multi-token prediction heads (speculative decoding with proposals
+  looked up in the sequence is 9c); splitting one model across workers or machines; any HTTP,
+  chat template or tokenizer, which are the engine's (11). Several adapters (LoRA) in one batch
+  were left out at first and are 9d.
 - Open questions. Is one mixed forward faster than a decode forward plus a prompt forward on
   Apple GPUs, and from which number of decode sequences? Which block size makes the paged decode
   kernel as fast as MLX's attention on a contiguous cache (the target: within 5 % for one
@@ -2000,6 +2002,714 @@ arguments, and writing files to memory and as `.npz`.
   - What this leaves: 4 bits are for a caller who has measured its own task with them. The
     schemes that keep answers at 4 bits and under in the papers (scales per channel for the
     keys, outliers kept apart, a plain part) are the ones left out above.
+
+**9c. Speculative decoding.**
+
+- Goals. More than one token of a sequence from one forward pass of the model, where the next
+  tokens can be guessed: a decoding step is bound by reading the weights once, and reading them
+  for five tokens of one sequence costs little more than for one. Milestone 9 left this out as a
+  later milestone over the same interface: the batcher asks something for the next tokens of a
+  decoding sequence, reads them in one step with the sequence's last token, and keeps those the
+  model would have picked itself. What proposes is not the batcher's: tokens looked up in the
+  sequence, a smaller model, a prediction head. Off by default, and with it on a request's
+  tokens are those it gets without it.
+- How others do it (public code, read at the commits named; papers):
+
+  | | What proposes | How a proposal is checked | The cache after a rejection | With batching |
+  |---|---|---|---|---|
+  | mlx-lm (`generate.py`, `speculative_generate_step`; the same at 0.32.2 and on main at 3c5fda5) | A draft model, one forward pass per token, with the request's sampler; `--draft-model`, `--num-draft-tokens` (3 on the command line, 2 in the function) | One pass of the model over the last token and the draft tokens, each place sampled, then token equality (`if tn != dtn: break`): the argmax when greedy, the sampled token otherwise; no acceptance by probabilities | `trim_prompt_cache` of both caches by the tokens not accepted. A cache that cannot be trimmed is refused: Qwen3.5's layers with a recurrent state (`ArraysCache`) make the model one mlx-lm does not decode speculatively | None: the server serves a request with a draft model alone (`is_batchable = draft_model is None`) |
+  | mlx-vlm (main at 4a59281, `speculative/`) | A draft model, or a head that reads the model's hidden states (`--draft-kind mtp`, `eagle3`, `dflash`); for Qwen3.5 the checkpoint's multi-token prediction head, `block_size - 1` tokens (2) | Up to the first token that is not the model's choice at its place, greedy or sampled alike | A transaction on the cache: KV trimmed; for the recurrent layers the state after every token of the checking pass is recorded and the one at the accepted length kept | Yes, the rows cut to the earliest rejection among them: its batch cache is one rectangle |
+  | llama.cpp (master at 756aea7, `common/speculative.cpp`, the server) | A draft model (`--spec-draft-model`, `--spec-draft-n-max` 3, stopped where its own probability falls under `--spec-draft-p-min`); heads on the model's hidden states (MTP, EAGLE3, others); several n-gram look-ups in the sequence or in a pool shared by the slots (`--spec-type ngram-*`); they can be chained | Equality with the token the model samples; with a temperature and a draft that gives probabilities, the rejection rule of the papers (accept with min(1, p/q), else draw from the normalized max(0, p - q)) | The positions after the accepted ones removed from the sequence (`seq_rm`); a model whose memory cannot do that (recurrent) is checkpointed before the check and, on a partial acceptance, restored and the accepted tokens read again | The draft runs for all slots in one batch of its own context; the tokens to check join the model's shared batch, `1 + n` per slot |
+  | vLLM (main at 4145bc3, `vllm/v1/worker/gpu/spec_decode`, the scheduler) | N-gram look-up in the prompt and output on the GPU (the longest match of `prompt_lookup_min` to `_max` tokens, the latest of them), a draft model, heads on the model's hidden states (EAGLE, MTP, others); `num_speculative_tokens` | Greedy: the model's argmax. Sampled: the rejection rule, a proposal without probabilities counting as certain (accepted with the model's probability of it) | Nothing is undone: the request's count of computed tokens is lowered by the rejected ones, and their slots in its blocks are written over by the next step | Every decoding request is scheduled with `1 + K` tokens against the step's token budget |
+
+  The rejection rule is Leviathan et al. (arXiv:2211.17192) and Chen et al. (arXiv:2302.01318):
+  with the model's distribution p and the draft's q, a token drawn from q is kept with
+  probability min(1, p/q) and otherwise replaced by a draw from the normalized max(0, p - q),
+  which leaves the output distributed as p. Prompt lookup is Saxena's `prompt-lookup-decoding`
+  (the continuation of the first earlier match of the last 3 tokens, then 2, then 1; 10 tokens).
+
+  What carries over. vLLM's handling of the cache is the paged cache's own: positions beyond a
+  sequence's length are not part of it. mlx-vlm's recorded states are what a hybrid model needs,
+  and the batcher has them already: a model can keep its state at places inside a span
+  (`Span::keep`, made for snapshots). What does not: the rejection rule needs the draft's
+  probabilities and gives the model's distribution, not the request's tokens; here a draw is a
+  function of the seed and the token's index (9), so the token drawn at a place is known
+  whatever was read before it, and a proposal can be compared with it exactly.
+- The design chosen.
+  - **A proposer is asked, the batcher checks.** `BatcherOptions::speculation` holds a
+    `Proposer`: at every step it is given the decoding sequences whose requests allow it
+    (`Request::speculate`, the most tokens per step; 0 by default) with their tokens so far, and
+    answers with the tokens it expects next, any number up to what was asked, none where it has
+    nothing. It runs on the batcher's worker inside the step. Nothing it answers can change a
+    token: it decides how many forward passes a request takes.
+  - **The check is one span.** A sequence with `k` proposed tokens reads `1 + k` tokens in the
+    step, its last token and the proposed ones, as one span that samples at every token
+    (`Span::every`, `Batch::sample_every`): `Batch::sample_rows` lists every row of it, so a
+    model that makes its logits from the hidden states at those rows needs no change. The
+    token picked at row `j` is compared with the proposed token `j + 1`; the sequence gets the
+    picked tokens up to and including the first that differs: `1 + accepted` tokens, the model's
+    own choice at every place.
+  - **Attention reads such a span through the paged kernel**, a row per token: the block table
+    of the sequence for each, and a length that ends at the token itself. The step writes all
+    its keys before it reads, so a row sees the proposed tokens before it and not those after.
+    It is the kernel a decoding sequence is read by without proposals, not the gathered blocks
+    of a prompt chunk: no copy of the sequence's keys, and the same arithmetic as the plain step.
+  - **Sampled output is checked the same way, not by the rejection rule.** Row `j` is picked
+    with the request's own sampler at the index the token will have (and, for the penalties,
+    with the proposed tokens before it counted as seen). A draw depends on the seed and that
+    index alone, so it is the token the request gets without speculation, and it is accepted
+    as a proposal exactly when the two are equal. Sampled output is therefore the same tokens,
+    not only the same distribution; the price is that a proposer's guess is accepted less often
+    than under the rejection rule, which accepts a likely token even where the draw would have
+    been another.
+  - **The paged cache drops nothing: rejected positions were never in the sequence.** The
+    proposed tokens' keys and values are written at the positions after the sequence's length,
+    in blocks of its own: blocks beyond its last full one are held by it alone (9), taken from
+    the free and cached ones or from pools made larger, never by preempting a sequence. After
+    the step its length grows by the tokens it got; what lies beyond is written over by the
+    next step, which writes before it reads. Packed in 8 or 4 bits it is the same: a position's
+    packed form is its own (9b). A block is named, and so shared, kept for later requests,
+    counted for the prefix cache or written to the disk tier, only when the sequence's length
+    passes its end: a name is a hash of accepted tokens, and a named block holds accepted
+    positions only. Rows kept beside the keys (9a) follow the keys: a row of a group that ends
+    beyond the length is not the sequence's yet.
+  - **State is set to the last accepted token in the step itself.** Layers with a state per
+    sequence read the whole span, so after it their state is that after the last proposed
+    token. A model that settles its state (`BatchModel::settles_state`, Qwen3.5) is given,
+    after its forward pass and before anything of the step is evaluated, how many tokens of
+    each span stay (`BatchModel::settle_state`): an int32 array that the batcher computes from
+    the group's picked tokens and the proposals (misses counted with a cumulative sum, no
+    reading of the tokens), so that the number is known only on the GPU, in the step's one
+    evaluation. Qwen3.5's gated delta layers keep what they need for it
+    (`CacheView::put_aside`: queries, keys, values, decay and step size of the spans, the
+    memory they started from, the convolution's input) and run the recurrence of those spans
+    once more from the start with every position after the last that stays left out: a decay
+    of one and a step size of zero leave the memory as it was, bit for bit, so that one
+    kernel launch gives the state at a different place in each span; the convolution's state
+    is three rows of its input, taken where the stay ends. The first version (ab3ded7) asked
+    for the state after every token of the span (`Span::keep`), ran the recurrence in one part
+    per token for it, and wrote back the one after the last accepted token in a second
+    evaluation after the tokens were read; a model that only keeps its state inside a span
+    (`BatchModel::keeps_state_inside`) is still served that way, and one that does neither is
+    not speculated. With settling, a span ends at the end of a block at the latest: the
+    state at a block end is a snapshot, and the span's own end gives it when every proposed
+    token stays (and the next step's, when not).
+  - **One pass of the projections, spans padded to one shape.** In a step with proposed
+    tokens Qwen3.5's gated delta layers run their four input projections and their output
+    projection once over all the step's tokens, as the attention and the MLPs do, where the
+    spans of different lengths were grouped and projected group by group; and the spans with
+    proposed tokens run their convolution and recurrence as one batch, each padded at its end
+    to the longest (what comes after a span's end changes nothing before it, and the state
+    after the padding is not kept).
+  - **In a step with the others.** The spans with proposed tokens stand with the decoding
+    sequences, before the prompt chunks; they come out of the step's token budget, so a step
+    with proposals reads that many fewer prompt tokens and aims at the same length. A step of
+    decoding sequences and proposals alone has no yield points, like a decoding step
+    (`Batch::has_prompt` does not count such a span). The proposed tokens of a step are bounded
+    over all sequences (`Speculation::step_tokens`, 32) and per sequence
+    (`Speculation::max_tokens`, 16, and the request's own number), given to the most urgent
+    requests first and to those of one priority in turn. While some request is reading its
+    prompt they are bounded by the step as well: no more than half of the tokens the step has
+    for prompts once every decoding sequence has its one. Without that, in a batcher whose
+    step is smaller than what is proposed, a prompt was not read at all until the proposals
+    of the others ended.
+  - **With adapters (9d), every proposed token is read with the request's adapter.** A span's
+    adapter (`Span::adapter`) is that of every one of its tokens (`Batch::token_adapters`),
+    the proposed ones included, so the layers that see the flat tokens (attention, the MLPs,
+    and in a step with proposed tokens the gated delta layers' projections, which then run
+    over all the step's tokens) give each row of a checked span the request's adapter. The
+    blocks that accepted tokens fill are named as every block of the request is, with the
+    adapter's key. Speculation is not turned off for requests with an adapter: nothing in the
+    check depends on which weights produced the scores.
+  - **Asked only where it pays** (`Speculation::adaptive`, on by default; `false` asks every
+    step for as many as the bounds allow, the first version's rule). A step with proposed
+    tokens costs more than a plain one twice over: its rows go through every product (on the
+    Apple M3 Ultra a decoding step of Qwen3.5 9B in 4-bit weights takes 9.2 ms for one row,
+    15.7 for four, 28 for sixteen, waited for), and it cannot be sent ahead, so the 2 ms in
+    which the next step is built are no longer hidden behind the one before (a plain step of
+    one sequence sent ahead: 7.4 ms). So the batcher decides each step whom to ask and for
+    how many:
+    - Per request (`Record`): the share of checked positions accepted and of asks answered,
+      both weighted 0.7 per step to the past, from a prior of 80 % and one answer so that a
+      request's proposals are tried before anything is known of them; and the most tokens it
+      is asked for, 3 at first, two more after a step that accepted all, one fewer after one
+      that did not (the heuristic schedule of Hugging Face transformers' assisted generation,
+      `candidate_generator.py`, `update_candidate_strategy`, read at 9b33931).
+    - Per step size (`Curve`): the measured time between the ends of consecutive steps of
+      decoding sequences only, by rows, less the time spent in the proposer; one curve for steps
+      sent ahead and built while the step before ran, one for steps sent ahead but built while
+      no step ran (after a step waited for, or after the proposer gave nothing), one for steps
+      waited for. A step built while the one before ran is not timed when nothing is built while
+      it runs (the step after it asks for proposals): the time since the step before ended is
+      then only what was left of it, its building having been counted with that one; such tails
+      (3.7 ms where a step takes 8.4) made plain steps look cheaper than they are. The
+      proposer's time is kept apart, per token of the longest proposal it gave and by the
+      number of sequences asked. Without that split, a draft model (the proposer this was
+      measured with, left out of this change: [#77](https://github.com/Keith-CY/mlx-rt/pull/77)) reading the prompts of four
+      requests (85 ms a step) was counted as the plain step's time, which then looked so slow
+      that proposals of eight sequences always looked worth it. Its first time at a number of
+      sequences is not used either: the draft model's first call compiles its kernels (8.2 ms
+      a token, where later calls for four sequences took 6.3), and kept as the proposer's time
+      it was never measured again, nothing being asked for at that price. A time is a running mean in which
+      a new one weighs a quarter and counts as one and a half times the mean at most: with a
+      draft model at 4 clients four plain steps of thirty took 51 to 95 ms where the others
+      took 14, the plain step read 36 ms, and proposals for all four looked worth it at every
+      step. A step of proposals is weighed against a plain step of as many sequences
+      measured in the last 256 steps; without one, the step is plain, and measured. Rows not
+      measured are on the line between the nearest measured ones; beyond the last, on the
+      steeper of the lines from the one before and from a plain step, or, with nothing measured
+      beyond a plain step, as cheap as one, so that they are tried and then known. The first
+      time measured at a number of rows is not used (the first step of a shape compiles its
+      kernels), nor one older than 256 steps, 4096 for a step waited for (a moment when the
+      machine was busy with something else would otherwise keep proposals off for good;
+      measuring a step waited for again means asking for proposals that may not pay, so it is
+      kept longer).
+    - What a step that asks costs: with the chance that some proposer gives something, a step
+      waited for of the rows expected then, plus the proposer's time; with the chance that
+      none does, a plain step; and either way the restart, what a plain step built while
+      nothing ran costs more than one sent ahead: the step after one that checked proposals is
+      built so, and so is a step whose proposers gave nothing. Without the restart, and with a
+      proposer that seldom answers priced by the share of steps it answers, asking looked
+      nearly free, and a request whose prompt lookup found nothing was asked at every step.
+    - A proposer that gives nothing because it is still reading a request's tokens
+      (`Proposer::reading`: a draft model behind on a prompt) does not count as one that did
+      not answer. Before, with the draft model of [#77](https://github.com/Keith-CY/mlx-rt/pull/77), the four or so steps in which
+      it read a 1,000-token prompt took the request's share of answers from 1 to 0.1, and on a
+      text it would have copied its proposals then looked worth little.
+    - The choice (`choose`): every slot `j` of every request with the chance that it is
+      filled and it and the `j - 1` before it accepted, `answers × rate^j`; slots ranked by it
+      and taken while the expected tokens per millisecond of the step grow, if they come to
+      1.05 times the plain step's at least (the estimates are of a few steps each); and no
+      request's expected tokens per millisecond below 95 % of what the plain step gives it, so
+      a request's proposals are not expected to slow the others' tokens by more than that.
+      This is vLLM's adaptive verification (`vllm/v1/worker/gpu/spec_decode/
+      adaptive_verification.py`, read at 302223b): survival probabilities ranked over all
+      requests, the draft budget the argmax of expected accepted tokens over profiled step
+      cost. vLLM's probabilities come from the draft's confidence (a fitted estimator,
+      `acceptance_estimator.py`); here they come from what was accepted, which works for a
+      proposer without probabilities, as prompt lookup is.
+    - Back-off: a request that is passed over for 16 steps is asked again with its record as at
+      the start (if that pays, as for a new request); while those probes fail, the wait doubles,
+      to 256 steps at most, and one accepted token starts it over. Probes of one token, tried
+      first, were never asked for where a step that asks costs a restart (one token is not worth
+      it), so a request that had backed off once was never asked again. llama.cpp's n-gram pool
+      does the like (`common/speculative.cpp` at f7c9e79: five checks in a row with under a
+      quarter accepted reset it).
+    - Nothing is proposed while a prompt is read: a step with prompt tokens is the step the
+      prompt's own requests wait for, and a step of proposals would take its room.
+    - When nobody is asked, the step is sent ahead as without speculation: only a step that
+      will check proposals waits for the tokens of the one before.
+  - **What one request's speculation may cost the others**, each bounded:
+    - Rows: at most `step_tokens` more tokens in a step, each a row of every matrix product
+      and of the attention kernel. Measured below.
+    - Prompt tokens: a step with proposed tokens reads that many fewer tokens of prompts, at
+      most half of what it would have read.
+    - Steps are not sent ahead when proposals are asked for: without speculation the
+      batcher builds a decoding step on the tokens of the one before while it runs (9); a
+      proposer needs those tokens. With `adaptive` only the steps that ask wait; without it,
+      while any running request allows proposals every step waits for the last one's tokens.
+    - The proposer's own time, inside the step. Looking up tokens is microseconds.
+    - Memory: for a model with state, what the settling reads (the span's queries, keys and
+      values, the memory it started from) until the step is evaluated, or for a model that
+      keeps its state inside a span the states after each proposed token until the step's
+      tokens are read, `k` states per sequence (for Qwen3.5-9B 50 MiB each); blocks
+      for the proposed positions, at most `ceil(k / block_size)` per sequence beyond what it
+      would hold.
+    - Nobody is preempted for proposed tokens. They can take a cached block of an earlier
+      request sooner than the sequence would have, or one it would not have needed had it
+      ended first: at most `ceil(k / block_size)` blocks per sequence.
+  - **The proposer in the library.** `PromptLookup`: the longest run of the sequence's last
+    tokens (`max_ngram` down to `min_ngram`, both 3 by default) that occurs earlier in it,
+    prompt and output alike, at its latest occurrence; what followed it is proposed (vLLM's
+    choice of match; the first match and a run of one token, as in the original, propose more
+    and are right less often). The least run was 2 until 25e6cf9: on a text that counts, two
+    tokens have nearly always occurred before, and the 21 to 23 checks that the adaptive rule
+    still made there, 5 to 8 of 61 to 66 proposed tokens accepted, cost 1 to 2 % of the
+    decode rate; with 3, 4 checks and no difference measured.
+- API.
+
+  ```rust
+  pub trait Proposer: Send + 'static {
+      /// for each ask, up to `ask.most` tokens expected to follow `ask.tokens`
+      fn propose(&mut self, cx: &mut Cx<'_>, asks: &[Ask<'_>]) -> Result<Vec<Vec<u32>>>;
+      fn ended(&mut self, cx: &mut Cx<'_>, requests: &[u64]) {}   // their sequences left
+  }
+  pub struct Ask<'a> { pub request: u64, pub tokens: &'a [u32], pub prompt: usize, pub most: usize }
+  pub struct Speculation {
+      pub proposer: Box<dyn Proposer>, pub max_tokens: usize, pub step_tokens: usize,
+      pub adaptive: bool,                     // ask only where it pays; true in Speculation::new
+  }
+  pub trait BatchModel {
+      ..
+      fn settles_state(&self) -> bool { false }
+      // after forward, on the same view: state of each span after its first stay[i] tokens
+      fn settle_state(&self, cx: &mut Cx<'_>, batch: &Batch, cache: &mut CacheView<'_>, stay: &Array) -> Result<()>;
+  }
+  impl CacheView<'_> {
+      pub fn put_aside(&mut self, layer: usize, arrays: Vec<Array>);   // kept for the step
+      pub fn aside(&self, layer: usize) -> Option<&[Array]>;
+  }
+  pub struct PromptLookup { pub max_ngram: usize, pub min_ngram: usize }
+  pub struct BatcherOptions { .., pub speculation: Option<Speculation> }
+  pub struct Request { .., pub speculate: u32 }
+  pub struct Span { .., pub every: bool }     // a row of the logits per token
+  impl Batch { pub fn sample_every(&mut self, span: usize) -> Result<()>; }
+  pub struct BatchStats { .., pub verified: u64, pub proposed: u64, pub accepted: u64 }
+  ```
+
+  `examples/serve`: `--prompt-lookup on` with `--prompt-lookup-max` and `--prompt-lookup-min`
+  (vLLM's names), `--num-draft-tokens` (mlx-lm's name: the most tokens proposed for a request at
+  a step, 10 by default), `--draft-step-tokens` (the most over all requests in a step, 32),
+  `--speculation adaptive|always` (adaptive by default); a request's `num_draft_tokens` lowers
+  its own number, to 0 for none; `/v1/stats` has `verified`, `proposed_tokens` and
+  `accepted_tokens`.
+- Promised: with the option off nothing changes. With it on, a proposed token is handed out
+  only if it is the token picked at its place by the request's own sampler: a request's tokens
+  are those it gets without proposals, greedy or drawn with the same seed, wherever the model's
+  scores are the same, and on the models of the tests, whose arithmetic is exact, every token
+  is. Joins, leaves, preemption, prefix hits, packed blocks and blocks that come back from the
+  disk tier do not change that, nor requests with adapters beside requests without. No block
+  that is named, shared, cached or written to a file
+  holds a position of a token that was not accepted, and no snapshot is of a state that read
+  one. A request's proposed tokens preempt nobody, are at most `step_tokens` rows of a step,
+  and take at most half of what a step has for prompts; with `adaptive`, none while a prompt
+  is read, and a step that asks for none is sent ahead as without speculation.
+  Not promised: the same text from a real model. The scores of a step with proposed tokens are
+  rounded otherwise than those of a step without: it has more rows (milestone 9's own
+  reservation for a step with more sequences), and a layer with a state per sequence reads the
+  span as a piece of several tokens, as it reads a prompt, where a plain step reads one. Where
+  the model's two best tokens are that close, the other one can be picked, and the text goes
+  on from it: in bfloat16 the scores come in steps (0.125 at their usual size), and free text
+  meets such a place within a few hundred tokens (see Done). Nor is it promised that
+  speculation is faster, for the request or for the others: `adaptive` asks for proposals
+  where the measured costs and the record of what was accepted expect them to pay and no
+  request's expected rate to fall below 95 % of the plain step's, and expectations can be
+  wrong for a step (a probe, a request whose text changes from copying to writing, a cost
+  measured when the machine was busier); see Done for what was measured. Nor that a proposer
+  is asked at every step; nor a share of the step's proposed tokens beyond taking turns.
+- Left out.
+  - A draft model as the proposer (`Draft<M>`: a second `BatchModel` on the batcher's worker
+    with a paged cache of its own; the server's `--draft-model`). It was written and measured
+    with this design (Done) and is left out of this change, in [#77](https://github.com/Keith-CY/mlx-rt/pull/77): under the adaptive
+    rule it gained nothing measured, and switched on it lengthened the other clients' time per
+    token at the 95th percentile. So is `examples/qwen35`'s reading of checkpoints whose output
+    layer is their embedding table (`tie_word_embeddings`, the smaller Qwen3.5 checkpoints),
+    which only the draft model used.
+  - A prediction head. The layout is public: `mlx-community/Qwen3.5-9B-MTP-4bit` (222dfd2)
+    is the head of the 9B checkpoint alone, 31 arrays: a linear layer over the concatenated
+    token embedding and hidden state, each normed, one full-attention decoder layer, a final
+    norm, the model's own embedding table and output layer; mlx-vlm runs it and proposes 2
+    tokens with it. mlx-lm drops the `mtp.*` arrays and has no reference for it. A head reads
+    the model's hidden state at the last accepted token, which `BatchModel::forward` does not
+    hand out (it returns logits), and keeps a KV cache of its own that follows the accepted
+    tokens. So it needs one more thing of the interface (the hidden states at the sampled rows,
+    given to the proposer) and a reference to check the head against (mlx-vlm's, which the
+    Gemma 4 example already uses for its vision tower). Not done in this milestone.
+  - The rejection rule for sampled output (accepting by probabilities): it would accept more
+    of a draft model's tokens at a temperature, and give tokens that depend on the proposer.
+  - A draft model on another worker. The trait allows it (a proposer may ask whoever it
+    likes), but a step would wait for the other worker; a proposer that answers from what
+    another worker finished earlier, late by a step, is the form that would not block.
+  - Proposers chained (look up first, draft where nothing is found), a draft that stops where
+    its own probability is low (llama.cpp's `p-min`), probabilities of acceptance from the
+    draft's own confidence (vLLM's estimator) in place of the record of what was accepted.
+  - A step with proposals sent ahead: the proposer would have to answer for a token not yet
+    known (a draft model could, from its own guess of it; prompt lookup cannot).
+  - Speculation with a `LogitsHook`: a hook sees every token before the next is picked.
+- Tests. `tests/speculative.rs`, on small models with exact arithmetic (attention through the
+  paged kernel and through gathered blocks; a state per sequence, kept inside a span or not):
+  the tokens with proposals are those without, for proposers that are always right, always
+  wrong and wrong at random places, alone and beside other requests, across block ends, with
+  packed blocks, with a prefix resumed in memory and from the disk tier, with requests
+  cancelled in the middle, greedy and drawn; the bound per step, nobody preempted, half a step
+  left to prompts. A model with a state that it settles runs every one of those tests too. Adaptive speculation: proposals always accepted go on and grow,
+  proposals never accepted stop but for probes; the choice, the back-off and the curves alone
+  in `serve/adapt.rs`. `examples/qwen35/tests/batch.rs`: on the repository's small Qwen3.5 in
+  float32, proposals of a known answer with one token wrong at a moving place give the tokens
+  of the model alone, and a later prompt resumes at the snapshot of a block end reached by
+  them. With adapters: `tests/lora_batcher.rs`, requests with three adapters and with none in
+  one batcher, proposals always right, always wrong and cut and wrong at moving places, get the
+  tokens of the same requests without proposals, and the blocks that accepted proposals filled
+  are found again by the same adapter and by no other; `examples/qwen35/tests/adapters.rs`,
+  the small Qwen3.5 in float32 with its LoRA and DoRA adapters and none, on the same prompts
+  in one batcher, the same with the three proposers. `examples/serve/tests/serve.rs`: the
+  server with prompt lookup answers as without it, on its small checkpoint, adaptive and
+  always.
+- Done. As sketched; the numbers are in
+  [bench.md](bench.md#speculative-decoding-prompt-lookup-and-a-draft-model). The draft model's
+  numbers below were measured with the draft-model proposer, which is left out of this change
+  ([#77](https://github.com/Keith-CY/mlx-rt/pull/77)); they are kept as measured. The first version
+  (ab3ded7), which asked for proposals at every step: Apple M3 Ultra 256 GB, Qwen3.5 9B in
+  4-bit weights, one stream and 4 and 8 clients, without proposals, with prompt lookup (10
+  tokens) and with Qwen3.5 0.8B as the draft model (3 tokens), two rounds that agree to 1 %.
+  - **Where the output repeats the input, prompt lookup is 3.3 times as fast.** A text of 384
+    tokens to repeat: 389 and 392 tok/s against 118.5 and 117.0; every one of the 1154
+    proposed tokens accepted, 11 tokens from each of 119 steps.
+  - **Everywhere else it is slower, by half on the benchmark's own text.** The counting
+    answers of workload 1: 56.4 tok/s against 117.4. Their last two tokens have nearly always
+    occurred before, and what followed them then is not what follows now: 746 steps read
+    proposed tokens, 7 each on average, and 105 of the 5250 were accepted. A story: 96.6 and 97.1 tok/s
+    against 119.4 and 118.3, with 72 steps of 1276 reading proposed tokens and 4 accepted.
+    Two costs show: a step that reads 7 to 10 proposed tokens takes 23 to 27 ms where a
+    plain one takes 8.4 (16 to 18 ms with 3), and a step of a request that allows proposals
+    is not sent ahead, 9.6 ms without any proposed token.
+  - **The draft model: 1.1 and 1.2 times where it is nearly always right, 0.6 where it is
+    not.** Counting, 89 % of its tokens accepted: 131.4 and 129.8 tok/s against 117.4 and
+    117.5. The text to repeat, all accepted: 144.0 and 144.5 against 118.5 and 117.0. A story,
+    35 % accepted: 74.3 and 74.9 against 119.4 and 118.3. A step with 3 proposed tokens and the
+    draft model's three passes takes 27 to 28 ms: it pays from 2.3 accepted tokens of 3.
+  - **The other requests pay.** 4 clients: 137.5 and 138.1 tok/s without proposals, 136.4 and
+    137.4 with the draft model, 55.8 and 56.3 with prompt lookup. 8 clients: 177.5 and 177.9,
+    147.5 and 149.7 (time per output token 24 ms against 15.7), 63.7 and 66.7 (90 to 96 ms
+    against 15.7). With prompt lookup 2 to 3 % of 53,000 proposed tokens were accepted there:
+    every step read 20 rows of them on average for nothing. Peak footprint at 8 clients: 8.1
+    GiB, 10.0 with the draft model, 10.7 with prompt lookup.
+  - **The text is not always the same.** Every token given out is one the model picked, but
+    the five stories of 256 tokens differ from those without proposals in both rounds, with
+    either proposer, from some character between the 26th and the 707th of about 1170; the
+    five texts to repeat are equal, and each server gives its own answers again in the second
+    round. Of the gate's three answers of 32 tokens, prompt lookup gives the three of the
+    server without proposals and the draft model two: the poem parts at its 7th token, where
+    mlx-lm's own scores of the two tokens are one step of bfloat16 apart; so are they, or equal,
+    at the four places in the stories where they could be read. A step
+    with proposed tokens rounds its scores otherwise, and after the first such step the
+    sequence's state carries that on.
+  - What that left: the mechanism held, and paid where proposals were right. With those
+    defaults a server was slower on everything but copying, for every client. What the second
+    version changed for it: a step with proposed tokens that costs what its rows cost (the
+    settling), and proposals asked for only where they are expected to pay (`adaptive`).
+  The second version (25e6cf9; main at 0c45583 in the same rounds, two rounds, the second in
+  the reverse order):
+  - **The step costs what its rows cost, which is more than was aimed at.** One sequence with
+    1, 2 and 4 proposed tokens: 1.24, 1.45 and 1.62 times a plain step (the aim was 1.3 with up
+    to 4); eight sequences with 1 to 4 each: 1.67 to 5.05 times, where a plain step of 16
+    sequences is itself 1.62 times one of 8. Against a plain step of as many rows it is within
+    4 %.
+  - **Off is main**, to 1.1 % in every line of both rounds, with the same answers.
+  - **Prompt lookup: 3.5 and 2.9 times on the text to repeat** (409 and 336 tok/s against 117),
+    and off's rates elsewhere: the story 117.9 and 116.5 tok/s against 118.1 and 118.4, 4 and
+    8 clients to 0.5 %, the other clients beside one that repeats a text unchanged. Counting
+    was 0.9 and 1.9 % slower with runs of 2 tokens; with runs of 3, the default since
+    (e823ed2, two more rounds), it is 0.5 and 0.6 % under off and the text to repeat comes at
+    434 tok/s, 3.7 times.
+  - **On a machine busy with other work the gain can go missing.** In one round run beside
+    other load prompt lookup repeated the text at off's rate: 78 tokens proposed, all accepted,
+    and no more asked for. A checked step's time is measured only when proposals are asked for,
+    a plain step's at every step; one measured while the machine was slow stays for up to 4096
+    steps beside a plain step's time that recovered. Never slower than off in any round. Not
+    fixed: a checked step measured as a multiple of the plain step of its moment.
+  - **The draft model is not asked.** Its rates are off's in every line; the other clients'
+    time per token at the 95th percentile is up to 3 ms longer where it reads a new request's
+    prompt. Asked at every step it reaches 133 and 141 tok/s on the two texts it predicts
+    (117 without) and 79 on the story (118): the rule weighs a new request at 80 % accepted,
+    where by its measured costs three passes of this draft model do not pay, and so never
+    learns that a text is predicted. Not done: weighing a request's first proposals at the best case, and counting
+    what a draft model must read before it proposes. So the draft model is left out of this
+    change ([#77](https://github.com/Keith-CY/mlx-rt/pull/77)).
+  - **The text**: with either proposer workload 6's stories are those without in both rounds,
+    nothing having been checked while they were written. In the gate, started on a new server,
+    one story of five with the draft model had proposals checked and parts from the server's
+    own. The reservation stands.
+  - **After main's adapters were merged in (14894d8), against main at b6f7361**, three rounds:
+    prompt lookup repeats the text at 380.6 and 436.0 tok/s against 117.3 (3.2 and 3.7 times;
+    306.1 in a round built for macOS 14.0); on single streams it is 0.3 to 0.7 % under off on
+    counting and up to 0.4 % on the story in every round, at 4 and 8 clients off's rate or
+    more. Off is main to 0.5 % on every line but workload 9 at 2 clients, where the branch,
+    off or with prompt lookup, sometimes settles for the rest of a pass into a third rate of
+    the repeating client (79 to 80 tok/s, where main alternates 76 and 97): 9 passes of 14
+    across the rounds measured, main none of 8. The steps planned and their memory are main's;
+    the cause was in the Qwen3.5 example (next point).
+  - **Off against main in workload 9, found and fixed (2b78eb2).** Splitting the gated delta
+    layer for checked spans had `mix` reshape the qkv projection to `[batch, length, -1]`, which
+    MLX never finds equal to the array's own shape: a reshape node in every gated delta layer
+    that main's graph does not have. It changes no value, but made the step that ends both
+    prompts of a run of workload 9 take 330 ms against main's 333, at the edge (328 ms) where
+    the prompt chunk size the batcher learns from that step rounds to 384 tokens rather than
+    256; from there the next runs read their prompts in other pieces, the third rate. Shown
+    with a step trace and two mixed builds (the branch's library with main's example is main,
+    main with the split is off; bench.md). With the width written out the step takes 333.5 ms
+    and every step of the workload is main's. Two rounds after it, off is main to 0.5 % on
+    every line, workload 9 run for run; prompt lookup repeats the text at 371.3 and 319.9
+    tok/s (3.2 and 2.7 times, medians of 3), on single streams 0.5 to 0.7 % under off in one
+    round and above it in the other. The sensitivity itself, a chunk size learned from the
+    clock that turns a 1 % change of one step's time into another way of reading the next
+    prompts, is main's and stays as it is.
+
+**9d. Adapters (LoRA, DoRA) chosen per request.**
+
+- Goals. One set of weights in memory, and requests that each use a different low-rank
+  adapter, or none, in the same step of the batcher: a server of many fine-tunes of one model
+  at the memory of one. Nothing is merged into the weights (a merged copy is a second model
+  in memory, where an adapter is tens to hundreds of MiB), and there is no forward pass per
+  adapter (which would undo the batching of this milestone).
+  Training, merging and converting adapters are not here: `mlx_lm.lora`, `mlx_lm.fuse` and
+  PEFT do them, and a fused checkpoint loads like any other.
+
+- How others do it (sources read for this section: mlx-lm 0.32.2, `mlx_lm/tuner/lora.py`,
+  `dora.py`, `utils.py`, and the same files on `main` at 3c5fda5; PEFT 0.22.0,
+  `src/peft/tuners/lora/`; vLLM 0.35.0 at 4cc0dd4, `vllm/lora/` and
+  `vllm/v1/core/kv_cache_utils.py`; the papers of S-LoRA, Sheng et al., arXiv:2311.03285, and
+  Punica, Chen et al., arXiv:2310.18547; and the adapter files of public repositories on
+  Hugging Face, by their headers):
+
+  | | Where adapters are | A batch with several | Ranks | Prefix cache | DoRA |
+  |---|---|---|---|---|---|
+  | mlx-lm | `LoRALinear` wraps a layer: `linear(x) + scale * (x @ lora_a) @ lora_b`; `load_adapters` converts the model's layers and loads the file | No: the adapter is part of the model object | Any, one per file | Per model object | `DoRALinear`: the output times `m / norm(W + scale * (lora_a @ lora_b)^T)` per output |
+  | vLLM | `--lora-modules name=path`; each adapter is a model id of `/v1/models` with the base as `parent`; loading at run time behind a switch | Every adapted layer holds a stack of the loaded adapters' matrices, padded to `--max-lora-rank`, the scale folded into B; a kernel gets an index per token, -1 for none; a batch without adapters skips it | Padded to the largest | The adapter's name and path are extra keys of every block's hash | No |
+  | S-LoRA | Adapters in main memory, paged into GPU memory with the KV blocks ("unified paging") | Kernels that gather each row's matrices by index (MBGMM, MBGMV) without padding; reports padding and batched matrix products as slower | Different ranks without padding | Not described | No |
+  | Punica | – | SGMV: rows grouped in segments by adapter, one shrink and one expand per segment | One rank in its measurements (16) | Not described | No |
+
+  mlx-lm's files: `adapters.safetensors` with `<layer>.lora_a` of `[inputs, rank]`,
+  `<layer>.lora_b` of `[rank, outputs]` and for DoRA `<layer>.m` of `[outputs]`, named by the
+  layer's path in the model; `adapter_config.json` with `fine_tune_type` (`lora`, `dora` or
+  `full`), `num_layers` and `lora_parameters` (`rank`, `scale`, `dropout`, optional `keys`).
+  The scale multiplies the product as it is; there is no alpha. PEFT's:
+  `adapter_model.safetensors` with `base_model.model.<layer>.lora_A.weight` of
+  `[rank, inputs]`, `lora_B.weight` of `[outputs, rank]` and `lora_magnitude_vector`; the
+  scale is `lora_alpha / r`, or `lora_alpha / sqrt(r)` with `use_rslora`; `alpha_pattern`
+  overrides it per layer; layers are named as `transformers` names them, which for a model
+  converted to MLX's format can differ from the checkpoint's names by a prefix.
+
+- Sketch (`mlx_rt::lora`).
+
+  ```rust
+  pub struct AdapterSet;                     // the adapters loaded beside one model; Clone, on the model's thread
+  impl AdapterSet {
+      pub fn new() -> AdapterSet;
+      pub fn linear(&self, path: &str, base: Linear) -> Result<AdaptedLinear>; // a layer that can be adapted
+      pub fn insert(&self, adapter: Adapter) -> Result<AdapterRef>;            // checked against the layers
+      pub fn remove(&self, adapter: AdapterRef) -> Result<bool>;               // when nothing uses it any more
+      pub fn rows(&self, ids: &[Option<u32>]) -> Result<AdapterRows>;          // the adapter of each row of a pass
+      pub fn bytes(&self) -> usize;
+  }
+  impl Adapter {
+      pub fn from_dir(dir) -> Result<Adapter>;        // mlx-lm's layout or PEFT's, by the file that is there
+      pub fn lora(self, layer, lora_a, lora_b, scale) -> Result<Adapter>;      // or built from arrays
+      pub fn dora(self, layer, lora_a, lora_b, m, scale) -> Result<Adapter>;
+      pub fn rename(self, path: impl Fn(&str) -> String) -> Result<Adapter>;   // PEFT's names to the model's
+  }
+  impl AdaptedLinear {
+      pub fn forward(&self, x: &Array, rows: &AdapterRows) -> Result<Array>;   // x: [rows, ..., inputs]
+  }
+  pub struct Request { /* ... */ pub adapter: Option<AdapterRef> }             // serve
+  impl Batch { pub fn token_adapters(&self) -> Vec<Option<u32>>; pub fn has_adapters(&self) -> bool; }
+  ```
+
+  A model is written with `AdaptedLinear` where it had `Linear`, each made by
+  `AdapterSet::linear` under its path in the checkpoint, which is the name adapters know it
+  by. Its batched forward pass asks the set for the rows of the step (`token_adapters`: the
+  adapter of every flat token, from the spans of the batch) and hands them to every layer.
+  The library knows no architecture here either: which layers can be adapted is what the
+  model wraps.
+
+  - *The computation.* For the rows of a pass, `y = x W^T` is one product over all rows, as
+    without adapters. The rows that name an adapter with matrices for the layer get
+    `scale * (x A) B` added, computed for those rows only, one of two ways chosen for each
+    adapter in every pass by its number of rows (a step's rows are the same for every layer,
+    so the plan is made once per distinct list of rows and kept):
+    - *Few rows, as vectors.* The rows of an adapter with at most 64 rows in the pass
+      (`AdapterSet::set_vector_rows`), each of one position, as a decoding step has them, are
+      each multiplied by their adapter's matrices as vectors, in the order of the pass, the
+      rows of all such adapters of one element type in the same two products: MLX's
+      `gather_mm` with an unsorted index per row, which takes its gathered matrix-vector
+      kernels (`gemv_gather` over `A` laid `[rank, inputs]`, `gemv_t_gather` over `B` as it
+      is). That is S-LoRA's gathered matrix-vector products with MLX's own kernels, and it
+      costs about what one adapter's two products cost, however many adapters the rows use.
+    - *More rows, together.* The rows of an adapter with more (a prompt's piece), and the rows
+      of the one adapter of all the rows of a pass, are multiplied by two plain `matmul`s by
+      its matrices, as Punica's segments, and so are sequences of several positions
+      (`[sequences, length, inputs]`, as Qwen3.5's gated delta layers take the spans of a step).
+      Where the two ways cross depends on how many adapters share the products: over Qwen3.5
+      9B's layers (216 of 4096 inputs, 32 of 12288), products per row cost less than two
+      adapters' own products up to 32 rows each and more from 64, and less than eight adapters'
+      own up to 64 rows each ([`chain_rows.txt`](bench/adapters/chain_rows.txt)). In the server,
+      eight prompts read at once on eight adapters, about 40 rows each a step, reached their
+      first token in 9.85 s with a limit of 64 and 11.17 s with 32. One pair of gathered products
+      for the sequences of all the adapters (MLX's `gather_mm` with an index per sequence) was
+      tried for the gated delta layers and was slower than a pair per adapter (10.06 s against
+      9.33 with two adapters).
+    - *Not the sorted gather.* MLX's `gather_mm` with sorted indices (milestone 8f's), which
+      this change used at first for every pass with two adapters or more, goes to
+      `gather_mm_rhs` for a decoding step's rows: one threadgroup for each tile of 16 rows by
+      64 outputs, walking all the inputs. A shrink to a rank of 8 to 64 is one tile wide, so
+      the product takes that walk's time whatever the number of adapters, 7 to 19 times one
+      adapter's plain products, and a step of two adapters or more cost 7 times a plain step.
+      For a prompt's rows it was slower than a plain product per adapter in every case
+      measured. `segmented_mm` of 8f does not fit either: it multiplies every row by every
+      segment's matrix and adds, which for an adapter per row is the work of all adapters on
+      all rows.
+  - *Rows without an adapter are bit-identical.* When the adapted rows of a pass are all
+    vectors of one element type and the rows without an adapter are no more than the limit,
+    those go along with the vectors (with the matrices of one of the step's adapters), and a
+    compiled `where` gives them the base output as it was computed; otherwise the adapted rows
+    are taken out and written over the base output by `scatter`. Either way a row without an
+    adapter keeps the bits of the base product. A step in which no request has an adapter does
+    not ask for rows at all (`has_adapters`), and every layer is then `Linear` by the same
+    operations: a model with adapters loaded and unused builds the graph of a model without.
+    What remains is that the base product of a mixed step has other rows in it, as in any
+    batch (the promise of 9 about rounding).
+  - *Different ranks: one buffer, read through windows; not padded, not grouped.* The adapters
+    of one element type (DoRA apart from LoRA) are kept in one buffer per matrix and layer,
+    `[rows, inputs]` for the `A`s and `[rows, outputs]` for the `B`s, each adapter's `rank`
+    rows after another's, by rank from the smallest. The products as vectors read a view of
+    the buffers (`as_strided`, no copy) with a window as high as the largest rank among the
+    pass's adapters starting at every row, each row indexed by the first row of its adapter.
+    The rows of a window past an adapter's rank are the next adapter's; a `where` between the
+    two products sets their part of `x A` to zero. Sorted by rank, a window of the largest rank
+    of some adapters started at any of them stays within the buffer. So ranks mixed in a step
+    are one pair of products, and nothing is padded: padding to the largest rank, as vLLM
+    does, makes every adapter cost what the largest costs in memory (with ranks 8 and 64, 8
+    times the small one's), and a stack per rank, as this change had at first, costs a pair of
+    products and a scatter per rank in a step. Since a window reads another adapter's
+    matrices, matrices with values that are not finite are refused (`0 * inf` would not leave
+    them out).
+  - *Quantized bases.* The base product is the packed layer's own (`quantized_matmul`); the
+    adapter's matrices stay in the element type of their file (float32 as mlx-lm and PEFT
+    write them), the low-rank part is computed in it and cast to the type of `x`, as
+    `LoRALinear` does over `QuantizedLinear`. Nothing is unpacked for LoRA.
+  - *DoRA: done.* mlx-lm's `DoRALinear` scales the whole output per feature by
+    `m / norm(W + scale * (A B)^T)`. The norm does not depend on `x`, so it is computed once
+    when the adapter is inserted (the one place a packed base is unpacked, one layer at a
+    time, and dropped), and kept as a gain of `[outputs]` in float32 per adapter. A DoRA row
+    is `(x W^T + low rank) * gain + bias`. mlx-lm computes the norm in every pass, in the
+    type of the weights; the difference is within the tolerance of the tests.
+  - *Memory.* An adapter holds `rank * (inputs + outputs)` elements per layer it changes, in
+    its file's element type, a scale, and for DoRA a float32 per output. The buffers are
+    contiguous, so inserting or removing an adapter rebuilds those of its element type in the
+    layers it changes (a copy of those adapters, once). `AdapterSet::bytes` and
+    `bytes_of` report it; an engine counts it with the weights (`BatchModel::weight_bytes`).
+  - *Loading and unloading while requests run.* A set belongs to the model's thread.
+    `insert` and `remove` are called from a job on the batcher's worker, which runs between
+    two steps; no step sees a half-built stack. An `AdapterRef` is what crosses threads, and
+    it keeps its adapter: `remove` takes the caller's reference and unloads at once if no
+    request holds another, and otherwise marks the adapter, which goes when the last request
+    with it is gone (the set looks at the next step that asks for rows). New requests cannot
+    name a removed adapter because nothing can hand them its reference.
+  - *The KV cache and prefix hashes.* Keys and values computed under an adapter are not those
+    of the base model. An adapter has a key: a 128-bit hash of the bytes of its file, of the
+    names of its layers, their scales and whether it is DoRA. The batcher hashes the
+    request's adapter key into the name of each of its blocks, beside the model's
+    fingerprint and the salt, and a block's name has its parent's in it: every block and
+    snapshot of the request, in memory and in the disk tier, belongs to that adapter. A
+    request without an adapter hashes nothing more than before: the names of existing caches
+    on disk do not change. The key is of the contents, not of a name or of the adapter's
+    number in its set: the same file loaded twice, or in a later process, has the same key
+    and finds its blocks, and another file loaded later under the same name does not. An
+    adapter built from arrays (`Adapter::new`) is named by the key its caller gives it.
+  - *Whose adapter.* The numbers of loaded adapters come from one sequence for the process,
+    so a reference to an adapter of another model's set is no adapter of this one: the set
+    refuses it (`adapter ... is not loaded`) where a number per set would have run the
+    request with another adapter under the first one's key. The step fails, as a step whose
+    model fails does; handing a batcher the references of its own model's set is the
+    engine's part.
+
+- Promised. A row without an adapter gets from an `AdaptedLinear` the bits `Linear` gives
+  the same batch. A row with an adapter gets what it gets alone with that adapter, up to the
+  rounding of products whose kernel depends on the number of rows, as 9 promises for
+  batching. A prefix is found only by requests with the same adapter (by content), salt and
+  model. An adapter in use is not unloaded. What does not fit is an error that names the
+  array: a layer the model does not have (with the nearest path it does have), shapes that
+  are not the layer's, elements that are not floating-point numbers of 16 or 32 bits, one
+  matrix without the other, magnitudes without DoRA and the reverse, a rank other than the
+  configuration's, PEFT options that are not read, matrices with values that are not finite.
+- Not promised. That an adapted model's answers are mlx-lm's to the bit (the DoRA gain is
+  computed once and in float32; products are gathered, row by row or together by the number
+  of rows). Any bound on the time to load an adapter: the buffers of its element type are
+  rebuilt. That 64 rows is where the two ways cross on other machines: it is measured on the
+  M3 Ultra only, and `AdapterSet::set_vector_rows` sets it.
+- Left out, with the reason:
+  - Adapters for embeddings (`LoRAEmbedding`, PEFT's `lora_embedding_A`), for stacks of
+    experts (`LoRASwitchLinear`) and for convolutions; PEFT's `modules_to_save`, trained
+    biases, `fan_in_fan_out`, and patterns that are regular expressions. Their files are
+    refused by name. The first two are a gather of another shape each; the two public
+    adapters in mlx-lm's layout found for Qwen3.5 9B have none of them.
+  - `fine_tune_type: full` files: whole weights, not an adapter.
+  - Casting adapters to the model's type (bfloat16) at load: half the memory, and other
+    answers than mlx-lm's; a caller can cast the arrays before `Adapter::lora`.
+  - Adapters in the memory budget of the batcher as a pool of their own, and paging them
+    with the KV blocks as S-LoRA does: they are counted with the weights. With hundreds of
+    adapters loaded that will matter.
+  - Loading and unloading over HTTP in `examples/serve` (vLLM's `/v1/load_lora_adapter`):
+    the library does it; the example takes its adapters at start.
+- Tests. `crates/mlx-rt/tests/lora.rs`, against arrays mlx-lm 0.32.2 computed
+  (`tools/make_reference.py lora`): one adapter for every row is `LoRALinear` and `DoRALinear`
+  over plain weights, weights in 4 bits and in 8, with float32 and bfloat16 inputs, flat and
+  with a sequence axis (within 5e-5 of the largest value in float32, 2e-2 in bfloat16); a
+  batch whose rows use six adapters of three ranks, LoRA and DoRA, and none, is mlx-lm's
+  layer of each row's adapter and each row as it comes out alone, and its rows without an
+  adapter are the bits of `Linear`, with every row as vectors, none, and the one-row adapters
+  as vectors, the three against each other too; a pass of decoding rows on adapters of two
+  ranks and on none, beside a prompt's piece of 80 rows on one adapter, against plain
+  products row by row, in float32 and bfloat16, by the default and both other ways; adapters
+  removed while references to them remain, and after; a directory as mlx-lm's trainer writes
+  it and the same adapter as PEFT lays it out, against mlx-lm's `load_adapters`; every error
+  above, by its text; the number of another set's adapter, refused. `tests/lora_batcher.rs`, on a model whose answer says which adapter a
+  row had: twelve requests with four adapters joining and leaving share the steps and get
+  their own answers; a prefix is found by a request with its adapter and by no other, with
+  none, or with another salt; blocks written to the disk tier under an adapter are found by
+  a later batcher's adapter of the same values (another object, another number) and not by
+  an adapter of other values, by none, or by another; adapters loaded and unloaded between
+  the steps of running requests. `examples/qwen35/tests/adapters.rs`, on the small Qwen3.5 model: requests with a
+  LoRA adapter on every linear layer, with a DoRA adapter, and with none, decoded together by
+  the batcher, get the tokens and the scores mlx-lm's model gets with each adapter loaded
+  (`tools/adapter_reference.py`; within 1e-4 in float32, 5e-2 in bfloat16, as the tests of
+  9 allow), and a model with adapters loaded and unused gives the bits of one without.
+  `examples/serve/tests/serve.rs`: adapters as models of `/v1/models` beside the base model
+  named by `--served-model-name`, chosen by `model`, alone and at once, the prefix cache per
+  adapter, `/tokenize` the same with an adapter's name, 404 for a name that is neither, and an
+  adapter by the base model's name refused at the start.
+- Done. As sketched; the numbers are in
+  [bench.md](bench.md#adapters-chosen-per-request-workload-7), Apple M3 Ultra 256 GB, Qwen3.5 9B
+  in 4-bit weights, eight random adapters on all 248 linear layers, main's server and this
+  change's first version (every pass of two adapters or more by the sorted gather, 4ae400b) run
+  beside this one in the same rounds. The products as vectors: three rounds, the first at a5879a2
+  beside main at f4cce45, the others at 474dc8e (main at 0c45583 merged in) beside that main.
+  - **Loaded and unused, or none: main's speed.** At 8 clients main, this server without
+    adapters and with eight of rank 16 loaded and none asked for get 177.2 to 177.9 tok/s beside
+    main at f4cce45 (three rounds at d3dc608, one at a5879a2) and 174.7 to 176.9 beside main at
+    0c45583 (two quiet rounds at 474dc8e), main within 0.03 ms per output token of the branch
+    at the median in each but one (0.09, main's the same as the server with unused adapters).
+    One stream decodes at 115.4 to 118.0 tok/s on main and 116.1 to 118.1 on this server over
+    those rounds. Two more rounds at 474dc8e ran beside other work on the machine and are in
+    bench.md: level where all three servers shared the load. The pool, the budget held and
+    MLX's peak are main's; unused adapters add their arrays and nothing else.
+  - **One adapter for all the rows of a step: 1.40 to 1.45 times the time per output token** at
+    8 clients (22.18 ms against 15.70 at rank 16 in round 1, 22.41 against 16.00 in round 2),
+    where the first version takes 1.56 to 1.61 and mlx-lm 1.58: the same two products a layer,
+    with `A` read through a transposed view and the scale, cast and sum compiled into one kernel.
+  - **Two adapters or more in a step: what one costs, or less, in each of three rounds.** With
+    two or eight adapters, 0.86 to 0.92 times one adapter's time per output token at ranks 8 and
+    16, 0.92 to 0.93 (two) and 1.08 to 1.10 (eight) at rank 64, 1.10 to 1.13 for eight adapters
+    of three ranks: 1.22 to 1.63 times the base model, where the sorted gather took 4.2 to 4.6
+    times one adapter on one rank and 12.2 to 12.4 times on three. 8 clients on eight adapters
+    of rank 16 get 137 to 140 tok/s together against 54.5. With prompts read in the same steps
+    (8 clients starting half a second apart), eight adapters decode at one adapter's cost (24.7
+    to 25.4 ms per output token at the median against 26.0 to 26.2 on one; the sorted gather
+    121.8 to 122.0), and each prompt reaches its first token sooner (6.3 to 6.5 s against 9.7).
+  - **Prompts: as before or sooner, but on eight adapters of rank 64.** Eight prompts read at
+    once reach their first token at most 1.3% later than on the first version with two or eight
+    adapters of rank 8 or 16 (3 to 4% sooner at rank 16 at the merged head), and in half the
+    time on eight of three ranks (10.4 to 10.8 s against 21.5 to 22.1). On eight adapters of
+    rank 64 they are 5% later in rounds 2 and 3 (10.33 s against 9.83) and 8% in round 1; on
+    two of rank 64 level in rounds 2 and 3 (9.67 to 9.68 s against 9.70) and 4% later in round
+    1. The limit of 64 rows was chosen from measurements at rank 16; the chain at rank 64 puts
+    the rows worth reading as vectors near 32 an adapter. A limit by rank is not in.
+  - **Memory: the arrays.** MLX holds 82.3 to 82.5, 165.1 and 660.4 to 660.6 MiB per adapter
+    of rank 8, 16 and 64 (10.3 MiB a unit of rank for this model in float32), and the process's
+    footprint 1.13 times that. Before MLX's cache was emptied after loading, eight adapters of rank 16 left
+    the footprint 5.1 GiB over a server without them. The buffers of every rank hold the same
+    arrays as the stacks per rank did: the peak footprint in workload 7 is the first version's
+    within 0.15 GiB in every run but one (eight adapters of rank 8: 8.75 GiB against 8.39).
+  - **The gate** (run on the first version, at d3dc608). A public adapter trained with mlx-lm for this checkpoint
+    (`jjjhenriksen/Qwen3.5-9B-MLX-research-qa-lora-experimental` at e674eed: rank 16, the last
+    block's seven layers) and a random LoRA adapter on every layer give mlx-lm's greedy answers
+    with the same adapter in all three prompts of the gate; a random DoRA adapter in two, and in
+    the third from a token where mlx-lm's two best scores are equal. The model without the
+    adapter answers otherwise in two or three of the prompts for each. Run again at 474dc8e:
+    the public adapter in all three; the random LoRA and a random DoRA adapter in two each, the
+    third parting at a token where the two scores are equal in mlx-lm's own output (for the
+    LoRA adapter that answer was mlx-lm's at d3dc608: one adapter's products round otherwise
+    now). All pass under milestone 4's rule, in both runs.
 
 
 ### 10. Shipping form
