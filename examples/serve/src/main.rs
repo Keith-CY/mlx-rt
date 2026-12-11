@@ -92,8 +92,9 @@
 //! `--name` (or `--served-model-name`) is the id `/v1/models` lists and responses carry. With
 //! `--api-key`, every endpoint but `/health` answers 401 unless the request has `Authorization:
 //! Bearer <key>`. A line on standard error says when the server listens (`mlx-rt-serve: <name> on
-//! http://<host>:<port> ...`): the model is loaded by then. SIGTERM and SIGINT end the process with
-//! status 0; requests that are running are cut off.
+//! http://<host>:<port> ...`): the model is loaded by then. With `--port 0` the system picks a free
+//! port, and the line says which. SIGTERM and SIGINT end the process with status 0; requests that
+//! are running are cut off.
 //!
 //! Adapters (LoRA and DoRA; Qwen3.5): `--lora-modules name=directory`, with as many pairs as there
 //! are adapters (the flag may also be repeated), loads each directory beside the weights
@@ -566,6 +567,8 @@ fn run() -> Result<(), Failure> {
         adapters,
     });
     let server = Server::http((options.host.as_str(), options.port)).map_err(|e| format!("listening: {e}"))?;
+    // the port listened on: the one the system picked for `--port 0`
+    let port = server.server_addr().to_ip().map_or(options.port, |address| address.port());
     let shown = |bytes: Option<usize>| bytes.map_or("off".to_string(), |b| format!("{:.1} GiB", b as f64 / GIB));
     for adapter in &state.adapters {
         eprintln!(
@@ -579,7 +582,7 @@ fn run() -> Result<(), Failure> {
         "mlx-rt-serve: {} on http://{}:{} (memory budget {}, prefix cache {}, MLX's cache {}{})",
         state.name,
         options.host,
-        options.port,
+        port,
         shown(options.memory_budget),
         shown(options.prefix_cache),
         match options.mlx_cache_steps {
