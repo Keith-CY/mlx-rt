@@ -2136,19 +2136,48 @@ arguments, and writing files to memory and as `.npz`.
     the group's picked tokens and the proposals (misses counted with a cumulative sum, no
     reading of the tokens), so that the number is known only on the GPU, in the step's one
     evaluation. Qwen3.5's gated delta layers keep what they need for it
-    (`CacheView::put_aside`: queries, keys, values, decay and step size of the spans, the
-    memory they started from, the convolution's input) and run the recurrence of those spans
-    once more from the start with every position after the last that stays left out: a decay
-    of one and a step size of zero leave the memory as it was, bit for bit, so that one
-    kernel launch gives the state at a different place in each span; the convolution's state
-    is three rows of its input, taken where the stay ends. The first version (ab3ded7) asked
-    for the state after every token of the span (`Span::keep`), ran the recurrence in one part
-    per token for it, and wrote back the one after the last accepted token in a second
-    evaluation after the tokens were read; a model that only keeps its state inside a span
+    (`CacheView::put_aside`: queries, keys, values, decay and step size of the spans with
+    proposed tokens, the memory they started from, the convolution's input; and the state of
+    the step's other spans) and run the recurrence of those spans once more from the start
+    with every position after the last that stays left out: a decay of one and a step size of
+    zero leave the memory as it was, bit for bit, so that one kernel launch gives the state at
+    a different place in each span; the convolution's state is three rows of its input, taken
+    where the stay ends. The layer's state is then the other spans' and the settled one,
+    joined in one copy; the state the forward pass sets is replaced before anything is
+    evaluated, and is never computed. The first version (ab3ded7) asked for the state after
+    every token of the span (`Span::keep`), ran the recurrence in one part per token for it,
+    and wrote back the one after the last accepted token in a second evaluation after the
+    tokens were read; a model that only keeps its state inside a span
     (`BatchModel::keeps_state_inside`) is still served that way, and one that does neither is
     not speculated. With settling, a span ends at the end of a block at the latest: the
     state at a block end is a snapshot, and the span's own end gives it when every proposed
     token stays (and the next step's, when not).
+  - **What a step with proposed tokens holds.** Until the settling, at the step's end, it
+    holds what a plain step of its sequences holds and the memory the spans with proposed
+    tokens started from: in a buffer of their own (a gather of their rows) when other spans are
+    in the step, as a view of the step's memory would hold the memory of every sequence to the
+    end, and as that view when every span has proposed tokens. (In MLX a slice shares its
+    input's buffer, `mlx/backend/common/slicing.cpp`, where a gather writes one of its own,
+    `mlx/backend/metal/indexing.cpp`; MLX at cfc675e, as vendored.) Before (to 6bc95f8) the
+    settling read such a view, and the state of all the spans was joined before the settling
+    and spliced again by it: beside sequences decoding one token, a step held the gated delta
+    state of every sequence twice more to its end, 0.8 GiB at 8 sequences of Qwen3.5-9B (50
+    MiB a sequence; 1.2 GiB beyond what was held before and after the step, against 0.2 for a
+    plain step). MLX's cache keeps room for what those steps take between the plain decoding
+    steps (`BatcherOptions::fit_mlx_cache`), so that each reuses the buffers of the last: with
+    the copies gone that room is about half what it was. Steps with proposed tokens are measured
+    apart (`BatchStats::checked_step_bytes`), and steps that read prompts, which give the cache
+    back at their end, are sized without them. Sizing the plain steps' cache without them too
+    (tried at 235822c) took that room off, but every step with proposed tokens after a plain
+    one made its buffers again, and the adaptive rule, timing those steps longer, backed off
+    more often: on Qwen3.5-9B the text to repeat came at 295 to 313 tok/s against 390 to 413 on
+    main (bench.md). What is left beyond a plain step is the memory the spans with proposed
+    tokens started from, the settled state beside it, and the gather of every row's state
+    when the order of the rows changes (the batcher puts sequences with proposed tokens after
+    those of one token). Not done: settling in a second evaluation after the tokens are read,
+    which would hold none of it but make every such step wait for its tokens before the
+    settling is sent; settling layer by layer, which MLX's order of evaluation does not
+    give.
   - **One pass of the projections, spans padded to one shape.** In a step with proposed
     tokens Qwen3.5's gated delta layers run their four input projections and their output
     projection once over all the step's tokens, as the attention and the MLPs do, where the
@@ -2489,6 +2518,22 @@ arguments, and writing files to memory and as `.npz`.
     round and above it in the other. The sensitivity itself, a chunk size learned from the
     clock that turns a 1 % change of one step's time into another way of reading the next
     prompts, is main's and stays as it is.
+  - **Prompt lookup's peak memory, found and mostly taken off (2211518).** With prompt lookup
+    the peak footprint at 8 clients was 0.7 to 1.1 GiB over off's. Two causes, found with a
+    step trace and `verify_parts --memory` (bench.md): a step with proposed tokens beside
+    sequences of one token held every sequence's gated delta state twice more to its end, and
+    such steps sized MLX's cache for every decoding step (the point "What a step with proposed
+    tokens holds" above). After the change, two rounds:
+    7.56 and 8.06 GiB with prompt lookup against 8.35 and 8.20 on main with it, and 7.38 to
+    7.39 off; the change's other runs at 7.33 to 7.38, main's five of six over 7.7. What is
+    left comes in runs whose steps check several sequences at once (731 MiB for the largest
+    such step in round 2, and the cache's room for it). The text to repeat at 406.5 and 403.7
+    tok/s against 400.3 and 393.8, every other line within 0.6 % of main with prompt lookup but
+    8 clients' p95 time per output token in one round (1.1 %), off main's to 0.5 %. A first
+    version (235822c) also sized the decoding steps' cache without the steps with proposed
+    tokens: its peaks were no lower (7.48 and 8.09 GiB in two rounds), and the adaptive rule
+    backed off more often in workloads 1, 6 and 3 run in one server, the text to repeat at 295
+    to 305 tok/s against 390 to 395, so the decoding steps keep room for those steps.
 
 **9d. Adapters (LoRA, DoRA) chosen per request.**
 
