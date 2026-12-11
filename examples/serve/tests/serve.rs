@@ -430,8 +430,7 @@ fn proposed_tokens_change_no_answer() {
             let (status, answer) = post(&server, "/v1/completions", ask.clone());
             assert_eq!(status, 200, "{options:?}: {answer}");
             assert_eq!(
-                answer["choices"][0]["text"],
-                expected["choices"][0]["text"],
+                answer["choices"][0]["text"], expected["choices"][0]["text"],
                 "{options:?}:\n{answer}\n{expected}"
             );
             assert_eq!(answer["usage"], expected["usage"], "{options:?}:\n{answer}\n{expected}");
