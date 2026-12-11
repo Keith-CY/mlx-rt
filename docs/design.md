@@ -2417,8 +2417,23 @@ arguments, and writing files to memory and as `.npz`.
     more. Off is main to 0.5 % on every line but workload 9 at 2 clients, where the branch,
     off or with prompt lookup, sometimes settles for the rest of a pass into a third rate of
     the repeating client (79 to 80 tok/s, where main alternates 76 and 97): 9 passes of 14
-    across the rounds measured, main none of 8. Not explained (the steps planned and their
-    memory are main's), and not fixed.
+    across the rounds measured, main none of 8. The steps planned and their memory are main's;
+    the cause was in the Qwen3.5 example (next point).
+  - **Off against main in workload 9, found and fixed (2b78eb2).** Splitting the gated delta
+    layer for checked spans had `mix` reshape the qkv projection to `[batch, length, -1]`, which
+    MLX never finds equal to the array's own shape: a reshape node in every gated delta layer
+    that main's graph does not have. It changes no value, but made the step that ends both
+    prompts of a run of workload 9 take 330 ms against main's 333, at the edge (328 ms) where
+    the prompt chunk size the batcher learns from that step rounds to 384 tokens rather than
+    256; from there the next runs read their prompts in other pieces, the third rate. Shown
+    with a step trace and two mixed builds (the branch's library with main's example is main,
+    main with the split is off; bench.md). With the width written out the step takes 333.5 ms
+    and every step of the workload is main's. Two rounds after it, off is main to 0.5 % on
+    every line, workload 9 run for run; prompt lookup repeats the text at 371.3 and 319.9
+    tok/s (3.2 and 2.7 times, medians of 3), on single streams 0.5 to 0.7 % under off in one
+    round and above it in the other. The sensitivity itself, a chunk size learned from the
+    clock that turns a 1 % change of one step's time into another way of reading the next
+    prompts, is main's and stays as it is.
 
 **9d. Adapters (LoRA, DoRA) chosen per request.**
 

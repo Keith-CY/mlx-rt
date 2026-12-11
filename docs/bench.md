@@ -4122,6 +4122,78 @@ change; alone, its answers to the gate's three prompts are mlx-lm's in two, and 
 they part at the 20th token, where mlx-lm's scores of the two tokens are 0.0625 apart
 ([`gate-draft-alone.json`](bench/speculative/gate-draft-alone.json)).
 
+### Off against main in workload 9: the cause, and two rounds after the fix (2b78eb2)
+
+Apple M3 Ultra 256 GB, macOS 26.4.1, 2026-12-11 between 09:48 and 12:09 in holds of the
+machine's GPU ([`2b78eb2-holds.txt`](bench/speculative/2b78eb2-holds.txt)), the model files and
+the harness of [Setup](#setup), `size` profile, `MACOSX_DEPLOYMENT_TARGET=26.2`.
+
+**The cause.** With a temporary trace of the batcher's steps, workload 9 at 2 clients goes
+through two kinds of run by turns, set by the prompt chunk size the batcher learns from the
+time of the last prompt step of the run before ([`2b78eb2-w9-steps.md`](bench/speculative/2b78eb2-w9-steps.md)):
+starting at 128 tokens, both prompts end in the same step and the repeating client decodes at
+97 tok/s; starting at 256, its first three decoding steps also read the other's prompt, 76
+tok/s. The step that ends a run of the first kind reads 52 and 298 tokens; at 328 ms or less
+it makes the next chunk 384 tokens, and the next runs read their prompts in other pieces: the
+79 to 80 tok/s. Main took 333.2 ms for that step, the branch without the options 330.3. The 3
+ms went with the branch's split of the Qwen3.5 example's gated delta layer, not with the
+batcher or the cache: the branch's library with main's example took 333.3 ms, main with the
+split 330.4. The split reshaped the qkv projection to `[batch, length, -1]`, a shape MLX never
+finds equal to the array's own, so every gated delta layer had a reshape node main's graph
+does not have. 2b78eb2 writes the width out, so a projection of that shape is used as it is:
+333.5 ms, and every other step of the workload is main's too.
+
+**Two rounds after the fix**, the branch at 2b78eb2 and main at b6f7361: workloads 1, 6 and 3
+(medians of 3), then workload 9 (medians of 8), main, the branch without the options ("off")
+and with `--prompt-lookup on`; round 1 in that order, round 2 in the reverse order, the
+workspace's tests between them. Load averages 1.4 to 4.1 (other users' programs). Raw results:
+[`2b78eb2-round-*.json`](bench/speculative/).
+
+| Round 1 and round 2 | main | off | `--prompt-lookup on` |
+|---|---:|---:|---:|
+| 1. Counting, decode tok/s | 117.6 and 117.4 | 117.5 and 117.7 | 116.9 and 117.9 |
+| 1. Prefill of 4096 tokens, tok/s | 1180 and 1179 | 1179 and 1180 | 1179 and 1181 |
+| 6. A text to repeat, decode tok/s | 117.4 and 117.2 | 117.8 and 117.6 | **371.3 and 319.9** |
+| 6. A story to write, decode tok/s | 118.5 and 118.3 | 119.0 and 118.2 | 118.2 and 118.6 |
+| 3. 4 clients, tok/s | 136.8 and 137.3 | 136.9 and 137.1 | 137.2 and 137.5 |
+| 3. 4 clients, ms per output token (p95) | 14.42 and 14.39 | 14.41 and 14.40 | 14.41 and 14.37 |
+| 3. 8 clients, tok/s | 176.2 and 176.5 | 177.0 and 176.2 | 177.5 and 177.8 |
+| 3. 8 clients, ms per output token (p95) | 16.07 and 16.01 | 16.04 and 16.09 | 16.31 and 15.94 |
+| 3. Peak footprint, GiB | 7.36 and 7.37 | 7.37 and 7.37 | 8.43 and 8.06 |
+| 9. 2 clients: the other's tok/s | 64.8 and 64.8 | 65.0 and 64.9 | 64.4 and 64.7 |
+| 9. 2 clients: the repeating client's decode tok/s | 90.0 and 90.0 | 90.3 and 90.0 | 89.3 and 89.6 |
+| 9. 8 clients: the others' tok/s | 157.5 and 157.7 | 157.9 and 157.7 | 158.7 and 158.5 |
+| 9. 8 clients: the others' ms per output token (p95) | 16.27 and 15.97 | 15.96 and 15.99 | 15.71 and 15.76 |
+| 9. 8 clients: the repeating client's decode tok/s | 26.2 and 26.2 | 26.3 and 26.2 | 26.4 and 26.4 |
+
+| Accepted of proposed (steps that checked, of all steps), rounds 1 and 2 | `--prompt-lookup on` |
+|---|---:|
+| 1. Counting | 1 of 9 (3 of 808) and 1 of 6 (2 of 808) |
+| 6. A text to repeat | 659 of 661 (82 of 112) and 638 of 640 (82 of 133) |
+| 6. A story to write | none proposed |
+| 3. 4 and 8 clients | 9 of 46 (21 of 1684) and 3 of 7 (5 of 1688) |
+| 9. One client repeating beside others | 286 of 292 (60 of 4326) and 279 of 286 (58 of 4328) |
+
+- **Off is main on every line**, to 0.5 % in both rounds, and workload 6's six answers are
+  main's. Workload 9 at 2 clients, the repeating client, run by run: main 76.2, 97.4, 76.1,
+  97.1, 76.2, 97.2, 82.8, 97.1 and 76.1, 97.1, 76.2, 97.1, 76.2, 97.4, 83.0, 96.9; off 76.4,
+  97.4, 76.4, 97.4, 76.4, 97.4, 83.3, 97.5 and 76.6, 97.7, 76.5, 97.2, 75.9, 97.0, 83.1, 96.9.
+  No pass of the branch went into the third state (with the trace, before the fix, off did in
+  2 passes of 10 and main in none of 10; with the fix, none of 2, nor either round here).
+- **Prompt lookup: 3.2 and 2.7 times on the text to repeat** (371.3 and 319.9 tok/s against
+  117.8 and 117.6), 99.7 % of proposed tokens accepted. Medians of 3 runs here: the second run
+  of the five is the slow one in every round (305 to 328 tok/s at 14894d8), and with three it
+  weighs more. In workload 9 the repeating client is faster with it (78.4 to 78.6 and 100.0 to
+  101.4 tok/s by turns, 141.8 in the sixth run).
+- **Elsewhere, close to off, on either side.** On single streams 0.5 and 0.7 % under off in
+  round 1 (counting 116.9 against 117.5, the story 118.2 against 119.0) and above it in round 2
+  (117.9 against 117.7, 118.6 against 118.2). At 4 and 8 clients its tokens per second are
+  off's or more; the time per output token at the 95th percentile at 8 clients is 16.31 ms
+  against 16.04 in round 1 and 15.94 against 16.09 in round 2. In workload 9 at 2 clients the
+  other client gets 64.4 and 64.7 tok/s against 65.0 and 64.9 (0.9 and 0.3 % less); at 8
+  clients the others get more and wait less.
+- Peak footprint at 8 clients: 7.36 to 7.37 GiB off and main, 8.06 and 8.43 with prompt lookup.
+
 ### After main's adapters were merged in (14894d8), against main at b6f7361
 
 Apple M3 Ultra 256 GB, macOS 26.4.1, 2026-12-11 between 07:14 and 08:46 in holds of the
@@ -4177,11 +4249,12 @@ text to repeat 117.3, 117.1 and **306.1**; the story 118.9, 118.3 and 117.9; 4 c
   ten runs, off 87.8 (as main, run for run) and then 81.3 (79.6 to 80.0 from the third run;
   the other client 65.8 tok/s against 64.9 to 65.3). Over these passes and the rounds of
   257c8d0 and 25e6cf9, the branch, off or with prompt lookup, went into that state in 9 passes
-  of 14, main in none of 8. The cause is not found:
-  with the options off the batcher plans, builds and samples the steps main does (no proposals,
-  no checked spans), and the steps' memory is main's (the same bytes per prompt token, no step
-  fitted to the budget). It stands as an unexplained difference of the branch without the
-  options.
+  of 14, main in none of 8. With the options off the batcher plans, builds and samples the
+  steps main does (no proposals, no checked spans), and the steps' memory is main's (the same
+  bytes per prompt token, no step fitted to the budget). The cause, found later, was in the
+  Qwen3.5 example: a reshape that main's graph does not have made one prompt step of this
+  workload 1 % faster, at the edge where the prompt chunk size the batcher learns from it
+  changes; fixed in 2b78eb2 ([the section above](#off-against-main-in-workload-9-the-cause-and-two-rounds-after-the-fix-2b78eb2)).
 - **Prompt lookup: 3.2 and 3.7 times on the text to repeat** (380.6 and 436.0 tok/s against
   117.3), 99.6 % of proposed tokens accepted. Its five runs vary: the second is 305 to 328 tok/s
   in every round, as in e823ed2's rounds (306), the others 380 to 449. Built for 14.0 (round
