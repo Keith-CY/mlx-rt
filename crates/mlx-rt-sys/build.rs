@@ -27,23 +27,40 @@
 //! submodules' working trees stay clean. The shader library (`mlx.metallib`) ends up in
 //! `$OUT_DIR/lib`; with the `embed-metallib` feature this crate has its bytes as
 //! [`MLX_METALLIB`], for `mlx-rt` to give MLX at run time instead of a file.
+//!
+//! `vendor/`, `patches/` and `runtime/` are directories of this crate: in the repository, links
+//! to the directories of the same names at its root; in the published package, copies of what
+//! the build reads in them (`include` in Cargo.toml).
+//!
+//! On docs.rs (`DOCS_RS` set) nothing is built: see [`docs_rs`].
 use std::env;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[path = "prebuilt.rs"]
 mod prebuilt;
 
 fn main() {
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
-    let root = manifest.join("../..").canonicalize().unwrap();
-    let mlx = root.join("vendor/mlx");
-    let mlx_c = root.join("vendor/mlx-c");
+    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-env-changed=DOCS_RS");
+    if env::var_os("DOCS_RS").is_some() {
+        docs_rs(&manifest);
+        return;
+    }
+    // the directories the links lead to, for `cp` and `rerun-if-changed`
+    let source = |name: &str| {
+        let path = manifest.join(name);
+        path.canonicalize().unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+    };
+    let mlx = source("vendor/mlx");
+    let mlx_c = source("vendor/mlx-c");
+    let patches = source("patches");
+    let runtime = source("runtime");
     for dir in [&mlx, &mlx_c] {
         assert!(dir.join("CMakeLists.txt").exists(), "{} is empty: run `git submodule update --init`", dir.display());
     }
-    println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rerun-if-changed={}", root.join("patches").display());
-    println!("cargo:rerun-if-changed={}", root.join("runtime").display());
+    println!("cargo:rerun-if-changed={}", patches.display());
+    println!("cargo:rerun-if-changed={}", runtime.display());
     let coreml = env::var_os("CARGO_FEATURE_COREML").is_some();
     let coreai = env::var_os("CARGO_FEATURE_COREAI").is_some();
     let cpu = env::var_os("CARGO_FEATURE_CPU").is_some();
@@ -63,10 +80,10 @@ fn main() {
 
     // mlx-c is built from a patched copy, so the submodule's working tree stays clean
     let out = PathBuf::from(env::var("OUT_DIR").unwrap());
-    let mlx_c = patched_copy(&mlx_c, &root.join("patches/mlx-c"), &out.join("mlx-c"));
+    let mlx_c = patched_copy(&mlx_c, &patches.join("mlx-c"), &out.join("mlx-c"));
     // and MLX too: the shader library from memory (patches/mlx)
-    let mlx = patched_copy(&mlx, &root.join("patches/mlx"), &out.join("mlx"));
-    with_runtime(&root.join("runtime"), &mlx_c);
+    let mlx = patched_copy(&mlx, &patches.join("mlx"), &out.join("mlx"));
+    with_runtime(&runtime, &mlx_c);
     println!("cargo:rerun-if-changed={}", mlx_c.join("mlx/c").display());
     println!("cargo:rerun-if-env-changed=MLX_RS_METAL_JIT");
 
@@ -79,7 +96,7 @@ fn main() {
         mlx_commit: table.mlx_commit.clone(),
         coreml,
         cpu,
-        digest: prebuilt::core_digest(&root),
+        digest: prebuilt::core_digest(&manifest),
         deployment: deployment.clone(),
     };
     // for tools/pack_core.sh, which writes it into the archive
@@ -134,7 +151,7 @@ fn main() {
         }
     }
     if coreai {
-        swift_library(&root.join("runtime/src/coreai.swift"), &out, "mlxrt_coreai");
+        swift_library(&runtime.join("src/coreai.swift"), &out, "mlxrt_coreai");
     }
     // the directory of the static libraries and the shader library
     println!("cargo:root={}", lib.display());
@@ -146,18 +163,30 @@ fn main() {
         return;
     }
 
+    let mut bridges = Vec::new();
+    if coreml {
+        bridges.push("MLX_RT_COREML");
+    }
+    if coreai {
+        bridges.push("MLX_RT_COREAI");
+    }
+    bindings(&mlx_c, &bridges).write_to_file(out.join("bindings.rs")).unwrap();
+    // what docs.rs takes instead (docs-bindings.rs, see `docs_rs`): every bridge declared
+    bindings(&mlx_c, &["MLX_RT_COREML", "MLX_RT_COREAI"]).write_to_file(out.join("docs-bindings.rs")).unwrap();
+}
+
+/// The bindings of mlx-c and the runtime layer, from the patched copy of mlx-c at `mlx_c`, with
+/// the bridges of the runtime layer that `defines` names (`MLX_RT_COREML`, `MLX_RT_COREAI`).
+fn bindings(mlx_c: &Path, defines: &[&str]) -> bindgen::Bindings {
     let mut builder = bindgen::Builder::default()
         // mlx-c's header, and the runtime layer's
         .header(mlx_c.join("runtime/mlx/rt/rt.h").to_str().unwrap())
         .clang_arg(format!("-I{}", mlx_c.display()))
         .clang_arg(format!("-I{}", mlx_c.join("runtime").display()));
-    if coreml {
-        builder = builder.clang_arg("-DMLX_RT_COREML");
+    for define in defines {
+        builder = builder.clang_arg(format!("-D{define}"));
     }
-    if coreai {
-        builder = builder.clang_arg("-DMLX_RT_COREAI");
-    }
-    let bindings = builder
+    builder
         .allowlist_function("mlx_.*")
         .allowlist_function("_mlx_.*")
         .allowlist_type("mlx_.*")
@@ -165,8 +194,22 @@ fn main() {
         .default_enum_style(bindgen::EnumVariation::Rust { non_exhaustive: false })
         .parse_callbacks(Box::new(bindgen::CargoCallbacks::new()))
         .generate()
-        .expect("bindgen over mlx/rt/rt.h");
-    bindings.write_to_file(out.join("bindings.rs")).unwrap();
+        .expect("bindgen over mlx/rt/rt.h")
+}
+
+/// The build on docs.rs, which documents this crate and the crates on it on Linux, without the
+/// macOS SDK, Metal, CMake or the network: nothing is built or linked. The bindings are
+/// `docs-bindings.rs`, what bindgen makes of the headers with every bridge of the runtime layer
+/// declared; a source build writes the same into `$OUT_DIR/docs-bindings.rs`, and CI checks that
+/// the two are equal. The shader library of `MLX_METALLIB` is empty.
+fn docs_rs(manifest: &Path) {
+    let out = PathBuf::from(env::var("OUT_DIR").unwrap());
+    let bindings = manifest.join("docs-bindings.rs");
+    println!("cargo:rerun-if-changed={}", bindings.display());
+    std::fs::copy(&bindings, out.join("bindings.rs")).unwrap_or_else(|e| panic!("{}: {e}", bindings.display()));
+    std::fs::create_dir_all(out.join("lib")).unwrap();
+    std::fs::write(out.join("lib/mlx.metallib"), b"").unwrap();
+    println!("cargo:root={}", out.join("lib").display());
 }
 
 /// Links clang's runtime library (`libclang_rt.osx.a`), for what MLX's objects call in it

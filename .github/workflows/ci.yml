@@ -1,6 +1,7 @@
 # What runs here, on a GitHub-hosted Apple-silicon runner: the format check, clippy with warnings
 # as errors, and the tests of the whole workspace, the ones that compute on the GPU included. The
-# runner is a virtual machine whose GPU is a virtual Metal device; MLX runs on it.
+# runner is a virtual machine whose GPU is a virtual Metal device; MLX runs on it. On Linux, the
+# last job packages the crates for crates.io and builds their documentation as docs.rs does.
 #
 # The Core ML tests (crates/mlx-rt/tests/coreml.rs) run here with a model made in a step before
 # them. Core ML on the runner reports a CPU and a GPU ("Apple Paravirtual device") and no Neural
@@ -147,6 +148,32 @@ jobs:
             echo "the coreai feature built without the macOS 27 SDK"; exit 1
           fi
           grep "needs the macOS 27 SDK" "$RUNNER_TEMP/coreai.txt"
+
+      # On docs.rs mlx-rt-sys's build script builds nothing and takes the bindings from
+      # crates/mlx-rt-sys/docs-bindings.rs, which must be what bindgen makes of the headers now.
+      # The build above wrote that into its output directory. The first line, bindgen's version,
+      # is not compared.
+      - name: The bindings docs.rs takes
+        if: ${{ !cancelled() }}
+        run: |
+          out=$(cargo test --workspace --no-run --message-format=json \
+            | jq -r 'select(.reason == "build-script-executed" and (.package_id | contains("mlx-rt-sys"))) | .out_dir' \
+            | tail -1)
+          test -f "$out/docs-bindings.rs"
+          if ! diff -u <(tail -n +2 crates/mlx-rt-sys/docs-bindings.rs) <(tail -n +2 "$out/docs-bindings.rs"); then
+            cp "$out/docs-bindings.rs" "$RUNNER_TEMP/docs-bindings.rs"
+            echo "crates/mlx-rt-sys/docs-bindings.rs is not what bindgen makes of the headers: replace it with the"
+            echo "run's docs-bindings artifact, or with docs-bindings.rs from the output directory of a source build"
+            exit 1
+          fi
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: docs-bindings
+          path: ${{ runner.temp }}/docs-bindings.rs
+          retention-days: 7
+          if-no-files-found: ignore
 
       # sccache is there only if the job got as far as installing it
       - name: Cache statistics
@@ -429,3 +456,64 @@ jobs:
             cat "$RUNNER_TEMP/systems/run.txt" "$RUNNER_TEMP/kernels.txt"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # What crates.io gets: the crates that are not `publish = false`, packaged as `cargo publish`
+  # packages them, each under the 10 MB crates.io takes, mlx-rt-sys with what its build reads and
+  # the licenses of MLX and mlx-c; and their documentation, built from the packages as docs.rs
+  # builds it: on Linux, for Apple silicon, with DOCS_RS set, where mlx-rt-sys's build script
+  # builds nothing. That the packages build and link is checked before a release with
+  # `cargo publish --workspace --dry-run` on a Mac, which builds MLX from them and is not run here.
+  package:
+    name: crates.io packages, docs.rs build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --target aarch64-apple-darwin
+          rustup default stable
+          cargo --version
+
+      - name: Package
+        run: |
+          packages=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.publish != []) | "-p \(.name)"')
+          echo $packages
+          cargo package $packages --no-verify
+
+      - name: Sizes and contents
+        run: |
+          for crate in target/package/*.crate; do
+            bytes=$(stat -c %s "$crate")
+            echo "$(basename "$crate"): $bytes bytes, $(tar -tzf "$crate" | wc -l) files" | tee -a "$GITHUB_STEP_SUMMARY"
+            if [ "$bytes" -gt 10485760 ]; then echo "over the 10 MB crates.io takes"; exit 1; fi
+          done
+          listing=$(tar -tzf target/package/mlx-rt-sys-*.crate | cut -d/ -f2-)
+          for file in docs-bindings.rs vendor/mlx/CMakeLists.txt vendor/mlx/LICENSE vendor/mlx/ACKNOWLEDGMENTS.md \
+            vendor/mlx-c/CMakeLists.txt vendor/mlx-c/LICENSE $(git ls-files patches runtime); do
+            grep -qx "$file" <<< "$listing" || { echo "$file is not in mlx-rt-sys's package"; exit 1; }
+          done
+
+      # Each package on its own, the others taken from their packages too (not from crates.io,
+      # where this version is not yet)
+      - name: Documentation from the packages, as docs.rs builds it
+        env:
+          DOCS_RS: "1"
+          RUSTDOCFLAGS: --cfg docsrs
+        run: |
+          mkdir "$RUNNER_TEMP/packages"
+          for crate in target/package/*.crate; do tar -xzf "$crate" -C "$RUNNER_TEMP/packages"; done
+          cd "$RUNNER_TEMP/packages"
+          patches=()
+          for dir in */; do
+            name=$(sed -n 's/^name = "\(.*\)"$/\1/p' "$dir/Cargo.toml" | head -1)
+            patches+=(--config "patch.crates-io.$name.path = '$PWD/${dir%/}'")
+          done
+          for dir in */; do
+            echo "::group::$dir"
+            (cd "$dir" && cargo doc --target aarch64-apple-darwin --all-features --no-deps "${patches[@]}")
+            echo "::endgroup::"
+          done
