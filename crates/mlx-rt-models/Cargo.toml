@@ -6,12 +6,18 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+documentation = "https://docs.rs/mlx-rt-models"
 readme = "README.md"
 keywords = ["mlx", "llm", "inference", "qwen", "gemma"]
 categories = ["science"]
 # the source alone: the tests' reference files, the scripts that write them and the references of
 # the real checkpoints stay in the repository
-include = ["/src", "/README.md"]
+include = ["/Cargo.toml", "/README.md", "/LICENSE-APACHE", "/LICENSE-MIT", "/src/**"]
+
+# docs.rs builds for Apple silicon, as mlx-rt's documentation, with both architectures
+[package.metadata.docs.rs]
+targets = ["aarch64-apple-darwin"]
+all-features = true
 
 [features]
 default = ["qwen35", "gemma4"]
