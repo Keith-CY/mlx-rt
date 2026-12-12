@@ -2,7 +2,7 @@
 mlx-lm's handling of a request's messages (`mlx_lm.server.process_message_content`), which is what
 mlx-lm's server gives a model. Needs mlx-lm (which brings transformers).
 
-  # the reference of the server's test, from the requests below and the test's template
+  # the reference of the tests, from the requests below and the tests' template
   python template_reference.py make ../tests/tiny-tools
 
   # a running mlx-rt-serve against mlx-lm, token for token, on requests in the shape of

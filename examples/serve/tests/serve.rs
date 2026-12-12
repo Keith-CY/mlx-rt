@@ -586,7 +586,7 @@ fn an_adapter_that_does_not_fit_the_model_or_has_its_name_stops_the_start() {
     assert!(said.contains("which is the model's name"), "{said}");
 }
 
-const TOOLS_TEXT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/tiny-tools");
+const TOOLS_TEXT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../crates/mlx-rt-chat/tests/tiny-tools");
 
 /// Status, head and body of a request with a body sent as it is, and other header lines.
 fn raw(server: &Server, method: &str, path: &str, headers: &str, body: &str) -> (u16, String, String) {
@@ -606,8 +606,9 @@ fn raw(server: &Server, method: &str, path: &str, headers: &str, body: &str) -> 
 }
 
 /// Tools, earlier tool calls and their results reach the model through the chat template as
-/// transformers renders it for mlx-lm's server: `tests/tiny-tools/reference.json`, written by
-/// `tools/template_reference.py`. The tokenizer has a token per byte, so the tokens are the text.
+/// transformers renders it for mlx-lm's server: `crates/mlx-rt-chat/tests/tiny-tools/reference.json`,
+/// written by `crates/mlx-rt-chat/tools/template_reference.py`. The tokenizer has a token per byte,
+/// so the tokens are the text.
 #[test]
 fn the_chat_template_is_rendered_as_transformers_renders_it() {
     let server = start_model(MODEL, TOOLS_TEXT, &[]);

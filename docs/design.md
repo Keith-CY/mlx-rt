@@ -14,6 +14,7 @@ people writing local inference engines on Apple silicon.
 | C interface | C | All of mlx-c, plus the runtime's functions. This is the stable surface every binding uses |
 | Binding | Rust (`mlx-rt-sys` raw, `mlx-rt` safe) | What engine authors write against |
 | Models | Rust (`mlx-rt-models`), beside the library rather than in it | Architectures written on the binding (Qwen3.5, Gemma 4), a cargo feature each, and a registry from a checkpoint's `model_type` to a loader, which a program extends with architectures of other crates |
+| Chat | Rust (`mlx-rt-chat`), beside the library and independent of it | A checkpoint's tokenizer and chat template, chat requests to prompts, generated tokens to text |
 
 The runtime uses MLX's internal classes on purpose: the C API exposes streams, a memory limit and little
 else, and command submission, queueing between models, and buffer sharing with Core ML are not reachable
@@ -3050,14 +3051,14 @@ arguments, and writing files to memory and as `.npz`.
   least as fast as the engines engine authors would otherwise start from, and better where the
   runtime should make it better (latency under concurrency, memory, size, start-up), with the
   thresholds fixed before the first run.
-- **The engine.** `examples/serve`, outside the library like the models (`mlx-rt-models`): an
-  OpenAI-compatible local server (`/v1/chat/completions` and `/v1/completions` with streaming
-  over server-sent events, `/v1/models`; usage figures in every response) over milestone 9's
-  batcher, with tokenizers and chat templates from public crates. Models, each implemented from
-  its public reference and checked against it as milestone 4 did: Qwen3.5 text (the existing
-  example's model, made a `BatchModel`), and a Gemma 4 mixture-of-experts checkpoint with its
-  vision encoder, from mlx-lm and mlx-vlm, using 8b and 8c. Weights are the public 4-bit MLX
-  conversions; nothing is converted by this repository.
+- **The engine.** `examples/serve`, outside the library like the models (`mlx-rt-models`) and its
+  chat (`mlx-rt-chat`): an OpenAI-compatible local server (`/v1/chat/completions` and
+  `/v1/completions` with streaming over server-sent events, `/v1/models`; usage figures in every
+  response) over milestone 9's batcher, with tokenizers and chat templates from public crates.
+  Models, each implemented from its public reference and checked against it as milestone 4 did:
+  Qwen3.5 text (the existing example's model, made a `BatchModel`), and a Gemma 4
+  mixture-of-experts checkpoint with its vision encoder, from mlx-lm and mlx-vlm, using 8b and 8c.
+  Weights are the public 4-bit MLX conversions; nothing is converted by this repository.
 - **The harness.** `tools/bench`, a client that drives any OpenAI-compatible server and a
   launcher that starts each server with its documented settings for concurrency, measures, and
   writes one JSON file per run and a table. Servers compared, all on the same model files, the
