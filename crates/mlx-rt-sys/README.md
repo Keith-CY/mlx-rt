@@ -10,8 +10,8 @@ The build script builds MLX and mlx-c as static libraries from the sources this 
 (`vendor/`, at the commits the repository pins), with the repository's patches (`patches/`) and runtime
 layer (`runtime/`), and generates the bindings with bindgen. It needs Apple silicon, Xcode with the Metal
 toolchain and CMake, and the network while CMake configures MLX, which downloads metal-cpp,
-nlohmann/json and fmt. With the `prebuilt` feature it takes the core prebuilt from the GitHub release of
-this version instead (see `prebuilt.rs`). On docs.rs nothing is built: the bindings come from
+nlohmann/json and fmt. With the `prebuilt` feature it takes the core prebuilt from a GitHub release
+instead, checked against the SHA-256 in `prebuilt.txt` (see `prebuilt.rs`). On docs.rs nothing is built: the bindings come from
 `docs-bindings.rs`.
 
 ## License

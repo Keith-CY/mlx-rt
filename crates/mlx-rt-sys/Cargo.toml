@@ -65,9 +65,9 @@ cpu = []
 # `MLX_METALLIB`: the bytes of MLX's shader library, so that a program needs no mlx.metallib file
 # beside it (about the library's size more in the executable)
 embed-metallib = []
-# Use the prebuilt core attached to this version's GitHub release (downloaded once into
-# $CARGO_HOME/mlx-rt-prebuilt and checked against prebuilt.txt) instead of building MLX from
-# source; falls back to the source build, with a warning, when that fails. Without it nothing is
+# Use the prebuilt core that prebuilt.txt lists for this source (downloaded once from its GitHub
+# release into $CARGO_HOME/mlx-rt-prebuilt and checked against the SHA-256 there) instead of
+# building MLX from source; falls back to the source build, with a warning, when that fails. Without it nothing is
 # downloaded. See prebuilt.rs.
 prebuilt = []
 

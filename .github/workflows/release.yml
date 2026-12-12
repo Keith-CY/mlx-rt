@@ -1,16 +1,30 @@
 # The prebuilt core (crates/mlx-rt-sys/prebuilt.rs): MLX, mlx-c and the runtime layer built as
 # static libraries with the shader library and the generated bindings, one archive with the
-# Core ML bridge and one without, for programs that should build without a Metal toolchain.
+# Core ML bridge and one without, for programs that should build without a Metal toolchain. And
+# the release of a version, which builds nothing. The order of a release is in docs/release.md.
 #
-# - On a tag `v*`: built, tested, and attached to the GitHub release of the tag (made if it does
-#   not exist). The SHA-256 lines it prints go into crates/mlx-rt-sys/prebuilt.txt afterwards.
-# - On pull requests that touch what the archives are made from, and by hand: built and tested,
-#   not published. The archives are kept as the run's artifacts for a week.
+# The archives are named by a digest of what they are built from (tools/core_id.sh prints it),
+# and belong to a GitHub release of their own, `core-<first 12 digits of the digest>`.
+# crates/mlx-rt-sys/prebuilt.txt lists them with their SHA-256 and address.
 #
-# The tests: the library's tests with MLX_RT_PREBUILT_DIR pointing at the unpacked archive (no
-# MLX source build); the `prebuilt` feature downloading from a local copy of the archives with
-# the right SHA-256; and the same with a wrong SHA-256, which must fall back to the source build
-# with a warning.
+# - On pull requests that touch what the archives are made from: built and tested, not
+#   published. The archives are kept as the run's artifacts for a week.
+# - Started by hand (workflow_dispatch): the same, and with `publish` checked, on main, the
+#   core's release is made with the archives attached; the run's summary has the lines for
+#   prebuilt.txt. If that release exists already with both archives, nothing is built: the lines
+#   are computed from what it holds. Without `publish` nothing is attached (a dry run, on any
+#   branch).
+# - On a tag `v*`: nothing is built. prebuilt.txt at the tag must list both archives of the
+#   tag's core, at their release; they are downloaded from there by the `prebuilt` feature, as a
+#   user's build does, checked against the listed SHA-256, and the library's tests run on the
+#   downloaded core. Then the GitHub release of the version is made, with a pointer to the
+#   core's. The tag is the commit that is published to crates.io.
+#
+# The tests, on archives just built: the `prebuilt` feature with a table of its own
+# (MLX_RT_PREBUILT_TABLE) that lists them with the right SHA-256, never with what prebuilt.txt
+# lists, once from the table's address and once from MLX_RT_PREBUILT_URL, building nothing of
+# MLX; the library's tests with MLX_RT_PREBUILT_DIR pointing at the core unpacked by that; and a
+# table with a wrong SHA-256, which must fall back to the source build with a warning.
 name: Release
 
 on:
@@ -20,26 +34,184 @@ on:
     paths:
       - .github/workflows/release.yml
       - tools/pack_core.sh
+      - tools/core_id.sh
+      - tools/core_id.rs
       - crates/mlx-rt-sys/**
       - patches/**
       - runtime/**
       - vendor/**
   workflow_dispatch:
+    inputs:
+      publish:
+        description: "Make the core's release and attach the archives (main only). Unchecked: build and test, attach nothing."
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
+# A run that attaches archives or makes a release is not cancelled by a later one
 concurrency:
   group: release-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
 
 jobs:
+  # Which core this source has, what prebuilt.txt and the releases hold of it, and from that
+  # whether the archives are built in this run
+  core:
+    name: which core
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      digest: ${{ steps.id.outputs.digest }}
+      release: ${{ steps.id.outputs.release }}
+      coreml: ${{ steps.id.outputs.coreml }}
+      nocoreml: ${{ steps.id.outputs.nocoreml }}
+      build: ${{ steps.plan.outputs.build }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # The commits are part of the digest: they must be the submodules'
+      - name: The commits of MLX and mlx-c in prebuilt.txt
+        run: |
+          for name in mlx mlx-c; do
+            pinned=$(git ls-tree HEAD "vendor/$name" | awk '{ print $3 }')
+            grep -qx "$name $pinned" crates/mlx-rt-sys/prebuilt.txt \
+              || { echo "::error::crates/mlx-rt-sys/prebuilt.txt does not name vendor/$name at $pinned"; exit 1; }
+          done
+
+      - name: The core's digest and what prebuilt.txt lists
+        id: id
+        run: |
+          set -euo pipefail
+          tools/core_id.sh | tee "$RUNNER_TEMP/core.txt"
+          digest=$(awk '$1 == "digest" { print $2 }' "$RUNNER_TEMP/core.txt")
+          release=$(awk '$1 == "release" { print $2 }' "$RUNNER_TEMP/core.txt")
+          coreml=$(awk '$1 == "archive" && $2 ~ /-coreml-/ { print $2 }' "$RUNNER_TEMP/core.txt")
+          nocoreml=$(awk '$1 == "archive" && $2 ~ /-nocoreml-/ { print $2 }' "$RUNNER_TEMP/core.txt")
+          test -n "$digest" && test -n "$release" && test -n "$coreml" && test -n "$nocoreml"
+          case $(awk '$1 == "archive" && $3 != "-"' "$RUNNER_TEMP/core.txt" | wc -l | tr -d ' ') in
+            0) listed=none ;;
+            2) listed=all ;;
+            *) echo "::error::crates/mlx-rt-sys/prebuilt.txt lists one of the two archives of $release"; exit 1 ;;
+          esac
+          # lines of another core: not used by this source
+          awk 'length($1) == 64 { print $2 }' crates/mlx-rt-sys/prebuilt.txt | while read -r name; do
+            if [ "$name" != "$coreml" ] && [ "$name" != "$nocoreml" ]; then
+              echo "::warning file=crates/mlx-rt-sys/prebuilt.txt::$name is not an archive of this source's core ($release): the line is not used"
+            fi
+          done
+          {
+            echo "digest=$digest"
+            echo "release=$release"
+            echo "coreml=$coreml"
+            echo "nocoreml=$nocoreml"
+            echo "listed=$listed"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "### Core \`$release\`"
+            echo '```'
+            cat "$RUNNER_TEMP/core.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: The core's release
+        id: held
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE: ${{ steps.id.outputs.release }}
+          COREML: ${{ steps.id.outputs.coreml }}
+          NOCOREML: ${{ steps.id.outputs.nocoreml }}
+        run: |
+          if assets=$(gh release view "$RELEASE" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' 2> /dev/null); then
+            if grep -qx "$COREML" <<< "$assets" && grep -qx "$NOCOREML" <<< "$assets"; then held=both; else held=some; fi
+          else
+            held=none
+          fi
+          echo "The release $RELEASE: $held of its archives" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "held=$held" >> "$GITHUB_OUTPUT"
+
+      - name: What this run does
+        id: plan
+        env:
+          RELEASE: ${{ steps.id.outputs.release }}
+          COREML: ${{ steps.id.outputs.coreml }}
+          NOCOREML: ${{ steps.id.outputs.nocoreml }}
+          LISTED: ${{ steps.id.outputs.listed }}
+          HELD: ${{ steps.held.outputs.held }}
+          PUBLISH: ${{ inputs.publish }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$1"; exit 1; }
+          case "$GITHUB_EVENT_NAME" in
+            pull_request)
+              build=true ;;
+            workflow_dispatch)
+              if [ "$PUBLISH" = true ] && [ "$GITHUB_REF" != refs/heads/main ]; then
+                fail "the archives are published from main only: this is $GITHUB_REF"
+              fi
+              if [ "$HELD" = some ]; then
+                fail "the release $RELEASE exists without both archives: delete it, then run this again"
+              fi
+              if [ "$HELD" = both ]; then build=false; else build=true; fi ;;
+            push)
+              # a version's tag: what is published is this commit, so it must already list its core
+              version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "mlx-rt-sys") | .version')
+              [ "$GITHUB_REF_NAME" = "v$version" ] || fail "the tag is $GITHUB_REF_NAME and the version in Cargo.toml is $version"
+              [ "$LISTED" = all ] || fail "prebuilt.txt at this tag does not list the archives of its core ($RELEASE): see docs/release.md"
+              [ "$HELD" = both ] || fail "the release $RELEASE does not hold both archives"
+              for name in "$COREML" "$NOCOREML"; do
+                url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$RELEASE/$name"
+                listed=$(awk -v name="$name" '$1 == "archive" && $2 == name { print $4 }' "$RUNNER_TEMP/core.txt")
+                [ "$listed" = "$url" ] || fail "prebuilt.txt has $name at $listed, not at its release ($url)"
+              done
+              build=false ;;
+            *)
+              fail "no plan for $GITHUB_EVENT_NAME" ;;
+          esac
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+
+      # Started by hand for a core that is published already: nothing to build, the lines again
+      - name: The lines for prebuilt.txt, from the release
+        if: github.event_name == 'workflow_dispatch' && steps.plan.outputs.build == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE: ${{ steps.id.outputs.release }}
+          COREML: ${{ steps.id.outputs.coreml }}
+          NOCOREML: ${{ steps.id.outputs.nocoreml }}
+          LISTED: ${{ steps.id.outputs.listed }}
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/held"
+          cd "$RUNNER_TEMP/held"
+          for name in "$COREML" "$NOCOREML"; do
+            gh release download "$RELEASE" --repo "$GITHUB_REPOSITORY" --pattern "$name"
+            echo "$(shasum -a 256 "$name" | cut -d' ' -f1)  $name  $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$RELEASE/$name"
+          done > "$RUNNER_TEMP/lines.txt"
+          {
+            echo "### The release $RELEASE exists with both archives: nothing was built"
+            echo "The lines for crates/mlx-rt-sys/prebuilt.txt:"
+            echo '```'
+            cat "$RUNNER_TEMP/lines.txt"
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$LISTED" = all ]; then
+            while read -r sha256 name url; do
+              listed=$(awk -v name="$name" '$1 == "archive" && $2 == name { print $3, $4 }' "$RUNNER_TEMP/core.txt")
+              [ "$listed" = "$sha256 $url" ] \
+                || { echo "::error::prebuilt.txt lists $name with another SHA-256 or address"; exit 1; }
+            done < "$RUNNER_TEMP/lines.txt"
+            echo "prebuilt.txt on this commit has them." | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+
   build:
     name: core (${{ matrix.features }})
+    needs: core
+    if: needs.core.outputs.build == 'true'
     runs-on: macos-15
     timeout-minutes: 60
     strategy:
@@ -60,18 +232,19 @@ jobs:
           xcodebuild -version
           sw_vers
 
-      # prebuilt.txt names the archives by MLX's commit: it must be the submodule's
-      - name: MLX's commit in prebuilt.txt
-        run: |
-          pinned=$(git -C vendor/mlx rev-parse HEAD)
-          grep -qx "mlx $pinned" crates/mlx-rt-sys/prebuilt.txt \
-            || { echo "crates/mlx-rt-sys/prebuilt.txt does not name vendor/mlx at $pinned"; exit 1; }
-
       # No compiler cache: what is published is built from nothing
       - name: Build and pack
         run: |
           set -o pipefail
           tools/pack_core.sh "$RUNNER_TEMP/core" ${{ matrix.features }} | tee "$RUNNER_TEMP/pack.txt"
+
+      # The build script named the archive; the first job, from the same source, must agree
+      - name: The archive's name
+        env:
+          NAME: ${{ needs.core.outputs[matrix.features] }}
+        run: |
+          ls -l "$RUNNER_TEMP/core"
+          test -f "$RUNNER_TEMP/core/$NAME" || { echo "::error::the archive is not named $NAME"; exit 1; }
 
       - name: Summary
         run: |
@@ -89,11 +262,18 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
+  # On the archives just built, or on a tag those of the core's release
   test:
     name: tests on the prebuilt core
-    needs: build
+    needs: [core, build]
+    if: ${{ !cancelled() && needs.core.result == 'success' && (needs.build.result == 'success' || (needs.build.result == 'skipped' && github.event_name == 'push')) }}
     runs-on: macos-15
     timeout-minutes: 75
+    env:
+      BUILT: ${{ needs.core.outputs.build }}
+      RELEASE: ${{ needs.core.outputs.release }}
+      COREML: ${{ needs.core.outputs.coreml }}
+      NOCOREML: ${{ needs.core.outputs.nocoreml }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -105,51 +285,83 @@ jobs:
           rustup default stable
 
       - uses: actions/download-artifact@v4
+        if: needs.core.outputs.build == 'true'
         with:
           pattern: core-*
           merge-multiple: true
           path: ${{ runner.temp }}/archives
 
-      - name: Unpack
+      # The archives just built are listed in a table of this run, used instead of prebuilt.txt's
+      # lines from here on: what prebuilt.txt lists, for this core or another, plays no part. The
+      # archive with Core ML is at the table's address; the other one's address leads nowhere, and
+      # it is found through MLX_RT_PREBUILT_URL.
+      - name: A table of the archives just built
+        if: needs.core.outputs.build == 'true'
         run: |
-          ls -l "$RUNNER_TEMP/archives"
-          archive=$(ls "$RUNNER_TEMP"/archives/*-coreml-*.tar.gz)
-          mkdir "$RUNNER_TEMP/core"
-          tar -xzf "$archive" -C "$RUNNER_TEMP/core"
-          cat "$RUNNER_TEMP/core/MANIFEST"
+          set -euo pipefail
+          cd "$RUNNER_TEMP/archives"
+          ls -l
+          test -f "$COREML" && test -f "$NOCOREML"
+          {
+            echo "$(shasum -a 256 "$COREML" | cut -d' ' -f1)  $COREML  file://$PWD/$COREML"
+            echo "$(shasum -a 256 "$NOCOREML" | cut -d' ' -f1)  $NOCOREML  https://prebuilt.invalid/$NOCOREML"
+          } | tee "$RUNNER_TEMP/table.txt"
+          echo "MLX_RT_PREBUILT_TABLE=$RUNNER_TEMP/table.txt" >> "$GITHUB_ENV"
+          {
+            echo "### The lines for crates/mlx-rt-sys/prebuilt.txt"
+            echo "They hold once these archives are attached to the release \`$RELEASE\` (the last job, when \`publish\` is checked on main). Archives of a run that does not attach them are not published: their lines are not for prebuilt.txt."
+            echo '```'
+            for name in "$COREML" "$NOCOREML"; do
+              echo "$(shasum -a 256 "$name" | cut -d' ' -f1)  $name  $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$RELEASE/$name"
+            done
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
-      # The Core ML tests need a model made with coremltools; the rest of the library's tests run
+      # As a user's build: the archive is downloaded into CARGO_HOME, checked against the table's
+      # SHA-256 and unpacked, and nothing of MLX is built. On a tag the table is prebuilt.txt and
+      # the addresses are the core's release.
+      - name: Build with the `prebuilt` feature
+        run: |
+          set -euo pipefail
+          export CARGO_HOME="$RUNNER_TEMP/cargo-home"
+          mkdir -p "$CARGO_HOME"
+          from_archive() {
+            if grep "Building mlx.metallib\|building MLX from source" "$1"; then
+              echo "::error::the core did not come from the archive"; exit 1
+            fi
+          }
+          cargo build -p mlx-rt --features prebuilt --target-dir "$RUNNER_TEMP/t-coreml" -vv 2> "$RUNNER_TEMP/coreml.txt" \
+            || { tail -50 "$RUNNER_TEMP/coreml.txt"; exit 1; }
+          from_archive "$RUNNER_TEMP/coreml.txt"
+          if [ "$BUILT" = true ]; then export MLX_RT_PREBUILT_URL="file://$RUNNER_TEMP/archives"; fi
+          cargo build -p mlx-rt-sys --no-default-features --features cpu,prebuilt --target-dir "$RUNNER_TEMP/t-nocoreml" -vv 2> "$RUNNER_TEMP/nocoreml.txt" \
+            || { tail -50 "$RUNNER_TEMP/nocoreml.txt"; exit 1; }
+          from_archive "$RUNNER_TEMP/nocoreml.txt"
+          for name in "$COREML" "$NOCOREML"; do
+            dir="$CARGO_HOME/mlx-rt-prebuilt/${name%.tar.gz}"
+            cat "$dir/MANIFEST" "$dir/ARCHIVE-SHA256"
+          done
+          echo "CORE_DIR=$CARGO_HOME/mlx-rt-prebuilt/${COREML%.tar.gz}" >> "$GITHUB_ENV"
+
+      # On the core that step downloaded. The Core ML tests need a model made with coremltools;
+      # the rest of the library's tests run.
       - name: Tests with MLX_RT_PREBUILT_DIR
         run: |
-          export MLX_RT_PREBUILT_DIR="$RUNNER_TEMP/core"
+          export MLX_RT_PREBUILT_DIR="$CORE_DIR"
           cargo test -p mlx-rt --no-run -vv 2> "$RUNNER_TEMP/build.txt" || { tail -50 "$RUNNER_TEMP/build.txt"; exit 1; }
-          if grep -q "Building mlx.metallib\|building MLX from source" "$RUNNER_TEMP/build.txt"; then
-            echo "MLX was built from source"; exit 1
+          if grep "Building mlx.metallib\|building MLX from source" "$RUNNER_TEMP/build.txt"; then
+            echo "::error::MLX was built from source"; exit 1
           fi
           cargo test -p mlx-rt --no-fail-fast -- --skip rope_matches_python
 
-      # The `prebuilt` feature, from a local copy of the release's archives: with the right hash
-      # it unpacks the archive into CARGO_HOME and builds nothing of MLX
-      - name: Download with the right SHA-256
-        run: |
-          (cd "$RUNNER_TEMP/archives" && shasum -a 256 *.tar.gz) >> crates/mlx-rt-sys/prebuilt.txt
-          export MLX_RT_PREBUILT_URL="file://$RUNNER_TEMP/archives"
-          export CARGO_HOME="$RUNNER_TEMP/cargo-home"
-          mkdir -p "$CARGO_HOME"
-          cargo build -p mlx-rt --features prebuilt --target-dir "$RUNNER_TEMP/t-download" -vv 2> "$RUNNER_TEMP/download.txt" \
-            || { tail -50 "$RUNNER_TEMP/download.txt"; exit 1; }
-          if grep -q "Building mlx.metallib\|building MLX from source" "$RUNNER_TEMP/download.txt"; then
-            echo "MLX was built from source"; exit 1
-          fi
-          ls "$CARGO_HOME/mlx-rt-prebuilt"
-          git checkout crates/mlx-rt-sys/prebuilt.txt
-
       # A wrong hash: not used, and the build falls back to the source with a warning that says why
       - name: Fall back on a wrong SHA-256
+        if: needs.core.outputs.build == 'true'
         run: |
-          for archive in "$RUNNER_TEMP"/archives/*.tar.gz; do
-            echo "$(printf '0%.0s' {1..64})  $(basename "$archive")" >> crates/mlx-rt-sys/prebuilt.txt
-          done
+          for name in "$COREML" "$NOCOREML"; do
+            echo "$(printf '0%.0s' {1..64})  $name  https://prebuilt.invalid/$name"
+          done > "$RUNNER_TEMP/wrong.txt"
+          export MLX_RT_PREBUILT_TABLE="$RUNNER_TEMP/wrong.txt"
           export MLX_RT_PREBUILT_URL="file://$RUNNER_TEMP/archives"
           export CARGO_HOME="$RUNNER_TEMP/cargo-home-2"
           mkdir -p "$CARGO_HOME"
@@ -157,15 +369,23 @@ jobs:
           cargo build -p mlx-rt-sys --features prebuilt --target-dir "$RUNNER_TEMP/t-fallback" 2>&1 | tee "$RUNNER_TEMP/fallback.txt"
           grep "is not used: its SHA-256 is" "$RUNNER_TEMP/fallback.txt"
           grep "building MLX from source" "$RUNNER_TEMP/fallback.txt"
-          git checkout crates/mlx-rt-sys/prebuilt.txt
 
+  # The core's own release, made once: its archives are never replaced, since prebuilt.txt of
+  # published versions names their SHA-256
   publish:
-    name: attach to the release
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: [build, test]
+    name: the core's release
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main' && needs.build.result == 'success' && needs.test.result == 'success'
+    needs: [core, build, test]
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE: ${{ needs.core.outputs.release }}
+      DIGEST: ${{ needs.core.outputs.digest }}
+      COREML: ${{ needs.core.outputs.coreml }}
+      NOCOREML: ${{ needs.core.outputs.nocoreml }}
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -173,17 +393,65 @@ jobs:
           merge-multiple: true
           path: archives
 
-      - name: Attach
+      - name: Make the release with the archives
+        run: |
+          set -euo pipefail
+          tar -xzf "archives/$COREML" MANIFEST
+          {
+            echo "The prebuilt core of mlx-rt with the digest \`$DIGEST\`: MLX, mlx-c and the runtime layer as static libraries, the shader library and the bindings, with and without the Core ML bridge. Built from $GITHUB_SHA."
+            echo
+            echo "Versions of mlx-rt-sys with this core download these archives when the \`prebuilt\` feature is on, and check them against the SHA-256 in their \`prebuilt.txt\`. They are not replaced."
+            echo
+            echo '```'
+            grep -v "^features \|^target " MANIFEST
+            echo '```'
+          } > notes.md
+          gh release create "$RELEASE" "archives/$COREML" "archives/$NOCOREML" --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --title "Prebuilt core ${RELEASE#core-}" --notes-file notes.md --latest=false
+
+      # From what the release now holds, not from the files sent
+      - name: The lines for prebuilt.txt
+        run: |
+          set -euo pipefail
+          mkdir held
+          cd held
+          for name in "$COREML" "$NOCOREML"; do
+            gh release download "$RELEASE" --repo "$GITHUB_REPOSITORY" --pattern "$name"
+            cmp "$name" "../archives/$name"
+            echo "$(sha256sum "$name" | cut -d' ' -f1)  $name  $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$RELEASE/$name"
+          done > ../lines.txt
+          {
+            echo "### Attached to the release \`$RELEASE\`"
+            echo "The lines for crates/mlx-rt-sys/prebuilt.txt:"
+            echo '```'
+            cat ../lines.txt
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # The GitHub release of a version: notes only. Its core was published before the tag.
+  version:
+    name: the version's release
+    # `build` is skipped on a tag, and a job after a skipped one runs only if it says so
+    if: ${{ !cancelled() && github.event_name == 'push' && needs.test.result == 'success' }}
+    needs: [core, test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Make the release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
+          RELEASE: ${{ needs.core.outputs.release }}
         run: |
-          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1 \
-            || gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "$TAG" --notes "Prebuilt core: see crates/mlx-rt-sys/prebuilt.rs."
-          gh release upload "$TAG" archives/*.tar.gz --repo "$GITHUB_REPOSITORY" --clobber
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "The release $TAG exists: left as it is" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           {
-            echo "### SHA-256 for crates/mlx-rt-sys/prebuilt.txt"
-            echo '```'
-            (cd archives && sha256sum *.tar.gz)
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+            echo "mlx-rt ${TAG#v}: [mlx-rt](https://crates.io/crates/mlx-rt/${TAG#v}) on crates.io."
+            echo
+            echo "Its prebuilt core (the \`prebuilt\` feature) is [$RELEASE]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$RELEASE); \`crates/mlx-rt-sys/prebuilt.txt\` at this tag has the archives' SHA-256."
+          } > notes.md
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" --notes-file notes.md

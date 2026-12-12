@@ -74,9 +74,9 @@ prebuilt archives are built for 14.0.
 ### Without a Metal toolchain: the prebuilt core
 
 MLX, mlx-c and this library's runtime layer can come prebuilt instead: static libraries, the
-shader library and the generated bindings, built by the release workflow and attached to the
-GitHub release of each version as archives (about 9 MB each). Then neither the Metal toolchain nor
-CMake is needed, only the Command Line Tools.
+shader library and the generated bindings, built by the release workflow and attached to a
+GitHub release as archives (about 9 MB each). Then neither the Metal toolchain nor CMake is
+needed, only the Command Line Tools.
 
 ```toml
 mlx-rt = { version = "0.1", features = ["prebuilt"] }
@@ -84,9 +84,23 @@ mlx-rt = { version = "0.1", features = ["prebuilt"] }
 
 The archive is downloaded once into `$CARGO_HOME/mlx-rt-prebuilt` and checked against the SHA-256
 recorded in `crates/mlx-rt-sys/prebuilt.txt`; if that fails, the build falls back to the source
-build and says why in a warning. Without the feature nothing is downloaded. `MLX_RT_PREBUILT_DIR`
-points the build at an unpacked archive in a local directory instead. Archives are published
-only on GitHub releases; see `crates/mlx-rt-sys/prebuilt.rs`.
+build and says why in a warning. Without the feature nothing is downloaded.
+
+An archive is named by what it is built from, not by this library's version: a digest of the
+pinned commits of MLX and mlx-c, `patches/`, `runtime/` and the build scripts
+(`tools/core_id.sh` prints it), then the features and the deployment target, as in
+`mlx-rt-core-3f2a9c81d0b7-coreml-macos14.0-arm64.tar.gz`. The archives of one core are on a GitHub
+release of their own (`core-3f2a9c81d0b7`), and `prebuilt.txt` lists each with its SHA-256 and
+address, so versions of this library that do not change the core use the same archives. A version
+is tagged on a commit that already lists the archives of its core, and published from that commit
+([docs/release.md](docs/release.md)).
+
+`MLX_RT_PREBUILT_DIR` points the build at an unpacked archive in a local directory instead, without
+the feature. `MLX_RT_PREBUILT_URL` is a directory (a URL, `file://` too) to download the listed
+archives from instead of their release, for a mirror; they are checked against the same SHA-256.
+`MLX_RT_PREBUILT_TABLE` is a file whose lines are used instead of `prebuilt.txt`'s, for archives
+of one's own (`tools/pack_core.sh` makes them). Archives are published only on GitHub releases;
+see `crates/mlx-rt-sys/prebuilt.rs`.
 
 ### One executable
 

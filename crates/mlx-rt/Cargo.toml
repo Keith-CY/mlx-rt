@@ -40,8 +40,8 @@ cpu = ["mlx-rt-sys/cpu"]
 # program needs no mlx.metallib beside it. Without it MLX looks for the file: beside the
 # executable, in a `Resources` directory beside it, then where the build left it.
 embed-metallib = ["mlx-rt-sys/embed-metallib"]
-# MLX and mlx-c prebuilt, from this version's GitHub release, instead of built from source (no
-# Metal toolchain needed); see crates/mlx-rt-sys/prebuilt.rs. `MLX_RT_PREBUILT_DIR` does the
+# MLX and mlx-c prebuilt, from the GitHub release of this version's core, instead of built from
+# source (no Metal toolchain needed); see crates/mlx-rt-sys/prebuilt.rs. `MLX_RT_PREBUILT_DIR` does the
 # same from a local directory, without this feature.
 prebuilt = ["mlx-rt-sys/prebuilt"]
 # `half::f16` and `half::bf16` as element types of float16 and bfloat16 arrays, beside the

@@ -10,7 +10,8 @@ given tags and updates what names the versions:
 
 - the pins of the Python MLX in the reference tools (`PINNED` in tools/make_reference.py and the
   `pip install mlx==` lines), which the workflow then runs to regenerate the parity references;
-- MLX's commit in crates/mlx-rt-sys/prebuilt.txt, whose archive hashes no longer apply.
+- the commits of MLX and mlx-c in crates/mlx-rt-sys/prebuilt.txt, whose archive lines are for
+  another core and are deleted.
 
 It then checks every file in patches/ against the new sources: still applies, taken upstream
 (applies in reverse: delete it), or no longer applies (to be redone), and lists the C functions
@@ -129,29 +130,36 @@ def patch_states():
     return states
 
 
-def set_pins(mlx_tag, mlx_commit):
-    new = mlx_tag.lstrip("v")
+def set_pins(mlx_tag):
+    """The Python MLX of the reference tools, when MLX moved (`mlx_tag`), and the submodules'
+    commits in prebuilt.txt. Returns the files that changed."""
     changed = []
-    for relative in ["tools/make_reference.py", "crates/mlx-rt-models/tools/qwen35/layer_reference.py",
-                     "crates/mlx-rt-models/tools/qwen35/reference.py"]:
-        file = ROOT / relative
-        text = file.read_text()
-        updated = re.sub(r"mlx==\d+\.\d+\.\d+", f"mlx=={new}", text)
-        updated = re.sub(r'^PINNED = "\d+\.\d+\.\d+"', f'PINNED = "{new}"', updated, flags=re.M)
-        if updated != text:
-            file.write_text(updated)
-            changed.append(relative)
+    if mlx_tag:
+        new = mlx_tag.lstrip("v")
+        for relative in ["tools/make_reference.py", "crates/mlx-rt-models/tools/qwen35/layer_reference.py",
+                         "crates/mlx-rt-models/tools/qwen35/reference.py"]:
+            file = ROOT / relative
+            text = file.read_text()
+            updated = re.sub(r"mlx==\d+\.\d+\.\d+", f"mlx=={new}", text)
+            updated = re.sub(r'^PINNED = "\d+\.\d+\.\d+"', f'PINNED = "{new}"', updated, flags=re.M)
+            if updated != text:
+                file.write_text(updated)
+                changed.append(relative)
+    commits = {name: git("rev-parse", "HEAD", cwd=ROOT / f"vendor/{name}") for name in ("mlx", "mlx-c")}
     table = ROOT / "crates/mlx-rt-sys/prebuilt.txt"
+    before = table.read_text()
     lines = []
-    for line in table.read_text().splitlines():
+    for line in before.splitlines():
         words = line.split()
-        if line.startswith("mlx "):
-            line = f"mlx {mlx_commit}"
-        elif len(words) == 2 and len(words[0]) == 64:
+        if len(words) == 2 and words[0] in commits:
+            line = f"{words[0]} {commits[words[0]]}"
+        elif words and len(words[0]) == 64:
             continue  # the archives of the old core
         lines.append(line)
-    table.write_text("\n".join(lines) + "\n")
-    changed.append("crates/mlx-rt-sys/prebuilt.txt")
+    after = "\n".join(lines) + "\n"
+    if after != before:
+        table.write_text(after)
+        changed.append("crates/mlx-rt-sys/prebuilt.txt")
     return changed
 
 
@@ -162,9 +170,7 @@ def apply(args):
         move("vendor/mlx", args.mlx)
     if args.mlx_c:
         move("vendor/mlx-c", args.mlx_c)
-    changed = []
-    if args.mlx:
-        changed = set_pins(args.mlx, git("rev-parse", "HEAD", cwd=ROOT / "vendor/mlx"))
+    changed = set_pins(args.mlx)
     after_c = c_functions(ROOT / "vendor/mlx-c")
     bound = bound_names()
     states = patch_states()
