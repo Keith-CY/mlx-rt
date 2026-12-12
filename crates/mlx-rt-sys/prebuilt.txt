@@ -5,3 +5,5 @@
 # 256` prints it, added after the release workflow has published them. An archive whose name is
 # not listed here is not downloaded.
 mlx cfc675e9e59cb6ee29a647cf8fe87ef844eff879
+5e825e31deac77603efb473a7b83478f9eb7a9f76abdb20a29deed088aa705c8  mlx-rt-core-0.1.0-mlx-cfc675e9e59c-coreml-macos14.0-arm64.tar.gz
+c1eb350e58aee63070e83a09471789c4ae5de7cff1d1d84f64f2e1438ca9ad18  mlx-rt-core-0.1.0-mlx-cfc675e9e59c-nocoreml-macos14.0-arm64.tar.gz
