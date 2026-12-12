@@ -15,12 +15,14 @@
 //! ```
 //!
 //! The model directory is a checkpoint in MLX's format: `config.json`, the `.safetensors` files,
-//! `tokenizer.json` and `tokenizer_config.json`. Its `model_type` picks the model: Qwen3.5
+//! `tokenizer.json` and `tokenizer_config.json`. Its `model_type` picks the model among the
+//! architectures of `mlx-rt-models` ([`mlx_rt_models::Registry::builtin`]): Qwen3.5
 //! (`mlx-community/Qwen3.5-9B-4bit` and its siblings), or Gemma 4 (`gemma4`, such as
 //! `mlx-community/gemma-4-26b-a4b-it-4bit`, with its vision tower; `processor_config.json` says
 //! how images are prepared). `--model` may instead be one `.safetensors` file whose metadata has
-//! the configuration (the small test models of `examples/qwen35/tests/reference` and
-//! `examples/gemma4/tests/reference`), with `--tokenizer <directory>` for the text files.
+//! the configuration (the small test models of `crates/mlx-rt-models/tests/qwen35/reference` and
+//! `crates/mlx-rt-models/tests/gemma4/reference`), with `--tokenizer <directory>` for the text
+//! files.
 //!
 //! Memory: the weights, the KV pools, the cached prefixes and the snapshots of state are counted
 //! in a [`MemoryBudget`] of `--memory-budget` GiB, by default the working set the GPU recommends
@@ -136,10 +138,10 @@
 //! Images, for a model with a vision tower: a chat message's `content` may be a list of parts,
 //! `{"type": "text", "text": ...}` and `{"type": "image_url", "image_url": {"url": ...}}` with a
 //! `data:` URL of a PNG or JPEG file, in the order the template is to show them. Each image is
-//! read and resized as mlx-vlm does it ([`gemma4::image`]), its placeholder in the prompt becomes
-//! the image's soft tokens between the begin and end tokens, and its embeddings, made on the
-//! batcher's worker, go with the request: the image's tokens see each other, and its blocks are
-//! named by a hash of its pixels.
+//! read and resized as mlx-vlm does it (the model's [`mlx_rt_models::ImageReader`]), its
+//! placeholder in the prompt becomes the image's soft tokens between the begin and end tokens,
+//! and its embeddings, made on the batcher's worker, go with the request: the image's tokens see
+//! each other, and its blocks are named by a hash of its pixels.
 //!
 //! What is not here: loading and unloading adapters while the server runs (the library does it:
 //! [`mlx_rt::lora::AdapterSet`]); the model's tool calls read into `tool_calls` of the response,
@@ -155,18 +157,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use gemma4::image::{ImageOptions, Prepared};
-use gemma4::vision::VisionConfig;
 use mlx_rt::lora::AdapterRef;
 use mlx_rt::serve::{
     BatchHandle, Batcher, BatcherOptions, DiskTier, Finish, Media, MemoryBudget, PromptLookup, PromptShare,
     Request as Generate, Sampling, Speculation,
 };
 use mlx_rt::{memory, ChunkSize, Error, Owned, Priority, Quantization, Step, Worker};
+use mlx_rt_models::{ImageEncoder, ImageReader, ImageTokens, NamedAdapter, PreparedImage};
 use serde_json::{json, Value};
 use tiny_http::{Header, Method, Request, Response, Server};
 
-use crate::models::{Eyes, Loaded};
 use crate::text::{Detokenizer, Failure, Json, Text};
 
 struct Options {
@@ -429,11 +429,10 @@ fn options() -> Result<Options, Failure> {
     Ok(parsed)
 }
 
-/// The vision tower on the worker, and what is needed of it elsewhere.
+/// The vision tower on the worker, and how images are read elsewhere.
 struct Vision {
-    eyes: Owned<Eyes>,
-    config: VisionConfig,
-    options: ImageOptions,
+    eyes: Owned<Box<dyn ImageEncoder>>,
+    reader: Arc<dyn ImageReader>,
 }
 
 struct State {
@@ -449,7 +448,7 @@ struct State {
     disk: Option<DiskTier>,
     /// Tokens proposed for a request at a step, unless it asks for fewer; 0 without speculation
     num_draft_tokens: u32,
-    adapters: Vec<Loaded>,
+    adapters: Vec<NamedAdapter>,
 }
 
 fn now() -> u64 {
@@ -500,11 +499,8 @@ fn run() -> Result<(), Failure> {
     let adapter_dirs = options.adapters.clone();
     let loaded = worker
         .spawn_task(Priority::Normal, move |cx| {
-            let (served, eyes, adapters) = models::load(&path, &adapter_dirs)?;
-            let vision = eyes.map(|eyes| {
-                let (config, options) = (eyes.vision.config.clone(), eyes.options.clone());
-                Vision { eyes: cx.own(eyes), config, options }
-            });
+            let (served, vision, adapters) = models::load(&path, &adapter_dirs)?;
+            let vision = vision.map(|vision| Vision { eyes: cx.own(vision.encoder), reader: vision.reader });
             Ok(Step::Done((cx.own(served), vision, adapters)))
         })
         .wait();
@@ -778,7 +774,7 @@ fn authorized(state: &State, request: &Request) -> bool {
 }
 
 /// Images, each with the index in the prompt of its first soft token.
-type Placed = Vec<(usize, Prepared)>;
+type Placed = Vec<(usize, PreparedImage)>;
 
 /// A request read and checked, ready to be submitted.
 struct Job {
@@ -863,10 +859,10 @@ fn base64(text: &str) -> Option<Vec<u8>> {
 /// tokens, and each image with the index of its first soft token.
 fn expand_images(
     prompt: Vec<u32>,
-    images: Vec<Prepared>,
-    config: &VisionConfig,
+    images: Vec<PreparedImage>,
+    tokens: ImageTokens,
 ) -> Result<(Vec<u32>, Placed), Failure> {
-    let placeholders = prompt.iter().filter(|&&id| id == config.image_token).count();
+    let placeholders = prompt.iter().filter(|&&id| id == tokens.image).count();
     if placeholders != images.len() {
         return Err(format!("{} images and {placeholders} places for them in the prompt", images.len()).into());
     }
@@ -874,16 +870,16 @@ fn expand_images(
     let mut expanded = Vec::with_capacity(prompt.len());
     let mut placed = Vec::new();
     for id in prompt {
-        if id != config.image_token {
+        if id != tokens.image {
             expanded.push(id);
             continue;
         }
         let image = images.next().ok_or("more places than images")?;
-        expanded.push(config.begin_image_token);
+        expanded.push(tokens.begin);
         let soft_tokens = image.soft_tokens;
         placed.push((expanded.len(), image));
-        expanded.extend(std::iter::repeat_n(config.image_token, soft_tokens));
-        expanded.push(config.end_image_token);
+        expanded.extend(std::iter::repeat_n(tokens.image, soft_tokens));
+        expanded.push(tokens.end);
     }
     Ok((expanded, placed))
 }
@@ -905,10 +901,9 @@ fn prepare(state: &State, body: &Value, text: &str, chat: bool) -> Result<Job, F
             let vision = state.vision.as_ref().ok_or("the model reads no images")?;
             let mut read = Vec::with_capacity(urls.len());
             for url in &urls {
-                let image = gemma4::image::decode(&data_url(url)?)?;
-                read.push(gemma4::image::prepare(&image, &vision.options)?);
+                read.push(vision.reader.prepare(&data_url(url)?)?);
             }
-            let (prompt, placed) = expand_images(prompt, read, &vision.config)?;
+            let (prompt, placed) = expand_images(prompt, read, vision.reader.tokens())?;
             images = placed;
             prompt
         }
@@ -1005,7 +1000,7 @@ fn shaped(job: &Job, id: &str, piece: &str, finish: Option<&str>, usage: Option<
 }
 
 /// The embeddings of an image, made on the batcher's worker and kept there, as a request's media.
-fn media(state: &State, start: usize, image: Prepared) -> mlx_rt::Result<Media> {
+fn media(state: &State, start: usize, image: PreparedImage) -> mlx_rt::Result<Media> {
     let vision = state.vision.as_ref().ok_or_else(|| Error::new("the model reads no images"))?;
     let hash = models::image_hash(&image);
     let len = image.soft_tokens as u32;
@@ -1016,7 +1011,7 @@ fn media(state: &State, start: usize, image: Prepared) -> mlx_rt::Result<Media> 
         .spawn_task(Priority::Normal, move |cx| {
             let eyes = cx.borrow(&eyes)?;
             let image = image.take().ok_or_else(|| Error::new("an image encoded twice"))?;
-            let embeddings = models::encode(&eyes, &image)?;
+            let embeddings = eyes.encode(&image)?;
             drop(eyes);
             Ok(Step::Done(cx.own(embeddings)))
         })

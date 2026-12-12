@@ -1,18 +1,18 @@
-//! Qwen3.5 text generation on top of `mlx-rt`: an example of the engine code the library is for.
+//! Qwen3.5 text generation on top of `mlx-rt`: an example of the engine code the library is for,
+//! around the model of `mlx-rt-models`.
 //!
-//! - [`model`]: the forward pass with its cache, and loading the weights, quantized or plain.
-//! - [`delta_kernel`]: the gated delta recurrence with mlx-lm's own Metal kernels.
-//! - [`conv_step`]: one decoding step of the gated delta layers' convolution as one kernel.
 //! - [`chat`]: the tokenizer and the chat format.
 //! - [`engine`]: the model on a worker thread, driven from any other.
-//! - [`served`]: the model served to many sequences at once by the library's batcher.
 //! - [`score`]: the loss of every token of a text, read as the server reads a prompt (perplexity).
 //! - [`trace`]: the stream after every layer against a recording of the Python reference.
+//!
+//! The model is `mlx_rt_models::qwen35`, whose modules are here under the paths this crate's
+//! programs use: [`model`] (the forward pass with its cache, and loading the weights),
+//! [`delta_kernel`] and [`conv_step`] (its kernels), and [`served`] (the model served to many
+//! sequences at once by the library's batcher).
 pub mod chat;
-pub mod conv_step;
-pub mod delta_kernel;
 pub mod engine;
-pub mod model;
 pub mod score;
-pub mod served;
 pub mod trace;
+
+pub use mlx_rt_models::qwen35::{conv_step, delta_kernel, model, served};

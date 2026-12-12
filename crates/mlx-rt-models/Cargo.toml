@@ -1,0 +1,99 @@
+[package]
+name = "mlx-rt-models"
+description = "Language models on mlx-rt (Qwen3.5, Gemma 4 with its vision tower), one cargo feature each, and a registry by model_type that other crates add architectures to"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/mlx-rt-models"
+readme = "README.md"
+keywords = ["mlx", "llm", "inference", "qwen", "gemma"]
+categories = ["science"]
+# the source alone: the tests' reference files, the scripts that write them and the references of
+# the real checkpoints stay in the repository
+include = ["/Cargo.toml", "/README.md", "/LICENSE-APACHE", "/LICENSE-MIT", "/src/**"]
+
+# docs.rs builds for Apple silicon, as mlx-rt's documentation, with both architectures
+[package.metadata.docs.rs]
+targets = ["aarch64-apple-darwin"]
+all-features = true
+
+[features]
+default = ["qwen35", "gemma4"]
+# Qwen3.5, the text model (`model_type` qwen3_5, qwen3_5_text)
+qwen35 = []
+# Gemma 4, the text model and its vision tower (`model_type` gemma4, gemma4_text); PNG and JPEG
+# files for the tower
+gemma4 = ["dep:png", "dep:zune-jpeg"]
+
+[dependencies]
+# without its default features: the engine that uses these models picks MLX's CPU backend, Core
+# ML and the embedded shader library
+mlx-rt = { path = "../mlx-rt", version = "0.0.1", default-features = false }
+# config.json and the reference files
+serde_json = "1"
+png = { version = "0.18", optional = true }
+zune-jpeg = { version = "0.4", optional = true }
+
+[dev-dependencies]
+# the tests run with MLX's CPU backend and the shader library inside the test program, as the
+# examples did
+mlx-rt = { path = "../mlx-rt", features = ["cpu", "embed-metallib"] }
+
+# The checks against mlx-lm and mlx-vlm on the small models in tests/*/reference, written by the
+# scripts in tools/; each architecture's run with its feature
+[[test]]
+name = "registry"
+path = "tests/registry.rs"
+required-features = ["qwen35", "gemma4"]
+
+[[test]]
+name = "qwen35_adapters"
+path = "tests/qwen35/adapters.rs"
+required-features = ["qwen35"]
+
+[[test]]
+name = "qwen35_batch"
+path = "tests/qwen35/batch.rs"
+required-features = ["qwen35"]
+
+[[test]]
+name = "qwen35_conv_step"
+path = "tests/qwen35/conv_step.rs"
+required-features = ["qwen35"]
+
+[[test]]
+name = "qwen35_delta_kernel"
+path = "tests/qwen35/delta_kernel.rs"
+required-features = ["qwen35"]
+
+[[test]]
+name = "qwen35_layers"
+path = "tests/qwen35/layers.rs"
+required-features = ["qwen35"]
+
+[[test]]
+name = "qwen35_prefill"
+path = "tests/qwen35/prefill.rs"
+required-features = ["qwen35"]
+
+[[test]]
+name = "qwen35_settle_memory"
+path = "tests/qwen35/settle_memory.rs"
+required-features = ["qwen35"]
+
+[[test]]
+name = "gemma4_image"
+path = "tests/gemma4/image.rs"
+required-features = ["gemma4"]
+
+[[test]]
+name = "gemma4_text"
+path = "tests/gemma4/text.rs"
+required-features = ["gemma4"]
+
+[[test]]
+name = "gemma4_vision"
+path = "tests/gemma4/vision.rs"
+required-features = ["gemma4"]

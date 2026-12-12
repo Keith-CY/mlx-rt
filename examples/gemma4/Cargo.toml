@@ -1,6 +1,6 @@
 [package]
 name = "gemma4"
-description = "Gemma 4 (mixture of experts, with its vision tower) written against mlx-rt, checked against mlx-lm and mlx-vlm"
+description = "The check of mlx-rt-models' Gemma 4 against mlx-lm on a real checkpoint"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,15 +10,13 @@ publish = false
 
 [features]
 default = ["cpu"]
-# MLX's CPU backend (mlx-rt's `cpu` feature): the model runs on the GPU without it; the tests and
-# the check binary of this crate keep it
+# MLX's CPU backend (mlx-rt's `cpu` feature): the model runs on the GPU without it; the check
+# binary of this crate keeps it
 cpu = ["mlx-rt/cpu"]
 
 [dependencies]
 # without Core ML, which the model does not use; the CPU backend through this crate's `cpu` feature
 mlx-rt = { path = "../../crates/mlx-rt", default-features = false, features = ["embed-metallib"] }
-# config.json and the reference files
+mlx-rt-models = { path = "../../crates/mlx-rt-models", default-features = false, features = ["gemma4"] }
+# the reference file
 serde_json = "1"
-# images for the vision tower: PNG and JPEG files
-png = "0.18"
-zune-jpeg = "0.4"

@@ -10,4 +10,5 @@ publish = false
 
 [dependencies]
 mlx-rt = { path = "../../crates/mlx-rt" }
-qwen35 = { path = "../qwen35" }
+# the one architecture it runs
+mlx-rt-models = { path = "../../crates/mlx-rt-models", default-features = false, features = ["qwen35"] }

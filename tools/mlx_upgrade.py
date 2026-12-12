@@ -132,8 +132,8 @@ def patch_states():
 def set_pins(mlx_tag, mlx_commit):
     new = mlx_tag.lstrip("v")
     changed = []
-    for relative in ["tools/make_reference.py", "examples/qwen35/tools/layer_reference.py",
-                     "examples/qwen35/tools/reference.py"]:
+    for relative in ["tools/make_reference.py", "crates/mlx-rt-models/tools/qwen35/layer_reference.py",
+                     "crates/mlx-rt-models/tools/qwen35/reference.py"]:
         file = ROOT / relative
         text = file.read_text()
         updated = re.sub(r"mlx==\d+\.\d+\.\d+", f"mlx=={new}", text)

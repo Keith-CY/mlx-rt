@@ -1,0 +1,119 @@
+//! What a step with proposed tokens (speculative decoding) holds for its settling, on the small
+//! model of the repository: once the step's tokens are picked, and before the settling has run,
+//! the gated delta layers hold beyond what the step leaves the memory that the sequences with
+//! proposed tokens started from, which the settling reads again; not the memory of every
+//! sequence of the step.
+//!
+//! Measured with MLX's active memory once the GPU's work is done, not with its peak: what a
+//! step holds at its peak depends on how far behind the GPU is (a slower one holds more of the
+//! step's buffers at once).
+//!
+//! One test in a test program of its own: MLX's counters are the process's.
+use mlx_rt::serve::{Batch, BatchSequence, PagedCache};
+use mlx_rt::{
+    eval_all, load_safetensors, memory, synchronize, Array, Dtype, Error, Parameters, Params, QuantizationConfig,
+    Result,
+};
+use mlx_rt_models::qwen35::model::{Config, Model};
+
+const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/qwen35/reference");
+const BLOCK: i32 = 32;
+const SEQUENCES: u32 = 8;
+
+fn load(file: &str) -> Result<Model> {
+    let (mut arrays, mut metadata) = load_safetensors(format!("{DIR}/{file}"))?;
+    arrays.retain(|name, _| !name.starts_with("ref."));
+    let config = metadata.remove("config").ok_or_else(|| Error::new("the file has no configuration"))?;
+    let params = Params::new(arrays).with_quantization(QuantizationConfig::from_config_json(&config)?);
+    let model = Model::new(&Config::from_json(&config)?, &params)?;
+    params.finish()?;
+    model.eval()?;
+    Ok(model)
+}
+
+/// A step over `spans` (slot and tokens; a span of more than one token is a decoding sequence's
+/// last token and tokens proposed after it, which samples at every token), every sequence at
+/// `position`, as the batcher runs it, but evaluated in two parts: the tokens picked greedily,
+/// then the cache, with the state settled after the first token of each span with proposed
+/// tokens by a number computed from the picked tokens. Returns the bytes MLX held between the
+/// two beyond what it holds after the step.
+fn step(model: &Model, cache: &mut PagedCache, spans: &[(u32, usize)], fresh: bool, position: i32) -> Result<usize> {
+    let tables: Vec<Vec<u32>> = (0..SEQUENCES).map(|s| vec![2 * s, 2 * s + 1]).collect();
+    let mut batch = Batch::new(BLOCK);
+    for (i, &(slot, len)) in spans.iter().enumerate() {
+        let tokens: Vec<u32> = (0..len as u32).map(|t| (11 + 7 * slot + 13 * t) % 256).collect();
+        batch.push(BatchSequence {
+            tokens: &tokens,
+            position,
+            table: &tables[slot as usize],
+            slot,
+            fresh,
+            sample: true,
+            bidirectional: &[],
+        })?;
+        if len > 1 && !fresh {
+            batch.sample_every(i)?;
+        }
+    }
+    let between = {
+        let mut view = cache.view(&batch)?;
+        let logits = model.forward_batch_with_boundaries(&batch, &mut view, None)?;
+        let picked = logits.argmax(Some(-1), false)?.astype(Dtype::Int32)?;
+        eval_all(&[&picked])?;
+        drop(logits);
+        synchronize()?;
+        let between = memory::active()?;
+        if !fresh && spans.iter().any(|&(_, len)| len > 1) {
+            let (mut first, mut row) = (Vec::new(), 0);
+            for &(_, len) in spans {
+                first.push(row);
+                row += len as i32;
+            }
+            let count = spans.len() as i32;
+            let lengths: Vec<i32> = spans.iter().map(|&(_, len)| len as i32).collect();
+            let one = picked.take(&Array::from_i32(&first, &[count])?, 0)?.mul(&Array::scalar(0i32)?)?;
+            let one = one.add(&Array::scalar(1i32)?)?;
+            let proposed = Array::from_i32(&lengths, &[count])?.gt(&Array::scalar(1i32)?)?;
+            let stay = mlx_rt::where_(&proposed, &one, &Array::from_i32(&lengths, &[count])?)?;
+            model.settle_batch(&batch, &mut view, &stay)?;
+        }
+        between
+    };
+    eval_all(&cache.arrays())?;
+    synchronize()?;
+    Ok(between.saturating_sub(memory::active()?))
+}
+
+#[test]
+fn a_step_with_proposed_tokens_holds_no_copy_of_every_sequences_state() {
+    let model = load("tiny_f32.safetensors").unwrap();
+    let mut cache = PagedCache::new(model.served_layers(Dtype::Float32), BLOCK, 2 * SEQUENCES, SEQUENCES).unwrap();
+    // the state of one sequence over the model's gated delta layers
+    let state = cache.bytes_per_slot();
+    let plain: Vec<(u32, usize)> = (0..SEQUENCES).map(|slot| (slot, 1)).collect();
+    // the prompts, then a plain step for every layout, as the batcher runs one between
+    let prompts: Vec<(u32, usize)> = (0..SEQUENCES).map(|slot| (slot, 16)).collect();
+    step(&model, &mut cache, &prompts, true, 0).unwrap();
+    let mut measure = |spans: &[(u32, usize)]| -> usize {
+        step(&model, &mut cache, &plain, false, 16).unwrap();
+        step(&model, &mut cache, spans, false, 16).unwrap()
+    };
+    // plain steps, also one whose rows come in another order than the step before's
+    let moved: Vec<(u32, usize)> = (1..SEQUENCES).chain([0]).map(|slot| (slot, 1)).collect();
+    let plain_held = measure(&plain).max(measure(&moved));
+    // one sequence with 4 proposed tokens, its row after the others' as the batcher lays it out
+    let mut one = moved.clone();
+    one[SEQUENCES as usize - 1].1 = 5;
+    let one_held = measure(&one);
+    // all but one with 2 proposed tokens each, for the record
+    let most: Vec<(u32, usize)> = (0..SEQUENCES).map(|slot| (slot, if slot == 0 { 1 } else { 3 })).collect();
+    let most_held = measure(&most);
+    eprintln!(
+        "state of a sequence {state} bytes; held between the tokens and the settling beyond what the step \
+         leaves: plain step {plain_held}, one with proposed tokens {one_held}, all but one {most_held}"
+    );
+    // the memory of the eight, held to the settling, would be eight states' bytes more; half of
+    // that is the bound
+    let bound = plain_held + SEQUENCES as usize / 2 * state;
+    assert!(one_held < bound, "one with proposed tokens held {one_held}: {bound}");
+}

@@ -2,8 +2,8 @@
 //!
 //! ```text
 //! MLX_RT_QWEN35_DIR=<model directory> qwen35 --prompt "Why is the sky blue?" --max-tokens 48
-//! MLX_RT_QWEN35_DIR=<model directory> qwen35 --check reference/qwen35-9b-4bit.json
-//! MLX_RT_QWEN35_DIR=<model directory> qwen35 --trace <file written by tools/reference.py --trace>
+//! MLX_RT_QWEN35_DIR=<model directory> qwen35 --check crates/mlx-rt-models/reference/qwen35-9b-4bit.json
+//! MLX_RT_QWEN35_DIR=<model directory> qwen35 --trace <file from crates/mlx-rt-models/tools/qwen35/reference.py --trace>
 //! ```
 //!
 //! The model directory is a local copy of `mlx-community/Qwen3.5-9B-4bit`. Decoding is greedy:

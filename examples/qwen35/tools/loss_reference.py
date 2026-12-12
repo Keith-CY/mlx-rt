@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """Writes what tests/perplexity.rs compares against: mlx-lm's loss of every token of a short
-text on the small model of tests/reference/, read in pieces through its cache.
+text on the small model of mlx-rt-models (crates/mlx-rt-models/tests/qwen35/reference/), read in
+pieces through its cache.
 
     python -m venv ref && ref/bin/pip install mlx==0.32.5 mlx-lm==0.32.2
     ref/bin/python examples/qwen35/tools/loss_reference.py
 
-The model is the one tools/layer_reference.py wrote (four layers with random weights, quantized
-like the real checkpoint: three gated delta layers and one attention layer of two key heads of 32
-features), read back from tiny_f32.safetensors and tiny_bf16.safetensors. The text is 200 token
+The model is the one crates/mlx-rt-models/tools/qwen35/layer_reference.py wrote (four layers
+with random weights, quantized like the real checkpoint: three gated delta layers and one
+attention layer of two key heads of 32 features), read back from tiny_f32.safetensors and
+tiny_bf16.safetensors. The text is 200 token
 ids drawn at random. It is read as tools/perplexity_mlx_lm.py reads a window: the tokens but the
 last in pieces of 48 through one cache, the loss of each next token from the float32 logits with
 `nn.losses.cross_entropy`.
@@ -27,14 +29,14 @@ from mlx.utils import tree_flatten
 from mlx_lm.models import qwen3_5
 from mlx_lm.models.cache import KVCache, QuantizedKVCache
 
-DIR = pathlib.Path(__file__).resolve().parent.parent / "tests/reference"
-OUT = DIR / "tiny_losses.json"
+MODELS = pathlib.Path(__file__).resolve().parents[3] / "crates/mlx-rt-models/tests/qwen35/reference"
+OUT = pathlib.Path(__file__).resolve().parent.parent / "tests/reference/tiny_losses.json"
 PIECE = 48
 LENGTH = 200
 
 
 def load(name):
-    arrays, metadata = mx.load(str(DIR / f"{name}.safetensors"), return_metadata=True)
+    arrays, metadata = mx.load(str(MODELS / f"{name}.safetensors"), return_metadata=True)
     config = json.loads(metadata["config"])
     model = qwen3_5.Model(qwen3_5.ModelArgs.from_dict(config))
     quantization = config["quantization"]

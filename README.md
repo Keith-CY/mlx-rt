@@ -22,16 +22,28 @@ Status: early. What is there: the build of the pinned core, raw bindings (`mlx-r
 (`mlx-rt`) up to what a language model's forward pass needs: arrays, error handling, the operations, weight
 loading, compiled functions (`mx.compile`), a worker thread that owns a model's arrays and takes jobs
 from other threads, and helpers for loading a model from a checkpoint: its arrays as a tree, and linear
-and embedding layers that read plain or quantized weights as the checkpoint has them. An example outside the library, `examples/qwen35`, runs a real model with it and is
-checked against mlx-lm. The scheduling runtime has its first parts: priorities between the steps of tasks on
+and embedding layers that read plain or quantized weights as the checkpoint has them. Models written with it,
+Qwen3.5 and Gemma 4, are a crate of their own beside the library, `mlx-rt-models`, checked against mlx-lm and
+mlx-vlm. The scheduling runtime has its first parts: priorities between the steps of tasks on
 a worker, cancellation, chunked prefill, yield points inside a step, and a gate between workers (`Task`,
 `Priority`, `Prefill`, `Cx::yield_point`, `Gate`; what the order promises and what it does not is in the
 documentation of `Worker` and `Gate`), and the first part of the runtime layer: C and Objective-C++
 functions next to mlx-c's for Core ML models whose inputs and outputs are MLX arrays (`mlx_rt::coreml`,
 `Step::Wait`). See [docs/design.md](docs/design.md) for where it is going.
 
-Not affiliated with Apple or the MLX project. The crates are `mlx-rt` and `mlx-rt-sys`. The crate named `mlx-rs` on crates.io is a different,
+Not affiliated with Apple or the MLX project. The crate named `mlx-rs` on crates.io is a different,
 existing project (oxiglade/mlx-rs).
+
+## Layout
+
+| Directory | What it holds |
+|---|---|
+| `crates/mlx-rt-sys` | The pinned core's build (MLX and mlx-c in `vendor/`, the runtime layer in `runtime/`) and the raw bindings |
+| `crates/mlx-rt` | The library: the safe API, the scheduling runtime, and what serving many sequences takes (`mlx_rt::serve`: the batcher, the paged KV cache, the prefix cache in memory and on disk, speculative decoding, the memory budget, adapters) |
+| `crates/mlx-rt-models` | Models on the library, to depend on: Qwen3.5 and Gemma 4 (with its vision tower), a cargo feature each, and a registry that picks the model of a checkpoint by its `model_type`, to which a program adds architectures of other crates |
+| `examples/serve` | An OpenAI-compatible server on the batcher and the models: the reference engine of the benchmarks |
+| `examples/qwen35`, `examples/gemma4` | Generation and the checks against a real checkpoint, and the measurements made on the models (`sched_bench`, `perplexity` and others) |
+| `examples/size` | The smallest program on the library that computes something real: what an engine's executable costs |
 
 ## Build
 
@@ -157,15 +169,15 @@ in [docs/design.md](docs/design.md) for the measurements behind this.
 
 ## Example: Qwen3.5
 
-`examples/qwen35` is what an engine on this library looks like: the Qwen3.5 text model with its cache,
-4-bit weights from safetensors, the Hugging Face tokenizer, and greedy generation with the model on a
-`Worker` thread. It needs a local copy of `mlx-community/Qwen3.5-9B-4bit`.
+`examples/qwen35` is what an engine on this library looks like: the Qwen3.5 text model of `mlx-rt-models`
+with its cache, 4-bit weights from safetensors, the Hugging Face tokenizer, and greedy generation with the
+model on a `Worker` thread. It needs a local copy of `mlx-community/Qwen3.5-9B-4bit`.
 
 ```sh
 export MLX_RT_QWEN35_DIR=<the model directory>
 cargo run --release -p qwen35 -- --prompt "Why is the sky blue?" --max-tokens 48
 # compare with what mlx-lm computed for three prompts
-cargo run --release -p qwen35 -- --check examples/qwen35/reference/qwen35-9b-4bit.json
+cargo run --release -p qwen35 -- --check crates/mlx-rt-models/reference/qwen35-9b-4bit.json
 ```
 
 It is an example, not an engine: one user message per run, the chat template written out by hand for
