@@ -12,8 +12,9 @@
 #   one of its cases (offset 100) differs from the Python reference by 1.4e-5, where the test
 #   allows 1e-5 and an M3 Ultra gives the reference's values exactly. The other parity tests
 #   pass there unchanged.
-# - The Qwen3.5 example against a real checkpoint (`qwen35 --check`, parity with mlx-lm): it
-#   needs the 9B model. Its tests on the small model in the repository do run.
+# - The Qwen3.5 model against a real checkpoint (`qwen35 --check`, parity with mlx-lm): it
+#   needs the 9B model. Its tests on the small model in the repository (crates/mlx-rt-models) do
+#   run, as do Gemma 4's.
 # - Anything the Neural Engine does: the tests named `ane_*` are ignored here, and the Core ML
 #   measurements (crates/mlx-rt/examples/coreml_bench.rs) are built but not run.
 # - Speed, release builds, the minimum supported Rust version (the runner's stable is used), and
@@ -139,6 +140,14 @@ jobs:
       - name: Without Core ML
         run: cargo clippy -p mlx-rt --all-targets --no-default-features -- -D warnings
 
+      # The models, each architecture alone and none, as an engine that ships some of them builds
+      # them, without warnings
+      - name: Each architecture alone
+        run: |
+          cargo clippy -p mlx-rt-models --no-default-features -- -D warnings
+          cargo clippy -p mlx-rt-models --no-default-features --features qwen35 -- -D warnings
+          cargo clippy -p mlx-rt-models --no-default-features --features gemma4 -- -D warnings
+
       # The `coreai` feature needs the macOS 27 SDK, which this runner does not have: the build must
       # stop at once and say so, not link wrongly
       - name: Core AI without its SDK
@@ -199,7 +208,7 @@ jobs:
           cargo build --profile size -p mlx-rt --example kernel_cache_bench
           mkdir "$RUNNER_TEMP/systems"
           cp "$SIZE_BIN" target/size/examples/kernel_cache_bench "$RUNNER_TEMP/systems/"
-          cp examples/qwen35/tests/reference/tiny_bf16.safetensors "$RUNNER_TEMP/systems/"
+          cp crates/mlx-rt-models/tests/qwen35/reference/tiny_bf16.safetensors "$RUNNER_TEMP/systems/"
           for file in size kernel_cache_bench; do
             vtool -show-build "$RUNNER_TEMP/systems/$file" | grep -E "minos|sdk"
             vtool -show-build "$RUNNER_TEMP/systems/$file" | grep -q "minos 14.0"
@@ -222,7 +231,7 @@ jobs:
         run: |
           mkdir "$RUNNER_TEMP/alone"
           cp "$SIZE_BIN" "$RUNNER_TEMP/alone/size"
-          cp examples/qwen35/tests/reference/tiny_bf16.safetensors "$RUNNER_TEMP/model.safetensors"
+          cp crates/mlx-rt-models/tests/qwen35/reference/tiny_bf16.safetensors "$RUNNER_TEMP/model.safetensors"
           while IFS= read -r file; do mv "$file" "$file.away"; done < <(find target -name mlx.metallib)
           cd "$RUNNER_TEMP/alone"
           ls -la

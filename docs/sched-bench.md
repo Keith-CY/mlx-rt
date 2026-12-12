@@ -55,7 +55,7 @@ Settings, with their defaults:
 | `--seed` | 1 | For the prompt's text and the arrival times |
 | `--model`, `--tiny` | | A model directory instead of the environment variable; or the four-layer model of the tests |
 
-With `--tiny examples/qwen35/tests/reference/tiny_f32.safetensors` and small sizes the whole set runs in
+With `--tiny crates/mlx-rt-models/tests/qwen35/reference/tiny_f32.safetensors` and small sizes the whole set runs in
 seconds on random token ids. That is what the test `examples/qwen35/tests/sched_bench.rs` does: it checks
 that every measurement runs and writes its records, not what the numbers are.
 

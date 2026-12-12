@@ -105,8 +105,9 @@ impl Random {
 pub enum Source {
     /// A model directory, a local copy of `mlx-community/Qwen3.5-9B-4bit`
     Dir(PathBuf),
-    /// One safetensors file with the configuration in its metadata, as `tools/layer_reference.py`
-    /// writes it: the four-layer model of the tests, to try the harness without the checkpoint
+    /// One safetensors file with the configuration in its metadata, as mlx-rt-models'
+    /// `tools/qwen35/layer_reference.py` writes it: the four-layer model of the tests, to try the
+    /// harness without the checkpoint
     Tiny(PathBuf),
 }
 

@@ -13,9 +13,11 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-const MODEL: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../qwen35/tests/reference/tiny_bf16.safetensors");
+const MODEL: &str =
+    concat!(env!("CARGO_MANIFEST_DIR"), "/../../crates/mlx-rt-models/tests/qwen35/reference/tiny_bf16.safetensors");
 const TEXT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/tiny");
-const GEMMA: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../gemma4/tests/reference/vision_bf16.safetensors");
+const GEMMA: &str =
+    concat!(env!("CARGO_MANIFEST_DIR"), "/../../crates/mlx-rt-models/tests/gemma4/reference/vision_bf16.safetensors");
 const GEMMA_TEXT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/tiny-gemma4");
 
 struct Server {
@@ -459,11 +461,12 @@ fn proposed_tokens_change_no_answer() {
 
 #[test]
 fn adapters_are_models_chosen_by_name() {
-    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../qwen35/tests/reference/adapters");
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../crates/mlx-rt-models/tests/qwen35/reference/adapters");
     let (lora, dora) = (format!("lora={dir}/lora"), format!("dora={dir}/dora"));
     // the float32 model: the same answer is asked of a prompt read whole and of one resumed from
     // the cache, which in bfloat16 can round to another token of this random model
-    let model = concat!(env!("CARGO_MANIFEST_DIR"), "/../qwen35/tests/reference/tiny_f32.safetensors");
+    let model =
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../../crates/mlx-rt-models/tests/qwen35/reference/tiny_f32.safetensors");
     // the base model by the name `--served-model-name` gives it
     let server = start_model(model, TEXT, &["--served-model-name", "base", "--lora-modules", &lora, &dora]);
 
@@ -565,7 +568,7 @@ fn adapters_are_models_chosen_by_name() {
 #[test]
 fn an_adapter_that_does_not_fit_the_model_or_has_its_name_stops_the_start() {
     // one directory that is an adapter and one that is not there
-    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../qwen35/tests/reference/adapters/lora");
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../crates/mlx-rt-models/tests/qwen35/reference/adapters/lora");
     let run = |extra: &[&str]| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_mlx-rt-serve"));
         command.args(["--model", MODEL, "--tokenizer", TEXT, "--port", "0"]).args(extra);

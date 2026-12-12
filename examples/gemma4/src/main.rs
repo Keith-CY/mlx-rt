@@ -1,7 +1,7 @@
-//! Checks this implementation of Gemma 4 against the Python reference.
+//! Checks mlx-rt-models' Gemma 4 against the Python reference.
 //!
 //! ```text
-//! gemma4 --model <model directory> --check reference/gemma4-26b-a4b-it-4bit.json
+//! gemma4 --model <model directory> --check crates/mlx-rt-models/reference/gemma4-26b-a4b-it-4bit.json
 //! ```
 //!
 //! The model directory is a local copy of the checkpoint the reference file names
@@ -17,10 +17,10 @@ use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use gemma4::model::Model;
-use gemma4::served::Served;
 use mlx_rt::serve::{Batcher, BatcherOptions, HookRow, LogitsHook, Request};
 use mlx_rt::{weights_fingerprint, Array, Dtype, Result as MlxResult, Worker};
+use mlx_rt_models::gemma4::model::Model;
+use mlx_rt_models::gemma4::served::Served;
 use serde_json::Value;
 
 type Failure = Box<dyn std::error::Error + Send + Sync>;

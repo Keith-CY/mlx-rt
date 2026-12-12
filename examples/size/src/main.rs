@@ -7,14 +7,15 @@
 //!
 //! ```sh
 //! cargo build --profile size -p size
-//! target/size/size [examples/qwen35/tests/reference/tiny_bf16.safetensors]
+//! target/size/size [crates/mlx-rt-models/tests/qwen35/reference/tiny_bf16.safetensors]
 //! ```
 use std::process::ExitCode;
 
 use mlx_rt::{load_safetensors, metal, Error, Params, QuantizationConfig, Result};
-use qwen35::model::{token_ids, Cache, Config, Model};
+use mlx_rt_models::qwen35::model::{token_ids, Cache, Config, Model};
 
-const DEFAULT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../qwen35/tests/reference/tiny_bf16.safetensors");
+const DEFAULT: &str =
+    concat!(env!("CARGO_MANIFEST_DIR"), "/../../crates/mlx-rt-models/tests/qwen35/reference/tiny_bf16.safetensors");
 
 fn run(path: &str) -> Result<()> {
     let start = std::time::Instant::now();

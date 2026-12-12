@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/mlx-rt-sys", "crates/mlx-rt", "examples/qwen35", "examples/gemma4", "examples/size", "examples/serve"]
+members = ["crates/mlx-rt-sys", "crates/mlx-rt", "crates/mlx-rt-models", "examples/qwen35", "examples/gemma4", "examples/size", "examples/serve"]
 
 [workspace.package]
 version = "0.0.1"

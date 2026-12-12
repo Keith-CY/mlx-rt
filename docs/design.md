@@ -13,6 +13,7 @@ people writing local inference engines on Apple silicon.
 | Runtime | C++ with some Objective-C++, next to MLX and using its internal classes | Scheduling of GPU work; Neural Engine jobs through Core ML; moving data between the two |
 | C interface | C | All of mlx-c, plus the runtime's functions. This is the stable surface every binding uses |
 | Binding | Rust (`mlx-rt-sys` raw, `mlx-rt` safe) | What engine authors write against |
+| Models | Rust (`mlx-rt-models`), beside the library rather than in it | Architectures written on the binding (Qwen3.5, Gemma 4), a cargo feature each, and a registry from a checkpoint's `model_type` to a loader, which a program extends with architectures of other crates |
 
 The runtime uses MLX's internal classes on purpose: the C API exposes streams, a memory limit and little
 else, and command submission, queueing between models, and buffer sharing with Core ML are not reachable
@@ -74,7 +75,9 @@ Issues other projects hit, and what is done about each here:
    MLX's `fast::gated_delta_update`, and the two round differently in float32. The attention layers
    agree bit for bit.
    The model is outside the library on purpose: architectures are the engine author's business, the
-   library has to make them easy to write. What writing one showed missing went in: `conv1d`,
+   library has to make them easy to write. (The models written since, this one included, are a
+   crate of their own beside the library, `mlx-rt-models`: an engine depends on the architectures
+   it ships, each a cargo feature, and registers its own beside them.) What writing one showed missing went in: `conv1d`,
    `logaddexp`, `fast::gated_delta_update`, `contiguous`, arithmetic with a scalar in the array's own
    element type, `memory::recommended_working_set`, and errors a job makes itself. Seen and still
    missing: `compile`, to fuse a chain of small operations into one kernel; writing into a slice of
@@ -918,7 +921,7 @@ the gated delta recurrence. This milestone has seven parts.
     process starts, so a server pays the cost once per machine and kernel source, not at every
     start. Milestone 10 measures it again with the embedded shader library.
   - The example's gated delta layers now run mlx-lm 0.32.2's own kernels (generic and packed,
-    `examples/qwen35/src/delta_kernel.rs`). The small model's layers then match the Python
+    `crates/mlx-rt-models/src/qwen35/delta_kernel.rs`). The small model's layers then match the Python
     reference exactly, in float32 and in bfloat16; before, they matched within rounding.
     `Config::recurrence` switches back to `fast::gated_delta_update`. Speed at 16 key heads and
     32 value heads of 128, bfloat16, with a float32 state (median per call, evaluated):
@@ -1216,7 +1219,8 @@ the gated delta recurrence. This milestone has seven parts.
     resizes position embeddings once per image size, so a custom kernel would not pay for
     itself; the composition is also what makes the results equal Python's.
   - The vision tower of milestone 11's model against mlx-vlm: done with milestone 11
-    (`examples/gemma4`: its embeddings against mlx-vlm's in the tests, its answers in the gate).
+    (`mlx-rt-models`' Gemma 4: its embeddings against mlx-vlm's in the tests, its answers in the
+    gate).
   - Not done here: RoPE scaling variants as functions building `Frequencies::Periods` (Llama 3's,
     YaRN's), which a model can write from its configuration until a second model needs the same one.
 
@@ -2408,13 +2412,13 @@ arguments, and writing files to memory and as `.npz`.
   cancelled in the middle, greedy and drawn; the bound per step, nobody preempted, half a step
   left to prompts. A model with a state that it settles runs every one of those tests too. Adaptive speculation: proposals always accepted go on and grow,
   proposals never accepted stop but for probes; the choice, the back-off and the curves alone
-  in `serve/adapt.rs`. `examples/qwen35/tests/batch.rs`: on the repository's small Qwen3.5 in
+  in `serve/adapt.rs`. `crates/mlx-rt-models/tests/qwen35/batch.rs`: on the repository's small Qwen3.5 in
   float32, proposals of a known answer with one token wrong at a moving place give the tokens
   of the model alone, and a later prompt resumes at the snapshot of a block end reached by
   them. With adapters: `tests/lora_batcher.rs`, requests with three adapters and with none in
   one batcher, proposals always right, always wrong and cut and wrong at moving places, get the
   tokens of the same requests without proposals, and the blocks that accepted proposals filled
-  are found again by the same adapter and by no other; `examples/qwen35/tests/adapters.rs`,
+  are found again by the same adapter and by no other; `crates/mlx-rt-models/tests/qwen35/adapters.rs`,
   the small Qwen3.5 in float32 with its LoRA and DoRA adapters and none, on the same prompts
   in one batcher, the same with the three proposers. `examples/serve/tests/serve.rs`: the
   server with prompt lookup answers as without it, on its small checkpoint, adaptive and
@@ -2749,7 +2753,7 @@ arguments, and writing files to memory and as `.npz`.
   none, or with another salt; blocks written to the disk tier under an adapter are found by
   a later batcher's adapter of the same values (another object, another number) and not by
   an adapter of other values, by none, or by another; adapters loaded and unloaded between
-  the steps of running requests. `examples/qwen35/tests/adapters.rs`, on the small Qwen3.5 model: requests with a
+  the steps of running requests. `crates/mlx-rt-models/tests/qwen35/adapters.rs`, on the small Qwen3.5 model: requests with a
   LoRA adapter on every linear layer, with a DoRA adapter, and with none, decoded together by
   the batcher, get the tokens and the scores mlx-lm's model gets with each adapter loaded
   (`tools/adapter_reference.py`; within 1e-4 in float32, 5e-2 in bfloat16, as the tests of
@@ -3046,7 +3050,7 @@ arguments, and writing files to memory and as `.npz`.
   least as fast as the engines engine authors would otherwise start from, and better where the
   runtime should make it better (latency under concurrency, memory, size, start-up), with the
   thresholds fixed before the first run.
-- **The engine.** `examples/serve`, outside the library like `examples/qwen35`: an
+- **The engine.** `examples/serve`, outside the library like the models (`mlx-rt-models`): an
   OpenAI-compatible local server (`/v1/chat/completions` and `/v1/completions` with streaming
   over server-sent events, `/v1/models`; usage figures in every response) over milestone 9's
   batcher, with tokenizers and chat templates from public crates. Models, each implemented from
@@ -3299,7 +3303,7 @@ arguments, and writing files to memory and as `.npz`.
     GiB with the pool at 2.50 times in a server that had run workloads 1 and 2 first; start-up
     to the first token 0.48 to 0.50 times mlx-lm's. The gate as before. Main with the rule and
     the third memory pass together is not measured on that machine.
-  - Gemma 4, workload 5 and its gate: `examples/gemma4`, written from mlx-lm 0.32.2 and mlx-vlm
+  - Gemma 4, workload 5 and its gate: `examples/gemma4` (now in `mlx-rt-models`), written from mlx-lm 0.32.2 and mlx-vlm
     0.8.3. The text model is a `BatchModel` on the paged cache (sliding-window and full layers, the
     full ones with keys that are also the values and a partial rotation, 128 experts with 8 per
     token through 8b's `moe` beside a dense MLP, the final soft cap, attention both ways over an

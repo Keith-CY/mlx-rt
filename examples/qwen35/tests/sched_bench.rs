@@ -5,7 +5,8 @@ use std::process::Command;
 
 use serde_json::Value;
 
-const TINY: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/reference/tiny_f32.safetensors");
+const TINY: &str =
+    concat!(env!("CARGO_MANIFEST_DIR"), "/../../crates/mlx-rt-models/tests/qwen35/reference/tiny_f32.safetensors");
 
 fn run(command: &str, extra: &[&str]) -> Vec<Value> {
     let output = Command::new(env!("CARGO_BIN_EXE_sched_bench"))

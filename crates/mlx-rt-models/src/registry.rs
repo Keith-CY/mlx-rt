@@ -1,0 +1,241 @@
+//! Checkpoints to models by their `model_type`: the [`Registry`], and what a loader takes and
+//! gives back.
+use std::collections::BTreeMap;
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use mlx_rt::lora::AdapterRef;
+use mlx_rt::serve::{Batch, BatchModel, CacheView, LayerCache};
+use mlx_rt::{load_safetensors, Array, Cx, Error, Params, QuantizationConfig, Result};
+use serde_json::Value;
+
+/// A checkpoint as a loader reads it. Its arrays are not read from the disk until they are
+/// evaluated ([`Params`]), and they stay on the thread that opened it.
+pub struct Checkpoint {
+    /// The directory, or the one `.safetensors` file
+    pub path: PathBuf,
+    /// The text of `config.json`, or of the file's `config` metadata entry
+    pub config: String,
+    /// The configuration's `model_type`, which picks the loader; empty if it has none
+    pub model_type: String,
+    /// The arrays, with the quantization the configuration declares
+    pub params: Params,
+}
+
+impl Checkpoint {
+    /// A directory in MLX's format (`config.json` and the `.safetensors` files), or one
+    /// `.safetensors` file whose metadata has the configuration under `config`, as the small test
+    /// models of this crate do (their arrays named `ref.*`, the references of a test, are left
+    /// out).
+    pub fn open(path: impl AsRef<Path>) -> Result<Checkpoint> {
+        let path = path.as_ref();
+        let (config, params) = if path.is_dir() {
+            let file = path.join("config.json");
+            let text = std::fs::read_to_string(&file).map_err(|e| Error::new(format!("{}: {e}", file.display())))?;
+            (text, Params::from_dir(path)?)
+        } else {
+            let (mut arrays, mut metadata) = load_safetensors(path)?;
+            arrays.retain(|name, _| !name.starts_with("ref."));
+            let config = metadata.remove("config").ok_or_else(|| Error::new("the file has no configuration"))?;
+            let params = Params::new(arrays).with_quantization(QuantizationConfig::from_config_json(&config)?);
+            (config, params)
+        };
+        let root: Value = serde_json::from_str(&config).map_err(|e| Error::new(format!("config.json: {e}")))?;
+        let model_type = root["model_type"].as_str().unwrap_or("").to_string();
+        Ok(Checkpoint { path: path.to_path_buf(), config, model_type, params })
+    }
+}
+
+/// What a loader is asked for beside the weights.
+#[derive(Clone, Debug, Default)]
+pub struct LoadOptions {
+    /// Adapters (LoRA, DoRA) to load beside the weights ([`mlx_rt::lora`]): a name for each and
+    /// its directory, as mlx-lm or PEFT writes it. A loader whose architecture takes no adapters
+    /// refuses any.
+    pub adapters: Vec<(String, PathBuf)>,
+}
+
+/// An adapter loaded beside the model, by the name it was asked for under.
+pub struct NamedAdapter {
+    pub name: String,
+    pub dir: PathBuf,
+    pub adapter: AdapterRef,
+    /// The bytes of its arrays
+    pub bytes: usize,
+}
+
+/// What a loader gives back: the model as the batcher takes it, its vision tower if it has one,
+/// and the adapters of [`LoadOptions::adapters`], loaded.
+pub struct Loaded {
+    pub model: AnyModel,
+    pub vision: Option<Vision>,
+    pub adapters: Vec<NamedAdapter>,
+}
+
+impl Loaded {
+    /// A model with no vision tower and no adapters.
+    pub fn new(model: impl BatchModel) -> Loaded {
+        Loaded { model: AnyModel::new(model), vision: None, adapters: Vec::new() }
+    }
+}
+
+/// A model of any architecture, as [`mlx_rt::serve::Batcher::spawn`] takes it: every method of
+/// [`BatchModel`] goes to the model inside, those with a default included.
+pub struct AnyModel(Box<dyn BatchModel>);
+
+impl AnyModel {
+    pub fn new(model: impl BatchModel) -> AnyModel {
+        AnyModel(Box::new(model))
+    }
+}
+
+impl BatchModel for AnyModel {
+    fn layers(&self) -> Vec<LayerCache> {
+        self.0.layers()
+    }
+
+    fn fingerprint(&self) -> [u8; 16] {
+        self.0.fingerprint()
+    }
+
+    fn forward(&self, cx: &mut Cx<'_>, batch: &Batch, cache: &mut CacheView<'_>) -> Result<Array> {
+        self.0.forward(cx, batch, cache)
+    }
+
+    fn weight_bytes(&self) -> usize {
+        self.0.weight_bytes()
+    }
+
+    fn keeps_state_inside(&self) -> bool {
+        self.0.keeps_state_inside()
+    }
+
+    fn settles_state(&self) -> bool {
+        self.0.settles_state()
+    }
+
+    fn settle_state(&self, cx: &mut Cx<'_>, batch: &Batch, cache: &mut CacheView<'_>, stay: &Array) -> Result<()> {
+        self.0.settle_state(cx, batch, cache, stay)
+    }
+}
+
+/// The tokens that stand for an image in a prompt. The chat template writes `image` once where an
+/// image goes; the prompt then has, in its place, `begin`, `image` once for each of the image's
+/// soft tokens (whose embeddings the vision tower makes), and `end`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ImageTokens {
+    pub image: u32,
+    pub begin: u32,
+    pub end: u32,
+}
+
+/// An image as a vision tower takes it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PreparedImage {
+    pub height: usize,
+    pub width: usize,
+    /// `[3, height, width]`: the channels first
+    pub pixels: Vec<f32>,
+    /// The tokens the tower makes of it
+    pub soft_tokens: usize,
+}
+
+/// How a model with a vision tower reads image files, on any thread: what can be done before the
+/// tower, which stays with the model.
+pub trait ImageReader: Send + Sync {
+    /// A PNG or JPEG file, decoded and prepared as the model's processor prepares it.
+    fn prepare(&self, file: &[u8]) -> Result<PreparedImage>;
+
+    /// The tokens that stand for an image in a prompt.
+    fn tokens(&self) -> ImageTokens;
+}
+
+/// A vision tower, on the thread that holds the model: an image in, the embeddings of its soft
+/// tokens out, `[soft tokens, hidden]` in the text model's width.
+pub trait ImageEncoder: 'static {
+    fn encode(&self, image: &PreparedImage) -> Result<Array>;
+}
+
+/// A model's vision tower and how it reads images. Its weights count in the model's
+/// [`BatchModel::weight_bytes`].
+pub struct Vision {
+    pub encoder: Box<dyn ImageEncoder>,
+    pub reader: Arc<dyn ImageReader>,
+}
+
+/// Builds the model of a checkpoint, on the thread that is to hold its arrays (the batcher's
+/// [`mlx_rt::Worker`]).
+pub type Loader = Arc<dyn Fn(Checkpoint, &LoadOptions) -> Result<Loaded> + Send + Sync>;
+
+/// A loader for each `model_type`. See the crate's documentation.
+#[derive(Clone, Default)]
+pub struct Registry {
+    loaders: BTreeMap<String, Loader>,
+}
+
+impl Registry {
+    /// A registry without any architecture.
+    pub fn new() -> Registry {
+        Registry::default()
+    }
+
+    /// The architectures of this crate that its features compiled in, by every `model_type` each
+    /// reads.
+    pub fn builtin() -> Registry {
+        #[allow(unused_mut)]
+        let mut registry = Registry::new();
+        #[cfg(feature = "qwen35")]
+        for model_type in crate::qwen35::MODEL_TYPES {
+            registry.register(*model_type, crate::qwen35::load);
+        }
+        #[cfg(feature = "gemma4")]
+        for model_type in crate::gemma4::MODEL_TYPES {
+            registry.register(*model_type, crate::gemma4::load);
+        }
+        registry
+    }
+
+    /// Makes `loader` the one for checkpoints of `model_type`, and returns the one it replaces.
+    pub fn register<F>(&mut self, model_type: impl Into<String>, loader: F) -> Option<Loader>
+    where
+        F: Fn(Checkpoint, &LoadOptions) -> Result<Loaded> + Send + Sync + 'static,
+    {
+        self.loaders.insert(model_type.into(), Arc::new(loader))
+    }
+
+    /// The loader for checkpoints of `model_type`.
+    pub fn loader(&self, model_type: &str) -> Option<&Loader> {
+        self.loaders.get(model_type)
+    }
+
+    /// The `model_type`s there is a loader for, in order.
+    pub fn model_types(&self) -> impl Iterator<Item = &str> {
+        self.loaders.keys().map(String::as_str)
+    }
+
+    /// The model of a checkpoint opened already, by the loader of its `model_type`.
+    pub fn load_checkpoint(&self, checkpoint: Checkpoint, options: &LoadOptions) -> Result<Loaded> {
+        let Some(loader) = self.loaders.get(&checkpoint.model_type) else {
+            let path = checkpoint.path.display();
+            let known = self.model_types().collect::<Vec<_>>().join(", ");
+            return Err(Error::new(match checkpoint.model_type.as_str() {
+                "" => format!("{path}: the configuration has no model_type"),
+                other => format!("{path}: no loader for model_type {other} (there are loaders for: {known})"),
+            }));
+        };
+        loader(checkpoint, options)
+    }
+
+    /// The model of a checkpoint directory or file ([`Checkpoint::open`]), by the loader of its
+    /// `model_type`. Called on the thread that is to hold the model's arrays.
+    pub fn load(&self, path: impl AsRef<Path>, options: &LoadOptions) -> Result<Loaded> {
+        self.load_checkpoint(Checkpoint::open(path)?, options)
+    }
+}
+
+impl fmt::Debug for Registry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Registry").field("model_types", &self.loaders.keys().collect::<Vec<_>>()).finish()
+    }
+}

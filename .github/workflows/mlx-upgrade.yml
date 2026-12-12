@@ -10,7 +10,7 @@
 #
 # Pull requests opened with the workflow's token do not start other workflows by themselves, so
 # this one starts CI on the new branch (`workflow_dispatch`). What is not regenerated here: the
-# reference of the Qwen3.5 example against the 9B checkpoint (examples/qwen35/reference), which
+# reference of the Qwen3.5 model against the 9B checkpoint (crates/mlx-rt-models/reference), which
 # needs the model; the pull request says so.
 name: MLX upgrade
 
@@ -83,14 +83,14 @@ jobs:
           "$RUNNER_TEMP/ref/bin/pip" freeze | grep -i "^mlx" | tee "$RUNNER_TEMP/versions.txt"
           status=0
           "$RUNNER_TEMP/ref/bin/python" tools/make_reference.py || status=1
-          "$RUNNER_TEMP/ref/bin/python" examples/qwen35/tools/layer_reference.py || status=1
+          "$RUNNER_TEMP/ref/bin/python" crates/mlx-rt-models/tools/qwen35/layer_reference.py || status=1
           {
             echo
             echo "### Parity references"
             echo
             echo "Regenerated with $(paste -sd ' ' "$RUNNER_TEMP/versions.txt" | sed 's/ /, /g')."
             if [ "$status" != 0 ]; then echo; echo "**A reference tool failed**: see the workflow run's log."; fi
-            echo "Not regenerated here: \`examples/qwen35/reference\`, which needs the 9B checkpoint."
+            echo "Not regenerated here: \`crates/mlx-rt-models/reference\`, which needs the 9B checkpoint."
           } >> "$RUNNER_TEMP/report.md"
 
       - name: Open the pull request

@@ -5,7 +5,7 @@
 //! ```text
 //! MLX_RT_QWEN35_DIR=<model directory> sched_bench all --out results.jsonl
 //! MLX_RT_QWEN35_DIR=<model directory> sched_bench m1 --prompt-tokens 4096
-//! sched_bench all --tiny examples/qwen35/tests/reference/tiny_f32.safetensors --prompt-tokens 96 ...
+//! sched_bench all --tiny crates/mlx-rt-models/tests/qwen35/reference/tiny_f32.safetensors --prompt-tokens 96 ...
 //! ```
 //!
 //! The first argument is what to run: `m1` to `m7`, `ttft`, `sched`, `yield`, or `all`. Every

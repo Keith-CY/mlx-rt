@@ -1,7 +1,7 @@
 //! Where this implementation and the Python one part ways, layer by layer, on a real prompt.
 //!
-//! `tools/reference.py --trace` records the residual stream of one prompt after the embedding,
-//! after every layer and after the last norm. [`compare`] recomputes it twice: once the way the
+//! mlx-rt-models' `tools/qwen35/reference.py --trace` records the residual stream of one prompt
+//! after the embedding, after every layer and after the last norm. [`compare`] recomputes it twice: once the way the
 //! model runs, every layer on the output of the one before, where a difference is carried along;
 //! and once every layer alone on the input Python recorded for it, where a difference is that
 //! layer's own.

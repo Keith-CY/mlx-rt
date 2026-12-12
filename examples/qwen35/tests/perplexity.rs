@@ -7,13 +7,13 @@
 //! for the float32 file with `QuantizedKVCache` in 8 and in 4 bits in groups of 32 from the first
 //! token. The scoring here reads the same pieces through the batched pass over a paged cache kept
 //! the same way. The tolerances are those of the other comparisons with mlx-lm on this model
-//! (tests/layers.rs, tests/batch.rs): a ten-thousandth of the largest loss in float32, a
-//! twentieth in bfloat16, where the two programs round products in other orders; a thousandth with
-//! packed keys and values, where a key that falls on the boundary between two levels can be
-//! rounded to the other level by a difference in its last bit. On this model packing moves the
-//! losses by less than that tolerance (mlx-lm's 8-bit losses are within 6e-4 of its plain ones),
-//! so a packed run must also be ten times closer to mlx-lm's packed losses than those are to its
-//! plain ones: a scoring that did not pack, or packed otherwise, fails that.
+//! (mlx-rt-models' tests/qwen35/layers.rs and batch.rs): a ten-thousandth of the largest loss in
+//! float32, a twentieth in bfloat16, where the two programs round products in other orders; a
+//! thousandth with packed keys and values, where a key that falls on the boundary between two
+//! levels can be rounded to the other level by a difference in its last bit. On this model packing
+//! moves the losses by less than that tolerance (mlx-lm's 8-bit losses are within 6e-4 of its
+//! plain ones), so a packed run must also be ten times closer to mlx-lm's packed losses than those
+//! are to its plain ones: a scoring that did not pack, or packed otherwise, fails that.
 use mlx_rt::serve::BatchModel;
 use mlx_rt::{load_safetensors, Error, Parameters, Params, QuantizationConfig, Result};
 use qwen35::model::{Config, Model};
@@ -22,9 +22,11 @@ use qwen35::served::Served;
 use serde_json::Value;
 
 const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/reference");
+/// The small model, with the tests of mlx-rt-models
+const MODELS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../crates/mlx-rt-models/tests/qwen35/reference");
 
 fn load(file: &str) -> Result<Served> {
-    let (mut arrays, mut metadata) = load_safetensors(format!("{DIR}/{file}.safetensors"))?;
+    let (mut arrays, mut metadata) = load_safetensors(format!("{MODELS}/{file}.safetensors"))?;
     arrays.retain(|name, _| !name.starts_with("ref."));
     let config = metadata.remove("config").ok_or_else(|| Error::new("the file has no configuration"))?;
     let params = Params::new(arrays).with_quantization(QuantizationConfig::from_config_json(&config)?);
