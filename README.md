@@ -46,9 +46,9 @@ cargo test
 The first build compiles MLX from source and takes several minutes.
 
 From crates.io (`cargo add mlx-rt`) it is the same build: the `mlx-rt-sys` package carries what
-it reads from `vendor/` (MLX's and mlx-c's sources, CMake files and licenses), `patches/` and
-`runtime/`, which in this repository are links in `crates/mlx-rt-sys`. In both, CMake downloads
-metal-cpp, nlohmann/json and fmt while it configures MLX. On docs.rs nothing is built: the
+the build reads from `vendor/` (MLX's and mlx-c's sources, CMake files and licenses), `patches/`
+and `runtime/`, to which `crates/mlx-rt-sys` has links in this repository. Either way, CMake
+downloads metal-cpp, nlohmann/json and fmt while it configures MLX. On docs.rs nothing is built: the
 bindings come from `crates/mlx-rt-sys/docs-bindings.rs`, which a source build regenerates into
 its output directory and CI compares with the file.
 
