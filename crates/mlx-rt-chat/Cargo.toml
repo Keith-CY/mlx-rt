@@ -1,0 +1,30 @@
+[package]
+name = "mlx-rt-chat"
+description = "Chat for an inference engine: a checkpoint's tokenizer and chat template rendered as Hugging Face transformers renders it, a chat request's messages to its prompt, and generated tokens to text with stop strings"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/mlx-rt-chat"
+readme = "README.md"
+keywords = ["llm", "chat-template", "tokenizer", "jinja", "inference"]
+categories = ["text-processing"]
+# the source alone: the tests' template and reference, and the script that writes the reference,
+# stay in the repository
+include = ["/Cargo.toml", "/README.md", "/LICENSE-APACHE", "/LICENSE-MIT", "/src/**"]
+
+# nothing here needs Apple's platform or mlx-rt: docs.rs builds it for its default target, Linux
+[package.metadata.docs.rs]
+all-features = true
+
+[dependencies]
+serde_json = "1"
+# the request's objects with their keys in the order given, for the chat template
+serde = "1"
+# tokenizer.json; onig for the look-ahead in Qwen's pre-tokenizer pattern
+tokenizers = { version = "0.22", default-features = false, features = ["onig"] }
+# chat templates (Jinja) as Hugging Face checkpoints ship them; pycompat for the Python string
+# methods they call; preserve_order so that a template sees an object's keys in the request's order
+minijinja = { version = "2", features = ["json", "preserve_order"] }
+minijinja-contrib = { version = "2", features = ["pycompat"] }

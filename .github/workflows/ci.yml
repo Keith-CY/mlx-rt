@@ -507,7 +507,9 @@ jobs:
           done
 
       # Each package on its own, the others taken from their packages too (not from crates.io,
-      # where this version is not yet)
+      # where this version is not yet), for the target docs.rs builds it for: the first of its
+      # `[package.metadata.docs.rs] targets`, docs.rs's default (Linux) for a package that names
+      # none (mlx-rt-chat, which is not tied to Apple's platform)
       - name: Documentation from the packages, as docs.rs builds it
         env:
           DOCS_RS: "1"
@@ -522,7 +524,9 @@ jobs:
             patches+=(--config "patch.crates-io.$name.path = '$PWD/${dir%/}'")
           done
           for dir in */; do
-            echo "::group::$dir"
-            (cd "$dir" && cargo doc --target aarch64-apple-darwin --all-features --no-deps "${patches[@]}")
+            target=$(cargo metadata --no-deps --format-version 1 --manifest-path "$dir/Cargo.toml" \
+              | jq -r '.packages[0].metadata.docs.rs.targets[0] // "x86_64-unknown-linux-gnu"')
+            echo "::group::$dir for $target"
+            (cd "$dir" && cargo doc --target "$target" --all-features --no-deps "${patches[@]}")
             echo "::endgroup::"
           done

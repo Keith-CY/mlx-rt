@@ -1,0 +1,14 @@
+The tokenizer of examples/serve/tests/tiny (one token per byte) with a chat template that shows
+tools, earlier tool calls and tool results, written for the tests with the constructs the
+templates of public checkpoints use: tojson, a call's arguments one by one, values written as
+text, block tags on lines of their own, a namespace, a loop backwards, the items before and after
+in a loop.
+
+reference.json has requests and what Hugging Face transformers renders for each of them through
+mlx-lm's handling of the messages; crates/mlx-rt-chat/tools/template_reference.py writes it:
+
+  python crates/mlx-rt-chat/tools/template_reference.py make crates/mlx-rt-chat/tests/tiny-tools
+
+The tests of crates/mlx-rt-chat/tests/template.rs render each request and compare the bytes;
+`the_chat_template_is_rendered_as_transformers_renders_it` of examples/serve sends each one to the
+server's /tokenize and does the same.

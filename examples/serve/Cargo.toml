@@ -22,14 +22,8 @@ cpu = ["mlx-rt/cpu"]
 mlx-rt = { path = "../../crates/mlx-rt", default-features = false, features = ["embed-metallib"] }
 # the architectures it serves
 mlx-rt-models = { path = "../../crates/mlx-rt-models", default-features = false, features = ["qwen35", "gemma4"] }
+# the tokenizer, the chat template, requests to prompts and tokens to text
+mlx-rt-chat = { path = "../../crates/mlx-rt-chat" }
 serde_json = "1"
-# the request's objects with their keys in the order given, for the chat template
-serde = "1"
-# tokenizer.json; onig for the look-ahead in Qwen's pre-tokenizer pattern
-tokenizers = { version = "0.22", default-features = false, features = ["onig"] }
-# chat templates (Jinja) as Hugging Face checkpoints ship them; pycompat for the Python string
-# methods they call; preserve_order so that a template sees an object's keys in the request's order
-minijinja = { version = "2", features = ["json", "preserve_order"] }
-minijinja-contrib = { version = "2", features = ["pycompat"] }
 # HTTP/1.1, one thread per connection
 tiny_http = "0.12"

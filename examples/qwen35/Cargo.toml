@@ -23,5 +23,5 @@ mlx-rt = { path = "../../crates/mlx-rt", default-features = false, features = ["
 mlx-rt-models = { path = "../../crates/mlx-rt-models", default-features = false, features = ["qwen35"] }
 # config.json and the reference files
 serde_json = "1"
-# tokenizer.json; onig for the look-ahead in the pre-tokenizer's pattern
-tokenizers = { version = "0.22", default-features = false, features = ["onig"] }
+# the tokenizer and the chat format
+mlx-rt-chat = { path = "../../crates/mlx-rt-chat" }

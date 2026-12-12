@@ -83,7 +83,7 @@ py/bin/python tools/bench/siliconbench.py level --benchmark SiliconBench/scripts
 py/bin/python tools/bench/siliconbench.py table res
 
 # the prompts of both splits, token for token against mlx-lm's (the server running)
-py/bin/python examples/serve/tools/template_reference.py compare --model <dir> \
+py/bin/python crates/mlx-rt-chat/tools/template_reference.py compare --model <dir> \
     --server http://127.0.0.1:8080 --prompts chat_benchmark_prompts.json --prompts agent_benchmark_prompts.json
 
 # the answers of two runs, and mlx-lm's scores where they part

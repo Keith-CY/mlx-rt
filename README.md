@@ -41,7 +41,8 @@ existing project (oxiglade/mlx-rs).
 | `crates/mlx-rt-sys` | The pinned core's build (MLX and mlx-c in `vendor/`, the runtime layer in `runtime/`) and the raw bindings |
 | `crates/mlx-rt` | The library: the safe API, the scheduling runtime, and what serving many sequences takes (`mlx_rt::serve`: the batcher, the paged KV cache, the prefix cache in memory and on disk, speculative decoding, the memory budget, adapters) |
 | `crates/mlx-rt-models` | Models on the library, to depend on: Qwen3.5 and Gemma 4 (with its vision tower), a cargo feature each, and a registry that picks the model of a checkpoint by its `model_type`, to which a program adds architectures of other crates |
-| `examples/serve` | An OpenAI-compatible server on the batcher and the models: the reference engine of the benchmarks |
+| `crates/mlx-rt-chat` | What goes between a chat request and the model's token ids: a checkpoint's tokenizer and chat template rendered as Hugging Face transformers renders it, a request's messages to its prompt, generated tokens to text with stop strings. It does not depend on mlx-rt |
+| `examples/serve` | An OpenAI-compatible server on the batcher, the models and the chat crate: the reference engine of the benchmarks |
 | `examples/qwen35`, `examples/gemma4` | Generation and the checks against a real checkpoint, and the measurements made on the models (`sched_bench`, `perplexity` and others) |
 | `examples/size` | The smallest program on the library that computes something real: what an engine's executable costs |
 

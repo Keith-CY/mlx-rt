@@ -1,9 +1,12 @@
-//! Text to token ids and back, and the chat format the model was trained on.
+//! Qwen3.5's text to token ids and back, and the chat format the model was trained on, written
+//! out by hand for one user message: for programs that measure the model and want neither a chat
+//! template nor the checkpoint's other text files. [`Text`](crate::Text) is the general way, with
+//! the checkpoint's own template.
 use std::path::Path;
 
 use tokenizers::Tokenizer;
 
-type Failure = Box<dyn std::error::Error + Send + Sync>;
+use crate::Failure;
 
 /// The token that ends a turn of the conversation.
 pub const END_OF_TURN: &str = "<|im_end|>";

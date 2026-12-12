@@ -1,0 +1,63 @@
+//! Chat requests to prompts on the template of `tests/tiny-tools`, against what Hugging Face
+//! transformers renders for each of them through mlx-lm's handling of the messages
+//! (`tests/tiny-tools/reference.json`, written by `tools/template_reference.py make`). The
+//! tokenizer has one token per byte, the byte's value: the ids are the prompt's bytes.
+use std::path::{Path, PathBuf};
+
+use mlx_rt_chat::{Json, Text};
+use serde_json::Value;
+
+const TOOLS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/tiny-tools");
+
+fn failure<T>(result: Result<T, mlx_rt_chat::Failure>) -> String {
+    result.err().expect("an error").to_string()
+}
+
+#[test]
+fn every_request_of_the_reference() {
+    let text = Text::from_dir(Path::new(TOOLS)).unwrap();
+    let reference = std::fs::read_to_string(format!("{TOOLS}/reference.json")).unwrap();
+    let reference: Value = serde_json::from_str(&reference).unwrap();
+    let cases = reference["cases"].as_array().unwrap();
+    assert!(cases.len() >= 7);
+    for case in cases {
+        // the body as the file has it: the order of the keys is part of what is checked
+        let request = Json::parse(case["body"].as_str().unwrap()).unwrap();
+        let (ids, images) = text.request_prompt(&request).unwrap();
+        assert!(images.is_empty());
+        let bytes: Vec<u8> = ids.iter().map(|&id| u8::try_from(id).unwrap()).collect();
+        assert_eq!(String::from_utf8_lossy(&bytes), case["text"].as_str().unwrap(), "{}", case["name"]);
+    }
+}
+
+#[test]
+fn what_a_request_must_have() {
+    let text = Text::from_dir(Path::new(TOOLS)).unwrap();
+    let request = |body: &str| text.request_prompt(&Json::parse(body).unwrap());
+    assert_eq!(failure(request(r#"{"prompt": "hi"}"#)), "`messages` is needed");
+    assert_eq!(failure(request(r#"{"messages": {"role": "user"}}"#)), "`messages` is a list");
+    let call = r#"{"function": {"name": "now", "arguments": "{not json"}}"#;
+    let body = format!(
+        r#"{{"messages": [{{"role": "user", "content": "hi"}}, {{"role": "assistant", "content": null, "tool_calls": [{call}]}}]}}"#
+    );
+    assert!(failure(request(&body)).starts_with("the arguments of a tool call are not JSON: "));
+}
+
+#[test]
+fn a_model_without_a_template() {
+    let dir: PathBuf = std::env::temp_dir().join(format!("mlx-rt-chat-no-template-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::copy(format!("{TOOLS}/tokenizer.json"), dir.join("tokenizer.json")).unwrap();
+    let text = Text::from_dir(&dir);
+    std::fs::remove_dir_all(&dir).unwrap();
+    let text = text.unwrap();
+    // no tokenizer_config.json, generation_config.json or config.json: nothing ends a generation
+    assert!(text.stop_ids.is_empty());
+    let request = Json::parse(r#"{"messages": [{"role": "user", "content": "hi"}]}"#).unwrap();
+    assert_eq!(failure(text.request_prompt(&request)), "the model has no chat template");
+    // a plain prompt needs none
+    assert_eq!(text.encode("hi").unwrap(), [104, 105]);
+
+    let missing = std::env::temp_dir().join(format!("mlx-rt-chat-nothing-{}", std::process::id()));
+    assert!(failure(Text::from_dir(&missing)).starts_with(&missing.join("tokenizer.json").display().to_string()));
+}
