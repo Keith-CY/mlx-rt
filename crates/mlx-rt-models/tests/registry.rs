@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use mlx_rt::serve::BatchModel;
-use mlx_rt::{weights_fingerprint, Error, Parameters, Params};
+use mlx_rt::{memory, weights_fingerprint, Error, Parameters, Params};
 use mlx_rt_models::gemma4::vision::{Vision, VisionConfig};
 use mlx_rt_models::{gemma4, qwen35, Checkpoint, ImageTokens, LoadOptions, Loaded, Registry};
 
@@ -17,6 +17,12 @@ const GEMMA_VISION: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/gemma4/re
 
 fn failure(loaded: mlx_rt::Result<Loaded>) -> String {
     loaded.err().expect("the load failed").to_string()
+}
+
+/// Called first by every test that loads: a buffer MLX keeps in its cache can be larger than the
+/// array it is reused for, and the bytes of two loads of the same model are compared here.
+fn without_the_cache() {
+    memory::set_cache_limit(0).unwrap();
 }
 
 #[test]
@@ -31,6 +37,7 @@ fn builtin_has_every_model_type_of_both() {
 
 #[test]
 fn qwen_is_the_model_built_by_hand() {
+    without_the_cache();
     let loaded = Registry::builtin().load(QWEN, &LoadOptions::default()).unwrap();
     assert!(loaded.vision.is_none());
     assert!(loaded.adapters.is_empty());
@@ -45,15 +52,14 @@ fn qwen_is_the_model_built_by_hand() {
 
     let model = &loaded.model;
     assert_eq!(model.fingerprint(), by_hand.fingerprint());
-    // the same arrays, in buffers whose sizes depend on what MLX's cache held when they were made
-    let (bytes, by_hand_bytes) = (model.weight_bytes(), by_hand.weight_bytes());
-    assert!(bytes.abs_diff(by_hand_bytes) * 100 < by_hand_bytes, "{bytes} and {by_hand_bytes}");
+    assert_eq!(model.weight_bytes(), by_hand.weight_bytes());
     assert_eq!(model.layers().len(), by_hand.layers().len());
     assert!(model.keeps_state_inside() && model.settles_state());
 }
 
 #[test]
 fn qwen_loads_the_adapters_asked_for() {
+    without_the_cache();
     let options = LoadOptions {
         adapters: vec![
             ("lora".into(), PathBuf::from(ADAPTERS).join("lora")),
@@ -73,6 +79,7 @@ fn qwen_loads_the_adapters_asked_for() {
 
 #[test]
 fn gemma_with_and_without_its_tower() {
+    without_the_cache();
     let registry = Registry::builtin();
     let text = registry.load(GEMMA, &LoadOptions::default()).unwrap();
     assert!(text.vision.is_none());
@@ -98,9 +105,8 @@ fn gemma_with_and_without_its_tower() {
     let text_bytes = text_alone.weight_bytes();
     let by_hand = text_alone.with_more_weights(&tower).unwrap();
     assert_eq!(loaded.model.fingerprint(), by_hand.fingerprint());
-    let (bytes, by_hand_bytes) = (loaded.model.weight_bytes(), by_hand.weight_bytes());
-    assert!(bytes.abs_diff(by_hand_bytes) * 100 < by_hand_bytes, "{bytes} and {by_hand_bytes}");
-    assert!(by_hand_bytes > text_bytes);
+    assert_eq!(loaded.model.weight_bytes(), by_hand.weight_bytes());
+    assert!(by_hand.weight_bytes() > text_bytes);
 
     let options = LoadOptions { adapters: vec![("lora".into(), PathBuf::from(ADAPTERS).join("lora"))] };
     assert_eq!(failure(registry.load(GEMMA, &options)), "adapter lora: adapters are served for Qwen3.5 only");
@@ -108,6 +114,7 @@ fn gemma_with_and_without_its_tower() {
 
 #[test]
 fn a_model_type_without_a_loader() {
+    without_the_cache();
     let checkpoint = |model_type: &str| Checkpoint {
         path: PathBuf::from("somewhere"),
         config: format!(r#"{{"model_type": "{model_type}"}}"#),
@@ -127,6 +134,7 @@ fn a_model_type_without_a_loader() {
 
 #[test]
 fn a_loader_of_another_crate() {
+    without_the_cache();
     // one that keeps a note of what it loads, and leaves the rest to this crate's
     let seen = Arc::new(Mutex::new(Vec::new()));
     let note = seen.clone();
