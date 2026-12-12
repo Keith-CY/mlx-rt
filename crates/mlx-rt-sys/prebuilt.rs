@@ -221,20 +221,26 @@ pub fn sha256(file: &Path) -> Result<String, String> {
 
 /// A digest of what the core's build depends on in this repository besides `vendor/`: every
 /// file under `patches/` and `runtime/`, and this crate's build scripts, by path and content.
-pub fn core_digest(root: &Path) -> String {
-    let mut files = Vec::new();
+///
+/// The paths are those of the repository (`patches/...`, `runtime/...`,
+/// `crates/mlx-rt-sys/build.rs`), whether `crate_dir`, this crate's directory, is in a checkout,
+/// where its `patches` and `runtime` are links to the repository's, or is the published package,
+/// where they are copies: a build from crates.io has the digest of the release's archives.
+pub fn core_digest(crate_dir: &Path) -> String {
+    let mut found = Vec::new();
     for dir in ["patches", "runtime"] {
-        collect(&root.join(dir), &mut files);
+        collect(&crate_dir.join(dir), &mut found);
     }
-    for file in ["crates/mlx-rt-sys/build.rs", "crates/mlx-rt-sys/prebuilt.rs"] {
-        files.push(root.join(file));
+    let mut files: Vec<(PathBuf, PathBuf)> =
+        found.into_iter().map(|path| (path.strip_prefix(crate_dir).unwrap().to_path_buf(), path)).collect();
+    for file in ["build.rs", "prebuilt.rs"] {
+        files.push((Path::new("crates/mlx-rt-sys").join(file), crate_dir.join(file)));
     }
     files.sort();
     let mut listing = String::new();
-    for file in &files {
+    for (name, file) in &files {
         let hash = sha256(file).unwrap_or_else(|e| panic!("{e}"));
-        let name = file.strip_prefix(root).unwrap_or(file).display().to_string();
-        listing.push_str(&format!("{hash}  {name}\n"));
+        listing.push_str(&format!("{hash}  {}\n", name.display()));
     }
     let out = PathBuf::from(env::var("OUT_DIR").unwrap()).join("core-files.txt");
     std::fs::write(&out, &listing).unwrap();

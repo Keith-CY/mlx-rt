@@ -6,8 +6,48 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+documentation = "https://docs.rs/mlx-rt-sys"
+readme = "README.md"
+keywords = ["mlx", "apple-silicon", "metal", "inference", "ffi"]
+categories = ["external-ffi-bindings", "science"]
 links = "mlxc"
 build = "build.rs"
+# The published package: the build scripts and what they read. `vendor`, `patches` and `runtime`
+# are links to the repository's directories of those names; the package holds copies of their
+# files. Of MLX and mlx-c only what CMake reads to build the libraries, with their licenses and
+# MLX's notices for the code it includes from other projects (ACKNOWLEDGMENTS.md): not their
+# tests, examples, documentation or Python bindings. Hidden files are left out.
+include = [
+    "/Cargo.toml",
+    "/README.md",
+    "/LICENSE-APACHE",
+    "/LICENSE-MIT",
+    "/build.rs",
+    "/prebuilt.rs",
+    "/prebuilt.txt",
+    "/docs-bindings.rs",
+    "/src/**",
+    "/patches/**",
+    "/runtime/**",
+    "/vendor/mlx/CMakeLists.txt",
+    "/vendor/mlx/mlx.pc.in",
+    "/vendor/mlx/cmake/**",
+    "/vendor/mlx/mlx/**",
+    "/vendor/mlx/LICENSE",
+    "/vendor/mlx/ACKNOWLEDGMENTS.md",
+    "/vendor/mlx-c/CMakeLists.txt",
+    "/vendor/mlx-c/mlx-c.pc.in",
+    "/vendor/mlx-c/mlx/**",
+    "/vendor/mlx-c/LICENSE",
+    "/vendor/mlx-c/ACKNOWLEDGMENTS.md",
+    "!.*",
+]
+
+# docs.rs builds on Linux, where build.rs builds nothing and takes the bindings from
+# docs-bindings.rs (see build.rs)
+[package.metadata.docs.rs]
+targets = ["aarch64-apple-darwin"]
+all-features = true
 
 [features]
 default = ["coreml", "cpu"]

@@ -45,6 +45,13 @@ cargo test
 
 The first build compiles MLX from source and takes several minutes.
 
+From crates.io (`cargo add mlx-rt`) it is the same build: the `mlx-rt-sys` package carries what
+it reads from `vendor/` (MLX's and mlx-c's sources, CMake files and licenses), `patches/` and
+`runtime/`, which in this repository are links in `crates/mlx-rt-sys`. In both, CMake downloads
+metal-cpp, nlohmann/json and fmt while it configures MLX. On docs.rs nothing is built: the
+bindings come from `crates/mlx-rt-sys/docs-bindings.rs`, which a source build regenerates into
+its output directory and CI compares with the file.
+
 MLX is built for macOS 14.0 unless `MACOSX_DEPLOYMENT_TARGET` names a later version. On Apple M5
 and later, build with `MACOSX_DEPLOYMENT_TARGET=26.2` (or later) and an SDK of 26.2 or later:
 only then does MLX include its kernels for the GPU's neural accelerators, which read a prompt
@@ -175,4 +182,6 @@ through the scheduler, with yield points between the layers and without. See
 Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT), at your option.
 Contributions are accepted under the same terms.
 
-MLX and mlx-c are MIT licensed by Apple Inc.; see `vendor/`.
+MLX and mlx-c are MIT licensed by Apple Inc.; see `vendor/`. The `mlx-rt-sys` package carries
+their licenses, and MLX's notices for the code it includes from other projects
+(`ACKNOWLEDGMENTS.md`).
