@@ -5,7 +5,7 @@
 //! An archive holds `lib/libmlx.a`, `lib/libmlxc.a`, `lib/mlx.metallib`, the generated
 //! `bindings.rs` and `MANIFEST`. It is named by this library's version, MLX's commit, the
 //! features it was built with and the deployment target (14.0 unless `MACOSX_DEPLOYMENT_TARGET`
-//! says otherwise): `mlx-rt-core-0.0.1-mlx-cfc675e9e59c-coreml-macos14.0-arm64.tar.gz`. Its `MANIFEST` also has a
+//! says otherwise): `mlx-rt-core-0.1.0-mlx-cfc675e9e59c-coreml-macos14.0-arm64.tar.gz`. Its `MANIFEST` also has a
 //! digest of what the build of the core depends on in this repository (`patches/`, `runtime/`
 //! and the build script), which must equal the digest of the source being built: an archive of
 //! the same version built from other patches is not used.

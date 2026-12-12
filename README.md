@@ -79,7 +79,7 @@ GitHub release of each version as archives (about 9 MB each). Then neither the M
 CMake is needed, only the Command Line Tools.
 
 ```toml
-mlx-rt = { version = "0.0.1", features = ["prebuilt"] }
+mlx-rt = { version = "0.1", features = ["prebuilt"] }
 ```
 
 The archive is downloaded once into `$CARGO_HOME/mlx-rt-prebuilt` and checked against the SHA-256
@@ -98,7 +98,7 @@ The `coreml` feature, on by default, adds `mlx_rt::coreml` and links the Core ML
 frameworks. A program without Core ML, the shader library still inside it:
 
 ```toml
-mlx-rt = { version = "0.0.1", default-features = false, features = ["cpu", "embed-metallib"] }
+mlx-rt = { version = "0.1", default-features = false, features = ["cpu", "embed-metallib"] }
 ```
 
 The `cpu` feature, on by default, is MLX's CPU backend. Every operation of this library runs on
@@ -121,7 +121,7 @@ decompositions MLX computes only there (`svd`, `qr`, `eigh`, `inv`, `solve`, ...
 both are errors that say so. A program on the GPU alone, without Core ML:
 
 ```toml
-mlx-rt = { version = "0.0.1", default-features = false, features = ["embed-metallib"] }
+mlx-rt = { version = "0.1", default-features = false, features = ["embed-metallib"] }
 ```
 
 The prebuilt core of a release has the CPU backend; a build without it builds MLX from source.
