@@ -2,7 +2,7 @@
 //! [`MetalKernel`].
 //!
 //! Written from `mlx_lm/models/gated_delta.py` of mlx-lm 0.32.2 (MIT license, Copyright Apple Inc.,
-//! https://github.com/ml-explore/mlx-lm). mlx-lm runs the recurrence with kernels of its own rather
+//! <https://github.com/ml-explore/mlx-lm>). mlx-lm runs the recurrence with kernels of its own rather
 //! than MLX's `fast::gated_delta_update`. The two agree up to float32 rounding, not bit for bit:
 //! they sum in different orders. With the same kernels, this example computes what mlx-lm does,
 //! element for element.

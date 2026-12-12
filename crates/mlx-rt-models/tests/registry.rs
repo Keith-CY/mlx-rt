@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use mlx_rt::serve::BatchModel;
 use mlx_rt::{weights_fingerprint, Error, Parameters, Params};
-use mlx_rt_models::gemma4::vision::VisionConfig;
+use mlx_rt_models::gemma4::vision::{Vision, VisionConfig};
 use mlx_rt_models::{gemma4, qwen35, Checkpoint, ImageTokens, LoadOptions, Loaded, Registry};
 
 const QWEN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/qwen35/reference/tiny_f32.safetensors");
@@ -45,7 +45,9 @@ fn qwen_is_the_model_built_by_hand() {
 
     let model = &loaded.model;
     assert_eq!(model.fingerprint(), by_hand.fingerprint());
-    assert_eq!(model.weight_bytes(), by_hand.weight_bytes());
+    // the same arrays, in buffers whose sizes depend on what MLX's cache held when they were made
+    let (bytes, by_hand_bytes) = (model.weight_bytes(), by_hand.weight_bytes());
+    assert!(bytes.abs_diff(by_hand_bytes) * 100 < by_hand_bytes, "{bytes} and {by_hand_bytes}");
     assert_eq!(model.layers().len(), by_hand.layers().len());
     assert!(model.keeps_state_inside() && model.settles_state());
 }
@@ -89,10 +91,16 @@ fn gemma_with_and_without_its_tower() {
     let model =
         gemma4::model::Model::new(&gemma4::model::Config::from_json(&checkpoint.config).unwrap(), &checkpoint.params)
             .unwrap();
+    let tower = Vision::new(&config, &checkpoint.params).unwrap();
     model.eval().unwrap();
-    let by_hand = gemma4::served::Served::new(model, weights_fingerprint(GEMMA_VISION).unwrap()).unwrap();
+    tower.eval().unwrap();
+    let text_alone = gemma4::served::Served::new(model, weights_fingerprint(GEMMA_VISION).unwrap()).unwrap();
+    let text_bytes = text_alone.weight_bytes();
+    let by_hand = text_alone.with_more_weights(&tower).unwrap();
     assert_eq!(loaded.model.fingerprint(), by_hand.fingerprint());
-    assert!(loaded.model.weight_bytes() > by_hand.weight_bytes());
+    let (bytes, by_hand_bytes) = (loaded.model.weight_bytes(), by_hand.weight_bytes());
+    assert!(bytes.abs_diff(by_hand_bytes) * 100 < by_hand_bytes, "{bytes} and {by_hand_bytes}");
+    assert!(by_hand_bytes > text_bytes);
 
     let options = LoadOptions { adapters: vec![("lora".into(), PathBuf::from(ADAPTERS).join("lora"))] };
     assert_eq!(failure(registry.load(GEMMA, &options)), "adapter lora: adapters are served for Qwen3.5 only");

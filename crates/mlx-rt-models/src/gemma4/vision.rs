@@ -1,7 +1,7 @@
 //! The Gemma 4 vision tower: an image in, one embedding per soft token out, in the text model's
 //! width, to take the place of the image's placeholder tokens.
 //!
-//! Written from mlx-vlm 0.8.3 (MIT license, https://github.com/Blaizzy/mlx-vlm):
+//! Written from mlx-vlm 0.8.3 (MIT license, <https://github.com/Blaizzy/mlx-vlm>):
 //! `mlx_vlm/models/gemma4/vision.py` and `gemma4.py` (`MultimodalEmbedder`), the same operations
 //! in the same order and element types, but for two. The norms of queries, keys and values, which
 //! mlx-vlm computes in float32 from element-wise operations, go through MLX's RMS norm kernel in

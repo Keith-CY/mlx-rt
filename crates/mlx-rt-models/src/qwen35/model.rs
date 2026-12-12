@@ -2,10 +2,10 @@
 //! every later token costs one step.
 //!
 //! Written from the public Python implementation in mlx-lm (MIT license, Copyright Apple Inc.,
-//! https://github.com/ml-explore/mlx-lm): `mlx_lm/models/qwen3_5.py`, `qwen3_next.py`,
+//! <https://github.com/ml-explore/mlx-lm>): `mlx_lm/models/qwen3_5.py`, `qwen3_next.py`,
 //! `gated_delta.py`, `cache.py` and `activations.py`, version 0.32.2. The checkpoint this is run
 //! with, `mlx-community/Qwen3.5-9B-4bit`, was converted by mlx-vlm (MIT license,
-//! https://github.com/Blaizzy/mlx-vlm), whose weight names are the ones read here.
+//! <https://github.com/Blaizzy/mlx-vlm>), whose weight names are the ones read here.
 //!
 //! The model is a stack of layers on a residual stream. Three layers out of four mix positions
 //! with a "gated delta" rule: a recurrence over a fixed-size state, linear in the length of the
@@ -180,7 +180,7 @@ pub struct DeltaState {
 /// The two arrays are `[1, kv_heads, room, head_dim]` with room for more positions than are
 /// filled. A step writes its position into the room that is there; only when the room runs out
 /// is a larger array made and the old one copied over. This is `KVCache` of mlx-lm's `cache.py`,
-/// room added [`KeyValues::ROOM`] positions at a time as there.
+/// room added `KeyValues::ROOM` positions at a time as there.
 #[derive(Default)]
 pub struct KeyValues {
     keys: Option<Array>,

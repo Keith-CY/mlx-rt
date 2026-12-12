@@ -2,9 +2,9 @@
 //! in, logits out, with the keys and values in the batcher's paged cache.
 //!
 //! Written from the public Python implementation in mlx-lm (MIT license, Copyright Apple Inc.,
-//! https://github.com/ml-explore/mlx-lm): `mlx_lm/models/gemma4_text.py`, `gemma4.py`,
+//! <https://github.com/ml-explore/mlx-lm>): `mlx_lm/models/gemma4_text.py`, `gemma4.py`,
 //! `switch_layers.py` and `rope_utils.py`, version 0.32.2; and from mlx-vlm 0.8.3 (MIT license,
-//! https://github.com/Blaizzy/mlx-vlm), `mlx_vlm/models/gemma4/language.py`, for what the image
+//! <https://github.com/Blaizzy/mlx-vlm>), `mlx_vlm/models/gemma4/language.py`, for what the image
 //! tokens see. The checkpoints this is run with, `mlx-community/gemma-4-26b-a4b-it-4bit` and its
 //! siblings, were converted by mlx-vlm, whose weight names are the ones read here.
 //!
