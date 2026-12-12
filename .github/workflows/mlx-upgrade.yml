@@ -109,7 +109,7 @@ jobs:
           {
             cat "$RUNNER_TEMP/report.md"
             echo
-            echo "Opened by the MLX upgrade workflow. Still to do by hand when a row above says so: redo or delete patches, update the table of milestone 8d in docs/design.md, add to the runtime layer any new MLX operation that mlx-c has no C function for yet."
+            echo "Opened by the MLX upgrade workflow. Still to do by hand when a row above says so: redo or delete patches, update the table of milestone 8d in docs/design.md, add to the runtime layer any new MLX operation that mlx-c has no C function for yet; when CI's step \"The bindings docs.rs takes\" fails, replace crates/mlx-rt-sys/docs-bindings.rs with the run's docs-bindings artifact."
           } > "$RUNNER_TEMP/body.md"
           gh pr create --draft --base main --head "$BRANCH" --title "$title" --body-file "$RUNNER_TEMP/body.md"
           gh workflow run ci.yml --ref "$BRANCH"

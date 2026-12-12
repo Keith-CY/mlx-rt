@@ -6,6 +6,19 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+documentation = "https://docs.rs/mlx-rt"
+readme = "README.md"
+keywords = ["mlx", "apple-silicon", "metal", "inference", "neural-engine"]
+categories = ["science", "api-bindings", "concurrency"]
+# The published package is the library: its tests, with their reference data, and the
+# measurements in examples/ stay in the repository.
+include = ["/Cargo.toml", "/README.md", "/LICENSE-APACHE", "/LICENSE-MIT", "/src/**"]
+
+# On docs.rs, mlx-rt-sys builds nothing (see its build.rs): every feature is documented, `coreai`
+# included
+[package.metadata.docs.rs]
+targets = ["aarch64-apple-darwin"]
+all-features = true
 
 [features]
 default = ["coreml", "cpu", "embed-metallib"]
