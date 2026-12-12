@@ -1,7 +1,9 @@
 #!/bin/bash
 # Builds the core (MLX, mlx-c and the runtime layer) as crates/mlx-rt-sys/build.rs does and packs
 # it as a prebuilt archive (see crates/mlx-rt-sys/prebuilt.rs): lib/libmlx.a, lib/libmlxc.a,
-# lib/mlx.metallib, bindings.rs and MANIFEST. Prints the archive's SHA-256 line for prebuilt.txt.
+# lib/mlx.metallib, bindings.rs and MANIFEST. The build script names the archive, by the digest
+# of what the core is built from (tools/core_id.sh prints it without building). Prints the
+# archive's SHA-256 and name; a line of prebuilt.txt has the address it is published at after them.
 #
 #   tools/pack_core.sh <output directory> [coreml|nocoreml]
 #

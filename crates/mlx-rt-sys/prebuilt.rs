@@ -1,35 +1,48 @@
 //! The prebuilt core: MLX and mlx-c with the runtime layer, built by the release workflow
-//! (`.github/workflows/release.yml`) and attached to the GitHub release as archives, so that a
+//! (`.github/workflows/release.yml`) and attached to a GitHub release as archives, so that a
 //! program on this library builds without a Metal toolchain and without compiling MLX.
 //!
 //! An archive holds `lib/libmlx.a`, `lib/libmlxc.a`, `lib/mlx.metallib`, the generated
-//! `bindings.rs` and `MANIFEST`. It is named by this library's version, MLX's commit, the
-//! features it was built with and the deployment target (14.0 unless `MACOSX_DEPLOYMENT_TARGET`
-//! says otherwise): `mlx-rt-core-0.1.0-mlx-cfc675e9e59c-coreml-macos14.0-arm64.tar.gz`. Its `MANIFEST` also has a
-//! digest of what the build of the core depends on in this repository (`patches/`, `runtime/`
-//! and the build script), which must equal the digest of the source being built: an archive of
-//! the same version built from other patches is not used.
+//! `bindings.rs` and `MANIFEST`. It is named by what it is built from, not by this library's
+//! version: `mlx-rt-core-3f2a9c81d0b7-coreml-macos14.0-arm64.tar.gz` is the first 12 digits of
+//! the core's digest ([`core_digest`]: the pinned commits of MLX and mlx-c, `patches/`,
+//! `runtime/` and the build scripts), the features it was built with, and the deployment target
+//! (14.0 unless `MACOSX_DEPLOYMENT_TARGET` says otherwise). A change to any of those gives
+//! another name; versions of this library with the same core use the same archives. Its
+//! `MANIFEST` has the whole digest, which must equal that of the source being built.
+//!
+//! The archives of one core are attached to a GitHub release of their own, `core-3f2a9c81d0b7`,
+//! made once and not changed afterwards. `prebuilt.txt` lists, for each archive, its SHA-256 and
+//! the address it is downloaded from; a version of this library is tagged and published from a
+//! commit whose `prebuilt.txt` already lists the archives of its core (`docs/release.md`).
 //!
 //! Where the build script looks, in this order:
 //! 1. `MLX_RT_PREBUILT_DIR`: a directory with an archive's contents (unpacked).
 //! 2. With the `prebuilt` feature: the archive, downloaded once into
 //!    `$CARGO_HOME/mlx-rt-prebuilt` and checked against the SHA-256 recorded for its name in
-//!    `prebuilt.txt`. The download address is the release of this version on GitHub, or
-//!    `MLX_RT_PREBUILT_URL` (a directory URL, `file://` too) when that is set.
+//!    `prebuilt.txt`. It is downloaded from the address recorded there, or from
+//!    `MLX_RT_PREBUILT_URL` (a directory URL, `file://` too, the archive's name is added) when
+//!    that is set.
 //! 3. Otherwise, or when either of the above fails, the core is built from `vendor/`; a
 //!    `cargo:warning` says why when 1 or 2 was asked for. Without the feature nothing is
 //!    downloaded, so offline and sandboxed builds work as before.
+//!
+//! `MLX_RT_PREBUILT_TABLE` names a file whose archive lines are used instead of those of
+//! `prebuilt.txt`: for archives that are not published, as in the release workflow's tests of
+//! archives it has just built, and for a mirror with archives of its own.
 use std::env;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 /// What an archive must match to be used for this build.
 pub struct Key {
-    pub version: String,
     pub mlx_commit: String,
+    pub mlx_c_commit: String,
     pub coreml: bool,
     /// Built with MLX's CPU backend (the `cpu` feature)
     pub cpu: bool,
+    /// [`core_digest`]
     pub digest: String,
     /// The macOS the core is built for, such as `14.0`
     pub deployment: String,
@@ -52,23 +65,23 @@ impl Key {
         format!("macos{}-arm64", self.deployment)
     }
 
+    /// The first 12 digits of the digest, which name the core's archives and their release
+    /// (`core-<those digits>`).
+    pub fn core(&self) -> &str {
+        &self.digest[..12.min(self.digest.len())]
+    }
+
     /// The archive's file name.
     pub fn archive(&self) -> String {
-        format!(
-            "mlx-rt-core-{}-mlx-{}-{}-{}.tar.gz",
-            self.version,
-            &self.mlx_commit[..12.min(self.mlx_commit.len())],
-            self.features(),
-            self.target()
-        )
+        format!("mlx-rt-core-{}-{}-{}.tar.gz", self.core(), self.features(), self.target())
     }
 
     /// The archive's `MANIFEST`, one `name value` per line.
     pub fn manifest(&self) -> String {
         format!(
-            "version {}\nmlx {}\nfeatures {}\ntarget {}\ndigest {}\n",
-            self.version,
+            "mlx {}\nmlx-c {}\nfeatures {}\ntarget {}\ndigest {}\n",
             self.mlx_commit,
+            self.mlx_c_commit,
             self.features(),
             self.target(),
             self.digest
@@ -76,31 +89,71 @@ impl Key {
     }
 }
 
-/// `prebuilt.txt`: MLX's pinned commit, and the SHA-256 of each published archive.
+/// A line of `prebuilt.txt` for one archive.
+pub struct Archive {
+    pub name: String,
+    /// In lower-case hex
+    pub sha256: String,
+    /// The address of the archive itself
+    pub url: String,
+}
+
+/// `prebuilt.txt`: the pinned commits of MLX and mlx-c, and each published archive.
 pub struct Table {
     pub mlx_commit: String,
-    hashes: Vec<(String, String)>,
+    pub mlx_c_commit: String,
+    archives: Vec<Archive>,
 }
 
 impl Table {
+    /// Reads the crate's `prebuilt.txt`, which must name both commits.
     pub fn read(path: &Path) -> Table {
+        let (mlx_commit, mlx_c_commit, archives) = Table::parse(path);
+        for (name, commit) in [("mlx", &mlx_commit), ("mlx-c", &mlx_c_commit)] {
+            assert!(commit.len() == 40, "{}: no `{name} <commit>` line", path.display());
+        }
+        Table { mlx_commit, mlx_c_commit, archives }
+    }
+
+    /// Takes the archive lines of the file at `path` (`MLX_RT_PREBUILT_TABLE`) instead of this
+    /// table's. The commits stay: they are the source's.
+    pub fn replace_archives(&mut self, path: &Path) {
+        self.archives = Table::parse(path).2;
+    }
+
+    /// The lines of a table: `mlx <commit>`, `mlx-c <commit>`, and for an archive
+    /// `<SHA-256> <name> <address>`. A name listed twice is an error: which bytes it stands for
+    /// would depend on the order of the lines.
+    fn parse(path: &Path) -> (String, String, Vec<Archive>) {
         let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-        let mut mlx_commit = String::new();
-        let mut hashes = Vec::new();
+        let (mut mlx_commit, mut mlx_c_commit) = (String::new(), String::new());
+        let mut archives: Vec<Archive> = Vec::new();
         for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
-            let mut words = line.split_whitespace();
-            match (words.next(), words.next()) {
-                (Some("mlx"), Some(commit)) => mlx_commit = commit.to_string(),
-                (Some(hash), Some(name)) if hash.len() == 64 => hashes.push((name.to_string(), hash.to_lowercase())),
+            let words: Vec<&str> = line.split_whitespace().collect();
+            match words[..] {
+                ["mlx", commit] => mlx_commit = commit.to_string(),
+                ["mlx-c", commit] => mlx_c_commit = commit.to_string(),
+                [sha256, name, url] if sha256.len() == 64 => {
+                    assert!(
+                        archives.iter().all(|a| a.name != name),
+                        "{}: {name} is listed more than once",
+                        path.display()
+                    );
+                    archives.push(Archive {
+                        name: name.to_string(),
+                        sha256: sha256.to_lowercase(),
+                        url: url.to_string(),
+                    });
+                }
                 _ => panic!("{}: cannot read the line `{line}`", path.display()),
             }
         }
-        assert!(mlx_commit.len() == 40, "{}: no `mlx <commit>` line", path.display());
-        Table { mlx_commit, hashes }
+        (mlx_commit, mlx_c_commit, archives)
     }
 
-    fn hash(&self, archive: &str) -> Option<&str> {
-        self.hashes.iter().find(|(name, _)| name == archive).map(|(_, hash)| hash.as_str())
+    /// The line of the archive named `name`.
+    pub fn archive(&self, name: &str) -> Option<&Archive> {
+        self.archives.iter().find(|a| a.name == name)
     }
 }
 
@@ -158,26 +211,31 @@ fn check_dir(dir: &Path, key: &Key) -> Result<(), String> {
     Ok(())
 }
 
+/// Where the SHA-256 of the archive an unpacked directory came from is kept, beside its files.
+const UNPACKED_FROM: &str = "ARCHIVE-SHA256";
+
 /// The unpacked archive in Cargo's home, downloaded and checked first if it is not there yet.
+/// One that is there is used only if it was unpacked from the archive the table lists.
 fn download(key: &Key, table: &Table) -> Result<PathBuf, String> {
-    let archive = key.archive();
-    let hash = table.hash(&archive).ok_or_else(|| format!("prebuilt.txt has no SHA-256 for {archive}"))?;
+    let name = key.archive();
+    let listed = table.archive(&name).ok_or_else(|| format!("prebuilt.txt does not list {name}"))?;
+    let hash = listed.sha256.as_str();
     let home = env::var_os("CARGO_HOME")
         .map(PathBuf::from)
         .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".cargo")))
         .ok_or("neither CARGO_HOME nor HOME is set")?;
     let cache = home.join("mlx-rt-prebuilt");
-    let dir = cache.join(archive.trim_end_matches(".tar.gz"));
-    if check_dir(&dir, key).is_ok() {
+    let dir = cache.join(name.trim_end_matches(".tar.gz"));
+    let from = |dir: &Path| std::fs::read_to_string(dir.join(UNPACKED_FROM)).unwrap_or_default();
+    if check_dir(&dir, key).is_ok() && from(&dir).trim() == hash {
         return Ok(dir);
     }
     std::fs::create_dir_all(&cache).map_err(|e| format!("{}: {e}", cache.display()))?;
-    let base = env::var("MLX_RT_PREBUILT_URL")
-        .ok()
-        .filter(|u| !u.is_empty())
-        .unwrap_or_else(|| format!("https://github.com/Keith-CY/mlx-rt/releases/download/v{}", key.version));
-    let url = format!("{}/{archive}", base.trim_end_matches('/'));
-    let file = cache.join(format!("{archive}.part"));
+    let url = match env::var("MLX_RT_PREBUILT_URL").ok().filter(|u| !u.is_empty()) {
+        Some(base) => format!("{}/{name}", base.trim_end_matches('/')),
+        None => listed.url.clone(),
+    };
+    let file = cache.join(format!("{name}.part"));
     let fetched = Command::new("curl")
         .args(["--fail", "--location", "--silent", "--show-error", "--retry", "2", "--output"])
         .arg(&file)
@@ -193,7 +251,7 @@ fn download(key: &Key, table: &Table) -> Result<PathBuf, String> {
         let _ = std::fs::remove_file(&file);
         return Err(format!("its SHA-256 is {got}, where prebuilt.txt has {hash}"));
     }
-    let staging = cache.join(format!("{}.unpacking", archive.trim_end_matches(".tar.gz")));
+    let staging = cache.join(format!("{}.unpacking", name.trim_end_matches(".tar.gz")));
     let _ = std::fs::remove_dir_all(&staging);
     std::fs::create_dir_all(&staging).map_err(|e| format!("{}: {e}", staging.display()))?;
     let unpacked =
@@ -204,6 +262,7 @@ fn download(key: &Key, table: &Table) -> Result<PathBuf, String> {
         return Err("unpacking it failed".into());
     }
     check_dir(&staging, key)?;
+    std::fs::write(staging.join(UNPACKED_FROM), format!("{hash}\n")).map_err(|e| format!("{UNPACKED_FROM}: {e}"))?;
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::rename(&staging, &dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     Ok(dir)
@@ -219,14 +278,34 @@ pub fn sha256(file: &Path) -> Result<String, String> {
     Ok(text.split_whitespace().next().unwrap_or("").to_lowercase())
 }
 
-/// A digest of what the core's build depends on in this repository besides `vendor/`: every
-/// file under `patches/` and `runtime/`, and this crate's build scripts, by path and content.
+/// The SHA-256 of a text, as [`sha256`] gives it for a file with that content.
+fn sha256_text(text: &str) -> Result<String, String> {
+    let mut child = Command::new("shasum")
+        .args(["-a", "256"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("shasum: {e}"))?;
+    child.stdin.take().unwrap().write_all(text.as_bytes()).map_err(|e| format!("shasum: {e}"))?;
+    let output = child.wait_with_output().map_err(|e| format!("shasum: {e}"))?;
+    if !output.status.success() {
+        return Err("shasum failed".into());
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    Ok(text.split_whitespace().next().unwrap_or("").to_lowercase())
+}
+
+/// What the core is built from, one line each: the pinned commits of MLX and mlx-c (`table`'s,
+/// which CI checks against the submodules), then every file under `patches/` and `runtime/` and
+/// this crate's build scripts, by SHA-256 and path. The features and the deployment target,
+/// which also decide what is built, are in the archive's name beside the digest of this.
 ///
 /// The paths are those of the repository (`patches/...`, `runtime/...`,
 /// `crates/mlx-rt-sys/build.rs`), whether `crate_dir`, this crate's directory, is in a checkout,
 /// where its `patches` and `runtime` are links to the repository's, or is the published package,
-/// where they are copies: a build from crates.io has the digest of the release's archives.
-pub fn core_digest(crate_dir: &Path) -> String {
+/// where they are copies: a build from crates.io has the digest of the checkout it was published
+/// from, and so the same archives.
+pub fn core_files(crate_dir: &Path, table: &Table) -> String {
     let mut found = Vec::new();
     for dir in ["patches", "runtime"] {
         collect(&crate_dir.join(dir), &mut found);
@@ -237,14 +316,17 @@ pub fn core_digest(crate_dir: &Path) -> String {
         files.push((Path::new("crates/mlx-rt-sys").join(file), crate_dir.join(file)));
     }
     files.sort();
-    let mut listing = String::new();
+    let mut listing = format!("mlx {}\nmlx-c {}\n", table.mlx_commit, table.mlx_c_commit);
     for (name, file) in &files {
         let hash = sha256(file).unwrap_or_else(|e| panic!("{e}"));
         listing.push_str(&format!("{hash}  {}\n", name.display()));
     }
-    let out = PathBuf::from(env::var("OUT_DIR").unwrap()).join("core-files.txt");
-    std::fs::write(&out, &listing).unwrap();
-    sha256(&out).unwrap_or_else(|e| panic!("{e}"))
+    listing
+}
+
+/// The digest that names the core: the SHA-256 of `files`, which is [`core_files`].
+pub fn core_digest(files: &str) -> String {
+    sha256_text(files).unwrap_or_else(|e| panic!("{e}"))
 }
 
 fn collect(dir: &Path, files: &mut Vec<PathBuf>) {

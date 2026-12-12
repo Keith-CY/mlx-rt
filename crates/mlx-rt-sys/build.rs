@@ -21,7 +21,8 @@
 //! system caches them, so the shader library built here stays small.
 //!
 //! The core can also come prebuilt, from the archives of a GitHub release or a directory: see
-//! `prebuilt.rs` for where this script looks and when it builds from source instead.
+//! `prebuilt.rs` for how they are named, where this script looks and when it builds from source
+//! instead.
 //!
 //! MLX and mlx-c are built from copies with the patches of `patches/` applied, so that the
 //! submodules' working trees stay clean. The shader library (`mlx.metallib`) ends up in
@@ -42,6 +43,7 @@ mod prebuilt;
 fn main() {
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=prebuilt.rs");
     println!("cargo:rerun-if-env-changed=DOCS_RS");
     if env::var_os("DOCS_RS").is_some() {
         docs_rs(&manifest);
@@ -90,18 +92,26 @@ fn main() {
     let deployment = deployment_target();
     let jit = env::var("MLX_RS_METAL_JIT").map(|v| v != "0").unwrap_or(true);
     println!("cargo:rerun-if-changed={}", manifest.join("prebuilt.txt").display());
-    let table = prebuilt::Table::read(&manifest.join("prebuilt.txt"));
+    println!("cargo:rerun-if-env-changed=MLX_RT_PREBUILT_TABLE");
+    let mut table = prebuilt::Table::read(&manifest.join("prebuilt.txt"));
+    if let Some(other) = env::var_os("MLX_RT_PREBUILT_TABLE").filter(|t| !t.is_empty()) {
+        println!("cargo:rerun-if-changed={}", Path::new(&other).display());
+        table.replace_archives(Path::new(&other));
+    }
+    let files = prebuilt::core_files(&manifest, &table);
     let key = prebuilt::Key {
-        version: env::var("CARGO_PKG_VERSION").unwrap(),
         mlx_commit: table.mlx_commit.clone(),
+        mlx_c_commit: table.mlx_c_commit.clone(),
         coreml,
         cpu,
-        digest: prebuilt::core_digest(&manifest),
+        digest: prebuilt::core_digest(&files),
         deployment: deployment.clone(),
     };
-    // for tools/pack_core.sh, which writes it into the archive
+    // for tools/pack_core.sh, which writes the first into the archive and names it by the second;
+    // the third is what the digest is of
     std::fs::write(out.join("MANIFEST"), key.manifest()).unwrap();
     std::fs::write(out.join("ARCHIVE"), key.archive()).unwrap();
+    std::fs::write(out.join("core-files.txt"), files).unwrap();
     let prebuilt = prebuilt::find(&key, &table, jit);
 
     let lib = match &prebuilt {

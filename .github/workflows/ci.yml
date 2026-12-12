@@ -506,6 +506,17 @@ jobs:
             grep -qx "$file" <<< "$listing" || { echo "$file is not in mlx-rt-sys's package"; exit 1; }
           done
 
+      # The prebuilt core is named by a digest of what it is built from (crates/mlx-rt-sys/prebuilt.rs).
+      # The package, which has no repository around it, must give the digest of the checkout: a
+      # build from crates.io then asks for the archives that prebuilt.txt lists.
+      - name: The core's digest, from the package as from the checkout
+        run: |
+          mkdir "$RUNNER_TEMP/unpacked"
+          tar -xzf target/package/mlx-rt-sys-*.crate -C "$RUNNER_TEMP/unpacked"
+          tools/core_id.sh | tee "$RUNNER_TEMP/checkout.txt"
+          tools/core_id.sh "$RUNNER_TEMP"/unpacked/mlx-rt-sys-* > "$RUNNER_TEMP/package.txt"
+          diff "$RUNNER_TEMP/checkout.txt" "$RUNNER_TEMP/package.txt"
+
       # Each package on its own, the others taken from their packages too (not from crates.io,
       # where this version is not yet), for the target docs.rs builds it for: the first of its
       # `[package.metadata.docs.rs] targets`, docs.rs's default (Linux) for a package that names

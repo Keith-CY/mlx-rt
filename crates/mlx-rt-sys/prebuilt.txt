@@ -1,7 +1,14 @@
-# The prebuilt core of this library (see prebuilt.rs).
+# The prebuilt core of this library (see prebuilt.rs and docs/release.md).
 #
-# `mlx` is the commit of vendor/mlx, which names the archives; CI checks that it is the
-# submodule's. Below it, the SHA-256 of each archive attached to a GitHub release, as `shasum -a
-# 256` prints it, added after the release workflow has published them. An archive whose name is
-# not listed here is not downloaded.
+# `mlx` and `mlx-c` are the commits of vendor/mlx and vendor/mlx-c: they are part of the digest
+# that names the core's archives, and CI checks that they are the submodules'.
+#
+# Below them, one line for each archive of the core this source builds:
+#
+#   <SHA-256>  <archive's name>  <address it is downloaded from>
+#
+# as the release workflow prints them when it has attached the archives to their GitHub release
+# (`core-<first 12 digits of the digest>`). An archive that is not listed here is not downloaded.
+# Lines of an earlier core, whose names this source no longer asks for, are not used: delete them.
 mlx cfc675e9e59cb6ee29a647cf8fe87ef844eff879
+mlx-c a26f2d584a14ec619ae8db9a09be03becd47598a

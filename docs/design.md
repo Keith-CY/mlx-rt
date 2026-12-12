@@ -2824,9 +2824,13 @@ arguments, and writing files to memory and as `.npz`.
   release.
 - **Prebuilt core.** A release workflow on the `macos-15` runner builds, for each combination of
   the `coreml` feature (on, off), the static libraries (`libmlx.a`, `libmlxc.a` with the runtime
-  layer), the shader library and the generated bindings, and attaches them to the GitHub release
-  as archives named by the library's version, MLX's commit, the features and the deployment
-  target. `mlx-rt-sys` carries the SHA-256 of each archive in its source. Its build script uses,
+  layer), the shader library and the generated bindings, and attaches them to a GitHub release
+  as archives named by a digest of what they are built from (the pinned commits of MLX and
+  mlx-c, `patches/`, `runtime/`, the build scripts), the features and the deployment target; the
+  release is the core's own, named by the same digest, so that versions of the library with the
+  same core share it, and a version is tagged on a commit that already lists its archives
+  (`docs/release.md`). `mlx-rt-sys` carries the SHA-256 and the address of each archive in its
+  source. Its build script uses,
   in this order: a directory given by `MLX_RT_PREBUILT_DIR`; with the `prebuilt` feature, the
   archive downloaded once into Cargo's home and checked against the hash; otherwise, or when
   either fails, the source build of today, with a `cargo:warning` saying why. No network access

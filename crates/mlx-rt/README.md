@@ -26,8 +26,8 @@ cargo add mlx-rt
 
 The first build compiles MLX and mlx-c from the sources that mlx-rt-sys carries and takes several
 minutes; while CMake configures MLX it downloads metal-cpp, nlohmann/json and fmt. With the `prebuilt`
-feature the core comes prebuilt from the GitHub release of this version instead, and neither the Metal
-toolchain nor CMake is needed.
+feature the core comes prebuilt from a GitHub release instead, and neither the Metal toolchain nor CMake
+is needed.
 
 The features, the prebuilt core, Core ML and Core AI are described in the
 [repository's README](https://github.com/Keith-CY/mlx-rt#readme); the API in the
