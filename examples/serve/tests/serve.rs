@@ -547,6 +547,113 @@ fn a_response_format_holds_the_answer_to_json() {
     assert!(after > before, "{before} proposed tokens before, {after} after");
 }
 
+/// `response_format` with lengths of strings and bounds of integers: whatever the model would
+/// write (this one's weights are random), every string has the characters the schema allows and
+/// every integer is within its bounds, with tokens proposed and without; schemas whose lengths
+/// or bounds leave nothing, and bounds that are not served, are refused.
+#[test]
+fn a_response_format_holds_lengths_and_bounds() {
+    let server = start(&["--prompt-lookup", "on", "--prompt-lookup-min", "1", "--speculation", "always"]);
+    let unproposed = start(&["--format-proposals", "off"]);
+    let schema = json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["reason", "priority", "summary", "count", "code", "offset"],
+        "properties": {
+            "reason": {"type": "string", "maxLength": 60},
+            "priority": {"type": "integer", "minimum": 1, "maximum": 5},
+            "summary": {"type": "string", "maxLength": 80},
+            "count": {"type": "integer", "minimum": 0, "maximum": 1000},
+            "code": {"type": "string", "minLength": 2, "maxLength": 3},
+            "offset": {"type": "integer", "exclusiveMinimum": -120, "exclusiveMaximum": -17}
+        }
+    });
+    let check = |content: &str| {
+        let value: Value = serde_json::from_str(content).unwrap_or_else(|e| panic!("{e}: {content:?}"));
+        let object = value.as_object().unwrap_or_else(|| panic!("{content:?}"));
+        assert_eq!(object.len(), 6, "{content:?}");
+        for (key, least, most) in [("reason", 0, 60), ("summary", 0, 80), ("code", 2, 3)] {
+            let length = object[key].as_str().unwrap_or_else(|| panic!("{key}: {content:?}")).chars().count();
+            assert!((least..=most).contains(&length), "{key} has {length} characters: {content:?}");
+        }
+        for (key, least, most) in [("priority", 1, 5), ("count", 0, 1000), ("offset", -119, -18)] {
+            let whole = object[key].as_i64().unwrap_or_else(|| panic!("{key}: {content:?}"));
+            assert!((least..=most).contains(&whole), "{key} is {whole}: {content:?}");
+        }
+    };
+    let ask = |sampling: &Value| {
+        let mut body = json!({"messages": [{"role": "user", "content": "Sort this mail."}], "max_tokens": 6000,
+            "response_format": {"type": "json_schema", "json_schema": {"name": "triage", "schema": schema}}});
+        for (key, value) in sampling.as_object().unwrap() {
+            body[key] = value.clone();
+        }
+        body
+    };
+    // nothing in the schema goes on without end, so every answer ends, and of itself
+    let mut filled = false;
+    for sampling in [
+        json!({"temperature": 0}),
+        json!({"temperature": 1.5, "seed": 3}),
+        json!({"temperature": 0.8, "seed": 4, "top_k": 50}),
+        json!({"temperature": 0}),
+        json!({"temperature": 1.0, "seed": 21, "ignore_eos": true}),
+        json!({"temperature": 2.0, "seed": 22}),
+        json!({"temperature": 0}),
+    ] {
+        let answers = [&server, &unproposed].map(|server| {
+            let (status, answer) = post(server, "/v1/chat/completions", ask(&sampling));
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(answer["choices"][0]["finish_reason"], "stop", "{sampling}: {answer}");
+            (answer["choices"][0]["message"]["content"].clone(), answer["usage"]["completion_tokens"].clone())
+        });
+        assert_eq!(answers[0], answers[1], "{sampling}");
+        let content = answers[0].0.as_str().unwrap();
+        check(content);
+        let value: Value = serde_json::from_str(content).unwrap();
+        filled |= value["reason"].as_str().unwrap().chars().count() == 60;
+    }
+    // weights that are random write on: the lengths were what ended the strings
+    assert!(filled, "no answer filled its `reason`");
+    // streamed
+    let mut streamed = ask(&json!({"temperature": 1.0, "seed": 9}));
+    streamed["stream"] = json!(true);
+    let content: String = events(&server, "/v1/chat/completions", streamed)
+        .iter()
+        .filter_map(|event| event["choices"][0]["delta"]["content"].as_str().map(str::to_string))
+        .collect();
+    check(&content);
+    // a value alone
+    for (schema, least, most) in [
+        (json!({"type": "integer", "minimum": -5, "maximum": -5}), -5, -5),
+        (json!({"type": "integer", "minimum": 250, "maximum": 260}), 250, 260),
+        (json!({"type": "integer", "minimum": 0.5, "exclusiveMaximum": 3}), 1, 2),
+    ] {
+        let mut body = ask(&json!({"temperature": 1.0, "seed": 5}));
+        body["response_format"] = json!({"type": "json_schema", "json_schema": {"schema": schema}});
+        let (status, answer) = post(&server, "/v1/chat/completions", body);
+        assert_eq!(status, 200, "{answer}");
+        let content = answer["choices"][0]["message"]["content"].as_str().unwrap();
+        let whole: i64 = content.trim().parse().unwrap_or_else(|e| panic!("{e}: {content:?}"));
+        assert!((least..=most).contains(&whole), "{content:?}");
+    }
+    // refused: said, not passed over
+    for (schema, word) in [
+        (json!({"type": "string", "minLength": 5, "maxLength": 4}), "minLength"),
+        (json!({"type": "integer", "minimum": 3, "maximum": 2}), "no whole number"),
+        (json!({"type": "number", "minimum": 0}), "minimum"),
+        (json!({"type": "integer", "multipleOf": 5}), "multipleOf"),
+        (json!({"type": "object", "properties": {"n": {"type": "integer", "maximum": 1e30}}}), "64 bits"),
+    ] {
+        let mut body = ask(&json!({"temperature": 0}));
+        body["response_format"] = json!({"type": "json_schema", "json_schema": {"schema": schema}});
+        let (status, answer) = post(&server, "/v1/chat/completions", body);
+        assert_eq!(status, 400, "{answer}");
+        assert!(answer["error"]["message"].as_str().unwrap().contains(word), "{answer}");
+    }
+    let stats = stats_when(&server, |stats| stats["running"] == 0);
+    assert!(stats["format"]["expected_agreed"].as_u64() > Some(0), "{stats}");
+}
+
 /// Speculative decoding: with prompt lookup the answers are those of the server without it, and
 /// the counters say what was proposed.
 #[test]
