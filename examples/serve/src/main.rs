@@ -913,8 +913,9 @@ fn handle(state: &State, mut request: Request) {
             counters["format"] = format;
             // the checked steps by how many of their proposed tokens they took, and the time
             // spent asking for proposals
-            counters["accepted_by"] = json!(stats.accepted_by);
-            counters["proposing_micros"] = json!(stats.proposing_micros);
+            let proposals = state.batcher.proposal_stats();
+            counters["accepted_by"] = json!(proposals.accepted_by);
+            counters["proposing_micros"] = json!(proposals.proposing_micros);
             reply(request, 200, counters)
         }
         // MLX's peak of active memory starts again from what is active now (not an OpenAI endpoint)
