@@ -22,7 +22,8 @@
 //! A string's length is counted as JSON Schema counts it, in characters (Unicode code points)
 //! and not in bytes: an escape is the character it writes, and the two `\u` escapes of a
 //! surrogate pair are one. Lengths are held up to 4 294 967 295: a `maxLength` above that is no
-//! bound, a `minLength` above it is refused.
+//! bound, a `minLength` above it is refused. A string's bytes are UTF-8 and nothing else, with a
+//! length held or without.
 //!
 //! The bounds of an `integer` are whole numbers within what 64 bits with a sign hold; a bound
 //! that is not whole counts as the nearest whole number inside it (`"minimum": 0.5` as 1), and
@@ -349,7 +350,8 @@ const IN_VALUE: u16 = 4;
 ///
 /// - `VALUE`: a value is to start; `node` is its [`Kinds`].
 /// - `LITERAL`: `node` is the node of trie `mask`.
-/// - `STRING`: `a` has the bytes the character being read still needs (bits 0 to 2) and where an
+/// - `STRING`: `a` has the bytes the character being read still needs (bits 0 to 2: 1 to 3, or
+///   4 to 7 where the second byte is held to less by the first) and where an
 ///   escape is (bits 3 to 5: 1 after the backslash, 2 to 5 with that many hexadecimal digits
 ///   less one to come). `flag` 1 for an object's key: `node` is then the node of the keys' trie
 ///   `mask`, or `NONE` once the key is none of the schema's. A value whose length is held has in
@@ -411,18 +413,35 @@ fn in_string(a: u16, byte: u8) -> Option<u16> {
     if escape >= 2 {
         return byte.is_ascii_hexdigit().then_some(if escape == 2 { 0 } else { (escape - 1) << 3 });
     }
-    if need > 0 {
-        return (0x80..=0xbf).contains(&byte).then_some(need - 1);
-    }
-    match byte {
-        b'\\' => Some(1 << 3),
-        0x20..=0x7f => Some(0),
-        0xc2..=0xdf => Some(1),
-        0xe0..=0xef => Some(2),
-        0xf0..=0xf4 => Some(3),
-        _ => None,
+    // UTF-8 and nothing else: no character written longer than it is, no half of a surrogate
+    // pair, none past U+10FFFF. What reads the answer would make of those something else
+    match need {
+        0 => match byte {
+            b'\\' => Some(1 << 3),
+            0x20..=0x7f => Some(0),
+            0xc2..=0xdf => Some(1),
+            0xe0 => Some(AFTER_E0),
+            0xed => Some(AFTER_ED),
+            0xe1..=0xef => Some(2),
+            0xf0 => Some(AFTER_F0),
+            0xf1..=0xf3 => Some(3),
+            0xf4 => Some(AFTER_F4),
+            _ => None,
+        },
+        AFTER_E0 => (0xa0..=0xbf).contains(&byte).then_some(1),
+        AFTER_ED => (0x80..=0x9f).contains(&byte).then_some(1),
+        AFTER_F0 => (0x90..=0xbf).contains(&byte).then_some(2),
+        AFTER_F4 => (0x80..=0x8f).contains(&byte).then_some(2),
+        _ => (0x80..=0xbf).contains(&byte).then_some(need - 1),
     }
 }
+
+// what a character still needs, where its second byte is not any of `0x80..=0xbf`: after the
+// first byte named
+const AFTER_E0: u16 = 4;
+const AFTER_ED: u16 = 5;
+const AFTER_F0: u16 = 6;
+const AFTER_F4: u16 = 7;
 
 // in the `a` of a string whose length is held, above what `in_string` keeps: a `\u` escape began
 // with `d`; it is the second half of a surrogate pair (`dc00` to `dfff`), or the first (`d800`
@@ -1565,6 +1584,37 @@ mod tests {
         // too short to end, and no character ends half read
         assert!(starts(&grammar, r#""a"#) && !starts(&grammar, r#""a""#));
         assert!(grammar.feed(&grammar.start(), b"\"ab\xe4\xb8\"").is_none());
+        // bytes that are no character are not taken, with a length held or without: what reads
+        // them would count something else
+        let free = Grammar::from_schema(&json!({"type": "string"})).unwrap();
+        for grammar in [&grammar, &free] {
+            let takes = |bytes: &[u8]| grammar.feed(&grammar.start(), &[b"\"a", bytes, b"\""].concat()).is_some();
+            for (bytes, taken) in [
+                (&b"\xc2\x80"[..], true),
+                (b"\xe0\xa0\x80", true),
+                (b"\xed\x9f\xbf", true),
+                (b"\xee\x80\x80", true),
+                (b"\xf0\x90\x80\x80", true),
+                (b"\xf4\x8f\xbf\xbf", true),
+                // written longer than they are
+                (b"\xc0\xaf", false),
+                (b"\xc1\xbf", false),
+                (b"\xe0\x9f\xbf", false),
+                (b"\xf0\x8f\xbf\xbf", false),
+                // halves of a surrogate pair
+                (b"\xed\xa0\x80", false),
+                (b"\xed\xbf\xbf", false),
+                // past the last character there is
+                (b"\xf4\x90\x80\x80", false),
+                (b"\xf5\x80\x80\x80", false),
+                (b"\x80", false),
+                (b"\xe4\xb8", false),
+                (b"\xe4\x41\x80", false),
+            ] {
+                assert_eq!(takes(bytes), taken, "{bytes:x?}");
+                assert_eq!(std::str::from_utf8(bytes).is_ok(), taken, "{bytes:x?}");
+            }
+        }
         // one bound alone; a value of any type; a key is no value
         let grammar = Grammar::from_schema(&json!({"type": "string", "maxLength": 0})).unwrap();
         assert!(takes(&grammar, r#""""#) && !starts(&grammar, r#""a"#) && !starts(&grammar, r#""\"#));
