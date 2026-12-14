@@ -14,6 +14,7 @@ use crate::shape::concatenate;
 use super::blocks::Blocks;
 use super::name::BlockName;
 use super::paged::{self, PagedKv, PagedOptions};
+use super::selected::{self, GroupLayout, GroupOptions};
 
 /// What one layer of a model keeps between steps, as the model declares it
 /// ([`BatchModel::layers`](super::BatchModel::layers)).
@@ -112,6 +113,73 @@ impl SelectedRead {
     }
 }
 
+/// Which groups of positions each token of a step attends to, for [`CacheView::attend_groups`].
+#[derive(Clone, Copy, Debug)]
+pub struct SelectedGroups<'a> {
+    /// int32 `[tokens, n]`: for each token of the step, groups of its own sequence. Group `g` is
+    /// positions `g * size` to `(g + 1) * size - 1`; a negative entry is no group, so that rows of
+    /// different counts share a width. A row lists a group at most once, and only groups that
+    /// are complete at the token's position `p`: `(g + 1) * size <= p + 1`. None of this is
+    /// checked: the array is not evaluated when the step is built.
+    pub groups: &'a Array,
+    /// Positions in a group; it divides the block size of the cache
+    pub size: i32,
+    /// By span of the batch, whether its tokens read every position up to their own instead,
+    /// whatever `groups` lists for them: the spans of sequences still short enough that nothing
+    /// is selected. Empty for none. They are read as [`CacheView::attend`] reads them.
+    pub every: &'a [bool],
+    pub read: GroupRead,
+}
+
+impl SelectedGroups<'_> {
+    /// These groups of `size` positions for every span, read as [`GroupRead::Auto`] reads them.
+    pub fn new(groups: &Array, size: i32) -> SelectedGroups<'_> {
+        SelectedGroups { groups, size, every: &[], read: GroupRead::Auto }
+    }
+}
+
+/// How [`CacheView::attend_groups`] reads the selected keys and values of a span.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GroupRead {
+    /// In place where the cache can and it is expected to be the fastest for the span, from its
+    /// number of tokens, the width of the selection and the length of the sequence: always for a
+    /// span of a few tokens, and for a prompt chunk once the sequence is some times longer than
+    /// the selection. Otherwise as [`SelectedRead::Auto`] reads the groups' positions.
+    Auto,
+    /// By [`selected_group_attention`](super::selected_group_attention): the listed keys and
+    /// values are read where they are in the pools, at a cost that does not depend on the length
+    /// of the sequence. `None` leaves the layout to it. An error for keys or values kept packed,
+    /// and for a head or a group size it does not take.
+    InPlace(Option<GroupLayout>),
+    /// The groups' positions under a mask over every position ([`SelectedRead::Mask`]).
+    Mask,
+    /// The groups' positions gathered for every token ([`SelectedRead::Gather`]).
+    Gather,
+}
+
+impl GroupRead {
+    /// Whether a span of `tokens` tokens that starts after `before` positions, each token listing
+    /// `width` positions, is read in place, when the cache can.
+    ///
+    /// Measured on an Apple M6 with 16 query heads over 2 key heads of 256 in bfloat16 and a
+    /// selection of 2,051 positions (docs/bench/qwen4-kernels). A span of a few tokens is read
+    /// in place at any length (one token: 0.16 ms against 0.33 ms gathered). A chunk costs the
+    /// same in place at any length of the sequence, and under a mask what attention over every
+    /// position costs: the two meet where the positions before the chunk are about twice the
+    /// selection (2,048 tokens: 20 ms in place, 19 ms under the mask after 4,096 positions and
+    /// 32 ms after 8,192; 256 tokens: 2.7 ms in place, 2.3 ms under the mask after 3,072
+    /// positions and 2.9 ms after 4,096).
+    fn in_place(tokens: i32, width: i32, before: i32) -> bool {
+        tokens <= IN_PLACE_ALWAYS || before as i64 * 10 > width as i64 * IN_PLACE_FROM
+    }
+}
+
+/// Spans of at most this many tokens are read in place whatever the length of the sequence.
+const IN_PLACE_ALWAYS: i32 = 16;
+/// The positions before a chunk, in tenths of the selection's width, from which the chunk is
+/// read in place.
+const IN_PLACE_FROM: i64 = 20;
+
 impl Attend<'_> {
     /// Plain causal attention with this scale.
     pub fn new(scale: f32) -> Attend<'static> {
@@ -184,6 +252,10 @@ pub struct Batch {
     fresh: Vec<bool>,
     bidirectional: Vec<Vec<Range<i32>>>,
     embeddings: Vec<(usize, Array)>,
+    /// The tokens before each span's first, for the models that ask for them
+    history: Vec<Vec<u32>>,
+    /// The token after each span's last, where it is known
+    next: Vec<Option<u32>>,
     /// The token ids as an array not yet evaluated, in place of `tokens`
     token_array: Option<Array>,
     arrays: OnceCell<BatchArrays>,
@@ -208,6 +280,8 @@ impl Batch {
             fresh: Vec::new(),
             bidirectional: Vec::new(),
             embeddings: Vec::new(),
+            history: Vec::new(),
+            next: Vec::new(),
             token_array: None,
             arrays: OnceCell::new(),
         }
@@ -247,7 +321,55 @@ impl Batch {
         self.tables.push(table[..needed].to_vec());
         self.fresh.push(fresh);
         self.bidirectional.push(bidirectional.to_vec());
+        self.history.push(Vec::new());
+        self.next.push(None);
         Ok(())
+    }
+
+    /// Gives span `span` the tokens of its sequence just before its first: the last of them is
+    /// the token at the position before the span's. The batcher gives as many as the model asks
+    /// for ([`BatchModel::history`](super::BatchModel::history)), fewer where the sequence has
+    /// fewer before the span.
+    pub fn set_history(&mut self, span: usize, tokens: &[u32]) -> Result<()> {
+        let count = self.spans.len();
+        let Some(history) = self.history.get_mut(span) else {
+            return Err(Error::new(format!("span {span} of a batch of {count}")));
+        };
+        if tokens.len() > self.spans[span].position as usize {
+            return Err(Error::new(format!(
+                "{} tokens before a span that starts at position {}",
+                tokens.len(),
+                self.spans[span].position
+            )));
+        }
+        *history = tokens.to_vec();
+        Ok(())
+    }
+
+    /// The tokens just before span `span`'s first, oldest first, as [`Batch::set_history`] gave
+    /// them: empty for a span at the start of its sequence, for a model that asks for none, and
+    /// for a span that is not in the batch.
+    pub fn history(&self, span: usize) -> &[u32] {
+        self.history.get(span).map_or(&[], Vec::as_slice)
+    }
+
+    /// Gives span `span` the token of its sequence after its last, where that token is known
+    /// already: the next token of a prompt that the span reads a piece of. The batcher gives it
+    /// to a model that proposes tokens itself ([`BatchModel::proposes`](super::BatchModel::proposes)).
+    pub fn set_next(&mut self, span: usize, token: u32) -> Result<()> {
+        let count = self.spans.len();
+        match self.next.get_mut(span) {
+            Some(next) => *next = Some(token),
+            None => return Err(Error::new(format!("span {span} of a batch of {count}"))),
+        }
+        Ok(())
+    }
+
+    /// The token after span `span`'s last, as [`Batch::set_next`] gave it: none for a span whose
+    /// sequence ends with it (the next token is the one the step picks), and for a span that is
+    /// not in the batch.
+    pub fn next(&self, span: usize) -> Option<u32> {
+        self.next.get(span).copied().flatten()
     }
 
     /// Asks the model for the state of span `span`'s sequence after `after` of the span's tokens,
@@ -367,7 +489,11 @@ impl Batch {
         self.spans.iter().any(|span| span.len > 1 && !span.every)
     }
 
-    /// The token ids as they are on the host.
+    /// The token ids as they are on the host. In a decoding step built on the tokens of a step
+    /// that is still computing these are the ids that step read, not this one's, which only
+    /// [`Batch::tokens`] has; a model that needs them here says so
+    /// ([`BatchModel::reads_token_ids`](super::BatchModel::reads_token_ids)) and is given no such
+    /// step.
     pub fn token_ids(&self) -> &[u32] {
         &self.tokens
     }
@@ -1596,6 +1722,249 @@ impl CacheView<'_> {
         }
     }
 
+    /// [`CacheView::attend`] where every token reads the groups of positions `selected` lists
+    /// for it and the unfinished group it is in: the keys and values of the step's tokens are
+    /// written as `attend` writes them, and the output of the token at position `p` is its
+    /// attention over the positions of its listed groups and the positions from
+    /// `(p + 1) / size * size` to `p`, those written in this step included.
+    ///
+    /// What a model uses whose layers pick, per query, the best groups of positions by a score
+    /// of its own. The result is what `attend` gives under a mask that allows those positions
+    /// and no others, to rounding: read in place ([`GroupRead`]), a softmax is kept in float32
+    /// over keys taken in another order than MLX's attention takes them. Spans marked in
+    /// [`SelectedGroups::every`] read every position, as `attend` reads them, so that one call
+    /// serves a step of sequences beyond the selection's width and sequences still under it.
+    ///
+    /// An error for a layer with a window and for options with sinks, a soft cap or
+    /// bidirectional spans.
+    pub fn attend_groups(
+        &mut self,
+        layer: usize,
+        queries: &Array,
+        keys: &Array,
+        values: &Array,
+        o: &Attend<'_>,
+        selected: &SelectedGroups<'_>,
+    ) -> Result<Array> {
+        let (kv_heads, head_dim, dtype, window) = match self.cache.layers.get(layer) {
+            Some(LayerCache::Attention { kv_heads, head_dim, dtype, window }) => {
+                (*kv_heads, *head_dim, *dtype, *window)
+            }
+            _ => return Err(Error::new(format!("layer {layer} has no attention cache"))),
+        };
+        if window.is_some() || o.sinks.is_some() || o.soft_cap.is_some() || o.bidirectional {
+            return Err(Error::new(
+                "attention over selected groups with a window, sinks, a soft cap or bidirectional spans",
+            ));
+        }
+        let tokens = self.batch.len() as i32;
+        let (q, k, v) = (queries.shape(), keys.shape(), values.shape());
+        if q.len() != 3 || q[0] != tokens || q[2] != head_dim || k != [tokens, kv_heads, head_dim] || v != k {
+            return Err(Error::new(format!(
+                "attend on layer {layer}: queries {q:?}, keys {k:?}, values {v:?} for {tokens} tokens of \
+                 {kv_heads} heads of {head_dim}"
+            )));
+        }
+        if q[1] % kv_heads != 0 {
+            return Err(Error::new(format!("{} query heads for {kv_heads} key heads", q[1])));
+        }
+        let (groups, size) = (selected.groups, selected.size);
+        let g = groups.shape();
+        let block_size = self.batch.block_size;
+        if g.len() != 2 || g[0] != tokens || g[1] < 1 || groups.dtype() != Some(Dtype::Int32) {
+            return Err(Error::new(format!(
+                "selected groups of shape {g:?} and type {:?} for {tokens} tokens; int32 [tokens, n]",
+                groups.dtype()
+            )));
+        }
+        if size < 1 || block_size % size != 0 {
+            return Err(Error::new(format!("groups of {size} positions in blocks of {block_size}")));
+        }
+        let spans = self.batch.spans.len();
+        if !selected.every.is_empty() && selected.every.len() != spans {
+            return Err(Error::new(format!("{} marks for the {spans} spans of a batch", selected.every.len())));
+        }
+        let listed = g[1];
+        let width = listed * size + size - 1;
+        self.step()?;
+        let step = self.step.get().ok_or_else(|| Error::new("the step's arrays are missing"))?;
+        let Some(Pool::Attention { keys: key_pool, values: value_pool }) = self.cache.pools.get_mut(layer) else {
+            return Err(Error::new(format!("layer {layer} has no attention pool")));
+        };
+        key_pool.write(keys, &step.write_blocks, &step.write_offsets, dtype)?;
+        value_pool.write(values, &step.write_blocks, &step.write_offsets, dtype)?;
+        let (key_pool, value_pool) = (&*key_pool, &*value_pool);
+
+        // what reads each span
+        let plain = match (key_pool, value_pool) {
+            (Kv::Plain(keys), Kv::Plain(values)) => Some((keys, values)),
+            _ => None,
+        };
+        let able = plain.is_some()
+            && selected::supports(head_dim, block_size, size)
+            && matches!(dtype, Dtype::Float16 | Dtype::Bfloat16 | Dtype::Float32);
+        if let (GroupRead::InPlace(_), false) = (selected.read, able) {
+            return Err(Error::new(format!(
+                "selected groups read in place: keys or values kept packed, or heads of {head_dim} of {dtype:?} in \
+                 blocks of {block_size} with groups of {size}; GroupRead::Mask and GroupRead::Gather read them"
+            )));
+        }
+        let ways: Vec<Way> = self
+            .batch
+            .spans
+            .iter()
+            .enumerate()
+            .map(|(i, span)| {
+                if selected.every.get(i).copied().unwrap_or(false) {
+                    return Way::Every;
+                }
+                let (length, context) = (span.len as i32, span.position + span.len as i32);
+                match selected.read {
+                    GroupRead::InPlace(_) => Way::InPlace,
+                    GroupRead::Mask => Way::Mask,
+                    GroupRead::Gather => Way::Gather,
+                    GroupRead::Auto => match able && GroupRead::in_place(length, width, span.position) {
+                        true => Way::InPlace,
+                        false => match SelectedRead::Auto.gathers(length, width, context) {
+                            true => Way::Gather,
+                            false => Way::Mask,
+                        },
+                    },
+                }
+            })
+            .collect();
+        let part = |array: &Array, range: Range<i32>| -> Result<Array> {
+            match range.start == 0 && range.end == tokens {
+                true => Ok(array.clone()),
+                false => array.range(0, range),
+            }
+        };
+        let token_range = |first: usize, end: usize| -> Range<i32> {
+            let start = self.batch.spans[first].start as i32;
+            let last = &self.batch.spans[end - 1];
+            start..(last.start + last.len) as i32
+        };
+
+        let mut pieces = Vec::new();
+        let mut i = 0;
+        while i < spans {
+            let way = ways[i];
+            // the spans after this one that are read the same way, in one call where one call
+            // reads several
+            let mut end = i + 1;
+            let joins = |at: usize| match way {
+                Way::InPlace => true,
+                Way::Every => at < step.decoding && i < step.decoding,
+                Way::Mask | Way::Gather => false,
+            };
+            while end < spans && ways[end] == way && joins(end) {
+                end += 1;
+            }
+            let range = token_range(i, end);
+            let query = part(queries, range.clone())?;
+            match way {
+                Way::InPlace => {
+                    let (keys, values) = plain.ok_or_else(|| Error::new("keys or values kept packed"))?;
+                    let widest = self.batch.tables[i..end].iter().map(Vec::len).max().unwrap_or(0).max(1);
+                    let mut tables = vec![0i32; (end - i) * widest];
+                    let mut rows = Vec::with_capacity(2 * range.len());
+                    for (at, (span, table)) in
+                        self.batch.spans[i..end].iter().zip(&self.batch.tables[i..end]).enumerate()
+                    {
+                        for (j, &block) in table.iter().enumerate() {
+                            tables[at * widest + j] = block as i32;
+                        }
+                        for position in span.position..span.position + span.len as i32 {
+                            rows.extend([at as i32, position]);
+                        }
+                    }
+                    let tables = Array::from_i32(&tables, &[(end - i) as i32, widest as i32])?;
+                    let rows = Array::from_i32(&rows, &[range.len() as i32, 2])?;
+                    let layout = match selected.read {
+                        GroupRead::InPlace(layout) => layout,
+                        _ => None,
+                    };
+                    let options = GroupOptions { scale: o.scale, layout };
+                    pieces.push(selected::selected_group_attention(
+                        &query,
+                        keys,
+                        values,
+                        &tables,
+                        &rows,
+                        &part(groups, range)?,
+                        size,
+                        &options,
+                    )?);
+                }
+                Way::Every => {
+                    let reads = |pool: &Kv| match pool {
+                        Kv::Plain(_) => paged::supports(head_dim),
+                        Kv::Packed { group_size, bits, .. } => {
+                            paged::supports_packed_bits(head_dim, *group_size, *bits)
+                        }
+                    };
+                    let kernel = i < step.decoding && reads(key_pool) && reads(value_pool);
+                    match (kernel, &step.decode_tables, &step.decode_lengths) {
+                        (true, Some(tables), Some(lengths)) => {
+                            let whole = range.start == 0 && range.end == step.decoding_rows as i32;
+                            let cut = |array: &Array| match whole {
+                                true => Ok(array.clone()),
+                                false => array.range(0, range.clone()),
+                            };
+                            let options = PagedOptions {
+                                scale: o.scale,
+                                window: None,
+                                soft_cap: None,
+                                sinks: None,
+                                partitions: None,
+                                query_group: None,
+                            };
+                            pieces.push(paged::paged_attention_kv(
+                                &query,
+                                key_pool.paged(),
+                                value_pool.paged(),
+                                &cut(tables)?,
+                                &cut(lengths)?,
+                                step.longest,
+                                &options,
+                            )?);
+                        }
+                        _ => {
+                            for at in i..end {
+                                let span = &self.batch.spans[at];
+                                let ids: Vec<i32> = self.batch.tables[at].iter().map(|&b| b as i32).collect();
+                                let table = Array::from_i32(&ids, &[ids.len() as i32])?;
+                                let query = part(queries, token_range(at, at + 1))?;
+                                pieces.push(gathered(key_pool, value_pool, &table, span, &query, o, None, &[], dtype)?);
+                            }
+                        }
+                    }
+                }
+                Way::Mask | Way::Gather => {
+                    let span = &self.batch.spans[i];
+                    let ids: Vec<i32> = self.batch.tables[i].iter().map(|&b| b as i32).collect();
+                    let context = span.position + span.len as i32;
+                    let at = group_positions(&part(groups, range)?, size, span)?;
+                    pieces.push(match way {
+                        Way::Gather => {
+                            let table = Array::from_i32(&ids, &[1, ids.len() as i32])?;
+                            gathered_rows(key_pool, value_pool, &table, &at, &query, o.scale, dtype)?
+                        }
+                        _ => {
+                            let table = Array::from_i32(&ids, &[ids.len() as i32])?;
+                            masked(key_pool, value_pool, &table, context, &at, &query, o.scale, dtype)?
+                        }
+                    });
+                }
+            }
+            i = end;
+        }
+        match pieces.len() {
+            1 => pieces.pop().ok_or_else(|| Error::new("no attention output")),
+            _ => concatenate(&pieces.iter().collect::<Vec<_>>(), 0),
+        }
+    }
+
     fn row_pool(&self, layer: usize) -> Result<&RowPool> {
         match self.cache.pools.get(layer) {
             Some(Pool::Rows(rows)) => Ok(rows),
@@ -1785,6 +2154,37 @@ impl RowPool {
         self.pool = self.pool.scatter(&[blocks, offsets], &rows.astype(self.dtype)?.reshape(&shape)?, &[0, 1])?;
         Ok(())
     }
+}
+
+/// How one span of [`CacheView::attend_groups`] is read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Way {
+    Every,
+    InPlace,
+    Mask,
+    Gather,
+}
+
+/// The positions the tokens of `span` read, `[length, n * size + size - 1]` with -1 for none:
+/// those of the groups `groups` lists, `[length, n]`, then those of each token's unfinished
+/// group.
+fn group_positions(groups: &Array, size: i32, span: &Span) -> Result<Array> {
+    let (length, listed) = (span.len as i32, groups.shape()[1]);
+    let within = Array::arange(0.0, size as f64, 1.0, Dtype::Int32)?.reshape(&[1, 1, size])?;
+    let groups = groups.reshape(&[length, listed, 1])?;
+    let positions = groups.mul(&Array::scalar(size)?)?.add(&within)?;
+    let positions = where_(&groups.ge(&Array::scalar(0i32)?)?, &positions, &Array::scalar(-1i32)?)?;
+    let positions = positions.reshape(&[length, listed * size])?;
+    if size == 1 {
+        return Ok(positions);
+    }
+    let mut tail = Vec::with_capacity(span.len * (size as usize - 1));
+    for position in span.position..span.position + length {
+        let first = (position + 1) / size * size;
+        tail.extend((0..size - 1).map(|j| if first + j <= position { first + j } else { -1 }));
+    }
+    let tail = Array::from_i32(&tail, &[length, size - 1])?;
+    concatenate(&[&positions, &tail], 1)
 }
 
 /// Attention of each query over the rows of keys and values that `positions` lists for it,

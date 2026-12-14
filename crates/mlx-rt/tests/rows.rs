@@ -2,6 +2,7 @@
 //! of the array loaded whole.
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use mlx_rt::moe::SwitchLinear;
 use mlx_rt::{
@@ -316,4 +317,355 @@ fn a_file_that_does_not_hold_what_its_header_says_is_an_error() {
     let table = stored.table(&["a"]).unwrap();
     std::fs::write(&good, [0u8; 10]).unwrap();
     assert!(table.take(&[1]).unwrap_err().message().contains("good.safetensors"));
+}
+
+/// A table of `rows` quantized rows of 128 values in 4 bits, in `parts` parts under `table.<n>`,
+/// and the same table loaded whole.
+fn four_bit_table(scratch: &Scratch, rows: i32, parts: usize) -> (StoredArrays, Vec<String>, HashMap<String, Array>) {
+    let scheme = Quantization::Affine { group_size: 32, bits: 4 };
+    let mut arrays = HashMap::new();
+    let paths: Vec<String> = (0..parts).map(|part| format!("table.{part}")).collect();
+    for (part, path) in paths.iter().enumerate() {
+        insert_packed(&mut arrays, path, &normal(&[rows, 128], 40 + part as u64, Dtype::Bfloat16), scheme);
+    }
+    let file = scratch.save("table.safetensors", &arrays);
+    let (loaded, _) = load_safetensors(&file).unwrap();
+    (StoredArrays::open(&[file]).unwrap(), paths, loaded)
+}
+
+/// The rows of a table in parts of `each` rows, loaded whole, unpacked.
+fn loaded_parts(loaded: &HashMap<String, Array>, paths: &[String], each: u64, rows: &[u64]) -> Array {
+    let scheme = Quantization::Affine { group_size: 32, bits: 4 };
+    let one = |&row: &u64| loaded_rows(loaded, &paths[(row / each) as usize], &ids(&[row % each]), scheme);
+    let unpacked: Vec<Array> = rows.iter().map(one).collect();
+    mlx_rt::concatenate(&unpacked.iter().collect::<Vec<_>>(), 0).unwrap()
+}
+
+/// Rows spread over a table by a fixed rule, some of them twice.
+fn spread(count: usize, total: u64, seed: u64) -> Vec<u64> {
+    let mut state = seed | 1;
+    (0..count)
+        .map(|at| {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            if at % 7 == 6 {
+                (state >> 33) % 5
+            } else {
+                (state >> 33) % total
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn a_row_cache_gives_the_same_rows_and_reads_each_once() {
+    let scratch = Scratch::new("cache");
+    let (stored, paths, loaded) = four_bit_table(&scratch, 500, 3);
+    let names: Vec<&str> = paths.iter().map(String::as_str).collect();
+    let scheme = Quantization::Affine { group_size: 32, bits: 4 };
+    let table = stored.quantized_table(&names, scheme).unwrap();
+    assert_eq!(table.cache_use(), None);
+    let table = table.with_cache(1000);
+    let none = table.cache_use().unwrap();
+    assert_eq!((none.hits, none.misses, none.rows), (0, 0, 1024));
+    assert_eq!(none.bytes, 1024 * (table.row_bytes() + 12));
+
+    let rows = [1499u64, 0, 500, 499, 0, 1000, 7];
+    let expected = loaded_parts(&loaded, &paths, 500, &rows);
+    same(&table.take(&rows).unwrap(), &expected, "first, from the files");
+    // a row asked for twice in a call that has it not is two misses and one read
+    let first = table.cache_use().unwrap();
+    assert_eq!((first.hits, first.misses), (0, 7));
+    same(&table.take(&rows).unwrap(), &expected, "again, from the cache");
+    let again = table.cache_use().unwrap();
+    assert_eq!((again.hits, again.misses), (7, 7));
+    // some from the cache and some from the files, in the order asked for
+    let mixed = [3u64, 1499, 4, 500, 5, 0];
+    same(&table.take(&mixed).unwrap(), &loaded_parts(&loaded, &paths, 500, &mixed), "mixed");
+    let mixed_use = table.cache_use().unwrap();
+    assert_eq!((mixed_use.hits, mixed_use.misses), (10, 10));
+    assert!(table.read(&[1500]).unwrap_err().message().contains("row 1500 of a table of 1500 rows"));
+}
+
+#[test]
+fn a_row_cache_smaller_than_the_rows_asked_for_still_gives_them() {
+    let scratch = Scratch::new("small-cache");
+    let (stored, paths, loaded) = four_bit_table(&scratch, 400, 2);
+    let names: Vec<&str> = paths.iter().map(String::as_str).collect();
+    let scheme = Quantization::Affine { group_size: 32, bits: 4 };
+    // eight rows fit: every call pushes rows of the one before out
+    let table = stored.quantized_table(&names, scheme).unwrap().with_cache(8).with_readers(4);
+    assert_eq!(table.cache_use().unwrap().rows, 8);
+    for round in 0..6 {
+        let rows = spread(90, 800, round);
+        same(&table.take(&rows).unwrap(), &loaded_parts(&loaded, &paths, 400, &rows), "a round");
+    }
+    let used = table.cache_use().unwrap();
+    assert_eq!(used.hits + used.misses, 6 * 90);
+    // the rows asked for last and again at once are there, as many as have a place
+    let rows = [10u64, 11, 12];
+    table.read(&rows).unwrap();
+    let before = table.cache_use().unwrap();
+    table.read(&rows).unwrap();
+    let after = table.cache_use().unwrap();
+    assert_eq!((after.hits - before.hits, after.misses - before.misses), (3, 0));
+}
+
+#[test]
+fn readers_called_at_once_give_the_same_rows() {
+    let scratch = Scratch::new("pool");
+    let (stored, paths, loaded) = four_bit_table(&scratch, 600, 4);
+    let names: Vec<&str> = paths.iter().map(String::as_str).collect();
+    let scheme = Quantization::Affine { group_size: 32, bits: 4 };
+    for cache in [0, 4096] {
+        // the reads are shared from the first call on, whatever the disk is like
+        let table = stored.quantized_table(&names, scheme).unwrap();
+        let table = Arc::new(table.with_readers(8).expecting_slow_reads().with_cache(cache));
+        for round in 0..4 {
+            let rows = spread(700, 2400, 100 + round);
+            same(&table.take(&rows).unwrap(), &loaded_parts(&loaded, &paths, 600, &rows), "shared reads");
+        }
+        // a few rows, which are not worth a reader, and none
+        same(&table.take(&[5]).unwrap(), &loaded_parts(&loaded, &paths, 600, &[5]), "one row");
+        assert!(table.read(&[]).unwrap().is_empty());
+        // calls on several threads at once share the same readers
+        let read: Vec<_> = (0..4u64)
+            .map(|thread| {
+                let table = Arc::clone(&table);
+                std::thread::spawn(move || {
+                    (0..5)
+                        .map(|round| table.read(&spread(300, 2400, 7 * thread + round)).unwrap())
+                        .collect::<Vec<Rows>>()
+                })
+            })
+            .collect();
+        for (thread, read) in read.into_iter().enumerate() {
+            for (round, rows) in read.join().unwrap().into_iter().enumerate() {
+                let asked = spread(300, 2400, 7 * thread as u64 + round as u64);
+                same(&rows.unpack().unwrap(), &loaded_parts(&loaded, &paths, 600, &asked), "a thread's rows");
+            }
+        }
+    }
+}
+
+#[test]
+fn rows_read_ahead_are_in_the_cache() {
+    let scratch = Scratch::new("ahead");
+    let (stored, paths, loaded) = four_bit_table(&scratch, 800, 2);
+    let names: Vec<&str> = paths.iter().map(String::as_str).collect();
+    let scheme = Quantization::Affine { group_size: 32, bits: 4 };
+    let table = stored.quantized_table(&names, scheme).unwrap().with_cache(1 << 16).with_readers(4);
+    // more rows than are taken at a time
+    let rows = spread(1500, 1600, 3);
+    table.prefetch(&rows).wait().unwrap();
+    // reading ahead does not count as use
+    let ahead = table.cache_use().unwrap();
+    assert_eq!((ahead.hits, ahead.misses), (0, 0));
+    same(&table.take(&rows).unwrap(), &loaded_parts(&loaded, &paths, 800, &rows), "rows read ahead");
+    let used = table.cache_use().unwrap();
+    assert_eq!((used.hits, used.misses), (1500, 0));
+    // a row that is not one is the error of the one who waits; none are done at once
+    assert!(table.prefetch(&[3, 1600]).wait().unwrap_err().message().contains("row 1600"));
+    let none = table.prefetch(&[]);
+    none.wait().unwrap();
+    // without a cache, and without readers, the rows are read all the same
+    let plain = stored.quantized_table(&names, scheme).unwrap();
+    let ahead = plain.prefetch(&rows);
+    same(&plain.take(&rows).unwrap(), &loaded_parts(&loaded, &paths, 800, &rows), "read while read ahead");
+    ahead.wait().unwrap();
+    // a table given up while it reads ahead finishes on its own
+    let given_up = stored.quantized_table(&names, scheme).unwrap().with_cache(64);
+    let ahead = given_up.prefetch(&rows);
+    drop(given_up);
+    ahead.wait().unwrap();
+    // settings are changed when nothing is read ahead any more
+    let table = table.with_cache(0);
+    assert_eq!(table.cache_use(), None);
+}
+
+#[test]
+fn calls_and_rows_read_ahead_at_once_over_a_small_cache_give_the_same_rows() {
+    let scratch = Scratch::new("at-once");
+    let (stored, paths, loaded) = four_bit_table(&scratch, 500, 3);
+    let names: Vec<&str> = paths.iter().map(String::as_str).collect();
+    let scheme = Quantization::Affine { group_size: 32, bits: 4 };
+    // a cache that every call pushes rows out of, while others look into it
+    let table = stored.quantized_table(&names, scheme).unwrap();
+    let table = Arc::new(table.with_cache(64).with_readers(6).expecting_slow_reads());
+    let read: Vec<_> = (0..6u64)
+        .map(|thread| {
+            let table = Arc::clone(&table);
+            std::thread::spawn(move || {
+                let mut ahead = Vec::new();
+                let rows: Vec<Rows> = (0..8)
+                    .map(|round| {
+                        ahead.push(table.prefetch(&spread(200, 1500, 1000 + 31 * thread + round)));
+                        table.read(&spread(250, 1500, 31 * thread + round)).unwrap()
+                    })
+                    .collect();
+                ahead.into_iter().for_each(|ahead| ahead.wait().unwrap());
+                rows
+            })
+        })
+        .collect();
+    for (thread, read) in read.into_iter().enumerate() {
+        for (round, rows) in read.join().unwrap().into_iter().enumerate() {
+            let asked = spread(250, 1500, 31 * thread as u64 + round as u64);
+            same(&rows.unpack().unwrap(), &loaded_parts(&loaded, &paths, 500, &asked), "a thread's rows");
+        }
+    }
+    let used = table.cache_use().unwrap();
+    assert_eq!(used.hits + used.misses, 6 * 8 * 250);
+    // the last hold on the table given up while rows are still read ahead
+    let ahead = table.prefetch(&spread(1400, 1500, 9));
+    drop(table);
+    ahead.wait().unwrap();
+}
+
+#[test]
+fn a_table_written_as_records_has_the_same_rows() {
+    let scratch = Scratch::new("records");
+    let (stored, paths, loaded) = four_bit_table(&scratch, 300, 3);
+    let names: Vec<&str> = paths.iter().map(String::as_str).collect();
+    let scheme = Quantization::Affine { group_size: 32, bits: 4 };
+    let table = stored.quantized_table(&names, scheme).unwrap();
+    let file = scratch.0.join("records").join("table.safetensors");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    table.write_records(&file).unwrap();
+    assert_eq!(std::fs::metadata(&file).unwrap().len() % 8, 0);
+
+    let records = StoredArrays::open(&[&file]).unwrap();
+    assert_eq!(records.names(), ["table.0.records", "table.1.records", "table.2.records"]);
+    assert_eq!(records.describe("table.1.records"), Some((Dtype::Uint8, vec![300, table.row_bytes()])));
+    let table_of_records = records.record_table(&names, Some(scheme)).unwrap();
+    assert_eq!(
+        (table_of_records.rows(), table_of_records.row_shape(), table_of_records.row_bytes()),
+        (table.rows(), table.row_shape(), table.row_bytes())
+    );
+    assert_eq!(table_of_records.quantization(), Some(scheme));
+    let all: Vec<u64> = (0..900).collect();
+    for rows in [vec![899u64, 0, 300, 299, 0, 600], spread(400, 900, 5), all] {
+        let (theirs, ours) = (table.read(&rows).unwrap(), table_of_records.read(&rows).unwrap());
+        let (weight, scales, biases) = theirs.arrays().unwrap();
+        let (record_weight, record_scales, record_biases) = ours.arrays().unwrap();
+        same(&record_weight, &weight, "packed elements");
+        same(&record_scales.unwrap(), &scales.unwrap(), "scales");
+        same(&record_biases.unwrap(), &biases.unwrap(), "biases");
+        same(&ours.unpack().unwrap(), &loaded_parts(&loaded, &paths, 300, &rows), "records unpacked");
+    }
+    // with a cache, readers and rows read ahead
+    let fast =
+        records.record_table(&names, Some(scheme)).unwrap().with_cache(512).with_readers(4).expecting_slow_reads();
+    let rows = spread(600, 900, 11);
+    fast.prefetch(&rows[..300]).wait().unwrap();
+    same(&fast.take(&rows).unwrap(), &loaded_parts(&loaded, &paths, 300, &rows), "records, cached");
+    // the records written again from the records are the same file
+    let again = scratch.0.join("records").join("again.safetensors");
+    table_of_records.write_records(&again).unwrap();
+    assert!(std::fs::read(&file).unwrap() == std::fs::read(&again).unwrap());
+
+    // plain rows of several axes
+    let mut arrays = HashMap::new();
+    arrays.insert("plain".to_string(), normal(&[40, 3, 5], 2, Dtype::Bfloat16));
+    let plain_file = scratch.save("plain.safetensors", &arrays);
+    let (plain_loaded, _) = load_safetensors(&plain_file).unwrap();
+    let plain = StoredArrays::open(&[plain_file]).unwrap().table(&["plain"]).unwrap();
+    let plain_records = scratch.0.join("records").join("plain.safetensors");
+    plain.write_records(&plain_records).unwrap();
+    let plain_records = StoredArrays::open(&[plain_records]).unwrap();
+    let rows = [39u64, 0, 7, 7];
+    let read = plain_records.record_table(&["plain"], None).unwrap().take(&rows).unwrap();
+    same(&read, &plain_loaded["plain"].take(&ids(&rows), 0).unwrap(), "plain records");
+
+    // what does not fit is refused
+    let refused = |stored: &StoredArrays, paths: &[&str], scheme| {
+        stored.record_table(paths, scheme).unwrap_err().message().to_string()
+    };
+    assert!(refused(&records, &["table.9"], Some(scheme)).contains("no records named table.9.records"));
+    assert!(refused(&records, &["table.0", "table.9"], Some(scheme)).contains("no array named table.9.records"));
+    assert!(refused(&records, &names, None).contains("not plain rows"));
+    assert!(refused(&records, &names, Some(Quantization::Mxfp4)).contains("not packed as Mxfp4"));
+    let eight = Quantization::Affine { group_size: 32, bits: 8 };
+    assert!(refused(&records, &names, Some(eight)).contains("do not have the same length"));
+    assert!(refused(&plain_records, &["plain"], Some(scheme)).contains("not packed as"));
+    // the files of the table itself have no records
+    assert!(refused(&stored, &names, Some(scheme)).contains("no records named"));
+}
+
+#[test]
+fn rows_unpacked_on_the_host_are_those_mlx_unpacks() {
+    let scratch = Scratch::new("host");
+    // (bits, group size, values in a row): whole bytes for a group, and not
+    let packings =
+        [(2, 32, 128), (3, 64, 128), (4, 32, 128), (4, 64, 256), (5, 64, 128), (6, 32, 96), (8, 32, 64), (8, 128, 256)];
+    let mut arrays = HashMap::new();
+    for (seed, &(bits, group_size, width)) in packings.iter().enumerate() {
+        let scheme = Quantization::Affine { group_size, bits };
+        let w = normal(&[200, width], seed as u64 + 1, Dtype::Bfloat16);
+        insert_packed(&mut arrays, &format!("half.{bits}.{group_size}"), &w, scheme);
+    }
+    let three = Quantization::Affine { group_size: 64, bits: 3 };
+    insert_packed(&mut arrays, "stack", &normal(&[9, 6, 128], 20, Dtype::Bfloat16), three);
+    insert_packed(
+        &mut arrays,
+        "single",
+        &normal(&[50, 64], 21, Dtype::Float32),
+        Quantization::Affine { group_size: 32, bits: 4 },
+    );
+    insert_packed(
+        &mut arrays,
+        "sixteen",
+        &normal(&[50, 64], 22, Dtype::Float16),
+        Quantization::Affine { group_size: 32, bits: 4 },
+    );
+    insert_packed(&mut arrays, "float", &normal(&[20, 64], 23, Dtype::Float32), Quantization::Mxfp4);
+    arrays.insert("plain".to_string(), normal(&[30, 7], 24, Dtype::Float32));
+    let stored = StoredArrays::open(&[scratch.save("host.safetensors", &arrays)]).unwrap();
+
+    for (bits, group_size, width) in packings {
+        let scheme = Quantization::Affine { group_size, bits };
+        let table = stored.quantized_table(&[format!("half.{bits}.{group_size}").as_str()], scheme).unwrap();
+        let all: Vec<u64> = (0..200).collect();
+        for rows in [vec![199u64, 0, 100, 100], all] {
+            let read = table.read(&rows).unwrap();
+            let (host, theirs) = (read.unpack_on_host().unwrap(), read.unpack().unwrap());
+            assert_eq!((host.shape(), host.dtype()), (vec![rows.len() as i32, width], Some(Dtype::Bfloat16)));
+            same(&host, &theirs, &format!("{bits} bits in groups of {group_size}"));
+        }
+        same(&table.take_on_host(&[3, 4]).unwrap(), &table.take(&[3, 4]).unwrap(), "take");
+        assert_eq!(table.read(&[]).unwrap().unpack_on_host().unwrap().shape(), [0, width]);
+    }
+    // rows of two axes
+    let stack = stored.quantized_table(&["stack"], three).unwrap().read(&[8, 0, 3]).unwrap();
+    assert_eq!(stack.unpack_on_host().unwrap().shape(), [3, 6, 128]);
+    same(&stack.unpack_on_host().unwrap(), &stack.unpack().unwrap(), "a stack");
+    // what the host does not unpack, MLX does
+    let four = Quantization::Affine { group_size: 32, bits: 4 };
+    for (path, scheme, dtype) in [
+        ("single", four, Dtype::Float32),
+        ("sixteen", four, Dtype::Float16),
+        ("float", Quantization::Mxfp4, Dtype::Bfloat16),
+    ] {
+        let read = stored.quantized_table(&[path], scheme).unwrap().read(&[19, 0, 5]).unwrap();
+        assert_eq!(read.unpack_on_host().unwrap().dtype(), Some(dtype));
+        same(&read.unpack_on_host().unwrap(), &read.unpack().unwrap(), path);
+    }
+    let plain = stored.table(&["plain"]).unwrap().read(&[29, 1]).unwrap();
+    same(&plain.unpack_on_host().unwrap(), &plain.unpack().unwrap(), "plain rows");
+}
+
+#[test]
+fn rows_read_without_the_file_cache_are_the_same() {
+    let scratch = Scratch::new("no-file-cache");
+    let (stored, paths, loaded) = four_bit_table(&scratch, 300, 2);
+    let names: Vec<&str> = paths.iter().map(String::as_str).collect();
+    let scheme = Quantization::Affine { group_size: 32, bits: 4 };
+    let table = stored.quantized_table(&names, scheme).unwrap().with_readers(4).without_file_cache().unwrap();
+    for round in 0..3 {
+        let rows = spread(250, 600, 50 + round);
+        same(&table.take(&rows).unwrap(), &loaded_parts(&loaded, &paths, 300, &rows), "no file cache");
+    }
+    // the table whose files are gone cannot open them again
+    let (stored, paths, _) = four_bit_table(&Scratch::new("no-file-cache-gone"), 10, 1);
+    let table = stored.quantized_table(&[paths[0].as_str()], scheme).unwrap();
+    assert!(table.without_file_cache().is_err());
 }

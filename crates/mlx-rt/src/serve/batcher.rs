@@ -24,7 +24,7 @@ use super::budget::{bounded, Account, Grant, Level, MemoryBudget, Reclaim};
 use super::cache::{Batch, BatchSequence, CacheView, LayerCache, PagedCache};
 use super::disk::{Bytes, DiskTier, Lease, Lent, LentWatch, Part, Reply, Restored, Tensor};
 use super::name::{BlockName, NameKeys};
-use super::sample::{sample, Row, Sampling};
+use super::sample::{one, sample, Row, Sampling};
 use super::speculate::{Ask, Speculation};
 
 /// What a model implements to be run by a [`Batcher`].
@@ -81,7 +81,112 @@ pub trait BatchModel: 'static {
     fn settle_state(&self, _cx: &mut Cx<'_>, _batch: &Batch, _cache: &mut CacheView<'_>, _stay: &Array) -> Result<()> {
         Err(Error::new("the model does not settle its state"))
     }
+
+    /// Whether [`BatchModel::forward`] reads the step's token ids on the host
+    /// ([`Batch::token_ids`], [`Batch::history`]) rather than from [`Batch::tokens`] alone: a
+    /// model that computes something from the ids before the graph runs (the rows of a table
+    /// read from the disk, say). Its decoding steps are not built on the tokens of a step that
+    /// is still computing, whose ids are not on the host yet: each waits for the step before it.
+    /// False by default.
+    fn reads_token_ids(&self) -> bool {
+        false
+    }
+
+    /// How many tokens before each span's first the model wants in [`Batch::history`]: what a
+    /// layer that looks back over a fixed number of tokens (an n-gram hash) needs at the start of
+    /// a span, without keeping them as state of its own. 0 by default.
+    fn history(&self) -> usize {
+        0
+    }
+
+    /// Called once a request has a place among the running sequences, before the step that first
+    /// reads its prompt: `tokens` is the prompt and `cached` how many of its first tokens the
+    /// cache has already, which no step reads again. For a model that readies something for the
+    /// tokens to come (rows of a table read ahead from the disk). It runs inside the batcher's
+    /// step and must not wait for anything. Nothing by default.
+    fn admitted(&self, _tokens: &[u32], _cached: usize) {}
+
+    /// Whether the model proposes tokens itself ([`BatchModel::propose`]): a model with a head
+    /// that guesses the token after the next (multi-token prediction). Asked once, when the
+    /// batcher starts; used only by a batcher whose speculation takes the model's proposals
+    /// ([`ModelProposer`](super::ModelProposer)). False by default.
+    fn proposes(&self) -> bool {
+        false
+    }
+
+    /// For a model that [`proposes`](BatchModel::proposes): called after [`BatchModel::forward`]
+    /// of every step, on the same view and before anything of the step is evaluated. `picked`
+    /// has the tokens the step picks at [`Batch::sample_rows`], `[rows]`, not computed yet: the
+    /// token after each of those rows. The token after any other row is the next of its span,
+    /// and after a span's last [`Batch::next`].
+    ///
+    /// Returns scores, `[wanted.len(), vocabulary]`, of the token that follows the one picked at
+    /// each of the sampling rows `wanted` (indices into `picked`, ascending): the batcher picks
+    /// a token from each with the request's sampling and proposes it to the sequence's next
+    /// step, where it is checked like any proposed token ([`Speculation`]). `None` where the
+    /// model has nothing to propose, and when `wanted` is empty. The call is made with `wanted`
+    /// empty too, so that the model can keep what its head needs of every position (a cache of
+    /// its own, among the layers it declares), a prompt's included. What `forward` built that it
+    /// needs again, `forward` keeps with [`CacheView::put_aside`]. Nothing by default.
+    fn propose(
+        &self,
+        _cx: &mut Cx<'_>,
+        _batch: &Batch,
+        _cache: &mut CacheView<'_>,
+        _picked: &Array,
+        _wanted: &[usize],
+    ) -> Result<Option<Array>> {
+        Ok(None)
+    }
+
+    /// Whether the model guesses several tokens of a sequence at once itself
+    /// ([`BatchModel::draft`]): a model with a draft model of its own that reads what the model
+    /// computed (its hidden states), which no [`Proposer`](super::Proposer) outside it could.
+    /// Asked once, when the batcher starts; used only by a batcher whose speculation takes the
+    /// model's proposals ([`ModelProposer`](super::ModelProposer)). False by default.
+    fn drafts(&self) -> bool {
+        false
+    }
+
+    /// For a model that [`drafts`](BatchModel::drafts): called before a step is planned, once
+    /// the step before has been read, where a [`Proposer`](super::Proposer) is asked. For each
+    /// of `asks`, in order, the tokens expected to follow its sequence, up to [`Ask::most`], none
+    /// where the model has nothing to give; `rows[i]` says where the sequence of `asks[i]` is in
+    /// the state pools, by which the model knows what its passes over the sequence left it, and
+    /// the token the model proposed for it in the step before, which a draft may begin with.
+    /// What it gives is checked in the sequence's next step like any proposed tokens
+    /// ([`Speculation`]): the state of the model's layers after the last token that holds is the
+    /// batcher's to put back, not the model's.
+    ///
+    /// `pick(i, after, scores)` is the token the request of `asks[i]` would pick from `scores`,
+    /// `[vocabulary]`, as the token `after` places behind the next one (0 for the token that
+    /// follows the sequence's last): with the request's sampling and the draw of that place, a
+    /// uint32 scalar not computed yet. A draft that takes its tokens through it guesses, for a
+    /// request that samples, what the request's own draw makes of the draft's scores, which
+    /// holds far more often than the draft's best token.
+    ///
+    /// The batcher takes a draft where the proposer gave fewer tokens than it prefers
+    /// ([`Proposer::prefers_own`](super::Proposer::prefers_own)) and the draft has more; a draft
+    /// of fewer than that many tokens gives way to the token the model proposed in the step
+    /// before ([`BatchModel::propose`]), where it proposed one. The time the call takes counts
+    /// as the proposer's. An error ends speculation for this step only. Nothing by default.
+    fn draft(&self, _cx: &mut Cx<'_>, asks: &[Ask<'_>], _rows: &[DraftRow], _pick: Pick<'_>) -> Result<Vec<Vec<u32>>> {
+        Ok(vec![Vec::new(); asks.len()])
+    }
 }
+
+/// A sequence [`BatchModel::draft`] is asked about, beside its [`Ask`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DraftRow {
+    /// The sequence's row of the state pools ([`Span::slot`](super::Span::slot))
+    pub slot: u32,
+    /// The token the model proposed in the step before as the one after the sequence's last
+    /// ([`BatchModel::propose`]), where it proposed one
+    pub proposed: Option<u32>,
+}
+
+/// What [`BatchModel::draft`] picks a token with: `pick(ask, after, scores)`.
+pub type Pick<'a> = &'a mut dyn FnMut(usize, usize, &Array) -> Result<Array>;
 
 /// Embeddings that an encoder made (of an image, a sound) for a run of placeholder tokens of a
 /// request's prompt.
@@ -159,10 +264,77 @@ pub struct HookRow {
 
 /// Sees and may change the logits of every step before the tokens are picked: to mask tokens for
 /// grammar-constrained output, to record scores. Runs on the worker.
+///
+/// While a request the hook [wants](LogitsHook::wants) is running, the batcher picks every token
+/// before it builds the next step: no step is sent ahead of its tokens. A hook that wants none of
+/// the running requests is not called, and the batcher works as without one.
+///
+/// Proposed tokens ([`Speculation`]) are checked for the requests the hook does not want as
+/// without a hook, and for those it wants only where it [says so](LogitsHook::checks_proposed):
+/// the rows of a request's proposed tokens are then given to the hook with the proposed tokens
+/// among those the row comes after, the hook [refuses](LogitsHook::admits) the proposed tokens
+/// its request cannot have, and a token the model itself proposes
+/// ([`ModelProposer`](super::ModelProposer)) is picked from scores the hook has seen, with the
+/// token it follows. The request gets the tokens it would get were none proposed.
+///
+/// The rows of a request the hook does not want are handed to it too, those of its proposed
+/// tokens included.
 pub trait LogitsHook: Send + 'static {
     /// `logits` is `[rows, vocabulary]`, a row per entry of `rows`; the result has that shape.
     fn logits(&mut self, rows: &[HookRow], logits: Array) -> Result<Array>;
+
+    /// [`LogitsHook::logits`] with the tokens each row comes after: `seen[i]` is the sequence of
+    /// row `i` so far, its prompt and what it has generated. By default they are not looked at.
+    fn logits_after(&mut self, rows: &[HookRow], seen: &[&[u32]], logits: Array) -> Result<Array> {
+        let _ = seen;
+        self.logits(rows, logits)
+    }
+
+    /// Whether the hook has anything to do for a request ([`Generation::id`]): every request by
+    /// default. Asked at every step.
+    fn wants(&self, request: u64) -> bool {
+        let _ = request;
+        true
+    }
+
+    /// Whether tokens proposed for a request the hook wants may be checked: what the hook does
+    /// to a row must then depend on the row's request and on the tokens it comes after
+    /// ([`LogitsHook::logits_after`]) and on nothing else, since it is asked about tokens that
+    /// may not stay, and about a place more than once. Asked at every step. Not by default: the
+    /// hook then sees each of the request's tokens once, in order.
+    fn checks_proposed(&self, request: u64) -> bool {
+        let _ = request;
+        false
+    }
+
+    /// For a request whose proposed tokens are [checked](LogitsHook::checks_proposed): how many
+    /// of `proposed`, tokens proposed to follow `seen` (the request's prompt and what it has
+    /// generated), the request can have under the hook, from the first. The others are not read.
+    /// Asked at every step in which the request reads one token or more of its answer, with
+    /// nothing proposed too: `seen` has no proposed token. All of them by default.
+    fn admits(&mut self, request: u64, seen: &[u32], proposed: &[u32]) -> usize {
+        let _ = (request, seen);
+        proposed.len()
+    }
+
+    /// For a request whose proposed tokens are [checked](LogitsHook::checks_proposed): up to
+    /// `most` tokens the hook expects after `seen` (the request's prompt, what it has generated
+    /// and the proposed tokens the hook [admitted](LogitsHook::admits)): where what it does to
+    /// the logits leaves one token, or few. They are read after the others in the same step and
+    /// checked like any proposed token, whether or not the request or the batcher asks for
+    /// speculation; a step reads no more than 16 tokens beyond a request's last one for them.
+    /// None by default.
+    fn expects(&mut self, request: u64, seen: &[u32], most: usize) -> Vec<u32> {
+        let _ = (request, seen, most);
+        Vec::new()
+    }
 }
+
+/// The most tokens a step reads for a request beyond its last one when a hook
+/// [expects](LogitsHook::expects) some: the proposer's and the hook's together.
+const EXPECTED_TOKENS: usize = 16;
+/// The most tokens the hook expects that a step reads over all requests.
+const EXPECTED_STEP_TOKENS: usize = 32;
 
 /// How a [`Batcher`] works.
 pub struct BatcherOptions {
@@ -525,6 +697,12 @@ pub struct BatchStats {
     pub verified: u64,
     pub proposed: u64,
     pub accepted: u64,
+    /// Of those steps, how many took exactly `i` of their proposed tokens, at index `i`; the
+    /// last entry counts those that took 16 or more
+    pub accepted_by: [u64; 17],
+    /// The time spent asking for proposed tokens (the proposer, and a model that drafts), in
+    /// microseconds
+    pub proposing_micros: u64,
 }
 
 /// Sends requests to a [`Batcher`] from any thread. `Clone` and `Send`. The batcher ends once
@@ -700,11 +878,27 @@ struct Sequence {
     record: Record,
     /// The tokens proposed to follow its last, for the step being planned
     proposal: Vec<u32>,
+    /// How many of them, from the first, are the proposer's: the others are those the hook
+    /// expects ([`LogitsHook::expects`])
+    own: usize,
+    /// Whether the hook wants the request, and whether its proposed tokens are checked then
+    /// ([`Engine::ask_hook`])
+    hooked: bool,
+    checks: bool,
+    /// The token the model proposed, in the last step, to follow the token that step gave it
+    /// ([`BatchModel::propose`])
+    held: Option<u32>,
 }
 
 impl Sequence {
     fn decoding(&self) -> bool {
         self.tokens.len() - self.cached == 1
+    }
+
+    /// Whether tokens may be proposed for it: not for a request the logits hook wants, unless
+    /// the hook checks proposed tokens.
+    fn proposes(&self) -> bool {
+        !self.hooked || self.checks
     }
 
     /// Whether the decoding step that reads its next token ends a block: models with state keep
@@ -752,12 +946,18 @@ struct Engine {
     prompt_share: PromptShare,
     together: Duration,
     hook: Option<Box<dyn LogitsHook>>,
+    /// Whether the hook wants a request of the step's running set ([`Engine::ask_hook`])
+    hooked: bool,
     fingerprint: [u8; 16],
     has_state: bool,
     /// The model keeps the state inside a piece ([`BatchModel::keeps_state_inside`])
     keeps_inside: bool,
     /// The model puts its state back to a place inside a span ([`BatchModel::settles_state`])
     settles: bool,
+    /// The model reads the token ids on the host ([`BatchModel::reads_token_ids`])
+    host_ids: bool,
+    /// The tokens before a span the model is given ([`BatchModel::history`])
+    history: usize,
     /// The sizes of the steps of a prompt read with nothing beside it, and whether the step
     /// planned last was one
     alone: Option<Chunker>,
@@ -822,6 +1022,15 @@ struct Engine {
     built_alone: bool,
     /// Milliseconds spent in the proposer since the last step ended
     proposing: f64,
+    /// The model proposes tokens itself and the proposer takes them ([`BatchModel::proposes`])
+    model_proposes: bool,
+    /// The model drafts tokens itself and the proposer takes them ([`BatchModel::drafts`])
+    model_drafts: bool,
+    /// The tokens the model proposed in the step being finished, one per sampling row
+    proposed_next: Vec<Option<u32>>,
+    /// The step being finished made proposals and checked none: longer than a plain step, and
+    /// not timed as one
+    proposed_only: bool,
 }
 
 /// The clock adaptive speculation times steps by ([`BatcherOptions::speculation_clock`]).
@@ -989,7 +1198,16 @@ fn pick(
             .iter()
             .map(|&(i, after)| HookRow { request: running[i].id, generated: running[i].generated + after })
             .collect();
-        logits = hook.logits(&rows, logits)?;
+        let with_proposed: Vec<Option<Vec<u32>>> = samples
+            .iter()
+            .map(|&(i, after)| (after > 0).then(|| [&running[i].tokens[..], &running[i].proposal[..after]].concat()))
+            .collect();
+        let seen: Vec<&[u32]> = samples
+            .iter()
+            .zip(&with_proposed)
+            .map(|(&(i, _), with)| with.as_deref().unwrap_or(&running[i].tokens))
+            .collect();
+        logits = hook.logits_after(&rows, &seen, logits)?;
     }
     let seen: Vec<Option<Vec<u32>>> = samples
         .iter()
@@ -1012,6 +1230,60 @@ fn pick(
         })
         .collect();
     sample(&logits, &rows)
+}
+
+/// `scores` of the tokens that follow `picked`, a token per entry of `rows` (a sequence, and how
+/// many proposed tokens the row that picked it comes after), after the hook: each row is the
+/// sequence's with those proposed tokens and the token picked.
+fn hooked_after(
+    hook: &mut Box<dyn LogitsHook>,
+    running: &[Sequence],
+    scores: Array,
+    rows: &[(usize, usize)],
+    picked: &[u32],
+) -> Result<Array> {
+    let hook_rows: Vec<HookRow> = rows
+        .iter()
+        .map(|&(i, after)| HookRow { request: running[i].id, generated: running[i].generated + after + 1 })
+        .collect();
+    let seen: Vec<Vec<u32>> = rows
+        .iter()
+        .zip(picked)
+        .map(|(&(i, after), &token)| {
+            let s = &running[i];
+            [&s.tokens[..], &s.proposal[..after.min(s.proposal.len())], &[token]].concat()
+        })
+        .collect();
+    let seen: Vec<&[u32]> = seen.iter().map(Vec::as_slice).collect();
+    hook.logits_after(&hook_rows, &seen, scores)
+}
+
+/// The tokens picked from `scores`, a row per entry of `rows` (a sequence, and how many proposed
+/// tokens the row it follows comes after): each the token after the one its row picks, with its
+/// request's sampling and the index that token will have, so that the draw is the one the check
+/// makes.
+fn pick_after(running: &[Sequence], scores: Array, rows: &[(usize, usize)]) -> Result<Array> {
+    let seen: Vec<Option<Vec<u32>>> = rows
+        .iter()
+        .map(|&(i, after)| {
+            let s = &running[i];
+            let penalties = s.sampling.repetition_penalty.is_some() || s.sampling.presence_penalty.is_some();
+            (after > 0 && penalties).then(|| [&s.tokens[..], &s.proposal[..after.min(s.proposal.len())]].concat())
+        })
+        .collect();
+    let rows: Vec<Row<'_>> = rows
+        .iter()
+        .zip(&seen)
+        .map(|(&(i, after), seen)| {
+            let s = &running[i];
+            Row {
+                sampling: &s.sampling,
+                index: (s.tokens.len() + after + 1) as u64,
+                seen: seen.as_deref().unwrap_or(&s.tokens),
+            }
+        })
+        .collect();
+    sample(&scores, &rows)
 }
 
 /// How many of the tokens of each span of `batch` stay, computed from `tokens`, the tokens picked
@@ -1111,6 +1383,8 @@ impl Engine {
                 fingerprint[3] ^= key_bits as u8;
             }
         }
+        let model_proposes = model.proposes() && options.speculation.as_ref().is_some_and(|s| s.proposer.with_model());
+        let model_drafts = model.drafts() && options.speculation.as_ref().is_some_and(|s| s.proposer.with_model());
         Ok(Engine {
             cache,
             block_size: options.block_size,
@@ -1121,10 +1395,13 @@ impl Engine {
             prompt_share: options.prompt_share,
             together: options.together,
             hook: options.hook,
+            hooked: false,
             fingerprint,
             has_state,
             keeps_inside: model.keeps_state_inside(),
             settles: model.settles_state(),
+            host_ids: model.reads_token_ids(),
+            history: model.history(),
             chunker,
             alone,
             lone_step: false,
@@ -1166,6 +1443,10 @@ impl Engine {
             done: None,
             built_alone: true,
             proposing: 0.0,
+            model_proposes,
+            model_drafts,
+            proposed_next: Vec::new(),
+            proposed_only: false,
         })
     }
 
@@ -1264,6 +1545,7 @@ impl Engine {
         self.drop_cancelled();
         self.settle_spills();
         self.step_kind = None;
+        self.ask_hook();
         if let Some(mut ahead) = self.ahead.take() {
             self.take_deferred(&mut ahead)?;
             let rows = Some(ahead.ids.len());
@@ -1286,9 +1568,11 @@ impl Engine {
         }
         self.install_loaded()?;
         self.give_back()?;
-        self.admit();
+        self.admit(model);
+        self.ask_hook();
         self.set_priority(inbox);
-        self.propose(cx)?;
+        self.propose(model, cx)?;
+        self.ask_expected();
         let pieces = self.plan()?;
         if pieces.is_empty() {
             self.done = None;
@@ -1368,6 +1652,8 @@ impl Engine {
             Err(error) if error.is_cancelled() => return Err(error),
             Err(error) => self.fail_running(&error),
         }
+        // a step that made proposals and checked none is no plain step
+        let rows = rows.filter(|_| !std::mem::take(&mut self.proposed_only));
         self.timed(false, rows);
         if prompt {
             let total = pieces.iter().map(|p| p.tokens).sum();
@@ -1421,6 +1707,10 @@ impl Engine {
                 generated_snapshot: None,
                 speculate,
                 proposal: Vec::new(),
+                own: 0,
+                hooked: false,
+                checks: false,
+                held: None,
                 record: Record::default(),
             };
             if bad_media {
@@ -1471,18 +1761,85 @@ impl Engine {
         sequence.names.clear();
         sequence.cached = 0;
         sequence.proposal.clear();
+        sequence.own = 0;
+        sequence.held = None;
         if self.speculation.is_some() && sequence.speculate > 0 {
             self.gone.push(sequence.id);
         }
         sequence
     }
 
-    /// Whether the batcher checks proposed tokens at all: not with a logits hook, which sees
-    /// every token before the next is picked, nor for a model with per-sequence state that
-    /// neither settles it nor keeps it inside a span (the state after the last accepted token
-    /// would be lost).
+    /// Whether the batcher checks a proposer's tokens at all: there is one, and
+    /// [`Engine::spans_possible`]. A request the logits hook wants is asked for none unless the
+    /// hook checks proposed tokens ([`Sequence::proposes`]); a model that proposes is given the
+    /// tokens of every step all the same, so that what its head keeps of a sequence has no gap.
     fn speculating(&self) -> bool {
-        self.speculation.is_some() && self.hook.is_none() && (!self.has_state || self.keeps_inside || self.settles)
+        self.speculation.is_some() && self.spans_possible()
+    }
+
+    /// Whether a step can read tokens after a sequence's last and keep only some: not for a
+    /// model with per-sequence state that neither settles it nor keeps it inside a span (the
+    /// state after the last accepted token would be lost).
+    fn spans_possible(&self) -> bool {
+        !self.has_state || self.keeps_inside || self.settles
+    }
+
+    /// Whether the logits hook is at work: there is one, and it wants a running request; and
+    /// for each running request whether the hook wants it and checks its proposed tokens. Asked
+    /// when the running set of a step is known, and kept for the step ([`Engine::hooked`]).
+    fn ask_hook(&mut self) {
+        self.hooked = false;
+        let Some(hook) = self.hook.as_ref() else { return };
+        for s in &mut self.running {
+            s.hooked = hook.wants(s.id);
+            s.checks = s.hooked && hook.checks_proposed(s.id);
+            self.hooked |= s.hooked;
+        }
+    }
+
+    /// After [`Engine::propose`], for the requests the hook wants and whose proposed tokens it
+    /// checks: of the proposer's tokens those the hook admits, and after them the tokens the
+    /// hook expects, [`EXPECTED_TOKENS`] together at most (and no more than the request's
+    /// `max_tokens` leave), and of the hook's over all requests [`EXPECTED_STEP_TOKENS`] (while a
+    /// prompt is being read, no more than half of the step's tokens that prompts would get).
+    fn ask_expected(&mut self) {
+        if !self.hooked || !self.spans_possible() {
+            return;
+        }
+        let mut left = EXPECTED_STEP_TOKENS;
+        if self.running.iter().any(|s| !s.decoding()) {
+            let decoding = self.running.iter().filter(|s| s.decoding()).count();
+            let proposed: usize = self.running.iter().map(|s| s.proposal.len()).sum();
+            left = left.min((self.chunker.size().saturating_sub(decoding) / 2).saturating_sub(proposed));
+        }
+        let Some(hook) = self.hook.as_mut() else { return };
+        for s in &mut self.running {
+            if !s.hooked {
+                continue;
+            }
+            if !s.checks || !s.decoding() || s.slot.is_none() {
+                s.proposal.clear();
+                s.own = 0;
+                continue;
+            }
+            // asked with nothing proposed too: the hook is told the request's tokens at every step
+            let admitted = hook.admits(s.id, &s.tokens, &s.proposal).min(s.proposal.len());
+            s.proposal.truncate(admitted);
+            s.own = admitted;
+            // the last token a request may get is read by no step
+            let room = (s.max_tokens as usize).saturating_sub(s.generated + 1).min(EXPECTED_TOKENS);
+            let most = room.saturating_sub(s.proposal.len()).min(left);
+            if most == 0 {
+                continue;
+            }
+            let mut expected = match s.proposal.is_empty() {
+                true => hook.expects(s.id, &s.tokens, most),
+                false => hook.expects(s.id, &[&s.tokens[..], &s.proposal[..]].concat(), most),
+            };
+            expected.truncate(most);
+            left -= expected.len();
+            s.proposal.extend(expected);
+        }
     }
 
     /// Asks the proposer for the next tokens of the decoding sequences whose requests allow it,
@@ -1491,7 +1848,7 @@ impl Engine {
     /// (and the end of its block, for a model that settles its state), and over all no more than
     /// [`Speculation::step_tokens`] (while a prompt is being read, no more than half of the step's
     /// tokens that prompts would get), the most urgent first and those of one priority in turn.
-    fn propose(&mut self, cx: &mut Cx<'_>) -> Result<()> {
+    fn propose<M: BatchModel>(&mut self, model: &M, cx: &mut Cx<'_>) -> Result<()> {
         let speculating = self.speculating();
         let steps = self.stats.steps as usize;
         let size = self.chunker.size();
@@ -1519,11 +1876,14 @@ impl Engine {
             }
             asking.retain(|&(_, most)| most > 0);
         }
-        let Engine { speculation, running, costs, clock, proposing, .. } = self;
+        let from_model = self.model_proposes;
+        let drafts = self.model_drafts;
+        let Engine { speculation, running, costs, clock, proposing, stats, .. } = self;
         let Some(speculation) = speculation.as_mut() else { return Ok(()) };
         if asking.is_empty() {
             return Ok(());
         }
+        let prefer = speculation.proposer.prefers_own();
         // while a prompt is being read, proposed tokens take no more than half of what the step
         // has for prompts: a request's proposals slow the reading of another's prompt, and
         // never stop it
@@ -1555,9 +1915,42 @@ impl Engine {
                 })
                 .collect();
             let start = clock.now();
-            let proposals = speculation.proposer.propose(cx, &asks);
+            let mut proposals = speculation.proposer.propose(cx, &asks);
+            if let (true, Ok(proposals)) = (drafts, proposals.as_mut()) {
+                // the model's draft where the proposer gave fewer tokens than it prefers
+                let short: Vec<usize> = (0..asks.len()).filter(|&k| proposals[k].len() < prefer).collect();
+                let (wanted, rows): (Vec<Ask<'_>>, Vec<DraftRow>) = short
+                    .iter()
+                    .filter_map(|&k| {
+                        let s = &running[asking[k].0];
+                        let proposed = s.held.filter(|_| from_model);
+                        s.slot.map(|slot| (asks[k].clone(), DraftRow { slot, proposed }))
+                    })
+                    .unzip();
+                // as the check picks: the draw of the token's index, the penalties by the
+                // sequence's own tokens
+                let places: Vec<usize> = short.iter().map(|&k| asking[k].0).collect();
+                let mut pick = |ask: usize, after: usize, scores: &Array| -> Result<Array> {
+                    let s = places.get(ask).map(|&i| &running[i]).ok_or_else(|| Error::new("no such ask"))?;
+                    one(scores, &Row { sampling: &s.sampling, index: (s.tokens.len() + after) as u64, seen: &s.tokens })
+                };
+                match model.draft(cx, &wanted, &rows, &mut pick) {
+                    Ok(drafted) if drafted.len() == wanted.len() && wanted.len() == short.len() => {
+                        for (&k, mut draft) in short.iter().zip(drafted) {
+                            draft.truncate(asks[k].most);
+                            if draft.len() > proposals[k].len() {
+                                proposals[k] = draft;
+                            }
+                        }
+                    }
+                    Err(error) if error.is_cancelled() => return Err(error),
+                    // a step with what the proposer gave
+                    _ => {}
+                }
+            }
             let ms = clock.now().saturating_sub(start).as_secs_f64() * 1e3;
             *proposing += ms;
+            stats.proposing_micros += (ms * 1e3) as u64;
             match proposals {
                 Ok(proposals) => {
                     costs.proposed(ms, proposals.iter().map(Vec::len).max().unwrap_or(0), asks.len());
@@ -1569,8 +1962,15 @@ impl Engine {
             }
         };
         for (&(i, most), mut proposal) in asking.iter().zip(proposals) {
+            // the model's own proposal, made in the step before, unless the proposer has more
+            if let (true, Some(token)) = (from_model, running[i].held) {
+                if proposal.len() < prefer {
+                    proposal = vec![token];
+                }
+            }
             proposal.truncate(most.min(left));
             left -= proposal.len();
+            running[i].own = proposal.len();
             // nothing, from a proposer still reading the request's tokens, is not held against
             // its proposals
             if adaptive && !(proposal.is_empty() && speculation.proposer.reading(cx, running[i].id)) {
@@ -1579,6 +1979,39 @@ impl Engine {
             running[i].proposal = proposal;
         }
         Ok(())
+    }
+
+    /// With a model that proposes: per running sequence, whether its next step is expected to
+    /// read a proposal, so that the model makes one in this step. Every sequence whose request
+    /// speculates, or with [`Speculation::adaptive`] those whose proposals pay as things stand:
+    /// what [`Engine::choose`] would ask for were every sequence decoding.
+    fn wanting(&mut self) -> Vec<bool> {
+        let mut wanting: Vec<bool> =
+            self.running.iter().map(|s| s.speculate > 0 && s.slot.is_some() && s.proposes()).collect();
+        let Some(speculation) = &self.speculation else { return vec![false; wanting.len()] };
+        if !speculation.adaptive {
+            return wanting;
+        }
+        let most = speculation.max_tokens.min(speculation.step_tokens);
+        let asking: Vec<usize> = (0..wanting.len()).filter(|&i| wanting[i]).collect();
+        self.costs.now = self.stats.steps;
+        let candidates: Vec<Candidate<'_>> = asking
+            .iter()
+            .map(|&i| Candidate {
+                most: (self.running[i].speculate as usize).min(most),
+                record: &self.running[i].record,
+            })
+            .collect();
+        match choose(self.running.len(), &candidates, &self.costs) {
+            Some(chosen) => {
+                for (&i, &count) in asking.iter().zip(&chosen) {
+                    wanting[i] = count > 0;
+                }
+            }
+            // no plain step measured yet: none is asked for
+            None => wanting.iter_mut().for_each(|w| *w = false),
+        }
+        wanting
     }
 
     /// The decoding sequences that may be asked for proposed tokens in the next step, by index in
@@ -1596,7 +2029,7 @@ impl Engine {
             if let Some(block) = block {
                 most = most.min((s.cached / block + 1) * block - (s.cached + 1));
             }
-            if s.decoding() && s.slot.is_some() && most > 0 {
+            if s.decoding() && s.slot.is_some() && most > 0 && s.proposes() {
                 asking.push((i, most));
             }
         }
@@ -1635,7 +2068,7 @@ impl Engine {
     }
 
     /// Moves waiting requests into the running set, most urgent first, as far as there are slots.
-    fn admit(&mut self) {
+    fn admit<M: BatchModel>(&mut self, model: &M) {
         // stable: requests of one priority in the order they came
         self.waiting.sort_by_key(|s| s.priority.line());
         while self.running.len() < self.max_sequences && !self.waiting.is_empty() {
@@ -1657,6 +2090,7 @@ impl Engine {
                 sequence.admitted = true;
                 self.stats.cached_tokens += sequence.cached as u64;
                 sequence.send(Event::Admitted { cached: sequence.cached });
+                model.admitted(&sequence.tokens, sequence.cached);
             }
             self.running.push(sequence);
         }
@@ -2496,7 +2930,8 @@ impl Engine {
             }
             samples
         };
-        let settles = self.has_state && self.settles && self.hook.is_none();
+        let hooked = self.hooked;
+        let settles = self.has_state && self.settles;
         // tokens picked group by group where a group's state is settled on them; the logits of
         // the others, picked together at the end
         let mut picked: Vec<Array> = Vec::new();
@@ -2505,6 +2940,16 @@ impl Engine {
         let mut kept: Vec<Kept> = Vec::new();
         // states at the end of spans with proposed tokens that end a block, taken with the step
         let mut provisional: Vec<Kept> = Vec::new();
+        // with a model that proposes: the sequences whose next step is expected to read a
+        // proposal, and the tokens proposed, one per sampling row that wanted one
+        // the model's head reads the tokens of every step, whether or not anything is asked of it
+        let following = self.model_proposes && self.speculating();
+        let wanting = match following {
+            true => self.wanting(),
+            false => Vec::new(),
+        };
+        let mut proposed_rows: Vec<usize> = Vec::new();
+        let mut proposed_tokens: Vec<Array> = Vec::new();
         for group in groups {
             let batch = self.batch(cx, group)?;
             let mut view = self.cache.view(&batch)?;
@@ -2517,26 +2962,66 @@ impl Engine {
                 )));
             }
             let rows = rows_of(group, &self.running);
-            if settles && batch.spans().iter().any(|span| span.every) {
-                // the tokens of this group now: the state goes back to the last token they accept
-                let tokens = pick(None, &self.running, out, &rows)?;
-                let proposals: Vec<&[u32]> = group.iter().map(|p| &self.running[p.sequence].proposal[..]).collect();
-                let stay = staying(&batch, &tokens, &proposals)?;
-                model.settle_state(cx, &batch, &mut view, &stay)?;
-                drop(view);
-                // the state at the end of a span that ends a block, kept if every token stays
-                for piece in group {
-                    let s = &self.running[piece.sequence];
-                    if let (Some(at), Some(slot)) = (s.snapshot_at, s.slot) {
-                        if piece.tokens > 1 && s.decoding() && at == s.cached + piece.tokens {
-                            provisional.push((slot, at, self.cache.read_state(slot)?));
+            let settle = settles && batch.spans().iter().any(|span| span.every);
+            if settle || following {
+                // the tokens of this group now: the model's head reads them, and the state goes
+                // back to the last token they accept
+                let tokens = match rows.is_empty() {
+                    // prompt pieces that sample nowhere: the head still keeps its cache of them
+                    true => Array::zeros(&[0], Dtype::Uint32)?,
+                    false => pick(self.hook.as_mut().filter(|_| hooked), &self.running, out, &rows)?,
+                };
+                if following {
+                    let wanted: Vec<usize> =
+                        (0..rows.len()).filter(|&row| wanting.get(rows[row].0).copied().unwrap_or(false)).collect();
+                    if let Some(scores) = model.propose(cx, &batch, &mut view, &tokens, &wanted)? {
+                        if scores.shape().first() != Some(&(wanted.len() as i32)) {
+                            return Err(Error::new(format!(
+                                "the model gave scores of shape {:?} for {} proposals",
+                                scores.shape(),
+                                wanted.len()
+                            )));
+                        }
+                        // picked as the token after the one of its row will be: one index further
+                        let after: Vec<(usize, usize)> = wanted.iter().map(|&row| rows[row]).collect();
+                        let scores = match hooked && after.iter().any(|&(i, _)| self.running[i].hooked) {
+                            // the hook's say on the token after the one picked, which it needs
+                            // read: the step's own tokens are computed here, the head's with
+                            // the rest
+                            true => {
+                                eval_all(&[&tokens])?;
+                                let read = tokens.to_vec::<u32>()?;
+                                let picked: Vec<u32> = wanted.iter().map(|&row| read[row]).collect();
+                                let hook = self.hook.as_mut().ok_or_else(|| Error::new("no hook"))?;
+                                hooked_after(hook, &self.running, scores, &after, &picked)?
+                            }
+                            false => scores,
+                        };
+                        proposed_tokens.push(pick_after(&self.running, scores, &after)?);
+                        proposed_rows.extend(wanted.iter().map(|&row| samples.len() + row));
+                    }
+                }
+                if settle {
+                    let proposals: Vec<&[u32]> = group.iter().map(|p| &self.running[p.sequence].proposal[..]).collect();
+                    let stay = staying(&batch, &tokens, &proposals)?;
+                    model.settle_state(cx, &batch, &mut view, &stay)?;
+                    drop(view);
+                    // the state at the end of a span that ends a block, kept if every token stays
+                    for piece in group {
+                        let s = &self.running[piece.sequence];
+                        if let (Some(at), Some(slot)) = (s.snapshot_at, s.slot) {
+                            if piece.tokens > 1 && s.decoding() && at == s.cached + piece.tokens {
+                                provisional.push((slot, at, self.cache.read_state(slot)?));
+                            }
                         }
                     }
                 }
                 if !logits.is_empty() {
-                    return Err(Error::new("a group with proposed tokens after one without"));
+                    return Err(Error::new("a group whose tokens are picked with it after one without"));
                 }
-                picked.push(tokens);
+                if !rows.is_empty() {
+                    picked.push(tokens);
+                }
             } else {
                 logits.push(out);
             }
@@ -2582,7 +3067,7 @@ impl Engine {
                 1 => logits.pop().ok_or_else(|| Error::new("no logits"))?,
                 _ => concatenate(&logits.iter().collect::<Vec<_>>(), 0)?,
             };
-            picked.push(pick(self.hook.as_mut(), &self.running, logits, rest)?);
+            picked.push(pick(self.hook.as_mut().filter(|_| hooked), &self.running, logits, rest)?);
         }
         let sampled = match picked.len() {
             0 => None,
@@ -2591,9 +3076,21 @@ impl Engine {
         };
         let mut arrays = self.cache.arrays();
         arrays.extend(sampled.iter());
+        arrays.extend(proposed_tokens.iter());
         arrays.extend(snapshots.iter().flat_map(|(_, _, state)| state.iter()));
         arrays.extend(provisional.iter().flat_map(|(_, _, state)| state.iter()));
         eval_all(&arrays)?;
+        self.proposed_next = vec![None; samples.len()];
+        let mut rows = proposed_rows.iter();
+        for tokens in &proposed_tokens {
+            for token in tokens.to_vec::<u32>()? {
+                if let Some(&row) = rows.next() {
+                    self.proposed_next[row] = Some(token);
+                }
+            }
+        }
+        self.proposed_only =
+            !proposed_rows.is_empty() && !pieces.iter().any(|p| p.tokens > 1 && self.running[p.sequence].decoding());
         kept.extend(provisional);
         for (index, at, state) in snapshots {
             self.keep_snapshot(index, at, state);
@@ -2693,8 +3190,17 @@ impl Engine {
                 bidirectional: &bidirectional,
             })?;
             batch.set_adapter(batch.spans().len() - 1, s.adapter.as_ref().map(AdapterRef::id))?;
+            if self.history > 0 {
+                let before = &s.tokens[s.cached.saturating_sub(self.history)..s.cached];
+                batch.set_history(batch.spans().len() - 1, before)?;
+            }
             if proposed {
                 batch.sample_every(batch.spans().len() - 1)?;
+            }
+            if self.model_proposes && !proposed {
+                if let Some(&next) = s.tokens.get(range.end) {
+                    batch.set_next(batch.spans().len() - 1, next)?;
+                }
             }
             if !s.keep_at.is_empty() {
                 let after: Vec<usize> = s.keep_at.iter().map(|&at| at - s.cached).collect();
@@ -2709,9 +3215,10 @@ impl Engine {
 
     /// Whether a step of `pieces` can be sent to the GPU before its tokens are needed, and the next
     /// built on them: decoding only, every sequence of the running set in it, nobody waiting to
-    /// join, no logits hook, no penalties (they need the token before).
+    /// join, no request the logits hook wants, no penalties (they need the token before).
     fn can_go_ahead(&self, pieces: &[Piece]) -> bool {
-        self.hook.is_none()
+        !self.hooked
+            && !(self.model_proposes && self.running.iter().any(|s| s.speculate > 0))
             && self.waiting.is_empty()
             && !pieces.is_empty()
             && pieces.len() == self.running.len()
@@ -2752,6 +3259,13 @@ impl Engine {
                 bidirectional: &[],
             })?;
             batch.set_adapter(batch.spans().len() - 1, s.adapter.as_ref().map(AdapterRef::id))?;
+            if self.history > 0 {
+                // of a step built on the tokens of the step before, the token that step reads
+                // is the last before this one's
+                let end = s.cached + shift;
+                let before = &s.tokens[end.saturating_sub(self.history)..end];
+                batch.set_history(batch.spans().len() - 1, before)?;
+            }
         }
         if let Some(tokens) = after {
             batch.set_token_array(tokens.astype(Dtype::Int32)?);
@@ -2804,7 +3318,12 @@ impl Engine {
     /// The next decoding step on the tokens `ahead` is computing, if the running set is still
     /// the one of `ahead` and every sequence has a block for the position after.
     fn step_ahead<M: BatchModel>(&mut self, model: &M, cx: &mut Cx<'_>, ahead: &Ahead) -> Result<Option<Ahead>> {
-        if !self.waiting.is_empty() || self.hook.is_some() || self.running.len() != ahead.ids.len() {
+        if !self.waiting.is_empty() || self.hooked || self.running.len() != ahead.ids.len() {
+            return Ok(None);
+        }
+        if self.host_ids {
+            // the model reads the ids of its step on the host: those of the next step are the
+            // tokens `ahead` is computing
             return Ok(None);
         }
         // a proposer is asked with the tokens of the step before, once they are read: with
@@ -2922,6 +3441,8 @@ impl Engine {
     fn finish_step(&mut self, pieces: &[Piece], tokens: &[u32], kept: Vec<Kept>) -> Result<()> {
         let size = self.block_size as usize;
         let mut tokens = tokens.iter();
+        let proposed_next = std::mem::take(&mut self.proposed_next);
+        let mut row = 0;
         let mut ended: Vec<(usize, std::result::Result<Finish, Error>)> = Vec::new();
         // snapshots at block ends among accepted positions, and whether a state was put back
         let mut snapshots: Vec<(usize, usize, Vec<Array>)> = Vec::new();
@@ -2938,6 +3459,7 @@ impl Engine {
             let samples = proposed > 0 || s.cached + piece.tokens == s.tokens.len();
             // what the sequence gets
             let mut out: Vec<u32> = Vec::new();
+            let mut held = None;
             if samples {
                 let picked: Vec<u32> = tokens.by_ref().take(1 + proposed).copied().collect();
                 if picked.len() != 1 + proposed {
@@ -2945,15 +3467,21 @@ impl Engine {
                 }
                 let accepted = (0..proposed).take_while(|&i| picked[i] == s.proposal[i]).count();
                 out.extend(&picked[..=accepted]);
+                // what the model proposed to follow the last token the sequence gets
+                held = proposed_next.get(row + accepted).copied().flatten();
+                row += 1 + proposed;
                 if proposed > 0 {
                     self.stats.verified += 1;
                     self.stats.proposed += proposed as u64;
                     self.stats.accepted += accepted as u64;
+                    self.stats.accepted_by[accepted.min(16)] += 1;
                 }
             }
             let s = &mut self.running[index];
-            if proposed > 0 {
-                s.record.checked(proposed, out.len() - 1);
+            // of the proposer's tokens only: those the hook expected are not its doing
+            let own = s.own.min(proposed);
+            if own > 0 {
+                s.record.checked(own, (out.len() - 1).min(own));
             }
             let before = s.cached;
             let mut finish = None;
@@ -2982,6 +3510,8 @@ impl Engine {
             s.snapshot_at = None;
             s.keep_at.clear();
             s.proposal.clear();
+            s.own = 0;
+            s.held = held;
             // name the blocks that are full now
             loop {
                 let s = &self.running[index];
