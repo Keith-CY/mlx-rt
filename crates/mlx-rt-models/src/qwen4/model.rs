@@ -16,6 +16,7 @@ use super::config::Config;
 use super::dflash::{Dflash, Drafted};
 use super::hyper::{Fused, Hyper};
 use super::load::Layout;
+use super::mapped::{ExpertFiles, MappedSource};
 use super::moe::Experts;
 use super::mtp::Mtp;
 use super::ple::{Ple, Table, TableOptions};
@@ -216,6 +217,8 @@ pub struct Model {
     pub dflash: Option<Dflash>,
     /// What each entry of the batch's cache keeps
     served: Vec<LayerCache>,
+    /// The experts' files, when the experts are read where they lie ([`Model::load_mapped`])
+    pub experts_pool: Option<mlx_rt::MappedPool>,
 }
 
 impl Parameters for Model {
@@ -259,6 +262,23 @@ impl Model {
         mtp: bool,
         tables: &TableOptions,
     ) -> Result<Model> {
+        Model::load_mapped(config, params, stored, mtp, tables, None)
+    }
+
+    /// [`Model::load_options`], with the experts left in files and read where they lie
+    /// ([`super::mapped`]) when `experts` says where.
+    pub fn load_mapped(
+        config: &Config,
+        params: &Params,
+        stored: &StoredArrays,
+        mtp: bool,
+        tables: &TableOptions,
+        experts: Option<&ExpertFiles>,
+    ) -> Result<Model> {
+        let mapped = match experts {
+            Some(files) => Some(MappedSource::new(files, stored)?),
+            None => None,
+        };
         let layout = Layout::of(params)?;
         let root = layout.root(params);
         layout.ignore_unused(params);
@@ -338,7 +358,13 @@ impl Model {
             layers.push(Layer {
                 mixer,
                 table,
-                experts: Experts::load(&at.sub("mlp"), config, dtype, &fused)?,
+                experts: Experts::load(
+                    &at.sub("mlp"),
+                    config,
+                    dtype,
+                    &fused,
+                    mapped.as_ref().map(|m| (m, index as usize)),
+                )?,
                 before_mixer: Hyper::load(&at.sub("attn_hyper_connection"), config, true, layout, &fused)?,
                 before_experts: Hyper::load(&at.sub("mlp_hyper_connection"), config, true, layout, &fused)?,
             });
@@ -357,6 +383,7 @@ impl Model {
             mtp,
             dflash: None,
             served,
+            experts_pool: mapped.map(|mapped| mapped.pool),
         })
     }
 

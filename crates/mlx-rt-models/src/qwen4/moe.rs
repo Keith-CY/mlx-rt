@@ -8,6 +8,8 @@
 use mlx_rt::moe::{sort_by_expert, Routing, SwitchLinear};
 use mlx_rt::{Array, Dtype, Error, Linear, Parameters, Params, Result};
 
+use super::mapped::{MappedSource, MappedStacks};
+
 use super::config::Config;
 use super::hyper::{fused, Fused};
 use super::moe_kernel;
@@ -48,9 +50,10 @@ struct Mlp {
 
 pub struct Experts {
     router: Linear,
-    gate: SwitchLinear,
-    up: SwitchLinear,
-    down: SwitchLinear,
+    /// The experts' three stacks, `gate_proj`, `up_proj` and `down_proj`, when they are in memory
+    stacks: Option<[SwitchLinear; 3]>,
+    /// The experts read where they lie in a file, when they are not
+    mapped: Option<MappedStacks>,
     shared: Mlp,
     shared_gate: Linear,
     per_token: i32,
@@ -65,14 +68,27 @@ pub struct Experts {
 }
 
 impl Experts {
-    pub(crate) fn load(params: &Params, config: &Config, dtype: Dtype, fused: &Fused) -> Result<Experts> {
+    pub(crate) fn load(
+        params: &Params,
+        config: &Config,
+        dtype: Dtype,
+        fused: &Fused,
+        mapped: Option<(&MappedSource, usize)>,
+    ) -> Result<Experts> {
         let stacks = params.sub("switch_mlp");
         let shared = params.sub("shared_expert");
+        const NAMES: [&str; 3] = ["gate_proj", "up_proj", "down_proj"];
+        let (in_memory, mapped) = match mapped {
+            Some((source, layer)) => (None, Some(source.open(&stacks, &NAMES, layer, config.experts)?)),
+            None => {
+                let [gate, up, down] = NAMES.map(|name| SwitchLinear::load(&stacks.sub(name)));
+                (Some([gate?, up?, down?]), None)
+            }
+        };
         let experts = Experts {
             router: Linear::load(&params.sub("gate"))?,
-            gate: SwitchLinear::load(&stacks.sub("gate_proj"))?,
-            up: SwitchLinear::load(&stacks.sub("up_proj"))?,
-            down: SwitchLinear::load(&stacks.sub("down_proj"))?,
+            stacks: in_memory,
+            mapped,
             shared: Mlp {
                 gate: Linear::load(&shared.sub("gate_proj"))?,
                 up: Linear::load(&shared.sub("up_proj"))?,
@@ -86,7 +102,7 @@ impl Experts {
             kernel: config.experts_kernel && moe_kernel::fits(config.hidden_size, config.experts_per_token),
             sorted_from: config.experts_sorted_from.max(1),
         };
-        for (name, stack) in [("gate_proj", &experts.gate), ("up_proj", &experts.up), ("down_proj", &experts.down)] {
+        for (name, stack) in NAMES.iter().zip(experts.stacks.iter().flatten()) {
             if stack.experts() != config.experts {
                 return Err(Error::new(format!(
                     "{}.{name} has {} experts, and the configuration {}",
@@ -127,26 +143,35 @@ impl Experts {
             false => weights.astype(self.dtype)?,
         };
         let hidden = *x.shape().last().ok_or_else(|| Error::new("experts of a scalar"))?;
+        let [gate, up, down] = match (&self.stacks, &self.mapped) {
+            (Some(stacks), _) => stacks,
+            (None, Some(mapped)) => {
+                let picked = mapped.forward(x, &experts, &weights, &self.fused, self.kernel, self.dtype)?;
+                mark("experts: weighted sum", &picked)?;
+                return picked.add(&self.shared_expert(x)?);
+            }
+            (None, None) => return Err(Error::new("experts without their stacks")),
+        };
         // the outputs of the (token, expert) pairs, and where each pair's is when they are not
         // in the order of the pairs
         let (outputs, place) = if x.shape()[0] >= self.sorted_from {
             let sorted = sort_by_expert(&experts)?;
             let rows = sorted.rows(&wide)?;
             mark("experts: sorted rows", &rows)?;
-            let gate = self.gate.forward(&rows, &sorted.experts, true)?;
-            mark("experts: gate_proj", &gate)?;
-            let up = self.up.forward(&rows, &sorted.experts, true)?;
-            mark("experts: up_proj", &up)?;
-            let inner = swiglu(&gate, &up)?;
-            let down = self.down.forward(&inner, &sorted.experts, true)?;
+            let gated = gate.forward(&rows, &sorted.experts, true)?;
+            mark("experts: gate_proj", &gated)?;
+            let raised = up.forward(&rows, &sorted.experts, true)?;
+            mark("experts: up_proj", &raised)?;
+            let inner = swiglu(&gated, &raised)?;
+            let down = down.forward(&inner, &sorted.experts, true)?;
             mark("experts: down_proj", &down)?;
             match self.kernel && down.dtype() == Some(self.dtype) {
                 true => (down, Some(sorted.inverse)),
                 false => (sorted.unsort(&down)?, None),
             }
         } else {
-            let inner = swiglu(&self.gate.forward(&wide, &experts, false)?, &self.up.forward(&wide, &experts, false)?)?;
-            (self.down.forward(&inner, &experts, false)?, None)
+            let inner = swiglu(&gate.forward(&wide, &experts, false)?, &up.forward(&wide, &experts, false)?)?;
+            (down.forward(&inner, &experts, false)?, None)
         };
         // the kernel for the outputs left in the order of their experts: where they are in the
         // order of the pairs (a decode step) it saves no pass over them
@@ -156,19 +181,27 @@ impl Experts {
             None => outputs.squeeze_axes(&[-2])?.mul(&weights.expand_dims(-1)?)?.sum(Some(-2), false)?,
         };
         mark("experts: weighted sum", &picked)?;
-        let inner = swiglu(&self.shared.gate.forward(x)?, &self.shared.up.forward(x)?)?;
+        picked.add(&self.shared_expert(x)?)
+    }
+
+    /// The shared expert's output through its gate.
+    fn shared_expert(&self, x: &Array) -> Result<Array> {
+        let inner = fused(&self.fused.swiglu, &[&self.shared.gate.forward(x)?, &self.shared.up.forward(x)?])?;
         let shared = fused(&self.fused.gate, &[&self.shared_gate.forward(x)?, &self.shared.down.forward(&inner)?])?;
         mark("experts: shared expert", &shared)?;
-        picked.add(&shared)
+        Ok(shared)
     }
 }
 
 impl Parameters for Experts {
     fn parameters<'a>(&'a self, visit: &mut dyn FnMut(&str, &'a Array)) {
         self.router.parameters_under("gate", visit);
-        self.gate.parameters_under("switch_mlp.gate_proj", visit);
-        self.up.parameters_under("switch_mlp.up_proj", visit);
-        self.down.parameters_under("switch_mlp.down_proj", visit);
+        // experts read where they lie in a file are no parameters in memory
+        if let Some([gate, up, down]) = &self.stacks {
+            gate.parameters_under("switch_mlp.gate_proj", visit);
+            up.parameters_under("switch_mlp.up_proj", visit);
+            down.parameters_under("switch_mlp.down_proj", visit);
+        }
         self.shared.gate.parameters_under("shared_expert.gate_proj", visit);
         self.shared.up.parameters_under("shared_expert.up_proj", visit);
         self.shared.down.parameters_under("shared_expert.down_proj", visit);

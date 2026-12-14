@@ -113,24 +113,24 @@ const AHEAD_TOGETHER: usize = 1024;
 const RECORDS_KEY: &str = "mlx_rt.records";
 
 /// An open safetensors file.
-struct Source {
-    file: File,
-    path: PathBuf,
+pub(crate) struct Source {
+    pub(crate) file: File,
+    pub(crate) path: PathBuf,
 }
 
 /// Where one array lies.
 #[derive(Clone)]
-struct Stored {
-    source: Arc<Source>,
-    dtype: Dtype,
-    shape: Vec<u64>,
+pub(crate) struct Stored {
+    pub(crate) source: Arc<Source>,
+    pub(crate) dtype: Dtype,
+    pub(crate) shape: Vec<u64>,
     /// Its first byte, from the start of the file
-    start: u64,
+    pub(crate) start: u64,
 }
 
 impl Stored {
     /// The bytes of one row: an index along the first axis.
-    fn row_bytes(&self) -> u64 {
+    pub(crate) fn row_bytes(&self) -> u64 {
         self.shape[1..].iter().product::<u64>() * self.dtype.size() as u64
     }
 }
@@ -162,12 +162,12 @@ const DTYPE_NAMES: [(&str, Dtype); 14] = [
 ];
 
 /// The element type a safetensors header names.
-fn dtype_of(name: &str) -> Option<Dtype> {
+pub(crate) fn dtype_of(name: &str) -> Option<Dtype> {
     DTYPE_NAMES.iter().find(|(known, _)| *known == name).map(|&(_, dtype)| dtype)
 }
 
 /// The name a safetensors header has for an element type.
-fn name_of(dtype: Dtype) -> &'static str {
+pub(crate) fn name_of(dtype: Dtype) -> &'static str {
     DTYPE_NAMES.iter().find(|&&(_, known)| known == dtype).map_or("", |&(name, _)| name)
 }
 
@@ -242,7 +242,7 @@ impl StoredArrays {
         self.arrays.get(name).map(|stored| (stored.dtype, stored.shape.iter().map(|&n| n as usize).collect()))
     }
 
-    fn get(&self, name: &str) -> Result<&Stored> {
+    pub(crate) fn get(&self, name: &str) -> Result<&Stored> {
         self.arrays.get(name).ok_or_else(|| Error::new(format!("the files have no array named {name}")))
     }
 
