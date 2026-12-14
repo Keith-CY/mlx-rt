@@ -1,0 +1,88 @@
+== warm, before, 1 reader
+layout | readers | row cache | tokens | least | median | 9 in 10 under | most | us/row at the median
+three |  1 |        0 |     1 |   0.0138 ms |   0.0144 ms |   0.0220 ms |   0.0220 ms |  0.898
+three |  1 |        0 |    16 |   0.2116 ms |   0.2121 ms |   0.2354 ms |   0.2354 ms |  0.828
+three |  1 |        0 |   256 |   3.4681 ms |   3.4819 ms |   5.0104 ms |   5.0104 ms |  0.850
+three |  1 |        0 |  1024 |  19.1300 ms |  19.7982 ms |  21.6607 ms |  21.6607 ms |  1.208
+three |  1 |        0 |  4096 |  74.8297 ms |  75.0197 ms |  75.2961 ms |  75.2961 ms |  1.145
+three |  1 |        0 | 16384 | 229.5830 ms | 229.9645 ms | 230.5143 ms | 230.5143 ms |  0.877
+the process had 1045.8 MiB resident at most
+== warm, before, 16 readers
+layout | readers | row cache | tokens | least | median | 9 in 10 under | most | us/row at the median
+three | 16 |        0 |     1 |   0.0540 ms |   0.0570 ms |   0.0767 ms |   0.0767 ms |  3.560
+three | 16 |        0 |    16 |   0.5052 ms |   0.5171 ms |   0.5335 ms |   0.5335 ms |  2.020
+three | 16 |        0 |   256 |   7.7202 ms |   7.8498 ms |   8.2271 ms |   8.2271 ms |  1.916
+three | 16 |        0 |  1024 |  31.9175 ms |  33.2427 ms |  33.8398 ms |  33.8398 ms |  2.029
+three | 16 |        0 |  4096 | 123.5930 ms | 124.4170 ms | 125.6675 ms | 125.6675 ms |  1.898
+three | 16 |        0 | 16384 | 346.6368 ms | 349.8344 ms | 350.4812 ms | 350.4812 ms |  1.335
+the process had 1050.7 MiB resident at most
+== warm, after, 16 readers
+layout | readers | row cache | tokens | least | median | 9 in 10 under | most | us/row at the median
+three | 16 |        0 |     1 |   0.0132 ms |   0.0136 ms |   0.0161 ms |   0.0161 ms |  0.849
+three | 16 |        0 |    16 |   0.2129 ms |   0.2148 ms |   0.2181 ms |   0.2181 ms |  0.839
+three | 16 |        0 |   256 |   3.4845 ms |   3.5103 ms |   3.6025 ms |   3.6025 ms |  0.857
+three | 16 |        0 |  1024 |  18.8004 ms |  19.4847 ms |  19.9447 ms |  19.9447 ms |  1.189
+three | 16 |        0 |  4096 |  74.4665 ms |  74.7536 ms |  75.0674 ms |  75.0674 ms |  1.141
+three | 16 |        0 | 16384 | 223.8257 ms | 223.9908 ms | 226.0668 ms | 226.0668 ms |  0.854
+the process had 423.6 MiB resident at most
+== warm, after, 16 readers, row cache 2^21
+layout | readers | row cache | tokens | least | median | 9 in 10 under | most | us/row at the median
+three | 16 |  2097152 |     1 |   0.0001 ms |   0.0002 ms |   0.0008 ms |   0.0008 ms |  0.013
+three | 16 |  2097152 |    16 |   0.0010 ms |   0.0011 ms |   0.0015 ms |   0.0015 ms |  0.004
+three | 16 |  2097152 |   256 |   0.0205 ms |   0.0214 ms |   0.0249 ms |   0.0249 ms |  0.005
+three | 16 |  2097152 |  1024 |   0.0892 ms |   0.0904 ms |   0.1060 ms |   0.1060 ms |  0.006
+three | 16 |  2097152 |  4096 |   0.6680 ms |   0.7791 ms |   1.0935 ms |   1.0935 ms |  0.012
+three | 16 |  2097152 | 16384 |   4.8531 ms |   5.0740 ms |   5.2170 ms |   5.2170 ms |  0.019
+row cache: 2097152 rows fit, 184.0 MiB when full, 3135321 hits, 348999 misses
+the process had 260.1 MiB resident at most
+== warm, after, 16 readers, row cache 2^20
+layout | readers | row cache | tokens | least | median | 9 in 10 under | most | us/row at the median
+three | 16 |  1048576 |     1 |   0.0001 ms |   0.0002 ms |   0.0009 ms |   0.0009 ms |  0.013
+three | 16 |  1048576 |    16 |   0.0010 ms |   0.0010 ms |   0.0017 ms |   0.0017 ms |  0.004
+three | 16 |  1048576 |   256 |   0.0192 ms |   0.0195 ms |   0.0233 ms |   0.0233 ms |  0.005
+three | 16 |  1048576 |  1024 |   0.0875 ms |   0.0879 ms |   0.1088 ms |   0.1088 ms |  0.005
+three | 16 |  1048576 |  4096 |   0.5644 ms |   0.6093 ms |   0.9039 ms |   0.9039 ms |  0.009
+three | 16 |  1048576 | 16384 |   6.6971 ms |   6.8037 ms |   7.1338 ms |   7.1338 ms |  0.026
+row cache: 1048576 rows fit, 92.0 MiB when full, 3125412 hits, 358908 misses
+the process had 168.0 MiB resident at most
+== warm, records, after, 16 readers
+layout | readers | row cache | tokens | least | median | 9 in 10 under | most | us/row at the median
+records | 16 |        0 |     1 |   0.0044 ms |   0.0047 ms |   0.0380 ms |   0.0380 ms |  0.294
+records | 16 |        0 |    16 |   0.0694 ms |   0.0710 ms |   0.2350 ms |   0.2350 ms |  0.278
+records | 16 |        0 |   256 |   1.1599 ms |   1.1745 ms |   3.2320 ms |   3.2320 ms |  0.287
+records | 16 |        0 |  1024 |   4.7275 ms |   4.7742 ms |  12.9078 ms |  12.9078 ms |  0.291
+records | 16 |        0 |  4096 |  27.9915 ms |  28.2100 ms |  51.2901 ms |  51.2901 ms |  0.430
+records | 16 |        0 | 16384 | 101.2930 ms | 101.6179 ms | 193.9869 ms | 193.9869 ms |  0.388
+the process had 182.3 MiB resident at most
+== warm, records, after, 16 readers, row cache 2^21
+layout | readers | row cache | tokens | least | median | 9 in 10 under | most | us/row at the median
+records | 16 |  2097152 |     1 |   0.0001 ms |   0.0002 ms |   0.0009 ms |   0.0009 ms |  0.013
+records | 16 |  2097152 |    16 |   0.0010 ms |   0.0010 ms |   0.0018 ms |   0.0018 ms |  0.004
+records | 16 |  2097152 |   256 |   0.0201 ms |   0.0206 ms |   0.0241 ms |   0.0241 ms |  0.005
+records | 16 |  2097152 |  1024 |   0.0891 ms |   0.0915 ms |   0.1067 ms |   0.1067 ms |  0.006
+records | 16 |  2097152 |  4096 |   0.6356 ms |   0.7806 ms |   0.9426 ms |   0.9426 ms |  0.012
+records | 16 |  2097152 | 16384 |   4.7768 ms |   4.9623 ms |   5.3429 ms |   5.3429 ms |  0.019
+row cache: 2097152 rows fit, 184.0 MiB when full, 3135321 hits, 348999 misses
+the process had 238.1 MiB resident at most
+== token, rows in the file cache: before 16 readers
+layout | readers | row cache | tokens | least | median | 9 in 10 under | most | us/row at the median
+three | 16 |        0 |     1 |   0.0397 ms |   0.0498 ms |   0.0588 ms |   0.0723 ms |  3.115
+the process had 11.8 MiB resident at most
+== token, after 16 readers no row cache
+three, 16 readers, row cache of 0, 0 ms before each read, 8.0 pages a token not in the file cache
+what | least | median | 9 in 10 under | most
+first read |  0.1698 ms |  0.3928 ms |  0.4932 ms |  2.8251 ms
+read again |  0.0140 ms |  0.0532 ms |  0.0693 ms |  0.1041 ms
+unpacked on the host |  0.0013 ms |  0.0016 ms |  0.0052 ms |  7.9631 ms
+== token, after 16 readers row cache
+three, 16 readers, row cache of 1048576, 0 ms before each read, 0.0 pages a token not in the file cache
+what | least | median | 9 in 10 under | most
+first read |  0.0282 ms |  0.0328 ms |  0.0417 ms |  0.0793 ms
+read again |  0.0001 ms |  0.0001 ms |  0.0002 ms |  0.0004 ms
+unpacked on the host |  0.0011 ms |  0.0012 ms |  0.0013 ms |  5.9109 ms
+== token, records, after 16 readers row cache
+records, 16 readers, row cache of 1048576, 0 ms before each read, 10.2 pages a token not in the file cache
+what | least | median | 9 in 10 under | most
+first read |  0.0966 ms |  0.1636 ms |  0.1945 ms |  0.9854 ms
+read again |  0.0001 ms |  0.0002 ms |  0.0003 ms |  0.0013 ms
+unpacked on the host |  0.0013 ms |  0.0015 ms |  0.0016 ms |  5.9237 ms

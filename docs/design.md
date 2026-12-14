@@ -2404,7 +2404,16 @@ arguments, and writing files to memory and as `.npz`.
     draft's own confidence (vLLM's estimator) in place of the record of what was accepted.
   - A step with proposals sent ahead: the proposer would have to answer for a token not yet
     known (a draft model could, from its own guess of it; prompt lookup cannot).
-  - Speculation with a `LogitsHook`: a hook sees every token before the next is picked.
+  - Speculation for a request a `LogitsHook` wants, unless the hook says that what it does to a
+    row depends only on the tokens the row comes after (`LogitsHook::checks_proposed`): a hook
+    that does not is given every token of its requests once, in order. A hook that does is
+    given the rows of proposed tokens with those tokens, refuses the proposed tokens its
+    request cannot have (`admits`), changes the model's own proposal's scores before it is
+    picked, and may propose tokens itself (`expects`: where a grammar leaves one token, or
+    knows what stands between two values); `tests/speculative.rs` and `tests/model_proposals.rs`
+    hold the tokens to those picked under the hook with nothing proposed. The requests beside
+    one the hook wants are proposed tokens as without it; no step is sent ahead of its tokens
+    while one runs.
 - Tests. `tests/speculative.rs`, on small models with exact arithmetic (attention through the
   paged kernel and through gathered blocks; a state per sequence, kept inside a span or not):
   the tokens with proposals are those without, for proposers that are always right, always

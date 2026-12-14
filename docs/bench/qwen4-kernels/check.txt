@@ -1,0 +1,451 @@
+# the kernel by matrices: runs, on matrix hardware
+type     | tokens | context | spread | read                              | against | largest difference | largest value
+Float32  |     64 |       0 | Even   | auto                              | mask    |            0.000e0 | 3.250
+Float32  |     64 |       0 | Even   | auto                              | gather  |           1.550e-6 | 3.250
+Float32  |     64 |       0 | Even   | rows 1x8x1                        | mask    |           1.431e-6 | 3.250
+Float32  |     64 |       0 | Even   | rows 1x8x1                        | gather  |           4.768e-7 | 3.250
+Float32  |     64 |       0 | Even   | rows 2x4x1                        | mask    |           1.431e-6 | 3.250
+Float32  |     64 |       0 | Even   | rows 2x4x1                        | gather  |           4.768e-7 | 3.250
+Float32  |     64 |       0 | Even   | rows 2x8x4                        | mask    |           1.431e-6 | 3.250
+Float32  |     64 |       0 | Even   | rows 2x8x4                        | gather  |           4.768e-7 | 3.250
+Float32  |     64 |       0 | Even   | matrices 8x4x1                    | mask    |           1.669e-6 | 3.250
+Float32  |     64 |       0 | Even   | matrices 8x4x1                    | gather  |           7.153e-7 | 3.250
+Float32  |     64 |       0 | Even   | matrices 8x1x4                    | mask    |           5.960e-7 | 3.250
+Float32  |     64 |       0 | Even   | matrices 8x1x4                    | gather  |           1.550e-6 | 3.250
+Float32  |     64 |       0 | Even   | matrices 4x8x1                    | mask    |           1.550e-6 | 3.250
+Float32  |     64 |       0 | Even   | matrices 4x8x1                    | gather  |           5.960e-7 | 3.250
+Float32  |     64 |       0 | Recent | auto                              | mask    |            0.000e0 | 3.250
+Float32  |     64 |       0 | Recent | auto                              | gather  |           1.550e-6 | 3.250
+Float32  |     64 |       0 | Recent | rows 1x8x1                        | mask    |           1.431e-6 | 3.250
+Float32  |     64 |       0 | Recent | rows 1x8x1                        | gather  |           4.768e-7 | 3.250
+Float32  |     64 |       0 | Recent | rows 2x4x1                        | mask    |           1.431e-6 | 3.250
+Float32  |     64 |       0 | Recent | rows 2x4x1                        | gather  |           4.768e-7 | 3.250
+Float32  |     64 |       0 | Recent | rows 2x8x4                        | mask    |           1.431e-6 | 3.250
+Float32  |     64 |       0 | Recent | rows 2x8x4                        | gather  |           4.768e-7 | 3.250
+Float32  |     64 |       0 | Recent | matrices 8x4x1                    | mask    |           1.669e-6 | 3.250
+Float32  |     64 |       0 | Recent | matrices 8x4x1                    | gather  |           7.153e-7 | 3.250
+Float32  |     64 |       0 | Recent | matrices 8x1x4                    | mask    |           5.960e-7 | 3.250
+Float32  |     64 |       0 | Recent | matrices 8x1x4                    | gather  |           1.550e-6 | 3.250
+Float32  |     64 |       0 | Recent | matrices 4x8x1                    | mask    |           1.550e-6 | 3.250
+Float32  |     64 |       0 | Recent | matrices 4x8x1                    | gather  |           5.960e-7 | 3.250
+Float32  |      1 |    1024 | Even   | auto                              | mask    |           6.706e-8 | 0.175
+Float32  |      1 |    1024 | Even   | auto                              | gather  |           6.706e-8 | 0.175
+Float32  |      1 |    1024 | Even   | rows 1x8x1                        | mask    |           6.706e-8 | 0.175
+Float32  |      1 |    1024 | Even   | rows 1x8x1                        | gather  |           6.706e-8 | 0.175
+Float32  |      1 |    1024 | Even   | rows 2x4x1                        | mask    |           8.941e-8 | 0.175
+Float32  |      1 |    1024 | Even   | rows 2x4x1                        | gather  |           8.941e-8 | 0.175
+Float32  |      1 |    1024 | Even   | rows 2x8x4                        | mask    |           5.215e-8 | 0.175
+Float32  |      1 |    1024 | Even   | rows 2x8x4                        | gather  |           5.215e-8 | 0.175
+Float32  |      1 |    1024 | Even   | matrices 8x4x1                    | mask    |           2.384e-7 | 0.175
+Float32  |      1 |    1024 | Even   | matrices 8x4x1                    | gather  |           2.384e-7 | 0.175
+Float32  |      1 |    1024 | Even   | matrices 8x1x4                    | mask    |           1.527e-7 | 0.175
+Float32  |      1 |    1024 | Even   | matrices 8x1x4                    | gather  |           1.527e-7 | 0.175
+Float32  |      1 |    1024 | Even   | matrices 4x8x1                    | mask    |           2.310e-7 | 0.175
+Float32  |      1 |    1024 | Even   | matrices 4x8x1                    | gather  |           2.310e-7 | 0.175
+Float32  |      1 |    1024 | Recent | auto                              | mask    |           6.706e-8 | 0.175
+Float32  |      1 |    1024 | Recent | auto                              | gather  |           6.706e-8 | 0.175
+Float32  |      1 |    1024 | Recent | rows 1x8x1                        | mask    |           6.706e-8 | 0.175
+Float32  |      1 |    1024 | Recent | rows 1x8x1                        | gather  |           6.706e-8 | 0.175
+Float32  |      1 |    1024 | Recent | rows 2x4x1                        | mask    |           8.941e-8 | 0.175
+Float32  |      1 |    1024 | Recent | rows 2x4x1                        | gather  |           8.941e-8 | 0.175
+Float32  |      1 |    1024 | Recent | rows 2x8x4                        | mask    |           5.215e-8 | 0.175
+Float32  |      1 |    1024 | Recent | rows 2x8x4                        | gather  |           5.215e-8 | 0.175
+Float32  |      1 |    1024 | Recent | matrices 8x4x1                    | mask    |           2.384e-7 | 0.175
+Float32  |      1 |    1024 | Recent | matrices 8x4x1                    | gather  |           2.384e-7 | 0.175
+Float32  |      1 |    1024 | Recent | matrices 8x1x4                    | mask    |           1.527e-7 | 0.175
+Float32  |      1 |    1024 | Recent | matrices 8x1x4                    | gather  |           1.527e-7 | 0.175
+Float32  |      1 |    1024 | Recent | matrices 4x8x1                    | mask    |           2.310e-7 | 0.175
+Float32  |      1 |    1024 | Recent | matrices 4x8x1                    | gather  |           2.310e-7 | 0.175
+Float32  |     96 |    1024 | Even   | auto                              | mask    |            0.000e0 | 0.297
+Float32  |     96 |    1024 | Even   | auto                              | gather  |           7.153e-7 | 0.297
+Float32  |     96 |    1024 | Even   | rows 1x8x1                        | mask    |           7.004e-7 | 0.297
+Float32  |     96 |    1024 | Even   | rows 1x8x1                        | gather  |           1.341e-7 | 0.297
+Float32  |     96 |    1024 | Even   | rows 2x4x1                        | mask    |           6.706e-7 | 0.297
+Float32  |     96 |    1024 | Even   | rows 2x4x1                        | gather  |           2.086e-7 | 0.297
+Float32  |     96 |    1024 | Even   | rows 2x8x4                        | mask    |           7.153e-7 | 0.297
+Float32  |     96 |    1024 | Even   | rows 2x8x4                        | gather  |           1.043e-7 | 0.297
+Float32  |     96 |    1024 | Even   | matrices 8x4x1                    | mask    |           6.109e-7 | 0.297
+Float32  |     96 |    1024 | Even   | matrices 8x4x1                    | gather  |           4.321e-7 | 0.297
+Float32  |     96 |    1024 | Even   | matrices 8x1x4                    | mask    |           3.725e-7 | 0.297
+Float32  |     96 |    1024 | Even   | matrices 8x1x4                    | gather  |           7.153e-7 | 0.297
+Float32  |     96 |    1024 | Even   | matrices 4x8x1                    | mask    |           5.960e-7 | 0.297
+Float32  |     96 |    1024 | Even   | matrices 4x8x1                    | gather  |           4.768e-7 | 0.297
+Float32  |     96 |    1024 | Recent | auto                              | mask    |            0.000e0 | 0.297
+Float32  |     96 |    1024 | Recent | auto                              | gather  |           7.153e-7 | 0.297
+Float32  |     96 |    1024 | Recent | rows 1x8x1                        | mask    |           7.004e-7 | 0.297
+Float32  |     96 |    1024 | Recent | rows 1x8x1                        | gather  |           1.341e-7 | 0.297
+Float32  |     96 |    1024 | Recent | rows 2x4x1                        | mask    |           6.706e-7 | 0.297
+Float32  |     96 |    1024 | Recent | rows 2x4x1                        | gather  |           2.086e-7 | 0.297
+Float32  |     96 |    1024 | Recent | rows 2x8x4                        | mask    |           7.153e-7 | 0.297
+Float32  |     96 |    1024 | Recent | rows 2x8x4                        | gather  |           1.043e-7 | 0.297
+Float32  |     96 |    1024 | Recent | matrices 8x4x1                    | mask    |           6.109e-7 | 0.297
+Float32  |     96 |    1024 | Recent | matrices 8x4x1                    | gather  |           4.321e-7 | 0.297
+Float32  |     96 |    1024 | Recent | matrices 8x1x4                    | mask    |           3.725e-7 | 0.297
+Float32  |     96 |    1024 | Recent | matrices 8x1x4                    | gather  |           7.153e-7 | 0.297
+Float32  |     96 |    1024 | Recent | matrices 4x8x1                    | mask    |           5.960e-7 | 0.297
+Float32  |     96 |    1024 | Recent | matrices 4x8x1                    | gather  |           4.768e-7 | 0.297
+Float32  |     64 |    2048 | Even   | auto                              | mask    |            0.000e0 | 0.214
+Float32  |     64 |    2048 | Even   | auto                              | gather  |           3.576e-7 | 0.214
+Float32  |     64 |    2048 | Even   | rows 1x8x1                        | mask    |           4.321e-7 | 0.214
+Float32  |     64 |    2048 | Even   | rows 1x8x1                        | gather  |           1.043e-7 | 0.214
+Float32  |     64 |    2048 | Even   | rows 2x4x1                        | mask    |           3.800e-7 | 0.214
+Float32  |     64 |    2048 | Even   | rows 2x4x1                        | gather  |           1.267e-7 | 0.214
+Float32  |     64 |    2048 | Even   | rows 2x8x4                        | mask    |           4.023e-7 | 0.214
+Float32  |     64 |    2048 | Even   | rows 2x8x4                        | gather  |           5.960e-8 | 0.214
+Float32  |     64 |    2048 | Even   | matrices 8x4x1                    | mask    |           5.290e-7 | 0.214
+Float32  |     64 |    2048 | Even   | matrices 8x4x1                    | gather  |           3.502e-7 | 0.214
+Float32  |     64 |    2048 | Even   | matrices 8x1x4                    | mask    |           3.725e-7 | 0.214
+Float32  |     64 |    2048 | Even   | matrices 8x1x4                    | gather  |           2.300e-7 | 0.214
+Float32  |     64 |    2048 | Even   | matrices 4x8x1                    | mask    |           4.694e-7 | 0.214
+Float32  |     64 |    2048 | Even   | matrices 4x8x1                    | gather  |           3.427e-7 | 0.214
+Float32  |     64 |    2048 | Recent | auto                              | mask    |            0.000e0 | 0.222
+Float32  |     64 |    2048 | Recent | auto                              | gather  |           3.576e-7 | 0.222
+Float32  |     64 |    2048 | Recent | rows 1x8x1                        | mask    |           3.241e-7 | 0.222
+Float32  |     64 |    2048 | Recent | rows 1x8x1                        | gather  |           1.267e-7 | 0.222
+Float32  |     64 |    2048 | Recent | rows 2x4x1                        | mask    |           3.651e-7 | 0.222
+Float32  |     64 |    2048 | Recent | rows 2x4x1                        | gather  |           1.490e-7 | 0.222
+Float32  |     64 |    2048 | Recent | rows 2x8x4                        | mask    |           3.278e-7 | 0.222
+Float32  |     64 |    2048 | Recent | rows 2x8x4                        | gather  |           5.215e-8 | 0.222
+Float32  |     64 |    2048 | Recent | matrices 8x4x1                    | mask    |           4.470e-7 | 0.222
+Float32  |     64 |    2048 | Recent | matrices 8x4x1                    | gather  |           3.129e-7 | 0.222
+Float32  |     64 |    2048 | Recent | matrices 8x1x4                    | mask    |           3.055e-7 | 0.222
+Float32  |     64 |    2048 | Recent | matrices 8x1x4                    | gather  |           2.496e-7 | 0.222
+Float32  |     64 |    2048 | Recent | matrices 4x8x1                    | mask    |           4.768e-7 | 0.222
+Float32  |     64 |    2048 | Recent | matrices 4x8x1                    | gather  |           3.427e-7 | 0.222
+Float32  |      1 |    4096 | Even   | auto                              | mask    |           6.706e-8 | 0.158
+Float32  |      1 |    4096 | Even   | auto                              | gather  |           5.215e-8 | 0.158
+Float32  |      1 |    4096 | Even   | rows 1x8x1                        | mask    |           5.960e-8 | 0.158
+Float32  |      1 |    4096 | Even   | rows 1x8x1                        | gather  |           5.960e-8 | 0.158
+Float32  |      1 |    4096 | Even   | rows 2x4x1                        | mask    |           7.451e-8 | 0.158
+Float32  |      1 |    4096 | Even   | rows 2x4x1                        | gather  |           7.451e-8 | 0.158
+Float32  |      1 |    4096 | Even   | rows 2x8x4                        | mask    |           3.353e-8 | 0.158
+Float32  |      1 |    4096 | Even   | rows 2x8x4                        | gather  |           3.725e-8 | 0.158
+Float32  |      1 |    4096 | Even   | matrices 8x4x1                    | mask    |           2.384e-7 | 0.158
+Float32  |      1 |    4096 | Even   | matrices 8x4x1                    | gather  |           2.533e-7 | 0.158
+Float32  |      1 |    4096 | Even   | matrices 8x1x4                    | mask    |           1.192e-7 | 0.158
+Float32  |      1 |    4096 | Even   | matrices 8x1x4                    | gather  |           1.192e-7 | 0.158
+Float32  |      1 |    4096 | Even   | matrices 4x8x1                    | mask    |           2.161e-7 | 0.158
+Float32  |      1 |    4096 | Even   | matrices 4x8x1                    | gather  |           2.161e-7 | 0.158
+Float32  |      1 |    4096 | Recent | auto                              | mask    |           5.215e-8 | 0.134
+Float32  |      1 |    4096 | Recent | auto                              | gather  |           4.843e-8 | 0.134
+Float32  |      1 |    4096 | Recent | rows 1x8x1                        | mask    |           5.215e-8 | 0.134
+Float32  |      1 |    4096 | Recent | rows 1x8x1                        | gather  |           5.960e-8 | 0.134
+Float32  |      1 |    4096 | Recent | rows 2x4x1                        | mask    |           8.196e-8 | 0.134
+Float32  |      1 |    4096 | Recent | rows 2x4x1                        | gather  |           8.941e-8 | 0.134
+Float32  |      1 |    4096 | Recent | rows 2x8x4                        | mask    |           3.725e-8 | 0.134
+Float32  |      1 |    4096 | Recent | rows 2x8x4                        | gather  |           3.725e-8 | 0.134
+Float32  |      1 |    4096 | Recent | matrices 8x4x1                    | mask    |           1.490e-7 | 0.134
+Float32  |      1 |    4096 | Recent | matrices 8x4x1                    | gather  |           1.788e-7 | 0.134
+Float32  |      1 |    4096 | Recent | matrices 8x1x4                    | mask    |           1.118e-7 | 0.134
+Float32  |      1 |    4096 | Recent | matrices 8x1x4                    | gather  |           1.043e-7 | 0.134
+Float32  |      1 |    4096 | Recent | matrices 4x8x1                    | mask    |           1.714e-7 | 0.134
+Float32  |      1 |    4096 | Recent | matrices 4x8x1                    | gather  |           1.788e-7 | 0.134
+Float32  |    256 |    4096 | Even   | auto                              | mask    |            0.000e0 | 0.269
+Float32  |    256 |    4096 | Even   | auto                              | gather  |           5.066e-7 | 0.269
+Float32  |    256 |    4096 | Even   | rows 1x8x1                        | mask    |           4.619e-7 | 0.269
+Float32  |    256 |    4096 | Even   | rows 1x8x1                        | gather  |           1.639e-7 | 0.269
+Float32  |    256 |    4096 | Even   | rows 2x4x1                        | mask    |           4.768e-7 | 0.269
+Float32  |    256 |    4096 | Even   | rows 2x4x1                        | gather  |           1.788e-7 | 0.269
+Float32  |    256 |    4096 | Even   | rows 2x8x4                        | mask    |           4.768e-7 | 0.269
+Float32  |    256 |    4096 | Even   | rows 2x8x4                        | gather  |           6.706e-8 | 0.269
+Float32  |    256 |    4096 | Even   | matrices 8x4x1                    | mask    |           9.835e-7 | 0.269
+Float32  |    256 |    4096 | Even   | matrices 8x4x1                    | gather  |           5.364e-7 | 0.269
+Float32  |    256 |    4096 | Even   | matrices 8x1x4                    | mask    |           3.949e-7 | 0.269
+Float32  |    256 |    4096 | Even   | matrices 8x1x4                    | gather  |           5.513e-7 | 0.269
+Float32  |    256 |    4096 | Even   | matrices 4x8x1                    | mask    |           9.388e-7 | 0.269
+Float32  |    256 |    4096 | Even   | matrices 4x8x1                    | gather  |           5.513e-7 | 0.269
+Float32  |    256 |    4096 | Recent | auto                              | mask    |            0.000e0 | 0.211
+Float32  |    256 |    4096 | Recent | auto                              | gather  |           3.874e-7 | 0.211
+Float32  |    256 |    4096 | Recent | rows 1x8x1                        | mask    |           3.949e-7 | 0.211
+Float32  |    256 |    4096 | Recent | rows 1x8x1                        | gather  |           1.341e-7 | 0.211
+Float32  |    256 |    4096 | Recent | rows 2x4x1                        | mask    |           3.800e-7 | 0.211
+Float32  |    256 |    4096 | Recent | rows 2x4x1                        | gather  |           1.565e-7 | 0.211
+Float32  |    256 |    4096 | Recent | rows 2x8x4                        | mask    |           3.874e-7 | 0.211
+Float32  |    256 |    4096 | Recent | rows 2x8x4                        | gather  |           6.706e-8 | 0.211
+Float32  |    256 |    4096 | Recent | matrices 8x4x1                    | mask    |           5.066e-7 | 0.211
+Float32  |    256 |    4096 | Recent | matrices 8x4x1                    | gather  |           3.353e-7 | 0.211
+Float32  |    256 |    4096 | Recent | matrices 8x1x4                    | mask    |           3.800e-7 | 0.211
+Float32  |    256 |    4096 | Recent | matrices 8x1x4                    | gather  |           2.999e-7 | 0.211
+Float32  |    256 |    4096 | Recent | matrices 4x8x1                    | mask    |           4.619e-7 | 0.211
+Float32  |    256 |    4096 | Recent | matrices 4x8x1                    | gather  |           3.576e-7 | 0.211
+Float32  |      1 |   16384 | Even   | auto                              | mask    |           7.451e-8 | 0.119
+Float32  |      1 |   16384 | Even   | auto                              | gather  |           6.426e-8 | 0.119
+Float32  |      1 |   16384 | Even   | rows 1x8x1                        | mask    |           9.546e-8 | 0.119
+Float32  |      1 |   16384 | Even   | rows 1x8x1                        | gather  |           7.451e-8 | 0.119
+Float32  |      1 |   16384 | Even   | rows 2x4x1                        | mask    |           1.164e-7 | 0.119
+Float32  |      1 |   16384 | Even   | rows 2x4x1                        | gather  |           9.686e-8 | 0.119
+Float32  |      1 |   16384 | Even   | rows 2x8x4                        | mask    |           6.286e-8 | 0.119
+Float32  |      1 |   16384 | Even   | rows 2x8x4                        | gather  |           5.215e-8 | 0.119
+Float32  |      1 |   16384 | Even   | matrices 8x4x1                    | mask    |           1.863e-7 | 0.119
+Float32  |      1 |   16384 | Even   | matrices 8x4x1                    | gather  |           2.161e-7 | 0.119
+Float32  |      1 |   16384 | Even   | matrices 8x1x4                    | mask    |           1.490e-7 | 0.119
+Float32  |      1 |   16384 | Even   | matrices 8x1x4                    | gather  |           1.267e-7 | 0.119
+Float32  |      1 |   16384 | Even   | matrices 4x8x1                    | mask    |           2.161e-7 | 0.119
+Float32  |      1 |   16384 | Even   | matrices 4x8x1                    | gather  |           2.459e-7 | 0.119
+Float32  |      1 |   16384 | Recent | auto                              | mask    |           6.333e-8 | 0.127
+Float32  |      1 |   16384 | Recent | auto                              | gather  |           5.867e-8 | 0.127
+Float32  |      1 |   16384 | Recent | rows 1x8x1                        | mask    |           5.588e-8 | 0.127
+Float32  |      1 |   16384 | Recent | rows 1x8x1                        | gather  |           5.588e-8 | 0.127
+Float32  |      1 |   16384 | Recent | rows 2x4x1                        | mask    |           8.941e-8 | 0.127
+Float32  |      1 |   16384 | Recent | rows 2x4x1                        | gather  |           9.686e-8 | 0.127
+Float32  |      1 |   16384 | Recent | rows 2x8x4                        | mask    |           3.725e-8 | 0.127
+Float32  |      1 |   16384 | Recent | rows 2x8x4                        | gather  |           4.470e-8 | 0.127
+Float32  |      1 |   16384 | Recent | matrices 8x4x1                    | mask    |           2.980e-7 | 0.127
+Float32  |      1 |   16384 | Recent | matrices 8x4x1                    | gather  |           2.533e-7 | 0.127
+Float32  |      1 |   16384 | Recent | matrices 8x1x4                    | mask    |           1.080e-7 | 0.127
+Float32  |      1 |   16384 | Recent | matrices 8x1x4                    | gather  |           1.192e-7 | 0.127
+Float32  |      1 |   16384 | Recent | matrices 4x8x1                    | mask    |           2.235e-7 | 0.127
+Float32  |      1 |   16384 | Recent | matrices 4x8x1                    | gather  |           1.937e-7 | 0.127
+Float32  |     33 |    8192 | Even   | auto                              | mask    |           3.427e-7 | 0.170
+Float32  |     33 |    8192 | Even   | auto                              | gather  |           1.267e-7 | 0.170
+Float32  |     33 |    8192 | Even   | rows 1x8x1                        | mask    |           3.278e-7 | 0.170
+Float32  |     33 |    8192 | Even   | rows 1x8x1                        | gather  |           7.451e-8 | 0.170
+Float32  |     33 |    8192 | Even   | rows 2x4x1                        | mask    |           3.129e-7 | 0.170
+Float32  |     33 |    8192 | Even   | rows 2x4x1                        | gather  |           1.192e-7 | 0.170
+Float32  |     33 |    8192 | Even   | rows 2x8x4                        | mask    |           3.129e-7 | 0.170
+Float32  |     33 |    8192 | Even   | rows 2x8x4                        | gather  |           5.215e-8 | 0.170
+Float32  |     33 |    8192 | Even   | matrices 8x4x1                    | mask    |           4.619e-7 | 0.170
+Float32  |     33 |    8192 | Even   | matrices 8x4x1                    | gather  |           2.906e-7 | 0.170
+Float32  |     33 |    8192 | Even   | matrices 8x1x4                    | mask    |           3.129e-7 | 0.170
+Float32  |     33 |    8192 | Even   | matrices 8x1x4                    | gather  |           1.788e-7 | 0.170
+Float32  |     33 |    8192 | Even   | matrices 4x8x1                    | mask    |           4.321e-7 | 0.170
+Float32  |     33 |    8192 | Even   | matrices 4x8x1                    | gather  |           2.980e-7 | 0.170
+Float32  |     33 |    8192 | Recent | auto                              | mask    |           3.204e-7 | 0.188
+Float32  |     33 |    8192 | Recent | auto                              | gather  |           1.416e-7 | 0.188
+Float32  |     33 |    8192 | Recent | rows 1x8x1                        | mask    |           2.831e-7 | 0.188
+Float32  |     33 |    8192 | Recent | rows 1x8x1                        | gather  |           8.196e-8 | 0.188
+Float32  |     33 |    8192 | Recent | rows 2x4x1                        | mask    |           2.533e-7 | 0.188
+Float32  |     33 |    8192 | Recent | rows 2x4x1                        | gather  |           1.192e-7 | 0.188
+Float32  |     33 |    8192 | Recent | rows 2x8x4                        | mask    |           2.533e-7 | 0.188
+Float32  |     33 |    8192 | Recent | rows 2x8x4                        | gather  |           5.215e-8 | 0.188
+Float32  |     33 |    8192 | Recent | matrices 8x4x1                    | mask    |           4.768e-7 | 0.188
+Float32  |     33 |    8192 | Recent | matrices 8x4x1                    | gather  |           2.906e-7 | 0.188
+Float32  |     33 |    8192 | Recent | matrices 8x1x4                    | mask    |           2.831e-7 | 0.188
+Float32  |     33 |    8192 | Recent | matrices 8x1x4                    | gather  |           1.900e-7 | 0.188
+Float32  |     33 |    8192 | Recent | matrices 4x8x1                    | mask    |           4.172e-7 | 0.188
+Float32  |     33 |    8192 | Recent | matrices 4x8x1                    | gather  |           2.533e-7 | 0.188
+Bfloat16 |     64 |       0 | Even   | auto                              | mask    |            0.000e0 | 3.266
+Bfloat16 |     64 |       0 | Even   | auto                              | gather  |           1.562e-2 | 3.266
+Bfloat16 |     64 |       0 | Even   | rows 1x8x1                        | mask    |           1.562e-2 | 3.250
+Bfloat16 |     64 |       0 | Even   | rows 1x8x1                        | gather  |           9.766e-4 | 3.250
+Bfloat16 |     64 |       0 | Even   | rows 2x4x1                        | mask    |           1.562e-2 | 3.250
+Bfloat16 |     64 |       0 | Even   | rows 2x4x1                        | gather  |           9.766e-4 | 3.250
+Bfloat16 |     64 |       0 | Even   | rows 2x8x4                        | mask    |           1.562e-2 | 3.250
+Bfloat16 |     64 |       0 | Even   | rows 2x8x4                        | gather  |           9.766e-4 | 3.250
+Bfloat16 |     64 |       0 | Even   | matrices 8x4x1                    | mask    |           1.562e-2 | 3.250
+Bfloat16 |     64 |       0 | Even   | matrices 8x4x1                    | gather  |           7.812e-3 | 3.250
+Bfloat16 |     64 |       0 | Even   | matrices 8x1x4                    | mask    |           1.562e-2 | 3.250
+Bfloat16 |     64 |       0 | Even   | matrices 8x1x4                    | gather  |           7.812e-3 | 3.250
+Bfloat16 |     64 |       0 | Even   | matrices 4x8x1                    | mask    |           1.562e-2 | 3.250
+Bfloat16 |     64 |       0 | Even   | matrices 4x8x1                    | gather  |           7.812e-3 | 3.250
+Bfloat16 |     64 |       0 | Recent | auto                              | mask    |            0.000e0 | 3.266
+Bfloat16 |     64 |       0 | Recent | auto                              | gather  |           1.562e-2 | 3.266
+Bfloat16 |     64 |       0 | Recent | rows 1x8x1                        | mask    |           1.562e-2 | 3.250
+Bfloat16 |     64 |       0 | Recent | rows 1x8x1                        | gather  |           9.766e-4 | 3.250
+Bfloat16 |     64 |       0 | Recent | rows 2x4x1                        | mask    |           1.562e-2 | 3.250
+Bfloat16 |     64 |       0 | Recent | rows 2x4x1                        | gather  |           9.766e-4 | 3.250
+Bfloat16 |     64 |       0 | Recent | rows 2x8x4                        | mask    |           1.562e-2 | 3.250
+Bfloat16 |     64 |       0 | Recent | rows 2x8x4                        | gather  |           9.766e-4 | 3.250
+Bfloat16 |     64 |       0 | Recent | matrices 8x4x1                    | mask    |           1.562e-2 | 3.250
+Bfloat16 |     64 |       0 | Recent | matrices 8x4x1                    | gather  |           7.812e-3 | 3.250
+Bfloat16 |     64 |       0 | Recent | matrices 8x1x4                    | mask    |           1.562e-2 | 3.250
+Bfloat16 |     64 |       0 | Recent | matrices 8x1x4                    | gather  |           7.812e-3 | 3.250
+Bfloat16 |     64 |       0 | Recent | matrices 4x8x1                    | mask    |           1.562e-2 | 3.250
+Bfloat16 |     64 |       0 | Recent | matrices 4x8x1                    | gather  |           7.812e-3 | 3.250
+Bfloat16 |      1 |    1024 | Even   | auto                              | mask    |           9.766e-4 | 0.175
+Bfloat16 |      1 |    1024 | Even   | auto                              | gather  |           9.766e-4 | 0.175
+Bfloat16 |      1 |    1024 | Even   | rows 1x8x1                        | mask    |           4.768e-7 | 0.175
+Bfloat16 |      1 |    1024 | Even   | rows 1x8x1                        | gather  |           4.768e-7 | 0.175
+Bfloat16 |      1 |    1024 | Even   | rows 2x4x1                        | mask    |           1.907e-6 | 0.175
+Bfloat16 |      1 |    1024 | Even   | rows 2x4x1                        | gather  |           1.907e-6 | 0.175
+Bfloat16 |      1 |    1024 | Even   | rows 2x8x4                        | mask    |           1.907e-6 | 0.175
+Bfloat16 |      1 |    1024 | Even   | rows 2x8x4                        | gather  |           1.907e-6 | 0.175
+Bfloat16 |      1 |    1024 | Even   | matrices 8x4x1                    | mask    |           9.766e-4 | 0.175
+Bfloat16 |      1 |    1024 | Even   | matrices 8x4x1                    | gather  |           9.766e-4 | 0.175
+Bfloat16 |      1 |    1024 | Even   | matrices 8x1x4                    | mask    |           9.766e-4 | 0.175
+Bfloat16 |      1 |    1024 | Even   | matrices 8x1x4                    | gather  |           9.766e-4 | 0.175
+Bfloat16 |      1 |    1024 | Even   | matrices 4x8x1                    | mask    |           9.766e-4 | 0.175
+Bfloat16 |      1 |    1024 | Even   | matrices 4x8x1                    | gather  |           9.766e-4 | 0.175
+Bfloat16 |      1 |    1024 | Recent | auto                              | mask    |           9.766e-4 | 0.175
+Bfloat16 |      1 |    1024 | Recent | auto                              | gather  |           9.766e-4 | 0.175
+Bfloat16 |      1 |    1024 | Recent | rows 1x8x1                        | mask    |           4.768e-7 | 0.175
+Bfloat16 |      1 |    1024 | Recent | rows 1x8x1                        | gather  |           4.768e-7 | 0.175
+Bfloat16 |      1 |    1024 | Recent | rows 2x4x1                        | mask    |           1.907e-6 | 0.175
+Bfloat16 |      1 |    1024 | Recent | rows 2x4x1                        | gather  |           1.907e-6 | 0.175
+Bfloat16 |      1 |    1024 | Recent | rows 2x8x4                        | mask    |           1.907e-6 | 0.175
+Bfloat16 |      1 |    1024 | Recent | rows 2x8x4                        | gather  |           1.907e-6 | 0.175
+Bfloat16 |      1 |    1024 | Recent | matrices 8x4x1                    | mask    |           9.766e-4 | 0.175
+Bfloat16 |      1 |    1024 | Recent | matrices 8x4x1                    | gather  |           9.766e-4 | 0.175
+Bfloat16 |      1 |    1024 | Recent | matrices 8x1x4                    | mask    |           9.766e-4 | 0.175
+Bfloat16 |      1 |    1024 | Recent | matrices 8x1x4                    | gather  |           9.766e-4 | 0.175
+Bfloat16 |      1 |    1024 | Recent | matrices 4x8x1                    | mask    |           9.766e-4 | 0.175
+Bfloat16 |      1 |    1024 | Recent | matrices 4x8x1                    | gather  |           9.766e-4 | 0.175
+Bfloat16 |     96 |    1024 | Even   | auto                              | mask    |            0.000e0 | 0.297
+Bfloat16 |     96 |    1024 | Even   | auto                              | gather  |           2.930e-3 | 0.297
+Bfloat16 |     96 |    1024 | Even   | rows 1x8x1                        | mask    |           2.930e-3 | 0.297
+Bfloat16 |     96 |    1024 | Even   | rows 1x8x1                        | gather  |           4.883e-4 | 0.297
+Bfloat16 |     96 |    1024 | Even   | rows 2x4x1                        | mask    |           2.930e-3 | 0.297
+Bfloat16 |     96 |    1024 | Even   | rows 2x4x1                        | gather  |           4.883e-4 | 0.297
+Bfloat16 |     96 |    1024 | Even   | rows 2x8x4                        | mask    |           2.930e-3 | 0.297
+Bfloat16 |     96 |    1024 | Even   | rows 2x8x4                        | gather  |           4.883e-4 | 0.297
+Bfloat16 |     96 |    1024 | Even   | matrices 8x4x1                    | mask    |           2.930e-3 | 0.297
+Bfloat16 |     96 |    1024 | Even   | matrices 8x4x1                    | gather  |           9.766e-4 | 0.297
+Bfloat16 |     96 |    1024 | Even   | matrices 8x1x4                    | mask    |           2.930e-3 | 0.297
+Bfloat16 |     96 |    1024 | Even   | matrices 8x1x4                    | gather  |           9.766e-4 | 0.297
+Bfloat16 |     96 |    1024 | Even   | matrices 4x8x1                    | mask    |           2.930e-3 | 0.297
+Bfloat16 |     96 |    1024 | Even   | matrices 4x8x1                    | gather  |           9.766e-4 | 0.297
+Bfloat16 |     96 |    1024 | Recent | auto                              | mask    |            0.000e0 | 0.297
+Bfloat16 |     96 |    1024 | Recent | auto                              | gather  |           2.930e-3 | 0.297
+Bfloat16 |     96 |    1024 | Recent | rows 1x8x1                        | mask    |           2.930e-3 | 0.297
+Bfloat16 |     96 |    1024 | Recent | rows 1x8x1                        | gather  |           4.883e-4 | 0.297
+Bfloat16 |     96 |    1024 | Recent | rows 2x4x1                        | mask    |           2.930e-3 | 0.297
+Bfloat16 |     96 |    1024 | Recent | rows 2x4x1                        | gather  |           4.883e-4 | 0.297
+Bfloat16 |     96 |    1024 | Recent | rows 2x8x4                        | mask    |           2.930e-3 | 0.297
+Bfloat16 |     96 |    1024 | Recent | rows 2x8x4                        | gather  |           4.883e-4 | 0.297
+Bfloat16 |     96 |    1024 | Recent | matrices 8x4x1                    | mask    |           2.930e-3 | 0.297
+Bfloat16 |     96 |    1024 | Recent | matrices 8x4x1                    | gather  |           9.766e-4 | 0.297
+Bfloat16 |     96 |    1024 | Recent | matrices 8x1x4                    | mask    |           2.930e-3 | 0.297
+Bfloat16 |     96 |    1024 | Recent | matrices 8x1x4                    | gather  |           9.766e-4 | 0.297
+Bfloat16 |     96 |    1024 | Recent | matrices 4x8x1                    | mask    |           2.930e-3 | 0.297
+Bfloat16 |     96 |    1024 | Recent | matrices 4x8x1                    | gather  |           9.766e-4 | 0.297
+Bfloat16 |     64 |    2048 | Even   | auto                              | mask    |            0.000e0 | 0.214
+Bfloat16 |     64 |    2048 | Even   | auto                              | gather  |           1.953e-3 | 0.214
+Bfloat16 |     64 |    2048 | Even   | rows 1x8x1                        | mask    |           1.953e-3 | 0.215
+Bfloat16 |     64 |    2048 | Even   | rows 1x8x1                        | gather  |           2.441e-4 | 0.215
+Bfloat16 |     64 |    2048 | Even   | rows 2x4x1                        | mask    |           1.953e-3 | 0.215
+Bfloat16 |     64 |    2048 | Even   | rows 2x4x1                        | gather  |           4.883e-4 | 0.215
+Bfloat16 |     64 |    2048 | Even   | rows 2x8x4                        | mask    |           1.953e-3 | 0.215
+Bfloat16 |     64 |    2048 | Even   | rows 2x8x4                        | gather  |           4.883e-4 | 0.215
+Bfloat16 |     64 |    2048 | Even   | matrices 8x4x1                    | mask    |           1.526e-3 | 0.215
+Bfloat16 |     64 |    2048 | Even   | matrices 8x4x1                    | gather  |           9.766e-4 | 0.215
+Bfloat16 |     64 |    2048 | Even   | matrices 8x1x4                    | mask    |           1.953e-3 | 0.215
+Bfloat16 |     64 |    2048 | Even   | matrices 8x1x4                    | gather  |           9.766e-4 | 0.215
+Bfloat16 |     64 |    2048 | Even   | matrices 4x8x1                    | mask    |           1.526e-3 | 0.215
+Bfloat16 |     64 |    2048 | Even   | matrices 4x8x1                    | gather  |           9.766e-4 | 0.215
+Bfloat16 |     64 |    2048 | Recent | auto                              | mask    |            0.000e0 | 0.222
+Bfloat16 |     64 |    2048 | Recent | auto                              | gather  |           1.953e-3 | 0.222
+Bfloat16 |     64 |    2048 | Recent | rows 1x8x1                        | mask    |           1.953e-3 | 0.222
+Bfloat16 |     64 |    2048 | Recent | rows 1x8x1                        | gather  |           4.883e-4 | 0.222
+Bfloat16 |     64 |    2048 | Recent | rows 2x4x1                        | mask    |           1.953e-3 | 0.222
+Bfloat16 |     64 |    2048 | Recent | rows 2x4x1                        | gather  |           4.883e-4 | 0.222
+Bfloat16 |     64 |    2048 | Recent | rows 2x8x4                        | mask    |           1.953e-3 | 0.222
+Bfloat16 |     64 |    2048 | Recent | rows 2x8x4                        | gather  |           4.883e-4 | 0.222
+Bfloat16 |     64 |    2048 | Recent | matrices 8x4x1                    | mask    |           1.953e-3 | 0.222
+Bfloat16 |     64 |    2048 | Recent | matrices 8x4x1                    | gather  |           9.766e-4 | 0.222
+Bfloat16 |     64 |    2048 | Recent | matrices 8x1x4                    | mask    |           1.953e-3 | 0.222
+Bfloat16 |     64 |    2048 | Recent | matrices 8x1x4                    | gather  |           9.766e-4 | 0.222
+Bfloat16 |     64 |    2048 | Recent | matrices 4x8x1                    | mask    |           1.953e-3 | 0.222
+Bfloat16 |     64 |    2048 | Recent | matrices 4x8x1                    | gather  |           9.766e-4 | 0.222
+Bfloat16 |      1 |    4096 | Even   | auto                              | mask    |           4.883e-4 | 0.158
+Bfloat16 |      1 |    4096 | Even   | auto                              | gather  |           4.883e-4 | 0.158
+Bfloat16 |      1 |    4096 | Even   | rows 1x8x1                        | mask    |           4.883e-4 | 0.158
+Bfloat16 |      1 |    4096 | Even   | rows 1x8x1                        | gather  |           1.221e-4 | 0.158
+Bfloat16 |      1 |    4096 | Even   | rows 2x4x1                        | mask    |           4.883e-4 | 0.158
+Bfloat16 |      1 |    4096 | Even   | rows 2x4x1                        | gather  |           1.221e-4 | 0.158
+Bfloat16 |      1 |    4096 | Even   | rows 2x8x4                        | mask    |           4.883e-4 | 0.158
+Bfloat16 |      1 |    4096 | Even   | rows 2x8x4                        | gather  |           1.221e-4 | 0.158
+Bfloat16 |      1 |    4096 | Even   | matrices 8x4x1                    | mask    |           4.883e-4 | 0.158
+Bfloat16 |      1 |    4096 | Even   | matrices 8x4x1                    | gather  |           4.883e-4 | 0.158
+Bfloat16 |      1 |    4096 | Even   | matrices 8x1x4                    | mask    |           4.883e-4 | 0.158
+Bfloat16 |      1 |    4096 | Even   | matrices 8x1x4                    | gather  |           4.883e-4 | 0.158
+Bfloat16 |      1 |    4096 | Even   | matrices 4x8x1                    | mask    |           4.883e-4 | 0.158
+Bfloat16 |      1 |    4096 | Even   | matrices 4x8x1                    | gather  |           4.883e-4 | 0.158
+Bfloat16 |      1 |    4096 | Recent | auto                              | mask    |           9.766e-4 | 0.135
+Bfloat16 |      1 |    4096 | Recent | auto                              | gather  |           4.883e-4 | 0.135
+Bfloat16 |      1 |    4096 | Recent | rows 1x8x1                        | mask    |           9.766e-4 | 0.135
+Bfloat16 |      1 |    4096 | Recent | rows 1x8x1                        | gather  |           5.960e-8 | 0.135
+Bfloat16 |      1 |    4096 | Recent | rows 2x4x1                        | mask    |           9.766e-4 | 0.135
+Bfloat16 |      1 |    4096 | Recent | rows 2x4x1                        | gather  |           2.384e-7 | 0.135
+Bfloat16 |      1 |    4096 | Recent | rows 2x8x4                        | mask    |           9.766e-4 | 0.135
+Bfloat16 |      1 |    4096 | Recent | rows 2x8x4                        | gather  |           2.384e-7 | 0.135
+Bfloat16 |      1 |    4096 | Recent | matrices 8x4x1                    | mask    |           9.766e-4 | 0.135
+Bfloat16 |      1 |    4096 | Recent | matrices 8x4x1                    | gather  |           4.883e-4 | 0.135
+Bfloat16 |      1 |    4096 | Recent | matrices 8x1x4                    | mask    |           9.766e-4 | 0.135
+Bfloat16 |      1 |    4096 | Recent | matrices 8x1x4                    | gather  |           4.883e-4 | 0.135
+Bfloat16 |      1 |    4096 | Recent | matrices 4x8x1                    | mask    |           9.766e-4 | 0.135
+Bfloat16 |      1 |    4096 | Recent | matrices 4x8x1                    | gather  |           4.883e-4 | 0.135
+Bfloat16 |    256 |    4096 | Even   | auto                              | mask    |            0.000e0 | 0.266
+Bfloat16 |    256 |    4096 | Even   | auto                              | gather  |           3.906e-3 | 0.266
+Bfloat16 |    256 |    4096 | Even   | rows 1x8x1                        | mask    |           3.906e-3 | 0.270
+Bfloat16 |    256 |    4096 | Even   | rows 1x8x1                        | gather  |           4.883e-4 | 0.270
+Bfloat16 |    256 |    4096 | Even   | rows 2x4x1                        | mask    |           3.906e-3 | 0.270
+Bfloat16 |    256 |    4096 | Even   | rows 2x4x1                        | gather  |           4.883e-4 | 0.270
+Bfloat16 |    256 |    4096 | Even   | rows 2x8x4                        | mask    |           3.906e-3 | 0.270
+Bfloat16 |    256 |    4096 | Even   | rows 2x8x4                        | gather  |           4.883e-4 | 0.270
+Bfloat16 |    256 |    4096 | Even   | matrices 8x4x1                    | mask    |           3.906e-3 | 0.270
+Bfloat16 |    256 |    4096 | Even   | matrices 8x4x1                    | gather  |           9.766e-4 | 0.270
+Bfloat16 |    256 |    4096 | Even   | matrices 8x1x4                    | mask    |           3.906e-3 | 0.270
+Bfloat16 |    256 |    4096 | Even   | matrices 8x1x4                    | gather  |           9.766e-4 | 0.270
+Bfloat16 |    256 |    4096 | Even   | matrices 4x8x1                    | mask    |           3.906e-3 | 0.270
+Bfloat16 |    256 |    4096 | Even   | matrices 4x8x1                    | gather  |           9.766e-4 | 0.270
+Bfloat16 |    256 |    4096 | Recent | auto                              | mask    |            0.000e0 | 0.212
+Bfloat16 |    256 |    4096 | Recent | auto                              | gather  |           1.953e-3 | 0.212
+Bfloat16 |    256 |    4096 | Recent | rows 1x8x1                        | mask    |           1.953e-3 | 0.212
+Bfloat16 |    256 |    4096 | Recent | rows 1x8x1                        | gather  |           4.883e-4 | 0.212
+Bfloat16 |    256 |    4096 | Recent | rows 2x4x1                        | mask    |           1.953e-3 | 0.212
+Bfloat16 |    256 |    4096 | Recent | rows 2x4x1                        | gather  |           4.883e-4 | 0.212
+Bfloat16 |    256 |    4096 | Recent | rows 2x8x4                        | mask    |           1.953e-3 | 0.212
+Bfloat16 |    256 |    4096 | Recent | rows 2x8x4                        | gather  |           4.883e-4 | 0.212
+Bfloat16 |    256 |    4096 | Recent | matrices 8x4x1                    | mask    |           1.953e-3 | 0.212
+Bfloat16 |    256 |    4096 | Recent | matrices 8x4x1                    | gather  |           9.766e-4 | 0.212
+Bfloat16 |    256 |    4096 | Recent | matrices 8x1x4                    | mask    |           1.953e-3 | 0.212
+Bfloat16 |    256 |    4096 | Recent | matrices 8x1x4                    | gather  |           9.766e-4 | 0.212
+Bfloat16 |    256 |    4096 | Recent | matrices 4x8x1                    | mask    |           1.953e-3 | 0.212
+Bfloat16 |    256 |    4096 | Recent | matrices 4x8x1                    | gather  |           9.766e-4 | 0.212
+Bfloat16 |      1 |   16384 | Even   | auto                              | mask    |           4.883e-4 | 0.119
+Bfloat16 |      1 |   16384 | Even   | auto                              | gather  |           4.883e-4 | 0.119
+Bfloat16 |      1 |   16384 | Even   | rows 1x8x1                        | mask    |           4.883e-4 | 0.119
+Bfloat16 |      1 |   16384 | Even   | rows 1x8x1                        | gather  |           2.980e-8 | 0.119
+Bfloat16 |      1 |   16384 | Even   | rows 2x4x1                        | mask    |           4.883e-4 | 0.119
+Bfloat16 |      1 |   16384 | Even   | rows 2x4x1                        | gather  |           3.052e-5 | 0.119
+Bfloat16 |      1 |   16384 | Even   | rows 2x8x4                        | mask    |           4.883e-4 | 0.119
+Bfloat16 |      1 |   16384 | Even   | rows 2x8x4                        | gather  |           2.441e-4 | 0.119
+Bfloat16 |      1 |   16384 | Even   | matrices 8x4x1                    | mask    |           4.883e-4 | 0.119
+Bfloat16 |      1 |   16384 | Even   | matrices 8x4x1                    | gather  |           4.883e-4 | 0.119
+Bfloat16 |      1 |   16384 | Even   | matrices 8x1x4                    | mask    |           4.883e-4 | 0.119
+Bfloat16 |      1 |   16384 | Even   | matrices 8x1x4                    | gather  |           4.883e-4 | 0.119
+Bfloat16 |      1 |   16384 | Even   | matrices 4x8x1                    | mask    |           4.883e-4 | 0.119
+Bfloat16 |      1 |   16384 | Even   | matrices 4x8x1                    | gather  |           4.883e-4 | 0.119
+Bfloat16 |      1 |   16384 | Recent | auto                              | mask    |           4.883e-4 | 0.127
+Bfloat16 |      1 |   16384 | Recent | auto                              | gather  |           4.883e-4 | 0.127
+Bfloat16 |      1 |   16384 | Recent | rows 1x8x1                        | mask    |           4.883e-4 | 0.127
+Bfloat16 |      1 |   16384 | Recent | rows 1x8x1                        | gather  |           1.907e-6 | 0.127
+Bfloat16 |      1 |   16384 | Recent | rows 2x4x1                        | mask    |           4.883e-4 | 0.127
+Bfloat16 |      1 |   16384 | Recent | rows 2x4x1                        | gather  |           2.441e-4 | 0.127
+Bfloat16 |      1 |   16384 | Recent | rows 2x8x4                        | mask    |           4.883e-4 | 0.127
+Bfloat16 |      1 |   16384 | Recent | rows 2x8x4                        | gather  |           2.441e-4 | 0.127
+Bfloat16 |      1 |   16384 | Recent | matrices 8x4x1                    | mask    |           9.766e-4 | 0.127
+Bfloat16 |      1 |   16384 | Recent | matrices 8x4x1                    | gather  |           9.766e-4 | 0.127
+Bfloat16 |      1 |   16384 | Recent | matrices 8x1x4                    | mask    |           4.883e-4 | 0.127
+Bfloat16 |      1 |   16384 | Recent | matrices 8x1x4                    | gather  |           4.883e-4 | 0.127
+Bfloat16 |      1 |   16384 | Recent | matrices 4x8x1                    | mask    |           9.766e-4 | 0.127
+Bfloat16 |      1 |   16384 | Recent | matrices 4x8x1                    | gather  |           9.766e-4 | 0.127
+Bfloat16 |     33 |    8192 | Even   | auto                              | mask    |           1.465e-3 | 0.170
+Bfloat16 |     33 |    8192 | Even   | auto                              | gather  |           9.766e-4 | 0.170
+Bfloat16 |     33 |    8192 | Even   | rows 1x8x1                        | mask    |           1.465e-3 | 0.170
+Bfloat16 |     33 |    8192 | Even   | rows 1x8x1                        | gather  |           2.441e-4 | 0.170
+Bfloat16 |     33 |    8192 | Even   | rows 2x4x1                        | mask    |           1.465e-3 | 0.170
+Bfloat16 |     33 |    8192 | Even   | rows 2x4x1                        | gather  |           2.441e-4 | 0.170
+Bfloat16 |     33 |    8192 | Even   | rows 2x8x4                        | mask    |           1.465e-3 | 0.170
+Bfloat16 |     33 |    8192 | Even   | rows 2x8x4                        | gather  |           2.441e-4 | 0.170
+Bfloat16 |     33 |    8192 | Even   | matrices 8x4x1                    | mask    |           1.465e-3 | 0.170
+Bfloat16 |     33 |    8192 | Even   | matrices 8x4x1                    | gather  |           9.766e-4 | 0.170
+Bfloat16 |     33 |    8192 | Even   | matrices 8x1x4                    | mask    |           1.465e-3 | 0.170
+Bfloat16 |     33 |    8192 | Even   | matrices 8x1x4                    | gather  |           9.766e-4 | 0.170
+Bfloat16 |     33 |    8192 | Even   | matrices 4x8x1                    | mask    |           1.465e-3 | 0.170
+Bfloat16 |     33 |    8192 | Even   | matrices 4x8x1                    | gather  |           9.766e-4 | 0.170
+Bfloat16 |     33 |    8192 | Recent | auto                              | mask    |           1.465e-3 | 0.188
+Bfloat16 |     33 |    8192 | Recent | auto                              | gather  |           9.766e-4 | 0.188
+Bfloat16 |     33 |    8192 | Recent | rows 1x8x1                        | mask    |           1.465e-3 | 0.188
+Bfloat16 |     33 |    8192 | Recent | rows 1x8x1                        | gather  |           2.441e-4 | 0.188
+Bfloat16 |     33 |    8192 | Recent | rows 2x4x1                        | mask    |           1.465e-3 | 0.188
+Bfloat16 |     33 |    8192 | Recent | rows 2x4x1                        | gather  |           2.441e-4 | 0.188
+Bfloat16 |     33 |    8192 | Recent | rows 2x8x4                        | mask    |           1.465e-3 | 0.188
+Bfloat16 |     33 |    8192 | Recent | rows 2x8x4                        | gather  |           1.221e-4 | 0.188
+Bfloat16 |     33 |    8192 | Recent | matrices 8x4x1                    | mask    |           1.465e-3 | 0.188
+Bfloat16 |     33 |    8192 | Recent | matrices 8x4x1                    | gather  |           9.766e-4 | 0.188
+Bfloat16 |     33 |    8192 | Recent | matrices 8x1x4                    | mask    |           1.465e-3 | 0.188
+Bfloat16 |     33 |    8192 | Recent | matrices 8x1x4                    | gather  |           9.766e-4 | 0.188
+Bfloat16 |     33 |    8192 | Recent | matrices 4x8x1                    | mask    |           1.465e-3 | 0.188
+Bfloat16 |     33 |    8192 | Recent | matrices 4x8x1                    | gather  |           9.766e-4 | 0.188
+# largest difference in float32: 1.669e-6
