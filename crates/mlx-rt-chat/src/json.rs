@@ -34,7 +34,14 @@
 //! Beside `enum` or `const` these keywords hold the values listed: a listed value outside them is
 //! left out, and a schema that leaves none is refused. Beside `$ref`, `anyOf` or `oneOf` they
 //! are refused: they belong in the schema referred to, or in each alternative. Without a `type`
-//! the lengths hold the strings of any value; bounds need the `type` to say `integer`.
+//! the lengths hold a value that is a string; bounds need the `type` to say `integer`.
+//!
+//! A string whose length is held, and a bounded integer, are in another [`State`] after every
+//! token, where a string of any length stays in one: whoever keeps a mask per state keeps one
+//! more for each token inside them.
+//!
+//! A grammar that is not this one goes to the batcher the same way, as a logits hook: see
+//! `docs/structured-output.md` and `examples/grammar` in the repository.
 use std::collections::HashMap;
 
 use serde_json::Value;
@@ -1267,23 +1274,48 @@ fn told_apart(kinds: &Kinds) -> bool {
 
 /// A model's tokens by the bytes they write, for [`Vocabulary::allowed`].
 pub struct Vocabulary {
-    /// The trie of the tokens' bytes: a node's edges are `edges[starts[node]..starts[node + 1]]`
+    all: Tokens,
+    /// The tokens that are not among `plain`
+    rest: Tokens,
+    /// The tokens that write whole characters a string has as they are written (no quote, no
+    /// backslash, no part of a character), those of the fewest characters first: most of a
+    /// vocabulary. Between two characters of a string they are allowed as far as the string has
+    /// room for their characters, which no walk through their bytes is needed to tell.
+    plain: Vec<u32>,
+    /// `plain[..plain_upto[n]]` are those of `n` characters or fewer, up to the longest
+    plain_upto: Vec<u32>,
+    tokens: Vec<Option<Vec<u8>>>,
+}
+
+/// A trie of tokens' bytes.
+struct Tokens {
+    /// A node's edges are `edges[starts[node]..starts[node + 1]]`
     edges: Vec<(u8, u32)>,
     starts: Vec<u32>,
     /// The tokens that end at each node: `ends[ends_at[node]..ends_at[node + 1]]`
     ends: Vec<u32>,
     ends_at: Vec<u32>,
-    tokens: Vec<Option<Vec<u8>>>,
 }
 
-impl Vocabulary {
-    /// `tokens[id]` is what token `id` writes; `None` for a token that writes nothing an answer
-    /// may have (a control token), which is never allowed.
-    pub fn new(tokens: Vec<Option<Vec<u8>>>) -> Vocabulary {
+/// How many characters `bytes` writes inside a string, if they are whole characters written as
+/// they are.
+fn plain_characters(bytes: &[u8]) -> Option<u32> {
+    let (mut a, mut count) = (0u16, 0u32);
+    for &byte in bytes {
+        if matches!(byte, b'"' | b'\\') {
+            return None;
+        }
+        a = in_string(a, byte)?;
+        count += u32::from(a == 0);
+    }
+    (a == 0 && count > 0).then_some(count)
+}
+
+impl Tokens {
+    fn new<'a>(tokens: impl Iterator<Item = (u32, &'a [u8])>) -> Tokens {
         let mut edges: Vec<Vec<(u8, u32)>> = vec![Vec::new()];
         let mut ends: Vec<Vec<u32>> = vec![Vec::new()];
-        for (id, token) in tokens.iter().enumerate() {
-            let Some(bytes) = token.as_ref().filter(|bytes| !bytes.is_empty()) else { continue };
+        for (id, bytes) in tokens {
             let mut node = 0usize;
             for &byte in bytes {
                 node = match edges[node].iter().find(|edge| edge.0 == byte) {
@@ -1297,7 +1329,7 @@ impl Vocabulary {
                     }
                 };
             }
-            ends[node].push(id as u32);
+            ends[node].push(id);
         }
         let flat = |lists: &[Vec<u32>]| -> (Vec<u32>, Vec<u32>) {
             let mut at = Vec::with_capacity(lists.len() + 1);
@@ -1317,7 +1349,45 @@ impl Vocabulary {
             all.extend_from_slice(list);
         }
         starts.push(all.len() as u32);
-        Vocabulary { edges: all, starts, ends, ends_at, tokens }
+        Tokens { edges: all, starts, ends, ends_at }
+    }
+
+    fn edges(&self, node: usize) -> &[(u8, u32)] {
+        &self.edges[self.starts[node] as usize..self.starts[node + 1] as usize]
+    }
+
+    /// The tokens that end at `node`.
+    fn ends(&self, node: usize) -> &[u32] {
+        &self.ends[self.ends_at[node] as usize..self.ends_at[node + 1] as usize]
+    }
+}
+
+impl Vocabulary {
+    /// `tokens[id]` is what token `id` writes; `None` for a token that writes nothing an answer
+    /// may have (a control token), which is never allowed.
+    pub fn new(tokens: Vec<Option<Vec<u8>>>) -> Vocabulary {
+        let written = || {
+            let some = tokens.iter().enumerate().filter_map(|(id, token)| Some((id as u32, token.as_deref()?)));
+            some.filter(|(_, bytes)| !bytes.is_empty())
+        };
+        let mut plain: Vec<(u32, u32)> =
+            written().filter_map(|(id, bytes)| Some((plain_characters(bytes)?, id))).collect();
+        plain.sort_unstable();
+        let longest = plain.last().map_or(0, |(characters, _)| *characters as usize);
+        let mut plain_upto = vec![0u32; longest + 1];
+        for (characters, _) in &plain {
+            plain_upto[*characters as usize] += 1;
+        }
+        for n in 1..plain_upto.len() {
+            plain_upto[n] += plain_upto[n - 1];
+        }
+        Vocabulary {
+            all: Tokens::new(written()),
+            rest: Tokens::new(written().filter(|(_, bytes)| plain_characters(bytes).is_none())),
+            plain: plain.into_iter().map(|(_, id)| id).collect(),
+            plain_upto,
+            tokens,
+        }
     }
 
     /// How many token ids there are.
@@ -1337,18 +1407,35 @@ impl Vocabulary {
     /// Per token id, whether the answer at `state` can go on with it.
     pub fn allowed(&self, grammar: &Grammar, state: &State) -> Vec<bool> {
         let mut allowed = vec![false; self.tokens.len()];
-        self.walk(grammar, 0, state, &mut allowed);
+        let mut tokens = &self.all;
+        if state.depth > 0 {
+            let top = &state.frames[state.depth as usize - 1];
+            // between two characters of a string that is any text: the plain tokens the string
+            // has room for, and what the others' bytes tell
+            if top.kind == STRING && top.node == NONE && top.a & 63 == 0 {
+                let room = match grammar.held(top) {
+                    Some((_, max, count)) => (max - count) as usize,
+                    None => usize::MAX,
+                };
+                let upto = self.plain_upto[room.min(self.plain_upto.len() - 1)] as usize;
+                for &id in &self.plain[..upto] {
+                    allowed[id as usize] = true;
+                }
+                tokens = &self.rest;
+            }
+        }
+        self.walk(tokens, grammar, 0, state, &mut allowed);
         allowed
     }
 
-    fn walk(&self, grammar: &Grammar, node: usize, state: &State, allowed: &mut [bool]) {
+    fn walk(&self, tokens: &Tokens, grammar: &Grammar, node: usize, state: &State, allowed: &mut [bool]) {
         if state.depth > 0 {
             let top = &state.frames[state.depth as usize - 1];
             if let Some((min, max, count)) = grammar.held(top) {
-                return self.walk_held(grammar, node, state, (top.a, count), (min, max), allowed);
+                return self.walk_held(tokens, grammar, node, state, (top.a, count), (min, max), allowed);
             }
         }
-        for &(byte, child) in &self.edges[self.starts[node] as usize..self.starts[node + 1] as usize] {
+        for &(byte, child) in tokens.edges(node) {
             let child = child as usize;
             let next;
             let after = match grammar.step(state, byte) {
@@ -1359,10 +1446,10 @@ impl Vocabulary {
                     &next
                 }
             };
-            for &id in &self.ends[self.ends_at[child] as usize..self.ends_at[child + 1] as usize] {
+            for &id in tokens.ends(child) {
                 allowed[id as usize] = true;
             }
-            self.walk(grammar, child, after, allowed);
+            self.walk(tokens, grammar, child, after, allowed);
         }
     }
 
@@ -1370,8 +1457,10 @@ impl Vocabulary {
     /// was entered, and `(a, count)` what its frame has by now. Most of the tokens are met here,
     /// and each character moves the state: only the frame's two numbers are carried, and the
     /// state is written out where the string ends.
+    #[allow(clippy::too_many_arguments)]
     fn walk_held(
         &self,
+        tokens: &Tokens,
         grammar: &Grammar,
         node: usize,
         state: &State,
@@ -1379,7 +1468,7 @@ impl Vocabulary {
         (min, max): (u32, u32),
         allowed: &mut [bool],
     ) {
-        for &(byte, child) in &self.edges[self.starts[node] as usize..self.starts[node + 1] as usize] {
+        for &(byte, child) in tokens.edges(node) {
             let child = child as usize;
             if byte == b'"' && a & 63 == 0 {
                 if count < min {
@@ -1387,17 +1476,17 @@ impl Vocabulary {
                 }
                 let mut ended = *state;
                 grammar.pop(&mut ended);
-                for &id in &self.ends[self.ends_at[child] as usize..self.ends_at[child + 1] as usize] {
+                for &id in tokens.ends(child) {
                     allowed[id as usize] = true;
                 }
-                self.walk(grammar, child, &ended, allowed);
+                self.walk(tokens, grammar, child, &ended, allowed);
                 continue;
             }
             let Some(next) = in_held(a, byte, count, max) else { continue };
-            for &id in &self.ends[self.ends_at[child] as usize..self.ends_at[child + 1] as usize] {
+            for &id in tokens.ends(child) {
                 allowed[id as usize] = true;
             }
-            self.walk_held(grammar, child, state, next, (min, max), allowed);
+            self.walk_held(tokens, grammar, child, state, next, (min, max), allowed);
         }
     }
 }
