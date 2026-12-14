@@ -25,11 +25,20 @@ fn without_the_cache() {
     memory::set_cache_limit(0).unwrap();
 }
 
+/// The `model_type`s of the architectures compiled in, in the registry's order.
+fn builtin_types() -> Vec<&'static str> {
+    let mut types = vec!["gemma4", "gemma4_text", "qwen3_5", "qwen3_5_text"];
+    if cfg!(feature = "qwen4") {
+        types.extend(["qwen4_exp", "qwen4_moe", "qwen4_moe_text"]);
+    }
+    types
+}
+
 #[test]
 fn builtin_has_every_model_type_of_both() {
     let registry = Registry::builtin();
     let types: Vec<&str> = registry.model_types().collect();
-    assert_eq!(types, ["gemma4", "gemma4_text", "qwen3_5", "qwen3_5_text"]);
+    assert_eq!(types, builtin_types());
     assert_eq!(qwen35::MODEL_TYPES, ["qwen3_5", "qwen3_5_text"]);
     assert_eq!(gemma4::MODEL_TYPES, ["gemma4", "gemma4_text"]);
     assert!(Registry::new().model_types().next().is_none());
@@ -125,7 +134,7 @@ fn a_model_type_without_a_loader() {
     let error = registry.load_checkpoint(checkpoint("llama"), &LoadOptions::default()).err().unwrap().to_string();
     assert_eq!(
         error,
-        "somewhere: no loader for model_type llama (there are loaders for: gemma4, gemma4_text, qwen3_5, qwen3_5_text)"
+        format!("somewhere: no loader for model_type llama (there are loaders for: {})", builtin_types().join(", "))
     );
     let error = registry.load_checkpoint(checkpoint(""), &LoadOptions::default()).err().unwrap().to_string();
     assert_eq!(error, "somewhere: the configuration has no model_type");

@@ -1,6 +1,6 @@
 [package]
 name = "mlx-rt-models"
-description = "Language models on mlx-rt (Qwen3.5, Gemma 4 with its vision tower), one cargo feature each, and a registry by model_type that other crates add architectures to"
+description = "Language models on mlx-rt (Qwen3.5, Gemma 4 with its vision tower, Qwen4), one cargo feature each, and a registry by model_type that other crates add architectures to"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -20,9 +20,12 @@ targets = ["aarch64-apple-darwin"]
 all-features = true
 
 [features]
-default = ["qwen35", "gemma4"]
+default = ["qwen35", "gemma4", "qwen4"]
 # Qwen3.5, the text model (`model_type` qwen3_5, qwen3_5_text)
 qwen35 = []
+# Qwen4, the text model (`model_type` qwen4_moe, qwen4_moe_text, qwen4_exp); its gated delta
+# layers are Qwen3.5's
+qwen4 = ["qwen35"]
 # Gemma 4, the text model and its vision tower (`model_type` gemma4, gemma4_text); PNG and JPEG
 # files for the tower
 gemma4 = ["dep:png", "dep:zune-jpeg"]
@@ -97,3 +100,35 @@ required-features = ["gemma4"]
 name = "gemma4_vision"
 path = "tests/gemma4/vision.rs"
 required-features = ["gemma4"]
+
+# Qwen4 on a small model the tests write themselves, and (ignored unless asked for) on a real
+# checkpoint against the reference's exported outputs
+[[test]]
+name = "qwen4_model"
+path = "tests/qwen4/model.rs"
+required-features = ["qwen4"]
+
+[[test]]
+name = "qwen4_hyper"
+path = "tests/qwen4/hyper.rs"
+required-features = ["qwen4"]
+
+[[test]]
+name = "qwen4_batch"
+path = "tests/qwen4/batch.rs"
+required-features = ["qwen4"]
+
+[[test]]
+name = "qwen4_mtp"
+path = "tests/qwen4/mtp.rs"
+required-features = ["qwen4"]
+
+[[test]]
+name = "qwen4_dflash"
+path = "tests/qwen4/dflash.rs"
+required-features = ["qwen4"]
+
+[[test]]
+name = "qwen4_reference"
+path = "tests/qwen4/reference.rs"
+required-features = ["qwen4"]

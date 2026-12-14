@@ -29,6 +29,7 @@ use serde_json::Value;
 
 use super::conv_step::conv_step;
 pub use super::delta_kernel::Recurrence;
+use crate::profile::mark;
 
 /// The numbers of `config.json` the text model depends on.
 #[derive(Debug, Clone, PartialEq)]
@@ -126,7 +127,7 @@ fn silu(x: &Array) -> Result<Array> {
 ///
 /// One set per model, shared by its layers. Like the arrays it belongs to the thread that made it.
 #[derive(Clone)]
-struct Fused {
+pub(crate) struct Fused {
     /// `silu(x)`
     silu: Compiled,
     /// `silu(gate) * x`: the gated MLP's activation
@@ -138,10 +139,13 @@ struct Fused {
     stay: Compiled,
     /// `x * sigmoid(gate)` for the inputs `x, gate`: the attention's gated output
     gated: Compiled,
+    /// `sigmoid(gate) * x` computed in float32 and brought back to the element type of `gate`:
+    /// the gated norm of a gated delta layer whose output gate is a sigmoid
+    precise_sigmoid: Compiled,
 }
 
 impl Fused {
-    fn new() -> Result<Fused> {
+    pub(crate) fn new() -> Result<Fused> {
         Ok(Fused {
             silu: Compiled::shapeless(|inputs| Ok(vec![silu(&inputs[0])?]))?,
             swiglu: Compiled::shapeless(|inputs| Ok(vec![silu(&inputs[0])?.mul(&inputs[1])?]))?,
@@ -155,6 +159,11 @@ impl Fused {
                 Ok(vec![fade.mul(&a.add(dt_bias)?.logaddexp(zero)?)?.exp()?])
             })?,
             gated: Compiled::shapeless(|inputs| Ok(vec![inputs[0].mul(&inputs[1].sigmoid()?)?]))?,
+            precise_sigmoid: Compiled::shapeless(|inputs| {
+                let (gate, x) = (&inputs[0], &inputs[1]);
+                let dtype = gate.dtype().ok_or_else(|| Error::new("the gate has no usable element type"))?;
+                Ok(vec![gate.astype(Dtype::Float32)?.sigmoid()?.mul(&x.astype(Dtype::Float32)?)?.astype(dtype)?])
+            })?,
         })
     }
 }
@@ -486,15 +495,58 @@ pub struct GatedDelta {
     value_dim: i32,
     kernel: i32,
     eps: f32,
+    /// See [`DeltaDims::kept_apart`]
+    kept_apart: bool,
     /// The eps of the reference's unit-length normalization, in the terms of rms_norm
     norm_eps: f32,
     recurrence: Recurrence,
+    /// The output is gated by `sigmoid(z)`, not `silu(z)`
+    sigmoid_gate: bool,
     fused: Fused,
+}
+
+/// The sizes of a gated delta layer, for the models that have such layers under a configuration
+/// of their own.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct DeltaDims {
+    pub(crate) key_heads: i32,
+    pub(crate) value_heads: i32,
+    pub(crate) key_dim: i32,
+    pub(crate) value_dim: i32,
+    pub(crate) kernel: i32,
+    pub(crate) eps: f32,
+    pub(crate) recurrence: Recurrence,
+    /// Whether the output is gated by `sigmoid(z)` in place of `silu(z)`
+    pub(crate) sigmoid_gate: bool,
+    /// Whether the states after proposed tokens are computed apart from the step's own pass
+    /// ([`GatedDelta::forward_spans`])
+    pub(crate) kept_apart: bool,
 }
 
 impl GatedDelta {
     fn load(params: &Params, config: &Config, fused: &Fused, adapters: &AdapterSet) -> Result<GatedDelta> {
-        if config.delta_value_heads % config.delta_key_heads != 0 {
+        let dims = DeltaDims {
+            key_heads: config.delta_key_heads,
+            value_heads: config.delta_value_heads,
+            key_dim: config.delta_key_dim,
+            value_dim: config.delta_value_dim,
+            kernel: config.conv_kernel,
+            eps: config.norm_eps,
+            recurrence: config.recurrence,
+            sigmoid_gate: false,
+            kept_apart: false,
+        };
+        GatedDelta::load_dims(params, &dims, fused, adapters)
+    }
+
+    /// The layer at `params` with the sizes `config`.
+    pub(crate) fn load_dims(
+        params: &Params,
+        config: &DeltaDims,
+        fused: &Fused,
+        adapters: &AdapterSet,
+    ) -> Result<GatedDelta> {
+        if config.value_heads % config.key_heads != 0 {
             return Err(Error::new("the value heads of a gated delta layer must be a multiple of its key heads"));
         }
         let dt_bias = params.take("dt_bias")?;
@@ -503,9 +555,9 @@ impl GatedDelta {
             .ok_or_else(|| Error::new(format!("{}.dt_bias has no usable element type", params.path())))?;
         // Queries and keys get unit length. rms_norm divides by the root of the mean square, so
         // the root of the dimension is put back, and the scale of the read-out goes into the query.
-        let inv_scale = (config.delta_key_dim as f64).powf(-0.5);
+        let inv_scale = (config.key_dim as f64).powf(-0.5);
         let constant = |value: f64| Array::scalar(value as f32)?.astype(dtype);
-        let scale = |value: f64| Array::full(&[config.delta_key_dim], value as f32)?.astype(dtype);
+        let scale = |value: f64| Array::full(&[config.key_dim], value as f32)?.astype(dtype);
         Ok(GatedDelta {
             in_proj_qkv: adapted(params, "in_proj_qkv", adapters)?,
             in_proj_z: adapted(params, "in_proj_z", adapters)?,
@@ -520,13 +572,15 @@ impl GatedDelta {
             k_scale: scale(inv_scale)?,
             norm_eps: (1e-6 * inv_scale * inv_scale) as f32,
             norm: params.take("norm.weight")?,
-            key_heads: config.delta_key_heads,
-            value_heads: config.delta_value_heads,
-            key_dim: config.delta_key_dim,
-            value_dim: config.delta_value_dim,
-            kernel: config.conv_kernel,
-            eps: config.norm_eps,
+            key_heads: config.key_heads,
+            value_heads: config.value_heads,
+            key_dim: config.key_dim,
+            value_dim: config.value_dim,
+            kernel: config.kernel,
+            eps: config.eps,
             recurrence: config.recurrence,
+            sigmoid_gate: config.sigmoid_gate,
+            kept_apart: config.kept_apart,
             fused: fused.clone(),
         })
     }
@@ -548,10 +602,28 @@ impl GatedDelta {
         kept_at: &[usize],
         rows: &AdapterRows,
     ) -> Result<(Array, Vec<Vec<DeltaState>>)> {
+        self.forward_keeping_apart(x, cache, kept_at, rows, false)
+    }
+
+    /// [`GatedDelta::forward_keeping`]; with `apart`, the states at `kept_at` are for a caller
+    /// that reads at most one of them, once the step's tokens are known (a span with proposed
+    /// tokens): the recurrence runs once over all the positions, and each kept state is a
+    /// recurrence of its own from the memory the call began with, computed only if it is read.
+    fn forward_keeping_apart(
+        &self,
+        x: &Array,
+        cache: &mut DeltaState,
+        kept_at: &[usize],
+        rows: &AdapterRows,
+        apart: bool,
+    ) -> Result<(Array, Vec<Vec<DeltaState>>)> {
         let (batch, length) = (x.shape()[0], x.shape()[1]);
         let projected = self.project(x, rows)?;
-        let (gated, kept) = self.mix(&projected, batch, length, cache, kept_at)?;
-        Ok((self.out_proj.forward(&gated.reshape(&[batch, length, -1])?, rows)?, kept))
+        let (gated, kept) = self.mix(&projected, batch, length, cache, kept_at, apart)?;
+        mark("delta: gated norm", &gated)?;
+        let out = self.out_proj.forward(&gated.reshape(&[batch, length, -1])?, rows)?;
+        mark("delta: out_proj", &out)?;
+        Ok((out, kept))
     }
 
     /// The four input projections of `x`, `[rows, ..., hidden]`: the convolution's input, the
@@ -559,12 +631,15 @@ impl GatedDelta {
     /// adapter of each row of `x`'s first axis: of each sequence, or of each token for flat
     /// tokens.
     fn project(&self, x: &Array, rows: &AdapterRows) -> Result<Projected> {
-        Ok(Projected {
-            qkv: self.in_proj_qkv.forward(x, rows)?,
-            z: self.in_proj_z.forward(x, rows)?,
-            a: self.in_proj_a.forward(x, rows)?,
-            b: self.in_proj_b.forward(x, rows)?,
-        })
+        let qkv = self.in_proj_qkv.forward(x, rows)?;
+        mark("delta: in_proj_qkv", &qkv)?;
+        let z = self.in_proj_z.forward(x, rows)?;
+        mark("delta: in_proj_z", &z)?;
+        let a = self.in_proj_a.forward(x, rows)?;
+        let b = self.in_proj_b.forward(x, rows)?;
+        mark("delta: in_proj_a", &a)?;
+        mark("delta: in_proj_b", &b)?;
+        Ok(Projected { qkv, z, a, b })
     }
 
     /// The layer between its projections, for `batch` sequences of `length` positions each: the
@@ -577,6 +652,7 @@ impl GatedDelta {
         length: i32,
         cache: &mut DeltaState,
         kept_at: &[usize],
+        apart: bool,
     ) -> Result<(Array, Vec<Vec<DeltaState>>)> {
         let Projected { qkv, z, a, b } = projected;
         let z = z.reshape(&[batch, length, self.value_heads, self.value_dim])?;
@@ -587,6 +663,9 @@ impl GatedDelta {
         let channels = 2 * self.key_heads * self.key_dim + self.value_heads * self.value_dim;
         let qkv = qkv.reshape(&[batch, length, channels])?;
         let (q, k, v, stay, step, conv_input) = self.convolve(&qkv, &a, &b, cache)?;
+        for built in [&q, &k, &v, &stay, &step] {
+            mark("delta: convolution, norms", built)?;
+        }
 
         // the recurrence over the positions of this call, from the memory the last call left
         let mut kept = Vec::with_capacity(kept_at.len());
@@ -594,6 +673,31 @@ impl GatedDelta {
         let keep = self.kernel - 1;
         let (read, memory) = match kept_at {
             [] => self.recurrence.run(&q, &k, &v, &stay, &step, cache.memory.as_ref(), None)?,
+            _ if apart => {
+                let conv_input =
+                    conv_input.as_ref().ok_or_else(|| Error::new("a call of one position keeps no state inside it"))?;
+                for end in kept_at.iter().map(|&end| end as i32) {
+                    // the positions before `end` again, from the memory the call began with: the
+                    // same operations on the same values as the first `end` positions of the run
+                    // over all of them
+                    let part = |a: &Array| a.slice_axis(1, 0, end, 1);
+                    let (q, k, v, stay, step) = (part(&q)?, part(&k)?, part(&v)?, part(&stay)?, part(&step)?);
+                    let (_, after) = self.recurrence.run(&q, &k, &v, &stay, &step, cache.memory.as_ref(), None)?;
+                    let conv = conv_input.slice_axis(1, end, end + keep, 1)?.contiguous()?.astype(kept_type)?;
+                    let mut rows = Vec::with_capacity(batch as usize);
+                    for row in 0..batch {
+                        rows.push(match batch {
+                            1 => DeltaState { conv: Some(conv.clone()), memory: Some(after.clone()) },
+                            _ => {
+                                let index = Array::from_i32(&[row], &[1])?;
+                                DeltaState { conv: Some(conv.take(&index, 0)?), memory: Some(after.take(&index, 0)?) }
+                            }
+                        });
+                    }
+                    kept.push(rows);
+                }
+                self.recurrence.run(&q, &k, &v, &stay, &step, cache.memory.as_ref(), None)?
+            }
             _ => {
                 let (mut reads, mut memory, mut from) = (Vec::new(), cache.memory.clone(), 0);
                 for end in kept_at.iter().map(|&end| end as i32).chain(std::iter::once(length)) {
@@ -633,6 +737,7 @@ impl GatedDelta {
                 (concatenate(&reads.iter().collect::<Vec<_>>(), 1)?, memory)
             }
         };
+        mark("delta: recurrence", &read)?;
         cache.memory = Some(memory);
         Ok((self.gate(&read, &z)?, kept))
     }
@@ -699,7 +804,10 @@ impl GatedDelta {
     /// The recurrence's output `read` normalized per head and gated by `z` in float32.
     fn gate(&self, read: &Array, z: &Array) -> Result<Array> {
         let normed = rms_norm(read, Some(&self.norm), self.eps)?;
-        fused(&self.fused.precise_swiglu, &[z, &normed])
+        match self.sigmoid_gate {
+            true => fused(&self.fused.precise_sigmoid, &[z, &normed]),
+            false => fused(&self.fused.precise_swiglu, &[z, &normed]),
+        }
     }
 }
 
@@ -714,7 +822,7 @@ struct Projected {
 impl GatedDelta {
     /// The shapes of what the layer keeps per sequence, for a paged cache: the convolution's last
     /// inputs and the memory, both kept in float32.
-    fn state_shapes(&self) -> Vec<Vec<i32>> {
+    pub(crate) fn state_shapes(&self) -> Vec<Vec<i32>> {
         let channels = 2 * self.key_heads * self.key_dim + self.value_heads * self.value_dim;
         vec![vec![self.kernel - 1, channels], vec![self.value_heads, self.value_dim, self.key_dim]]
     }
@@ -740,6 +848,20 @@ impl GatedDelta {
         if batch.spans().iter().any(|span| span.every) {
             return self.forward_checking(x, batch, cache, layer, adapters);
         }
+        self.forward_spans(x, batch, cache, layer, adapters)
+    }
+
+    /// [`GatedDelta::forward_batch_adapted`] with every span read as a piece of a prompt is: the
+    /// state is kept where the batcher asks for it and nothing is put aside for a settling. What
+    /// a model that does not settle its state calls.
+    pub(crate) fn forward_spans(
+        &self,
+        x: &Array,
+        batch: &Batch,
+        cache: &mut CacheView<'_>,
+        layer: usize,
+        adapters: Option<&BatchAdapters<'_>>,
+    ) -> Result<Array> {
         let hidden = x.shape()[1];
         // the adapters of the sequences of a run: one row per sequence
         let rows_of = |spans: std::ops::Range<i32>| match adapters {
@@ -754,37 +876,41 @@ impl GatedDelta {
         let (mut convs, mut memories) = (Vec::new(), Vec::new());
         // per place the state is kept, per row: the arrays of the state there
         type Kept = Vec<Vec<Vec<Array>>>;
-        let mut run = |x: &Array, rows: std::ops::Range<i32>, length: i32, keep: &[usize]| -> Result<Kept> {
-            let count = rows.end - rows.start;
-            // the convolution's inputs as kept, in float32, which holds the values of the stream's type
-            let adapters_of_rows = rows_of(rows.clone())?;
-            let mut state =
-                DeltaState { conv: Some(conv.range(0, rows.clone())?), memory: Some(memory.range(0, rows)?) };
-            let (out, kept) =
-                self.forward_keeping(&x.reshape(&[count, length, hidden])?, &mut state, keep, &adapters_of_rows)?;
-            outputs.push(out.reshape(&[count * length, hidden])?);
-            // every state comes back with its convolution's inputs in the type they were given in
-            let parts = |state: DeltaState| -> Result<Vec<Array>> {
-                let conv = state.conv.ok_or_else(|| Error::new("no convolution state"))?;
-                Ok(vec![conv, state.memory.ok_or_else(|| Error::new("no memory"))?])
+        let mut run =
+            |x: &Array, rows: std::ops::Range<i32>, length: i32, keep: &[usize], apart: bool| -> Result<Kept> {
+                let count = rows.end - rows.start;
+                // the convolution's inputs as kept, in float32, which holds the values of the stream's type
+                let adapters_of_rows = rows_of(rows.clone())?;
+                let mut state =
+                    DeltaState { conv: Some(conv.range(0, rows.clone())?), memory: Some(memory.range(0, rows)?) };
+                let x = x.reshape(&[count, length, hidden])?;
+                let (out, kept) = self.forward_keeping_apart(&x, &mut state, keep, &adapters_of_rows, apart)?;
+                outputs.push(out.reshape(&[count * length, hidden])?);
+                // every state comes back with its convolution's inputs in the type they were given in
+                let parts = |state: DeltaState| -> Result<Vec<Array>> {
+                    let conv = state.conv.ok_or_else(|| Error::new("no convolution state"))?;
+                    Ok(vec![conv, state.memory.ok_or_else(|| Error::new("no memory"))?])
+                };
+                let [conv, memory]: [Array; 2] = parts(state)?.try_into().map_err(|_| Error::new("no state"))?;
+                convs.push(conv);
+                memories.push(memory);
+                kept.into_iter().map(|rows| rows.into_iter().map(parts).collect()).collect()
             };
-            let [conv, memory]: [Array; 2] = parts(state)?.try_into().map_err(|_| Error::new("no state"))?;
-            convs.push(conv);
-            memories.push(memory);
-            kept.into_iter().map(|rows| rows.into_iter().map(parts).collect()).collect()
-        };
         if decoding > 0 {
-            run(&x.range(0, ..decoding)?, 0..decoding, 1, &[])?;
+            run(&x.range(0, ..decoding)?, 0..decoding, 1, &[], false)?;
         }
         // the other spans, those of one length and the same places to keep the state next to each
         // other as one batch: prompts read together get equal pieces of a step
         let mut i = decoding as usize;
         while i < spans.len() {
-            let (length, keep) = (spans[i].len, &spans[i].keep);
-            let count = spans[i..].iter().take_while(|span| span.len == length && span.keep == *keep).count();
+            // a span with proposed tokens is read on from one of its kept states at most
+            let (length, keep, every) = (spans[i].len, &spans[i].keep, spans[i].every);
+            let alike = |span: &&mlx_rt::serve::Span| span.len == length && span.keep == *keep && span.every == every;
+            let count = spans[i..].iter().take_while(alike).count();
             let start = spans[i].start as i32;
             let (rows, length) = (i as i32..(i + count) as i32, length as i32);
-            let kept = run(&x.range(0, start..start + count as i32 * length)?, rows, length, keep)?;
+            let apart = every && self.kept_apart;
+            let kept = run(&x.range(0, start..start + count as i32 * length)?, rows, length, keep, apart)?;
             for (&after, states) in keep.iter().zip(kept) {
                 for (row, state) in states.into_iter().enumerate() {
                     cache.keep_state(layer, i + row, after, state)?;
@@ -855,7 +981,7 @@ impl GatedDelta {
             let mut state =
                 DeltaState { conv: Some(conv.range(0, slots.clone())?), memory: Some(memory.range(0, slots)?) };
             let part = rows(&projected, from, from + count * length)?;
-            let (out, kept) = self.mix(&part, count, length, &mut state, keep)?;
+            let (out, kept) = self.mix(&part, count, length, &mut state, keep, false)?;
             let conv = state.conv.ok_or_else(|| Error::new("no convolution state"))?;
             let memory = state.memory.ok_or_else(|| Error::new("no memory"))?;
             Ok::<_, Error>((out.reshape(&[count * length, -1])?, conv, memory, kept))

@@ -2,11 +2,13 @@
 //! with its weights read from a checkpoint in MLX's format, its forward pass over the batcher's
 //! paged cache ([`mlx_rt::serve`]), and checks against mlx-lm and mlx-vlm in this crate's tests.
 //!
-//! The architectures, one cargo feature each, both on by default:
+//! The architectures, one cargo feature each, all on by default:
 //!
 //! - [`qwen35`] (feature `qwen35`): Qwen3.5, the text model, with adapters (LoRA, DoRA).
 //! - [`gemma4`] (feature `gemma4`): Gemma 4, the text model with its mixture of experts and its
 //!   vision tower.
+//! - [`qwen4`] (feature `qwen4`, which turns `qwen35` on for its gated delta layers): Qwen4, the
+//!   text model, with its n-gram table read from the checkpoint's files by row.
 //!
 //! An engine that ships some of them compiles only those:
 //!
@@ -20,7 +22,7 @@
 //! `model_type` to a [`Loader`], a function that builds the model of a [`Checkpoint`]: what the
 //! batcher runs ([`AnyModel`]), the vision tower if there is one ([`Vision`]), and the adapters
 //! asked for in the [`LoadOptions`]. [`Registry::builtin`] has the architectures compiled in, by
-//! every `model_type` each reads ([`qwen35::MODEL_TYPES`], [`gemma4::MODEL_TYPES`]);
+//! every `model_type` each reads ([`qwen35::MODEL_TYPES`], [`gemma4::MODEL_TYPES`], [`qwen4::MODEL_TYPES`]);
 //! [`Registry::load`] opens a checkpoint and calls the loader of its `model_type`. Loading
 //! happens on the thread that is to hold the model's arrays, the batcher's [`mlx_rt::Worker`].
 //!
@@ -64,8 +66,11 @@
 //! ```
 #[cfg(feature = "gemma4")]
 pub mod gemma4;
+pub mod profile;
 #[cfg(feature = "qwen35")]
 pub mod qwen35;
+#[cfg(feature = "qwen4")]
+pub mod qwen4;
 mod registry;
 
 pub use registry::{

@@ -8,12 +8,13 @@ the paged cache of mlx-rt's batcher (`mlx_rt::serve`).
 |---|---|---|
 | `qwen35` | Qwen3.5, the text model, with adapters (LoRA, DoRA) | `qwen3_5`, `qwen3_5_text` |
 | `gemma4` | Gemma 4, the text model with its mixture of experts and its vision tower | `gemma4`, `gemma4_text` |
+| `qwen4` | Qwen4, the text model: hyper-connections, gated delta layers, attention over selected blocks, a mixture of experts, and an n-gram table read from the checkpoint's files by row | `qwen4_moe`, `qwen4_moe_text`, `qwen4_exp` |
 
 Status: early.
 
 ## Use
 
-Apple silicon, macOS 14 or later, and what mlx-rt's build needs. Both architectures are on by default;
+Apple silicon, macOS 14 or later, and what mlx-rt's build needs. The architectures are on by default;
 an engine that ships some of them compiles only those:
 
 ```toml
