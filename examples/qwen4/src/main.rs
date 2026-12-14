@@ -6,6 +6,7 @@
 //!       [--steps 64] [--rows 1] [--same] [--mtp] [--draft <directory> [--guesses 7] [--draft-bits 8]]
 //!       [--profile [--detail] | --prefix | --shared] [--restore] [--sorted-from 8]
 //!       [--table-cache-rows 2097152] [--table-records <file>] [--write-table-records <file>]
+//!       [--read-ahead]
 //! ```
 //!
 //! Without `--profile` every chunk and every step is one evaluation, as the batcher runs it, and
@@ -42,6 +43,8 @@
 //! `--write-table-records <file>` writes the n-gram table one record per row into a file (as
 //! large as the table) and ends: `--table-records <file>`, here and in the server, then reads the
 //! rows from it, one read a row instead of three.
+//! `--read-ahead` has the whole prompt's rows of the table read ahead on the table's threads from
+//! the moment the prompt begins, as the server does: without it each chunk reads its own rows first.
 //!
 //! The prompt is the first `--tokens` ids of `--ids`, repeated if they are fewer; without
 //! `--ids`, ids made up from a counter, whose experts and table rows are spread as no text's are.
@@ -427,6 +430,9 @@ fn main() -> Result<()> {
     memory::reset_peak()?;
 
     let start = Instant::now();
+    if args.iter().any(|arg| arg == "--read-ahead") {
+        model.read_ahead(&ids, 0);
+    }
     let mut logits = None;
     let mut chunk_parts = Parts::default();
     let chunks: Vec<&[u32]> = ids.chunks(chunk).collect();

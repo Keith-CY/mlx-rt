@@ -114,6 +114,11 @@ path = "tests/qwen4/hyper.rs"
 required-features = ["qwen4"]
 
 [[test]]
+name = "qwen4_prefill_parts"
+path = "tests/qwen4/prefill_parts.rs"
+required-features = ["qwen4"]
+
+[[test]]
 name = "qwen4_batch"
 path = "tests/qwen4/batch.rs"
 required-features = ["qwen4"]
