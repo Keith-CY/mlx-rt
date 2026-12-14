@@ -68,13 +68,16 @@ impl Text {
     /// `request` is the request's body read with the keys of its objects in their order
     /// ([`Json::parse`]). Its `messages` go through [`image_parts`] and [`template_messages`], then
     /// to the chat template with the request's `tools` and `chat_template_kwargs`
-    /// ([`Text::chat_prompt`]), as mlx-lm's server gives them to it. Where each image goes in the
+    /// ([`Text::chat_prompt`]), as mlx-lm's server gives them to it. A Qwen4 checkpoint has no
+    /// template: its prompt is built by [`crate::qwen4::segments`] ([`Text::chat_tokens`]). Where each image goes in the
     /// prompt is the template's to say: the placeholder it writes for an `image` part.
     pub fn request_prompt(&self, request: &Json) -> Result<(Vec<u32>, Vec<String>), Failure> {
         let messages = request.get("messages").ok_or("`messages` is needed")?;
         let (mut messages, urls) = image_parts(messages)?;
-        template_messages(&mut messages)?;
-        let prompt = self.chat_prompt(&messages, request.get("tools"), request.get("chat_template_kwargs"))?;
-        Ok((self.encode(&prompt)?, urls))
+        // Qwen4's format reads the messages as the request has them
+        if !self.is_qwen4() {
+            template_messages(&mut messages)?;
+        }
+        Ok((self.chat_tokens(&messages, request.get("tools"), request.get("chat_template_kwargs"))?, urls))
     }
 }

@@ -4,6 +4,8 @@ Chat for an inference engine: what goes between a chat request and the model's t
 It knows nothing of the model or of MLX; [mlx-rt](https://crates.io/crates/mlx-rt)'s batcher takes the
 ids it makes and gives back the ids it reads.
 
+- A checkpoint with a `tiktoken.model` in place of a `tokenizer.json` (Qwen4), and Qwen4's chat format, which is
+  built in segments and not by a template (`qwen4`).
 - A checkpoint's `tokenizer.json`, its chat template (`chat_template.jinja` or `tokenizer_config.json`)
   and the ids that end a generation.
 - The chat template rendered as Hugging Face transformers renders it, with
