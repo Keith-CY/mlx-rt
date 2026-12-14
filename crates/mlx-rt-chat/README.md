@@ -16,6 +16,12 @@ ids it makes and gives back the ids it reads.
   `image_url` parts taken out as `data:` URLs.
 - Generated ids to text as they come, holding back half a character and what could still be the start
   of a stop string.
+- Answers held to JSON (`json`): from a JSON Schema, which tokens the answer so far can go on with.
+  It reads `type`, `enum`, `const`, `properties`, `required`, `additionalProperties`, `items`,
+  `minItems`, `maxItems`, `minLength`, `maxLength`, the bounds of an `integer`, `anyOf`/`oneOf` and
+  `$ref`; a keyword that restricts and is not read (`pattern`, `multipleOf`, the bounds of a `number`
+  ...) is refused, not ignored, and `format` holds a string to nothing. What is read and its limits:
+  [docs/structured-output.md](https://github.com/Keith-CY/mlx-rt/blob/main/docs/structured-output.md).
 
 Status: early.
 

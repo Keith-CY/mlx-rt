@@ -1674,7 +1674,8 @@ arguments, and writing files to memory and as `.npz`.
   Sampling runs batched on the worker over the step's logits, one row per sequence with its own
   settings: greedy, temperature, top-k, top-p, min-p, repetition and presence penalties, a seed per
   request; a `LogitsHook` lets an engine mask logits (grammar-constrained output) without the
-  library knowing grammars. The token ids reach the host once per step, which is the step's
+  library knowing grammars ([structured-output.md](structured-output.md) says what a hook is asked
+  and what it must bring; `examples/grammar` is one written with the public items alone). The token ids reach the host once per step, which is the step's
   synchronisation point; the next step's graph is built while the GPU finishes, as mlx-lm's
   generation loop does, except at steps where sequences join or leave. Encoders (vision, audio)
   are run by the engine, as tasks of their own on the same worker or on the Neural Engine
