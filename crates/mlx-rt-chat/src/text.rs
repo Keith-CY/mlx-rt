@@ -6,6 +6,7 @@
 //! `": "` between items, no escaping of non-ASCII or HTML characters, keys in the order given),
 //! and values written as Python's `str` writes them (`True`, `None`, `1e-05`). The keys of the
 //! request's objects keep their order on the way to the template ([`Json`]).
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::Path;
 
@@ -15,7 +16,9 @@ use serde::de::{MapAccess, SeqAccess, Visitor};
 use serde::ser::{SerializeMap, SerializeSeq};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
-use tokenizers::Tokenizer;
+use tokenizers::{DecoderWrapper, Tokenizer};
+
+use crate::tiktoken::Tiktoken;
 
 pub type Failure = Box<dyn std::error::Error + Send + Sync>;
 
@@ -362,6 +365,13 @@ impl Dumps {
     }
 }
 
+/// `json.dumps(value, ensure_ascii=False)`.
+pub(crate) fn dumps(value: &JinjaValue) -> Result<String, JinjaError> {
+    let mut out = String::new();
+    Dumps { ensure_ascii: false, indent: None, sort_keys: false }.write(value, 0, &mut out)?;
+    Ok(out)
+}
+
 /// The `tojson` filter of transformers' chat templates: `json.dumps(x, ensure_ascii=False,
 /// indent=None, sort_keys=False)`, with those three as keyword arguments.
 fn tojson(value: JinjaValue, kwargs: Kwargs) -> Result<JinjaValue, JinjaError> {
@@ -376,9 +386,28 @@ fn tojson(value: JinjaValue, kwargs: Kwargs) -> Result<JinjaValue, JinjaError> {
     Ok(JinjaValue::from_safe_string(out))
 }
 
+/// The tokenizer of a checkpoint, from the file it has.
+enum Tokens {
+    /// `tokenizer.json`
+    Json(Box<Tokenizer>),
+    /// `tiktoken.model`, with the special tokens of `tokenizer_config.json`
+    Tiktoken(Tiktoken),
+}
+
+/// What Qwen4's tokenizer cuts a text with before merging bytes (`tokenization_qwen4.py`), for a
+/// `tokenizer_config.json` that does not give it as `pretokenize_regex`.
+const QWEN4_PATTERN: &str = r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+|\p{N}| ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+";
+
+/// The special tokens of a Qwen4 tokenizer whose text stays in decoded text: the model writes
+/// its reasoning and its tool calls between them.
+const QWEN4_SHOWN: [&str; 6] =
+    ["<think>", "</think>", "<tool_call>", "</tool_call>", "<tool_response>", "</tool_response>"];
+
 /// The tokenizer and chat template of a model.
 pub struct Text {
-    tokenizer: Tokenizer,
+    tokenizer: Tokens,
+    /// Whether the chat format is Qwen4's ([`crate::qwen4`]), which has no template
+    qwen4: bool,
     template: Option<String>,
     bos: Option<String>,
     eos: Option<String>,
@@ -395,6 +424,37 @@ fn token_field(config: &Value, name: &str) -> Option<String> {
     }
 }
 
+/// The tokenizer of a `tiktoken.model`: the special tokens are those `tokenizer_config.json`
+/// names in `added_tokens_decoder`, and `<|reserved_token_{id}|>` for the ids between them up to
+/// 276 after the ranked tokens, as Qwen4's tokenizer has them.
+fn tiktoken_of(path: &Path, config: &Value) -> Result<Tiktoken, Failure> {
+    const RESERVED: u32 = 276;
+    let pattern = config.get("pretokenize_regex").and_then(Value::as_str).unwrap_or(QWEN4_PATTERN);
+    let mut named: Vec<(String, u32, bool)> = Vec::new();
+    if let Some(Value::Object(added)) = config.get("added_tokens_decoder") {
+        for (id, token) in added {
+            let text = match token {
+                Value::String(text) => text.clone(),
+                other => {
+                    other.get("content").and_then(Value::as_str).ok_or("an added token without content")?.to_string()
+                }
+            };
+            let special = token.get("special").and_then(Value::as_bool).unwrap_or(true);
+            let hidden = special && !QWEN4_SHOWN.contains(&text.as_str());
+            named.push((text, id.parse()?, hidden));
+        }
+    }
+    let first = named.iter().map(|(_, id, _)| *id).min();
+    if let Some(first) = first {
+        for id in first..first + RESERVED {
+            if !named.iter().any(|(_, known, _)| *known == id) {
+                named.push((format!("<|reserved_token_{id}|>"), id, true));
+            }
+        }
+    }
+    Tiktoken::from_file(path, pattern, &named)
+}
+
 impl Text {
     /// From a model directory: `tokenizer.json`, `tokenizer_config.json` (its `chat_template`
     /// and special tokens), `chat_template.jinja` if there is one, and the end-of-sequence ids
@@ -406,9 +466,17 @@ impl Text {
                 .and_then(|t| serde_json::from_str(&t).ok())
                 .unwrap_or(Value::Null)
         };
-        let path = dir.join("tokenizer.json");
-        let tokenizer = Tokenizer::from_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         let config = read_json("tokenizer_config.json");
+        let path = dir.join("tokenizer.json");
+        let tiktoken = dir.join("tiktoken.model");
+        let tokenizer = match !path.exists() && tiktoken.exists() {
+            false => {
+                Tokens::Json(Box::new(Tokenizer::from_file(&path).map_err(|e| format!("{}: {e}", path.display()))?))
+            }
+            true => Tokens::Tiktoken(tiktoken_of(&tiktoken, &config)?),
+        };
+        let qwen4 = matches!(tokenizer, Tokens::Tiktoken(_))
+            && config.get("tokenizer_class").and_then(Value::as_str) == Some("Qwen4Tokenizer");
         let template = std::fs::read_to_string(dir.join("chat_template.jinja"))
             .ok()
             .or_else(|| config.get("chat_template").and_then(Value::as_str).map(str::to_string));
@@ -423,26 +491,116 @@ impl Text {
                 _ => {}
             }
         }
-        if let Some(id) = eos.as_deref().and_then(|t| tokenizer.token_to_id(t)) {
+        let eos_id = eos.as_deref().and_then(|token| match &tokenizer {
+            Tokens::Json(tokenizer) => tokenizer.token_to_id(token),
+            Tokens::Tiktoken(tokenizer) => tokenizer.special(token),
+        });
+        if let Some(id) = eos_id {
             stop_ids.push(id);
         }
         stop_ids.sort_unstable();
         stop_ids.dedup();
-        Ok(Text { tokenizer, template, bos, eos, stop_ids })
+        Ok(Text { tokenizer, qwen4, template, bos, eos, stop_ids })
     }
 
+    /// The ids of `text`; a special token written in it is its id.
     pub fn encode(&self, text: &str) -> Result<Vec<u32>, Failure> {
-        Ok(self.tokenizer.encode(text, false)?.get_ids().to_vec())
+        match &self.tokenizer {
+            Tokens::Json(tokenizer) => Ok(tokenizer.encode(text, false)?.get_ids().to_vec()),
+            Tokens::Tiktoken(tokenizer) => tokenizer.encode(text, true),
+        }
+    }
+
+    /// The ids of `text` as data: with a `tiktoken.model`, a special token written in it is the
+    /// characters it is written with (a `tokenizer.json` says itself what it does with them, and
+    /// this is [`Text::encode`]).
+    pub fn encode_plain(&self, text: &str) -> Result<Vec<u32>, Failure> {
+        match &self.tokenizer {
+            Tokens::Json(_) => self.encode(text),
+            Tokens::Tiktoken(tokenizer) => tokenizer.encode(text, false),
+        }
     }
 
     /// The text of `ids`, without special tokens.
     pub fn decode(&self, ids: &[u32]) -> Result<String, Failure> {
-        self.tokenizer.decode(ids, true)
+        match &self.tokenizer {
+            Tokens::Json(tokenizer) => tokenizer.decode(ids, true),
+            Tokens::Tiktoken(tokenizer) => tokenizer.decode(ids, false),
+        }
+    }
+
+    /// What each token writes, by id, for [`crate::json::Vocabulary`]: `None` for a special
+    /// token. A token of a byte-level `tokenizer.json` has its bytes, part of a character or not;
+    /// with another decoder a token has the text it adds after another token, and `None` if that
+    /// is not text by itself.
+    pub fn token_bytes(&self) -> Vec<Option<Vec<u8>>> {
+        match &self.tokenizer {
+            Tokens::Json(tokenizer) => json_token_bytes(tokenizer),
+            Tokens::Tiktoken(tokenizer) => {
+                let (bytes, ranked) = tokenizer.tokens();
+                bytes.iter().enumerate().map(|(id, bytes)| (id < ranked).then(|| bytes.clone())).collect()
+            }
+        }
+    }
+
+    /// The id of the token that ends the model's reasoning, where an answer starts with it
+    /// ([`Text::opens_reasoning`]).
+    pub fn closes_reasoning(&self) -> Option<u32> {
+        match (&self.tokenizer, self.qwen4) {
+            (Tokens::Tiktoken(tokenizer), true) => tokenizer.special("</think>"),
+            _ => None,
+        }
+    }
+
+    /// Whether the chat format is Qwen4's, built by [`crate::qwen4::segments`] and not by a
+    /// template.
+    pub fn is_qwen4(&self) -> bool {
+        self.qwen4
+    }
+
+    /// Whether an answer to `prompt` starts with the model's reasoning: Qwen4's chat format
+    /// ends the prompt with `<think>` then, and the reasoning runs up to `</think>`
+    /// ([`crate::qwen4::Reasoning`] splits it off).
+    pub fn opens_reasoning(&self, prompt: &[u32]) -> bool {
+        match (&self.tokenizer, self.qwen4) {
+            (Tokens::Tiktoken(tokenizer), true) => {
+                prompt.last().is_some_and(|&last| tokenizer.special("<think>") == Some(last))
+            }
+            _ => false,
+        }
+    }
+
+    /// The prompt of a conversation as token ids, up to where the answer starts: the chat
+    /// template's text encoded, or for Qwen4 its segments, each encoded on its own, the control
+    /// tokens being tokens in the scaffolding only. `extra` are the request's
+    /// `chat_template_kwargs`.
+    pub fn chat_tokens(
+        &self,
+        messages: &Json,
+        tools: Option<&Json>,
+        extra: Option<&Json>,
+    ) -> Result<Vec<u32>, Failure> {
+        if !self.qwen4 {
+            return self.encode(&self.chat_prompt(messages, tools, extra)?);
+        }
+        let options = crate::qwen4::Options::from_kwargs(extra)?;
+        let mut ids = Vec::new();
+        for segment in crate::qwen4::segments(messages, tools, &options)? {
+            ids.extend(match segment.special {
+                true => self.encode(&segment.text)?,
+                false => self.encode_plain(&segment.text)?,
+            });
+        }
+        Ok(ids)
     }
 
     /// The prompt of a conversation, with the model's chat template, up to where the answer
     /// starts. `extra` are the request's `chat_template_kwargs` (such as `enable_thinking`).
     pub fn chat_prompt(&self, messages: &Json, tools: Option<&Json>, extra: Option<&Json>) -> Result<String, Failure> {
+        if self.qwen4 {
+            let options = crate::qwen4::Options::from_kwargs(extra)?;
+            return Ok(crate::qwen4::segments(messages, tools, &options)?.into_iter().map(|s| s.text).collect());
+        }
         let template = self.template.as_deref().ok_or("the model has no chat template")?;
         let mut env = Environment::new();
         minijinja_contrib::add_to_environment(&mut env);
@@ -492,6 +650,53 @@ impl Text {
         }
         Ok(env.get_template("chat")?.render(JinjaValue::from_serialize(&context))?)
     }
+}
+
+/// What each token of a `tokenizer.json` writes ([`Text::token_bytes`]).
+fn json_token_bytes(tokenizer: &Tokenizer) -> Vec<Option<Vec<u8>>> {
+    let count = tokenizer.get_vocab_size(true) as u32;
+    let added = tokenizer.get_added_tokens_decoder();
+    let special = |id: u32| added.get(&id).is_some_and(|token| token.special);
+    if matches!(tokenizer.get_decoder(), Some(DecoderWrapper::ByteLevel(_))) {
+        // a byte-level token is written with a character per byte: the byte's own where that
+        // can be printed, and the characters from U+0100 on for the others, in their order
+        let mut byte_of = HashMap::new();
+        let mut moved = 0u32;
+        for byte in 0..=255u8 {
+            let code = match byte {
+                0x21..=0x7e | 0xa1..=0xac | 0xae..=0xff => u32::from(byte),
+                _ => {
+                    moved += 1;
+                    255 + moved
+                }
+            };
+            if let Some(character) = char::from_u32(code) {
+                byte_of.insert(character, byte);
+            }
+        }
+        return (0..count)
+            .map(|id| {
+                let token = tokenizer.id_to_token(id).filter(|token| !token.is_empty() && !special(id))?;
+                // as the decoder has it: a token with any other character is its own text
+                let bytes: Option<Vec<u8>> = token.chars().map(|character| byte_of.get(&character).copied()).collect();
+                Some(bytes.unwrap_or_else(|| token.into_bytes()))
+            })
+            .collect();
+    }
+    // what a token adds after another one: alone, a decoder may drop the space it starts with
+    let before = tokenizer.token_to_id("a").filter(|&a| tokenizer.decode(&[a], true).is_ok_and(|text| text == "a"));
+    (0..count)
+        .map(|id| {
+            if special(id) {
+                return None;
+            }
+            let text = match before {
+                Some(a) => tokenizer.decode(&[a, id], true).ok()?.strip_prefix('a')?.to_string(),
+                None => tokenizer.decode(&[id], true).ok()?,
+            };
+            (!text.is_empty() && !text.contains('\u{fffd}')).then(|| text.into_bytes())
+        })
+        .collect()
 }
 
 /// Text as it is generated: decodes the new tokens (with a few before them, for tokenizers whose
@@ -568,5 +773,54 @@ impl Detokenizer {
         }
         self.read = self.ids.len();
         Ok(std::mem::take(&mut self.buffer))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::str::FromStr;
+
+    use super::*;
+
+    /// Byte-level tokens have their bytes, those that are part of a character too.
+    #[test]
+    fn the_bytes_of_byte_level_tokens() {
+        let text = Text::from_dir(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/tiny-tools"))).unwrap();
+        let tokens = text.token_bytes();
+        for byte in 0..=255u8 {
+            assert_eq!(tokens[byte as usize].as_deref(), Some(&[byte][..]), "token {byte}");
+        }
+        let said = "{\"a\": \"好\"}";
+        let ids = text.encode_plain(said).unwrap();
+        let written: Vec<u8> = ids.iter().flat_map(|&id| tokens[id as usize].clone().unwrap()).collect();
+        assert_eq!(written, said.as_bytes());
+    }
+
+    /// With a decoder that writes a space for a mark at the start of a token, a token has the
+    /// text it adds inside a sequence, its space included, and a special token has none.
+    #[test]
+    fn the_text_of_tokens_that_start_with_a_space() {
+        let tokenizer = Tokenizer::from_str(
+            r#"{"version": "1.0", "truncation": null, "padding": null,
+                "added_tokens": [{"id": 5, "content": "<s>", "single_word": false, "lstrip": false, "rstrip": false,
+                    "normalized": false, "special": true}],
+                "normalizer": null,
+                "pre_tokenizer": {"type": "Metaspace", "replacement": "\u2581", "prepend_scheme": "always", "split": true},
+                "post_processor": null,
+                "decoder": {"type": "Metaspace", "replacement": "\u2581", "prepend_scheme": "always", "split": true},
+                "model": {"type": "WordLevel", "unk_token": "<s>",
+                    "vocab": {"a": 0, "\u25811": 1, "1": 2, "\u2581": 3, "\u2581\"x\"": 4, "<s>": 5}}}"#,
+        )
+        .unwrap();
+        let tokens = json_token_bytes(&tokenizer);
+        let text = |id: usize| tokens[id].as_deref().map(|bytes| std::str::from_utf8(bytes).unwrap());
+        assert_eq!(
+            (0..6).map(text).collect::<Vec<_>>(),
+            [Some("a"), Some(" 1"), Some("1"), Some(" "), Some(" \"x\""), None]
+        );
+        // what the tokens write one by one is what the sequence decodes to
+        let ids = [2u32, 1, 3, 4, 0];
+        let written: String = ids.iter().map(|&id| text(id as usize).unwrap()).collect();
+        assert_eq!(written, tokenizer.decode(&ids, true).unwrap());
     }
 }

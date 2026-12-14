@@ -6,20 +6,26 @@
 //!              [--api-key <key>] [--max-sequences 16] [--block-size 32]
 //!              [--memory-budget <GiB>] [--prefix-cache <GiB>] [--mlx-cache steps]
 //!              [--snapshot-every 16] [--snapshot-cache <GiB>] [--step-ms 300]
-//!              [--alone-step-ms 1000] [--prompt-share even] [--together-ms 20] [--kv-bits 8|4]
+//!              [--step-tokens <n>] [--alone-step-ms 1000] [--alone-step-tokens <n>]
+//!              [--prompt-share even] [--together-ms 20] [--kv-bits 8|4]
 //!              [--kv-group-size 64] [--key-bits 8|4] [--disk-cache <directory>]
 //!              [--disk-cache-limit 16] [--lora-modules <name>=<directory> ...]
 //!              [--prompt-lookup on] [--num-draft-tokens 10] [--prompt-lookup-max 3]
 //!              [--prompt-lookup-min 3] [--draft-step-tokens 32]
-//!              [--speculation adaptive|always]
+//!              [--speculation adaptive|always] [--mtp on|off] [--format-proposals on|off]
+//!              [--draft-model <directory>] [--drafter mtp|dflash2|both] [--draft-floor 0.15]
+//!              [--draft-rest 0.7] [--draft-bits 8|4|0]
+//!              [--table-records <file>] [--table-cache-rows 2097152] [--table-file-cache off]
 //! ```
 //!
 //! The model directory is a checkpoint in MLX's format: `config.json`, the `.safetensors` files,
 //! `tokenizer.json` and `tokenizer_config.json`. Its `model_type` picks the model among the
 //! architectures of `mlx-rt-models` ([`mlx_rt_models::Registry::builtin`]): Qwen3.5
-//! (`mlx-community/Qwen3.5-9B-4bit` and its siblings), or Gemma 4 (`gemma4`, such as
+//! (`mlx-community/Qwen3.5-9B-4bit` and its siblings), Gemma 4 (`gemma4`, such as
 //! `mlx-community/gemma-4-26b-a4b-it-4bit`, with its vision tower; `processor_config.json` says
-//! how images are prepared). `--model` may instead be one `.safetensors` file whose metadata has
+//! how images are prepared), or Qwen4 (`qwen4_moe`, the text model; its directory has a
+//! `tiktoken.model` in place of `tokenizer.json`, and its chat format is built by
+//! [`mlx_rt_chat::qwen4`]). `--model` may instead be one `.safetensors` file whose metadata has
 //! the configuration (the small test models of `crates/mlx-rt-models/tests/qwen35/reference` and
 //! `crates/mlx-rt-models/tests/gemma4/reference`), with `--tokenizer <directory>` for the text
 //! files.
@@ -74,18 +80,53 @@
 //! second model. `--num-draft-tokens` is how many tokens are proposed for a request at a step
 //! (mlx-lm's name; 10 by default, 16 at most), which a request may lower, or set to 0 for none,
 //! with `num_draft_tokens` in its body. `--draft-step-tokens` (32) bounds the proposed tokens of
-//! one step over all requests. `--speculation adaptive` (the default) asks for proposals only
+//! one step over all requests. `--speculation adaptive` (the default, but for a model whose own
+//! head proposes with no prompt lookup beside it: `always` there) asks for proposals only
 //! where they are expected to pay, from the measured cost of steps and the share of each
 //! request's proposed tokens accepted lately, and never so that another request's tokens come
 //! more slowly ([`Speculation::adaptive`]); `always` asks every step for as many as allowed.
 //! A request with an adapter is speculated the same way, its proposed tokens read with its
 //! adapter.
 //!
+//! `--mtp` (Qwen4 checkpoints with a multi-token-prediction head, `mtp.*`), on by default: the
+//! head is loaded with the model, about 0.5 GB more for Qwen4-35B-A3B, and proposes one token
+//! for every step of a request ([`ModelProposer`]): a step whose proposal holds gives two
+//! tokens. With `--prompt-lookup on` as well, a request reads the lookup's tokens where it finds
+//! at least two, and the head's otherwise. `--num-draft-tokens` is 1 by default with the head
+//! alone. `--mtp off` leaves the head in the files; a checkpoint without one, and a model of
+//! another architecture, is served as with `off`.
+//!
+//! `--draft-model <directory>` (Qwen4) is a DFlash2 draft model made for the checkpoint: a small
+//! model of its own files (about 0.8 GB for Qwen4-35B-A3B's) that guesses the next tokens of a
+//! request, 7 at once, from hidden states the model computes anyway; the model checks them in the
+//! request's next step. `--drafter` says what proposes: `mtp` (the default without `--draft-model`)
+//! the checkpoint's head and no draft model, `dflash2` the draft model alone (the head stays in the
+//! files), `both` (the default with `--draft-model`) the draft model, and the head's token where
+//! the draft gives fewer than two. `--num-draft-tokens` is 7 by default with a draft model.
+//! `--draft-floor <0..1>` (0.15) ends a draft's guesses where its own chance that they all hold
+//! falls below it: each guess is a row of the next step, paid for whether it holds or not.
+//! `--draft-rest <tokens>` (0.7 beside the head, 0 for never and with the draft model alone) leaves
+//! a request without drafts for 2 steps, then 4, up to 32, while its drafts hold fewer than that
+//! many guesses beyond the head's token, with one draft between to see: text the draft cannot guess
+//! is then read at the head's rate, and text it can at the draft's.
+//!
+//! Qwen4's n-gram table stays in the checkpoint's files and is read by row. `--table-cache-rows`
+//! is how many rows read last are kept in memory (2097152 by default, about 184 MiB when full; 0
+//! for none). `--table-records <file>` reads the rows from a file that stores the same table one
+//! record per row (`qwen4 --write-table-records` of the examples writes it; it is as
+//! large as the table): a row is then one read instead of three, which shortens the first
+//! requests after a start. `--table-file-cache off` reads the rows without the system's file
+//! cache, so that long prompts do not fill it with the table's pages; rows read again come from
+//! the row cache or from the disk. `GET /v1/stats` has the row cache's use in `table_rows`
+//! (`cached`, `read`, `cache_bytes`).
+//!
 //! `--step-ms` is the time a step that reads prompts aims at (the batcher's
 //! [`ChunkSize::Target`]): what a decoding sequence waits for its next token while prompts are
 //! read beside it. `--alone-step-ms` is the time a step aims at while one request is all there is
 //! and it is reading its prompt ([`BatcherOptions::alone`]): what a request that comes during it
-//! waits before its own prompt is looked at; 0 for `--step-ms` there too. `--prompt-share` is how
+//! waits before its own prompt is looked at; 0 for `--step-ms` there too. `--step-tokens` and
+//! `--alone-step-tokens` give the two a fixed number of tokens instead of a time
+//! ([`ChunkSize::Fixed`]): long steps read a prompt fastest. `--prompt-share` is how
 //! the prompt tokens of a step are shared among the prompts waiting together
 //! ([`BatcherOptions::prompt_share`]): `even` (the default) or `shortest` (the shortest rest
 //! first). `--together-ms` is how close in time prompts submitted together are, to finish together
@@ -129,11 +170,33 @@
 //! `chat_template_kwargs` (for Qwen3.5, `{"enable_thinking": false}`). A prompt of
 //! `/v1/completions` is a string or a list of token ids. A client that goes away ends its request.
 //!
+//! `response_format` holds the answer to JSON, as the OpenAI interface has it: `{"type":
+//! "json_object"}` to any JSON object, `{"type": "json_schema", "json_schema": {"schema": ...}}`
+//! to what the schema accepts ([`mlx_rt_chat::json`] says what of JSON Schema is read; a schema
+//! with a keyword it does not read is answered 400, not served unheld). At every step only the
+//! tokens the answer can go on with are left to pick from, and the end-of-sequence tokens once it
+//! is complete, so the content parses unless `max_tokens` cuts it or it nests deeper than is read.
+//! Reasoning before the answer is
+//! not held; tools are not called by a request that is. Proposed tokens are checked for a held
+//! request as for any other, each against the grammar advanced through those before it, and the
+//! answer is the one it gets with nothing proposed; where the grammar tells what comes (the
+//! one token it leaves; the keys and the punctuation between an answer's values, once two
+//! answers to the same format agreed on them) those tokens are read in one step with the token
+//! before them, with or without speculative decoding. While a held request runs no step is sent
+//! ahead of its tokens; the requests beside it are proposed tokens as without it. `GET
+//! /v1/stats` has the hook's counters in `format`. `--format-proposals off` proposes nothing to
+//! a held request, the hook's own tokens included: every token of its answer is then picked
+//! before the next is read.
+//!
 //! Chat messages go to the model's own template as mlx-lm's server gives them to it (see
 //! `mlx-rt-chat`): system messages, earlier turns, assistant messages with `tool_calls` (their
 //! `arguments` a string of JSON, as the OpenAI interface has them, or an object) and `tool`
 //! messages, and the request's `tools`. What the model answers is sent as it wrote it: a tool
-//! call is text in `content`, in the model's own format.
+//! call is text in `content`, in the model's own format; Qwen4's calls are read out of its
+//! answer into `tool_calls` of the message (in a stream, each call whole in one delta), with
+//! the finish reason `tool_calls` ([`mlx_rt_chat::qwen4::ToolCalls`]). Qwen4's reasoning, which
+//! it writes before its answer unless the request turns it off, is sent apart from the content, as
+//! `reasoning_content` of the message (of the deltas, in a stream), both trimmed at their edges.
 //!
 //! Images, for a model with a vision tower: a chat message's `content` may be a list of parts,
 //! `{"type": "text", "text": ...}` and `{"type": "image_url", "image_url": {"url": ...}}` with a
@@ -144,9 +207,10 @@
 //! each other, and its blocks are named by a hash of its pixels.
 //!
 //! What is not here: loading and unloading adapters while the server runs (the library does it:
-//! [`mlx_rt::lora::AdapterSet`]); the model's tool calls read into `tool_calls` of the response,
-//! `tool_choice` and structured output (`tools` and earlier calls are only shown to the model);
+//! [`mlx_rt::lora::AdapterSet`]); the tool calls of models other than Qwen4 read into `tool_calls` of the
+//! response, `tool_choice` and structured output (`tools` and earlier calls are only shown to the model);
 //! `n` > 1; log probabilities; images by `http` URL or file path; audio and video.
+mod constrain;
 mod models;
 
 use std::io::Write;
@@ -158,15 +222,19 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use mlx_rt::lora::AdapterRef;
 use mlx_rt::serve::{
-    BatchHandle, Batcher, BatcherOptions, DiskTier, Finish, Media, MemoryBudget, PromptLookup, PromptShare,
-    Request as Generate, Sampling, Speculation,
+    BatchHandle, BatchModel, Batcher, BatcherOptions, DiskTier, Finish, Media, MemoryBudget, ModelProposer,
+    PromptLookup, PromptShare, Proposer, Request as Generate, Sampling, Speculation,
 };
 use mlx_rt::{memory, ChunkSize, Error, Owned, Priority, Quantization, Step, Worker};
-use mlx_rt_models::{ImageEncoder, ImageReader, ImageTokens, NamedAdapter, PreparedImage};
+use mlx_rt_models::{qwen4, ImageEncoder, ImageReader, ImageTokens, NamedAdapter, PreparedImage};
 use serde_json::{json, Value};
 use tiny_http::{Header, Method, Request, Response, Server};
 
+use mlx_rt_chat::json::Grammar;
+use mlx_rt_chat::qwen4::{Reasoning, ToolCall, ToolCalls};
 use mlx_rt_chat::{data_url, Detokenizer, Failure, Json, Text};
+
+use constrain::{Constraints, Format};
 
 struct Options {
     model: PathBuf,
@@ -210,8 +278,24 @@ struct Options {
     num_draft_tokens: u32,
     /// Tokens proposed at a step over all requests
     draft_step_tokens: usize,
-    /// Proposals only where they pay ([`Speculation::adaptive`])
-    adaptive: bool,
+    /// Proposals only where they pay ([`Speculation::adaptive`]); `None` for the default: every
+    /// step when the model's own head alone proposes, where they pay otherwise
+    adaptive: Option<bool>,
+    /// The checkpoint's multi-token-prediction head proposes tokens, where it has one
+    mtp: bool,
+    /// `--mtp` was given
+    mtp_given: bool,
+    /// Whether tokens are proposed to the requests held to a `response_format`
+    format_proposals: bool,
+    /// The directory of a DFlash2 draft model, where one proposes
+    draft_model: Option<PathBuf>,
+    /// The chance its guesses hold below which a draft model's guesses end
+    draft_floor: f32,
+    draft_rest: f32,
+    /// The bits a draft model's matrices are packed to at load; as stored without
+    draft_bits: Option<i32>,
+    /// How Qwen4's n-gram table is read
+    table: qwen4::TableOptions,
     /// Adapters to load beside the model: the name requests choose each by, and its directory
     adapters: Vec<(String, PathBuf)>,
 }
@@ -265,10 +349,20 @@ fn options() -> Result<Options, Failure> {
         prompt_lookup: None,
         num_draft_tokens: 0,
         draft_step_tokens: 32,
-        adaptive: true,
+        adaptive: None,
+        mtp: true,
+        mtp_given: false,
+        format_proposals: true,
+        draft_model: None,
+        draft_floor: 0.15,
+        draft_rest: 0.7,
+        draft_bits: Some(8),
+        table: qwen4::TableOptions::default(),
         adapters: Vec::new(),
     };
     let (mut lookup, mut lookup_sizes, mut draft_tokens) = (false, PromptLookup::default(), None);
+    let (mut draft_model, mut drafter): (Option<PathBuf>, Option<String>) = (None, None);
+    let mut rest_given = false;
     let (mut kv_bits, mut key_bits, mut kv_group_size) = (None, None, 64);
     let (mut budget, mut prefix, mut mlx_cache) = (None, None, None);
     let mut args = std::env::args().skip(1).peekable();
@@ -356,6 +450,14 @@ fn options() -> Result<Options, Failure> {
                     max: 2048,
                 });
             }
+            "--step-tokens" => {
+                let tokens: usize = value()?.parse()?;
+                parsed.step = ChunkSize::Fixed(tokens.max(1));
+            }
+            "--alone-step-tokens" => {
+                let tokens: usize = value()?.parse()?;
+                parsed.alone = (tokens > 0).then_some(ChunkSize::Fixed(tokens));
+            }
             "--kv-bits" => match value()?.as_str() {
                 "8" => kv_bits = Some(8),
                 "4" => kv_bits = Some(4),
@@ -386,9 +488,40 @@ fn options() -> Result<Options, Failure> {
             "--num-draft-tokens" => draft_tokens = Some(value()?.parse::<u32>()?),
             "--draft-step-tokens" => parsed.draft_step_tokens = value()?.parse()?,
             "--speculation" => match value()?.as_str() {
-                "adaptive" => parsed.adaptive = true,
-                "always" => parsed.adaptive = false,
+                "adaptive" => parsed.adaptive = Some(true),
+                "always" => parsed.adaptive = Some(false),
                 _ => return Err("--speculation is adaptive or always".into()),
+            },
+            "--table-records" => parsed.table.records = Some(PathBuf::from(value()?)),
+            "--table-cache-rows" => parsed.table.cache_rows = value()?.parse()?,
+            "--table-file-cache" => match value()?.as_str() {
+                "on" => parsed.table.file_cache = true,
+                "off" => parsed.table.file_cache = false,
+                _ => return Err("--table-file-cache is on or off".into()),
+            },
+            "--mtp" => match value()?.as_str() {
+                "on" => (parsed.mtp, parsed.mtp_given) = (true, true),
+                "off" => (parsed.mtp, parsed.mtp_given) = (false, true),
+                _ => return Err("--mtp is on or off".into()),
+            },
+            "--format-proposals" => match value()?.as_str() {
+                "on" => parsed.format_proposals = true,
+                "off" => parsed.format_proposals = false,
+                _ => return Err("--format-proposals is on or off".into()),
+            },
+            "--draft-model" => draft_model = Some(PathBuf::from(value()?)),
+            "--draft-floor" => parsed.draft_floor = value()?.parse()?,
+            "--draft-rest" => (parsed.draft_rest, rest_given) = (value()?.parse()?, true),
+            "--draft-bits" => {
+                parsed.draft_bits = match value()?.parse()? {
+                    0 => None,
+                    bits @ (4 | 8) => Some(bits),
+                    _ => return Err("--draft-bits is 4, 8, or 0 for the matrices as stored".into()),
+                }
+            }
+            "--drafter" => match value()?.as_str() {
+                name @ ("mtp" | "dflash2" | "both") => drafter = Some(name.to_string()),
+                _ => return Err("--drafter is mtp, dflash2 or both".into()),
             },
             "--disk-cache-limit" => {
                 parsed.disk_cache_limit =
@@ -403,12 +536,32 @@ fn options() -> Result<Options, Failure> {
     if key_bits.is_some() && kv_bits.is_none() {
         return Err("--key-bits needs --kv-bits".into());
     }
+    match (drafter.as_deref(), draft_model) {
+        (Some("dflash2"), Some(dir)) => {
+            (parsed.draft_model, parsed.mtp) = (Some(dir), false);
+            // with no head to fall back on, a request is not left without drafts unless asked
+            if !rest_given {
+                parsed.draft_rest = 0.0;
+            }
+        }
+        (Some("both"), Some(dir)) => (parsed.draft_model, parsed.mtp) = (Some(dir), true),
+        (Some("dflash2" | "both"), None) => return Err("--drafter dflash2 and both need --draft-model".into()),
+        // a draft model given with nothing said: beside the head, which a draft that gives few
+        // tokens gives way to
+        (None, Some(dir)) => (parsed.draft_model, parsed.mtp) = (Some(dir), true),
+        // the head, as without the option; a draft model that is given is not loaded
+        _ => {}
+    }
     if lookup {
         if lookup_sizes.min_ngram == 0 || lookup_sizes.min_ngram > lookup_sizes.max_ngram {
             return Err("--prompt-lookup-min is between 1 and --prompt-lookup-max".into());
         }
         parsed.prompt_lookup = Some(lookup_sizes);
         parsed.num_draft_tokens = draft_tokens.unwrap_or(10).min(MAX_DRAFT_TOKENS);
+    } else if parsed.draft_model.is_some() {
+        parsed.num_draft_tokens = draft_tokens.unwrap_or(7).min(MAX_DRAFT_TOKENS);
+    } else if parsed.mtp {
+        parsed.num_draft_tokens = draft_tokens.unwrap_or(1).min(MAX_DRAFT_TOKENS);
     }
     parsed.kv_quantization = kv_bits.map(|bits| Quantization::Affine { group_size: kv_group_size, bits });
     parsed.key_quantization = key_bits.map(|bits| Quantization::Affine { group_size: kv_group_size, bits });
@@ -435,6 +588,8 @@ struct Vision {
 }
 
 struct State {
+    /// The tables a model reads by row, for their row caches' use
+    tables: qwen4::TableUse,
     batcher: BatchHandle,
     block_size: i32,
     text: Text,
@@ -448,6 +603,8 @@ struct State {
     /// Tokens proposed for a request at a step, unless it asks for fewer; 0 without speculation
     num_draft_tokens: u32,
     adapters: Vec<NamedAdapter>,
+    /// The requests whose answers are held to a `response_format`
+    constraints: Constraints,
 }
 
 fn now() -> u64 {
@@ -496,21 +653,54 @@ fn run() -> Result<(), Failure> {
     let worker = Worker::spawn("serve")?;
     let path = options.model.clone();
     let adapter_dirs = options.adapters.clone();
+    let tables = qwen4::TableUse::new();
+    let table = qwen4::TableOptions { watch: Some(tables.clone()), ..options.table.clone() };
+    let qwen4_options = qwen4::Options::new()
+        .mtp(options.mtp)
+        .table(table)
+        .draft(options.draft_model.clone())
+        .draft_floor(options.draft_floor)
+        .draft_rest(options.draft_rest)
+        .draft_bits(options.draft_bits);
     let loaded = worker
         .spawn_task(Priority::Normal, move |cx| {
-            let (served, vision, adapters) = models::load(&path, &adapter_dirs)?;
+            let (served, vision, adapters) = models::load(&path, &adapter_dirs, &qwen4_options)?;
             let vision = vision.map(|vision| Vision { eyes: cx.own(vision.encoder), reader: vision.reader });
-            Ok(Step::Done((cx.own(served), vision, adapters)))
+            let proposes = (served.proposes(), served.drafts());
+            Ok(Step::Done((cx.own(served), vision, adapters, proposes)))
         })
         .wait();
     // the tokenizer's failure first, as when it was read first
     let text = text.join().map_err(|_| "the tokenizer's thread panicked")??;
-    let (model, vision, adapters) = loaded?;
-    let speculation = options.prompt_lookup.clone().map(|lookup| Speculation {
+    let (model, vision, adapters, (proposes, drafts)) = loaded?;
+    match (drafts, &options.draft_model) {
+        (true, _) => eprintln!("mlx-rt-serve: the draft model proposes tokens"),
+        (false, Some(_)) => eprintln!("mlx-rt-serve: --draft-model, and the model takes no draft model"),
+        (false, None) => {}
+    }
+    match (proposes, options.mtp && options.mtp_given) {
+        (true, _) => eprintln!("mlx-rt-serve: the checkpoint's multi-token-prediction head proposes tokens"),
+        (false, true) => eprintln!("mlx-rt-serve: --mtp on, and the checkpoint has no multi-token-prediction head"),
+        (false, false) => {}
+    }
+    let proposer: Option<Box<dyn Proposer>> = match (options.prompt_lookup.clone(), proposes || drafts) {
+        (Some(lookup), true) => Some(Box::new(ModelProposer::with(lookup))),
+        (None, true) => Some(Box::new(ModelProposer::new())),
+        (Some(lookup), false) => Some(Box::new(lookup)),
+        (None, false) => None,
+    };
+    // nothing is proposed without a proposer, whatever the head's default asked for
+    let num_draft_tokens = match proposer.is_some() {
+        true => options.num_draft_tokens,
+        false => 0,
+    };
+    // the model's own head costs a step little and holds most of the time: every step asks it
+    let adaptive = options.adaptive.unwrap_or(!((proposes || drafts) && options.prompt_lookup.is_none()));
+    let speculation = proposer.map(|proposer| Speculation {
+        proposer,
         max_tokens: MAX_DRAFT_TOKENS as usize,
         step_tokens: options.draft_step_tokens,
-        adaptive: options.adaptive,
-        ..Speculation::new(lookup)
+        adaptive,
     });
     let disk = match &options.disk_cache {
         Some(dir) => Some(DiskTier::open(dir, options.disk_cache_limit as u64)?),
@@ -519,10 +709,12 @@ fn run() -> Result<(), Failure> {
     let budget = options.memory_budget.map(MemoryBudget::new);
     // the budget follows the system's memory pressure for as long as the server runs
     let _pressure = budget.as_ref().map(MemoryBudget::watch_system_pressure).transpose()?;
+    let constraints = Constraints::new(options.format_proposals);
     let batcher = Batcher::spawn(
         &worker,
         model,
         BatcherOptions {
+            hook: Some(Box::new(constraints.clone())),
             max_sequences: options.max_sequences,
             block_size: options.block_size,
             budget: budget.clone(),
@@ -552,6 +744,7 @@ fn run() -> Result<(), Failure> {
         return Err(format!("--lora-modules names an adapter {name}, which is the model's name").into());
     }
     let state = Arc::new(State {
+        tables,
         batcher,
         block_size: options.block_size,
         text,
@@ -562,8 +755,9 @@ fn run() -> Result<(), Failure> {
         worker,
         vision,
         disk,
-        num_draft_tokens: options.num_draft_tokens,
+        num_draft_tokens,
         adapters,
+        constraints,
     });
     let server = Server::http((options.host.as_str(), options.port)).map_err(|e| format!("listening: {e}"))?;
     // the port listened on: the one the system picked for `--port 0`
@@ -660,44 +854,69 @@ fn handle(state: &State, mut request: Request) {
         // the batcher's counters as of its last step (not an OpenAI endpoint)
         (Method::Get, "/v1/stats") => {
             let stats = state.batcher.stats();
-            reply(
-                request,
-                200,
-                json!({
-                    "steps": stats.steps, "running": stats.running, "waiting": stats.waiting,
-                    "blocks": stats.blocks, "held_blocks": stats.held, "cached_blocks": stats.cached,
-                    "cached_tokens": stats.cached_tokens, "preempted": stats.preempted,
-                    "pool_bytes": stats.bytes, "block_size": state.block_size,
-                    "snapshots": stats.snapshots, "snapshot_bytes": stats.snapshot_bytes,
-                    "budget_bytes": state.budget.as_ref().map(MemoryBudget::limit),
-                    "budget_held_bytes": state.budget.as_ref().map(MemoryBudget::held),
-                    "mlx_active_bytes": memory::active().ok(), "mlx_cache_bytes": memory::cache().ok(),
-                    // the batcher starts MLX's peak again at every step it measures, and keeps
-                    // the largest
-                    "mlx_peak_bytes": memory::peak().ok().map(|peak| peak.max(stats.mlx_peak)),
-                    "step_bytes": stats.step_bytes, "prompt_token_bytes": stats.prompt_token_bytes,
-                    "decode_step_bytes": stats.decode_step_bytes, "checked_step_bytes": stats.checked_step_bytes,
-                    "prompt_step_bytes": stats.prompt_step_bytes,
-                    "lone_step_bytes": stats.lone_step_bytes, "mlx_cache_limit_bytes": stats.mlx_cache_limit,
-                    "fitted_steps": stats.fitted,
-                    // the adapters loaded beside the weights, and the bytes of their arrays
-                    "adapters": state.adapters.len(),
-                    "adapter_bytes": state.adapters.iter().map(|adapter| adapter.bytes).sum::<usize>(),
-                    // the disk tier (`--disk-cache`): its files; what was sent to it, dropped
-                    // unwritten and read back; what is on its way; the worker's time sending
-                    "disk_files": state.disk.as_ref().map(DiskTier::len),
-                    "disk_bytes": state.disk.as_ref().map(DiskTier::bytes),
-                    "disk_read_bytes": state.disk.as_ref().map(DiskTier::bytes_read),
-                    "spilled_blocks": stats.spilled_blocks, "spilled_snapshots": stats.spilled_snapshots,
-                    "unspilled": stats.unspilled, "restored_blocks": stats.restored_blocks,
-                    "spilling_bytes": stats.spilling_bytes,
-                    "spill_micros": stats.spill_micros, "spill_micros_max": stats.spill_micros_max,
-                    // speculative decoding: the steps of requests that read proposed tokens,
-                    // the tokens proposed and those accepted
-                    "verified": stats.verified, "proposed_tokens": stats.proposed,
-                    "accepted_tokens": stats.accepted,
-                }),
-            )
+            let held = state.constraints.counts();
+            // answers held to a `response_format`: masks built and the time it took, rows
+            // masked, the hook's time in all; of the answers' tokens those the grammar left no
+            // choice of, in how many runs, and the longest; the tokens the hook proposed (the
+            // only one left, one the answers before agreed on), and the proposed tokens the
+            // grammar refused
+            let format = json!({
+                "masks": held.masks.load(Ordering::Relaxed),
+                "mask_micros": held.mask_micros.load(Ordering::Relaxed),
+                "masked_rows": held.rows.load(Ordering::Relaxed),
+                "micros": held.micros.load(Ordering::Relaxed),
+                "tokens": held.tokens.load(Ordering::Relaxed),
+                "forced_tokens": held.forced.load(Ordering::Relaxed),
+                "forced_runs": held.forced_runs.load(Ordering::Relaxed),
+                "forced_longest": held.forced_longest.load(Ordering::Relaxed),
+                "expected_forced": held.expected_forced.load(Ordering::Relaxed),
+                "expected_agreed": held.expected_agreed.load(Ordering::Relaxed),
+                "refused": held.refused.load(Ordering::Relaxed),
+            });
+            let mut counters = json!({
+                "steps": stats.steps, "running": stats.running, "waiting": stats.waiting,
+                "blocks": stats.blocks, "held_blocks": stats.held, "cached_blocks": stats.cached,
+                "cached_tokens": stats.cached_tokens, "preempted": stats.preempted,
+                "pool_bytes": stats.bytes, "block_size": state.block_size,
+                "snapshots": stats.snapshots, "snapshot_bytes": stats.snapshot_bytes,
+                "budget_bytes": state.budget.as_ref().map(MemoryBudget::limit),
+                "budget_held_bytes": state.budget.as_ref().map(MemoryBudget::held),
+                "mlx_active_bytes": memory::active().ok(), "mlx_cache_bytes": memory::cache().ok(),
+                // the batcher starts MLX's peak again at every step it measures, and keeps
+                // the largest
+                "mlx_peak_bytes": memory::peak().ok().map(|peak| peak.max(stats.mlx_peak)),
+                "step_bytes": stats.step_bytes, "prompt_token_bytes": stats.prompt_token_bytes,
+                "decode_step_bytes": stats.decode_step_bytes, "checked_step_bytes": stats.checked_step_bytes,
+                "prompt_step_bytes": stats.prompt_step_bytes,
+                "lone_step_bytes": stats.lone_step_bytes, "mlx_cache_limit_bytes": stats.mlx_cache_limit,
+                "fitted_steps": stats.fitted,
+                // the adapters loaded beside the weights, and the bytes of their arrays
+                // the row caches of a model's tables read by row: rows asked for that were in
+                // them, rows read, and their memory when full
+                "table_rows": table_use(&state.tables),
+                "adapters": state.adapters.len(),
+                "adapter_bytes": state.adapters.iter().map(|adapter| adapter.bytes).sum::<usize>(),
+                // the disk tier (`--disk-cache`): its files; what was sent to it, dropped
+                // unwritten and read back; what is on its way; the worker's time sending
+                "disk_files": state.disk.as_ref().map(DiskTier::len),
+                "disk_bytes": state.disk.as_ref().map(DiskTier::bytes),
+                "disk_read_bytes": state.disk.as_ref().map(DiskTier::bytes_read),
+                "spilled_blocks": stats.spilled_blocks, "spilled_snapshots": stats.spilled_snapshots,
+                "unspilled": stats.unspilled, "restored_blocks": stats.restored_blocks,
+                "spilling_bytes": stats.spilling_bytes,
+                "spill_micros": stats.spill_micros, "spill_micros_max": stats.spill_micros_max,
+                // speculative decoding: the steps of requests that read proposed tokens,
+                // the tokens proposed and those accepted
+                "verified": stats.verified, "proposed_tokens": stats.proposed,
+                "accepted_tokens": stats.accepted,
+            });
+            counters["format"] = format;
+            // the checked steps by how many of their proposed tokens they took, and the time
+            // spent asking for proposals
+            let proposals = state.batcher.proposal_stats();
+            counters["accepted_by"] = json!(proposals.accepted_by);
+            counters["proposing_micros"] = json!(proposals.proposing_micros);
+            reply(request, 200, counters)
         }
         // MLX's peak of active memory starts again from what is active now (not an OpenAI endpoint)
         (Method::Post, "/v1/stats/reset-peak") => match memory::reset_peak() {
@@ -778,6 +997,12 @@ type Placed = Vec<(usize, PreparedImage)>;
 /// A request read and checked, ready to be submitted.
 struct Job {
     chat: bool,
+    /// For a chat request whose answer starts with the model's reasoning or may: whether it
+    /// does; the answer's reasoning then goes in `reasoning_content`, apart from its content
+    reasoning: Option<bool>,
+    /// For a chat request of a model whose calls of tools are read out of its answer: the
+    /// request's `tools`
+    tools: Option<Option<Json>>,
     stream: bool,
     /// The usage on a chunk of its own, after the one with the finish reason
     usage_chunk: bool,
@@ -792,6 +1017,8 @@ struct Job {
     /// The name the request chose its model by, and the adapter if it is one's
     model: String,
     adapter: Option<AdapterRef>,
+    /// What the answer is held to: the request's `response_format`
+    format: Option<Format>,
 }
 
 /// The prompt with each image's placeholder replaced by its soft tokens between the begin and end
@@ -827,8 +1054,13 @@ fn expand_images(
 /// keys of its objects in their order.
 fn prepare(state: &State, body: &Value, text: &str, chat: bool) -> Result<Job, Failure> {
     let mut images = Vec::new();
+    let mut tools = None;
     let prompt = if chat {
-        let (prompt, urls) = state.text.request_prompt(&Json::parse(text)?)?;
+        let request = Json::parse(text)?;
+        if state.text.is_qwen4() {
+            tools = Some(request.get("tools").cloned());
+        }
+        let (prompt, urls) = state.text.request_prompt(&request)?;
         if urls.is_empty() {
             prompt
         } else {
@@ -882,8 +1114,31 @@ fn prepare(state: &State, body: &Value, text: &str, chat: bool) -> Result<Job, F
     };
     let ignore_eos = body.get("ignore_eos").and_then(Value::as_bool).unwrap_or(false);
     let stop_ids = if ignore_eos { Vec::new() } else { state.text.stop_ids.clone() };
+    let reasoning = (chat && state.text.is_qwen4()).then(|| state.text.opens_reasoning(&prompt));
+    // a format is built once for the requests that ask for the same
+    let schema = match body.get("response_format") {
+        None | Some(Value::Null) => None,
+        Some(format) => match format.get("type").and_then(Value::as_str) {
+            Some("text") => None,
+            Some("json_object") => Some(state.constraints.schema("object", || Ok::<_, String>(Grammar::object()))?),
+            Some("json_schema") => {
+                let schema =
+                    format.pointer("/json_schema/schema").ok_or("`response_format.json_schema.schema` is missing")?;
+                let build = || Grammar::from_schema(schema).map_err(|e| format!("`response_format`: {e}"));
+                Some(state.constraints.schema(&format!("schema {schema}"), build)?)
+            }
+            _ => return Err("`response_format.type` is `text`, `json_object` or `json_schema`".into()),
+        },
+    };
+    let format = schema.map(|schema| Format {
+        schema,
+        after: state.text.closes_reasoning().filter(|_| reasoning == Some(true)),
+        stops: stop_ids.clone(),
+    });
     Ok(Job {
         chat,
+        reasoning,
+        tools,
         stream: body.get("stream").and_then(Value::as_bool).unwrap_or(false),
         usage_chunk: body.pointer("/stream_options/include_usage").and_then(Value::as_bool).unwrap_or(false),
         prompt,
@@ -898,6 +1153,7 @@ fn prepare(state: &State, body: &Value, text: &str, chat: bool) -> Result<Job, F
             .map_or(state.num_draft_tokens, |n| (n as u32).min(state.num_draft_tokens)),
         model: state.name.clone(),
         adapter: None,
+        format,
     })
 }
 
@@ -910,15 +1166,58 @@ fn usage(prompt: usize, completion: usize, cached: usize) -> Value {
     })
 }
 
+/// The use of the row caches of a model's tables: rows asked for that were in them, rows read,
+/// and their memory when full.
+fn table_use(tables: &qwen4::TableUse) -> Value {
+    let used = tables.get();
+    json!({
+        "cached": used.iter().map(|used| used.hits).sum::<u64>(),
+        "read": used.iter().map(|used| used.misses).sum::<u64>(),
+        "cache_bytes": used.iter().map(|used| used.bytes).sum::<usize>(),
+    })
+}
+
 /// One piece of output in the shape of the endpoint: a chunk when streaming, the whole answer
 /// otherwise.
-fn shaped(job: &Job, id: &str, piece: &str, finish: Option<&str>, usage: Option<Value>, stream: bool) -> Value {
+fn shaped(
+    job: &Job,
+    id: &str,
+    (reasoning, piece): (&str, &str),
+    calls: &[(usize, ToolCall)],
+    finish: Option<&str>,
+    usage: Option<Value>,
+    stream: bool,
+) -> Value {
     let created = now();
-    let choice = match (job.chat, stream) {
-        (true, true) => json!({"index": 0, "delta": {"role": "assistant", "content": piece}, "finish_reason": finish}),
-        (true, false) => {
-            json!({"index": 0, "message": {"role": "assistant", "content": piece}, "finish_reason": finish})
+    let mut said = json!({"role": "assistant", "content": piece});
+    if !reasoning.is_empty() {
+        said["reasoning_content"] = json!(reasoning);
+    }
+    if !calls.is_empty() {
+        // as the OpenAI interface has them: whole in a message, and in a stream each call whole
+        // in one delta, with its index among the answer's calls
+        let calls: Vec<Value> = calls
+            .iter()
+            .map(|(index, call)| {
+                let mut value = json!({
+                    "id": format!("call_{id}_{index}"),
+                    "type": "function",
+                    "function": {"name": call.name, "arguments": call.arguments},
+                });
+                if stream {
+                    value["index"] = json!(index);
+                }
+                value
+            })
+            .collect();
+        said["tool_calls"] = json!(calls);
+        if !stream && piece.is_empty() {
+            said["content"] = Value::Null;
         }
+    }
+    let choice = match (job.chat, stream) {
+        (true, true) => json!({"index": 0, "delta": said, "finish_reason": finish}),
+        (true, false) => json!({"index": 0, "message": said, "finish_reason": finish}),
         (false, _) => json!({"index": 0, "text": piece, "finish_reason": finish, "logprobs": null}),
     };
     let object = match (job.chat, stream) {
@@ -972,7 +1271,9 @@ fn generate(state: &State, request: Request, mut job: Job) {
             }
         }
     }
-    let mut generation = match state.batcher.submit(submit) {
+    let submitted = state.constraints.submit(&state.batcher, submit, job.format.take(), || state.text.token_bytes());
+    // the answer is held to its format until this function returns
+    let (mut generation, mut hold) = match submitted {
         Ok(g) => g,
         Err(e) => {
             failed(endpoint, "503", &job.model, &e.to_string());
@@ -983,19 +1284,56 @@ fn generate(state: &State, request: Request, mut job: Job) {
     let id = format!("{}-{}", if job.chat { "chatcmpl" } else { "cmpl" }, generation.id());
     let mut detok = Detokenizer::new(job.stops.clone());
     let mut completion = 0usize;
+    // the answer's reasoning apart from its content, where the model writes one
+    let mut split = job.reasoning.map(Reasoning::new);
+    // the calls of tools the model writes in its content, apart from the content
+    let mut tools = job.tools.take().map(|tools| ToolCalls::new(tools.as_ref()));
+    let mut called = 0usize;
+    let mut cut = move |piece: String, last: bool| -> (String, String, Vec<(usize, ToolCall)>) {
+        let (mut reasoning, mut content) = match split.as_mut() {
+            Some(split) => split.push(&piece),
+            None => (String::new(), piece),
+        };
+        if let (Some(split), true) = (split.as_mut(), last) {
+            let rest = split.finish();
+            reasoning.push_str(&rest.0);
+            content.push_str(&rest.1);
+        }
+        let Some(tools) = tools.as_mut() else { return (reasoning, content, Vec::new()) };
+        let (mut text, mut calls) = tools.push(&content);
+        if last {
+            let rest = tools.finish();
+            text.push_str(&rest.0);
+            calls.extend(rest.1);
+        }
+        let calls: Vec<(usize, ToolCall)> = calls.into_iter().enumerate().map(|(i, call)| (called + i, call)).collect();
+        called += calls.len();
+        (reasoning, text, calls)
+    };
 
+    // an answer held to a format, ended by the server where nothing can follow it
+    let mut ended = false;
     if !job.stream {
-        let mut out = String::new();
+        let (mut thought, mut out, mut calls) = (String::new(), String::new(), Vec::new());
+        let mut add = |(reasoning, content, called): (String, String, Vec<(usize, ToolCall)>)| {
+            thought.push_str(&reasoning);
+            out.push_str(&content);
+            calls.extend(called);
+        };
         let mut failure = None;
         for token in generation.by_ref() {
             match token {
                 Ok(token) => {
+                    if hold.as_mut().is_some_and(|hold| hold.ended_before(token)) {
+                        ended = true;
+                        break;
+                    }
                     completion += 1;
                     if job.stop_ids.contains(&token) {
                         continue;
                     }
                     match detok.push(&state.text, token) {
-                        Ok(piece) => out.push_str(&piece),
+                        Ok(piece) => add(cut(piece, false)),
                         Err(e) => failure = Some(e.to_string()),
                     }
                     if detok.stopped || failure.is_some() {
@@ -1013,10 +1351,13 @@ fn generate(state: &State, request: Request, mut job: Job) {
             let _ = request.respond(json_response(500, &error_body(&message, "server_error")));
             return;
         }
-        out.push_str(&detok.finish(&state.text).unwrap_or_default());
-        let finish = if detok.stopped || generation.finish() == Some(&Finish::Stop) { "stop" } else { "length" };
+        add(cut(detok.finish(&state.text).unwrap_or_default(), true));
+        let finish =
+            if ended || detok.stopped || generation.finish() == Some(&Finish::Stop) { "stop" } else { "length" };
+        let finish = if finish == "stop" && !calls.is_empty() { "tool_calls" } else { finish };
         let cached = generation.cached().unwrap_or(0);
-        let body = shaped(&job, &id, &out, Some(finish), Some(usage(prompt_tokens, completion, cached)), false);
+        let usage = usage(prompt_tokens, completion, cached);
+        let body = shaped(&job, &id, (&thought, &out), &calls, Some(finish), Some(usage), false);
         let _ = request.respond(json_response(200, &body));
         return;
     }
@@ -1033,13 +1374,18 @@ fn generate(state: &State, request: Request, mut job: Job) {
         writer.write_all(&framed).and_then(|_| writer.flush()).is_ok()
     };
     let mut send = |value: &Value| -> bool { chunk(format!("data: {value}\n\n").as_bytes()) };
-    if job.chat && !send(&shaped(&job, &id, "", None, None, true)) {
+    if job.chat && !send(&shaped(&job, &id, ("", ""), &[], None, None, true)) {
         return;
     }
     let mut failure = None;
+    let mut any_calls = false;
     for token in generation.by_ref() {
         match token {
             Ok(token) => {
+                if hold.as_mut().is_some_and(|hold| hold.ended_before(token)) {
+                    ended = true;
+                    break;
+                }
                 completion += 1;
                 if job.stop_ids.contains(&token) {
                     continue;
@@ -1052,7 +1398,9 @@ fn generate(state: &State, request: Request, mut job: Job) {
                     }
                 };
                 // a chunk per token, even an empty one, so that clients count tokens as they come
-                if !send(&shaped(&job, &id, &piece, None, None, true)) {
+                let (reasoning, piece, calls) = cut(piece, false);
+                any_calls |= !calls.is_empty();
+                if !send(&shaped(&job, &id, (&reasoning, &piece), &calls, None, None, true)) {
                     return; // the generation is dropped: the batcher cancels it
                 }
                 if detok.stopped {
@@ -1072,17 +1420,20 @@ fn generate(state: &State, request: Request, mut job: Job) {
         }
         return;
     }
-    let rest = detok.finish(&state.text).unwrap_or_default();
-    let finish = if detok.stopped || generation.finish() == Some(&Finish::Stop) { "stop" } else { "length" };
+    let (reasoning, rest, calls) = cut(detok.finish(&state.text).unwrap_or_default(), true);
+    any_calls |= !calls.is_empty();
+    let rest = (reasoning.as_str(), rest.as_str());
+    let finish = if ended || detok.stopped || generation.finish() == Some(&Finish::Stop) { "stop" } else { "length" };
+    let finish = if finish == "stop" && any_calls { "tool_calls" } else { finish };
     let cached = generation.cached().unwrap_or(0);
     let usage = usage(prompt_tokens, completion, cached);
     let sent = if job.usage_chunk {
         // as the OpenAI interface has it with `include_usage`: the usage alone, with no choices
-        let mut alone = shaped(&job, &id, "", None, Some(usage), true);
+        let mut alone = shaped(&job, &id, ("", ""), &[], None, Some(usage), true);
         alone["choices"] = json!([]);
-        send(&shaped(&job, &id, &rest, Some(finish), None, true)) && send(&alone)
+        send(&shaped(&job, &id, rest, &calls, Some(finish), None, true)) && send(&alone)
     } else {
-        send(&shaped(&job, &id, &rest, Some(finish), Some(usage), true))
+        send(&shaped(&job, &id, rest, &calls, Some(finish), Some(usage), true))
     };
     if sent && chunk(b"data: [DONE]\n\n") {
         // the last chunk: an empty one

@@ -1,0 +1,86 @@
+167.5 MiB in all, 160003584 rows
+4437.0 MiB in all, 160003584 rows
+== 1024 tokens: before, 16 readers
+layout | mode | readers | row cache | tokens | rows | pages | in cache before | first read | rows/s | us/page read | cache grew | read again
+three | cached | 16 |        0 |  1024 |  16384 |  45791 |   0.9 % |   275.158 ms |    59544 |     6.1 |    708.8 MiB |    32.894 ms
+three | cached | 16 |        0 |  1024 |  16384 |  45701 |  14.0 % |   241.727 ms |    67779 |     6.2 |    614.0 MiB |    32.928 ms
+== 1024 tokens: before, 32 readers
+layout | mode | readers | row cache | tokens | rows | pages | in cache before | first read | rows/s | us/page read | cache grew | read again
+three | cached | 32 |        0 |  1024 |  16384 |  45950 |  25.1 % |   147.853 ms |   110813 |     4.3 |    537.5 MiB |    33.538 ms
+three | cached | 32 |        0 |  1024 |  16384 |  45790 |  33.1 % |   130.797 ms |   125263 |     4.3 |    478.4 MiB |    34.695 ms
+== 1024 tokens: after, 16 readers
+layout | mode | readers | row cache | tokens | rows | pages | in cache before | first read | rows/s | us/page read | cache grew | read again
+three | cached | 16 |        0 |  1024 |  16384 |  45827 |  41.2 % |   168.819 ms |    97051 |     6.3 |    420.9 MiB |    36.977 ms
+three | cached | 16 |        0 |  1024 |  16384 |  45600 |  46.6 % |   153.639 ms |   106640 |     6.3 |    380.1 MiB |    36.032 ms
+== 1024 tokens: after, 32 readers
+layout | mode | readers | row cache | tokens | rows | pages | in cache before | first read | rows/s | us/page read | cache grew | read again
+three | cached | 32 |        0 |  1024 |  16384 |  45782 |  52.1 % |    92.719 ms |   176707 |     4.2 |    342.7 MiB |    36.810 ms
+three | cached | 32 |        0 |  1024 |  16384 |  45824 |  56.6 % |    88.156 ms |   185852 |     4.4 |    310.6 MiB |    36.620 ms
+== 1024 tokens: after, 32 readers, shared at once, row cache
+layout | mode | readers | row cache | tokens | rows | pages | in cache before | first read | rows/s | us/page read | cache grew | read again
+three | cached | 32 |  2097152 |  1024 |  16384 |  45766 |  59.5 % |    86.419 ms |   189589 |     4.7 |    289.4 MiB |     0.359 ms
+three | cached | 32 |  2097152 |  1024 |  16384 |  45893 |  62.1 % |    77.828 ms |   210515 |     4.5 |    271.4 MiB |     0.362 ms
+== 1024 tokens: records, 16 readers
+layout | mode | readers | row cache | tokens | rows | pages | in cache before | first read | rows/s | us/page read | cache grew | read again
+records | cached | 16 |        0 |  1024 |  16384 |  16255 |   0.6 % |    94.775 ms |   172873 |     5.9 |    252.5 MiB |    12.852 ms
+records | cached | 16 |        0 |  1024 |  16384 |  16275 |   2.5 % |    92.741 ms |   176664 |     5.8 |    247.9 MiB |    13.043 ms
+== 1024 tokens: records, 32 readers, shared at once, row cache
+layout | mode | readers | row cache | tokens | rows | pages | in cache before | first read | rows/s | us/page read | cache grew | read again
+records | cached | 32 |  2097152 |  1024 |  16384 |  16292 |   4.7 % |    71.517 ms |   229092 |     4.6 |    242.6 MiB |     0.350 ms
+records | cached | 32 |  2097152 |  1024 |  16384 |  16281 |   6.6 % |    65.672 ms |   249483 |     4.3 |    237.5 MiB |     0.348 ms
+== 4096 tokens: before, 16 readers
+layout | mode | readers | row cache | tokens | rows | pages | in cache before | first read | rows/s | us/page read | cache grew | read again
+three | cached | 16 |        0 |  4096 |  65536 | 151111 |  47.2 % |   622.690 ms |   105247 |     7.8 |   1246.0 MiB |   123.105 ms
+three | cached | 16 |        0 |  4096 |  65536 | 151299 |  61.7 % |   427.799 ms |   153193 |     7.4 |    905.6 MiB |   120.720 ms
+== 4096 tokens: before, 32 readers
+layout | mode | readers | row cache | tokens | rows | pages | in cache before | first read | rows/s | us/page read | cache grew | read again
+three | cached | 32 |        0 |  4096 |  65536 | 151374 |  69.6 % |   222.495 ms |   294551 |     4.8 |    718.8 MiB |   124.879 ms
+three | cached | 32 |        0 |  4096 |  65536 | 151064 |  74.5 % |   187.936 ms |   348715 |     4.9 |    602.2 MiB |   124.405 ms
+== 4096 tokens: after, 16 readers
+layout | mode | readers | row cache | tokens | rows | pages | in cache before | first read | rows/s | us/page read | cache grew | read again
+three | cached | 16 |        0 |  4096 |  65536 | 151224 |  78.0 % |   219.571 ms |   298473 |     6.6 |    521.0 MiB |    76.370 ms
+three | cached | 16 |        0 |  4096 |  65536 | 151425 |  80.3 % |   199.719 ms |   328141 |     6.7 |    465.5 MiB |    76.526 ms
+== 4096 tokens: after, 32 readers
+layout | mode | readers | row cache | tokens | rows | pages | in cache before | first read | rows/s | us/page read | cache grew | read again
+three | cached | 32 |        0 |  4096 |  65536 | 151088 |  82.5 % |   151.707 ms |   431990 |     5.7 |    414.1 MiB |    76.801 ms
+three | cached | 32 |        0 |  4096 |  65536 | 151112 |  84.2 % |   144.057 ms |   454930 |     6.1 |    372.0 MiB |    76.809 ms
+== 4096 tokens: after, 32 readers, shared at once, row cache
+layout | mode | readers | row cache | tokens | rows | pages | in cache before | first read | rows/s | us/page read | cache grew | read again
+three | cached | 32 |  2097152 |  4096 |  65536 | 151004 |  74.3 % |   194.419 ms |   337087 |     5.0 |    607.4 MiB |     1.348 ms
+three | cached | 32 |  2097152 |  4096 |  65536 | 151003 |  81.5 % |   157.313 ms |   416595 |     5.6 |    435.6 MiB |     1.436 ms
+== 4096 tokens: records, 16 readers
+layout | mode | readers | row cache | tokens | rows | pages | in cache before | first read | rows/s | us/page read | cache grew | read again
+records | cached | 16 |        0 |  4096 |  65536 |  63026 |   0.0 % |   353.794 ms |   185238 |     5.6 |    984.8 MiB |    51.739 ms
+records | cached | 16 |        0 |  4096 |  65536 |  63101 |   8.2 % |   326.672 ms |   200617 |     5.6 |    905.3 MiB |    51.398 ms
+== 4096 tokens: records, 32 readers, shared at once, row cache
+layout | mode | readers | row cache | tokens | rows | pages | in cache before | first read | rows/s | us/page read | cache grew | read again
+records | cached | 32 |  2097152 |  4096 |  65536 |  63230 |  15.4 % |   228.634 ms |   286641 |     4.3 |    836.1 MiB |     1.323 ms
+records | cached | 32 |  2097152 |  4096 |  65536 |  63099 |  22.2 % |   205.042 ms |   319622 |     4.2 |    766.8 MiB |     1.295 ms
+== 16384 tokens: before, 16 readers
+layout | mode | readers | row cache | tokens | rows | pages | in cache before | first read | rows/s | us/page read | cache grew | read again
+three | cached | 16 |        0 | 16384 | 262144 | 365643 |  10.8 % |  2040.344 ms |   128480 |     6.3 |   5103.7 MiB |   349.591 ms
+three | cached | 16 |        0 | 16384 | 262144 | 366036 |  64.0 % |   898.981 ms |   291601 |     6.8 |   2059.1 MiB |   347.755 ms
+== 16384 tokens: before, 32 readers
+layout | mode | readers | row cache | tokens | rows | pages | in cache before | first read | rows/s | us/page read | cache grew | read again
+three | cached | 32 |        0 | 16384 | 262144 | 366083 |  75.9 % |   482.314 ms |   543514 |     5.5 |   1377.8 MiB |   345.894 ms
+three | cached | 32 |        0 | 16384 | 262144 | 365871 |  84.9 % |   370.968 ms |   706648 |     6.7 |    863.4 MiB |   344.734 ms
+== 16384 tokens: after, 16 readers
+layout | mode | readers | row cache | tokens | rows | pages | in cache before | first read | rows/s | us/page read | cache grew | read again
+three | cached | 16 |        0 | 16384 | 262144 | 366076 |  77.0 % |   624.362 ms |   419859 |     7.4 |   1315.8 MiB |   236.075 ms
+three | cached | 16 |        0 | 16384 | 262144 | 366532 |  86.4 % |   457.454 ms |   573050 |     9.2 |    780.3 MiB |   236.686 ms
+== 16384 tokens: after, 32 readers
+layout | mode | readers | row cache | tokens | rows | pages | in cache before | first read | rows/s | us/page read | cache grew | read again
+three | cached | 32 |        0 | 16384 | 262144 | 365776 |  73.8 % |   472.225 ms |   555125 |     4.9 |   1497.3 MiB |   365.035 ms
+three | cached | 32 |        0 | 16384 | 262144 | 365553 |  84.6 % |   407.529 ms |   643253 |     7.2 |    882.1 MiB |   232.252 ms
+== 16384 tokens: after, 32 readers, shared at once, row cache
+layout | mode | readers | row cache | tokens | rows | pages | in cache before | first read | rows/s | us/page read | cache grew | read again
+three | cached | 32 |  2097152 | 16384 | 262144 | 365824 |  77.4 % |   462.141 ms |   567239 |     5.6 |   1294.4 MiB |     5.519 ms
+three | cached | 32 |  2097152 | 16384 | 262144 | 365686 |  86.0 % |   408.650 ms |   641488 |     8.0 |    802.3 MiB |     6.321 ms
+== 16384 tokens: records, 16 readers
+layout | mode | readers | row cache | tokens | rows | pages | in cache before | first read | rows/s | us/page read | cache grew | read again
+records | cached | 16 |        0 | 16384 | 262144 | 223695 |   0.0 % |  1220.407 ms |   214800 |     5.5 |   3495.7 MiB |   194.249 ms
+records | cached | 16 |        0 | 16384 | 262144 | 223718 |  28.7 % |   888.375 ms |   295083 |     5.6 |   2494.3 MiB |   194.102 ms
+== 16384 tokens: records, 32 readers, shared at once, row cache
+layout | mode | readers | row cache | tokens | rows | pages | in cache before | first read | rows/s | us/page read | cache grew | read again
+records | cached | 32 |  2097152 | 16384 | 262144 | 223534 |  49.2 % |   488.478 ms |   536654 |     4.3 |   1776.0 MiB |     5.478 ms
+records | cached | 32 |  2097152 | 16384 | 262144 | 223618 |  63.6 % |   356.513 ms |   735300 |     4.4 |   1273.0 MiB |     5.935 ms

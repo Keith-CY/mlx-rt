@@ -11,8 +11,14 @@
 //! - A request's messages on their way to the template, as mlx-lm's server gives them to it
 //!   ([`template_messages`]); images taken out of them ([`image_parts`], [`data_url`]); and all
 //!   of it at once, request to token ids ([`Text::request_prompt`]).
+//! - A checkpoint with a `tiktoken.model` and no `tokenizer.json` is read too: tiktoken's
+//!   byte-pair encoding, with the special tokens `tokenizer_config.json` names. [`qwen4`] is the
+//!   chat format of Qwen4, which such a checkpoint has in place of a template: the prompt in
+//!   segments, so that no message can write a control token ([`Text::chat_tokens`]).
 //! - [`Detokenizer`]: generated ids to text as they come, holding back half a character and what
 //!   could still be the start of a stop string.
+//! - [`json`]: answers held to JSON, any object or what a JSON Schema accepts: which tokens may
+//!   come next (a request's `response_format`).
 //! - [`qwen35`]: Qwen3.5's chat format written out by hand for one user message, for programs
 //!   that measure the model without a template.
 //!
@@ -41,9 +47,12 @@
 //! # Ok(())
 //! # }
 //! ```
+pub mod json;
 mod messages;
 pub mod qwen35;
+pub mod qwen4;
 mod text;
+mod tiktoken;
 
 pub use messages::{data_url, image_parts};
 pub use text::{template_messages, Detokenizer, Failure, Json, Text};

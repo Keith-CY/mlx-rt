@@ -34,14 +34,18 @@ mod disk;
 mod name;
 mod paged;
 mod sample;
+mod selected;
 mod speculate;
 
 pub use batcher::{
-    BatchHandle, BatchModel, BatchStats, Batcher, BatcherOptions, Finish, Generation, HookRow, LogitsHook, Media,
-    PromptShare, Request,
+    BatchHandle, BatchModel, BatchStats, Batcher, BatcherOptions, DraftRow, Finish, Generation, HookRow, LogitsHook,
+    Media, Pick, PromptShare, ProposalStats, Request,
 };
 pub use budget::{Account, Grant, Level, MemoryBudget, Pressure, PressureWatch, Reclaim};
-pub use cache::{Attend, Batch, BatchSequence, CacheView, LayerCache, PagedCache, Selected, SelectedRead, Span};
+pub use cache::{
+    Attend, Batch, BatchSequence, CacheView, GroupRead, LayerCache, PagedCache, Selected, SelectedGroups, SelectedRead,
+    Span,
+};
 pub use disk::{BlockCodec, DiskTier};
 pub(crate) use name::siphash128;
 pub use name::{BlockName, NameKeys};
@@ -50,4 +54,9 @@ pub use paged::{
     supports_packed_bits as paged_supports_packed_bits, PagedKv, PagedOptions,
 };
 pub use sample::Sampling;
-pub use speculate::{Ask, PromptLookup, Proposer, Speculation};
+pub use selected::{
+    layout as selected_group_layout, matrices_available as selected_matrices_available,
+    matrices_run as selected_matrices_run, selected_group_attention, supports as selected_groups_supported,
+    GroupKernel, GroupLayout, GroupOptions,
+};
+pub use speculate::{Ask, ModelProposer, PromptLookup, Proposer, Speculation};

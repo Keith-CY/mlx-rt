@@ -1,0 +1,584 @@
+//! Where the time of Qwen4 goes: a prompt read in chunks, then greedy decode steps, on one
+//! sequence through a paged cache, without the batcher.
+//!
+//! ```text
+//! qwen4 --model <directory> [--ids <JSON list of token ids>] [--tokens 2048] [--chunk 2048]
+//!       [--steps 64] [--rows 1] [--same] [--mtp] [--draft <directory> [--guesses 7] [--draft-bits 8]]
+//!       [--profile [--detail] | --prefix | --shared] [--restore] [--sorted-from 8]
+//!       [--table-cache-rows 2097152] [--table-records <file>] [--write-table-records <file>]
+//! ```
+//!
+//! Without `--profile` every chunk and every step is one evaluation, as the batcher runs it, and
+//! what is printed is the time of each chunk, the prompt's tokens per second, and the median
+//! time of a decode step. With it, each part of each layer is evaluated on its own
+//! ([`mlx_rt_models::qwen4::model::Probe::mark`]) and the times are summed by part over the
+//! layers, for the last chunk and for a decode step (the mean over the steps): the parts do not
+//! add up to the unprofiled time, since an evaluation per part waits for the GPU each time and
+//! lets no two parts share a command buffer, but they say which parts to look at. `--detail`
+//! times the parts inside the mixers and the experts as well ([`mlx_rt_models::profile`]).
+//!
+//! `--prefix` times decode steps another way: each step is built whole and evaluated up to one
+//! of its parts, in one evaluation, then to its end; the steps take the parts in turn. The time
+//! up to a part less the time up to the part before it is what the part adds to a step that is
+//! one evaluation, and those differences are summed by part over the layers (medians over the
+//! steps that stopped at each part; `--steps` should be several times the number of parts,
+//! about 290).
+//!
+//! `--rows n` has every decode step read `n` tokens as a step with proposed tokens does: the
+//! token picked and `n - 1` after it, sampled at every one, the state kept after each. The
+//! tokens are those the model picks itself one at a time, found by a first pass that is not
+//! timed: every step is one whose proposed tokens all hold, over the experts and table rows of
+//! real text. With `--same` the proposed tokens are the picked one again instead. `--shared`
+//! counts, per step, how many different experts a layer's `8 n` picks are (nothing is timed):
+//! what a step could share between its rows. `--restore` has every step of several tokens also
+//! compute the state as it was halfway through it, as a step whose later proposed tokens did not
+//! hold does. `--sorted-from n` sets from how many tokens the
+//! experts' pairs are computed in the order of their experts. `--mtp` loads the checkpoint's multi-token-prediction head, which then
+//! keeps its cache over the prompt and proposes a token at every row of a decode step. `--draft`
+//! loads a DFlash2 draft model, which then guesses `--guesses` tokens after every decode step: the
+//! time of a guess is printed apart from the step's, and with `--profile` the time of the draft's
+//! parts in place of the step's. `--draft-bits 4|8` packs the draft's matrices at load.
+//!
+//! `--write-table-records <file>` writes the n-gram table one record per row into a file (as
+//! large as the table) and ends: `--table-records <file>`, here and in the server, then reads the
+//! rows from it, one read a row instead of three.
+//!
+//! The prompt is the first `--tokens` ids of `--ids`, repeated if they are fewer; without
+//! `--ids`, ids made up from a counter, whose experts and table rows are spread as no text's are.
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::Instant;
+
+use mlx_rt::serve::{Batch, BatchSequence, PagedCache};
+use mlx_rt::{eval_all, memory, Array, Dtype, Parameters, Result, StoredArrays};
+use mlx_rt_models::qwen4::config::Config;
+use mlx_rt_models::qwen4::dflash::{greedy, Dflash, Drafted};
+use mlx_rt_models::qwen4::model::Model;
+use mlx_rt_models::qwen4::TableOptions;
+use mlx_rt_models::Checkpoint;
+
+const BLOCK: i32 = 32;
+
+struct Sequence {
+    cache: PagedCache,
+    table: Vec<u32>,
+    tokens: Vec<u32>,
+    /// Whether a profile also times the parts inside the mixers and the experts
+    detail: bool,
+    /// Whether the model's head keeps its cache and proposes
+    head: bool,
+    /// Whether a step of several tokens then computes the state as it was halfway through
+    restore: bool,
+}
+
+/// How a pass is timed.
+enum Timing<'a> {
+    /// One evaluation
+    Whole,
+    /// An evaluation per part
+    Parts(&'a mut Parts),
+    /// One evaluation up to the `cut`-th part, timed, then the rest: `seen` gets the names of the
+    /// parts, in order, and the seconds of the first evaluation
+    Prefix { cut: usize, seen: &'a mut (Vec<&'static str>, f64) },
+    /// One evaluation, and the experts every layer picked: `shared` gets, per layer, how many
+    /// different experts the pass's tokens picked
+    Shared(&'a mut Vec<usize>),
+}
+
+/// The seconds of each part, in the order first seen.
+#[derive(Default)]
+struct Parts {
+    order: Vec<&'static str>,
+    seconds: BTreeMap<&'static str, f64>,
+}
+
+impl Parts {
+    fn add(&mut self, name: &'static str, seconds: f64) {
+        if !self.seconds.contains_key(name) {
+            self.order.push(name);
+        }
+        *self.seconds.entry(name).or_default() += seconds;
+    }
+
+    fn merge(&mut self, other: &Parts) {
+        for name in &other.order {
+            self.add(name, other.seconds[name]);
+        }
+    }
+
+    fn print(&self, title: &str, passes: usize, whole: f64) {
+        let total: f64 = self.seconds.values().sum();
+        println!(
+            "{title}: parts sum to {:.2} ms a pass ({:.2} ms in one evaluation)",
+            1e3 * total / passes as f64,
+            1e3 * whole
+        );
+        for name in &self.order {
+            let seconds = self.seconds[name];
+            println!("  {name:<22} {:>9.3} ms  {:>5.1} %", 1e3 * seconds / passes as f64, 100.0 * seconds / total);
+        }
+    }
+}
+
+impl Sequence {
+    /// With `restore`, computes the state kept in the middle of a step, as a step whose later
+    /// proposed tokens did not hold has it computed to go on from. The states a step keeps
+    /// inside its span are otherwise dropped unread, as the batcher drops those it does not go
+    /// on from. The sequence itself goes on from the step's end.
+    fn restore(&self, kept: Vec<(u32, usize, Vec<Array>)>) -> Result<()> {
+        if let (true, Some((_, _, state))) = (self.restore, kept.get(kept.len() / 2)) {
+            eval_all(&state.iter().collect::<Vec<_>>())?;
+        }
+        Ok(())
+    }
+
+    /// Reads `tokens` after those read; the scores of the next token after the last, or with
+    /// `checked` after each. With the head, the scores it proposes from are computed too.
+    fn read(&mut self, model: &Model, tokens: &[u32], checked: bool, timing: Timing<'_>) -> Result<Array> {
+        let position = self.tokens.len();
+        while self.table.len() * (BLOCK as usize) < position + tokens.len() {
+            self.table.push(self.cache.allocate().ok_or_else(|| mlx_rt::Error::new("the cache is full"))?);
+        }
+        let mut batch = Batch::new(BLOCK);
+        batch.push(BatchSequence {
+            tokens,
+            position: position as i32,
+            table: &self.table,
+            slot: 0,
+            fresh: position == 0,
+            sample: true,
+            bidirectional: &[],
+        })?;
+        batch.set_history(0, &self.tokens[position.saturating_sub(model.config.context())..])?;
+        if checked && tokens.len() > 1 {
+            batch.sample_every(0)?;
+            batch.keep_state(0, &(1..tokens.len()).collect::<Vec<_>>())?;
+        }
+        let rows = batch.samples();
+        // what the head proposes from, for every sampling row of a decode step; over a prompt it
+        // keeps its cache only
+        let head = self.head.then_some(model.mtp.as_ref()).flatten();
+        let decoding = checked || tokens.len() == 1;
+        let propose = |h: &Array, logits: &Array, view: &mut mlx_rt::serve::CacheView<'_>| -> Result<Option<Array>> {
+            let Some(mtp) = head else { return Ok(None) };
+            view.put_aside(mtp.cache.attention, vec![h.clone()]);
+            let picked = logits.argmax(Some(-1), false)?.astype(Dtype::Uint32)?;
+            let wanted: Vec<usize> = if decoding { (0..rows).collect() } else { Vec::new() };
+            model.propose(&batch, view, &picked, &wanted)
+        };
+        let logits = match timing {
+            Timing::Whole => {
+                let (logits, proposal) = {
+                    let mut view = self.cache.view(&batch)?;
+                    let hidden = model.hidden_batch(&batch, &mut view)?;
+                    let logits = model.final_logits(&hidden.take(batch.sample_rows()?, 0)?)?;
+                    let proposal = propose(&hidden, &logits, &mut view)?;
+                    (logits, proposal)
+                };
+                let kept = self.cache.take_kept()?;
+                let mut arrays = self.cache.arrays();
+                arrays.extend(self.cache.state_arrays());
+                arrays.push(&logits);
+                arrays.extend(&proposal);
+                eval_all(&arrays)?;
+                self.restore(kept)?;
+                logits
+            }
+            Timing::Parts(parts) => {
+                // one clock and one list of parts for the marks between a layer's parts and, with
+                // `detail`, for those inside the mixers and the experts
+                let seen = Rc::new(RefCell::new(Parts::default()));
+                let clock = Rc::new(Cell::new(Instant::now()));
+                let stamp = |seen: &RefCell<Parts>, clock: &Cell<Instant>, name: &'static str| {
+                    let now = Instant::now();
+                    seen.borrow_mut().add(name, (now - clock.get()).as_secs_f64());
+                    clock.set(now);
+                };
+                let (inner_seen, inner_clock) = (seen.clone(), clock.clone());
+                mlx_rt_models::profile::set(self.detail.then(|| -> mlx_rt_models::profile::Hook {
+                    Box::new(move |name, built| {
+                        built.eval()?;
+                        stamp(&inner_seen, &inner_clock, name);
+                        Ok(())
+                    })
+                }));
+                let mut mark = |name: &'static str, built: &Array| -> Result<()> {
+                    built.eval()?;
+                    stamp(&seen, &clock, name);
+                    Ok(())
+                };
+                let mut view = self.cache.view(&batch)?;
+                let mut visit = |_: usize, h: Array, probe: mlx_rt_models::qwen4::model::Probe<'_>| -> Result<Array> {
+                    drop(probe);
+                    Ok(h)
+                };
+                let hidden = model.hidden_layerwise(&batch, &mut view, &mut visit, Some(&mut mark), true);
+                mlx_rt_models::profile::set(None);
+                let hidden = hidden?;
+                let (mixed, logits) = model.final_parts(&hidden.take(batch.sample_rows()?, 0)?)?;
+                let proposal = propose(&hidden, &logits, &mut view)?;
+                drop(view);
+                self.cache.take_kept()?;
+                mixed.eval()?;
+                stamp(&seen, &clock, "final mix");
+                logits.eval()?;
+                stamp(&seen, &clock, "head");
+                if let Some(proposal) = &proposal {
+                    proposal.eval()?;
+                    stamp(&seen, &clock, "proposal");
+                }
+                let mut arrays = self.cache.arrays();
+                arrays.extend(self.cache.state_arrays());
+                eval_all(&arrays)?;
+                stamp(&seen, &clock, "cache writes");
+                parts.merge(&seen.borrow());
+                logits
+            }
+            Timing::Shared(shared) => {
+                let mut inputs: Vec<Array> = Vec::new();
+                let mut view = self.cache.view(&batch)?;
+                let hidden = {
+                    let mut mark = |name: &'static str, built: &Array| -> Result<()> {
+                        if name == "mix before experts" {
+                            inputs.push(built.clone());
+                        }
+                        Ok(())
+                    };
+                    let mut visit =
+                        |_: usize, h: Array, probe: mlx_rt_models::qwen4::model::Probe<'_>| -> Result<Array> {
+                            drop(probe);
+                            Ok(h)
+                        };
+                    model.hidden_layerwise(&batch, &mut view, &mut visit, Some(&mut mark), true)?
+                };
+                let logits = model.final_logits(&hidden.take(batch.sample_rows()?, 0)?)?;
+                let proposal = propose(&hidden, &logits, &mut view)?;
+                drop(view);
+                self.cache.take_kept()?;
+                let picked: Vec<Array> = model
+                    .layers
+                    .iter()
+                    .zip(&inputs)
+                    .map(|(layer, x)| Ok(layer.experts.route(x)?.experts))
+                    .collect::<Result<_>>()?;
+                let mut arrays = self.cache.arrays();
+                arrays.extend(self.cache.state_arrays());
+                arrays.push(&logits);
+                arrays.extend(&proposal);
+                arrays.extend(&picked);
+                eval_all(&arrays)?;
+                for experts in &picked {
+                    let mut ids = experts.astype(Dtype::Uint32)?.reshape(&[-1])?.to_vec::<u32>()?;
+                    ids.sort_unstable();
+                    ids.dedup();
+                    shared.push(ids.len());
+                }
+                logits
+            }
+            Timing::Prefix { cut, seen } => {
+                // the parts of the step and the layer each is in, nothing evaluated
+                let layer = Cell::new(0usize);
+                let mut marks: Vec<(&'static str, Array, usize)> = Vec::new();
+                let mut view = self.cache.view(&batch)?;
+                let hidden = {
+                    let mut mark = |name: &'static str, built: &Array| -> Result<()> {
+                        marks.push((name, built.clone(), layer.get()));
+                        Ok(())
+                    };
+                    let mut visit =
+                        |index: usize, h: Array, probe: mlx_rt_models::qwen4::model::Probe<'_>| -> Result<Array> {
+                            drop(probe);
+                            layer.set(index + 1);
+                            Ok(h)
+                        };
+                    model.hidden_layerwise(&batch, &mut view, &mut visit, Some(&mut mark), true)?
+                };
+                let layers = model.layers.len();
+                let (mixed, logits) = model.final_parts(&hidden.take(batch.sample_rows()?, 0)?)?;
+                marks.push(("final mix", mixed, layers));
+                marks.push(("head", logits.clone(), layers));
+                let proposal = propose(&hidden, &logits, &mut view)?;
+                if let Some(proposal) = &proposal {
+                    marks.push(("proposal", proposal.clone(), layers));
+                }
+                // what each layer wrote to the cache: evaluated with the first part after the layer
+                let written: Vec<Vec<Array>> =
+                    (0..layers).map(|index| model.written(index, &view).into_iter().cloned().collect()).collect();
+                drop(view);
+                self.cache.take_kept()?;
+                let cut = cut % marks.len();
+                let mut first: Vec<&Array> = vec![&marks[cut].1];
+                first.extend(written[..marks[cut].2].iter().flatten());
+                let at = Instant::now();
+                eval_all(&first)?;
+                seen.1 = at.elapsed().as_secs_f64();
+                seen.0 = marks.iter().map(|mark| mark.0).collect();
+                let mut arrays = self.cache.arrays();
+                arrays.extend(self.cache.state_arrays());
+                arrays.push(&logits);
+                arrays.extend(&proposal);
+                eval_all(&arrays)?;
+                logits
+            }
+        };
+        self.tokens.extend_from_slice(tokens);
+        Ok(logits)
+    }
+}
+
+fn main() -> Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let value = |name: &str| args.iter().position(|arg| arg == name).and_then(|at| args.get(at + 1)).cloned();
+    let number =
+        |name: &str, default: usize| value(name).map(|text| text.parse().expect("a number")).unwrap_or(default);
+    let dir = PathBuf::from(value("--model").expect("--model <directory>"));
+    let (count, chunk, steps) = (number("--tokens", 2048), number("--chunk", 2048), number("--steps", 64));
+    let profile = args.iter().any(|arg| arg == "--profile");
+    let prefix = args.iter().any(|arg| arg == "--prefix");
+    let shared = args.iter().any(|arg| arg == "--shared");
+    let same = args.iter().any(|arg| arg == "--same");
+    let head = args.iter().any(|arg| arg == "--mtp");
+    let rows = number("--rows", 1).max(1);
+    let guesses = number("--guesses", 7);
+    let mut tables = TableOptions::default();
+    tables.cache_rows = number("--table-cache-rows", tables.cache_rows);
+    tables.records = value("--table-records").map(PathBuf::from);
+
+    let start = Instant::now();
+    let Checkpoint { config, params, .. } = Checkpoint::open(&dir)?;
+    let mut config = Config::from_json(&config)?;
+    config.experts_sorted_from = number("--sorted-from", config.experts_sorted_from as usize) as i32;
+    let mut model = Model::load_options(&config, &params, &StoredArrays::from_dir(&dir)?, head, &tables)?;
+    if let Some(file) = value("--write-table-records") {
+        let at = Instant::now();
+        model.write_table_records(&PathBuf::from(&file))?;
+        println!("the table's rows written to {file} in {:.1} s", at.elapsed().as_secs_f64());
+        return Ok(());
+    }
+    params.finish()?;
+    model.eval()?;
+    let drafting = match value("--draft") {
+        Some(draft) => {
+            let bits = value("--draft-bits").map(|bits| bits.parse().expect("a number of bits"));
+            let (layers, hidden, vocabulary) = (config.layers, config.hidden_size, config.vocab_size);
+            let draft = Dflash::load_packed(&PathBuf::from(draft), layers, hidden, vocabulary, model.dtype, bits)?;
+            println!("the draft model: {:.2} GB of weights in memory", memory::held(&draft)? as f64 / 1e9);
+            model.set_draft(draft);
+            model.warm_draft()?;
+            true
+        }
+        None => false,
+    };
+    println!(
+        "loaded in {:.2} s: {:.2} GB of weights in memory, {:.2} GB of table in the files",
+        start.elapsed().as_secs_f64(),
+        memory::held(&model)? as f64 / 1e9,
+        model.table_bytes() as f64 / 1e9
+    );
+
+    let ids: Vec<u32> = match value("--ids") {
+        Some(path) => {
+            let text = std::fs::read_to_string(&path).map_err(|e| mlx_rt::Error::new(format!("{path}: {e}")))?;
+            let list: Vec<u32> = serde_json::from_str(&text).map_err(|e| mlx_rt::Error::new(format!("{path}: {e}")))?;
+            list.iter().copied().cycle().take(count).collect()
+        }
+        None => (0..count as u64).map(|i| ((i * 2654435761 + 97) % 200_000) as u32).collect(),
+    };
+    let blocks = (count + steps * rows).div_ceil(BLOCK as usize) as u32 + 2;
+    let detail = args.iter().any(|arg| arg == "--detail");
+    let restore = args.iter().any(|arg| arg == "--restore");
+    let new = |blocks: u32| -> Result<Sequence> {
+        let cache = PagedCache::new(model.served_layers(), BLOCK, blocks, 1)?;
+        Ok(Sequence { cache, table: Vec::new(), tokens: Vec::new(), detail, head, restore })
+    };
+    let mut sequence = new(blocks)?;
+
+    // a first pass of each shape compiles its kernels: not timed. A second chunk, where the
+    // prompt has one, is the first whose attention selects.
+    {
+        let first = chunk.min(count);
+        let second = chunk.min(count - first);
+        let mut warm = new((first + second + rows).div_ceil(BLOCK as usize) as u32 + 2)?;
+        warm.read(&model, &ids[..first], false, Timing::Whole)?;
+        if second > 0 {
+            warm.read(&model, &ids[first..first + second], false, Timing::Whole)?;
+        }
+        warm.read(&model, &ids[..rows], true, Timing::Whole)?;
+    }
+    // the tokens the model picks after the prompt, one at a time: what the steps of several
+    // tokens read
+    let mut picked: Vec<u32> = Vec::new();
+    if rows > 1 && !same {
+        let mut first = new(blocks)?;
+        let mut logits = None;
+        for tokens in ids.chunks(chunk) {
+            logits = Some(first.read(&model, tokens, false, Timing::Whole)?);
+        }
+        let mut logits = logits.expect("a prompt");
+        for _ in 0..steps * rows + 1 {
+            let token = logits.argmax(Some(-1), false)?.astype(Dtype::Uint32)?.reshape(&[])?.item::<u32>()?;
+            picked.push(token);
+            logits = first.read(&model, &[token], true, Timing::Whole)?;
+        }
+    }
+    memory::clear_cache()?;
+    memory::reset_peak()?;
+
+    let start = Instant::now();
+    let mut logits = None;
+    let mut chunk_parts = Parts::default();
+    let chunks: Vec<&[u32]> = ids.chunks(chunk).collect();
+    let mut last_chunk = 0.0;
+    for (i, tokens) in chunks.iter().enumerate() {
+        let at = Instant::now();
+        let last = i + 1 == chunks.len();
+        let timing = match profile && last {
+            true => Timing::Parts(&mut chunk_parts),
+            false => Timing::Whole,
+        };
+        logits = Some(sequence.read(&model, tokens, false, timing)?);
+        last_chunk = at.elapsed().as_secs_f64();
+        println!("chunk {i}: {} tokens at {} in {:.3} s", tokens.len(), i * chunk, last_chunk);
+    }
+    let prompt = start.elapsed().as_secs_f64();
+    println!("prompt: {count} tokens in {prompt:.3} s, {:.0} tokens/s", count as f64 / prompt);
+
+    let mut logits = logits.expect("a prompt");
+    let mut times = Vec::with_capacity(steps);
+    let mut draft_times = Vec::with_capacity(steps);
+    let mut step_parts = Parts::default();
+    let draft_parts = Rc::new(RefCell::new(Parts::default()));
+    // with `--prefix`: the names of a step's parts, and per part the seconds of the steps that
+    // stopped there
+    let mut names: Vec<&'static str> = Vec::new();
+    let mut up_to: Vec<Vec<f64>> = Vec::new();
+    // with `--shared`: per step and layer, the different experts picked; and the steps whose
+    // last row picked another token than the pass of one token at a time
+    let mut different: Vec<usize> = Vec::new();
+    let mut apart = 0;
+    for step in 0..steps {
+        let at = Instant::now();
+        let last = logits.shape()[0] - 1;
+        let token = logits.at(0, last)?.argmax(Some(-1), false)?.astype(Dtype::Uint32)?.reshape(&[])?.item::<u32>()?;
+        let tokens = match picked.get(step * rows..(step + 1) * rows) {
+            Some(tokens) => {
+                apart += usize::from(tokens[0] != token);
+                tokens.to_vec()
+            }
+            None => vec![token; rows],
+        };
+        let mut seen = (Vec::new(), 0.0);
+        // with a draft model, a profile is of the draft's parts: the step is one evaluation,
+        // which keeps what the draft reads
+        let timing = match (shared, prefix, profile && !drafting) {
+            (true, _, _) => Timing::Shared(&mut different),
+            (false, true, _) => Timing::Prefix { cut: step, seen: &mut seen },
+            (false, false, true) => Timing::Parts(&mut step_parts),
+            (false, false, false) => Timing::Whole,
+        };
+        logits = sequence.read(&model, &tokens, true, timing)?;
+        times.push(at.elapsed().as_secs_f64());
+        if drafting {
+            // a guess after what the step read, as before the next step
+            let at = Instant::now();
+            let mut tokens = sequence.tokens.clone();
+            let last = logits.shape()[0] - 1;
+            let next = logits.at(0, last)?.argmax(Some(-1), false)?.astype(Dtype::Uint32)?.reshape(&[])?;
+            tokens.push(next.item::<u32>()?);
+            if profile {
+                // the draft's parts, each evaluated on its own
+                let (seen, clock) = (draft_parts.clone(), Rc::new(Cell::new(Instant::now())));
+                mlx_rt_models::profile::set(Some(Box::new(move |name, built| {
+                    built.eval()?;
+                    let now = Instant::now();
+                    seen.borrow_mut().add(name, (now - clock.get()).as_secs_f64());
+                    clock.set(now);
+                    Ok(())
+                })));
+            }
+            let guess = model.draft(&[Drafted { slot: 0, tokens: &tokens, most: guesses, first: None }], &mut greedy);
+            mlx_rt_models::profile::set(None);
+            draft_times.push((at.elapsed().as_secs_f64(), guess?[0].len()));
+        }
+        if prefix {
+            up_to.resize(seen.0.len(), Vec::new());
+            up_to[step % seen.0.len()].push(seen.1);
+            names = seen.0;
+        }
+    }
+    times.sort_by(f64::total_cmp);
+    if let Some(median) = times.get(times.len() / 2) {
+        println!(
+            "decode: median step {:.2} ms ({:.1} steps/s) of {rows} tokens, fastest {:.2} ms, slowest {:.2} ms",
+            1e3 * median,
+            1.0 / median,
+            1e3 * times[0],
+            1e3 * times[times.len() - 1]
+        );
+    }
+    if !picked.is_empty() {
+        println!("{apart} of {steps} steps began with another token than the pass of one token at a time picked");
+    }
+    if !different.is_empty() {
+        let pairs = rows * config.experts_per_token as usize;
+        let mean = different.iter().sum::<usize>() as f64 / different.len() as f64;
+        println!(
+            "experts: a layer's {pairs} picks of a step are {mean:.1} different experts on average ({:.0} % of them)",
+            100.0 * mean / pairs as f64
+        );
+    }
+    draft_times.sort_by(|a, b| a.0.total_cmp(&b.0));
+    if let Some((median, guessed)) = draft_times.get(draft_times.len() / 2) {
+        println!(
+            "draft: median {:.2} ms for {guessed} tokens, fastest {:.2} ms, slowest {:.2} ms",
+            1e3 * median,
+            1e3 * draft_times[0].0,
+            1e3 * draft_times[draft_times.len() - 1].0
+        );
+    }
+    if profile && drafting {
+        let mean = draft_times.iter().map(|time| time.0).sum::<f64>() / steps.max(1) as f64;
+        draft_parts.borrow().print("a draft", steps.max(1), mean);
+    } else if profile {
+        chunk_parts.print(&format!("the last chunk ({} tokens)", chunks.last().map_or(0, |c| c.len())), 1, last_chunk);
+        step_parts.print("a decode step", steps.max(1), times.iter().sum::<f64>() / steps.max(1) as f64);
+    }
+    if prefix && !names.is_empty() {
+        // what each part adds to the one evaluation of a step: the median up to it less the
+        // median up to the part before
+        let median = |times: &mut Vec<f64>| -> Option<f64> {
+            times.sort_by(f64::total_cmp);
+            times.get(times.len() / 2).copied()
+        };
+        let mut parts = Parts::default();
+        let (mut before, mut reached) = (0.0, 0);
+        for (name, times) in names.iter().zip(up_to.iter_mut()) {
+            if let Some(now) = median(times) {
+                parts.add(name, now - before);
+                before = now;
+                reached += 1;
+            }
+        }
+        println!("{reached} of {} parts were stopped at; the last evaluation is {:.2} ms", names.len(), 1e3 * before);
+        parts.print("a decode step, by what each part adds to one evaluation", 1, before);
+    }
+    for (table, used) in model.table_cache_use().iter().enumerate() {
+        let asked = (used.hits + used.misses).max(1);
+        println!(
+            "table {table}: {} rows asked for, {:.1} % from the row cache ({} rows fit, {:.0} MiB when full)",
+            used.hits + used.misses,
+            100.0 * used.hits as f64 / asked as f64,
+            used.rows,
+            used.bytes as f64 / (1 << 20) as f64
+        );
+    }
+    println!(
+        "memory: {:.2} GB active, {:.2} GB at the peak since the prompt began, {:.2} GB in MLX's buffer cache",
+        memory::active()? as f64 / 1e9,
+        memory::peak()? as f64 / 1e9,
+        memory::cache()? as f64 / 1e9
+    );
+    Ok(())
+}

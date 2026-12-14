@@ -1,0 +1,82 @@
+== token, 0 ms: before, 16 readers
+three, 16 readers, row cache of 0, 0 ms before each read, 13.8 pages a token not in the file cache
+what | least | median | 9 in 10 under | most
+first read |  0.4240 ms |  2.7510 ms |  2.8526 ms |  2.9910 ms
+read again |  0.0466 ms |  0.0571 ms |  0.0699 ms |  0.0826 ms
+unpacked on the host |  0.0000 ms |  0.0000 ms |  0.0000 ms |  0.0000 ms
+== token, 0 ms: after, 16 readers
+three, 16 readers, row cache of 0, 0 ms before each read, 12.8 pages a token not in the file cache
+what | least | median | 9 in 10 under | most
+first read |  0.2635 ms |  0.4972 ms |  0.6755 ms |  3.0968 ms
+read again |  0.0213 ms |  0.0565 ms |  0.0684 ms |  0.0878 ms
+unpacked on the host |  0.0013 ms |  0.0016 ms |  0.0052 ms | 13.8488 ms
+== token, 0 ms: after, 16 readers, shared at once
+three, 16 readers, row cache of 0, 0 ms before each read, 13.9 pages a token not in the file cache
+what | least | median | 9 in 10 under | most
+first read |  0.2901 ms |  0.5490 ms |  0.7058 ms |  2.6706 ms
+read again |  0.0139 ms |  0.0570 ms |  0.0675 ms |  0.0789 ms
+unpacked on the host |  0.0013 ms |  0.0016 ms |  0.0047 ms |  5.9892 ms
+== token, 0 ms: records, 16 readers
+records, 16 readers, row cache of 0, 0 ms before each read, 16.0 pages a token not in the file cache
+what | least | median | 9 in 10 under | most
+first read |  0.2885 ms |  0.3383 ms |  0.3744 ms |  4.9118 ms
+read again |  0.0121 ms |  0.0289 ms |  0.0353 ms |  0.0452 ms
+unpacked on the host |  0.0013 ms |  0.0016 ms |  0.0052 ms |  6.1751 ms
+== token, 24 ms: before, 16 readers
+three, 16 readers, row cache of 0, 24 ms before each read, 38.8 pages a token not in the file cache
+what | least | median | 9 in 10 under | most
+first read |  0.7857 ms |  3.1212 ms |  3.2006 ms |  5.1771 ms
+read again |  0.0464 ms |  0.0558 ms |  0.0653 ms |  0.0760 ms
+unpacked on the host |  0.0000 ms |  0.0000 ms |  0.0000 ms |  0.0001 ms
+== token, 24 ms: after, 16 readers
+three, 16 readers, row cache of 0, 24 ms before each read, 38.8 pages a token not in the file cache
+what | least | median | 9 in 10 under | most
+first read |  0.5268 ms |  0.6414 ms |  0.7159 ms |  3.0724 ms
+read again |  0.0315 ms |  0.0416 ms |  0.0466 ms |  0.0713 ms
+unpacked on the host |  0.0029 ms |  0.0095 ms |  0.0110 ms |  6.3435 ms
+== token, 24 ms: after, 16 readers, shared at once
+three, 16 readers, row cache of 0, 24 ms before each read, 38.0 pages a token not in the file cache
+what | least | median | 9 in 10 under | most
+first read |  0.5269 ms |  0.6504 ms |  0.7319 ms |  2.8590 ms
+read again |  0.0295 ms |  0.0417 ms |  0.0475 ms |  0.0860 ms
+unpacked on the host |  0.0032 ms |  0.0095 ms |  0.0107 ms |  6.3874 ms
+== token, 24 ms: records, 16 readers
+records, 16 readers, row cache of 0, 24 ms before each read, 16.0 pages a token not in the file cache
+what | least | median | 9 in 10 under | most
+first read |  0.4250 ms |  0.5193 ms |  0.5514 ms |  4.7648 ms
+read again |  0.0111 ms |  0.0232 ms |  0.0288 ms |  0.0463 ms
+unpacked on the host |  0.0018 ms |  0.0097 ms |  0.0110 ms |  6.3724 ms
+== awake, three arrays
+16 readers, a token's rows every 24 ms, 300 steps each way
+small reads every 10 ms | least | median | 9 in 10 under | most | mean
+no |  0.3295 ms |  0.4480 ms |  0.4970 ms |  5.1323 ms |  0.4659 ms
+yes |  0.3309 ms |  0.4312 ms |  0.4754 ms |  0.5715 ms |  0.4301 ms
+== awake, records
+16 readers, a token's rows every 24 ms, 300 steps each way
+small reads every 10 ms | least | median | 9 in 10 under | most | mean
+no |  0.2489 ms |  0.3190 ms |  0.3437 ms |  0.6081 ms |  0.3214 ms
+yes |  0.2245 ms |  0.3030 ms |  0.3263 ms |  0.3693 ms |  0.3039 ms
+== 16384 tokens, no file cache: three arrays
+layout | mode | readers | row cache | tokens | rows | pages | in cache before | first read | rows/s | us/page read | cache grew | read again
+three | nocache | 32 |  2097152 | 16384 | 262144 | 365997 |  21.0 % |  1553.829 ms |   168708 |     5.4 |      0.6 MiB |     8.473 ms
+three | nocache | 32 |  2097152 | 16384 | 262144 | 365890 |  21.0 % |  1543.950 ms |   169788 |     5.3 |      0.5 MiB |     9.816 ms
+== 16384 tokens, no file cache: records
+layout | mode | readers | row cache | tokens | rows | pages | in cache before | first read | rows/s | us/page read | cache grew | read again
+records | nocache | 32 |  2097152 | 16384 | 262144 | 223488 |   1.5 % |   992.653 ms |   264084 |     4.5 |      0.0 MiB |     8.477 ms
+records | nocache | 32 |  2097152 | 16384 | 262144 | 223436 |   1.5 % |   984.047 ms |   266394 |     4.5 |      0.0 MiB |     8.870 ms
+== 1024 tokens, no file cache: three arrays
+layout | mode | readers | row cache | tokens | rows | pages | in cache before | first read | rows/s | us/page read | cache grew | read again
+three | nocache | 32 |  2097152 |  1024 |  16384 |  45833 |  26.6 % |   153.489 ms |   106744 |     4.6 |      0.0 MiB |     0.324 ms
+three | nocache | 32 |  2097152 |  1024 |  16384 |  45757 |  26.1 % |   148.348 ms |   110443 |     4.4 |      0.0 MiB |     0.339 ms
+== read ahead, 4096 tokens, three arrays
+layout | readers | row cache | tokens | in cache before | prefetch returned | all read after | read then | hits
+three | 32 |  2097152 |  4096 |  25.2 % |  0.0275 ms |   494.370 ms |    1.263 ms | 65536 of 65536
+three | 32 |  2097152 |  4096 |  50.5 % |  0.0113 ms |   337.439 ms |    1.284 ms | 65536 of 65536
+== read ahead, 4096 tokens, records
+layout | readers | row cache | tokens | in cache before | prefetch returned | all read after | read then | hits
+records | 32 |  2097152 |  4096 |   0.0 % |  0.0246 ms |   276.931 ms |    1.226 ms | 65536 of 65536
+records | 32 |  2097152 |  4096 |   8.2 % |  0.0099 ms |   249.389 ms |    1.313 ms | 65532 of 65536
+== memory: 16384 tokens read into a row cache of 2^21, and none
+row cache: 2097152 rows fit, 184.0 MiB when full, 3135049 hits, 349271 misses
+the process had 238.9 MiB resident at most
+the process had 181.4 MiB resident at most

@@ -1,0 +1,266 @@
+//! The numbers of `config.json` the text model depends on.
+use mlx_rt::{Error, Result};
+use serde_json::Value;
+
+use crate::qwen35::model::Recurrence;
+
+/// The configuration of a Qwen4 text model: `text_config` of the checkpoint's `config.json`, or
+/// its top level for a text-only checkpoint, with the defaults of the reference implementation
+/// (mlx-vlm, `mlx_vlm/models/qwen4_exp/config.py`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Config {
+    pub hidden_size: i32,
+    pub layers: i32,
+    pub vocab_size: i32,
+    pub norm_eps: f32,
+    /// Which layers are gated delta layers; the others are attention over selected blocks.
+    pub delta: Vec<bool>,
+    /// How many streams of `hidden_size` the hyper state has
+    pub streams: i32,
+    /// The inner width of a hyper-connection's mix
+    pub low_rank: i32,
+    pub heads: i32,
+    pub kv_heads: i32,
+    pub head_dim: i32,
+    /// How many features of a head the rotary encoding turns, as a share of the head
+    pub rope_factor: f64,
+    pub rope_base: f32,
+    pub delta_key_heads: i32,
+    pub delta_value_heads: i32,
+    pub delta_key_dim: i32,
+    pub delta_value_dim: i32,
+    pub conv_kernel: i32,
+    /// Whether a gated delta layer's output gate is a sigmoid (the default) or a SiLU
+    pub sigmoid_gate: bool,
+    pub experts: i32,
+    pub experts_per_token: i32,
+    /// Whether the weights of a token's experts are divided by their sum
+    pub normalize_experts: bool,
+    pub scorer_heads: i32,
+    pub scorer_dim: i32,
+    /// The most positions a query reads through its selected blocks
+    pub scorer_budget: i32,
+    /// The positions of a block
+    pub scorer_ratio: i32,
+    /// The layers with an n-gram table, counted from zero
+    pub table_layers: Vec<i32>,
+    pub ngram_size: i32,
+    pub heads_per_ngram: i32,
+    pub ngram_vocab_base: i64,
+    pub ngram_vocab_divisor: i64,
+    /// The parts the table is stored in (the layout of mlx-lm stores one per hash head instead)
+    pub ngram_parts: i32,
+    pub table_embed_dim: i32,
+    pub table_conv_kernel: i32,
+    pub seed: i64,
+    /// The token no n-gram reaches across; the start of a text counts as one
+    pub eos_token: u32,
+    /// How the gated delta layers run their recurrence. Not in `config.json`.
+    pub recurrence: Recurrence,
+    /// Whether the hyper-connections run their own Metal kernels where the shape allows, or
+    /// plain operations: the same values either way. Not in `config.json`.
+    pub hyper_kernels: bool,
+    /// Whether the picked experts' outputs are summed by a Metal kernel where the shape allows,
+    /// or by plain operations: the same values either way. Not in `config.json`.
+    pub experts_kernel: bool,
+    /// From how many tokens of a pass on the experts' (token, expert) pairs are computed in the
+    /// order of their experts, so that the pairs of one expert follow each other and its weights
+    /// are read once: 3, where on an Apple M6 it begins to pay (a step of 4 tokens takes 34.7 ms
+    /// for 35.7, one of 6 41.4 for 43.3; one of 2 the same either way). Not in `config.json`.
+    pub experts_sorted_from: i32,
+    /// Whether the states a step with proposed tokens may be read on from are computed apart
+    /// from the step's pass, each when it is asked for, in place of one after the other inside
+    /// it: the states are the same bit for bit, and a step whose tokens all hold, or none, asks
+    /// for none. Set by default; not in `config.json`.
+    pub states_kept_apart: bool,
+}
+
+impl Config {
+    /// Reads the text of a `config.json`. How the weights are quantized is not read here.
+    pub fn from_json(text: &str) -> Result<Config> {
+        let root: Value = serde_json::from_str(text).map_err(|e| Error::new(format!("config.json: {e}")))?;
+        let model = root.get("text_config").unwrap_or(&root);
+        let int = |key: &str| -> Result<i64> {
+            model[key].as_i64().ok_or_else(|| Error::new(format!("config.json: no integer {key}")))
+        };
+        let or = |key: &str, default: i64| model[key].as_i64().unwrap_or(default);
+        let wrong = |what: String| Error::new(format!("config.json: {what}"));
+        if model["tie_word_embeddings"].as_bool().unwrap_or(false) {
+            return Err(wrong("tied input and output embeddings are not written here".into()));
+        }
+        if model["hidden_act"].as_str().unwrap_or("silu") != "silu" {
+            return Err(wrong(format!("hidden_act {}", model["hidden_act"])));
+        }
+        let sigmoid_gate = match model["output_gate_type"].as_str().unwrap_or("sigmoid") {
+            "sigmoid" => true,
+            "silu" => false,
+            other => return Err(wrong(format!("output_gate_type {other}"))),
+        };
+        let rope = &model["rope_parameters"];
+        match rope["rope_type"].as_str().or(rope["type"].as_str()) {
+            None | Some("default") => {}
+            Some(other) => return Err(wrong(format!("rotary encoding of type {other}"))),
+        }
+        let layers = int("num_hidden_layers")? as i32;
+        let interval = or("full_attention_interval", 4);
+        let delta: Vec<bool> = match model["layer_types"].as_array() {
+            Some(types) => types
+                .iter()
+                .map(|kind| match kind.as_str() {
+                    Some("linear_attention") => Ok(true),
+                    Some("full_attention" | "indexed_attention" | "qwen_sparse_attention") => Ok(false),
+                    _ => Err(wrong(format!("a layer of type {kind}"))),
+                })
+                .collect::<Result<_>>()?,
+            None => (0..layers as i64).map(|i| (i + 1) % interval.max(1) != 0).collect(),
+        };
+        if delta.len() != layers as usize {
+            return Err(wrong(format!("{} layer types for {layers} layers", delta.len())));
+        }
+        let heads = int("num_attention_heads")? as i32;
+        let hidden_size = int("hidden_size")? as i32;
+        let head_dim = or("head_dim", (hidden_size / heads.max(1)) as i64) as i32;
+        let table_layers: Vec<i32> = match model["ple_layer_ids"].as_array() {
+            None => Vec::new(),
+            Some(ids) => ids
+                .iter()
+                .map(|id| match id.as_i64() {
+                    // the config counts layers from one
+                    Some(id) if id >= 1 && id <= layers as i64 => Ok(id as i32 - 1),
+                    _ => Err(wrong(format!("ple_layer_ids has {id}, which is not a layer"))),
+                })
+                .collect::<Result<_>>()?,
+        };
+        let eos_token = match (&model["eos_token_id"], table_layers.is_empty()) {
+            (Value::Number(one), _) => one.as_u64(),
+            (Value::Array(many), _) => many.first().and_then(Value::as_u64),
+            (_, true) => Some(0),
+            _ => None,
+        };
+        let eos_token = eos_token
+            .ok_or_else(|| wrong("a model with an n-gram table needs text_config.eos_token_id".into()))?
+            as u32;
+        if or("indexer_kv_heads", 1) != 1 {
+            return Err(wrong("indexer_kv_heads other than 1".into()));
+        }
+        let config = Config {
+            hidden_size,
+            layers,
+            vocab_size: int("vocab_size")? as i32,
+            norm_eps: model["rms_norm_eps"].as_f64().unwrap_or(1e-6) as f32,
+            delta,
+            streams: int("hc_count")? as i32,
+            low_rank: int("hc_lowrank")? as i32,
+            heads,
+            kv_heads: int("num_key_value_heads")? as i32,
+            head_dim,
+            rope_factor: rope["partial_rotary_factor"]
+                .as_f64()
+                .or(model["partial_rotary_factor"].as_f64())
+                .unwrap_or(0.25),
+            rope_base: rope["rope_theta"].as_f64().unwrap_or(10_000_000.0) as f32,
+            delta_key_heads: int("linear_num_key_heads")? as i32,
+            delta_value_heads: int("linear_num_value_heads")? as i32,
+            delta_key_dim: int("linear_key_head_dim")? as i32,
+            delta_value_dim: int("linear_value_head_dim")? as i32,
+            conv_kernel: int("linear_conv_kernel_dim")? as i32,
+            sigmoid_gate,
+            experts: int("num_experts")? as i32,
+            experts_per_token: int("num_experts_per_tok")? as i32,
+            normalize_experts: model["norm_topk_prob"].as_bool().unwrap_or(true),
+            scorer_heads: int("indexer_n_heads")? as i32,
+            scorer_dim: int("indexer_head_dim")? as i32,
+            scorer_budget: int("indexer_budget")? as i32,
+            scorer_ratio: int("indexer_compress_ratio")? as i32,
+            table_layers,
+            ngram_size: or("ngram_size", 3) as i32,
+            heads_per_ngram: or("heads_per_ngram", 8) as i32,
+            ngram_vocab_base: or("ngram_vocab_size_base", 20_000_000),
+            ngram_vocab_divisor: or("make_ngram_vocab_size_divisible_by", 512),
+            ngram_parts: or("split_ngram_parts", 512) as i32,
+            table_embed_dim: or("ple_embed_dim", hidden_size as i64) as i32,
+            table_conv_kernel: or("ple_conv_kernel_size", 4) as i32,
+            seed: or("seed", 1234),
+            eos_token,
+            recurrence: Recurrence::default(),
+            hyper_kernels: true,
+            experts_kernel: true,
+            experts_sorted_from: 3,
+            states_kept_apart: true,
+        };
+        config.check().map_err(wrong)?;
+        Ok(config)
+    }
+
+    fn check(&self) -> std::result::Result<(), String> {
+        let c = self;
+        if c.hidden_size < 1 || c.layers < 1 || c.vocab_size < 1 || c.heads < 1 || c.kv_heads < 1 || c.head_dim < 2 {
+            return Err("sizes that are not positive".into());
+        }
+        if c.heads % c.kv_heads != 0 {
+            return Err("attention heads that are not a multiple of the key and value heads".into());
+        }
+        if c.streams < 1 || c.low_rank < 1 || c.experts_per_token < 1 || c.experts < c.experts_per_token {
+            return Err("hc_count, hc_lowrank or the numbers of experts are not usable".into());
+        }
+        if c.scorer_heads < 1 || c.scorer_ratio < 1 || c.scorer_budget < c.scorer_ratio || c.scorer_dim < 2 {
+            return Err("indexer_* are not usable".into());
+        }
+        if c.scorer_budget % c.scorer_ratio != 0 {
+            return Err("indexer_budget is not a multiple of indexer_compress_ratio".into());
+        }
+        if c.rope_dims() > c.scorer_dim || c.rope_dims() > c.head_dim {
+            return Err("more rotary features than a head has".into());
+        }
+        if let Some(&layer) = c.table_layers.iter().find(|&&layer| !c.delta[layer as usize]) {
+            return Err(format!("ple_layer_ids names layer {}, which is not a gated delta layer", layer + 1));
+        }
+        let heads = c.table_heads();
+        if c.ngram_size < 2
+            || c.heads_per_ngram < 1
+            || c.table_embed_dim % heads != 0
+            || c.ngram_parts < 1
+            || c.ngram_vocab_divisor < 1
+            || c.ngram_vocab_base < 2
+            || c.table_conv_kernel < 1
+        {
+            return Err("the n-gram table's numbers are not usable".into());
+        }
+        Ok(())
+    }
+
+    /// The width of the hyper state: every stream side by side.
+    pub fn wide(&self) -> i32 {
+        self.streams * self.hidden_size
+    }
+
+    /// The features of a head the rotary encoding turns: the same number in an attention head and
+    /// in a scorer head.
+    pub fn rope_dims(&self) -> i32 {
+        (self.head_dim as f64 * self.rope_factor) as i32
+    }
+
+    /// The most blocks a query reads.
+    pub fn top_blocks(&self) -> i32 {
+        self.scorer_budget / self.scorer_ratio
+    }
+
+    /// The longest sequence in which every query reads every position before it: with more
+    /// positions, some query has more complete blocks before it than it may read.
+    pub fn dense_positions(&self) -> i32 {
+        self.scorer_budget + self.scorer_ratio - 1
+    }
+
+    /// The hash heads of an n-gram table: `heads_per_ngram` for each n-gram longer than one token.
+    pub fn table_heads(&self) -> i32 {
+        (self.ngram_size - 1) * self.heads_per_ngram
+    }
+
+    /// The tokens before a position that its n-grams read.
+    pub fn context(&self) -> usize {
+        match self.table_layers.is_empty() {
+            true => 0,
+            false => self.ngram_size as usize - 1,
+        }
+    }
+}

@@ -1,0 +1,16 @@
+[package]
+name = "qwen4"
+description = "Measurements of mlx-rt-models' Qwen4: a prompt read in chunks and decode steps, timed whole and part by part"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+# without Core ML and the CPU backend, which the model does not use
+mlx-rt = { path = "../../crates/mlx-rt", default-features = false, features = ["embed-metallib"] }
+mlx-rt-models = { path = "../../crates/mlx-rt-models", default-features = false, features = ["qwen4"] }
+# config.json and the file of token ids
+serde_json = "1"

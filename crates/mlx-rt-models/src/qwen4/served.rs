@@ -1,0 +1,118 @@
+//! The model served to many sequences at once by the library's batcher ([`mlx_rt::serve`]).
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+
+use mlx_rt::serve::{Ask, Batch, BatchModel, CacheView, DraftRow, LayerCache, Pick};
+use mlx_rt::{memory, Array, Cx, Parameters, Result};
+
+use super::dflash::Drafted;
+use super::model::Model;
+
+/// A [`Model`] with what the batcher asks of a model: the layout of its cache, a fingerprint of
+/// its weights, and the forward pass over a batch of flat tokens.
+pub struct Served {
+    pub model: Model,
+    fingerprint: [u8; 16],
+    weight_bytes: usize,
+}
+
+impl Served {
+    /// The model, evaluated. `weights` names the values of its weights: the fingerprint of the
+    /// files it was read from ([`mlx_rt::weights_fingerprint`]), the n-gram table's among them.
+    /// The model's fingerprint is a hash of that, of the configuration and of every array's name,
+    /// shape and element type; no array is read for it.
+    pub fn new(model: Model, weights: [u8; 16]) -> Result<Served> {
+        let mut first = DefaultHasher::new();
+        let mut second = DefaultHasher::new();
+        second.write_u8(1);
+        for hasher in [&mut first, &mut second] {
+            format!("{:?}", model.config).hash(hasher);
+            weights.hash(hasher);
+        }
+        model.parameters(&mut |name, array| {
+            for hasher in [&mut first, &mut second] {
+                name.hash(hasher);
+                array.shape().hash(hasher);
+                format!("{:?}", array.dtype()).hash(hasher);
+            }
+        });
+        let mut fingerprint = [0u8; 16];
+        fingerprint[..8].copy_from_slice(&first.finish().to_le_bytes());
+        fingerprint[8..].copy_from_slice(&second.finish().to_le_bytes());
+        // what is in memory: the n-gram table stays in its files
+        let mut weight_bytes = memory::held(&model)?;
+        // a draft model's weights are no part of the fingerprint: it changes nothing in a block
+        if let Some(draft) = &model.dflash {
+            weight_bytes += memory::held(draft)?;
+        }
+        Ok(Served { model, fingerprint, weight_bytes })
+    }
+}
+
+impl BatchModel for Served {
+    fn layers(&self) -> Vec<LayerCache> {
+        self.model.served_layers()
+    }
+
+    fn fingerprint(&self) -> [u8; 16] {
+        self.fingerprint
+    }
+
+    fn weight_bytes(&self) -> usize {
+        self.weight_bytes
+    }
+
+    fn forward(&self, cx: &mut Cx<'_>, batch: &Batch, cache: &mut CacheView<'_>) -> Result<Array> {
+        self.model.forward_batch(cx, batch, cache)
+    }
+
+    /// Every layer with a state hands it over where the batcher keeps it inside a span.
+    fn keeps_state_inside(&self) -> bool {
+        true
+    }
+
+    /// The rows of the n-gram table are hashed from the token ids before a step is built.
+    fn reads_token_ids(&self) -> bool {
+        self.model.config.context() > 0 || self.model.dflash.is_some()
+    }
+
+    /// The tokens an n-gram reaches back over.
+    fn history(&self) -> usize {
+        self.model.config.context()
+    }
+
+    /// The n-gram table's rows of the prompt are read ahead while its first pieces are computed.
+    fn admitted(&self, tokens: &[u32], cached: usize) {
+        self.model.read_ahead(tokens, cached);
+    }
+
+    /// With the checkpoint's multi-token-prediction head ([`Model::load_with`]).
+    fn proposes(&self) -> bool {
+        self.model.mtp.is_some()
+    }
+
+    fn propose(
+        &self,
+        _cx: &mut Cx<'_>,
+        batch: &Batch,
+        cache: &mut CacheView<'_>,
+        picked: &Array,
+        wanted: &[usize],
+    ) -> Result<Option<Array>> {
+        self.model.propose(batch, cache, picked, wanted)
+    }
+
+    /// With a draft model ([`Model::set_draft`]).
+    fn drafts(&self) -> bool {
+        self.model.dflash.is_some()
+    }
+
+    fn draft(&self, _cx: &mut Cx<'_>, asks: &[Ask<'_>], rows: &[DraftRow], pick: Pick<'_>) -> Result<Vec<Vec<u32>>> {
+        let asked: Vec<Drafted<'_>> = asks
+            .iter()
+            .zip(rows)
+            .map(|(ask, row)| Drafted { slot: row.slot, tokens: ask.tokens, most: ask.most, first: row.proposed })
+            .collect();
+        self.model.draft(&asked, pick)
+    }
+}

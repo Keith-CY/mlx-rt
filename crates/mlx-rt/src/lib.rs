@@ -163,7 +163,7 @@ pub use quant::{
     dequantize, gather_qmm, gather_qmm_scaled, gather_qqmm, qqmm, quantize, quantized_matmul, Quantization,
 };
 pub use shape::{broadcast_arrays, concatenate, stack, Pad};
-pub use table::{RowTable, Rows, StoredArrays};
+pub use table::{CacheUse, Prefetch, RowTable, Rows, StoredArrays};
 pub use wait::{Wait, Waker};
 pub use worker::{
     Cx, Owned, Priority, Ref, RefMut, Step, Task, TaskControl, TaskMemory, Ticket, Worker, WorkerOptions,

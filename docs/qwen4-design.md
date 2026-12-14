@@ -1,0 +1,260 @@
+# Qwen4 in mlx-rt-models: design and measurements
+
+The text model of Qwen4 (`qwen4_moe`, `qwen4_moe_text`, `qwen4_exp`) in `mlx-rt-models`, feature
+`qwen4`: what is computed, how it is laid out over the library, what was measured, and what is
+left. Speed and memory are from an Apple M6 32 GB with the library built from source for macOS
+26.2; correctness runs are from an M3 Ultra 256 GB. The checkpoint is a 35B-A3B conversion with
+3-bit expert stacks, 5-, 6- and 8-bit dense matrices, a 4-bit n-gram table and a
+multi-token-prediction head (29 GB in files).
+
+What is computed follows the reference implementation named in the notices of
+`crates/mlx-rt-models/src/qwen4/*.rs`; the checks against it are in section 6.
+
+## 1. The model
+
+| | |
+|---|---|
+| Width, layers | 2,048; 40 layers: three gated delta layers, then one layer of attention over selected blocks, ten times |
+| Hyper-connections | 4 residual streams (`[tokens, 8192]`), low rank 256, around every mixer and every expert layer (81 in a pass) |
+| Experts | 256 of 2048 → 512 → 2048, 8 picked per token, a shared expert beside them |
+| Gated delta | 16 key heads and 32 value heads of 128; the memory is float32 |
+| Attention | 16 query heads over 2 key heads of 256; a scorer of 4 heads of 128 |
+| Selection | a query with more than 2,051 positions before it reads its 512 best-scoring blocks of 4 positions and the positions after its last complete block |
+| N-gram layer | before layer 1: 16 hashed rows of 128 values per token from a table of 160 million rows (12.8 GB) |
+| Head | 248,320 tokens, not tied to the embedding |
+| Multi-token prediction | one more attention layer and its own tail, giving the token after the next |
+
+What a decoding step reads is its bound on this hardware. The products of a step alone, with
+nothing else of the model, take 19.9 ms (dense 15.6 ms, of which the head 2.9 ms; experts
+4.4 ms).
+
+## 2. Layout
+
+| Part | Where | Notes |
+|---|---|---|
+| Loader, two key layouts | `qwen4/load.rs`, `config.rs` | the head (`mtp.*`) is loaded only when asked for; the vision tower is not loaded |
+| Hyper-connections | `qwen4/hyper.rs`, `hyper_kernel.rs` | three Metal kernels: grouped norm; add-back fused with the next norm; mix. Bit for bit what the plain operations give |
+| Gated delta layers | `qwen35` (shared) | Qwen3.5's layer and kernels with a sigmoid output gate |
+| Attention over selected blocks | `qwen4/qsa.rs` | block keys kept as rows beside the keys and values; the scorer's unfinished block is the layer's state; scores in float32; the listed blocks are read by `CacheView::attend_groups` |
+| Experts | `qwen4/moe.rs`, `moe_kernel.rs` | the library's gathered quantized products; tokens sorted by expert from 3 rows up; the picked experts' outputs summed by one kernel in prompt chunks; ties go to the lower index |
+| N-gram layer | `qwen4/ple.rs`, `hash.rs` | the table stays in the files and is read by row through `RowTable` |
+| Head and proposals | `qwen4/mtp.rs` | the model proposes the token after the one a step picks |
+| Draft model | `qwen4/dflash.rs` | a small model that guesses several tokens a step from the states of five layers (section 8) |
+| Serving | `qwen4/served.rs` | `BatchModel` for the library's batcher |
+| Chat | `mlx-rt-chat`: `tiktoken.rs`, `qwen4.rs` | the checkpoint's own vocabulary and chat format; reasoning and tool calls split out of an answer |
+
+Projections are multiplied as stored.
+
+## 3. What the library gained
+
+All additive; models that do not use them behave as before.
+
+| Item | Interface |
+|---|---|
+| A model reads token ids on the host, and is given the tokens before a span | `BatchModel::reads_token_ids`, `BatchModel::history`, `Batch::history` |
+| A model is told when a request is admitted | `BatchModel::admitted` (Qwen4 has the prompt's table rows read ahead) |
+| A model proposes tokens itself, sampled with the request's own sampler | `BatchModel::proposes`, `BatchModel::propose`, `ModelProposer` |
+| Attention over selected groups of positions, read in place from the paged pools | `CacheView::attend_groups`, `SelectedGroups`, `GroupRead` |
+| Table rows: a row cache, rows read ahead, unpacking on the host, a file with one record per row, reads past the file cache | `RowTable::with_cache`, `prefetch`, `take_on_host`, the records file |
+
+In `examples/serve`: the head is loaded when the checkpoint has one (`--mtp off` for none), and
+where it is the only proposer it is asked at every step; `--table-records`, `--table-cache-rows`
+and `--table-file-cache` set how the table is read.
+
+## 4. Measurements
+
+Served by `examples/serve`, one request at a time, greedy, prompts of token ids nothing of which
+is cached, 128 tokens out; the second and third request of a size.
+
+| | Without the head | With the head (the default) |
+|---|---|---|
+| First token, 1,024 tokens | 0.73 s | 0.74 to 0.75 s |
+| First token, 4,096 tokens | 2.74 to 2.76 s | 2.80 to 2.83 s |
+| First token, 16,384 tokens | 12.35 to 12.61 s | 12.34 to 12.37 s |
+| First token of the first request of a size, 1,024 tokens | 0.88 s | 0.91 s |
+| First token of the first request of a process, 1,024 tokens | | 1.55 s |
+| Prompt rate at 4,096 tokens, to the first token | 1,495 tokens/s | 1,463 tokens/s |
+| Decode after 1,024 / 4,096 / 16,384 tokens | 42.5 / 41.2 / 40.2 tokens/s | 61 to 62 / 56 to 60 / 58 to 60 tokens/s |
+| Peak footprint of the process | 20.6 GB | 21.2 GB |
+
+With every step of a prompt fixed at 2,048 tokens (`--step-tokens 2048 --alone-step-tokens
+2048`) the first token comes at 0.68 / 2.60 / 12.06 to 12.34 s with the head, for 0.5 GB more at
+the peak.
+
+The synthetic prompts above are easy to guess after. On chat prompts, 200 tokens out:
+
+| Prompts | Without the head | With the head | Proposals taken |
+|---|---|---|---|
+| 12 mails with an instruction to answer in JSON | 41.5 tokens/s | 53.3 tokens/s | 75.5 % |
+| 6 free long-form | 42.1 tokens/s | 51.9 tokens/s | 68.2 % |
+| the same two sets at temperature 0.7 | | 52.3 and 51.3 tokens/s | 76.0 % and 68.7 % |
+| a long document, a question to answer in JSON | 39.1 tokens/s | 55.9 tokens/s | 94.8 % |
+| the same document, a free answer | 38.9 tokens/s | 52.6 tokens/s | 83.3 % |
+
+Steps, without the batcher: a 2,048-token chunk at the start of a sequence takes 1.19 s (1,722
+tokens/s). A decoding step takes 24.0 ms for one row and 28.7 ms for two; with the head 27.5 ms
+and 32.2 ms.
+
+What each step of the work gave, on the same machine and checkpoint:
+
+| Step | First token at 1,024 / 4,096 / 16,384 tokens | Decode |
+|---|---|---|
+| Plain port | 0.86 / 3.32 / 14.92 s | 42.5 tokens/s |
+| Hyper-connection kernels; the experts' sum in one kernel | 0.74 / 2.76 / 12.60 s | 43.1 |
+| The head proposing at every step | 0.74 / 2.81 / 13.2 to 13.7 s | 52.6 and 53.4 on the chat prompts, 48.6 and 51.7 after the long document |
+| Selected blocks read in place | 0.75 / 2.80 / 12.34 s | 51.9 and 53.3; 52.6 and 55.9 after the long document (38.9 from 36.8 without the head) |
+
+More detail: `docs/bench/qwen4-kernels` (hyper-connections, attention read in place) and
+`docs/bench/qwen4-rows` (table rows).
+
+## 5. Decisions the measurements made
+
+- **Chunks of 2,048 tokens.** A 4,096-token prompt in one chunk took 2.67 s against 2.54 s in
+  two.
+- **The file with one record per row and reads past the file cache are options, off by default.**
+  With the row cache and the rows read ahead, neither changed a served number; a record file
+  reads 2.5 times fewer pages from a cold disk and costs 12.8 GB.
+- **The head proposes at every step where it proposes alone.** Asking only where the estimate
+  says it pays gave 49.8 and 50.8 tokens/s on the chat prompts against 52.6 and 53.4.
+- **The head is not combined with prompt lookup by default.** Together they gave 47.5 and 47.7
+  tokens/s on the chat prompts, and 37.8 and 45.7 after the long document.
+- **One proposed token a step.** A second row costs 4.7 ms and the head 3.5 ms; a third row and
+  a second pass of the head, for a token taken less often than the first, does not pay by these
+  costs (an estimate; not built).
+- **Projections are not merged.** One row through a merged projection was slower, and merged
+  products round differently once several rows are multiplied.
+
+## 6. Correctness
+
+The reference's outputs were exported with every weight in float32 and as shipped, for prompts of
+44 to 16,126 tokens; the tests are `crates/mlx-rt-models/tests/qwen4/reference.rs` and `mtp.rs`
+(ignored without a checkpoint and an export).
+
+| Check | Result |
+|---|---|
+| Kernels against the plain operations they replace | bit for bit; the whole small model with and without them differs in no bit |
+| Table rows from the files against the unpacked table | 9,608 rows, none differs |
+| Rows read for sequences with end-of-sequence tokens | 9,600 rows over 25 sequences, all the reference's |
+| Float32, prompts up to 471 tokens | every layer within 1.0e-5 of the reference's largest value; 24 of 24 greedy tokens |
+| Float32, longer prompts, each layer fed the reference's input | further than 1e-3 at 1 of 62,040, 1 of 124,080, 4 of 165,880 and 24 of 645,040 (layer, position) pairs; every one at a choice (an expert or a block) closer than the thresholds |
+| The same, the two longest read 2,048 tokens at a time, selected keys and values read in place | 16 of 165,880 and 62 of 645,040 pairs, every one at such a choice |
+| Blocks each query selects, against the reference's (the two longest prompts, whole and in chunks) | 41,470 and 161,260 queries; 10 and 339 select another set, every one with a score within 1e-4 of the best block left out |
+| Float32, longer prompts, running free | such choices carry on: the most probable token is the reference's on 3 of 4 prompts; greedy tokens equal for 0 of 24, 24 of 24, 9 of 64 and 60 of 64. Given the reference's tokens instead of its own, the model's most probable token is the reference's at 62 and 63 of the last two prompts' 64 steps |
+| As shipped against the float32 reference, beside the reference as shipped | mean KL 0.058 against 0.047 on 5 prompts up to 3,102 tokens, 0.093 against 0.149 on 2 longer ones; most probable token kept on 4 of 5 and 2 of 2, against 3 of 5 and 1 of 2 |
+| A prefix restored from its blocks and state | goes on bit for bit as the prefix computed |
+| With the head, float32 | every token on 7 prompts is that of the model without it |
+| With the head, as shipped | the tokens part from those without it where two tokens are close (a step of two rows rounds differently from a step of one); against the float32 reference they hold as long as without it or longer |
+
+Bits do not survive a change in the number of rows multiplied at once, so answers with the head,
+in a batch, or from other chunk sizes are compared by tolerance, never by bits.
+
+How many greedy tokens agree on a long prompt running free says little by itself. With the grouped
+norm computed by the fast norm operation instead of the mean of squares, its reciprocal root and
+two products (what the kernels are checked against, and how the reference writes it), every layer
+of both prompts differs in its last bits, the first layer is as near the reference either way
+(within 4e-6 of it on one prompt and 8e-6 on the other), and the counts are 64 and 50 of 64
+instead of 9 and 60: other near choices flip, on one prompt for the better and on the other for
+the worse.
+
+## 7. Limits and what is left
+
+- Text only; adapters are refused; the second key layout was tested on a small synthetic
+  checkpoint only.
+- A prebuilt core built for macOS 14 lacks MLX's kernels for the matrix hardware of newer chips,
+  so prompt rates there need a build for macOS 26.2.
+- A decoding step is 4 ms above its products: the gated delta layers and the hyper-connections'
+  arithmetic are what the profile shows there.
+- Penalties with proposals were not measured.
+- Open after the measurements of section 8: the first token is later on the second start of a
+  server than on the first, for every configuration (cause not found); how many of a draft's
+  tokens are taken was not recorded in those runs; with a temperature above 0 only speed was
+  measured with a draft model, not the answers; drafts are not switched off when several
+  sequences decode together, where they cost more than they give.
+- Checkpoints whose matrices are stored as trellis codes are not read.
+
+## 8. Drafts, and answers held to a format
+
+Measured after sections 4 to 6 were written, on the same machine and checkpoint, by another
+harness: prompts of text through the chat interface, so the figures below are not those of
+section 4's token-id prompts.
+
+### What proposes
+
+| Server options | Who proposes | Tokens a step |
+|---|---|---|
+| none | the head, where the checkpoint has one | 1 |
+| `--mtp off` | nobody (answers held to a format still get the format's own tokens, below) | |
+| `--draft-model <dir>` | the head and the draft model: `--draft-floor 0.15`, `--draft-bits 8`, `--draft-rest 0.7` | up to 7 |
+| `--draft-model <dir> --drafter dflash2` | the draft model alone, no rest; the head is not loaded | up to 7 |
+| `--draft-model <dir> --drafter mtp` | the head; the draft model is not loaded | 1 |
+
+The draft model is a checkpoint of five layers made for this model (`DFlash2`, 790 MB in files,
+0.54 GB in memory with its matrices packed to 8 bits). It reads the states of five of the
+model's layers at the last position and gives a block of guesses in one pass (7.0 ms for 7
+guesses). A draft may begin with the head's token; it ends where its own chance that all its
+guesses hold falls under the floor. Every guess is a row of the next step and is checked by the
+request's own sampler, so a wrong guess costs time and changes no token: in float32 the tokens
+with a draft are those without, on 5 prompts of 96 tokens.
+
+A step of 1, 2, 4 and 8 tokens after 1,024 takes 24.1, 27.3, 34.9 and 46.9 ms: the states after
+proposed tokens are computed only when a later step asks for them, and the experts are put in
+order from 3 tokens up. The size that order starts from changes no bit as shipped (steps of 1 to
+8 tokens, 580 positions, against the order from 9).
+
+### Measured
+
+Apple M6 32 GB, one start of the server per column group; greedy.
+
+| | Nobody | Head (default) | Draft alone | Head and draft |
+|---|---|---|---|---|
+| First token, about 4k tokens of prompt | 2.69 s | 2.76 s | 2.70 s | 2.78 s |
+| Prompt rate to the first token | 1,489 tokens/s | 1,452 | 1,486 | 1,443 |
+| First token, about 1k / 16k tokens | 0.76 / 11.81 s | 0.74 / 12.15 s | 0.73 / 11.79 s | 0.75 / 12.35 s |
+| Decode, continuing three stories, 512 tokens | 41.9 tokens/s | 51.4 | 44.5 | 49.9 |
+| Four requests at once, 256 tokens each, in total | 100 tokens/s | 95 to 98 | 54 to 57 | 85 to 90 |
+| Peak footprint | 20.42 GB | 20.95 GB | 21.27 GB | 21.60 GB |
+| 106 mails classified into a JSON schema, right on every field (two runs) | 100, 100 | 101, 101 | 101, 101 | 101, 101 |
+| Seconds a mail | 3.90, 3.87 (2.80 with the format's tokens proposed) | 2.22, 2.25 | 2.11, 2.14 | 2.23, 2.24 |
+
+On chat prompts, 200 tokens out, free text and JSON asked for in the prompt: the head 57.2 and
+61.9 tokens/s, the draft alone 68.5 and 91.5, both together 67.5 and 86.1 (at temperature 0.7:
+57.1 and 59.7, 65.6 and 89.4, 65.0 and 81.5). After a document of 15k tokens: 57.2 and 60.5,
+61.0 and 90.4, 58.8 and 70.2.
+
+Back to back, the head costs about 2 % of the first token at 4k tokens (2.87 to 2.90 s against
+2.81 to 2.87 s) and about 3 % at 16k.
+
+What the numbers decided:
+
+- **The head stays the default without a draft model.** It needs no second download and is the
+  best or near it on every row above.
+- **A draft model given with nothing else said proposes beside the head.** Alone it is the
+  fastest on chat and on structured answers, and the slowest proposer on prose it guesses badly
+  and with several requests at once (44.5 against 51.4, 54 to 57 against 95 to 98). Beside the
+  head, with the rest, it keeps most of the first and loses little of the second.
+  `--drafter dflash2` is for one stream of chat or structured output.
+- **Adaptive asking is off with a draft model**: 61.9 and 78.0 tokens/s on the chat prompts
+  against always.
+
+### Answers held to a format
+
+A request with `response_format` (`json_object` or `json_schema`) has its scores masked by a
+grammar. Its proposed tokens are checked like any other's: each proposed token's row is masked by
+the grammar advanced through the proposed tokens before it, a token the grammar cannot take is
+not read, and the head's proposal is drawn from masked scores. The hook also proposes tokens
+itself: the one token the grammar leaves where it leaves one, and the keys and punctuation
+between values once two answers to the same format agreed on them. Requests beside a held one get
+proposals as without it. `--format-proposals off` gives held requests one token a step again.
+
+On the 106 mails this takes a mail from 144 steps to 80 without the head and 49 with it (3.9,
+2.8 and 2.2 s a mail). Masks are built once per grammar state and kept on the device (263 in the
+whole run, 0.16 s; at most 256 a format and four formats, about 64 MB a format when full, not
+counted in the memory budget).
+
+In float32 the tokens of a held request with proposals are those without (480 of 480, with and
+without the head). As shipped they are not always: which tokens share a step now depends on the
+answers the server gave before, a step of several rows rounds differently from a step of one,
+and close choices in free-text fields move. On the 106 mails about three in four answers differ
+in some wording from run to run of that kind, with the same score; the server without the option
+gives the same answers whatever came before.
+

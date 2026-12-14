@@ -1,0 +1,177 @@
+//! The mixture of experts of a layer: a router picks a few experts for every token, their outputs
+//! are summed by the router's weights, and one shared expert is added through a gate of its own.
+//!
+//! After `Qwen3_5MoeSparseMoeBlock` of the reference implementation (mlx-vlm,
+//! `mlx_vlm/models/qwen3_5_moe/language.py`; MIT license, Copyright Prince Canuma and
+//! contributors, https://github.com/Blaizzy/mlx-vlm), over the library's
+//! [`SwitchLinear`](mlx_rt::moe::SwitchLinear).
+use mlx_rt::moe::{sort_by_expert, Routing, SwitchLinear};
+use mlx_rt::{Array, Dtype, Error, Linear, Parameters, Params, Result};
+
+use super::config::Config;
+use super::hyper::{fused, Fused};
+use super::moe_kernel;
+use crate::profile::mark;
+
+/// The experts of each token and their weights, from the router's scores `logits`, `[tokens,
+/// experts]`: the `k` most probable, a tie going to the expert of lower index, with their
+/// probabilities, divided by their sum if `normalize`.
+///
+/// The probabilities are float32 whatever the scores are, and so are the weights: the pick is a
+/// discrete choice, and probabilities rounded to bfloat16 tie often. The partition is of the
+/// negated probabilities, whose `k` smallest come first; MLX partitions with a stable sort, which
+/// keeps equal elements in the order of their index.
+pub fn route(logits: &Array, k: i32, normalize: bool) -> Result<Routing> {
+    let count = *logits.shape().last().ok_or_else(|| Error::new("router scores without an axis"))?;
+    if k < 1 || k > count {
+        return Err(Error::new(format!("{k} experts of {count}")));
+    }
+    let wide = match logits.dtype() {
+        Some(Dtype::Float32) => logits.clone(),
+        _ => logits.astype(Dtype::Float32)?,
+    };
+    let probabilities = wide.softmax_precise(-1)?;
+    let experts = probabilities.neg()?.argpartition(k - 1, -1)?.slice_axis(-1, 0, k, 1)?;
+    let mut weights = probabilities.take_along_axis(&experts, -1)?;
+    if normalize {
+        weights = weights.div(&weights.sum(Some(-1), true)?)?;
+    }
+    Ok(Routing { experts, weights })
+}
+
+/// A gated MLP: `down(silu(gate(x)) * up(x))`.
+struct Mlp {
+    gate: Linear,
+    up: Linear,
+    down: Linear,
+}
+
+pub struct Experts {
+    router: Linear,
+    gate: SwitchLinear,
+    up: SwitchLinear,
+    down: SwitchLinear,
+    shared: Mlp,
+    shared_gate: Linear,
+    per_token: i32,
+    normalize: bool,
+    dtype: Dtype,
+    fused: Fused,
+    /// Whether the picked experts' outputs are summed by [`moe_kernel::weighted_sum`]
+    kernel: bool,
+    /// From this many tokens on, the (token, expert) pairs are computed in the order of their
+    /// experts ([`Config::experts_sorted_from`])
+    sorted_from: i32,
+}
+
+impl Experts {
+    pub(crate) fn load(params: &Params, config: &Config, dtype: Dtype, fused: &Fused) -> Result<Experts> {
+        let stacks = params.sub("switch_mlp");
+        let shared = params.sub("shared_expert");
+        let experts = Experts {
+            router: Linear::load(&params.sub("gate"))?,
+            gate: SwitchLinear::load(&stacks.sub("gate_proj"))?,
+            up: SwitchLinear::load(&stacks.sub("up_proj"))?,
+            down: SwitchLinear::load(&stacks.sub("down_proj"))?,
+            shared: Mlp {
+                gate: Linear::load(&shared.sub("gate_proj"))?,
+                up: Linear::load(&shared.sub("up_proj"))?,
+                down: Linear::load(&shared.sub("down_proj"))?,
+            },
+            shared_gate: Linear::load(&params.sub("shared_expert_gate"))?,
+            per_token: config.experts_per_token,
+            normalize: config.normalize_experts,
+            dtype,
+            fused: fused.clone(),
+            kernel: config.experts_kernel && moe_kernel::fits(config.hidden_size, config.experts_per_token),
+            sorted_from: config.experts_sorted_from.max(1),
+        };
+        for (name, stack) in [("gate_proj", &experts.gate), ("up_proj", &experts.up), ("down_proj", &experts.down)] {
+            if stack.experts() != config.experts {
+                return Err(Error::new(format!(
+                    "{}.{name} has {} experts, and the configuration {}",
+                    stacks.path(),
+                    stack.experts(),
+                    config.experts
+                )));
+            }
+        }
+        Ok(experts)
+    }
+
+    /// The experts and weights of every token of `x`, `[tokens, hidden]`.
+    pub fn route(&self, x: &Array) -> Result<Routing> {
+        route(&self.router.forward(x)?, self.per_token, self.normalize)
+    }
+
+    /// How far each token of `x` is from another pick: the probability of its last picked expert
+    /// less that of the best one left out, float32 `[tokens]`. For checks against another
+    /// implementation, whose rounding may pick the other of two experts this close.
+    pub fn gap(&self, x: &Array) -> Result<Array> {
+        let logits = self.router.forward(x)?.astype(Dtype::Float32)?;
+        let sorted = logits.softmax_precise(-1)?.sort(-1)?;
+        let count = sorted.shape()[1];
+        let last = sorted.slice_axis(-1, count - self.per_token, count - self.per_token + 1, 1)?;
+        let next = sorted.slice_axis(-1, count - self.per_token - 1, count - self.per_token, 1)?;
+        last.sub(&next)?.reshape(&[-1])
+    }
+
+    /// `x` is `[tokens, hidden]`, and so is the result.
+    pub fn forward(&self, x: &Array) -> Result<Array> {
+        let Routing { experts, weights } = self.route(x)?;
+        mark("experts: router", &weights)?;
+        let wide = x.expand_dims(-2)?.expand_dims(-3)?; // [tokens, 1, 1, hidden]
+        let swiglu = |gate: &Array, up: &Array| fused(&self.fused.swiglu, &[gate, up]);
+        let weights = match weights.dtype() == Some(self.dtype) {
+            true => weights,
+            false => weights.astype(self.dtype)?,
+        };
+        let hidden = *x.shape().last().ok_or_else(|| Error::new("experts of a scalar"))?;
+        // the outputs of the (token, expert) pairs, and where each pair's is when they are not
+        // in the order of the pairs
+        let (outputs, place) = if x.shape()[0] >= self.sorted_from {
+            let sorted = sort_by_expert(&experts)?;
+            let rows = sorted.rows(&wide)?;
+            mark("experts: sorted rows", &rows)?;
+            let gate = self.gate.forward(&rows, &sorted.experts, true)?;
+            mark("experts: gate_proj", &gate)?;
+            let up = self.up.forward(&rows, &sorted.experts, true)?;
+            mark("experts: up_proj", &up)?;
+            let inner = swiglu(&gate, &up)?;
+            let down = self.down.forward(&inner, &sorted.experts, true)?;
+            mark("experts: down_proj", &down)?;
+            match self.kernel && down.dtype() == Some(self.dtype) {
+                true => (down, Some(sorted.inverse)),
+                false => (sorted.unsort(&down)?, None),
+            }
+        } else {
+            let inner = swiglu(&self.gate.forward(&wide, &experts, false)?, &self.up.forward(&wide, &experts, false)?)?;
+            (self.down.forward(&inner, &experts, false)?, None)
+        };
+        // the kernel for the outputs left in the order of their experts: where they are in the
+        // order of the pairs (a decode step) it saves no pass over them
+        let picked = match &place {
+            Some(place) => moe_kernel::weighted_sum(&outputs, &weights, Some(place), hidden)?,
+            // [tokens, k, 1, hidden]
+            None => outputs.squeeze_axes(&[-2])?.mul(&weights.expand_dims(-1)?)?.sum(Some(-2), false)?,
+        };
+        mark("experts: weighted sum", &picked)?;
+        let inner = swiglu(&self.shared.gate.forward(x)?, &self.shared.up.forward(x)?)?;
+        let shared = fused(&self.fused.gate, &[&self.shared_gate.forward(x)?, &self.shared.down.forward(&inner)?])?;
+        mark("experts: shared expert", &shared)?;
+        picked.add(&shared)
+    }
+}
+
+impl Parameters for Experts {
+    fn parameters<'a>(&'a self, visit: &mut dyn FnMut(&str, &'a Array)) {
+        self.router.parameters_under("gate", visit);
+        self.gate.parameters_under("switch_mlp.gate_proj", visit);
+        self.up.parameters_under("switch_mlp.up_proj", visit);
+        self.down.parameters_under("switch_mlp.down_proj", visit);
+        self.shared.gate.parameters_under("shared_expert.gate_proj", visit);
+        self.shared.up.parameters_under("shared_expert.up_proj", visit);
+        self.shared.down.parameters_under("shared_expert.down_proj", visit);
+        self.shared_gate.parameters_under("shared_expert_gate", visit);
+    }
+}

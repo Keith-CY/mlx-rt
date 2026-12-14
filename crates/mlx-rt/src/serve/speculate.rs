@@ -44,6 +44,77 @@ pub trait Proposer: Send + 'static {
     fn reading(&mut self, _cx: &mut Cx<'_>, _request: u64) -> bool {
         false
     }
+
+    /// Whether the batcher may take a sequence's proposal from its model
+    /// ([`BatchModel::proposes`](super::BatchModel::proposes)) where this proposer gives fewer
+    /// than [`Proposer::prefers_own`] tokens: [`ModelProposer`]. False by default.
+    fn with_model(&self) -> bool {
+        false
+    }
+
+    /// With [`Proposer::with_model`]: from how many tokens on this proposer's own proposal is
+    /// taken rather than the model's one token. 2 by default.
+    fn prefers_own(&self) -> usize {
+        2
+    }
+}
+
+/// Proposals made by the model that is served, with a head of its own for it (a multi-token
+/// prediction head): [`BatchModel::proposes`](super::BatchModel::proposes). The model makes the
+/// proposal for a sequence's next step in the step before, in the same evaluation, from the
+/// token that step picks; the batcher picks the proposed token from the head's scores with the
+/// request's own sampling, at the index the token will have, and the next step checks it like
+/// any proposal ([`Speculation`]). A model that proposes nothing is served as without
+/// speculation.
+///
+/// With another proposer beside it ([`ModelProposer::with`]: [`PromptLookup`], say), a sequence
+/// reads that proposer's tokens when it gives at least `prefer` of them, where text is being
+/// copied, and the model's one token otherwise.
+pub struct ModelProposer {
+    other: Option<Box<dyn Proposer>>,
+    /// From how many tokens on the other proposer's proposal is taken: 2 by default
+    pub prefer: usize,
+}
+
+impl ModelProposer {
+    /// The model's proposals alone.
+    pub fn new() -> ModelProposer {
+        ModelProposer { other: None, prefer: 2 }
+    }
+
+    /// The model's proposals, and `other`'s where it gives at least two tokens.
+    pub fn with(other: impl Proposer) -> ModelProposer {
+        ModelProposer { other: Some(Box::new(other)), prefer: 2 }
+    }
+}
+
+impl Default for ModelProposer {
+    fn default() -> ModelProposer {
+        ModelProposer::new()
+    }
+}
+
+impl Proposer for ModelProposer {
+    fn propose(&mut self, cx: &mut Cx<'_>, asks: &[Ask<'_>]) -> Result<Vec<Vec<u32>>> {
+        match &mut self.other {
+            Some(other) => other.propose(cx, asks),
+            None => Ok(vec![Vec::new(); asks.len()]),
+        }
+    }
+
+    fn ended(&mut self, cx: &mut Cx<'_>, requests: &[u64]) {
+        if let Some(other) = &mut self.other {
+            other.ended(cx, requests);
+        }
+    }
+
+    fn with_model(&self) -> bool {
+        true
+    }
+
+    fn prefers_own(&self) -> usize {
+        self.prefer.max(1)
+    }
 }
 
 /// Speculative decoding in a [`Batcher`](super::Batcher): [`BatcherOptions::speculation`].
@@ -80,9 +151,10 @@ pub trait Proposer: Send + 'static {
 /// the state after every token of the span is kept and the one after the last accepted token
 /// written back after the step.
 ///
-/// Not speculated: requests with `speculate` zero; a batcher with a
-/// [`LogitsHook`](super::LogitsHook) (a hook sees every token before the next is picked); a model
-/// with per-sequence state that neither settles it nor keeps it inside a span.
+/// Not speculated: requests with `speculate` zero; a request a [`LogitsHook`](super::LogitsHook)
+/// wants, unless the hook checks proposed tokens
+/// ([`LogitsHook::checks_proposed`](super::LogitsHook::checks_proposed)); a model with
+/// per-sequence state that neither settles it nor keeps it inside a span.
 pub struct Speculation {
     pub proposer: Box<dyn Proposer>,
     /// The most proposed tokens one sequence reads in a step, whatever its request asks for: 16

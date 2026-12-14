@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use mlx_rt::lora::AdapterRef;
-use mlx_rt::serve::{Batch, BatchModel, CacheView, LayerCache};
+use mlx_rt::serve::{Ask, Batch, BatchModel, CacheView, DraftRow, LayerCache, Pick};
 use mlx_rt::{load_safetensors, Array, Cx, Error, Params, QuantizationConfig, Result};
 use serde_json::Value;
 
@@ -118,6 +118,41 @@ impl BatchModel for AnyModel {
     fn settle_state(&self, cx: &mut Cx<'_>, batch: &Batch, cache: &mut CacheView<'_>, stay: &Array) -> Result<()> {
         self.0.settle_state(cx, batch, cache, stay)
     }
+
+    fn reads_token_ids(&self) -> bool {
+        self.0.reads_token_ids()
+    }
+
+    fn history(&self) -> usize {
+        self.0.history()
+    }
+
+    fn admitted(&self, tokens: &[u32], cached: usize) {
+        self.0.admitted(tokens, cached)
+    }
+
+    fn proposes(&self) -> bool {
+        self.0.proposes()
+    }
+
+    fn propose(
+        &self,
+        cx: &mut Cx<'_>,
+        batch: &Batch,
+        cache: &mut CacheView<'_>,
+        picked: &Array,
+        wanted: &[usize],
+    ) -> Result<Option<Array>> {
+        self.0.propose(cx, batch, cache, picked, wanted)
+    }
+
+    fn drafts(&self) -> bool {
+        self.0.drafts()
+    }
+
+    fn draft(&self, cx: &mut Cx<'_>, asks: &[Ask<'_>], rows: &[DraftRow], pick: Pick<'_>) -> Result<Vec<Vec<u32>>> {
+        self.0.draft(cx, asks, rows, pick)
+    }
 }
 
 /// The tokens that stand for an image in a prompt. The chat template writes `image` once where an
@@ -188,6 +223,10 @@ impl Registry {
         #[cfg(feature = "qwen35")]
         for model_type in crate::qwen35::MODEL_TYPES {
             registry.register(*model_type, crate::qwen35::load);
+        }
+        #[cfg(feature = "qwen4")]
+        for model_type in crate::qwen4::MODEL_TYPES {
+            registry.register(*model_type, crate::qwen4::load);
         }
         #[cfg(feature = "gemma4")]
         for model_type in crate::gemma4::MODEL_TYPES {

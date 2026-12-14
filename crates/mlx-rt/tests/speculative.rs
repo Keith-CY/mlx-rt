@@ -723,6 +723,285 @@ fn a_logits_hook_sees_every_token_before_the_next() {
     assert_eq!((stats.verified, stats.proposed), (0, 0), "{stats:?}");
 }
 
+/// A hook that wants every request once `wanting` is set and none before, and keeps the tokens
+/// it is given for each row.
+struct Choosy {
+    wanting: Arc<AtomicUsize>,
+    seen: Arc<Mutex<Vec<Vec<u32>>>>,
+}
+
+impl LogitsHook for Choosy {
+    fn logits(&mut self, _rows: &[HookRow], _logits: Array) -> Result<Array> {
+        panic!("the batcher calls `logits_after`")
+    }
+
+    fn logits_after(&mut self, rows: &[HookRow], seen: &[&[u32]], logits: Array) -> Result<Array> {
+        assert_eq!(rows.len(), seen.len());
+        self.seen.lock().unwrap().extend(seen.iter().map(|tokens| tokens.to_vec()));
+        Ok(logits)
+    }
+
+    fn wants(&self, _request: u64) -> bool {
+        self.wanting.load(Ordering::SeqCst) > 0
+    }
+}
+
+/// While the hook wants none of the running requests, the batcher works as without one:
+/// proposed tokens are checked, and the hook is not called. While it wants one, no proposed
+/// token is checked, and the hook is given the tokens every row comes after, the prompt and
+/// what was generated. The answers are the same throughout.
+#[test]
+fn a_hook_is_at_work_only_for_the_requests_it_wants() {
+    for kind in [Kind::Attention(32), Kind::State { inside: true }, Kind::Settled] {
+        let (wanting, seen) = (Arc::new(AtomicUsize::new(0)), Arc::new(Mutex::new(Vec::new())));
+        let hook = Choosy { wanting: wanting.clone(), seen: seen.clone() };
+        let options = BatcherOptions { hook: Some(Box::new(hook)), ..small() };
+        let rig = rig_with(kind, true, Some(Pattern::All), 64, options);
+        let tokens = prompt(9, 1);
+        let answer = rig.knows(&tokens, 30);
+        assert_eq!(rig.run(&tokens, 30, 8), answer, "{kind:?}");
+        let before = rig.settled();
+        assert!(before.accepted > 0, "{kind:?}: {before:?}");
+        assert!(seen.lock().unwrap().is_empty(), "{kind:?}");
+
+        wanting.store(1, Ordering::SeqCst);
+        let tokens = prompt(11, 2);
+        let answer = rig.knows(&tokens, 30);
+        assert_eq!(rig.run(&tokens, 30, 8), answer, "{kind:?}");
+        let after = rig.settled();
+        assert_eq!((after.proposed, after.verified), (before.proposed, before.verified), "{kind:?}: {after:?}");
+        let seen_now = std::mem::take(&mut *seen.lock().unwrap());
+        assert_eq!(seen_now.len(), 30, "{kind:?}");
+        for (generated, row) in seen_now.iter().enumerate() {
+            assert_eq!(row, &[&tokens[..], &answer[..generated]].concat(), "{kind:?}, token {generated}");
+        }
+
+        // and as before once it wants none again
+        wanting.store(0, Ordering::SeqCst);
+        let tokens = prompt(10, 3);
+        let answer = rig.knows(&tokens, 30);
+        assert_eq!(rig.run(&tokens, 30, 8), answer, "{kind:?}");
+        let last = rig.settled();
+        assert!(last.accepted > after.accepted && seen.lock().unwrap().is_empty(), "{kind:?}: {last:?}");
+    }
+}
+
+/// What may follow `last` under the rule of [`Ruled`]: after a multiple of 5 only the token 3
+/// further, and after any other token those that with it are not one more than a multiple of 4.
+fn may_follow(last: u32, token: u32) -> bool {
+    match last % 5 == 0 {
+        true => token == (last + 3) % VOCABULARY as u32,
+        false => (token + last) % 4 != 1,
+    }
+}
+
+/// What the models give under the rule: the running sum modulo the vocabulary where it may
+/// follow, and where it may not the first token that may (the others score the same).
+fn ruled(prompt: &[u32], count: usize) -> Vec<u32> {
+    let mut sum: u64 = prompt.iter().map(|&t| t as u64).sum();
+    let mut last = *prompt.last().unwrap();
+    let mut out = Vec::new();
+    for _ in 0..count {
+        let natural = (sum % VOCABULARY as u64) as u32;
+        let next = match may_follow(last, natural) {
+            true => natural,
+            false => (0..VOCABULARY as u32).find(|&token| may_follow(last, token)).unwrap(),
+        };
+        out.push(next);
+        sum += next as u64;
+        last = next;
+    }
+    out
+}
+
+/// A hook that holds the requests it wants (those with an odd number, or all) to
+/// [`may_follow`], by the last of the tokens a row comes after and nothing else; that checks
+/// proposed tokens or not, and expects the one token left after a multiple of 5 or not.
+#[derive(Clone, Copy)]
+struct Ruled {
+    all: bool,
+    checks: bool,
+    expects: bool,
+}
+
+impl LogitsHook for Ruled {
+    fn logits(&mut self, _rows: &[HookRow], _logits: Array) -> Result<Array> {
+        panic!("the batcher calls `logits_after`")
+    }
+
+    fn logits_after(&mut self, rows: &[HookRow], seen: &[&[u32]], logits: Array) -> Result<Array> {
+        let mut added = Vec::new();
+        for (row, seen) in rows.iter().zip(seen) {
+            let last = *seen.last().unwrap();
+            added.extend((0..VOCABULARY as u32).map(|token| {
+                match !self.wants(row.request) || may_follow(last, token) {
+                    true => 0.0,
+                    false => f32::NEG_INFINITY,
+                }
+            }));
+        }
+        logits.add(&Array::from_f32(&added, &[rows.len() as i32, VOCABULARY])?)
+    }
+
+    fn wants(&self, request: u64) -> bool {
+        self.all || request % 2 == 1
+    }
+
+    fn checks_proposed(&self, _request: u64) -> bool {
+        self.checks
+    }
+
+    fn admits(&mut self, _request: u64, seen: &[u32], proposed: &[u32]) -> usize {
+        let mut last = *seen.last().unwrap();
+        let mut admitted = 0;
+        for &token in proposed {
+            if !may_follow(last, token) {
+                break;
+            }
+            admitted += 1;
+            last = token;
+        }
+        admitted
+    }
+
+    fn expects(&mut self, _request: u64, seen: &[u32], most: usize) -> Vec<u32> {
+        let mut last = *seen.last().unwrap();
+        let mut expected = Vec::new();
+        while self.expects && last % 5 == 0 && expected.len() < most {
+            last = (last + 3) % VOCABULARY as u32;
+            expected.push(last);
+        }
+        expected
+    }
+}
+
+/// Under a hook that checks proposed tokens, a request gets the tokens it gets under the hook
+/// with nothing proposed, whatever is proposed: each proposed token's row is the hook's with the
+/// proposed tokens before it, and a proposed token the hook refuses is not read. The tokens the
+/// hook expects are read with or without a proposer, and all of them are the request's.
+#[test]
+fn a_hook_that_checks_proposed_tokens_changes_no_token() {
+    for kind in KINDS {
+        let spans = kind != (Kind::State { inside: false });
+        for expects in [false, true] {
+            let patterns = [None, Some(Pattern::All), Some(Pattern::Wrong)];
+            for pattern in patterns.into_iter().chain((0..6).map(|seed| Some(Pattern::Mixed(seed)))) {
+                let hook = Ruled { all: true, checks: true, expects };
+                let options = BatcherOptions { hook: Some(Box::new(hook)), ..small() };
+                let rig = rig_with(kind, true, pattern, 64, options);
+                for (i, speculate) in [1u32, 3, 7, 20].into_iter().enumerate() {
+                    let tokens = prompt(5 + 9 * i, 3 + i as u32);
+                    let count = 41 + 3 * i;
+                    let answer = ruled(&tokens, count);
+                    assert_ne!(answer, expected(&tokens, count), "the rule changes nothing");
+                    rig.answers.lock().unwrap().insert(tokens.clone(), answer.clone());
+                    let got = rig.run(&tokens, count, speculate);
+                    assert_eq!(got, answer, "{kind:?} {pattern:?} expects {expects}, {speculate}");
+                }
+                let stats = rig.settled();
+                assert_eq!((stats.running, stats.waiting, stats.held), (0, 0, 0), "{kind:?} {pattern:?}: {stats:?}");
+                let what = format!("{kind:?} {pattern:?} expects {expects}: {stats:?}");
+                match (spans, pattern, expects) {
+                    (false, ..) | (true, None, false) => assert_eq!((stats.verified, stats.proposed), (0, 0), "{what}"),
+                    // the one token the rule leaves, wherever it leaves one
+                    (true, None, true) => assert!(stats.proposed > 20 && stats.accepted == stats.proposed, "{what}"),
+                    (true, Some(Pattern::All), _) => {
+                        assert!(stats.proposed > 100 && stats.accepted == stats.proposed, "{what}");
+                        assert!(stats.steps < 90, "{what}");
+                    }
+                    // the proposer's first token is refused or wrong; what the hook expects is right
+                    (true, Some(Pattern::Wrong), false) => assert_eq!(stats.accepted, 0, "{what}"),
+                    (true, Some(Pattern::Wrong), true) => assert!(stats.accepted > 0, "{what}"),
+                    (true, Some(Pattern::Mixed(_)), _) => assert!(stats.accepted > 0, "{what}"),
+                }
+            }
+        }
+    }
+}
+
+/// Drawn under a hook that checks proposed tokens: the tokens drawn under the hook with
+/// nothing proposed.
+#[test]
+fn tokens_drawn_under_a_hook_are_those_drawn_without_proposals() {
+    let samplings = [
+        Sampling::temperature(1.0, 42),
+        Sampling { top_k: Some(20), ..Sampling::temperature(0.8, 7) },
+        Sampling { top_p: Some(0.9), min_p: Some(0.02), ..Sampling::temperature(1.3, 8) },
+        Sampling { repetition_penalty: Some(1.3), presence_penalty: Some(0.2), ..Sampling::temperature(1.0, 9) },
+    ];
+    for kind in [Kind::Attention(32), Kind::State { inside: true }, Kind::Settled] {
+        // nothing proposed: the hook checks no proposed token
+        let hook = Ruled { all: true, checks: false, expects: false };
+        let plain = rig_with(kind, false, None, 64, BatcherOptions { hook: Some(Box::new(hook)), ..small() });
+        let tokens = prompt(30, 4);
+        let drawn: Vec<Vec<u32>> = samplings
+            .iter()
+            .map(|sampling| {
+                let mut request = Request::new(tokens.clone(), 40);
+                request.sampling = sampling.clone();
+                plain.handle.submit(request).unwrap().map(|t| t.unwrap()).collect()
+            })
+            .collect();
+        assert_eq!(plain.settled().proposed, 0, "{kind:?}");
+        assert_ne!(drawn[0], ruled(&tokens, 40), "{kind:?}: a draw that is the greedy answer");
+        for answer in &drawn {
+            let all = [&tokens[..], &answer[..]].concat();
+            assert!(all.windows(2).skip(tokens.len() - 1).all(|pair| may_follow(pair[0], pair[1])), "{kind:?}");
+        }
+        for pattern in [Pattern::All, Pattern::Mixed(5), Pattern::Wrong] {
+            for (sampling, answer) in samplings.iter().zip(&drawn) {
+                let hook = Ruled { all: true, checks: true, expects: true };
+                let options = BatcherOptions { hook: Some(Box::new(hook)), ..small() };
+                let rig = rig_with(kind, false, Some(pattern), 64, options);
+                rig.answers.lock().unwrap().insert(tokens.clone(), answer.clone());
+                let mut request = Request::new(tokens.clone(), 40);
+                request.sampling = sampling.clone();
+                request.speculate = 6;
+                let got: Vec<u32> = rig.handle.submit(request).unwrap().map(|t| t.unwrap()).collect();
+                assert_eq!(&got, answer, "{kind:?} {pattern:?} {sampling:?}");
+                let stats = rig.settled();
+                assert!(stats.accepted > 0, "{kind:?} {pattern:?} {sampling:?}: {stats:?}");
+            }
+        }
+    }
+}
+
+/// A request the hook wants does not keep the batcher from proposing tokens to the request
+/// beside it, whether or not the hook checks the proposed tokens of its own.
+#[test]
+fn a_request_beside_one_the_hook_wants_is_proposed_tokens() {
+    for kind in [Kind::Attention(32), Kind::State { inside: true }, Kind::Settled] {
+        for checks in [false, true] {
+            let hook = Ruled { all: false, checks, expects: checks };
+            let options = BatcherOptions { hook: Some(Box::new(hook)), ..small() };
+            let rig = rig_with(kind, true, Some(Pattern::All), 64, options);
+            let (free, held) = (prompt(9, 1), prompt(11, 2));
+            rig.knows(&free, 60);
+            rig.answers.lock().unwrap().insert(held.clone(), ruled(&held, 60));
+            let submit = |tokens: &[u32]| {
+                let mut request = Request::new(tokens.to_vec(), 60);
+                request.speculate = 3;
+                rig.handle.submit(request).unwrap()
+            };
+            // the first has an even number, the second an odd one: the hook's
+            let (first, second) = (submit(&free), submit(&held));
+            assert_eq!((first.id() % 2, second.id() % 2), (0, 1));
+            let second = std::thread::spawn(move || second.map(|t| t.unwrap()).collect::<Vec<u32>>());
+            let first: Vec<u32> = first.map(|t| t.unwrap()).collect();
+            assert_eq!(first, expected(&free, 60), "{kind:?} checks {checks}");
+            assert_eq!(second.join().unwrap(), ruled(&held, 60), "{kind:?} checks {checks}");
+            let stats = rig.settled();
+            assert_eq!(stats.accepted, stats.proposed, "{kind:?} checks {checks}: {stats:?}");
+            // 3 proposed tokens a step for the one beside it; for the hook's own too if it checks them
+            let least = if checks { 80 } else { 40 };
+            assert!(stats.accepted >= least, "{kind:?} checks {checks}: {stats:?}");
+            if !checks {
+                assert!(stats.accepted <= 60, "{kind:?}: {stats:?}");
+            }
+        }
+    }
+}
+
 /// Prompt lookup through the batcher. The model's tokens double modulo 61 from the first on, so
 /// they repeat every 60: from the 63rd on, the last two tokens occurred before and what followed
 /// them then follows them now.

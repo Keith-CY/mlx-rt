@@ -81,7 +81,8 @@ pub(crate) fn sample(logits: &Array, rows: &[Row<'_>]) -> Result<Array> {
     stack(&picked.iter().collect::<Vec<_>>(), 0)
 }
 
-fn one(logits: &Array, row: &Row<'_>) -> Result<Array> {
+/// The token of one row: `logits` is `[vocabulary]`, the token a uint32 scalar.
+pub(crate) fn one(logits: &Array, row: &Row<'_>) -> Result<Array> {
     let s = row.sampling;
     let mut logits = logits.astype(Dtype::Float32)?;
     if s.repetition_penalty.is_some() || s.presence_penalty.is_some() {
