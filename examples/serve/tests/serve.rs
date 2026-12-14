@@ -406,6 +406,147 @@ fn a_text_model_refuses_images() {
     assert_eq!(status, 400, "{reply}");
 }
 
+/// `response_format`: whatever the model would write (this one's weights are random), the
+/// content is JSON the schema accepts, greedy or drawn, streamed or not, with requests held and
+/// not held running together; what is asked for and not served is refused.
+#[test]
+fn a_response_format_holds_the_answer_to_json() {
+    let server = start(&["--prompt-lookup", "on", "--prompt-lookup-min", "1", "--speculation", "always"]);
+    let schema = json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["action", "sure", "due", "tags"],
+        "properties": {
+            "action": {"type": "string", "enum": ["reply", "archive", "ignore"]},
+            "sure": {"type": "boolean"},
+            "due": {"type": "null"},
+            "tags": {"type": "array", "maxItems": 2, "items": {"enum": ["a", "b", 7]}}
+        }
+    });
+    let format = json!({"type": "json_schema", "json_schema": {"name": "triage", "strict": true, "schema": schema}});
+    let check = |content: &str| {
+        let value: Value = serde_json::from_str(content).unwrap_or_else(|e| panic!("{e}: {content:?}"));
+        let object = value.as_object().unwrap_or_else(|| panic!("{content:?}"));
+        assert_eq!(object.len(), 4, "{content:?}");
+        assert!(["reply", "archive", "ignore"].iter().any(|action| object["action"] == *action), "{content:?}");
+        assert!(object["sure"].is_boolean() && object["due"].is_null(), "{content:?}");
+        let tags = object["tags"].as_array().unwrap_or_else(|| panic!("{content:?}"));
+        assert!(tags.len() <= 2 && tags.iter().all(|tag| tag == "a" || tag == "b" || tag == 7), "{content:?}");
+    };
+    let ask = |sampling: Value| {
+        let mut body = json!({"messages": [{"role": "user", "content": "Sort this mail."}], "max_tokens": 2000,
+            "response_format": format});
+        for (key, value) in sampling.as_object().unwrap() {
+            body[key] = value.clone();
+        }
+        body
+    };
+    for sampling in [
+        json!({"temperature": 0}),
+        json!({"temperature": 1.5, "seed": 3}),
+        json!({"temperature": 0.8, "seed": 4, "top_k": 50}),
+    ] {
+        let (status, answer) = post(&server, "/v1/chat/completions", ask(sampling.clone()));
+        assert_eq!(status, 200, "{answer}");
+        assert_eq!(answer["choices"][0]["finish_reason"], "stop", "{sampling}: {answer}");
+        check(answer["choices"][0]["message"]["content"].as_str().unwrap());
+    }
+    // streamed, beside a request that is not held
+    let free = json!({"prompt": "hello", "max_tokens": 48, "temperature": 0, "ignore_eos": true});
+    std::thread::scope(|scope| {
+        let beside = scope.spawn(|| post(&server, "/v1/completions", free.clone()));
+        let mut streamed = ask(json!({"temperature": 1.0, "seed": 9}));
+        streamed["stream"] = json!(true);
+        let content: String = events(&server, "/v1/chat/completions", streamed)
+            .iter()
+            .filter_map(|event| event["choices"][0]["delta"]["content"].as_str().map(str::to_string))
+            .collect();
+        check(&content);
+        let (status, answer) = beside.join().unwrap();
+        assert_eq!(status, 200, "{answer}");
+        assert_eq!(answer["usage"]["completion_tokens"], 48, "{answer}");
+    });
+    // any object
+    let mut body = ask(json!({"temperature": 0}));
+    body["response_format"] = json!({"type": "json_object"});
+    body["max_tokens"] = json!(64);
+    let (status, answer) = post(&server, "/v1/chat/completions", body);
+    assert_eq!(status, 200, "{answer}");
+    let content = answer["choices"][0]["message"]["content"].as_str().unwrap();
+    assert!(content.trim_start().starts_with('{'), "{content:?}");
+    if answer["choices"][0]["finish_reason"] == "stop" {
+        assert!(serde_json::from_str::<Value>(content).is_ok_and(|value| value.is_object()), "{content:?}");
+    }
+    // with no token to end it, the answer ends where nothing can follow it: an object at its
+    // closing bracket, a number at its last digit
+    let mut body = ask(json!({"temperature": 1.0, "seed": 5, "ignore_eos": true}));
+    let (status, answer) = post(&server, "/v1/chat/completions", body.clone());
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(answer["choices"][0]["finish_reason"], "stop", "{answer}");
+    check(answer["choices"][0]["message"]["content"].as_str().unwrap());
+    body["response_format"] = json!({"type": "json_schema", "json_schema": {"schema": {"type": "integer"}}});
+    let (status, answer) = post(&server, "/v1/chat/completions", body);
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(answer["choices"][0]["finish_reason"], "stop", "{answer}");
+    let content = answer["choices"][0]["message"]["content"].as_str().unwrap().trim();
+    let digits = content.strip_prefix('-').unwrap_or(content);
+    assert!(
+        !digits.is_empty() && digits.len() <= 40 && digits.bytes().all(|byte| byte.is_ascii_digit()),
+        "{content:?}"
+    );
+    assert!(digits == "0" || !digits.starts_with('0'), "{content:?}");
+    // not served: said, not passed over
+    for (format, word) in [
+        (json!({"type": "json_schema", "json_schema": {"schema": {"type": "string", "pattern": "^a"}}}), "pattern"),
+        (json!({"type": "json_schema", "json_schema": {}}), "schema"),
+        (json!({"type": "xml"}), "response_format.type"),
+    ] {
+        let mut body = ask(json!({"temperature": 0}));
+        body["response_format"] = format;
+        let (status, answer) = post(&server, "/v1/chat/completions", body);
+        assert_eq!(status, 400, "{answer}");
+        assert!(answer["error"]["message"].as_str().unwrap().contains(word), "{answer}");
+    }
+    // the tokens proposed to a held request change nothing of its answer: the proposer's, and
+    // the hook's own once two answers agreed on what stands between their values. The same
+    // requests, of a server that proposes nothing to a held request
+    let unproposed = start(&["--format-proposals", "off"]);
+    let asked = [
+        json!({"temperature": 0}),
+        json!({"temperature": 0, "max_tokens": 300}),
+        json!({"temperature": 0.9, "seed": 11}),
+        json!({"temperature": 0}),
+        json!({"temperature": 1.2, "seed": 12, "top_k": 40}),
+        json!({"temperature": 0}),
+    ];
+    let before = stats_when(&server, |stats| stats["running"] == 0);
+    for sampling in &asked {
+        let answers = [&server, &unproposed].map(|server| {
+            let (status, answer) = post(server, "/v1/chat/completions", ask(sampling.clone()));
+            assert_eq!(status, 200, "{answer}");
+            (answer["choices"][0]["message"]["content"].clone(), answer["usage"]["completion_tokens"].clone())
+        });
+        assert_eq!(answers[0], answers[1], "{sampling}");
+    }
+    let after = stats_when(&server, |stats| stats["running"] == 0);
+    let count = |stats: &Value, name: &str| stats["format"][name].as_u64().unwrap();
+    assert!(count(&after, "expected_agreed") > count(&before, "expected_agreed"), "{after}");
+    assert!(after["accepted_tokens"].as_u64() > before["accepted_tokens"].as_u64(), "{after}");
+    let none = stats_when(&unproposed, |stats| stats["running"] == 0);
+    assert_eq!((none["proposed_tokens"].as_u64(), count(&none, "expected_agreed")), (Some(0), 0), "{none}");
+    // requests that are not held are served as before, proposals and all
+    let before = stats_when(&server, |stats| stats["running"] == 0)["proposed_tokens"].as_u64().unwrap();
+    let prompt: String = (0..90).map(|i| char::from(b'a' + (i * 5 % 7) as u8)).collect();
+    let (status, _) = post(
+        &server,
+        "/v1/completions",
+        json!({"prompt": prompt, "max_tokens": 40, "temperature": 0, "ignore_eos": true}),
+    );
+    assert_eq!(status, 200);
+    let after = stats_when(&server, |stats| stats["running"] == 0)["proposed_tokens"].as_u64().unwrap();
+    assert!(after > before, "{before} proposed tokens before, {after} after");
+}
+
 /// Speculative decoding: with prompt lookup the answers are those of the server without it, and
 /// the counters say what was proposed.
 #[test]
