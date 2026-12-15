@@ -257,6 +257,8 @@ not read, and the head's proposal is drawn from masked scores. The hook also pro
 itself: the one token the grammar leaves where it leaves one, and the keys and punctuation
 between values once two answers to the same format agreed on them. Requests beside a held one get
 proposals as without it. `--format-proposals off` gives held requests one token a step again.
+What of JSON Schema the grammar reads, lengths of strings and bounds of integers among it, is in
+[structured-output.md](structured-output.md).
 
 On the 106 mails this takes a mail from 144 steps to 80 without the head and 49 with it (3.9,
 2.8 and 2.2 s a mail). Masks are built once per grammar state and kept on the device (263 in the

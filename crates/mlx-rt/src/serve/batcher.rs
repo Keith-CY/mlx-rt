@@ -328,6 +328,17 @@ pub trait LogitsHook: Send + 'static {
         let _ = (request, seen, most);
         Vec::new()
     }
+
+    /// A request is gone from the batcher, and the hook is asked nothing more about it: its
+    /// answer ended or failed, it was refused, or it was cancelled (a [`Generation`] dropped
+    /// before its end, which the batcher sees at its next step). Told once for every request
+    /// submitted, wanted by the hook or not, before the request's last event reaches its
+    /// [`Generation`]: an answer read to its end has been told here. Not told of the requests
+    /// a batcher still has when it stops; the hook is dropped then. A hook that keeps
+    /// something by request lets go of it here. Nothing by default.
+    fn ended(&mut self, request: u64) {
+        let _ = request;
+    }
 }
 
 /// The most tokens a step reads for a request beyond its last one when a hook
@@ -599,6 +610,7 @@ struct Inbox {
     next_id: AtomicU64,
     control: Mutex<Option<TaskControl>>,
     stats: Mutex<BatchStats>,
+    proposals: Mutex<ProposalStats>,
     /// [`BatchStats::mlx_peak`] to start again at the next step
     reset_peak: AtomicBool,
 }
@@ -697,8 +709,15 @@ pub struct BatchStats {
     pub verified: u64,
     pub proposed: u64,
     pub accepted: u64,
-    /// Of those steps, how many took exactly `i` of their proposed tokens, at index `i`; the
-    /// last entry counts those that took 16 or more
+}
+
+/// More counters of a batcher's proposed tokens than [`BatchStats`] has, as of its last step
+/// ([`BatchHandle::proposal_stats`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ProposalStats {
+    /// Of the steps in which a sequence read proposed tokens ([`BatchStats::verified`]), how many
+    /// took exactly `i` of them, at index `i`; the last entry counts those that took 16 or more
     pub accepted_by: [u64; 17],
     /// The time spent asking for proposed tokens (the proposer, and a model that drafts), in
     /// microseconds
@@ -758,6 +777,11 @@ impl BatchHandle {
         self.inbox.stats.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
+    /// The batcher's further counters of proposed tokens, as of its last step.
+    pub fn proposal_stats(&self) -> ProposalStats {
+        self.inbox.proposals.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
     /// Starts [`BatchStats::mlx_peak`] again from what is active at the batcher's next step.
     pub fn reset_peak(&self) {
         self.inbox.reset_peak.store(true, Ordering::SeqCst);
@@ -808,6 +832,7 @@ impl Batcher {
             next_id: AtomicU64::new(0),
             control: Mutex::new(None),
             stats: Mutex::new(BatchStats::default()),
+            proposals: Mutex::new(ProposalStats::default()),
             reset_peak: AtomicBool::new(false),
         });
         let shared = inbox.clone();
@@ -976,6 +1001,7 @@ struct Engine {
     snapshots_checked: u64,
     cache_limit: Option<usize>,
     stats: BatchStats,
+    proposals: ProposalStats,
     priority: Option<Priority>,
     /// The pools, the cached prefixes and the snapshots, in the budget
     account: Option<Account>,
@@ -1415,6 +1441,7 @@ impl Engine {
             snapshots_checked: 0,
             cache_limit: options.cache_limit,
             stats: BatchStats::default(),
+            proposals: ProposalStats::default(),
             priority: None,
             account,
             _weights: weights,
@@ -1479,6 +1506,7 @@ impl Engine {
             // no model ran: what such a step takes is the copy of pools made smaller when idle,
             // which the cache is emptied of at once
             *inbox.stats.lock().unwrap_or_else(PoisonError::into_inner) = self.stats.clone();
+            *inbox.proposals.lock().unwrap_or_else(PoisonError::into_inner) = self.proposals.clone();
             return out;
         };
         self.stats.step_bytes = self.stats.step_bytes.max(need);
@@ -1500,6 +1528,7 @@ impl Engine {
             _ => {}
         }
         *inbox.stats.lock().unwrap_or_else(PoisonError::into_inner) = self.stats.clone();
+        *inbox.proposals.lock().unwrap_or_else(PoisonError::into_inner) = self.proposals.clone();
         out
     }
 
@@ -1714,6 +1743,7 @@ impl Engine {
                 record: Record::default(),
             };
             if bad_media {
+                self.tell_ended(sequence.id);
                 sequence.send(Event::Failed(Error::new("media beyond the end of the prompt")));
                 continue;
             }
@@ -1727,12 +1757,21 @@ impl Engine {
         while i < self.running.len() {
             if self.running[i].cancel.load(Ordering::SeqCst) {
                 let sequence = self.running.remove(i);
-                self.let_go(sequence);
+                let sequence = self.let_go(sequence);
+                self.tell_ended(sequence.id);
             } else {
                 i += 1;
             }
         }
-        self.waiting.retain(|s| !s.cancel.load(Ordering::SeqCst));
+        let mut i = 0;
+        while i < self.waiting.len() {
+            if self.waiting[i].cancel.load(Ordering::SeqCst) {
+                let sequence = self.waiting.remove(i);
+                self.tell_ended(sequence.id);
+            } else {
+                i += 1;
+            }
+        }
         let mut i = 0;
         while i < self.loading.len() {
             if self.loading[i].sequence.cancel.load(Ordering::SeqCst) {
@@ -1741,9 +1780,17 @@ impl Engine {
                 for &block in loading.table.iter().rev() {
                     self.cache.release(block);
                 }
+                self.tell_ended(loading.sequence.id);
             } else {
                 i += 1;
             }
+        }
+    }
+
+    /// Tells the logits hook, if there is one, that a request is gone ([`LogitsHook::ended`]).
+    fn tell_ended(&mut self, id: u64) {
+        if let Some(hook) = self.hook.as_mut() {
+            hook.ended(id);
         }
     }
 
@@ -1878,7 +1925,7 @@ impl Engine {
         }
         let from_model = self.model_proposes;
         let drafts = self.model_drafts;
-        let Engine { speculation, running, costs, clock, proposing, stats, .. } = self;
+        let Engine { speculation, running, costs, clock, proposing, proposals: counted, .. } = self;
         let Some(speculation) = speculation.as_mut() else { return Ok(()) };
         if asking.is_empty() {
             return Ok(());
@@ -1950,7 +1997,7 @@ impl Engine {
             }
             let ms = clock.now().saturating_sub(start).as_secs_f64() * 1e3;
             *proposing += ms;
-            stats.proposing_micros += (ms * 1e3) as u64;
+            counted.proposing_micros += (ms * 1e3) as u64;
             match proposals {
                 Ok(proposals) => {
                     costs.proposed(ms, proposals.iter().map(Vec::len).max().unwrap_or(0), asks.len());
@@ -2849,6 +2896,7 @@ impl Engine {
                         // alone and still too long: it can never run
                         let sequence = self.running.remove(index);
                         let sequence = self.let_go(sequence);
+                        self.tell_ended(sequence.id);
                         sequence.send(Event::Failed(Error::new(format!(
                             "a sequence of {} tokens does not fit in {} blocks of {} or in the memory budget",
                             sequence.tokens.len(),
@@ -3474,7 +3522,7 @@ impl Engine {
                     self.stats.verified += 1;
                     self.stats.proposed += proposed as u64;
                     self.stats.accepted += accepted as u64;
-                    self.stats.accepted_by[accepted.min(16)] += 1;
+                    self.proposals.accepted_by[accepted.min(16)] += 1;
                 }
             }
             let s = &mut self.running[index];
@@ -3592,6 +3640,7 @@ impl Engine {
         for (index, finish) in ended {
             let sequence = self.running.remove(index);
             let sequence = self.let_go(sequence);
+            self.tell_ended(sequence.id);
             sequence.send(match finish {
                 Ok(finish) => Event::End(finish),
                 Err(error) => Event::Failed(error),
@@ -3605,6 +3654,7 @@ impl Engine {
     fn fail_running(&mut self, error: &Error) {
         for sequence in std::mem::take(&mut self.running) {
             let sequence = self.let_go(sequence);
+            self.tell_ended(sequence.id);
             sequence.send(Event::Failed(error.clone()));
         }
     }
@@ -3851,6 +3901,7 @@ impl Engine {
         self.stats.snapshot_bytes = self.snapshots.values().map(|s| bytes_of(s)).sum();
         self.stats.spilling_bytes = self.spilling_bytes();
         *inbox.stats.lock().unwrap_or_else(PoisonError::into_inner) = self.stats.clone();
+        *inbox.proposals.lock().unwrap_or_else(PoisonError::into_inner) = self.proposals.clone();
     }
 }
 

@@ -1,0 +1,16 @@
+[package]
+name = "grammar"
+description = "A grammar of one's own on mlx-rt's batcher: a logits hook, written with the public items alone, that holds an answer to one of a few given texts"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+mlx-rt = { path = "../../crates/mlx-rt" }
+
+[dev-dependencies]
+# a tokenizer's tokens as bytes, for the test that takes them from a tokenizer.json
+mlx-rt-chat = { path = "../../crates/mlx-rt-chat" }

@@ -178,6 +178,9 @@ fn drafted_tokens_change_no_token() {
         // guesses at every step after a request's first token; with random weights few hold, so
         // nearly every step puts the state back to where it was after its first token
         assert!(stats.verified > 40, "{stats:?}");
+        // each of those steps is counted once by how many of its guesses held
+        let proposals = handle.proposal_stats();
+        assert_eq!(proposals.accepted_by.iter().sum::<u64>(), stats.verified, "{proposals:?}");
         if !head {
             assert!(stats.proposed > 3 * stats.verified, "{stats:?}");
         }
@@ -475,6 +478,9 @@ fn real_run(float32: bool, count: u32) -> (Tokens, Tokens, BatchStats, Tokens) {
             })
             .collect();
         let stats = settled(&handle);
+        if draft.is_some() {
+            println!("checked steps by the guesses that held: {:?}", handle.proposal_stats().accepted_by);
+        }
         drop(handle);
         drop(worker);
         (out, stats)
@@ -514,7 +520,6 @@ fn float32_tokens_with_the_real_draft_are_those_without() {
 #[ignore = "needs a real checkpoint, its draft and prompts: MLX_RT_QWEN4_MODEL, MLX_RT_QWEN4_DRAFT, MLX_RT_QWEN4_REFERENCE"]
 fn as_shipped_the_real_drafts_guesses_hold() {
     let (_, _, stats, _) = real_run(false, 96);
-    println!("checked steps by the guesses that held: {:?}", stats.accepted_by);
     assert!(stats.accepted > stats.verified, "a checked step gives fewer than two tokens: {stats:?}");
 }
 

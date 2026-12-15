@@ -6,7 +6,7 @@
 //!       [--steps 64] [--rows 1] [--same] [--mtp] [--draft <directory> [--guesses 7] [--draft-bits 8]]
 //!       [--profile [--detail] | --prefix | --shared] [--restore] [--sorted-from 8]
 //!       [--table-cache-rows 2097152] [--table-records <file>] [--write-table-records <file>]
-//!       [--read-ahead]
+//!       [--read-ahead] [--experts-dir <directory> [--experts-gb 4]] [--trace]
 //! ```
 //!
 //! Without `--profile` every chunk and every step is one evaluation, as the batcher runs it, and
@@ -45,6 +45,11 @@
 //! rows from it, one read a row instead of three.
 //! `--read-ahead` has the whole prompt's rows of the table read ahead on the table's threads from
 //! the moment the prompt begins, as the server does: without it each chunk reads its own rows first.
+//!
+//! `--experts-dir <directory>` leaves the experts in files of that directory, written there if they
+//! are missing, and reads them where they lie ([`mlx_rt_models::qwen4::mapped`]), at most
+//! `--experts-gb` of them mapped at once. `--trace` prints every decode step's token, its logit and
+//! how far the next token's is below it, to compare two runs.
 //!
 //! The prompt is the first `--tokens` ids of `--ids`, repeated if they are fewer; without
 //! `--ids`, ids made up from a counter, whose experts and table rows are spread as no text's are.
@@ -353,7 +358,16 @@ fn main() -> Result<()> {
     let Checkpoint { config, params, .. } = Checkpoint::open(&dir)?;
     let mut config = Config::from_json(&config)?;
     config.experts_sorted_from = number("--sorted-from", config.experts_sorted_from as usize) as i32;
-    let mut model = Model::load_options(&config, &params, &StoredArrays::from_dir(&dir)?, head, &tables)?;
+    // the experts left in files of this directory and read where they lie, at most `--experts-gb`
+    // of them in use
+    let experts = value("--experts-dir").map(|dir| mlx_rt_models::qwen4::ExpertFiles {
+        dir: PathBuf::from(dir),
+        limit: (value("--experts-gb").map_or(4.0, |gb| gb.parse::<f64>().expect("a number of GB"))
+            * (1u64 << 30) as f64) as u64,
+    });
+    let trace = args.iter().any(|arg| arg == "--trace");
+    let mut model =
+        Model::load_mapped(&config, &params, &StoredArrays::from_dir(&dir)?, head, &tables, experts.as_ref())?;
     if let Some(file) = value("--write-table-records") {
         let at = Instant::now();
         model.write_table_records(&PathBuf::from(&file))?;
@@ -464,10 +478,18 @@ fn main() -> Result<()> {
     // last row picked another token than the pass of one token at a time
     let mut different: Vec<usize> = Vec::new();
     let mut apart = 0;
+    let mut traced: Vec<(u32, f32, f32)> = Vec::new();
     for step in 0..steps {
         let at = Instant::now();
         let last = logits.shape()[0] - 1;
         let token = logits.at(0, last)?.argmax(Some(-1), false)?.astype(Dtype::Uint32)?.reshape(&[])?.item::<u32>()?;
+        if trace {
+            // the token picked, its logit, and how far the next one is below it
+            let top = logits.at(0, last)?.astype(Dtype::Float32)?.reshape(&[-1])?.sort(-1)?;
+            let count = top.shape()[0];
+            let best: Vec<f32> = top.slice_axis(0, count - 2, count, 1)?.to_vec()?;
+            traced.push((token, best[1], best[1] - best[0]));
+        }
         let tokens = match picked.get(step * rows..(step + 1) * rows) {
             Some(tokens) => {
                 apart += usize::from(tokens[0] != token);
@@ -523,6 +545,14 @@ fn main() -> Result<()> {
             1e3 * times[0],
             1e3 * times[times.len() - 1]
         );
+    }
+    if trace {
+        for (step, (token, logit, margin)) in traced.iter().enumerate() {
+            println!("step {step}: token {token} logit {logit:.3} margin {margin:.3}");
+        }
+    }
+    if let Some(pool) = &model.experts_pool {
+        println!("experts in files: {:?}", pool.used());
     }
     if !picked.is_empty() {
         println!("{apart} of {steps} steps began with another token than the pass of one token at a time picked");

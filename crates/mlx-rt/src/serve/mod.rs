@@ -39,7 +39,7 @@ mod speculate;
 
 pub use batcher::{
     BatchHandle, BatchModel, BatchStats, Batcher, BatcherOptions, DraftRow, Finish, Generation, HookRow, LogitsHook,
-    Media, Pick, PromptShare, Request,
+    Media, Pick, PromptShare, ProposalStats, Request,
 };
 pub use budget::{Account, Grant, Level, MemoryBudget, Pressure, PressureWatch, Reclaim};
 pub use cache::{

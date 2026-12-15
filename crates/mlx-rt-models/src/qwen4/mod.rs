@@ -6,6 +6,7 @@
 //! - [`hyper`]: the norm and the hyper-connections around every branch.
 //! - [`qsa`]: attention over the blocks a scorer selects.
 //! - [`moe`]: the mixture of experts.
+//! - [`mapped`]: the experts left in files and read where they lie.
 //! - [`mtp`]: the multi-token-prediction head, with which the model proposes tokens.
 //! - [`dflash`]: a draft model of its own files that guesses several tokens from the model's
 //!   hidden states.
@@ -22,6 +23,7 @@ pub mod hash;
 pub mod hyper;
 pub mod hyper_kernel;
 pub mod load;
+pub mod mapped;
 pub mod model;
 pub mod moe;
 pub mod moe_kernel;
@@ -31,4 +33,5 @@ pub mod qsa;
 pub mod served;
 
 pub use load::{load, load_with, Options, MODEL_TYPES};
+pub use mapped::ExpertFiles;
 pub use ple::{TableOptions, TableUse};

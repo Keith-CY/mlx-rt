@@ -33,7 +33,9 @@ use mlx_rt_chat::json::{Grammar, State, Vocabulary};
 /// each, on the device), the least recently used making room: an answer to a schema of a dozen keys
 /// passes through a hundred or so, the same ones as the answers before it but for the values
 /// it chooses, and inside a string the state is the same token after token, but for an escape
-/// or a character begun.
+/// or a character begun. A string whose length the schema holds is in another state after every
+/// token, and so is a bounded integer: a long one takes the places of the other masks, which the
+/// next answer builds again.
 const MASKS: usize = 256;
 /// The most formats kept for the requests to come.
 const FORMATS: usize = 4;
