@@ -388,6 +388,30 @@ pub struct BatcherOptions {
     /// 800 MiB) while its blocks are cached. Set `None` to keep snapshots at the end of prompts
     /// only. Models without state keep none.
     pub snapshot_every: Option<i32>,
+    /// For models with per-sequence state: a request that resumes from a snapshot reads the rest
+    /// of its prompt in the pieces it would have read it in from the start, so that it computes
+    /// the same numbers and gives the same tokens. Reading a prompt in other pieces rounds
+    /// otherwise, and a model whose quantization leaves two tokens close can answer differently
+    /// with a prefix in the cache than without.
+    ///
+    /// What changes: a piece of a prompt runs to the next of the prompt's snapshot points (every
+    /// `snapshot_every` blocks, those the request asked for with [`Request::snapshots`], the end
+    /// of its last full block) and ends there, even for a model that keeps its state inside a
+    /// piece, and whatever the step has left of its tokens (a step reads one prompt's piece at
+    /// the least, and at most a whole step's tokens of one prompt). A request resumes only at
+    /// one of its own points, not at any snapshot an earlier request left. And only what was
+    /// read as a prompt is found again: the blocks and the state a sequence computed as it
+    /// generated are not kept for later requests, so the next turn of a conversation reads the
+    /// answer before it as a prompt.
+    ///
+    /// It holds between requests whose points agree where their prompts do: an engine names the
+    /// same points for the same start of a prompt (the end of the system prompt, the ends of the
+    /// earlier turns). And it holds with a step ([`BatcherOptions::step`]) of at least the tokens
+    /// between two points, or a fixed one. Not promised: that a prompt read in a step with
+    /// others gives the bits it gives alone.
+    ///
+    /// The cost is the passes, one per point, and the answers read again. Off by default.
+    pub exact_resume: bool,
     /// Whether decoding sequences and prompt chunks go through one forward pass (the default) or
     /// two
     pub mixed: bool,
@@ -500,6 +524,7 @@ impl Default for BatcherOptions {
             prompt_share: PromptShare::default(),
             together: Duration::from_millis(20),
             hook: None,
+            exact_resume: false,
             budget: None,
             cache_limit: None,
             disk: None,
@@ -987,6 +1012,8 @@ struct Engine {
     has_state: bool,
     /// The model keeps the state inside a piece ([`BatchModel::keeps_state_inside`])
     keeps_inside: bool,
+    /// [`BatcherOptions::exact_resume`]
+    exact_resume: bool,
     /// The model puts its state back to a place inside a span ([`BatchModel::settles_state`])
     settles: bool,
     /// The model reads the token ids on the host ([`BatchModel::reads_token_ids`])
@@ -1435,6 +1462,7 @@ impl Engine {
             fingerprint,
             has_state,
             keeps_inside: model.keeps_state_inside(),
+            exact_resume: options.exact_resume,
             settles: model.settles_state(),
             host_ids: model.reads_token_ids(),
             history: model.history(),
@@ -2174,7 +2202,7 @@ impl Engine {
         names.truncate(found);
         if self.has_state {
             // the longest chain that ends at a snapshot
-            let usable = names.iter().rposition(|name| self.snapshots.contains_key(name)).map_or(0, |i| i + 1);
+            let usable = self.held_prefix(sequence, &names);
             names.truncate(usable);
         }
         if names.is_empty() {
@@ -2234,26 +2262,43 @@ impl Engine {
     /// How many of `names`, the names of a prompt's blocks from its first, a request resumes
     /// after with what memory holds: all that are there, or for a model with state as far as the
     /// last of them that has a snapshot.
-    fn held_prefix(&self, names: &[BlockName]) -> usize {
+    fn held_prefix(&self, sequence: &Sequence, names: &[BlockName]) -> usize {
         let found = names.iter().take_while(|name| self.cache.contains(name)).count();
         match self.has_state {
-            true => names[..found].iter().rposition(|name| self.snapshots.contains_key(name)).map_or(0, |i| i + 1),
+            true => (0..found)
+                .rev()
+                .find(|&i| self.snapshots.contains_key(&names[i]) && self.resumes_after(sequence, i + 1))
+                .map_or(0, |i| i + 1),
             false => found,
         }
+    }
+
+    /// Whether the sequence may resume after `blocks` blocks of its prompt, given a snapshot
+    /// there: anywhere, or with [`BatcherOptions::exact_resume`] at its own snapshot points only.
+    fn resumes_after(&self, sequence: &Sequence, blocks: usize) -> bool {
+        if !self.exact_resume {
+            return true;
+        }
+        let size = self.block_size as usize;
+        blocks == (sequence.tokens.len() - 1) / size
+            || self.snapshot_every.is_some_and(|every| blocks % every as usize == 0)
+            || sequence.snapshots.iter().any(|&at| at as usize / size == blocks)
     }
 
     /// The same with what the disk tier holds too: as far as every block is in memory or in a
     /// file, or for a model with state as far as the last of those that has a snapshot, in memory
     /// or in a file. A block or a snapshot on its way to the tier counts as in a file: the tier's
     /// thread takes its jobs in the order they were sent, so a read sent now comes after its write.
-    fn restorable_prefix(&self, names: &[BlockName], disk: &DiskTier) -> usize {
+    fn restorable_prefix(&self, sequence: &Sequence, names: &[BlockName], disk: &DiskTier) -> usize {
         let block = |name: &BlockName| disk.has(name, Part::Block) || self.sent_blocks.contains(name);
         let state = |name: &BlockName| disk.has(name, Part::State) || self.sent_states.contains(name);
         let found = names.iter().take_while(|name| self.cache.contains(name) || block(name)).count();
         match self.has_state {
-            true => names[..found]
-                .iter()
-                .rposition(|name| self.snapshots.contains_key(name) || state(name))
+            true => (0..found)
+                .rev()
+                .find(|&i| {
+                    (self.snapshots.contains_key(&names[i]) || state(&names[i])) && self.resumes_after(sequence, i + 1)
+                })
                 .map_or(0, |i| i + 1),
             false => found,
         }
@@ -2269,8 +2314,8 @@ impl Engine {
         }
         sequence.tried_disk = true;
         let mut names = self.chain(sequence);
-        let usable = self.restorable_prefix(&names, disk);
-        if usable <= self.held_prefix(&names) {
+        let usable = self.restorable_prefix(sequence, &names, disk);
+        if usable <= self.held_prefix(sequence, &names) {
             return None;
         }
         names.truncate(usable);
@@ -2295,8 +2340,8 @@ impl Engine {
         }
         // as far as there is a block for everything, and a place to resume in that
         let whole = table.iter().take_while(|block| block.is_some()).count();
-        let usable = self.restorable_prefix(&names[..whole], &disk);
-        if usable <= self.held_prefix(&names) {
+        let usable = self.restorable_prefix(&sequence, &names[..whole], &disk);
+        if usable <= self.held_prefix(&sequence, &names) {
             for block in table.into_iter().flatten().rev() {
                 self.cache.release(block);
             }
@@ -2821,7 +2866,18 @@ impl Engine {
             // no snapshots under a limit smaller than one
             if self.has_state && self.most_snapshots() > 0 {
                 let points = self.snapshot_points(sequence);
-                if self.keeps_inside {
+                if self.exact_resume {
+                    // as far as the next point, or the prompt's end, and no further than a whole
+                    // step's tokens, whatever the step has left: the pieces of a prompt are the
+                    // same whenever it is read. A step reads one prompt's piece at the least
+                    let whole = points.first().map_or(rest, |&at| at - sequence.cached).min(size.max(1));
+                    if whole > budget && !served.is_empty() {
+                        k += 1;
+                        continue;
+                    }
+                    n = whole;
+                    snapshot_at = points.first().copied().filter(|&at| at == sequence.cached + n);
+                } else if self.keeps_inside {
                     // in the same pass: the model keeps the state at the points inside the piece
                     keep_at = points.iter().copied().take_while(|&at| at < sequence.cached + n).collect();
                     snapshot_at = points.get(keep_at.len()).copied().filter(|&at| at == sequence.cached + n);
@@ -3191,6 +3247,9 @@ impl Engine {
         let sequence = &self.running[index];
         let Some(name) = self.block_name(sequence, at / self.block_size as usize - 1) else { return };
         if at > sequence.tokens.len() - sequence.generated {
+            if self.exact_resume {
+                return;
+            }
             if let Some(before) = self.running[index].generated_snapshot.replace(name) {
                 if before != name {
                     self.snapshots.remove(&before);
@@ -3599,6 +3658,11 @@ impl Engine {
                 let s = &self.running[index];
                 let named = s.names.len();
                 if (named + 1) * size > s.cached {
+                    break;
+                }
+                // with `exact_resume`, only what was read as a prompt is found again: what a
+                // sequence computed as it generated is rounded as a prompt's pieces are not
+                if self.exact_resume && (named + 1) * size > s.tokens.len() - s.generated {
                     break;
                 }
                 let Some(name) = self.block_name(s, named) else { break };
