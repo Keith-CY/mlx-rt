@@ -102,7 +102,7 @@ impl Mtp {
             embedding_proj: Linear::load(&params.sub("fc_embedding"))?,
             hidden_proj: Linear::load(&params.sub("fc_hidden"))?,
             attention,
-            experts: Experts::load(&layer.sub("mlp"), config, dtype, fused)?,
+            experts: Experts::load(&layer.sub("mlp"), config, dtype, fused, None)?,
             before_attention: Hyper::load(&layer.sub("attn_hyper_connection"), config, true, layout, fused)?,
             before_experts: Hyper::load(&layer.sub("mlp_hyper_connection"), config, true, layout, fused)?,
             mixer: Hyper::load(&params.sub("hyper_connection_mixer"), config, false, layout, fused)?,

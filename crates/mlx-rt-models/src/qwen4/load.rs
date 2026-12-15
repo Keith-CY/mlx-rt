@@ -7,6 +7,7 @@ use mlx_rt::{weights_fingerprint, Dtype, Error, Parameters, Params, Result, Stor
 use super::config::Config;
 use super::dflash::Dflash;
 use super::hash::NgramHash;
+use super::mapped::ExpertFiles;
 use super::model::Model;
 use super::ple::TableOptions;
 use super::served::Served;
@@ -118,6 +119,9 @@ pub struct Options {
     /// With a draft model: the bits its matrices are packed to as they are read
     /// ([`super::dflash::Dflash::load_packed`]). None, the default, leaves them as stored.
     pub draft_bits: Option<i32>,
+    /// Leaves the experts in files and reads them where they lie ([`super::mapped`]), keeping
+    /// the experts in use under a limit. None, the default, reads them all into memory.
+    pub experts: Option<ExpertFiles>,
 }
 
 impl Options {
@@ -155,6 +159,12 @@ impl Options {
         self
     }
 
+    /// With the experts read where they lie in files, or all in memory.
+    pub fn experts(mut self, experts: Option<ExpertFiles>) -> Options {
+        self.experts = experts;
+        self
+    }
+
     /// With the n-gram table read as `table` says.
     pub fn table(mut self, table: TableOptions) -> Options {
         self.table = table;
@@ -179,7 +189,14 @@ pub fn load_with(checkpoint: Checkpoint, options: &LoadOptions, qwen4: &Options)
         true => StoredArrays::from_dir(&path)?,
         false => StoredArrays::open(&[&path])?,
     };
-    let mut model = Model::load_options(&Config::from_json(&config)?, &params, &stored, qwen4.mtp, &qwen4.table)?;
+    let mut model = Model::load_mapped(
+        &Config::from_json(&config)?,
+        &params,
+        &stored,
+        qwen4.mtp,
+        &qwen4.table,
+        qwen4.experts.as_ref(),
+    )?;
     params.finish()?;
     model.eval()?;
     if let Some(dir) = &qwen4.draft {
