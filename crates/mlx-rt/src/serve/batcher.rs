@@ -328,6 +328,17 @@ pub trait LogitsHook: Send + 'static {
         let _ = (request, seen, most);
         Vec::new()
     }
+
+    /// A request is gone from the batcher, and the hook is asked nothing more about it: its
+    /// answer ended or failed, it was refused, or it was cancelled (a [`Generation`] dropped
+    /// before its end, which the batcher sees at its next step). Told once for every request
+    /// submitted, wanted by the hook or not, before the request's last event reaches its
+    /// [`Generation`]: an answer read to its end has been told here. Not told of the requests
+    /// a batcher still has when it stops; the hook is dropped then. A hook that keeps
+    /// something by request lets go of it here. Nothing by default.
+    fn ended(&mut self, request: u64) {
+        let _ = request;
+    }
 }
 
 /// The most tokens a step reads for a request beyond its last one when a hook
@@ -1732,6 +1743,7 @@ impl Engine {
                 record: Record::default(),
             };
             if bad_media {
+                self.tell_ended(sequence.id);
                 sequence.send(Event::Failed(Error::new("media beyond the end of the prompt")));
                 continue;
             }
@@ -1745,12 +1757,21 @@ impl Engine {
         while i < self.running.len() {
             if self.running[i].cancel.load(Ordering::SeqCst) {
                 let sequence = self.running.remove(i);
-                self.let_go(sequence);
+                let sequence = self.let_go(sequence);
+                self.tell_ended(sequence.id);
             } else {
                 i += 1;
             }
         }
-        self.waiting.retain(|s| !s.cancel.load(Ordering::SeqCst));
+        let mut i = 0;
+        while i < self.waiting.len() {
+            if self.waiting[i].cancel.load(Ordering::SeqCst) {
+                let sequence = self.waiting.remove(i);
+                self.tell_ended(sequence.id);
+            } else {
+                i += 1;
+            }
+        }
         let mut i = 0;
         while i < self.loading.len() {
             if self.loading[i].sequence.cancel.load(Ordering::SeqCst) {
@@ -1759,9 +1780,17 @@ impl Engine {
                 for &block in loading.table.iter().rev() {
                     self.cache.release(block);
                 }
+                self.tell_ended(loading.sequence.id);
             } else {
                 i += 1;
             }
+        }
+    }
+
+    /// Tells the logits hook, if there is one, that a request is gone ([`LogitsHook::ended`]).
+    fn tell_ended(&mut self, id: u64) {
+        if let Some(hook) = self.hook.as_mut() {
+            hook.ended(id);
         }
     }
 
@@ -2867,6 +2896,7 @@ impl Engine {
                         // alone and still too long: it can never run
                         let sequence = self.running.remove(index);
                         let sequence = self.let_go(sequence);
+                        self.tell_ended(sequence.id);
                         sequence.send(Event::Failed(Error::new(format!(
                             "a sequence of {} tokens does not fit in {} blocks of {} or in the memory budget",
                             sequence.tokens.len(),
@@ -3610,6 +3640,7 @@ impl Engine {
         for (index, finish) in ended {
             let sequence = self.running.remove(index);
             let sequence = self.let_go(sequence);
+            self.tell_ended(sequence.id);
             sequence.send(match finish {
                 Ok(finish) => Event::End(finish),
                 Err(error) => Event::Failed(error),
@@ -3623,6 +3654,7 @@ impl Engine {
     fn fail_running(&mut self, error: &Error) {
         for sequence in std::mem::take(&mut self.running) {
             let sequence = self.let_go(sequence);
+            self.tell_ended(sequence.id);
             sequence.send(Event::Failed(error.clone()));
         }
     }

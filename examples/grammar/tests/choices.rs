@@ -98,9 +98,10 @@ fn an_answer_is_one_of_the_choices() {
                 request.sampling = Sampling::temperature(1.0 + round as f32 / 10.0, round as u64);
             }
             request.speculate = 8;
-            let (mut generation, held) = choices.submit(&handle, request, &labels).unwrap();
+            let mut generation = choices.submit(&handle, request, &labels).unwrap();
             let answer: Vec<u32> = generation.by_ref().map(|token| token.unwrap()).collect();
-            drop(held);
+            // the batcher told the hook that the request is gone before the answer's end came
+            assert_eq!(choices.held(), 0);
             assert_eq!(generation.finish(), Some(&Finish::Stop), "{answer:?}");
             let (last, written) = answer.split_last().unwrap();
             assert_eq!(*last, end, "{answer:?}");
@@ -140,14 +141,37 @@ fn choices_are_refused_or_held_as_given() {
     assert!(choices.submit(&handle, Request::new(vec![3], 8), &["a", ""]).is_err());
     // one choice: every token is the only one left or one of few, and the answer is the choice
     for prompt in [vec![2u32], vec![7, 8, 9], vec![40, 3]] {
-        let (generation, _held) = choices.submit(&handle, Request::new(prompt, 32), &["archive"]).unwrap();
+        let generation = choices.submit(&handle, Request::new(prompt, 32), &["archive"]).unwrap();
         let answer: Vec<u32> = generation.map(|token| token.unwrap()).collect();
         assert_eq!(text(&tokens, &answer[..answer.len() - 1]), "archive");
     }
     // a choice no tokens write is never begun: the answer is another
-    let (generation, _held) = choices.submit(&handle, Request::new(vec![4], 32), &["Ünwritten", "no"]).unwrap();
+    let generation = choices.submit(&handle, Request::new(vec![4], 32), &["Ünwritten", "no"]).unwrap();
     let answer: Vec<u32> = generation.map(|token| token.unwrap()).collect();
     assert_eq!(text(&tokens, &answer[..answer.len() - 1]), "no");
+}
+
+/// A request whose answer is not read to its end is let go of too: the batcher tells the hook
+/// of a request cancelled as of one that ended.
+#[test]
+fn a_request_given_up_is_not_held() {
+    let (tokens, end) = vocabulary();
+    let choices = Choices::new(tokens.clone(), end);
+    let (_worker, handle) = batcher(&choices, tokens.len(), false);
+    for round in 0..8u32 {
+        let mut given_up =
+            choices.submit(&handle, Request::new(vec![2 + round, 9], 32), &["archive", "ignore"]).unwrap();
+        if round % 2 == 1 {
+            given_up.next().unwrap().unwrap();
+        }
+        drop(given_up);
+        // the batcher sees a cancelled request at the step after: before this one's end
+        let read = choices.submit(&handle, Request::new(vec![7, 8, 9], 32), &["archive"]).unwrap();
+        for token in read {
+            token.unwrap();
+        }
+        assert_eq!(choices.held(), 0);
+    }
 }
 
 /// With the tokens of a tokenizer.json, as `mlx-rt-chat` reads them.
@@ -167,7 +191,7 @@ fn the_tokens_of_a_tokenizer() {
         let mut request = Request::new(prompt, 64);
         request.sampling = Sampling::temperature(1.5, round);
         request.speculate = 8;
-        let (generation, _held) = choices.submit(&handle, request, &labels).unwrap();
+        let generation = choices.submit(&handle, request, &labels).unwrap();
         let answer: Vec<u32> = generation.map(|token| token.unwrap()).collect();
         let (last, written) = answer.split_last().unwrap();
         assert_eq!(*last, end);

@@ -1230,3 +1230,55 @@ fn an_answer_that_stops_before_a_block_end_keeps_its_snapshot_before() {
         drop(worker);
     }
 }
+
+/// Records the requests the batcher told it are gone, and wants none of them.
+struct Gone(Arc<Mutex<Vec<u64>>>);
+
+impl LogitsHook for Gone {
+    fn logits(&mut self, _rows: &[HookRow], logits: Array) -> Result<Array> {
+        Ok(logits)
+    }
+
+    fn wants(&self, _request: u64) -> bool {
+        false
+    }
+
+    fn ended(&mut self, request: u64) {
+        self.0.lock().unwrap().push(request);
+    }
+}
+
+#[test]
+fn the_hook_is_told_once_of_every_request_that_is_gone() {
+    let gone = Arc::new(Mutex::new(Vec::new()));
+    let worker = Worker::spawn("batcher").unwrap();
+    let model = worker.own(|| Ok(Summing { peaked: true })).unwrap();
+    let options = BatcherOptions { step: ChunkSize::Fixed(16), hook: Some(Box::new(Gone(gone.clone()))), ..small() };
+    let handle = Batcher::spawn(&worker, model, options).unwrap();
+    // answers read to their end, several at once: told before the end reaches the reader
+    let mut generations: Vec<_> =
+        (0..5).map(|i| handle.submit(Request::new(prompt(10 + i, i as u32), 6)).unwrap()).collect();
+    let mut ids = Vec::new();
+    for generation in &mut generations {
+        assert_eq!(generation.by_ref().map(|t| t.unwrap()).collect::<Vec<u32>>().len(), 6);
+        assert!(gone.lock().unwrap().contains(&generation.id()));
+        ids.push(generation.id());
+    }
+    // answers given up, before a token and after one: told at the batcher's next step, which
+    // the request read after them waits for
+    for read_one in [false, true] {
+        let mut given_up = handle.submit(Request::new(prompt(40, 9), 40)).unwrap();
+        if read_one {
+            given_up.next().unwrap().unwrap();
+        }
+        ids.push(given_up.id());
+        drop(given_up);
+        let mut read = handle.submit(Request::new(prompt(12, 4), 3)).unwrap();
+        assert_eq!(read.by_ref().map(|t| t.unwrap()).collect::<Vec<u32>>().len(), 3);
+        ids.push(read.id());
+        let mut told = gone.lock().unwrap().clone();
+        told.sort_unstable();
+        ids.sort_unstable();
+        assert_eq!(told, ids, "given up after a token: {read_one}");
+    }
+}

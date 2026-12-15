@@ -18,14 +18,16 @@
 //!   answer, and reads where the answer is from the tokens each time.
 //! - [`LogitsHook::expects`]: the tokens that must come, where the grammar leaves one. The
 //!   batcher reads them in the same step as the token before them.
+//! - [`LogitsHook::ended`]: a request is gone, its answer ended or not. The hook takes it out
+//!   of its table.
 //!
 //! What the hook needs and the batcher does not give it comes from whoever submits the request:
 //! the bytes each token writes (`mlx_rt_chat::Text::token_bytes` for a tokenizer that crate
 //! reads), the token that ends an answer, and where each request's prompt ends, since the
 //! tokens a row comes after are the prompt's and the answer's together. A request's number is
-//! known once it is submitted, and the worker may ask about it at once: [`Choices::submit`]
-//! holds the table of requests while it submits. Nothing tells a hook that a request ended:
-//! [`Held`], dropped by the caller with the answer, takes it out of the table.
+//! known once it is submitted, and the worker may ask about it at once, or tell that it is
+//! gone: [`Choices::submit`] holds the table of requests while it submits, and the worker
+//! waits for it.
 //!
 //! The answer is matched by its bytes, not by one way of cutting a choice into tokens: a
 //! tokenizer writes the same text in several ways, and a model may pick any of them.
@@ -54,18 +56,6 @@ struct Entry {
     choices: Arc<[Vec<u8>]>,
 }
 
-/// Keeps a request held: dropped once its answer is read.
-pub struct Held {
-    shared: Arc<Shared>,
-    id: u64,
-}
-
-impl Drop for Held {
-    fn drop(&mut self) {
-        self.shared.held.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.id);
-    }
-}
-
 impl Choices {
     /// `tokens` are the bytes each token of the model's vocabulary writes, by id, `None` for
     /// those that write none (special tokens); `end` is the token that ends an answer.
@@ -75,8 +65,9 @@ impl Choices {
 
     /// Submits `request` with its answer held to one of `choices`, then the token that ends it:
     /// that token is made one of the request's stop sequences. A choice that begins another
-    /// (`"no"`, `"none"`) is one the model may end at or go on from.
-    pub fn submit(&self, batcher: &BatchHandle, mut request: Request, choices: &[&str]) -> Result<(Generation, Held)> {
+    /// (`"no"`, `"none"`) is one the model may end at or go on from. The request is held until
+    /// the batcher tells that it is gone.
+    pub fn submit(&self, batcher: &BatchHandle, mut request: Request, choices: &[&str]) -> Result<Generation> {
         if choices.is_empty() || choices.iter().any(|choice| choice.is_empty()) {
             return Err(mlx_rt::Error::new("the choices are texts, one or more, none of them empty"));
         }
@@ -86,12 +77,17 @@ impl Choices {
             request.stop.push(end);
         }
         let prompt = request.tokens.len();
-        // the worker asks about the request only once it is in the table: it waits for this lock
+        // the worker asks about the request, or tells that it is gone, only once it is in the
+        // table: it waits for this lock
         let mut held = self.0.held.lock().unwrap_or_else(|e| e.into_inner());
         let generation = batcher.submit(request)?;
-        let id = generation.id();
-        held.insert(id, Entry { prompt, choices });
-        Ok((generation, Held { shared: self.0.clone(), id }))
+        held.insert(generation.id(), Entry { prompt, choices });
+        Ok(generation)
+    }
+
+    /// How many requests are held now.
+    pub fn held(&self) -> usize {
+        self.0.held.lock().unwrap_or_else(|e| e.into_inner()).len()
     }
 }
 
@@ -204,5 +200,9 @@ impl LogitsHook for Choices {
             text.extend_from_slice(self.0.tokens[token as usize].as_deref().unwrap_or_default());
         }
         expected
+    }
+
+    fn ended(&mut self, request: u64) {
+        self.0.held.lock().unwrap_or_else(|e| e.into_inner()).remove(&request);
     }
 }

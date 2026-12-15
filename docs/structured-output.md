@@ -137,6 +137,10 @@ asks of a hook:
   that may not stay, and about a place more than once: it keeps no state that only moves forward.
 - `expects(request, seen, most)`: the tokens that must come, where the grammar leaves one. They are
   read in the same step as the token before them.
+- `ended(request)`: the request is gone from the batcher, its answer ended, failed or cancelled.
+  Told once for every request submitted, before the end of its answer reaches whoever reads it; a
+  request cancelled is told of at the batcher's next step. The hook takes the request out of its
+  table here.
 
 What the hook needs and the batcher does not give it comes from whoever submits the request:
 
@@ -146,10 +150,9 @@ What the hook needs and the batcher does not give it comes from whoever submits 
 - **Where the prompt ends**: `seen` has the prompt's tokens before the answer's. The hook keeps the
   prompt's length by request.
 - **The request's number**: `Generation::id`, known once the request is submitted, when the worker
-  may already ask about it. Submit while holding the lock on the hook's table of requests, and put
-  the request in the table before letting go (`Choices::submit` in the example).
-- **The end of a request**: nothing tells a hook that a request ended. Whoever reads the answer
-  takes the request out of the table (the example returns a guard that does so when dropped).
+  may already ask about it, or tell that it is gone. Submit while holding the lock on the hook's
+  table of requests, and put the request in the table before letting go (`Choices::submit` in the
+  example).
 - **The tokens that end an answer**: the hook allows them once the answer is complete, and the
   request has them as stop sequences.
 
