@@ -1581,6 +1581,10 @@ arguments, and writing files to memory and as `.npz`.
     because arrays are not `Send`: the budget asks the owning worker, through a control job that
     runs before the next step, and the batcher that needs memory waits as a `Step::Wait` for the
     bytes or, after a bounded wait, leaves the request waiting rather than failing the process.
+    The limit can be changed while everything runs (`MemoryBudget::set_limit`). A sequence that
+    the budget can never hold, whatever the other holders give back (`Account::room`: the limit
+    less what they hold and cannot give back), fails before any of it is read, with an error
+    that says so (`Error::is_no_room`), as does one longer than the batcher's blocks.
     The system's memory pressure (`DISPATCH_SOURCE_TYPE_MEMORYPRESSURE`, a public API that needs
     no privilege) lowers the budget's limit: on a warning, cached blocks go down to the low-water
     mark; on critical, `Background` sequences are preempted too. MLX's own limits stay what they

@@ -10,13 +10,15 @@ pub struct Error {
     kind: Kind,
 }
 
-/// What [`Error::is_cancelled`] and [`Error::is_lent`] tell apart.
+/// What [`Error::is_cancelled`], [`Error::is_lent`] and [`Error::is_no_room`] tell apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Failed,
     Cancelled,
     /// A value was asked for that a step at this nesting depth has borrowed
     Lent(usize),
+    /// What was asked for needs more memory than there can be for it
+    NoRoom,
 }
 
 impl Error {
@@ -30,6 +32,11 @@ impl Error {
     /// The error of a task that was cancelled.
     pub(crate) fn cancelled(message: impl Into<String>) -> Self {
         Error { message: message.into(), kind: Kind::Cancelled }
+    }
+
+    /// The error of work that needs more memory than its limits leave it.
+    pub(crate) fn no_room(message: impl Into<String>) -> Self {
+        Error { message: message.into(), kind: Kind::NoRoom }
     }
 
     /// The error of asking for a value that a step at nesting depth `holder` has borrowed.
@@ -55,6 +62,14 @@ impl Error {
     /// [`Cx::yield_point`](crate::Cx::yield_point).
     pub fn is_lent(&self) -> bool {
         matches!(self.kind, Kind::Lent(_))
+    }
+
+    /// True for the failure of a request to a [`Batcher`](crate::serve::Batcher) that can never
+    /// run: its sequence is longer than the batcher's blocks hold, or than the memory its
+    /// [`MemoryBudget`](crate::serve::MemoryBudget) leaves it. A shorter request, or a higher
+    /// limit, is what helps; trying the same one again does not.
+    pub fn is_no_room(&self) -> bool {
+        self.kind == Kind::NoRoom
     }
 
     /// The nesting depth of the step that holds the value, for an error of [`Error::is_lent`].
