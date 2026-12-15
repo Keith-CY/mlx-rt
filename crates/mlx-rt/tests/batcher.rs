@@ -1303,3 +1303,44 @@ fn the_hook_is_told_once_of_every_request_that_is_gone() {
         assert_eq!(told, ids, "given up after a token: {read_one}");
     }
 }
+
+/// A model whose step panics.
+struct Panics;
+
+impl BatchModel for Panics {
+    fn layers(&self) -> Vec<LayerCache> {
+        vec![LayerCache::Attention { kv_heads: 1, head_dim: DIM, dtype: Dtype::Float32, window: None }]
+    }
+
+    fn fingerprint(&self) -> [u8; 16] {
+        [8; 16]
+    }
+
+    fn forward(&self, _cx: &mut Cx<'_>, _batch: &Batch, _cache: &mut CacheView<'_>) -> Result<Array> {
+        panic!("no forward here")
+    }
+}
+
+/// A batcher whose task ended tells its requests what it ended with: those it had, and those that
+/// come after, none of which waits for a token that never comes.
+#[test]
+fn a_batcher_that_stopped_says_why() {
+    let worker = Worker::spawn("batcher").unwrap();
+    let model = worker.own(|| Ok(Panics)).unwrap();
+    let handle = Batcher::spawn(&worker, model, small()).unwrap();
+    let said = |error: mlx_rt::Error| {
+        let text = error.to_string();
+        assert!(text.contains("the batcher stopped") && text.contains("no forward here"), "{text}");
+    };
+    let mut first = handle.submit(Request::new(prompt(5, 1), 4)).unwrap();
+    said(first.next().unwrap().unwrap_err());
+    assert!(first.next().is_none());
+    for seed in 2..6 {
+        // refused at once, or taken just before the batcher was gone and ended like the first
+        match handle.submit(Request::new(prompt(5, seed), 4)) {
+            Err(error) => said(error),
+            Ok(mut late) => said(late.next().unwrap().unwrap_err()),
+        }
+    }
+    said(handle.submit(Request::new(prompt(5, 9), 4)).err().unwrap());
+}

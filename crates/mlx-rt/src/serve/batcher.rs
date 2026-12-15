@@ -17,7 +17,7 @@ use crate::prefill::{ChunkSize, Chunker};
 use crate::quant::Quantization;
 use crate::shape::concatenate;
 use crate::wait::{Wait, Waker};
-use crate::worker::{Cx, Owned, Priority, Step, TaskControl, Worker};
+use crate::worker::{Cx, Owned, Priority, Step, Task, TaskControl, Worker};
 
 use super::adapt::{choose, Candidate, Costs, Record};
 use super::budget::{bounded, Account, Grant, Level, MemoryBudget, Reclaim};
@@ -595,7 +595,9 @@ impl Iterator for Generation {
                 }
                 Err(_) => {
                     self.done = true;
-                    return Some(Err(Error::new("the batcher ended before the request did")));
+                    // the batcher's task has ended, and what it ended with follows at once
+                    let error = self.inbox.stopped(Duration::from_secs(1));
+                    return Some(Err(error.unwrap_or_else(|| Error::new("the batcher ended before the request did"))));
                 }
             }
         }
@@ -621,12 +623,38 @@ struct Inbox {
     proposals: Mutex<ProposalStats>,
     /// [`BatchStats::mlx_peak`] to start again at the next step
     reset_peak: AtomicBool,
+    end: Mutex<End>,
 }
 
 struct InboxState {
     incoming: Vec<Incoming>,
     waker: Option<Waker>,
     handles: usize,
+    /// The batcher's task is gone: nothing takes a request in any more
+    closed: bool,
+}
+
+/// How the batcher's task ended, once it has.
+struct End {
+    /// The task, until what it ended with was read
+    task: Option<Task<()>>,
+    /// The error its requests end with, if it ended with one
+    error: Option<Error>,
+}
+
+/// Held by the batcher's task: closes the inbox when the task is gone, however it went. The
+/// requests not taken in yet are dropped, and their generations read what the task ended with.
+struct Closes(Arc<Inbox>);
+
+impl Drop for Closes {
+    fn drop(&mut self) {
+        let incoming = {
+            let mut state = self.0.lock();
+            state.closed = true;
+            std::mem::take(&mut state.incoming)
+        };
+        drop(incoming);
+    }
 }
 
 struct Incoming {
@@ -647,6 +675,19 @@ impl Inbox {
         if let Some(waker) = waker {
             waker.wake();
         }
+    }
+
+    /// The error the batcher's task ended with, if it has ended with one, waiting up to `within`
+    /// for the task to say: an error of a step that no request was given, a panic, a
+    /// cancellation, or the worker's end. `None` while the task runs and after it ended with
+    /// none.
+    fn stopped(&self, within: Duration) -> Option<Error> {
+        let mut end = self.end.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(result) = end.task.as_ref().and_then(|task| task.ended_within(within)) {
+            end.task = None;
+            end.error = result.err().map(|error| Error::new(format!("the batcher stopped: {error}")));
+        }
+        end.error.clone()
     }
 }
 
@@ -753,7 +794,10 @@ impl Drop for BatchHandle {
 }
 
 impl BatchHandle {
-    /// Queues a request. An error for a prompt of no tokens or a `max_tokens` of zero.
+    /// Queues a request. An error for a prompt of no tokens or a `max_tokens` of zero, and once
+    /// the batcher has stopped: a step failed with an error that was not one request's, or
+    /// panicked, or its worker ended. The error says which, and the requests the batcher had
+    /// then ended with the same error.
     pub fn submit(&self, request: Request) -> Result<Generation> {
         if request.tokens.is_empty() || request.max_tokens == 0 {
             return Err(Error::new("a request of no tokens, or for no tokens"));
@@ -761,13 +805,15 @@ impl BatchHandle {
         let id = self.inbox.next_id.fetch_add(1, Ordering::Relaxed);
         let (events, received) = channel();
         let cancel = Arc::new(AtomicBool::new(false));
-        self.inbox.lock().incoming.push(Incoming {
-            id,
-            submitted: Instant::now(),
-            request,
-            events,
-            cancel: cancel.clone(),
-        });
+        {
+            let mut state = self.inbox.lock();
+            if state.closed {
+                drop(state);
+                let error = self.inbox.stopped(Duration::from_secs(1));
+                return Err(error.unwrap_or_else(|| Error::new("the batcher has ended")));
+            }
+            state.incoming.push(Incoming { id, submitted: Instant::now(), request, events, cancel: cancel.clone() });
+        }
         self.inbox.wake();
         Ok(Generation {
             id,
@@ -836,19 +882,22 @@ impl Batcher {
         }
         let mut chunker = Some((Chunker::new(options.step)?, options.alone.map(Chunker::new).transpose()?));
         let inbox = Arc::new(Inbox {
-            state: Mutex::new(InboxState { incoming: Vec::new(), waker: None, handles: 1 }),
+            state: Mutex::new(InboxState { incoming: Vec::new(), waker: None, handles: 1, closed: false }),
             next_id: AtomicU64::new(0),
             control: Mutex::new(None),
             stats: Mutex::new(BatchStats::default()),
             proposals: Mutex::new(ProposalStats::default()),
             reset_peak: AtomicBool::new(false),
+            end: Mutex::new(End { task: None, error: None }),
         });
         let shared = inbox.clone();
+        let closes = Closes(inbox.clone());
         let mut options = Some(options);
         let mut engine: Option<Owned<Engine>> = None;
         let task = worker.spawn_task(Priority::Background, move |cx: &mut Cx<'_>| {
             // borrowed before anything changes: a step let in at a yield point and refused a value
             // is called again later
+            let _closes = &closes;
             let read = cx.borrow(&model)?;
             if engine.is_none() {
                 let (options, chunker) = match (options.take(), chunker.take()) {
@@ -862,6 +911,7 @@ impl Batcher {
             state.step(&*read, cx, &shared)
         });
         *inbox.control.lock().unwrap_or_else(PoisonError::into_inner) = Some(task.control());
+        inbox.end.lock().unwrap_or_else(PoisonError::into_inner).task = Some(task);
         Ok(BatchHandle { inbox })
     }
 }
