@@ -172,8 +172,9 @@
 //!
 //! `response_format` holds the answer to JSON, as the OpenAI interface has it: `{"type":
 //! "json_object"}` to any JSON object, `{"type": "json_schema", "json_schema": {"schema": ...}}`
-//! to what the schema accepts ([`mlx_rt_chat::json`] says what of JSON Schema is read; a schema
-//! with a keyword it does not read is answered 400, not served unheld). At every step only the
+//! to what the schema accepts ([`mlx_rt_chat::json`] says what of JSON Schema is read, the
+//! lengths of strings and the bounds of integers among it; a schema with a keyword it does not
+//! read is answered 400, not served unheld). At every step only the
 //! tokens the answer can go on with are left to pick from, and the end-of-sequence tokens once it
 //! is complete, so the content parses unless `max_tokens` cuts it or it nests deeper than is read.
 //! Reasoning before the answer is
