@@ -6,7 +6,7 @@
 //!       [--steps 64] [--rows 1] [--same] [--mtp] [--draft <directory> [--guesses 7] [--draft-bits 8]]
 //!       [--profile [--detail] | --prefix | --shared] [--restore] [--sorted-from 8]
 //!       [--table-cache-rows 2097152] [--table-records <file>] [--write-table-records <file>]
-//!       [--experts-dir <directory> [--experts-gb 4]] [--trace]
+//!       [--read-ahead] [--experts-dir <directory> [--experts-gb 4]] [--trace]
 //! ```
 //!
 //! Without `--profile` every chunk and every step is one evaluation, as the batcher runs it, and
@@ -43,6 +43,8 @@
 //! `--write-table-records <file>` writes the n-gram table one record per row into a file (as
 //! large as the table) and ends: `--table-records <file>`, here and in the server, then reads the
 //! rows from it, one read a row instead of three.
+//! `--read-ahead` has the whole prompt's rows of the table read ahead on the table's threads from
+//! the moment the prompt begins, as the server does: without it each chunk reads its own rows first.
 //!
 //! `--experts-dir <directory>` leaves the experts in files of that directory, written there if they
 //! are missing, and reads them where they lie ([`mlx_rt_models::qwen4::mapped`]), at most
@@ -442,6 +444,9 @@ fn main() -> Result<()> {
     memory::reset_peak()?;
 
     let start = Instant::now();
+    if args.iter().any(|arg| arg == "--read-ahead") {
+        model.read_ahead(&ids, 0);
+    }
     let mut logits = None;
     let mut chunk_parts = Parts::default();
     let chunks: Vec<&[u32]> = ids.chunks(chunk).collect();

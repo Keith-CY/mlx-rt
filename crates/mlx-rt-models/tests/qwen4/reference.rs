@@ -700,3 +700,61 @@ fn as_shipped_steps_by_the_order_of_the_experts() {
         }
     }
 }
+
+/// As shipped, the gated delta layers' convolution over a piece of a prompt as one kernel
+/// ([`Config::span_conv`], the default) against the concatenation, MLX's convolution and the
+/// activation: each prompt read in chunks of 2,048 tokens, in pieces of 257 and of 5, by both.
+/// The scores and the hyper state that every piece returns are the same bits.
+#[test]
+#[ignore = "needs a real checkpoint and the reference's export: MLX_RT_QWEN4_MODEL, MLX_RT_QWEN4_REFERENCE"]
+fn as_shipped_the_span_convolution_changes_no_bit() {
+    let (dir, reference) = (directory("MLX_RT_QWEN4_MODEL"), directory("MLX_RT_QWEN4_REFERENCE"));
+    let prompts: Vec<Prompt> =
+        prompts(&reference).into_iter().filter(|p| (40..=4200).contains(&p.tokens.len())).collect();
+    assert!(!prompts.is_empty());
+    let bits = |array: &Array| -> Vec<u32> {
+        floats(&array.astype(Dtype::Float32).unwrap()).iter().map(|value| value.to_bits()).collect()
+    };
+    // per prompt, per size of piece, per piece: the bits of its scores and of its hyper state
+    let run = |model: &Model| -> Vec<Vec<Vec<(Vec<u32>, Vec<u32>)>>> {
+        prompts
+            .iter()
+            .map(|prompt| {
+                [2048usize, 257, 5]
+                    .iter()
+                    .map(|&piece| {
+                        // the small pieces over the prompt's first tokens only
+                        let tokens = match piece {
+                            5 => &prompt.tokens[..prompt.tokens.len().min(60)],
+                            _ => &prompt.tokens[..],
+                        };
+                        let mut alone = Alone::sized(model, 32, tokens.len().div_ceil(32) as u32 + 2);
+                        let read = tokens
+                            .chunks(piece)
+                            .map(|tokens| {
+                                let (scores, hidden) = alone.read(model, tokens).unwrap();
+                                (bits(&scores), bits(&hidden))
+                            })
+                            .collect();
+                        mlx_rt::memory::clear_cache().unwrap();
+                        read
+                    })
+                    .collect()
+            })
+            .collect()
+    };
+    let one_kernel = {
+        let model = common::load(&dir).unwrap();
+        assert!(model.config.span_conv && model.dtype == Dtype::Bfloat16);
+        run(&model)
+    };
+    let plain = run(&common::load_with(&dir, |config| config.span_conv = false).unwrap());
+    let (mut pieces, mut other) = (0usize, 0usize);
+    for (a, b) in one_kernel.iter().flatten().flatten().zip(plain.iter().flatten().flatten()) {
+        pieces += 1;
+        other += (a != b) as usize;
+    }
+    println!("{} prompts, {pieces} pieces: {other} return other bits by the convolution's kernel", prompts.len());
+    assert!(pieces > 0);
+    assert_eq!(other, 0);
+}

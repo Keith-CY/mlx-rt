@@ -34,7 +34,7 @@ nothing else of the model, take 19.9 ms (dense 15.6 ms, of which the head 2.9 ms
 |---|---|---|
 | Loader, two key layouts | `qwen4/load.rs`, `config.rs` | the head (`mtp.*`) is loaded only when asked for; the vision tower is not loaded |
 | Hyper-connections | `qwen4/hyper.rs`, `hyper_kernel.rs` | three Metal kernels: grouped norm; add-back fused with the next norm; mix. Bit for bit what the plain operations give |
-| Gated delta layers | `qwen35` (shared) | Qwen3.5's layer and kernels with a sigmoid output gate |
+| Gated delta layers | `qwen35` (shared) | Qwen3.5's layer and kernels with a sigmoid output gate; over a piece of a prompt the convolution and its activation are one kernel that writes queries, keys and values apart (`conv_span_parts`), bit for bit what the concatenation, MLX's convolution and the activation give |
 | Attention over selected blocks | `qwen4/qsa.rs` | block keys kept as rows beside the keys and values; the scorer's unfinished block is the layer's state; scores in float32; the listed blocks are read by `CacheView::attend_groups` |
 | Experts | `qwen4/moe.rs`, `moe_kernel.rs` | the library's gathered quantized products; tokens sorted by expert from 3 rows up; the picked experts' outputs summed by one kernel in prompt chunks; ties go to the lower index |
 | N-gram layer | `qwen4/ple.rs`, `hash.rs` | the table stays in the files and is read by row through `RowTable` |
@@ -103,6 +103,18 @@ What each step of the work gave, on the same machine and checkpoint:
 | Hyper-connection kernels; the experts' sum in one kernel | 0.74 / 2.76 / 12.60 s | 43.1 |
 | The head proposing at every step | 0.74 / 2.81 / 13.2 to 13.7 s | 52.6 and 53.4 on the chat prompts, 48.6 and 51.7 after the long document |
 | Selected blocks read in place | 0.75 / 2.80 / 12.34 s | 51.9 and 53.3; 52.6 and 55.9 after the long document (38.9 from 36.8 without the head) |
+
+The gated delta layers' convolution over a chunk as one kernel, measured later with the `qwen4`
+example, back to back with the same build without it (no head; the example's prompt of token
+ids): 1,024 tokens in 0.63 s from 0.64, 4,096 in 2.45 s from 2.53 (its chunks in 1.17 and 1.27 s
+from 1.21 and 1.32), 16,384 in 12.5 s from 12.9; decode steps and peak memory as before. Outside
+the packed products, a chunk's time is otherwise spread thin: per layer and chunk the recurrence
+takes 2.8 ms, a hyper-connection's add and norm 0.65 ms and its mix 0.4 ms at the rate memory is
+read and written, the experts' rows gathered 0.6 ms (`tests/qwen4/prefill_parts.rs` measures each
+by itself). In that example every chunk reads its own rows of the table first, which shows from
+the third chunk of token ids that do not repeat (1.66 s a chunk from 1.25); with the rows read
+ahead as the server reads them (`--read-ahead`) the 16,384 tokens take 11.1 s, their chunks
+growing from 1.17 to 1.52 s with the attention's selection and read.
 
 More detail: `docs/bench/qwen4-kernels` (hyper-connections, attention read in place) and
 `docs/bench/qwen4-rows` (table rows).

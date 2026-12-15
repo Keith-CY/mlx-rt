@@ -27,7 +27,7 @@ use mlx_rt::serve::{Attend, Batch, CacheView, LayerCache as ServedLayer};
 use mlx_rt::{concatenate, conv1d, Array, Compiled, Cx, Dtype, Embedding, Error, Linear, Parameters, Params, Result};
 use serde_json::Value;
 
-use super::conv_step::conv_step;
+use super::conv_step::{conv_span_parts, conv_step};
 pub use super::delta_kernel::Recurrence;
 use crate::profile::mark;
 
@@ -495,6 +495,8 @@ pub struct GatedDelta {
     value_dim: i32,
     kernel: i32,
     eps: f32,
+    /// See [`DeltaDims::span_conv`]
+    span_conv: bool,
     /// See [`DeltaDims::kept_apart`]
     kept_apart: bool,
     /// The eps of the reference's unit-length normalization, in the terms of rms_norm
@@ -521,6 +523,9 @@ pub(crate) struct DeltaDims {
     /// Whether the states after proposed tokens are computed apart from the step's own pass
     /// ([`GatedDelta::forward_spans`])
     pub(crate) kept_apart: bool,
+    /// Whether the convolution over the positions of a piece of a prompt is one kernel
+    /// ([`conv_span_parts`]) in place of a concatenation, MLX's convolution and the activation
+    pub(crate) span_conv: bool,
 }
 
 impl GatedDelta {
@@ -535,6 +540,7 @@ impl GatedDelta {
             recurrence: config.recurrence,
             sigmoid_gate: false,
             kept_apart: false,
+            span_conv: false,
         };
         GatedDelta::load_dims(params, &dims, fused, adapters)
     }
@@ -581,6 +587,7 @@ impl GatedDelta {
             recurrence: config.recurrence,
             sigmoid_gate: config.sigmoid_gate,
             kept_apart: config.kept_apart,
+            span_conv: config.span_conv,
             fused: fused.clone(),
         })
     }
@@ -766,27 +773,47 @@ impl GatedDelta {
         // The state is kept in the type it was found in; `conv_input` is what the states kept
         // inside the call are cut from (a call of one position keeps none).
         let kept_type = cache.conv.as_ref().and_then(Array::dtype).unwrap_or(dtype);
-        let (mixed, last, conv_input) = match &cache.conv {
+        let split = |mixed: Array| -> Result<[Array; 3]> {
+            mixed
+                .split_at(&[keys_width, 2 * keys_width], -1)?
+                .try_into()
+                .map_err(|_| Error::new("the convolution's output did not split in three"))
+        };
+        let (parts, last, conv_input) = match &cache.conv {
             Some(earlier) if length == 1 => {
                 let (mixed, last) = conv_step(earlier, qkv, &self.conv)?;
-                (mixed, last, None)
+                (split(mixed)?, last, None)
             }
             earlier => {
                 let conv_input = match earlier {
                     Some(earlier) => concatenate(&[&earlier.astype(dtype)?, qkv], 1)?,
                     None => concatenate(&[&Array::zeros(&[batch, keep, channels], dtype)?, qkv], 1)?,
                 };
-                // a copy, so the cache does not keep the whole prompt's projection alive
-                let last = conv_input.slice_axis(1, -keep, keep + length, 1)?.contiguous()?.astype(kept_type)?;
-                let mixed = fused(&self.fused.silu, &[&conv1d(&conv_input, &self.conv, 1, 0, 1, channels)?])?;
-                (mixed, last, Some(conv_input))
+                if self.span_conv && length >= keep {
+                    // one kernel over the kept inputs and the new ones where they are: the
+                    // concatenation above is built only if a state inside the call is cut from it
+                    let zeros;
+                    let before = match earlier {
+                        Some(earlier) => earlier,
+                        None => {
+                            zeros = Array::zeros(&[batch, keep, channels], dtype)?;
+                            &zeros
+                        }
+                    };
+                    let parts = conv_span_parts(before, qkv, &self.conv, keys_width)?;
+                    let last = qkv.slice_axis(1, length - keep, length, 1)?.contiguous()?.astype(kept_type)?;
+                    (parts, last, Some(conv_input))
+                } else {
+                    // a copy, so the cache does not keep the whole prompt's projection alive
+                    let last = conv_input.slice_axis(1, -keep, keep + length, 1)?.contiguous()?.astype(kept_type)?;
+                    let mixed = fused(&self.fused.silu, &[&conv1d(&conv_input, &self.conv, 1, 0, 1, channels)?])?;
+                    (split(mixed)?, last, Some(conv_input))
+                }
             }
         };
         cache.conv = Some(last);
 
-        let parts = mixed.split_at(&[keys_width, 2 * keys_width], -1)?;
-        let [q, k, v]: [Array; 3] =
-            parts.try_into().map_err(|_| Error::new("the convolution's output did not split in three"))?;
+        let [q, k, v] = parts;
         let q = q.reshape(&[batch, length, self.key_heads, self.key_dim])?;
         let k = k.reshape(&[batch, length, self.key_heads, self.key_dim])?;
         let v = v.reshape(&[batch, length, self.value_heads, self.value_dim])?;

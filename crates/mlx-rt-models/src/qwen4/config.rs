@@ -73,6 +73,10 @@ pub struct Config {
     /// it: the states are the same bit for bit, and a step whose tokens all hold, or none, asks
     /// for none. Set by default; not in `config.json`.
     pub states_kept_apart: bool,
+    /// Whether a gated delta layer's convolution over a piece of a prompt is one kernel in place
+    /// of a concatenation, MLX's convolution and the activation: the same values bit for bit, in
+    /// one pass over the positions. Set by default; not in `config.json`.
+    pub span_conv: bool,
 }
 
 impl Config {
@@ -187,6 +191,7 @@ impl Config {
             experts_kernel: true,
             experts_sorted_from: 3,
             states_kept_apart: true,
+            span_conv: true,
         };
         config.check().map_err(wrong)?;
         Ok(config)

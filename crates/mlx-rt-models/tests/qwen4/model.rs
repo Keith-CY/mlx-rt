@@ -296,6 +296,32 @@ fn the_kernels_change_no_bit() {
     }
 }
 
+/// The gated delta layers' convolution over a piece of a prompt as one kernel changes no bit: the
+/// hyper state of every position and the scores, read at once and in pieces of every length up to
+/// the filter's and beyond (each piece goes on from the inputs the one before kept), against the
+/// concatenation, MLX's convolution and the activation.
+#[test]
+fn the_span_convolution_changes_no_bit() {
+    for dtype in [Dtype::Float32, Dtype::Bfloat16, Dtype::Float16] {
+        let dir = common::write(&format!("span-conv-{dtype:?}"), dtype, Names::Vlm { separate: true });
+        let with = common::load(&dir).unwrap();
+        assert!(with.config.span_conv);
+        let without = common::load_with(&dir, |config| config.span_conv = false).unwrap();
+        let text = common::prompt(61, 21);
+        for piece in [61usize, 1, 2, 3, 4, 7, 20] {
+            let (mut a, mut b) = (Alone::new(&with), Alone::new(&without));
+            for tokens in text.chunks(piece) {
+                let (logits, hidden) = a.read(&with, tokens).unwrap();
+                let (plain_logits, plain_hidden) = b.read(&without, tokens).unwrap();
+                let bits = |x: &Array| floats(x).iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+                assert_eq!(bits(&hidden), bits(&plain_hidden), "{dtype:?}, pieces of {piece}: the hyper state");
+                assert_eq!(bits(&logits), bits(&plain_logits), "{dtype:?}, pieces of {piece}: the scores");
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
 /// Whether two arrays have the same shape and the same bits.
 fn same(a: &Array, b: &Array) -> bool {
     let bits = |array: &Array| -> Vec<u32> { floats(array).iter().map(|value| value.to_bits()).collect() };

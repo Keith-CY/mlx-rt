@@ -309,6 +309,7 @@ impl Model {
             recurrence: config.recurrence,
             sigmoid_gate: config.sigmoid_gate,
             kept_apart: config.states_kept_apart,
+            span_conv: config.span_conv,
         };
         let mut served = Vec::new();
         let mut entry = |cache: LayerCache| {
