@@ -1668,6 +1668,7 @@ arguments, and writing files to memory and as `.npz`.
       pub sampling: Sampling, pub priority: Priority, pub cache_salt: Option<[u8; 16]>,
       pub media: Vec<Media>,    // embeddings an encoder made, with their content hash and token span
       pub adapter: Option<AdapterRef>, // a low-rank adapter loaded beside the model (9d)
+      pub snapshots: Vec<u32>,  // models with state: prompt positions to keep the state at as well
   }
   ```
 

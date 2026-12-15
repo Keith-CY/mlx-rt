@@ -982,6 +982,27 @@ fn snapshots_go_with_the_blocks_that_are_taken() {
     assert!(again.cached().unwrap() >= 32, "{:?}", again.cached());
 }
 
+#[test]
+fn a_request_names_where_its_state_is_kept() {
+    // blocks of 8 and no snapshots but at the ends of prompts: two prompts with the same first 24
+    // tokens share nothing a third can resume, unless the first asks for a snapshot there
+    let shared = prompt(24, 1);
+    let with = |tail: u32| [shared.clone(), prompt(20, tail)].concat();
+    for (asked, found) in [(Vec::new(), 0), (vec![27], 24)] {
+        let worker = Worker::spawn("batcher").unwrap();
+        let model = worker.own(|| Ok(Counting)).unwrap();
+        let options = BatcherOptions { snapshot_every: None, ..small() };
+        let handle = Batcher::spawn(&worker, model, options).unwrap();
+        let first = Request { snapshots: asked, ..Request::new(with(2), 2) };
+        let mut first = handle.submit(first).unwrap();
+        assert_eq!(first.by_ref().map(|t| t.unwrap()).collect::<Vec<_>>(), expected(&with(2), 2, None));
+        let tokens = with(3);
+        let mut second = handle.submit(Request::new(tokens.clone(), 2)).unwrap();
+        assert_eq!(second.by_ref().map(|t| t.unwrap()).collect::<Vec<_>>(), expected(&tokens, 2, None));
+        assert_eq!(second.cached(), Some(found));
+    }
+}
+
 /// The batcher's counters once the step that sent the last token has ended.
 fn settled(handle: &BatchHandle) -> mlx_rt::serve::BatchStats {
     let start = Instant::now();
