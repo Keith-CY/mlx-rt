@@ -36,7 +36,7 @@ use std::io::{BufWriter, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::FileExt;
 use std::path::Path;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -159,6 +159,8 @@ struct State {
     limit: u64,
     /// The bytes of the rows in use
     held: u64,
+    /// The slots made of the tables' rows ([`MappedRows::slots`])
+    slots: Vec<Weak<RefCell<SlotState>>>,
 }
 
 /// What the tables of a pool have done: rows asked for, of those the rows that were not in use
@@ -209,7 +211,7 @@ impl MappedPool {
     /// A pool whose rows in use are let go past `limit` bytes, the least recently used first.
     /// The rows of one computation all stay mapped until it is evaluated, whatever the limit.
     pub fn new(limit: u64) -> MappedPool {
-        let state = State { tables: Vec::new(), order: BTreeMap::new(), clock: 0, limit, held: 0 };
+        let state = State { tables: Vec::new(), order: BTreeMap::new(), clock: 0, limit, held: 0, slots: Vec::new() };
         MappedPool { state: Rc::new(RefCell::new(state)), shared: Arc::default() }
     }
 
@@ -355,5 +357,335 @@ impl MappedRows {
         // outside the borrow: dropping an array may call its release at once
         drop(let_go);
         Ok(arrays)
+    }
+}
+
+const PROT_NONE: i32 = 0;
+const PROT_WRITE: i32 = 2;
+const MAP_PRIVATE: i32 = 2;
+const MAP_FIXED: i32 = 0x10;
+const MAP_ANON: i32 = 0x1000;
+
+/// The memory the slots of one piece are in: reserved for every row of the file, so that a
+/// stack of any number of slots is one stretch of it. Given back when the last array over it
+/// is gone.
+struct Region {
+    base: usize,
+    len: usize,
+}
+
+impl Drop for Region {
+    fn drop(&mut self) {
+        unsafe { munmap(self.base as *mut c_void, self.len) };
+    }
+}
+
+/// A row in a slot, and when it was last asked for.
+#[derive(Clone, Copy)]
+struct Held {
+    row: usize,
+    used: u64,
+}
+
+struct SlotState {
+    table: usize,
+    /// How many slots stay filled between calls
+    keep: usize,
+    /// Whether a slot is the file's pages (every piece fills whole pages) or a copy of them
+    lying: bool,
+    /// Of each piece: its memory, and the bytes from one slot to the next
+    regions: Vec<(Arc<Region>, usize)>,
+    /// The slot of each row, or `u32::MAX`
+    slot_of: Vec<u32>,
+    /// The rows in the slots `0..held.len()`
+    held: Vec<Held>,
+    /// The stacks over the filled slots, until the slots change
+    arrays: Option<Rc<[Array]>>,
+    /// Results computed from the stacks that may not have been evaluated yet
+    readers: Vec<Array>,
+    clock: u64,
+}
+
+/// Rows of a file of a [`MappedPool`] in the slots of stacks: each piece of the rows is one
+/// array `[slots, ..]`, and a computation picks rows by their slots, as it would pick them from
+/// the whole stack in memory. See [`MappedRows::slots`].
+#[derive(Clone)]
+pub struct MappedSlots {
+    pool: MappedPool,
+    state: Rc<RefCell<SlotState>>,
+}
+
+/// Rows placed in slots ([`MappedSlots::place`]).
+pub struct Placed {
+    /// The slot of each row asked for, in the order asked
+    pub slots: Vec<u32>,
+    /// The stacks, a piece each in the order of the file's pieces: `[filled slots, ..]`
+    pub stacks: Rc<[Array]>,
+}
+
+impl MappedRows {
+    /// The rows in slots of stacks, of which `keep` stay filled between calls (no fewer than
+    /// one, no more than the file has rows).
+    ///
+    /// Where every piece of a row fills whole pages, a slot is the pages of the file, mapped
+    /// where the stack has the slot: nothing is copied, and what is in memory is the system's
+    /// copy of the file. Otherwise, or with `copied`, a slot is memory of the process the row
+    /// is read into.
+    ///
+    /// A call that asks for more rows than `keep` has its stacks as long as it needs; the slots
+    /// past `keep` are given up at the next call on any slots of the pool.
+    pub fn slots(&self, keep: usize, copied: bool) -> Result<MappedSlots> {
+        let page = page_size();
+        let mut pool = self.pool.state.borrow_mut();
+        let table = &pool.tables[self.table];
+        let exact = |piece: &Piece| piece.shape.iter().map(|&n| n as usize).product::<usize>() * piece.dtype.size();
+        let lying = !copied && table.pieces.iter().all(|piece| exact(piece) == piece.padded);
+        let mut regions = Vec::new();
+        for piece in &table.pieces {
+            let stride = if lying { piece.padded } else { exact(piece) };
+            let len = (stride * table.rows).next_multiple_of(page);
+            let (prot, what) = if lying { (PROT_NONE, "reserved") } else { (PROT_READ | PROT_WRITE, "allocated") };
+            let base = unsafe { mmap(std::ptr::null_mut(), len, prot, MAP_PRIVATE | MAP_ANON, -1, 0) };
+            if base as isize == -1 {
+                return Err(Error::new(format!("slots not {what}: {}", std::io::Error::last_os_error())));
+            }
+            regions.push((Arc::new(Region { base: base as usize, len }), stride));
+        }
+        let state = Rc::new(RefCell::new(SlotState {
+            table: self.table,
+            keep: keep.clamp(1, table.rows),
+            lying,
+            regions,
+            slot_of: vec![u32::MAX; table.rows],
+            held: Vec::new(),
+            arrays: None,
+            readers: Vec::new(),
+            clock: 0,
+        }));
+        pool.slots.push(Rc::downgrade(&state));
+        Ok(MappedSlots { pool: self.pool.clone(), state })
+    }
+}
+
+impl SlotState {
+    /// Waits for everything computed from the stacks: after it the slots may change.
+    fn settle(&mut self) -> Result<()> {
+        let readers = std::mem::take(&mut self.readers);
+        if !readers.is_empty() {
+            crate::eval_all(&readers.iter().collect::<Vec<_>>())?;
+        }
+        Ok(())
+    }
+
+    /// Puts `row` of `table` in `slot`.
+    fn fill(&mut self, table: &Table, slot: usize, row: usize) -> Result<()> {
+        let start = table.first + row * table.record;
+        for (piece, (region, stride)) in table.pieces.iter().zip(&self.regions) {
+            let at = region.base + slot * stride;
+            if self.lying {
+                let offset = (start + piece.at) as i64;
+                let flags = MAP_SHARED | MAP_FIXED;
+                let got = unsafe { mmap(at as *mut c_void, *stride, PROT_READ, flags, table.file.as_raw_fd(), offset) };
+                if got as isize == -1 {
+                    return Err(Error::new(format!("row {row} not mapped: {}", std::io::Error::last_os_error())));
+                }
+            } else {
+                // SAFETY: the slot is `stride` bytes of the region, which nothing reads now
+                let into = unsafe { std::slice::from_raw_parts_mut(at as *mut u8, *stride) };
+                let read = table.file.read_exact_at(into, (start + piece.at) as u64);
+                read.map_err(|e| Error::new(format!("row {row} not read: {e}")))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Gives up the slots from `keep` on. Only after [`SlotState::settle`].
+    fn shorten(&mut self, keep: usize) -> Result<()> {
+        if self.held.len() <= keep {
+            return Ok(());
+        }
+        self.arrays = None;
+        for held in self.held.drain(keep..) {
+            self.slot_of[held.row] = u32::MAX;
+        }
+        for (region, stride) in &self.regions {
+            let from = (keep * stride).next_multiple_of(page_size());
+            let len = region.len - from;
+            if len == 0 {
+                continue;
+            }
+            let at = (region.base + from) as *mut c_void;
+            // pages of the file are let go of, and memory of the process is given back, by new
+            // pages of nothing in their place
+            let prot = if self.lying { PROT_NONE } else { PROT_READ | PROT_WRITE };
+            let got = unsafe { mmap(at, len, prot, MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0) };
+            if got as isize == -1 {
+                return Err(Error::new(format!("slots not given up: {}", std::io::Error::last_os_error())));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl MappedSlots {
+    /// How many slots stay filled between calls.
+    pub fn keep(&self) -> usize {
+        self.state.borrow().keep
+    }
+
+    /// Whether a slot is the pages of the file where they lie, and not a copy of them.
+    pub fn lying(&self) -> bool {
+        self.state.borrow().lying
+    }
+
+    /// Puts every row of `rows` in a slot, the rows asked for least recently giving up theirs,
+    /// and returns the slot of each and the stacks to pick them from. The stacks are good for
+    /// computations built before the next call; a result computed from them is given to
+    /// [`MappedSlots::read_by`], so that the slots change only once it has been computed.
+    pub fn place(&self, rows: &[u32]) -> Result<Placed> {
+        let shared = &self.pool.shared;
+        shared.lookups.fetch_add(rows.len() as u64, Ordering::Relaxed);
+        // slots another table took past what it keeps go first
+        let others: Vec<Rc<RefCell<SlotState>>> = {
+            let mut pool = self.pool.state.borrow_mut();
+            pool.slots.retain(|slots| slots.strong_count() > 0);
+            pool.slots.iter().filter_map(|slots| slots.upgrade()).filter(|s| !Rc::ptr_eq(s, &self.state)).collect()
+        };
+        for other in others {
+            let mut other = other.borrow_mut();
+            if other.held.len() > other.keep {
+                other.settle()?;
+                let record = self.pool.state.borrow().tables[other.table].record;
+                let before = other.held.len();
+                let keep = other.keep;
+                other.shorten(keep)?;
+                shared.mapped.fetch_sub(((before - keep) * record) as u64, Ordering::Relaxed);
+                shared.let_go.fetch_add((before - keep) as u64, Ordering::Relaxed);
+            }
+        }
+        let pool = self.pool.state.borrow();
+        let mut guard = self.state.borrow_mut();
+        let state = &mut *guard;
+        let table = &pool.tables[state.table];
+        state.clock += 1;
+        let clock = state.clock;
+        let mut wanted: Vec<usize> = Vec::new();
+        for &row in rows {
+            let row = row as usize;
+            if row >= table.rows {
+                return Err(Error::new(format!("row {row} of {}", table.rows)));
+            }
+            match state.slot_of[row] {
+                u32::MAX => {
+                    if !wanted.contains(&row) {
+                        wanted.push(row);
+                    }
+                }
+                slot => state.held[slot as usize].used = clock,
+            }
+        }
+        let needed = state.held.iter().filter(|held| held.used == clock).count() + wanted.len();
+        let most = needed.max(state.keep);
+        if !wanted.is_empty() || state.held.len() > most {
+            state.settle()?;
+            state.arrays = None;
+            let before = state.held.len();
+            if before > most {
+                // the rows of this call that were past what is kept are placed again
+                for held in &state.held[most..] {
+                    if held.used == clock && !wanted.contains(&held.row) {
+                        wanted.push(held.row);
+                    }
+                }
+                state.shorten(most)?;
+                shared.mapped.fetch_sub(((before - most) * table.record) as u64, Ordering::Relaxed);
+                shared.let_go.fetch_add((before - most) as u64, Ordering::Relaxed);
+            }
+            for row in wanted {
+                let slot = if state.held.len() < most {
+                    state.held.push(Held { row, used: clock });
+                    shared.mapped.fetch_add(table.record as u64, Ordering::Relaxed);
+                    state.held.len() - 1
+                } else {
+                    let oldest = state.held.iter().enumerate().filter(|(_, held)| held.used != clock);
+                    let Some((slot, _)) = oldest.min_by_key(|(_, held)| held.used) else {
+                        return Err(Error::new("more rows than slots"));
+                    };
+                    state.slot_of[state.held[slot].row] = u32::MAX;
+                    state.held[slot] = Held { row, used: clock };
+                    shared.let_go.fetch_add(1, Ordering::Relaxed);
+                    slot
+                };
+                state.slot_of[row] = slot as u32;
+                state.fill(table, slot, row)?;
+                shared.opened.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        let stacks = match &state.arrays {
+            Some(stacks) => stacks.clone(),
+            None => {
+                let filled = state.held.len();
+                let mut stacks = Vec::with_capacity(table.pieces.len());
+                for (piece, (region, stride)) in table.pieces.iter().zip(&state.regions) {
+                    let held = region.clone();
+                    let mut shape = vec![filled as i32];
+                    shape.extend(&piece.shape);
+                    let length = (filled * stride).next_multiple_of(page_size());
+                    // SAFETY: the region lives until the last array over it is released, and
+                    // its slots change only after what was computed from them
+                    let (array, copied) = unsafe {
+                        Array::from_external(region.base as *mut u8, length, &shape, piece.dtype, move || drop(held))?
+                    };
+                    if copied {
+                        shared.copied.fetch_add(1, Ordering::Relaxed);
+                    }
+                    stacks.push(array);
+                }
+                let stacks: Rc<[Array]> = stacks.into();
+                state.arrays = Some(stacks.clone());
+                stacks
+            }
+        };
+        let slots = rows.iter().map(|&row| state.slot_of[row as usize]).collect();
+        Ok(Placed { slots, stacks })
+    }
+
+    /// Where the slots kept are as many as the file has rows: the stacks with every row in the
+    /// slot of its own number, filled at the first call and never changed after it, so that a
+    /// computation picks rows by their numbers and nothing is asked of the host. `None` where
+    /// fewer slots are kept.
+    pub fn whole(&self) -> Result<Option<Rc<[Array]>>> {
+        let rows = {
+            let state = self.state.borrow();
+            if state.keep < state.slot_of.len() {
+                return Ok(None);
+            }
+            if let (Some(stacks), true) = (&state.arrays, state.held.len() == state.slot_of.len()) {
+                return Ok(Some(stacks.clone()));
+            }
+            state.slot_of.len() as u32
+        };
+        // slots are filled in the order the rows are asked for
+        let placed = self.place(&(0..rows).collect::<Vec<u32>>())?;
+        match placed.slots.iter().enumerate().all(|(row, &slot)| slot as usize == row) {
+            true => Ok(Some(placed.stacks)),
+            false => Ok(None),
+        }
+    }
+
+    /// Says that `result` is computed from the stacks of the last [`MappedSlots::place`]: the
+    /// slots do not change before it has been computed.
+    pub fn read_by(&self, result: &Array) -> Result<()> {
+        let mut state = self.state.borrow_mut();
+        // slots that hold every row never change
+        if state.keep >= state.slot_of.len() {
+            return Ok(());
+        }
+        state.readers.push(result.clone());
+        // not without end: results long computed are let go of
+        if state.readers.len() >= 32 {
+            state.settle()?;
+        }
+        Ok(())
     }
 }

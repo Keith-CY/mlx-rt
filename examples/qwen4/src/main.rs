@@ -6,7 +6,8 @@
 //!       [--steps 64] [--rows 1] [--same] [--mtp] [--draft <directory> [--guesses 7] [--draft-bits 8]]
 //!       [--profile [--detail] | --prefix | --shared] [--restore] [--sorted-from 8]
 //!       [--table-cache-rows 2097152] [--table-records <file>] [--write-table-records <file>]
-//!       [--read-ahead] [--experts-dir <directory> [--experts-gb 4]] [--trace]
+//!       [--read-ahead] [--experts-dir <directory> [--experts-gb 4] [--experts-slots | --experts-slots-copied]]
+//!       [--trace]
 //! ```
 //!
 //! Without `--profile` every chunk and every step is one evaluation, as the batcher runs it, and
@@ -48,8 +49,11 @@
 //!
 //! `--experts-dir <directory>` leaves the experts in files of that directory, written there if they
 //! are missing, and reads them where they lie ([`mlx_rt_models::qwen4::mapped`]), at most
-//! `--experts-gb` of them mapped at once. `--trace` prints every decode step's token, its logit and
-//! how far the next token's is below it, to compare two runs.
+//! `--experts-gb` of them mapped at once. With `--experts-slots` the picked experts are put in the
+//! slots of stacks and computed as experts in memory are, a layer keeping its share of
+//! `--experts-gb` in slots; `--experts-slots-copied` makes a slot a copy in memory of the process
+//! in place of the file's pages. `--trace` prints every decode step's token, its logit and how far
+//! the next token's is below it, to compare two runs.
 //!
 //! The prompt is the first `--tokens` ids of `--ids`, repeated if they are fewer; without
 //! `--ids`, ids made up from a counter, whose experts and table rows are spread as no text's are.
@@ -358,6 +362,10 @@ fn main() -> Result<()> {
     let Checkpoint { config, params, .. } = Checkpoint::open(&dir)?;
     let mut config = Config::from_json(&config)?;
     config.experts_sorted_from = number("--sorted-from", config.experts_sorted_from as usize) as i32;
+    // with `--experts-dir`: the picked experts in the slots of stacks, as the file's pages
+    // (`--experts-slots`) or as copies of them (`--experts-slots-copied`)
+    config.experts_slots_copied = args.iter().any(|arg| arg == "--experts-slots-copied");
+    config.experts_slots = config.experts_slots_copied || args.iter().any(|arg| arg == "--experts-slots");
     // the experts left in files of this directory and read where they lie, at most `--experts-gb`
     // of them in use
     let experts = value("--experts-dir").map(|dir| mlx_rt_models::qwen4::ExpertFiles {
@@ -464,6 +472,9 @@ fn main() -> Result<()> {
     }
     let prompt = start.elapsed().as_secs_f64();
     println!("prompt: {count} tokens in {prompt:.3} s, {:.0} tokens/s", count as f64 / prompt);
+    if let Some(pool) = &model.experts_pool {
+        println!("experts in files after the prompt: {:?}", pool.used());
+    }
 
     let mut logits = logits.expect("a prompt");
     let mut times = Vec::with_capacity(steps);
