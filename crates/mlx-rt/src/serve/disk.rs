@@ -633,7 +633,14 @@ impl DiskTier {
             let part = if state { Part::State } else { Part::Block };
             index.entries.insert((name, part), Entry { bytes, tick: index.tick });
         }
-        let shared = Arc::new(Shared { dir, limit, codec, index: Mutex::new(index), read: AtomicU64::new(0), failed: AtomicU64::new(0) });
+        let shared = Arc::new(Shared {
+            dir,
+            limit,
+            codec,
+            index: Mutex::new(index),
+            read: AtomicU64::new(0),
+            failed: AtomicU64::new(0),
+        });
         let (jobs, receive) = channel::<Job>();
         let worker = shared.clone();
         let handle = std::thread::Builder::new()
