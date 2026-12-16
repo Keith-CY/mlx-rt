@@ -442,6 +442,9 @@ struct Shared {
     read: AtomicU64,
     /// Files that could not be written
     failed: AtomicU64,
+    /// Files not written for being larger than the limit, and the bytes of the largest
+    too_large: AtomicU64,
+    largest: AtomicU64,
 }
 
 impl Shared {
@@ -464,6 +467,8 @@ impl Shared {
         }
         let size = bytes.len() as u64;
         if size > self.limit {
+            self.too_large.fetch_add(1, Ordering::Relaxed);
+            self.largest.fetch_max(size, Ordering::Relaxed);
             return Ok(());
         }
         self.remove(name, part);
@@ -501,22 +506,32 @@ impl Shared {
 
     /// The file's arrays, or `None` (and the file removed when it was bad).
     fn read(&self, name: &BlockName, part: Part, fingerprint: [u8; 16]) -> Option<Loaded> {
+        self.read_or_bad(name, part, fingerprint).ok().flatten()
+    }
+
+    /// [`Shared::read`], telling a file that was bad (`Err`, the file removed) from none (`Ok(None)`).
+    fn read_or_bad(
+        &self,
+        name: &BlockName,
+        part: Part,
+        fingerprint: [u8; 16],
+    ) -> std::result::Result<Option<Loaded>, ()> {
         let bytes = {
             let mut index = self.index();
             index.tick += 1;
             let tick = index.tick;
-            let entry = index.entries.get_mut(&(*name, part))?;
+            let Some(entry) = index.entries.get_mut(&(*name, part)) else { return Ok(None) };
             entry.tick = tick;
             entry.bytes
         };
         match read_file(&self.path(name, part), name, fingerprint, self.codec.as_deref()) {
             Ok(loaded) => {
                 self.read.fetch_add(bytes, Ordering::Relaxed);
-                Some(loaded)
+                Ok(Some(loaded))
             }
             Err(_) => {
                 self.remove(name, part);
-                None
+                Err(())
             }
         }
     }
@@ -640,6 +655,8 @@ impl DiskTier {
             index: Mutex::new(index),
             read: AtomicU64::new(0),
             failed: AtomicU64::new(0),
+            too_large: AtomicU64::new(0),
+            largest: AtomicU64::new(0),
         });
         let (jobs, receive) = channel::<Job>();
         let worker = shared.clone();
@@ -653,9 +670,23 @@ impl DiskTier {
                             let _ = worker.write(&name, part, fingerprint, &tensors);
                         }
                         Job::Read { blocks, state, fingerprint, reply, waker } => {
-                            let mut whole = true;
+                            // after a bad file the files that follow it in the prefix are removed
+                            // unread: what damaged one may have damaged them, and the request
+                            // computes their blocks again, to be written anew
+                            let (mut whole, mut bad) = (true, false);
                             let mut read = |name: &BlockName, part: Part| {
-                                let loaded = if whole { worker.read(name, part, fingerprint) } else { None };
+                                if bad {
+                                    worker.remove(name, part);
+                                    worker.remove(name, Part::State);
+                                }
+                                let loaded = match whole {
+                                    true => worker.read_or_bad(name, part, fingerprint).unwrap_or_else(|()| {
+                                        bad = true;
+                                        worker.remove(name, Part::State);
+                                        None
+                                    }),
+                                    false => None,
+                                };
                                 whole = loaded.is_some();
                                 loaded
                             };
@@ -699,6 +730,12 @@ impl DiskTier {
     /// full): their blocks are recomputed when asked for again, and nobody else is told.
     pub fn write_failures(&self) -> u64 {
         self.shared.failed.load(Ordering::Relaxed)
+    }
+
+    /// How many files were not written for being larger than the tier's limit, and the bytes
+    /// of the largest of them.
+    pub fn too_large(&self) -> (u64, u64) {
+        (self.shared.too_large.load(Ordering::Relaxed), self.shared.largest.load(Ordering::Relaxed))
     }
 
     /// Whether a file holds the block of that name: `Some(true)` if another holds a snapshot of
@@ -869,6 +906,46 @@ mod tests {
         assert_eq!(found, [true, true, false, false]);
         assert!(restored.state.is_none());
         assert_eq!(disk.bytes_read(), whole + 2 * block);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_bad_file_takes_the_files_after_it_in_the_prefix() {
+        let dir = scratch("bad");
+        let disk = DiskTier::open(&dir, 1 << 20).unwrap();
+        let names: Vec<BlockName> = (1..=4).map(|n| BlockName([n; 16])).collect();
+        for name in &names {
+            disk.write_later(*name, Part::Block, PRINT, vec![tensor("kv.0", Bytes::Owned(vec![7; 64]))], None);
+            disk.write_later(*name, Part::State, PRINT, vec![tensor("state.0", Bytes::Owned(vec![9; 64]))], None);
+        }
+        disk.flush();
+        assert_eq!(disk.len(), 8);
+        // the second block's file is cut short
+        let second = disk.path(&names[1]).unwrap();
+        let whole = fs::read(&second).unwrap();
+        fs::write(&second, &whole[..whole.len() / 2]).unwrap();
+        let (reply, _) = disk.read_later(names.clone(), Some(names[3]), PRINT);
+        disk.flush();
+        let restored = reply.lock().unwrap().take().unwrap();
+        let found: Vec<bool> = restored.blocks.iter().map(Option::is_some).collect();
+        assert_eq!(found, [true, false, false, false]);
+        assert!(restored.state.is_none());
+        // the first block and its snapshot stay; the rest are gone, to be written again
+        assert_eq!(disk.len(), 2);
+        assert_eq!(disk.contains(&names[0]), Some(true));
+        assert!(names[1..].iter().all(|name| disk.contains(name).is_none()));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_larger_than_the_limit_is_counted_and_not_written() {
+        let dir = scratch("large");
+        let disk = DiskTier::open(&dir, 200).unwrap();
+        disk.write_later(BlockName([1; 16]), Part::Block, PRINT, vec![tensor("kv.0", Bytes::Owned(vec![1; 4096]))], None);
+        disk.flush();
+        let (count, largest) = disk.too_large();
+        assert_eq!((disk.len(), count, disk.write_failures()), (0, 1, 0));
+        assert!(largest > 4096, "{largest}");
         let _ = fs::remove_dir_all(&dir);
     }
 
