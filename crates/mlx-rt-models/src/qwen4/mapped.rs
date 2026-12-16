@@ -134,6 +134,7 @@ impl<'a> MappedSource<'a> {
             self.stored.pack_rows(&names, &partial)?;
             std::fs::rename(&partial, &file).map_err(|e| Error::new(format!("{}: {e}", file.display())))?;
         }
+        self.pool.set_reading(config.experts_reading);
         let rows = self.pool.open(&file)?;
         if rows.rows() != experts as usize || rows.names() != arrays {
             return Err(Error::new(format!("{} is not of this checkpoint's layer {layer}", file.display())));
@@ -237,6 +238,10 @@ impl MappedStacks {
         for (at, &pair) in order.iter().enumerate() {
             place[pair as usize] = at as u32;
         }
+        // the experts of the pass, each once: looked up in the file cache together
+        let mut distinct: Vec<u32> = order.iter().map(|&pair| picks[pair as usize]).collect();
+        distinct.dedup();
+        self.rows.bring(&distinct)?;
         let mut outputs = Vec::new();
         let mut start = 0;
         while start < order.len() {

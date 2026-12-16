@@ -3,7 +3,9 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use mlx_rt::{load_safetensors, random, save_safetensors, Array, Dtype, MappedPool, StoredArrays};
+use mlx_rt::{
+    load_safetensors, random, save_safetensors, Array, Dtype, MappedPool, MappedReading, MappedReads, StoredArrays,
+};
 
 /// A directory of this test's own under the system's temporary one, removed on drop.
 struct Scratch(PathBuf);
@@ -255,4 +257,68 @@ fn slots_that_keep_nothing_are_given_up() {
     // nothing to give up is nothing done
     pool.trim_slots().unwrap();
     assert_eq!(pool.used().bytes_mapped, record);
+}
+
+extern "C" {
+    fn mmap(addr: *mut std::ffi::c_void, len: usize, prot: i32, flags: i32, fd: i32, offset: i64)
+        -> *mut std::ffi::c_void;
+    fn munmap(addr: *mut std::ffi::c_void, len: usize) -> i32;
+    fn msync(addr: *mut std::ffi::c_void, len: usize, flags: i32) -> i32;
+}
+
+/// Asks the system to give up its copy of `file`. It may keep some of it.
+fn given_up(file: &std::path::Path) {
+    use std::os::fd::AsRawFd;
+    let opened = std::fs::File::open(file).unwrap();
+    opened.sync_all().unwrap();
+    let len = opened.metadata().unwrap().len() as usize;
+    // PROT_READ, MAP_SHARED; MS_INVALIDATE
+    let base = unsafe { mmap(std::ptr::null_mut(), len, 1, 1, opened.as_raw_fd(), 0) };
+    assert_ne!(base as isize, -1);
+    unsafe { msync(base, len, 2) };
+    unsafe { munmap(base, len) };
+}
+
+/// With `count`, the rows taken into use are looked up in the file cache, each once; without
+/// it nothing is.
+#[test]
+fn rows_taken_into_use_are_looked_up_in_the_file_cache() {
+    let (_scratch, arrays, file) = packed_whole_pages("looked", 12);
+    let pool = MappedPool::new(u64::MAX);
+    let rows = pool.open(&file).unwrap();
+    rows.row(0).unwrap();
+    assert_eq!(pool.reads(), MappedReads::default(), "nothing is looked up unless asked");
+    pool.set_reading(MappedReading { count: true, ..Default::default() });
+    assert!(pool.reading().count);
+    // read whole, the file is in the cache
+    std::fs::read(&file).unwrap();
+    let all: Vec<u32> = (0..12).collect();
+    assert_eq!(rows.cached(&all).unwrap(), 12);
+    assert_eq!(rows.cached(&[3, 3, 7]).unwrap(), 2, "a row counts once");
+    assert!(rows.cached(&[12]).is_err());
+    assert_eq!(pool.reads(), MappedReads::default(), "a question is not a row taken into use");
+    rows.row(1).unwrap();
+    let reads = pool.reads();
+    assert_eq!((reads.checked, reads.cached, reads.pages_missing), (1, 1, 0));
+    // rows 0 and 1 are in use, and are not looked up again
+    assert_eq!(rows.bring(&[0, 1, 2, 3, 5]).unwrap(), 0);
+    assert_eq!(pool.reads().checked, 4);
+    rows.row(2).unwrap();
+    rows.row(3).unwrap();
+    assert_eq!(pool.reads().checked, 4, "a row looked up with others is not looked up alone");
+    rows.row(8).unwrap();
+    assert_eq!(pool.reads().checked, 5);
+    assert_eq!(pool.reads().cached, 5);
+
+    // what the system gave up is found missing, and computed all the same
+    given_up(&file);
+    let left = rows.cached(&[9, 10, 11]).unwrap();
+    let slots = rows.slots(4, false).unwrap();
+    let before = pool.reads();
+    slots_hold(&slots, &arrays, &[9, 10, 11], "rows the system may have given up");
+    let after = pool.reads();
+    assert_eq!(after.checked - before.checked, 3);
+    assert_eq!(after.cached - before.cached, left as u64);
+    assert_eq!(after.pages_missing > before.pages_missing, left < 3);
+    assert_eq!(rows.cached(&[9, 10, 11]).unwrap(), 3, "rows computed are in the cache");
 }

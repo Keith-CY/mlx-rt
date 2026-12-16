@@ -99,6 +99,10 @@ pub struct Config {
     /// ([`super::ExpertFiles::limit`]) leaves every expert a slot of its own, and
     /// [`super::mapped::SLOTS_FROM`] tokens where it does not. Not in `config.json`.
     pub experts_slots_from: i32,
+    /// With the experts left in files: what is done about the experts that are not in the
+    /// system's file cache when a pass picks them ([`mlx_rt::MappedReading`]). The values
+    /// computed are the same whatever is set. Not in `config.json`.
+    pub experts_reading: mlx_rt::MappedReading,
 }
 
 impl Config {
@@ -217,6 +221,7 @@ impl Config {
             experts_slots: false,
             experts_slots_copied: false,
             experts_slots_from: 0,
+            experts_reading: mlx_rt::MappedReading::default(),
         };
         config.check().map_err(wrong)?;
         Ok(config)

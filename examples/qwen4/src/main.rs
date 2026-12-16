@@ -7,7 +7,7 @@
 //!       [--profile [--detail] | --prefix | --shared] [--restore] [--sorted-from 8]
 //!       [--table-cache-rows 2097152] [--table-records <file>] [--write-table-records <file>]
 //!       [--read-ahead] [--experts-dir <directory> [--experts-gb <GB>] [--experts-slots | --experts-slots-copied]
-//!       [--experts-slots-from <tokens>]] [--again 0] [--trace] [--no-warm]
+//!       [--experts-slots-from <tokens>] [--experts-count]] [--again 0] [--trace] [--no-warm]
 //! ```
 //!
 //! Without `--profile` every chunk and every step is one evaluation, as the batcher runs it, and
@@ -58,7 +58,9 @@
 //! the passes of 32 tokens or more (the pieces of a prompt), and the steps of fewer are left to
 //! the experts read one after the other, which have all of `--experts-gb`; without a limit every
 //! pass has the slots. `--experts-slots-from n` sets that number of tokens: 1 gives every pass the
-//! slots under a limit too, a layer keeping its share of `--experts-gb` in them. `--again n` reads the prompt once more
+//! slots under a limit too, a layer keeping its share of `--experts-gb` in them.
+//! `--experts-count` has every expert taken into use looked up in the system's file cache, and
+//! prints how many were there and how many pages the others lacked. `--again n` reads the prompt once more
 //! after the steps and takes the steps again, `n` times, each timed. `--trace` prints every decode step's token, its logit and how far
 //! the next token's is below it, to compare two runs.
 //!
@@ -351,6 +353,22 @@ impl Sequence {
     }
 }
 
+/// What the pool of the experts' files has done, and with `--experts-count` where it found the
+/// experts it took into use.
+fn in_files(pool: &mlx_rt::MappedPool) -> String {
+    let reads = pool.reads();
+    match reads == mlx_rt::MappedReads::default() {
+        true => format!("{:?}", pool.used()),
+        false => format!(
+            "{:?}; of {} experts taken into use {} were in the file cache ({:.1} %); {reads:?}",
+            pool.used(),
+            reads.checked,
+            reads.cached,
+            100.0 * reads.cached as f64 / reads.checked.max(1) as f64
+        ),
+    }
+}
+
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let value = |name: &str| args.iter().position(|arg| arg == name).and_then(|at| args.get(at + 1)).cloned();
@@ -382,6 +400,8 @@ fn main() -> Result<()> {
         config.experts_slots = true;
         config.experts_slots_from = from.parse().expect("a number of tokens");
     }
+    // `--experts-count`: the experts taken into use are looked up in the system's file cache
+    config.experts_reading.count = args.iter().any(|arg| arg == "--experts-count");
     let again = number("--again", 0);
     // the experts left in files of this directory and read where they lie, at most `--experts-gb`
     // of them in use
@@ -492,7 +512,7 @@ fn main() -> Result<()> {
     let prompt = start.elapsed().as_secs_f64();
     println!("prompt: {count} tokens in {prompt:.3} s, {:.0} tokens/s", count as f64 / prompt);
     if let Some(pool) = &model.experts_pool {
-        println!("experts in files after the prompt: {:?}", pool.used());
+        println!("experts in files after the prompt: {}", in_files(pool));
     }
 
     let mut logits = logits.expect("a prompt");
@@ -586,7 +606,7 @@ fn main() -> Result<()> {
         }
     }
     if let Some(pool) = &model.experts_pool {
-        println!("experts in files: {:?}", pool.used());
+        println!("experts in files: {}", in_files(pool));
     }
     // `--again n`: the prompt once more after what was generated, then the steps, `n` times, on
     // the same sequence: what going from steps to a prompt and back costs
@@ -624,7 +644,7 @@ fn main() -> Result<()> {
             );
         }
         if let Some(pool) = &model.experts_pool {
-            println!("round {round} experts in files: {:?}", pool.used());
+            println!("round {round} experts in files: {}", in_files(pool));
         }
     }
     if !picked.is_empty() {
