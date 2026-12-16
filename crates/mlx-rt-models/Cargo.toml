@@ -137,3 +137,8 @@ required-features = ["qwen4"]
 name = "qwen4_reference"
 path = "tests/qwen4/reference.rs"
 required-features = ["qwen4"]
+
+[[test]]
+name = "qwen4_slots"
+path = "tests/qwen4/slots.rs"
+required-features = ["qwen4"]

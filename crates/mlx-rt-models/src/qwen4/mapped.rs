@@ -19,21 +19,71 @@
 //! The picked experts are read on the host, so every layer evaluates what came before it. The
 //! (token, expert) pairs are computed expert by expert, each expert's tokens in one product with
 //! its matrices, and the outputs are summed as [`super::moe`] sums those of a prompt chunk.
+//!
+//! # Slots
+//!
+//! With [`Config::experts_slots`] the picked experts are put in the slots of stacks
+//! ([`mlx_rt::MappedSlots`]) and the pairs are computed as those of experts in memory are, with
+//! the slot of each pair in place of its expert: three products a layer whatever the number of
+//! experts, where one expert after the other is three products an expert. A layer keeps
+//! [`ExpertFiles::limit`] divided by the layers and the bytes of an expert in slots; a pass that
+//! picks more experts than that (a prompt chunk picks most of a layer's) has stacks as long as
+//! it needs for as long as it is computed. The picked experts are still read on the host.
+//!
+//! A step of one token gains nothing from slots: it picks 8 experts a layer, and every one that
+//! is not in a slot has the stacks made anew. [`Config::experts_slots_from`] above 1 gives the
+//! slots to the passes of that many tokens or more (the pieces of prompts) and leaves the
+//! others to the experts read one after the other. The limit is then that of the experts read
+//! one after the other, as without slots; the slots keep nothing between passes, and what a
+//! pass has in them, one layer's picked experts at a time, is in use on top of the limit until
+//! the next layer's are placed, or the next pass of few tokens begins. Left at 0, it is
+//! [`SLOTS_FROM`] tokens under a limit, and every pass where the limit leaves every expert a
+//! slot of its own.
 use std::path::PathBuf;
 
+use mlx_rt::moe::SwitchLinear;
 use mlx_rt::{
-    concatenate, Array, Dtype, Error, Linear, MappedPool, MappedRows, Params, Quantization, Result, StoredArrays,
+    concatenate, Array, Dtype, Error, Linear, MappedPool, MappedRows, MappedSlots, Params, Quantization, Result,
+    StoredArrays,
 };
 
+use super::config::Config;
 use super::hyper::{fused, Fused};
 use super::moe_kernel;
+
+/// From how many tokens a pass takes the slots when [`Config::experts_slots_from`] leaves the
+/// choice and the limit does not hold every expert: below it, a pass picks so few experts that
+/// computing them one after the other is faster than stacking them.
+pub const SLOTS_FROM: i32 = 32;
 
 /// Where the experts' files are, and how much of them stays in use.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExpertFiles {
     /// The directory of the files; made, and the files written, where they are missing.
     pub dir: PathBuf,
-    /// The bytes of experts in use past which those used least recently are let go.
+    /// The bytes of experts in use past which those used least recently are let go;
+    /// `u64::MAX` for no limit.
+    ///
+    /// Counted: the experts' arrays as the files have them, each padded to whole pages. Read
+    /// where they lie those are pages of the system's copy of the files, which the system does
+    /// not count as memory of the process; with [`Config::experts_slots_copied`] they are
+    /// memory of the process. Not counted: the experts of the pass being computed beyond the
+    /// limit (a prompt chunk picks most of a layer's experts, and they stay in use until the
+    /// layer is computed), the rest of the model, and what MLX keeps of buffers it has freed
+    /// ([`mlx_rt::memory`]).
+    ///
+    /// With [`Config::experts_slots`] and no limit, or one that every expert fits in, every
+    /// expert has a slot of its own and nothing is asked of the host: the experts are computed
+    /// as those in memory are, from the pages of the files. Under a limit the slots are for the
+    /// passes of [`Config::experts_slots_from`] tokens or more ([`SLOTS_FROM`] unless it is
+    /// set): the limit is for the experts read one after the other, and a layer's slots hold
+    /// what a pass picks only while it is computed, at most a layer's experts on top of the
+    /// limit. With [`Config::experts_slots_from`] 1 every pass has the slots: every layer has
+    /// the same share of the limit, and no fewer slots than a token picks experts.
+    ///
+    /// The pages of experts in use are kept in memory by the system for as long as they are in
+    /// use (wired), without counting as memory of the process: the limit is what bounds them,
+    /// not the process's footprint.
     pub limit: u64,
 }
 
@@ -52,7 +102,14 @@ impl<'a> MappedSource<'a> {
 
     /// The experts of layer `layer`, whose stacks are under `stacks` in the checkpoint; the
     /// stacks' arrays are declared left alone.
-    pub(crate) fn open(&self, stacks: &Params, names: &[&str; 3], layer: usize, experts: i32) -> Result<MappedStacks> {
+    pub(crate) fn open(
+        &self,
+        stacks: &Params,
+        names: &[&str; 3],
+        layer: usize,
+        config: &Config,
+    ) -> Result<MappedStacks> {
+        let experts = config.experts;
         let mut schemes = Vec::new();
         let mut arrays = Vec::new();
         for name in names {
@@ -81,7 +138,28 @@ impl<'a> MappedSource<'a> {
         if rows.rows() != experts as usize || rows.names() != arrays {
             return Err(Error::new(format!("{} is not of this checkpoint's layer {layer}", file.display())));
         }
-        Ok(MappedStacks { rows, schemes: [schemes[0], schemes[1], schemes[2]] })
+        // a layer's share of the limit, in experts
+        let share = self.files.limit / config.layers.max(1) as u64 / rows.row_bytes().max(1) as u64;
+        let slots_from = match config.experts_slots_from {
+            from if from >= 1 => from,
+            // every expert has a slot of its own: nothing is gained by reading any one by one
+            _ if share >= rows.rows() as u64 => 1,
+            _ => SLOTS_FROM,
+        };
+        let slots = match config.experts_slots {
+            true => {
+                // a layer's share of the limit, and no fewer than one token's experts; nothing
+                // where the passes of few tokens have the limit for experts read one by one
+                let keep = match slots_from > 1 {
+                    true => 0,
+                    false => (share as usize).max(config.experts_per_token as usize),
+                };
+                Some(rows.slots(keep, config.experts_slots_copied)?)
+            }
+            false => None,
+        };
+        let pool = self.pool.clone();
+        Ok(MappedStacks { rows, schemes: [schemes[0], schemes[1], schemes[2]], slots, slots_from, pool })
     }
 }
 
@@ -89,9 +167,55 @@ impl<'a> MappedSource<'a> {
 pub(crate) struct MappedStacks {
     rows: MappedRows,
     schemes: [Quantization; 3],
+    /// The experts in slots of stacks, with [`Config::experts_slots`]
+    slots: Option<MappedSlots>,
+    /// From how many tokens a pass takes the slots ([`Config::experts_slots_from`])
+    slots_from: i32,
+    pool: MappedPool,
 }
 
 impl MappedStacks {
+    /// With [`Config::experts_slots`]: the picked experts, `[tokens, k]`, put in slots, as the
+    /// three stacks to pick them from and the slot of each pick, `[tokens, k]`. What is
+    /// computed from the stacks is given to [`MappedStacks::read_by`]. `None` for a pass of
+    /// fewer tokens than take the slots, which is computed one expert after the other: the
+    /// slots that passes before it filled are given up first.
+    pub(crate) fn placed(&self, experts: &Array) -> Result<Option<([SwitchLinear; 3], Array)>> {
+        let Some(slots) = &self.slots else { return Ok(None) };
+        if experts.shape().first().copied().unwrap_or(0) < self.slots_from {
+            self.pool.trim_slots()?;
+            return Ok(None);
+        }
+        let stacks = |stacks: &[Array]| -> Result<[SwitchLinear; 3]> {
+            let stack = |stack: usize| {
+                let piece = |i: usize| stacks[stack * 3 + i].clone();
+                SwitchLinear::quantized(piece(0), piece(1), Some(piece(2)), None, self.schemes[stack])
+            };
+            Ok([stack(0)?, stack(1)?, stack(2)?])
+        };
+        // every expert in the slot of its number: the picks are the slots, and stay on the device
+        if let Some(whole) = slots.whole()? {
+            return Ok(Some((stacks(&whole)?, experts.clone())));
+        }
+        let picks: Vec<u32> = experts.astype(Dtype::Uint32)?.reshape(&[-1])?.to_vec()?;
+        let placed = slots.place(&picks)?;
+        let slots = Array::from_slice(&placed.slots, &experts.shape())?;
+        Ok(Some((stacks(&placed.stacks)?, slots)))
+    }
+
+    /// How many experts the layer has.
+    pub(crate) fn experts(&self) -> usize {
+        self.rows.rows()
+    }
+
+    /// Says that `result` was computed from the stacks [`MappedStacks::placed`] gave last.
+    pub(crate) fn read_by(&self, result: &Array) -> Result<()> {
+        match &self.slots {
+            Some(slots) => slots.read_by(result),
+            None => Ok(()),
+        }
+    }
+
     /// The picked experts' outputs summed by their weights, `[tokens, hidden]`: `x` is
     /// `[tokens, hidden]`, `experts` and `weights` `[tokens, k]`.
     pub(crate) fn forward(

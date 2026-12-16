@@ -79,7 +79,7 @@ impl Experts {
         let shared = params.sub("shared_expert");
         const NAMES: [&str; 3] = ["gate_proj", "up_proj", "down_proj"];
         let (in_memory, mapped) = match mapped {
-            Some((source, layer)) => (None, Some(source.open(&stacks, &NAMES, layer, config.experts)?)),
+            Some((source, layer)) => (None, Some(source.open(&stacks, &NAMES, layer, config)?)),
             None => {
                 let [gate, up, down] = NAMES.map(|name| SwitchLinear::load(&stacks.sub(name)));
                 (Some([gate?, up?, down?]), None)
@@ -143,14 +143,32 @@ impl Experts {
             false => weights.astype(self.dtype)?,
         };
         let hidden = *x.shape().last().ok_or_else(|| Error::new("experts of a scalar"))?;
-        let [gate, up, down] = match (&self.stacks, &self.mapped) {
-            (Some(stacks), _) => stacks,
-            (None, Some(mapped)) => {
-                let picked = mapped.forward(x, &experts, &weights, &self.fused, self.kernel, self.dtype)?;
-                mark("experts: weighted sum", &picked)?;
-                return picked.add(&self.shared_expert(x)?);
-            }
+        // experts in slots are picked by their slots from the stacks of the slots, and from
+        // there on computed as those in memory
+        let placed;
+        let ([gate, up, down], experts) = match (&self.stacks, &self.mapped) {
+            (Some(stacks), _) => (stacks, experts),
+            (None, Some(mapped)) => match mapped.placed(&experts)? {
+                Some((stacks, slots)) => {
+                    placed = stacks;
+                    (&placed, slots)
+                }
+                None => {
+                    let picked = mapped.forward(x, &experts, &weights, &self.fused, self.kernel, self.dtype)?;
+                    mark("experts: weighted sum", &picked)?;
+                    return picked.add(&self.shared_expert(x)?);
+                }
+            },
             (None, None) => return Err(Error::new("experts without their stacks")),
+        };
+        // Told that the pairs are in order, MLX takes another kernel from 4 pairs per stacked
+        // expert on. Slots stack fewer experts than the model has, so there it is told only
+        // where it would take that kernel with all of them stacked: the same kernel as for the
+        // experts in memory, and so the same bits.
+        let pairs = experts.len();
+        let in_order = match &self.mapped {
+            Some(mapped) => pairs / mapped.experts() >= 4,
+            None => true,
         };
         // the outputs of the (token, expert) pairs, and where each pair's is when they are not
         // in the order of the pairs
@@ -158,12 +176,12 @@ impl Experts {
             let sorted = sort_by_expert(&experts)?;
             let rows = sorted.rows(&wide)?;
             mark("experts: sorted rows", &rows)?;
-            let gated = gate.forward(&rows, &sorted.experts, true)?;
+            let gated = gate.forward(&rows, &sorted.experts, in_order)?;
             mark("experts: gate_proj", &gated)?;
-            let raised = up.forward(&rows, &sorted.experts, true)?;
+            let raised = up.forward(&rows, &sorted.experts, in_order)?;
             mark("experts: up_proj", &raised)?;
             let inner = swiglu(&gated, &raised)?;
-            let down = down.forward(&inner, &sorted.experts, true)?;
+            let down = down.forward(&inner, &sorted.experts, in_order)?;
             mark("experts: down_proj", &down)?;
             match self.kernel && down.dtype() == Some(self.dtype) {
                 true => (down, Some(sorted.inverse)),
@@ -181,6 +199,9 @@ impl Experts {
             None => outputs.squeeze_axes(&[-2])?.mul(&weights.expand_dims(-1)?)?.sum(Some(-2), false)?,
         };
         mark("experts: weighted sum", &picked)?;
+        if let (None, Some(mapped)) = (&self.stacks, &self.mapped) {
+            mapped.read_by(&picked)?;
+        }
         picked.add(&self.shared_expert(x)?)
     }
 

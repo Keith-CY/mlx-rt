@@ -110,3 +110,149 @@ fn a_file_that_is_not_of_rows_is_refused() {
     std::fs::write(&file, bytes).unwrap();
     assert!(MappedPool::new(1).open(&file).is_err());
 }
+
+/// A checkpoint of two arrays of `rows` rows whose rows fill whole pages (a row of 16 pages and
+/// one of 1 where pages are 16 KiB), packed into a file of rows.
+fn packed_whole_pages(name: &str, rows: i32) -> (Scratch, HashMap<String, Array>, PathBuf) {
+    let scratch = Scratch::new(name);
+    let page = mlx_rt::page_size() as i32;
+    let mut arrays = HashMap::new();
+    arrays.insert("a.weight".to_string(), normal(&[rows, 16, page / 4], 3, Dtype::Float32));
+    arrays.insert("a.scales".to_string(), normal(&[rows, 8, page / 16], 4, Dtype::Bfloat16));
+    let checkpoint = scratch.0.join("model.safetensors");
+    save_safetensors(&checkpoint, &arrays, &HashMap::new()).unwrap();
+    let file = scratch.0.join("a.rows");
+    StoredArrays::open(&[&checkpoint]).unwrap().pack_rows(&["a.weight", "a.scales"], &file).unwrap();
+    let (arrays, _) = load_safetensors(&checkpoint).unwrap();
+    (scratch, arrays, file)
+}
+
+/// The rows asked for are in the slots the call says, in stacks as long as the slots filled.
+fn slots_hold(
+    slots: &mlx_rt::MappedSlots,
+    arrays: &HashMap<String, Array>,
+    rows: &[u32],
+    what: &str,
+) -> (Vec<u32>, Vec<Array>) {
+    let placed = slots.place(rows).unwrap();
+    assert_eq!(placed.slots.len(), rows.len(), "{what}");
+    let at = Array::from_slice(&placed.slots, &[rows.len() as i32]).unwrap();
+    let asked = Array::from_slice(rows, &[rows.len() as i32]).unwrap();
+    let mut results = Vec::new();
+    for (stack, name) in placed.stacks.iter().zip(["a.weight", "a.scales"]) {
+        assert!(placed.slots.iter().all(|&slot| (slot as i32) < stack.shape()[0]), "{what}");
+        let picked = stack.take(&at, 0).unwrap();
+        same(&picked, &arrays[name].take(&asked, 0).unwrap(), &format!("{what}: {name}"));
+        // a result left to be computed: the slots may not change under it
+        let lazy = stack.take(&at, 0).unwrap().add(&stack.take(&at, 0).unwrap()).unwrap();
+        slots.read_by(&lazy).unwrap();
+        results.push(lazy);
+    }
+    (placed.slots.clone(), results)
+}
+
+#[test]
+fn rows_in_slots_are_picked_by_their_slots() {
+    for (whole_pages, copied) in [(true, false), (true, true), (false, false)] {
+        let (_scratch, arrays, file) = match whole_pages {
+            true => packed_whole_pages(&format!("slots-{copied}"), 12),
+            false => packed("slots-part", 12),
+        };
+        let pool = MappedPool::new(0);
+        let rows = pool.open(&file).unwrap();
+        let slots = rows.slots(4, copied).unwrap();
+        let what = format!("whole pages {whole_pages}, copies asked for {copied}");
+        // rows that fill whole pages lie where the file has them unless copies are asked for
+        assert_eq!(slots.lying(), whole_pages && !copied, "{what}");
+        assert_eq!(slots.keep(), 4);
+        let mut pending = Vec::new();
+        let mut expected = Vec::new();
+        // fewer rows than slots, rows that stay, rows that take the place of the oldest, a row
+        // asked for twice, and more rows than are kept
+        for asked in [
+            vec![3u32, 7],
+            vec![7, 1],
+            vec![0, 3, 7, 1],
+            vec![5, 5, 1],
+            vec![9, 10, 11, 2],
+            vec![0, 1, 2, 3, 4, 5, 6, 7],
+            vec![11],
+            vec![11, 4, 8, 0, 6],
+            vec![2, 3],
+        ] {
+            let (placed, lazy) = slots_hold(&slots, &arrays, &asked, &what);
+            let mut distinct = placed.clone();
+            distinct.sort_unstable();
+            distinct.dedup();
+            let mut rows_asked = asked.clone();
+            rows_asked.sort_unstable();
+            rows_asked.dedup();
+            assert_eq!(distinct.len(), rows_asked.len(), "{what}: a slot a row");
+            let at = Array::from_slice(&asked, &[asked.len() as i32]).unwrap();
+            for (result, name) in lazy.into_iter().zip(["a.weight", "a.scales"]) {
+                expected.push(arrays[name].take(&at, 0).unwrap().mul_scalar(2.0).unwrap());
+                pending.push(result);
+            }
+        }
+        // what was left to compute was computed from the rows its slots had then
+        for (i, (got, expected)) in pending.iter().zip(&expected).enumerate() {
+            same(got, expected, &format!("{what}: result {i}"));
+        }
+        let used = pool.used();
+        assert_eq!(used.copied, 0, "{what}: MLX takes a stack as it is");
+        assert!(used.opened > 12 && used.let_go > 0, "{what}: {used:?}");
+        // two rows are asked for last: the slots kept are filled, and no more
+        assert_eq!(used.bytes_mapped, 4 * rows.row_bytes() as u64, "{what}");
+    }
+}
+
+/// Slots another table of the pool filled past what it keeps are given up when the next table
+/// places its rows.
+#[test]
+fn slots_past_what_is_kept_go_at_the_next_call() {
+    let (_first, arrays, file) = packed_whole_pages("slots-wide-a", 10);
+    let (_second, others, other_file) = packed_whole_pages("slots-wide-b", 10);
+    let pool = MappedPool::new(0);
+    let (a, b) = (pool.open(&file).unwrap(), pool.open(&other_file).unwrap());
+    let record = a.row_bytes() as u64;
+    let (a, b) = (a.slots(2, false).unwrap(), b.slots(3, false).unwrap());
+    slots_hold(&a, &arrays, &[0, 1, 2, 3, 4, 5, 6, 7, 8], "nine rows of ten");
+    assert_eq!(pool.used().bytes_mapped, 9 * record);
+    slots_hold(&b, &others, &[4], "a row of the other table");
+    assert_eq!(pool.used().bytes_mapped, (2 + 1) * record);
+    slots_hold(&a, &arrays, &[8, 9], "two rows after nine");
+    slots_hold(&b, &others, &[1, 2, 3, 5, 6], "five rows where three are kept");
+    slots_hold(&a, &arrays, &[9], "a row kept");
+    assert_eq!(pool.used().bytes_mapped, (2 + 3) * record);
+    assert!(a.place(&[10]).is_err());
+}
+
+/// Slots that keep nothing hold rows for the calls that ask, and the pool gives them up when it
+/// is told that what follows takes no slots; rows read one by one stay.
+#[test]
+fn slots_that_keep_nothing_are_given_up() {
+    let (_scratch, arrays, file) = packed_whole_pages("slots-none", 10);
+    let pool = MappedPool::new(0);
+    let rows = pool.open(&file).unwrap();
+    let record = rows.row_bytes() as u64;
+    let slots = rows.slots(0, false).unwrap();
+    assert_eq!(slots.keep(), 0);
+    let (_, lazy) = slots_hold(&slots, &arrays, &[1, 4, 6], "three rows");
+    assert_eq!(pool.used().bytes_mapped, 3 * record);
+    pool.trim_slots().unwrap();
+    assert_eq!(pool.used().bytes_mapped, 0);
+    // what was left to compute was computed before the slots went
+    let at = Array::from_slice(&[1u32, 4, 6], &[3]).unwrap();
+    for (result, name) in lazy.iter().zip(["a.weight", "a.scales"]) {
+        same(result, &arrays[name].take(&at, 0).unwrap().mul_scalar(2.0).unwrap(), name);
+    }
+    let row = rows.row(2).unwrap();
+    slots_hold(&slots, &arrays, &[6, 2], "rows after the slots were given up");
+    assert_eq!(pool.used().bytes_mapped, (1 + 2) * record);
+    pool.trim_slots().unwrap();
+    assert_eq!(pool.used().bytes_mapped, record);
+    same(&row[0], &arrays["a.weight"].at(0, 2).unwrap(), "the row read alone");
+    // nothing to give up is nothing done
+    pool.trim_slots().unwrap();
+    assert_eq!(pool.used().bytes_mapped, record);
+}

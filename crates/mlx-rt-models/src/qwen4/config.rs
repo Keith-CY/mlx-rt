@@ -77,6 +77,23 @@ pub struct Config {
     /// of a concatenation, MLX's convolution and the activation: the same values bit for bit, in
     /// one pass over the positions. Set by default; not in `config.json`.
     pub span_conv: bool,
+    /// With the experts left in files ([`super::mapped`]): whether the experts a pass picks are
+    /// put in the slots of stacks and computed as experts in memory are, picked by their slots,
+    /// in place of one expert after the other. The same values bit for bit. Not set by default;
+    /// not in `config.json`.
+    pub experts_slots: bool,
+    /// With [`Config::experts_slots`]: whether a slot is a copy of an expert in memory of the
+    /// process, in place of the file's pages where they lie. A checkpoint whose experts' arrays
+    /// do not fill whole pages has copies either way. Not set by default; not in
+    /// `config.json`.
+    pub experts_slots_copied: bool,
+    /// With [`Config::experts_slots`]: from how many tokens a pass has its experts put in
+    /// slots; a pass of fewer is computed one expert after the other. 1 is every pass. Above 1
+    /// the slots are for the pieces of prompts and keep nothing between passes: see
+    /// [`super::mapped`]. 0, the default, chooses: every pass where the limit
+    /// ([`super::ExpertFiles::limit`]) leaves every expert a slot of its own, and
+    /// [`super::mapped::SLOTS_FROM`] tokens where it does not. Not in `config.json`.
+    pub experts_slots_from: i32,
 }
 
 impl Config {
@@ -192,6 +209,9 @@ impl Config {
             experts_sorted_from: 3,
             states_kept_apart: true,
             span_conv: true,
+            experts_slots: false,
+            experts_slots_copied: false,
+            experts_slots_from: 0,
         };
         config.check().map_err(wrong)?;
         Ok(config)
