@@ -79,8 +79,11 @@ pub struct Config {
     pub span_conv: bool,
     /// With the experts left in files ([`super::mapped`]): whether the experts a pass picks are
     /// put in the slots of stacks and computed as experts in memory are, picked by their slots,
-    /// in place of one expert after the other. The same values bit for bit. Not set by default;
-    /// not in `config.json`.
+    /// in place of one expert after the other. A pass in slots gives the values the experts in
+    /// memory give, bit for bit. Those are not the values of one expert after the other, whose
+    /// products of a piece of a prompt round differently: with this set and without it a model
+    /// may pick different tokens, each as near the float32 model as the other. Not set by
+    /// default; not in `config.json`.
     pub experts_slots: bool,
     /// With [`Config::experts_slots`]: whether a slot is a copy of an expert in memory of the
     /// process, in place of the file's pages where they lie. A checkpoint whose experts' arrays
