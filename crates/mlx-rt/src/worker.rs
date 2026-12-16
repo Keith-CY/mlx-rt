@@ -8,7 +8,7 @@ use std::ops::{Deref, DerefMut};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle, ThreadId};
 use std::time::{Duration, Instant};
@@ -1749,6 +1749,16 @@ impl<T> Task<T> {
             }
         }
         self.result.recv().unwrap_or_else(|_| Err(Error::new("the worker stopped before the task ended")))
+    }
+
+    /// What the task ended with, if it ends within `within`: what [`Task::wait`] would return.
+    /// Taken once: `None` after it was given.
+    pub(crate) fn ended_within(&self, within: Duration) -> Option<Result<T>> {
+        match self.result.recv_timeout(within) {
+            Ok(result) => Some(result),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => Some(Err(Error::new("the worker stopped before the task ended"))),
+        }
     }
 
     /// A control for other threads, which stays usable after this handle has been waited on.

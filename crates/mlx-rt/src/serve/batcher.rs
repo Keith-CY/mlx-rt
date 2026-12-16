@@ -17,7 +17,7 @@ use crate::prefill::{ChunkSize, Chunker};
 use crate::quant::Quantization;
 use crate::shape::concatenate;
 use crate::wait::{Wait, Waker};
-use crate::worker::{Cx, Owned, Priority, Step, TaskControl, Worker};
+use crate::worker::{Cx, Owned, Priority, Step, Task, TaskControl, Worker};
 
 use super::adapt::{choose, Candidate, Costs, Record};
 use super::budget::{bounded, Account, Grant, Level, MemoryBudget, Reclaim};
@@ -388,6 +388,30 @@ pub struct BatcherOptions {
     /// 800 MiB) while its blocks are cached. Set `None` to keep snapshots at the end of prompts
     /// only. Models without state keep none.
     pub snapshot_every: Option<i32>,
+    /// For models with per-sequence state: a request that resumes from a snapshot reads the rest
+    /// of its prompt in the pieces it would have read it in from the start, so that it computes
+    /// the same numbers and gives the same tokens. Reading a prompt in other pieces rounds
+    /// otherwise, and a model whose quantization leaves two tokens close can answer differently
+    /// with a prefix in the cache than without.
+    ///
+    /// What changes: a piece of a prompt runs to the next of the prompt's snapshot points (every
+    /// `snapshot_every` blocks, those the request asked for with [`Request::snapshots`], the end
+    /// of its last full block) and ends there, even for a model that keeps its state inside a
+    /// piece, and whatever the step has left of its tokens (a step reads one prompt's piece at
+    /// the least, and at most a whole step's tokens of one prompt). A request resumes only at
+    /// one of its own points, not at any snapshot an earlier request left. And only what was
+    /// read as a prompt is found again: the blocks and the state a sequence computed as it
+    /// generated are not kept for later requests, so the next turn of a conversation reads the
+    /// answer before it as a prompt.
+    ///
+    /// It holds between requests whose points agree where their prompts do: an engine names the
+    /// same points for the same start of a prompt (the end of the system prompt, the ends of the
+    /// earlier turns). And it holds with a step ([`BatcherOptions::step`]) of at least the tokens
+    /// between two points, or a fixed one. Not promised: that a prompt read in a step with
+    /// others gives the bits it gives alone.
+    ///
+    /// The cost is the passes, one per point, and the answers read again. Off by default.
+    pub exact_resume: bool,
     /// Whether decoding sequences and prompt chunks go through one forward pass (the default) or
     /// two
     pub mixed: bool,
@@ -500,6 +524,7 @@ impl Default for BatcherOptions {
             prompt_share: PromptShare::default(),
             together: Duration::from_millis(20),
             hook: None,
+            exact_resume: false,
             budget: None,
             cache_limit: None,
             disk: None,
@@ -595,7 +620,9 @@ impl Iterator for Generation {
                 }
                 Err(_) => {
                     self.done = true;
-                    return Some(Err(Error::new("the batcher ended before the request did")));
+                    // the batcher's task has ended, and what it ended with follows at once
+                    let error = self.inbox.stopped(Duration::from_secs(1));
+                    return Some(Err(error.unwrap_or_else(|| Error::new("the batcher ended before the request did"))));
                 }
             }
         }
@@ -621,12 +648,38 @@ struct Inbox {
     proposals: Mutex<ProposalStats>,
     /// [`BatchStats::mlx_peak`] to start again at the next step
     reset_peak: AtomicBool,
+    end: Mutex<End>,
 }
 
 struct InboxState {
     incoming: Vec<Incoming>,
     waker: Option<Waker>,
     handles: usize,
+    /// The batcher's task is gone: nothing takes a request in any more
+    closed: bool,
+}
+
+/// How the batcher's task ended, once it has.
+struct End {
+    /// The task, until what it ended with was read
+    task: Option<Task<()>>,
+    /// The error its requests end with, if it ended with one
+    error: Option<Error>,
+}
+
+/// Held by the batcher's task: closes the inbox when the task is gone, however it went. The
+/// requests not taken in yet are dropped, and their generations read what the task ended with.
+struct Closes(Arc<Inbox>);
+
+impl Drop for Closes {
+    fn drop(&mut self) {
+        let incoming = {
+            let mut state = self.0.lock();
+            state.closed = true;
+            std::mem::take(&mut state.incoming)
+        };
+        drop(incoming);
+    }
 }
 
 struct Incoming {
@@ -647,6 +700,19 @@ impl Inbox {
         if let Some(waker) = waker {
             waker.wake();
         }
+    }
+
+    /// The error the batcher's task ended with, if it has ended with one, waiting up to `within`
+    /// for the task to say: an error of a step that no request was given, a panic, a
+    /// cancellation, or the worker's end. `None` while the task runs and after it ended with
+    /// none.
+    fn stopped(&self, within: Duration) -> Option<Error> {
+        let mut end = self.end.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(result) = end.task.as_ref().and_then(|task| task.ended_within(within)) {
+            end.task = None;
+            end.error = result.err().map(|error| Error::new(format!("the batcher stopped: {error}")));
+        }
+        end.error.clone()
     }
 }
 
@@ -753,7 +819,10 @@ impl Drop for BatchHandle {
 }
 
 impl BatchHandle {
-    /// Queues a request. An error for a prompt of no tokens or a `max_tokens` of zero.
+    /// Queues a request. An error for a prompt of no tokens or a `max_tokens` of zero, and once
+    /// the batcher has stopped: a step failed with an error that was not one request's, or
+    /// panicked, or its worker ended. The error says which, and the requests the batcher had
+    /// then ended with the same error.
     pub fn submit(&self, request: Request) -> Result<Generation> {
         if request.tokens.is_empty() || request.max_tokens == 0 {
             return Err(Error::new("a request of no tokens, or for no tokens"));
@@ -761,13 +830,15 @@ impl BatchHandle {
         let id = self.inbox.next_id.fetch_add(1, Ordering::Relaxed);
         let (events, received) = channel();
         let cancel = Arc::new(AtomicBool::new(false));
-        self.inbox.lock().incoming.push(Incoming {
-            id,
-            submitted: Instant::now(),
-            request,
-            events,
-            cancel: cancel.clone(),
-        });
+        {
+            let mut state = self.inbox.lock();
+            if state.closed {
+                drop(state);
+                let error = self.inbox.stopped(Duration::from_secs(1));
+                return Err(error.unwrap_or_else(|| Error::new("the batcher has ended")));
+            }
+            state.incoming.push(Incoming { id, submitted: Instant::now(), request, events, cancel: cancel.clone() });
+        }
         self.inbox.wake();
         Ok(Generation {
             id,
@@ -836,19 +907,22 @@ impl Batcher {
         }
         let mut chunker = Some((Chunker::new(options.step)?, options.alone.map(Chunker::new).transpose()?));
         let inbox = Arc::new(Inbox {
-            state: Mutex::new(InboxState { incoming: Vec::new(), waker: None, handles: 1 }),
+            state: Mutex::new(InboxState { incoming: Vec::new(), waker: None, handles: 1, closed: false }),
             next_id: AtomicU64::new(0),
             control: Mutex::new(None),
             stats: Mutex::new(BatchStats::default()),
             proposals: Mutex::new(ProposalStats::default()),
             reset_peak: AtomicBool::new(false),
+            end: Mutex::new(End { task: None, error: None }),
         });
         let shared = inbox.clone();
+        let closes = Closes(inbox.clone());
         let mut options = Some(options);
         let mut engine: Option<Owned<Engine>> = None;
         let task = worker.spawn_task(Priority::Background, move |cx: &mut Cx<'_>| {
             // borrowed before anything changes: a step let in at a yield point and refused a value
             // is called again later
+            let _closes = &closes;
             let read = cx.borrow(&model)?;
             if engine.is_none() {
                 let (options, chunker) = match (options.take(), chunker.take()) {
@@ -862,6 +936,7 @@ impl Batcher {
             state.step(&*read, cx, &shared)
         });
         *inbox.control.lock().unwrap_or_else(PoisonError::into_inner) = Some(task.control());
+        inbox.end.lock().unwrap_or_else(PoisonError::into_inner).task = Some(task);
         Ok(BatchHandle { inbox })
     }
 }
@@ -987,6 +1062,8 @@ struct Engine {
     has_state: bool,
     /// The model keeps the state inside a piece ([`BatchModel::keeps_state_inside`])
     keeps_inside: bool,
+    /// [`BatcherOptions::exact_resume`]
+    exact_resume: bool,
     /// The model puts its state back to a place inside a span ([`BatchModel::settles_state`])
     settles: bool,
     /// The model reads the token ids on the host ([`BatchModel::reads_token_ids`])
@@ -1435,6 +1512,7 @@ impl Engine {
             fingerprint,
             has_state,
             keeps_inside: model.keeps_state_inside(),
+            exact_resume: options.exact_resume,
             settles: model.settles_state(),
             host_ids: model.reads_token_ids(),
             history: model.history(),
@@ -2174,7 +2252,7 @@ impl Engine {
         names.truncate(found);
         if self.has_state {
             // the longest chain that ends at a snapshot
-            let usable = names.iter().rposition(|name| self.snapshots.contains_key(name)).map_or(0, |i| i + 1);
+            let usable = self.held_prefix(sequence, &names);
             names.truncate(usable);
         }
         if names.is_empty() {
@@ -2234,26 +2312,43 @@ impl Engine {
     /// How many of `names`, the names of a prompt's blocks from its first, a request resumes
     /// after with what memory holds: all that are there, or for a model with state as far as the
     /// last of them that has a snapshot.
-    fn held_prefix(&self, names: &[BlockName]) -> usize {
+    fn held_prefix(&self, sequence: &Sequence, names: &[BlockName]) -> usize {
         let found = names.iter().take_while(|name| self.cache.contains(name)).count();
         match self.has_state {
-            true => names[..found].iter().rposition(|name| self.snapshots.contains_key(name)).map_or(0, |i| i + 1),
+            true => (0..found)
+                .rev()
+                .find(|&i| self.snapshots.contains_key(&names[i]) && self.resumes_after(sequence, i + 1))
+                .map_or(0, |i| i + 1),
             false => found,
         }
+    }
+
+    /// Whether the sequence may resume after `blocks` blocks of its prompt, given a snapshot
+    /// there: anywhere, or with [`BatcherOptions::exact_resume`] at its own snapshot points only.
+    fn resumes_after(&self, sequence: &Sequence, blocks: usize) -> bool {
+        if !self.exact_resume {
+            return true;
+        }
+        let size = self.block_size as usize;
+        blocks == (sequence.tokens.len() - 1) / size
+            || self.snapshot_every.is_some_and(|every| blocks % every as usize == 0)
+            || sequence.snapshots.iter().any(|&at| at as usize / size == blocks)
     }
 
     /// The same with what the disk tier holds too: as far as every block is in memory or in a
     /// file, or for a model with state as far as the last of those that has a snapshot, in memory
     /// or in a file. A block or a snapshot on its way to the tier counts as in a file: the tier's
     /// thread takes its jobs in the order they were sent, so a read sent now comes after its write.
-    fn restorable_prefix(&self, names: &[BlockName], disk: &DiskTier) -> usize {
+    fn restorable_prefix(&self, sequence: &Sequence, names: &[BlockName], disk: &DiskTier) -> usize {
         let block = |name: &BlockName| disk.has(name, Part::Block) || self.sent_blocks.contains(name);
         let state = |name: &BlockName| disk.has(name, Part::State) || self.sent_states.contains(name);
         let found = names.iter().take_while(|name| self.cache.contains(name) || block(name)).count();
         match self.has_state {
-            true => names[..found]
-                .iter()
-                .rposition(|name| self.snapshots.contains_key(name) || state(name))
+            true => (0..found)
+                .rev()
+                .find(|&i| {
+                    (self.snapshots.contains_key(&names[i]) || state(&names[i])) && self.resumes_after(sequence, i + 1)
+                })
                 .map_or(0, |i| i + 1),
             false => found,
         }
@@ -2269,8 +2364,8 @@ impl Engine {
         }
         sequence.tried_disk = true;
         let mut names = self.chain(sequence);
-        let usable = self.restorable_prefix(&names, disk);
-        if usable <= self.held_prefix(&names) {
+        let usable = self.restorable_prefix(sequence, &names, disk);
+        if usable <= self.held_prefix(sequence, &names) {
             return None;
         }
         names.truncate(usable);
@@ -2295,8 +2390,8 @@ impl Engine {
         }
         // as far as there is a block for everything, and a place to resume in that
         let whole = table.iter().take_while(|block| block.is_some()).count();
-        let usable = self.restorable_prefix(&names[..whole], &disk);
-        if usable <= self.held_prefix(&names) {
+        let usable = self.restorable_prefix(&sequence, &names[..whole], &disk);
+        if usable <= self.held_prefix(&sequence, &names) {
             for block in table.into_iter().flatten().rev() {
                 self.cache.release(block);
             }
@@ -2821,7 +2916,18 @@ impl Engine {
             // no snapshots under a limit smaller than one
             if self.has_state && self.most_snapshots() > 0 {
                 let points = self.snapshot_points(sequence);
-                if self.keeps_inside {
+                if self.exact_resume {
+                    // as far as the next point, or the prompt's end, and no further than a whole
+                    // step's tokens, whatever the step has left: the pieces of a prompt are the
+                    // same whenever it is read. A step reads one prompt's piece at the least
+                    let whole = points.first().map_or(rest, |&at| at - sequence.cached).min(size.max(1));
+                    if whole > budget && !served.is_empty() {
+                        k += 1;
+                        continue;
+                    }
+                    n = whole;
+                    snapshot_at = points.first().copied().filter(|&at| at == sequence.cached + n);
+                } else if self.keeps_inside {
                     // in the same pass: the model keeps the state at the points inside the piece
                     keep_at = points.iter().copied().take_while(|&at| at < sequence.cached + n).collect();
                     snapshot_at = points.get(keep_at.len()).copied().filter(|&at| at == sequence.cached + n);
@@ -2888,6 +2994,12 @@ impl Engine {
     fn reserve(&mut self, index: usize, tokens: usize) -> Result<Reserved> {
         let size = self.block_size as usize;
         let needed = (self.running[index].cached + tokens).div_ceil(size);
+        // what the budget can never hold, whoever gives memory back, fails before any of it is read
+        let whole = self.running[index].tokens.len().div_ceil(size).max(needed);
+        if self.account.as_ref().is_some_and(|a| whole * self.cache.bytes_per_block() > a.room()) {
+            self.fail_for_room(index);
+            return Ok(Reserved::Preempted(index));
+        }
         while self.running[index].table.len() < needed {
             self.make_room(needed - self.running[index].table.len())?;
             if let Some(block) = self.cache.allocate() {
@@ -2912,22 +3024,11 @@ impl Engine {
                     return Ok(Reserved::Preempted(victim));
                 }
                 _ => {
-                    let over_budget = self
-                        .account
-                        .as_ref()
-                        .is_some_and(|a| needed * self.cache.bytes_per_block() > a.configured_limit());
-                    // blocks held for a prefix being read from the disk come back when it is in
-                    if self.running.len() == 1 && self.loading.is_empty() && (!refused || over_budget) {
+                    // blocks held for a prefix being read from the disk come back when it is in;
+                    // refused by the budget, it waits for the others to give memory back
+                    if self.running.len() == 1 && self.loading.is_empty() && !refused {
                         // alone and still too long: it can never run
-                        let sequence = self.running.remove(index);
-                        let sequence = self.let_go(sequence);
-                        self.tell_ended(sequence.id);
-                        sequence.send(Event::Failed(Error::new(format!(
-                            "a sequence of {} tokens does not fit in {} blocks of {} or in the memory budget",
-                            sequence.tokens.len(),
-                            self.max_blocks,
-                            size
-                        ))));
+                        self.fail_for_room(index);
                         return Ok(Reserved::Preempted(index));
                     }
                     return Ok(Reserved::No);
@@ -2935,6 +3036,20 @@ impl Engine {
             }
         }
         Ok(Reserved::Yes)
+    }
+
+    /// Ends running sequence `index` with the error of a sequence that can never run
+    /// ([`Error::is_no_room`]).
+    fn fail_for_room(&mut self, index: usize) {
+        let sequence = self.running.remove(index);
+        let sequence = self.let_go(sequence);
+        self.tell_ended(sequence.id);
+        sequence.send(Event::Failed(Error::no_room(format!(
+            "a sequence of {} tokens does not fit in {} blocks of {} or in the memory budget",
+            sequence.tokens.len(),
+            self.max_blocks,
+            self.block_size
+        ))));
     }
 
     /// Blocks for up to `proposed` more positions of running sequence `index` after the one its
@@ -3182,6 +3297,9 @@ impl Engine {
         let sequence = &self.running[index];
         let Some(name) = self.block_name(sequence, at / self.block_size as usize - 1) else { return };
         if at > sequence.tokens.len() - sequence.generated {
+            if self.exact_resume {
+                return;
+            }
             if let Some(before) = self.running[index].generated_snapshot.replace(name) {
                 if before != name {
                     self.snapshots.remove(&before);
@@ -3590,6 +3708,11 @@ impl Engine {
                 let s = &self.running[index];
                 let named = s.names.len();
                 if (named + 1) * size > s.cached {
+                    break;
+                }
+                // with `exact_resume`, only what was read as a prompt is found again: what a
+                // sequence computed as it generated is rounded as a prompt's pieces are not
+                if self.exact_resume && (named + 1) * size > s.tokens.len() - s.generated {
                     break;
                 }
                 let Some(name) = self.block_name(s, named) else { break };

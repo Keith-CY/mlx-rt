@@ -150,6 +150,40 @@ impl MemoryBudget {
         self.inner.lock().limit
     }
 
+    /// Changes the limit to `limit` bytes; the low-water mark keeps its share of it.
+    ///
+    /// Lowered below what is held, every holder is asked for its cached memory beyond the new
+    /// limit; nothing running is preempted, and work that asks for more than the new limit leaves
+    /// it is refused when it asks. Raised, whoever waits for memory is woken.
+    pub fn set_limit(&self, limit: usize) {
+        let (asks, wake) = {
+            let mut state = self.inner.lock();
+            let before = state.configured;
+            if before > 0 {
+                state.low_water = (state.low_water as u128 * limit as u128 / before as u128) as usize;
+            }
+            state.low_water = state.low_water.min(limit);
+            state.configured = limit;
+            state.limit = match state.pressure {
+                Pressure::Critical => state.low_water,
+                _ => limit,
+            };
+            let over = state.held().saturating_sub(state.limit);
+            let asks = plan(&state, over, None, Level::Cached);
+            let wake = match limit > before {
+                true => std::mem::take(&mut state.waiters),
+                false => Vec::new(),
+            };
+            (asks, wake)
+        };
+        for (reclaim, bytes, level) in asks {
+            reclaim.reclaim(bytes, level);
+        }
+        for waker in wake {
+            waker.wake();
+        }
+    }
+
     pub fn low_water(&self) -> usize {
         self.inner.lock().low_water
     }
@@ -332,6 +366,22 @@ impl Account {
     pub fn pressure(&self) -> Pressure {
         self.budget.lock().pressure
     }
+
+    /// The most the account can ever hold under the limit the budget was given: the limit less
+    /// what the other accounts hold and cannot give back at any level.
+    pub fn room(&self) -> usize {
+        let state = self.budget.lock();
+        let kept: usize = state
+            .accounts
+            .iter()
+            .filter(|(&id, _)| id != self.id)
+            .map(|(_, holder)| {
+                let back = holder.reclaim.as_ref().map_or(0, |r| r.reclaimable(Level::Preempt));
+                holder.held.saturating_sub(back)
+            })
+            .sum();
+        state.configured.saturating_sub(kept)
+    }
 }
 
 impl Drop for Account {
@@ -487,6 +537,35 @@ mod tests {
         fn reclaim(&self, bytes: usize, level: Level) {
             self.asked.lock().unwrap().push((bytes, level));
         }
+    }
+
+    #[test]
+    fn the_limit_changes_and_an_account_knows_its_room() {
+        let budget = MemoryBudget::new(1000).with_low_water(600);
+        let weights = budget.account("weights");
+        weights.set(400);
+        let cache =
+            Arc::new(Cache { cached: AtomicUsize::new(100), running: AtomicUsize::new(250), asked: Mutex::default() });
+        let kv = budget.account_with("kv", cache.clone());
+        kv.set(350);
+        let other = budget.account("other");
+        // the weights stay, and so do the 100 of the cache's 350 it cannot give back
+        assert_eq!(other.room(), 500);
+        assert_eq!(kv.room(), 600);
+        cache.running.store(100, Ordering::SeqCst);
+        assert_eq!(other.room(), 350);
+        // lowered: the low-water mark keeps its share, and cached memory over the limit is asked for
+        budget.set_limit(500);
+        assert_eq!((budget.limit(), budget.low_water()), (500, 300));
+        assert_eq!(*cache.asked.lock().unwrap(), vec![(100, Level::Cached)]);
+        assert_eq!(kv.room(), 100);
+        let Grant::Wait(wait) = other.request(100, Level::Cached) else { panic!("granted above the limit") };
+        assert!(!wait.is_woken());
+        // raised: whoever waits is woken and can ask again
+        budget.set_limit(2000);
+        assert!(wait.is_woken());
+        assert_eq!((budget.limit(), budget.low_water()), (2000, 1200));
+        assert!(matches!(other.request(100, Level::Cached), Grant::Granted));
     }
 
     #[test]

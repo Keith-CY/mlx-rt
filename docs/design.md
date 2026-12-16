@@ -1581,6 +1581,10 @@ arguments, and writing files to memory and as `.npz`.
     because arrays are not `Send`: the budget asks the owning worker, through a control job that
     runs before the next step, and the batcher that needs memory waits as a `Step::Wait` for the
     bytes or, after a bounded wait, leaves the request waiting rather than failing the process.
+    The limit can be changed while everything runs (`MemoryBudget::set_limit`). A sequence that
+    the budget can never hold, whatever the other holders give back (`Account::room`: the limit
+    less what they hold and cannot give back), fails before any of it is read, with an error
+    that says so (`Error::is_no_room`), as does one longer than the batcher's blocks.
     The system's memory pressure (`DISPATCH_SOURCE_TYPE_MEMORYPRESSURE`, a public API that needs
     no privilege) lowers the budget's limit: on a warning, cached blocks go down to the low-water
     mark; on critical, `Background` sequences are preempted too. MLX's own limits stay what they
@@ -1603,6 +1607,19 @@ arguments, and writing files to memory and as `.npz`.
     With no step in flight, what a step kept is read once MLX has let go of what its work used
     (`synchronize`): Metal reports the work complete on a thread of its own, and until then its
     buffers count as active, so that the step would seem to keep them.
+  - **Exact resume** (`BatcherOptions::exact_resume`, off by default). A model with state reads a
+    prompt in pieces, and the same tokens read in other pieces round differently in the last
+    bits: with a prefix in the cache a request reads less in its first piece than without, and a
+    model whose quantization leaves two tokens close can answer differently. With the option a
+    prompt's pieces depend on the prompt alone: each runs to the next of its snapshot points and
+    ends there (also for a model that keeps its state inside a piece, and whatever the step has
+    left), a request resumes only at one of its own points, and only what was read as a prompt
+    is found again (the blocks and the state of generated tokens are not kept for later
+    requests). The engine names the same points for the same start of a prompt. Measured with
+    Qwen4-35B-A3B-oQ3e: the same request streamed and not, a prompt with the cache on and off,
+    and three rounds of tool calls with the cache on and off gave the same text three times out
+    of three, where each differed without the option. Requests read in one step with others
+    still differ from the same requests alone: a step's tokens are one batch.
   - **Disk tier, optional.** Given a directory, named blocks that leave memory are written there
     rather than dropped, and found there by name: on every way out of memory (taken by an
     allocation, given back for the prefix-cache limit, the snapshot limit or the budget, or

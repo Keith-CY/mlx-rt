@@ -471,6 +471,29 @@ fn pools_grow_only_as_far_as_the_budget_grants() {
 }
 
 #[test]
+fn what_the_budget_can_never_hold_fails_at_once_and_runs_under_a_higher_limit() {
+    let budget = MemoryBudget::new(64 * BLOCK_BYTES);
+    let options = BatcherOptions { blocks: 4, budget: Some(budget.clone()), ..small() };
+    let (_worker, handle) = start(options);
+    // another part of the program holds all but 4 blocks and cannot give them back
+    let other = budget.account("other");
+    other.set(60 * BLOCK_BYTES);
+    let tokens = prompt(48, 1);
+    let failed: Vec<_> = handle.submit(Request::new(tokens.clone(), 3)).unwrap().collect();
+    assert!(matches!(failed.as_slice(), [Err(e)] if e.is_no_room()), "{failed:?}");
+    assert_eq!(handle.stats().held, 0, "none of it was read");
+    // what fits still runs
+    let short = prompt(9, 2);
+    let got: Vec<u32> = handle.submit(Request::new(short.clone(), 3)).unwrap().map(|t| t.unwrap()).collect();
+    assert_eq!(got, expected(&short, 3, None));
+    // and so does the long one once the limit is higher
+    budget.set_limit(128 * BLOCK_BYTES);
+    let got: Vec<u32> = handle.submit(Request::new(tokens.clone(), 3)).unwrap().map(|t| t.unwrap()).collect();
+    assert_eq!(got, expected(&tokens, 3, None));
+    assert!(budget.held() <= budget.limit());
+}
+
+#[test]
 fn another_holder_gets_cached_blocks_back() {
     let budget = MemoryBudget::new(64 * BLOCK_BYTES);
     let options = BatcherOptions { budget: Some(budget.clone()), ..small() };
@@ -1131,6 +1154,54 @@ impl BatchModel for Running {
 }
 
 #[test]
+fn with_exact_resume_a_prompt_is_read_in_the_same_pieces_from_any_of_its_points() {
+    // blocks of 8, a model that keeps its state inside a piece, and no snapshots but those asked
+    // for and at a prompt's last full block
+    for exact in [false, true] {
+        let worker = Worker::spawn("batcher").unwrap();
+        let passes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = passes.clone();
+        let model = worker.own(move || Ok(Running { inside: true, prompt_passes: counted })).unwrap();
+        let options =
+            BatcherOptions { step: ChunkSize::Fixed(64), snapshot_every: None, exact_resume: exact, ..small() };
+        let handle = Batcher::spawn(&worker, model, options).unwrap();
+        let read = || passes.swap(0, std::sync::atomic::Ordering::SeqCst);
+        let ask = |tokens: &[u32], snapshots: Vec<u32>| {
+            let request = Request { snapshots, ..Request::new(tokens.to_vec(), 3) };
+            let mut generation = handle.submit(request).unwrap();
+            let got: Vec<u32> = generation.by_ref().map(|t| t.unwrap()).collect();
+            assert_eq!(got, expected(tokens, 3, None), "exact: {exact}");
+            generation.cached().unwrap()
+        };
+        // 40 tokens with a point at 16 and one at 32, the last full block: one pass, or one to
+        // each point and one for the rest
+        let first = prompt(40, 1);
+        assert_eq!(ask(&first, vec![16]), 0);
+        assert_eq!(read(), if exact { 3 } else { 1 }, "exact: {exact}");
+        // 54 tokens that start with those: there are snapshots at 16 and 32. A request that names
+        // 16 resumes at 32 all the same, or at 16, its own point, and reads on to 48 and to the end
+        let longer = [&first[..], &prompt(14, 6)[..]].concat();
+        assert_eq!(ask(&longer, vec![16]), if exact { 16 } else { 32 }, "exact: {exact}");
+        assert_eq!(read(), if exact { 2 } else { 1 }, "exact: {exact}");
+        // one that names 32 resumes there
+        let other = [&first[..], &prompt(14, 7)[..]].concat();
+        assert_eq!(ask(&other, vec![32]), 32, "exact: {exact}");
+        assert_eq!(read(), if exact { 2 } else { 1 }, "exact: {exact}");
+        // and the same prompt again resumes at its last full block
+        assert_eq!(ask(&other, Vec::new()), 48, "exact: {exact}");
+        assert_eq!(read(), 1, "exact: {exact}");
+        // the next turn: the prompt, the three tokens of its answer and more, naming where the
+        // prompt before it ended. The answer's blocks and state are found again, or only what was
+        // read as a prompt
+        let answer = expected(&other, 3, None);
+        let next = [&other[..], &answer[..], &prompt(10, 8)[..]].concat();
+        assert_eq!(ask(&next, vec![48]), if exact { 48 } else { 56 }, "exact: {exact}");
+        drop(handle);
+        drop(worker);
+    }
+}
+
+#[test]
 fn snapshots_kept_inside_a_piece_resume_their_prefixes() {
     for inside in [false, true] {
         let worker = Worker::spawn("batcher").unwrap();
@@ -1302,4 +1373,45 @@ fn the_hook_is_told_once_of_every_request_that_is_gone() {
         ids.sort_unstable();
         assert_eq!(told, ids, "given up after a token: {read_one}");
     }
+}
+
+/// A model whose step panics.
+struct Panics;
+
+impl BatchModel for Panics {
+    fn layers(&self) -> Vec<LayerCache> {
+        vec![LayerCache::Attention { kv_heads: 1, head_dim: DIM, dtype: Dtype::Float32, window: None }]
+    }
+
+    fn fingerprint(&self) -> [u8; 16] {
+        [8; 16]
+    }
+
+    fn forward(&self, _cx: &mut Cx<'_>, _batch: &Batch, _cache: &mut CacheView<'_>) -> Result<Array> {
+        panic!("no forward here")
+    }
+}
+
+/// A batcher whose task ended tells its requests what it ended with: those it had, and those that
+/// come after, none of which waits for a token that never comes.
+#[test]
+fn a_batcher_that_stopped_says_why() {
+    let worker = Worker::spawn("batcher").unwrap();
+    let model = worker.own(|| Ok(Panics)).unwrap();
+    let handle = Batcher::spawn(&worker, model, small()).unwrap();
+    let said = |error: mlx_rt::Error| {
+        let text = error.to_string();
+        assert!(text.contains("the batcher stopped") && text.contains("no forward here"), "{text}");
+    };
+    let mut first = handle.submit(Request::new(prompt(5, 1), 4)).unwrap();
+    said(first.next().unwrap().unwrap_err());
+    assert!(first.next().is_none());
+    for seed in 2..6 {
+        // refused at once, or taken just before the batcher was gone and ended like the first
+        match handle.submit(Request::new(prompt(5, seed), 4)) {
+            Err(error) => said(error),
+            Ok(mut late) => said(late.next().unwrap().unwrap_err()),
+        }
+    }
+    said(handle.submit(Request::new(prompt(5, 9), 4)).err().unwrap());
 }
