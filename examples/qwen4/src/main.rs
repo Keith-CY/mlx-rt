@@ -60,7 +60,9 @@
 //! pass has the slots. `--experts-slots-from n` sets that number of tokens: 1 gives every pass the
 //! slots under a limit too, a layer keeping its share of `--experts-gb` in them.
 //! `--experts-count` has every expert taken into use looked up in the system's file cache, and
-//! prints how many were there and how many pages the others lacked. `--again n` reads the prompt once more
+//! prints how many were there and how many pages the others lacked. `--experts-read-ahead` has
+//! those that lack pages read into the file cache before they are computed, a request an expert,
+//! in place of by the page faults of the computation. `--again n` reads the prompt once more
 //! after the steps and takes the steps again, `n` times, each timed. `--trace` prints every decode step's token, its logit and how far
 //! the next token's is below it, to compare two runs.
 //!
@@ -402,6 +404,8 @@ fn main() -> Result<()> {
     }
     // `--experts-count`: the experts taken into use are looked up in the system's file cache
     config.experts_reading.count = args.iter().any(|arg| arg == "--experts-count");
+    // `--experts-read-ahead`: those that are not there are read into it before they are computed
+    config.experts_reading.ahead = args.iter().any(|arg| arg == "--experts-read-ahead");
     let again = number("--again", 0);
     // the experts left in files of this directory and read where they lie, at most `--experts-gb`
     // of them in use

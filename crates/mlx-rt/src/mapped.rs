@@ -170,6 +170,9 @@ struct Shared {
     cached: AtomicU64,
     pages_missing: AtomicU64,
     check_micros: AtomicU64,
+    requests: AtomicU64,
+    bytes_read: AtomicU64,
+    read_micros: AtomicU64,
 }
 
 /// Whether the pool's counts are printed now and then (`MLX_RT_MAPPED_LOG` is set).
@@ -243,6 +246,9 @@ impl MappedWatch {
             cached: count(&s.cached),
             pages_missing: count(&s.pages_missing),
             check_micros: count(&s.check_micros),
+            requests: count(&s.requests),
+            bytes_read: count(&s.bytes_read),
+            read_micros: count(&s.read_micros),
         }
     }
 }
@@ -406,7 +412,7 @@ impl MappedRows {
             }
             // a row not looked up with others is looked up alone
             if state.reading.looks() && !std::mem::take(&mut table.brought[row]) {
-                reads::look(table.records(), &[row], shared).map_err(not_looked)?;
+                reads::bring(&state.reading, table.records(), &[row], shared).map_err(not_looked)?;
             }
             let record = table.record;
             let offset = (table.first + row * record) as i64;
@@ -498,7 +504,8 @@ impl MappedRows {
         if asked.is_empty() {
             return Ok(0);
         }
-        let looked = reads::look(table.records(), &asked, &self.pool.shared).map_err(not_looked)?;
+        let looked =
+            reads::bring(&state.reading, table.records(), &asked, &self.pool.shared).map_err(not_looked)?;
         Ok(looked.rows.len())
     }
 }
@@ -729,8 +736,14 @@ impl MappedSlots {
                 shared.mapped.fetch_sub(((before - most) * table.record) as u64, Ordering::Relaxed);
                 shared.let_go.fetch_add((before - most) as u64, Ordering::Relaxed);
             }
-            if pool.reading.looks() {
-                reads::look(table.records(), &wanted, shared).map_err(not_looked)?;
+            // the rows that lack pages in the file cache are read before any is mapped; rows
+            // copied into their slots are read by the copying
+            let reading = match state.lying {
+                true => pool.reading,
+                false => pool.reading.of_copies(),
+            };
+            if reading.looks() {
+                reads::bring(&reading, table.records(), &wanted, shared).map_err(not_looked)?;
             }
             for row in wanted {
                 let slot = if state.held.len() < most {

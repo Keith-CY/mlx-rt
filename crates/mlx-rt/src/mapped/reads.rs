@@ -27,24 +27,39 @@ pub struct MappedReading {
     /// Whether the rows taken into use are looked up in the file cache and counted
     /// ([`MappedReads`]): one call of the system for each run of neighbouring rows.
     pub count: bool,
+    /// Whether a row taken into use that lacks pages in the file cache is read into it first,
+    /// by requests of the row's missing stretches, in place of by the page faults of whatever
+    /// touches it: the row is looked up as with [`MappedReading::count`], and what is computed
+    /// from it then finds every page in memory. Rows that have their pages are used at once.
+    pub ahead: bool,
 }
 
 impl MappedReading {
     /// Whether rows are looked up in the file cache at all.
     pub(super) fn looks(&self) -> bool {
-        self.count
+        self.count || self.ahead
+    }
+
+    /// This, for rows that are read into memory of the process whatever is set: looked up if
+    /// they are counted, and not read twice.
+    pub(super) fn of_copies(&self) -> MappedReading {
+        MappedReading { count: self.count, ahead: false }
     }
 }
 
 /// What a pool found of the rows it took into use, with [`MappedReading`] set: how many it
 /// looked up in the file cache, how many of those had every page there, the pages the others
-/// lacked, and the microseconds the lookups took.
+/// lacked, and the microseconds the lookups took; then the requests it read missing pages by,
+/// their bytes, and the microseconds the caller waited for them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MappedReads {
     pub checked: u64,
     pub cached: u64,
     pub pages_missing: u64,
     pub check_micros: u64,
+    pub requests: u64,
+    pub bytes_read: u64,
+    pub read_micros: u64,
 }
 
 /// The stretches of the `len` bytes at `offset` of `file`, both whole pages, that are not in
@@ -134,5 +149,64 @@ pub(super) fn look(records: Records<'_>, rows: &[usize], shared: &Shared) -> io:
     shared.cached.fetch_add((sorted.len() - looked.rows.len()) as u64, Ordering::Relaxed);
     shared.pages_missing.fetch_add(pages as u64, Ordering::Relaxed);
     shared.check_micros.fetch_add(at.elapsed().as_micros() as u64, Ordering::Relaxed);
+    Ok(looked)
+}
+
+/// The most bytes one request reads.
+const REQUEST: usize = 4 << 20;
+
+thread_local! {
+    /// What a thread reads into when the bytes are wanted in the file cache and nowhere else
+    static SCRATCH: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Reads `len` bytes at `offset` of `file` and drops them: they are in the file cache after it.
+fn read(file: &File, offset: u64, len: usize) -> io::Result<()> {
+    use std::os::unix::fs::FileExt;
+    SCRATCH.with(|scratch| {
+        let mut scratch = scratch.borrow_mut();
+        if scratch.len() < len {
+            scratch.resize(len, 0);
+        }
+        file.read_exact_at(&mut scratch[..len], offset)
+    })
+}
+
+/// The requests that read `stretches`: (offset, bytes), a row's part of a stretch each, none
+/// longer than [`REQUEST`].
+fn requests(stretches: &[(u64, usize)], records: Records<'_>) -> Vec<(u64, usize)> {
+    let mut out = Vec::new();
+    for &(mut offset, mut bytes) in stretches {
+        while bytes > 0 {
+            let in_row = (offset - records.first) as usize % records.record;
+            let request = bytes.min(REQUEST).min(records.record - in_row);
+            out.push((offset, request));
+            offset += request as u64;
+            bytes -= request;
+        }
+    }
+    out
+}
+
+/// Looks `rows` up in the file cache ([`look`]), and with [`MappedReading::ahead`] reads what
+/// they lack before returning.
+pub(super) fn bring(
+    reading: &MappedReading,
+    records: Records<'_>,
+    rows: &[usize],
+    shared: &Shared,
+) -> io::Result<Looked> {
+    let looked = look(records, rows, shared)?;
+    if reading.ahead && !looked.stretches.is_empty() {
+        let at = Instant::now();
+        let requests = requests(&looked.stretches, records);
+        for &(offset, bytes) in &requests {
+            read(records.file, offset, bytes)?;
+        }
+        let bytes: usize = requests.iter().map(|request| request.1).sum();
+        shared.requests.fetch_add(requests.len() as u64, Ordering::Relaxed);
+        shared.bytes_read.fetch_add(bytes as u64, Ordering::Relaxed);
+        shared.read_micros.fetch_add(at.elapsed().as_micros() as u64, Ordering::Relaxed);
+    }
     Ok(looked)
 }

@@ -322,3 +322,48 @@ fn rows_taken_into_use_are_looked_up_in_the_file_cache() {
     assert_eq!(after.pages_missing > before.pages_missing, left < 3);
     assert_eq!(rows.cached(&[9, 10, 11]).unwrap(), 3, "rows computed are in the cache");
 }
+
+/// With `ahead`, the rows that lack pages in the file cache are read into it before they are
+/// used, one by one and in slots, and what is computed from them is what it was.
+#[test]
+fn rows_not_in_the_file_cache_are_read_before_they_are_used() {
+    let (_scratch, arrays, file) = packed_whole_pages("ahead", 12);
+    let pool = MappedPool::new(u64::MAX);
+    let rows = pool.open(&file).unwrap();
+    pool.set_reading(MappedReading { ahead: true, ..Default::default() });
+    let all: Vec<u32> = (0..12).collect();
+    given_up(&file);
+    let left = rows.cached(&all).unwrap() as u64;
+    // the rows of a pass together: every one is in the cache after it
+    let lacking = rows.bring(&[1, 2, 3, 6]).unwrap() as u64;
+    assert_eq!(rows.cached(&[1, 2, 3, 6]).unwrap(), 4);
+    let reads = pool.reads();
+    assert_eq!(reads.checked, 4);
+    assert_eq!(reads.checked - reads.cached, lacking);
+    // a request a row that lacked pages, of the pages it lacked
+    assert_eq!(reads.requests, lacking);
+    assert_eq!(reads.bytes_read, reads.pages_missing * mlx_rt::page_size() as u64);
+    assert!(rows.cached(&all).unwrap() as u64 >= left);
+    for row in [1usize, 6] {
+        same(&rows.row(row).unwrap()[0], &arrays["a.weight"].at(0, row as i32).unwrap(), "a row brought");
+    }
+    // a row alone
+    same(&rows.row(9).unwrap()[1], &arrays["a.scales"].at(0, 9).unwrap(), "a row read alone");
+    assert_eq!(pool.reads().checked, 5);
+    assert_eq!(rows.cached(&[9]).unwrap(), 1);
+    // rows in slots
+    given_up(&file);
+    let slots = rows.slots(2, false).unwrap();
+    let before = pool.reads();
+    slots.place(&[10, 11, 4]).unwrap();
+    assert_eq!(rows.cached(&[10, 11, 4]).unwrap(), 3, "read before anything is computed from them");
+    let after = pool.reads();
+    assert_eq!(after.checked - before.checked, 3);
+    assert_eq!(after.requests - before.requests, (after.checked - after.cached) - (before.checked - before.cached));
+    slots_hold(&slots, &arrays, &[10, 11, 4], "rows read before they were mapped");
+    // copies are read by the copying, and not twice
+    let copies = rows.slots(2, true).unwrap();
+    let before = pool.reads();
+    slots_hold(&copies, &arrays, &[0, 5, 7], "rows copied");
+    assert_eq!(pool.reads().requests, before.requests);
+}
