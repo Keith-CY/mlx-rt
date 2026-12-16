@@ -133,6 +133,8 @@ struct Table {
     pieces: Vec<Piece>,
     /// The arrays of each row in use, and when it was last used
     live: Vec<Option<(Rc<[Array]>, u64)>>,
+    /// The bytes of each row in use that the device took as one buffer
+    whole: Vec<Option<Array>>,
     /// The rows [`MappedRows::bring`] looked up that have not been taken into use since
     brought: Vec<bool>,
     /// When each row was last found in the file cache or read into it ([`reads::Recent`])
@@ -384,7 +386,8 @@ impl MappedPool {
         let (file, brought) = (Arc::new(file), vec![false; rows]);
         let seen = (0..rows).map(|_| AtomicU32::new(0)).collect();
         let fetched = (0..rows).map(|_| AtomicU32::new(0)).collect();
-        state.tables.push(Table { file, first, record: at, rows, pieces, live, brought, seen, fetched });
+        let whole = vec![None; rows];
+        state.tables.push(Table { file, first, record: at, rows, pieces, live, whole, brought, seen, fetched });
         Ok(MappedRows { pool: self.clone(), table: state.tables.len() - 1 })
     }
 
@@ -442,6 +445,7 @@ impl MappedRows {
         let shared = &self.pool.shared;
         shared.lookups.fetch_add(1, Ordering::Relaxed);
         let mut let_go = Vec::new();
+        let mut let_go_whole = Vec::new();
         let arrays = {
             let mut guard = self.pool.state.borrow_mut();
             let state = &mut *guard;
@@ -489,6 +493,7 @@ impl MappedRows {
                         for piece in &table.pieces {
                             arrays.push(whole.part(piece.at, &piece.shape, piece.dtype)?);
                         }
+                        table.whole[row] = Some(whole);
                     }
                 }
             }
@@ -519,6 +524,7 @@ impl MappedRows {
                 if let Some((gone, _)) = state.tables[t].live[r].take() {
                     state.held -= state.tables[t].record as u64;
                     let_go.push(gone);
+                    let_go_whole.push(state.tables[t].whole[r].take());
                 }
             }
             arrays
@@ -528,8 +534,22 @@ impl MappedRows {
             eprintln!("mapped rows: {:?}", self.pool.used());
         }
         // outside the borrow: dropping an array may call its release at once
-        drop(let_go);
+        drop((let_go, let_go_whole));
         Ok(arrays)
+    }
+
+    /// The bytes of row `row` as one array of uint8, for a kernel that reads several pieces of
+    /// several rows in one call: where the row is in use ([`MappedRows::row`], which is what
+    /// counts it as used) and the device took its memory as one buffer. The pieces start at
+    /// [`MappedRows::places`] in it. `None` for a row that is not in use, and where MLX copies
+    /// the memory it is given.
+    pub fn bytes(&self, row: usize) -> Option<Array> {
+        self.pool.state.borrow().tables[self.table].whole.get(row).cloned().flatten()
+    }
+
+    /// Where each piece starts in the bytes of a row, in the order of [`MappedRows::names`].
+    pub fn places(&self) -> Vec<usize> {
+        self.pool.state.borrow().tables[self.table].pieces.iter().map(|piece| piece.at).collect()
     }
 
     /// How many of `rows` have every page in the system's file cache now, each row counted
