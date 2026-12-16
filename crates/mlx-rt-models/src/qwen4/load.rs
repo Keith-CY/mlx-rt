@@ -203,14 +203,7 @@ pub fn load_with(checkpoint: Checkpoint, options: &LoadOptions, qwen4: &Options)
     };
     let mut config = Config::from_json(&config)?;
     config.experts_slots = qwen4.experts_slots;
-    let mut model = Model::load_mapped(
-        &config,
-        &params,
-        &stored,
-        qwen4.mtp,
-        &qwen4.table,
-        qwen4.experts.as_ref(),
-    )?;
+    let mut model = Model::load_mapped(&config, &params, &stored, qwen4.mtp, &qwen4.table, qwen4.experts.as_ref())?;
     params.finish()?;
     model.eval()?;
     if let Some(dir) = &qwen4.draft {
