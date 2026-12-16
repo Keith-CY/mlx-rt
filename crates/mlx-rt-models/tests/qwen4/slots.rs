@@ -41,8 +41,14 @@ const FROM: usize = 8;
 
 /// The test model with its experts left in files under `dir`.
 fn in_files(dir: &Path, held: Held) -> Result<Model> {
+    in_files_with(dir, held, |_| ())
+}
+
+/// [`in_files`], with what `set` sets of the configuration.
+fn in_files_with(dir: &Path, held: Held, set: impl Fn(&mut Config)) -> Result<Model> {
     let Checkpoint { config, params, .. } = Checkpoint::open(dir)?;
     let mut config = Config::from_json(&config)?;
+    set(&mut config);
     config.experts_slots = held != Held::Rows;
     config.experts_slots_copied = held == Held::Copies;
     config.experts_slots_from = match held {
@@ -132,6 +138,30 @@ fn experts_in_slots_are_the_experts_in_memory_bit_for_bit() {
         }
         std::fs::remove_dir_all(dir).unwrap();
     }
+}
+
+/// With a share of a pass's experts asked for in the file cache: a pass that has it takes the
+/// slots, and one that does not is computed one expert after the other, bit for bit.
+#[test]
+fn the_share_of_experts_in_the_file_cache_chooses_the_path() {
+    let dir = common::write("slots-cached", Dtype::Float32, Names::Vlm { separate: true });
+    let rows = in_files(&dir, Held::Rows).unwrap();
+    let slots = in_files(&dir, Held::Slots).unwrap();
+    // more than every expert: no pass has it; and half of them, of files just written
+    let never = in_files_with(&dir, Held::Slots, |config| config.experts_slots_cached = 2.0).unwrap();
+    let half = in_files_with(&dir, Held::Slots, |config| config.experts_slots_cached = 0.5).unwrap();
+    for (length, piece) in [(5, 5), (33, 7), (64, 64)] {
+        let prompt = common::prompt(length, length as u32);
+        let at = format!("{length} tokens in pieces of {piece}");
+        let (tokens, scores) = Alone::greedy(&rows, &prompt, piece, 8).unwrap();
+        let (got, theirs) = Alone::greedy(&never, &prompt, piece, 8).unwrap();
+        assert_eq!((got, bits(&theirs)), (tokens, bits(&scores)), "{at}: one expert after the other");
+        let (tokens, scores) = Alone::greedy(&slots, &prompt, piece, 8).unwrap();
+        let (got, theirs) = Alone::greedy(&half, &prompt, piece, 8).unwrap();
+        assert_eq!((got, bits(&theirs)), (tokens, bits(&scores)), "{at}: in slots");
+    }
+    assert_eq!(used(&never).bytes_mapped, used(&rows).bytes_mapped, "no slot stays filled");
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// A step with proposed tokens picks more experts than a layer keeps, keeps a state after each

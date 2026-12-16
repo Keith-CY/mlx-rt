@@ -160,7 +160,8 @@ impl<'a> MappedSource<'a> {
             false => None,
         };
         let pool = self.pool.clone();
-        Ok(MappedStacks { rows, schemes: [schemes[0], schemes[1], schemes[2]], slots, slots_from, pool })
+        let slots_cached = config.experts_slots_cached;
+        Ok(MappedStacks { rows, schemes: [schemes[0], schemes[1], schemes[2]], slots, slots_from, slots_cached, pool })
     }
 }
 
@@ -172,6 +173,9 @@ pub(crate) struct MappedStacks {
     slots: Option<MappedSlots>,
     /// From how many tokens a pass takes the slots ([`Config::experts_slots_from`])
     slots_from: i32,
+    /// The share of a pass's experts that must be in the file cache for it to take the slots
+    /// ([`Config::experts_slots_cached`])
+    slots_cached: f32,
     pool: MappedPool,
 }
 
@@ -199,6 +203,17 @@ impl MappedStacks {
             return Ok(Some((stacks(&whole)?, experts.clone())));
         }
         let picks: Vec<u32> = experts.astype(Dtype::Uint32)?.reshape(&[-1])?.to_vec()?;
+        if self.slots_cached > 0.0 {
+            // too few of the picked experts are in the file cache: one after the other
+            let mut distinct = picks.clone();
+            distinct.sort_unstable();
+            distinct.dedup();
+            let cached = self.rows.cached(&distinct)?;
+            if (cached as f32) < self.slots_cached * distinct.len() as f32 {
+                self.pool.trim_slots()?;
+                return Ok(None);
+            }
+        }
         let placed = slots.place(&picks)?;
         let slots = Array::from_slice(&placed.slots, &experts.shape())?;
         Ok(Some((stacks(&placed.stacks)?, slots)))

@@ -9,7 +9,7 @@
 //!       [--read-ahead] [--experts-dir <directory> [--experts-gb <GB>] [--experts-slots | --experts-slots-copied]
 //!       [--experts-slots-from <tokens>] [--experts-count] [--experts-read-ahead]
 //!       [--experts-read-threads <n> [--experts-read-unmerged]] [--experts-read-with read|advise|willneed]
-//!       [--experts-read-bench <layers>]] [--again 0] [--trace] [--no-warm]
+//!       [--experts-read-bench <layers>] [--experts-slots-cached <share>]] [--again 0] [--trace] [--no-warm]
 //! ```
 //!
 //! Without `--profile` every chunk and every step is one evaluation, as the batcher runs it, and
@@ -70,7 +70,9 @@
 //! `--experts-read-with read|advise|willneed` says how the pages are asked for. With
 //! `--experts-read-bench n` nothing is loaded or computed: the first `n` experts' files are brought
 //! into the file cache by each way in turn, after the system was asked to give them up, and how
-//! fast each was is printed. `--again n` reads the prompt once more
+//! fast each was is printed. `--experts-slots-cached share` gives the slots to the passes that have
+//! that share of their experts, from 0 to 1, in the file cache, and leaves the others to the experts
+//! read one after the other. `--again n` reads the prompt once more
 //! after the steps and takes the steps again, `n` times, each timed. `--trace` prints every decode step's token, its logit and how far
 //! the next token's is below it, to compare two runs.
 //!
@@ -539,6 +541,11 @@ fn main() -> Result<()> {
         config.experts_reading.ahead = true;
         config.experts_reading.merged = !args.iter().any(|arg| arg == "--experts-read-unmerged");
         config.experts_reading.threads = threads.parse().expect("a number of threads");
+    }
+    // `--experts-slots-cached share`: slots for the passes with that share of their experts in
+    // the file cache only
+    if let Some(share) = value("--experts-slots-cached") {
+        config.experts_slots_cached = share.parse().expect("a share from 0 to 1");
     }
     if let Some(with) = value("--experts-read-with") {
         config.experts_reading.with = read_with(&with);

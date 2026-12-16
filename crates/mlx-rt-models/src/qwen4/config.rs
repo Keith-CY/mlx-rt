@@ -103,6 +103,14 @@ pub struct Config {
     /// system's file cache when a pass picks them ([`mlx_rt::MappedReading`]). The values
     /// computed are the same whatever is set. Not in `config.json`.
     pub experts_reading: mlx_rt::MappedReading,
+    /// With [`Config::experts_slots`] under a limit: the share of the experts a pass picks,
+    /// from 0 to 1, that must be in the system's file cache for the pass to take the slots; a
+    /// pass with a smaller share is computed one expert after the other, as one of fewer
+    /// tokens than [`Config::experts_slots_from`] is, and gives that path's values. 0, the
+    /// default, leaves the choice to the number of tokens alone, and nothing is looked up:
+    /// measured on an Apple M6, a pass in slots was the faster one whatever share of its
+    /// experts had to be read. Not in `config.json`.
+    pub experts_slots_cached: f32,
 }
 
 impl Config {
@@ -222,6 +230,7 @@ impl Config {
             experts_slots_copied: false,
             experts_slots_from: 0,
             experts_reading: mlx_rt::MappedReading::default(),
+            experts_slots_cached: 0.0,
         };
         config.check().map_err(wrong)?;
         Ok(config)
