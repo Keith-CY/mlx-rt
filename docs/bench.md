@@ -62,7 +62,7 @@ Commands:
 ```sh
 # the servers
 MACOSX_DEPLOYMENT_TARGET=26.2 cargo build --profile size -p serve     # the build measured (earlier runs: --release)
-python -m venv py && py/bin/pip install mlx-lm==0.32.2 tokenizers
+python -m venv py && py/bin/pip install mlx-lm==0.32.2 'tokenizers<1'
 # xcodebuild, not swift build: MLX's shaders are compiled into the bundle beside the executable
 (cd tools/bench/swift-server && xcodebuild -scheme swift-server -destination platform=macOS \
    -configuration Release -derivedDataPath <dd> -skipMacroValidation build)
@@ -339,7 +339,7 @@ server's, 0.016 times mlx-vlm's environment.
 Commands, with the servers built as above:
 
 ```sh
-python -m venv py && py/bin/pip install mlx-vlm==0.8.3 tokenizers
+python -m venv py && py/bin/pip install mlx-vlm==0.8.3 'tokenizers<1'
 py/bin/python tools/bench/bench.py gate --images --model <dir> --out res-gate --server mlx-vlm --server serve \
    --command 'mlx-vlm={python} -m mlx_vlm.server --model {model} --port {port} --top-logprobs-k 5' \
    --command 'serve=target/size/mlx-rt-serve --model {model} --port {port}'
