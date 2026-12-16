@@ -376,15 +376,18 @@ pub(super) fn run(threads: usize, requests: Vec<Request>, readers: &OnceCell<Rea
 }
 
 /// Looks `rows` up in the file cache ([`look`]), and with [`MappedReading::ahead`] reads what
-/// they lack before returning.
+/// they lack: before returning, or with `later` on the readers' threads, where the requests
+/// that were begun are returned to be waited for.
 pub(super) fn bring(
     reading: &MappedReading,
     records: Records<'_>,
     rows: &[usize],
     shared: &Shared,
     readers: &OnceCell<Readers>,
-) -> io::Result<Looked> {
+    later: bool,
+) -> io::Result<(Looked, Option<Arc<Batch>>)> {
     let looked = look(records, rows, shared)?;
+    let mut begun = None;
     if reading.ahead && !looked.stretches.is_empty() {
         let at = Instant::now();
         let requests = requests(&looked.stretches, records, reading.merged);
@@ -395,10 +398,13 @@ pub(super) fn bring(
             .into_iter()
             .map(|(offset, len)| Request { file: records.file.clone(), offset, len, with: reading.with, into: 0 })
             .collect();
-        run(reading.threads, requests, readers)?;
+        match later {
+            true => begun = Some(Readers::of(readers, reading.threads)?.submit(requests)),
+            false => run(reading.threads, requests, readers)?,
+        }
         shared.read_micros.fetch_add(at.elapsed().as_micros() as u64, Ordering::Relaxed);
     }
-    Ok(looked)
+    Ok((looked, begun))
 }
 
 #[cfg(test)]

@@ -111,6 +111,13 @@ pub struct Config {
     /// measured on an Apple M6, a pass in slots was the faster one whatever share of its
     /// experts had to be read. Not in `config.json`.
     pub experts_slots_cached: f32,
+    /// With the experts left in files and read before they are computed
+    /// ([`mlx_rt::MappedReading::ahead`]): whether, in a pass computed one expert after the
+    /// other, the experts that are in the file cache are sent to the GPU while the others are
+    /// read, in place of after them. The same products in another order of starting them: the
+    /// same values bit for bit. A pass in slots is one computation over one stack, which Metal
+    /// brings into memory whole, and is not divided. Not set by default; not in `config.json`.
+    pub experts_overlap: bool,
 }
 
 impl Config {
@@ -231,6 +238,7 @@ impl Config {
             experts_slots_from: 0,
             experts_reading: mlx_rt::MappedReading::default(),
             experts_slots_cached: 0.0,
+            experts_overlap: false,
         };
         config.check().map_err(wrong)?;
         Ok(config)

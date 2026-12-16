@@ -423,8 +423,8 @@ impl MappedRows {
             }
             // a row not looked up with others is looked up alone
             if state.reading.looks() && !std::mem::take(&mut table.brought[row]) {
-                reads::bring(&state.reading, table.records(), &[row], shared, &state.readers)
-                    .map_err(not_looked)?;
+                let (reading, readers) = (&state.reading, &state.readers);
+                reads::bring(reading, table.records(), &[row], shared, readers, false).map_err(not_looked)?;
             }
             let record = table.record;
             let offset = (table.first + row * record) as i64;
@@ -496,10 +496,22 @@ impl MappedRows {
     /// a time is done here for the rows of a pass together. Returns how many of them lacked
     /// pages in the file cache; 0 with nothing set.
     pub fn bring(&self, rows: &[u32]) -> Result<usize> {
+        Ok(self.brought(rows, false)?.missing.len())
+    }
+
+    /// [`MappedRows::bring`] without waiting for what is read: the rows that lacked pages are
+    /// read on the pool's threads from here on, and [`MappedBringing::wait`] returns when they
+    /// have been. Between the two, a caller computes from the rows that lacked nothing.
+    pub fn begin(&self, rows: &[u32]) -> Result<MappedBringing> {
+        self.brought(rows, true)
+    }
+
+    fn brought(&self, rows: &[u32], later: bool) -> Result<MappedBringing> {
         let mut guard = self.pool.state.borrow_mut();
         let state = &mut *guard;
+        let mut bringing = MappedBringing { missing: Vec::new(), begun: None, shared: self.pool.shared.clone() };
         if !state.reading.looks() {
-            return Ok(0);
+            return Ok(bringing);
         }
         let table = &mut state.tables[self.table];
         let mut asked = Vec::with_capacity(rows.len());
@@ -514,12 +526,33 @@ impl MappedRows {
             }
         }
         if asked.is_empty() {
-            return Ok(0);
+            return Ok(bringing);
         }
-        let looked =
-            reads::bring(&state.reading, table.records(), &asked, &self.pool.shared, &state.readers)
-                .map_err(not_looked)?;
-        Ok(looked.rows.len())
+        let (reading, shared) = (&state.reading, &self.pool.shared);
+        let (looked, begun) =
+            reads::bring(reading, table.records(), &asked, shared, &state.readers, later).map_err(not_looked)?;
+        bringing.missing = looked.rows.iter().map(|&row| row as u32).collect();
+        bringing.begun = begun;
+        Ok(bringing)
+    }
+}
+
+/// Rows being read into the file cache ([`MappedRows::begin`]).
+pub struct MappedBringing {
+    /// The rows that lacked pages in the file cache, in order
+    pub missing: Vec<u32>,
+    begun: Option<Arc<reads::Batch>>,
+    shared: Arc<Shared>,
+}
+
+impl MappedBringing {
+    /// Waits until the rows have been read; at once where none is being read.
+    pub fn wait(self) -> Result<()> {
+        let Some(begun) = self.begun else { return Ok(()) };
+        let at = std::time::Instant::now();
+        let read = begun.wait();
+        self.shared.read_micros.fetch_add(at.elapsed().as_micros() as u64, Ordering::Relaxed);
+        read.map_err(not_looked)
     }
 }
 
@@ -762,7 +795,8 @@ impl MappedSlots {
                 false => pool.reading.of_copies(),
             };
             if reading.looks() {
-                reads::bring(&reading, table.records(), &wanted, shared, &pool.readers).map_err(not_looked)?;
+                let records = table.records();
+                reads::bring(&reading, records, &wanted, shared, &pool.readers, false).map_err(not_looked)?;
             }
             // with threads that read, the rows copied into slots are read side by side
             let mut copies = (!state.lying && reading.threads > 1).then(Vec::new);

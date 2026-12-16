@@ -9,7 +9,8 @@
 //!       [--read-ahead] [--experts-dir <directory> [--experts-gb <GB>] [--experts-slots | --experts-slots-copied]
 //!       [--experts-slots-from <tokens>] [--experts-count] [--experts-read-ahead]
 //!       [--experts-read-threads <n> [--experts-read-unmerged]] [--experts-read-with read|advise|willneed]
-//!       [--experts-read-bench <layers>] [--experts-slots-cached <share>]] [--again 0] [--trace] [--no-warm]
+//!       [--experts-read-bench <layers>] [--experts-slots-cached <share>] [--experts-overlap]]
+//!       [--again 0] [--trace] [--no-warm]
 //! ```
 //!
 //! Without `--profile` every chunk and every step is one evaluation, as the batcher runs it, and
@@ -72,7 +73,8 @@
 //! into the file cache by each way in turn, after the system was asked to give them up, and how
 //! fast each was is printed. `--experts-slots-cached share` gives the slots to the passes that have
 //! that share of their experts, from 0 to 1, in the file cache, and leaves the others to the experts
-//! read one after the other. `--again n` reads the prompt once more
+//! read one after the other. `--experts-overlap` has a pass of experts read one after the other send
+//! those that are in the file cache to the GPU while the others are read. `--again n` reads the prompt once more
 //! after the steps and takes the steps again, `n` times, each timed. `--trace` prints every decode step's token, its logit and how far
 //! the next token's is below it, to compare two runs.
 //!
@@ -84,6 +86,7 @@
 //! `--ids`, ids made up from a counter, whose experts and table rows are spread as no text's are.
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
+use std::ffi::c_void;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Instant;
@@ -391,14 +394,13 @@ fn read_with(name: &str) -> mlx_rt::MappedReadWith {
 }
 
 extern "C" {
-    fn mmap(addr: *mut std::ffi::c_void, len: usize, prot: i32, flags: i32, fd: i32, offset: i64)
-        -> *mut std::ffi::c_void;
-    fn munmap(addr: *mut std::ffi::c_void, len: usize) -> i32;
-    fn msync(addr: *mut std::ffi::c_void, len: usize, flags: i32) -> i32;
+    fn mmap(addr: *mut c_void, len: usize, prot: i32, flags: i32, fd: i32, offset: i64) -> *mut c_void;
+    fn munmap(addr: *mut c_void, len: usize) -> i32;
+    fn msync(addr: *mut c_void, len: usize, flags: i32) -> i32;
 }
 
 /// A file mapped whole to read (`PROT_READ`, `MAP_SHARED`), for [`read_bench`].
-struct Whole(*mut std::ffi::c_void, usize);
+struct Whole(*mut c_void, usize);
 
 impl Whole {
     fn of(path: &std::path::Path) -> Whole {
@@ -547,6 +549,9 @@ fn main() -> Result<()> {
     if let Some(share) = value("--experts-slots-cached") {
         config.experts_slots_cached = share.parse().expect("a share from 0 to 1");
     }
+    // `--experts-overlap`: one expert after the other, those in the file cache are computed
+    // while the others are read
+    config.experts_overlap = args.iter().any(|arg| arg == "--experts-overlap");
     if let Some(with) = value("--experts-read-with") {
         config.experts_reading.with = read_with(&with);
     }

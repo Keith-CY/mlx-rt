@@ -154,7 +154,8 @@ pub use io::{
 };
 pub use layers::{Embedding, Linear};
 pub use mapped::{
-    MappedPool, MappedReadWith, MappedReading, MappedReads, MappedRows, MappedSlots, MappedUse, MappedWatch, Placed,
+    MappedBringing, MappedPool, MappedReadWith, MappedReading, MappedReads, MappedRows, MappedSlots, MappedUse,
+    MappedWatch, Placed,
 };
 pub use ops::{
     addmm, block_masked_mm, conv1d, conv2d, conv3d, conv_general, conv_transpose1d, conv_transpose2d, conv_transpose3d,

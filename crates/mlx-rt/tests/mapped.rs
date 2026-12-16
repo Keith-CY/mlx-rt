@@ -259,11 +259,12 @@ fn slots_that_keep_nothing_are_given_up() {
     assert_eq!(pool.used().bytes_mapped, record);
 }
 
+use std::ffi::c_void;
+
 extern "C" {
-    fn mmap(addr: *mut std::ffi::c_void, len: usize, prot: i32, flags: i32, fd: i32, offset: i64)
-        -> *mut std::ffi::c_void;
-    fn munmap(addr: *mut std::ffi::c_void, len: usize) -> i32;
-    fn msync(addr: *mut std::ffi::c_void, len: usize, flags: i32) -> i32;
+    fn mmap(addr: *mut c_void, len: usize, prot: i32, flags: i32, fd: i32, offset: i64) -> *mut c_void;
+    fn munmap(addr: *mut c_void, len: usize) -> i32;
+    fn msync(addr: *mut c_void, len: usize, flags: i32) -> i32;
 }
 
 /// Asks the system to give up its copy of `file`. It may keep some of it.
@@ -366,6 +367,40 @@ fn rows_not_in_the_file_cache_are_read_before_they_are_used() {
     let before = pool.reads();
     slots_hold(&copies, &arrays, &[0, 5, 7], "rows copied");
     assert_eq!(pool.reads().requests, before.requests);
+}
+
+/// Rows begun to be read are in the file cache once they were waited for, and the rows that
+/// lacked nothing are computed from in between.
+#[test]
+fn rows_are_read_while_others_are_computed_from() {
+    let (_scratch, arrays, file) = packed_whole_pages("begin", 12);
+    let pool = MappedPool::new(u64::MAX);
+    let rows = pool.open(&file).unwrap();
+    // nothing set: nothing is looked up, and there is nothing to wait for
+    let nothing = rows.begin(&[2, 3]).unwrap();
+    assert!(nothing.missing.is_empty());
+    nothing.wait().unwrap();
+    assert_eq!(pool.reads(), MappedReads::default());
+    for (round, threads) in [0, 1, 3].into_iter().enumerate() {
+        pool.set_reading(MappedReading { ahead: true, merged: true, threads, ..Default::default() });
+        given_up(&file);
+        let first = 4 * round as u32;
+        let asked = [first, first + 1, first + 3];
+        // the first of them is read before the others are begun
+        rows.bring(&asked[..1]).unwrap();
+        let bringing = rows.begin(&asked).unwrap();
+        assert!(bringing.missing.iter().all(|row| asked[1..].contains(row)), "{:?}", bringing.missing);
+        let ready = rows.row(first as usize).unwrap()[0].add(&rows.row(first as usize).unwrap()[0]).unwrap();
+        mlx_rt::async_eval(&[&ready]).unwrap();
+        bringing.wait().unwrap();
+        assert_eq!(rows.cached(&asked).unwrap(), 3, "{threads} threads");
+        same(&ready, &arrays["a.weight"].at(0, first as i32).unwrap().mul_scalar(2.0).unwrap(), "computed meanwhile");
+        for &row in &asked[1..] {
+            same(&rows.row(row as usize).unwrap()[0], &arrays["a.weight"].at(0, row as i32).unwrap(), "read");
+        }
+    }
+    let reads = pool.reads();
+    assert_eq!(reads.bytes_read, reads.pages_missing * mlx_rt::page_size() as u64);
 }
 
 /// The rows a pass lacks are read by requests that take neighbouring rows together, on

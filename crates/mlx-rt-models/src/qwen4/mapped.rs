@@ -160,8 +160,9 @@ impl<'a> MappedSource<'a> {
             false => None,
         };
         let pool = self.pool.clone();
-        let slots_cached = config.experts_slots_cached;
-        Ok(MappedStacks { rows, schemes: [schemes[0], schemes[1], schemes[2]], slots, slots_from, slots_cached, pool })
+        let (slots_cached, overlap) = (config.experts_slots_cached, config.experts_overlap);
+        let schemes = [schemes[0], schemes[1], schemes[2]];
+        Ok(MappedStacks { rows, schemes, slots, slots_from, slots_cached, overlap, pool })
     }
 }
 
@@ -176,6 +177,9 @@ pub(crate) struct MappedStacks {
     /// The share of a pass's experts that must be in the file cache for it to take the slots
     /// ([`Config::experts_slots_cached`])
     slots_cached: f32,
+    /// Whether the experts in the file cache are computed while the others are read
+    /// ([`Config::experts_overlap`])
+    overlap: bool,
     pool: MappedPool,
 }
 
@@ -256,12 +260,23 @@ impl MappedStacks {
         // the experts of the pass, each once: looked up in the file cache together
         let mut distinct: Vec<u32> = order.iter().map(|&pair| picks[pair as usize]).collect();
         distinct.dedup();
-        self.rows.bring(&distinct)?;
-        let mut outputs = Vec::new();
+        let bringing = match self.overlap {
+            true => Some(self.rows.begin(&distinct)?),
+            false => {
+                self.rows.bring(&distinct)?;
+                None
+            }
+        };
+        // every expert, and where its pairs begin and end in their order
+        let mut groups: Vec<(u32, usize, usize)> = Vec::with_capacity(distinct.len());
         let mut start = 0;
         while start < order.len() {
             let expert = picks[order[start] as usize];
             let end = start + order[start..].iter().take_while(|&&pair| picks[pair as usize] == expert).count();
+            groups.push((expert, start, end));
+            start = end;
+        }
+        let output = |&(expert, start, end): &(u32, usize, usize)| -> Result<Array> {
             let rows: Vec<i32> = order[start..end].iter().map(|&pair| (pair / k as u32) as i32).collect();
             let all = rows.len() == tokens as usize && rows.iter().enumerate().all(|(i, &row)| row == i as i32);
             let xs = match all {
@@ -274,9 +289,29 @@ impl MappedStacks {
                 Linear::quantized(piece(0), piece(1), Some(piece(2)), None, self.schemes[stack])
             };
             let inner = fused(&fused_ops.swiglu, &[&layer(0)?.forward(&xs)?, &layer(1)?.forward(&xs)?])?;
-            outputs.push(layer(2)?.forward(&inner)?);
-            start = end;
+            layer(2)?.forward(&inner)
+        };
+        let mut outputs: Vec<Option<Array>> = vec![None; groups.len()];
+        if let Some(bringing) = bringing.filter(|bringing| !bringing.missing.is_empty()) {
+            // the experts that lack nothing are computed while the others are read: the
+            // same products, begun earlier
+            for (group, output_of) in groups.iter().zip(&mut outputs) {
+                if bringing.missing.binary_search(&group.0).is_err() {
+                    *output_of = Some(output(group)?);
+                }
+            }
+            let ready: Vec<&Array> = outputs.iter().flatten().collect();
+            if !ready.is_empty() {
+                mlx_rt::async_eval(&ready)?;
+            }
+            bringing.wait()?;
         }
+        for (group, output_of) in groups.iter().zip(&mut outputs) {
+            if output_of.is_none() {
+                *output_of = Some(output(group)?);
+            }
+        }
+        let mut outputs: Vec<Array> = outputs.into_iter().flatten().collect();
         let outputs = match outputs.len() {
             1 => outputs.remove(0),
             _ => concatenate(&outputs.iter().collect::<Vec<_>>(), 0)?,

@@ -164,6 +164,61 @@ fn the_share_of_experts_in_the_file_cache_chooses_the_path() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+use std::ffi::c_void;
+
+extern "C" {
+    fn mmap(addr: *mut c_void, len: usize, prot: i32, flags: i32, fd: i32, offset: i64) -> *mut c_void;
+    fn munmap(addr: *mut c_void, len: usize) -> i32;
+    fn msync(addr: *mut c_void, len: usize, flags: i32) -> i32;
+}
+
+/// Asks the system to give up its copy of the experts' files under `dir`. It may keep some.
+fn experts_given_up(dir: &Path) {
+    use std::os::fd::AsRawFd;
+    for entry in std::fs::read_dir(dir.join("experts")).unwrap() {
+        let file = std::fs::File::open(entry.unwrap().path()).unwrap();
+        file.sync_all().unwrap();
+        let len = file.metadata().unwrap().len() as usize;
+        // PROT_READ, MAP_SHARED; MS_INVALIDATE
+        let base = unsafe { mmap(std::ptr::null_mut(), len, 1, 1, file.as_raw_fd(), 0) };
+        assert_ne!(base as isize, -1);
+        unsafe { msync(base, len, 2) };
+        unsafe { munmap(base, len) };
+    }
+}
+
+/// What is done about the experts that are not in the file cache changes no value: read before
+/// they are computed, by merged requests on threads, with those in the cache computed
+/// meanwhile, each path gives its scores bit for bit.
+#[test]
+fn reading_the_experts_ahead_changes_no_value() {
+    let dir = common::write("slots-reading", Dtype::Bfloat16, Names::Vlm { separate: true });
+    for held in [Held::Rows, Held::Slots, Held::From, Held::Copies] {
+        let mut asked = 0;
+        for (threads, overlap) in [(1, false), (3, false), (3, true)] {
+            let plain = in_files(&dir, held).unwrap();
+            let set = |config: &mut Config| {
+                let reading = &mut config.experts_reading;
+                (reading.count, reading.ahead, reading.merged, reading.threads) = (true, true, threads > 1, threads);
+                config.experts_overlap = overlap;
+            };
+            let reads = in_files_with(&dir, held, set).unwrap();
+            for (length, piece) in [(5, 5), (33, 7), (64, 64), (64, 3)] {
+                let prompt = common::prompt(length, length as u32);
+                let (tokens, scores) = Alone::greedy(&plain, &prompt, piece, 8).unwrap();
+                experts_given_up(&dir);
+                let (got, theirs) = Alone::greedy(&reads, &prompt, piece, 8).unwrap();
+                let at = format!("{held:?}, {threads} threads, overlap {overlap}, {length} in pieces of {piece}");
+                assert_eq!((got, bits(&theirs)), (tokens, bits(&scores)), "{at}");
+            }
+            assert_eq!(used(&reads), used(&plain), "{held:?}: the same experts taken and let go");
+            asked += reads.experts_pool.as_ref().unwrap().reads().checked;
+        }
+        assert!(asked > 0, "{held:?}: experts were looked up");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A step with proposed tokens picks more experts than a layer keeps, keeps a state after each
 /// token, and is followed by steps of one token: the scores and the states are those of the
 /// experts in memory.
