@@ -12,6 +12,7 @@ use common::{Alone, Names};
 use mlx_rt::serve::{Batcher, BatcherOptions, ModelProposer, PromptLookup, Request, Speculation};
 use mlx_rt::{weights_fingerprint, Array, Dtype, MappedUse, Parameters, Result, StoredArrays, Worker};
 use mlx_rt_models::qwen4::config::Config;
+use mlx_rt_models::qwen4::mapped::SLOTS_FROM;
 use mlx_rt_models::qwen4::model::Model;
 use mlx_rt_models::qwen4::served::Served;
 use mlx_rt_models::qwen4::{ExpertFiles, TableOptions};
@@ -44,9 +45,12 @@ fn in_files(dir: &Path, held: Held) -> Result<Model> {
     let mut config = Config::from_json(&config)?;
     config.experts_slots = held != Held::Rows;
     config.experts_slots_copied = held == Held::Copies;
-    if held == Held::From {
-        config.experts_slots_from = FROM as i32;
-    }
+    config.experts_slots_from = match held {
+        Held::From => FROM as i32,
+        // left to the model, which gives every pass the slots where every expert has one
+        Held::Whole => 0,
+        _ => 1,
+    };
     let stored = StoredArrays::from_dir(dir)?;
     // an expert's nine arrays are a page each here: three experts a layer of four layers
     let record = 9 * mlx_rt::page_size() as u64;
@@ -405,8 +409,9 @@ fn real_experts_in_slots_for_prompts() {
     for gigabytes in [1.35, 4.0] {
         // (slots for prompts, one expert after the other throughout): how far each is at worst
         let mut worst = [0.0f32; 2];
-        for (which, from) in [(0, 16), (1, 0)] {
-            let files = real_in_files_from(&dir, gigabytes, from > 0, false, false, from.max(1)).unwrap();
+        // the slots from as many tokens as the model chooses under a limit
+        for (which, from) in [(0, SLOTS_FROM), (1, 0)] {
+            let files = real_in_files_from(&dir, gigabytes, from > 0, false, false, 0).unwrap();
             for (i, (prompt, (scores, tokens))) in prompts.iter().zip(&expected).enumerate() {
                 let (got, _) = real_pass(&files, prompt, Some(tokens));
                 let apart = got.iter().zip(scores).map(|(a, b)| far(a, b)).fold(0.0, f32::max);

@@ -36,7 +36,9 @@
 //! others to the experts read one after the other. The limit is then that of the experts read
 //! one after the other, as without slots; the slots keep nothing between passes, and what a
 //! pass has in them, one layer's picked experts at a time, is in use on top of the limit until
-//! the next layer's are placed, or the next pass of few tokens begins.
+//! the next layer's are placed, or the next pass of few tokens begins. Left at 0, it is
+//! [`SLOTS_FROM`] tokens under a limit, and every pass where the limit leaves every expert a
+//! slot of its own.
 use std::path::PathBuf;
 
 use mlx_rt::moe::SwitchLinear;
@@ -48,6 +50,11 @@ use mlx_rt::{
 use super::config::Config;
 use super::hyper::{fused, Fused};
 use super::moe_kernel;
+
+/// From how many tokens a pass takes the slots when [`Config::experts_slots_from`] leaves the
+/// choice and the limit does not hold every expert: below it, a pass picks so few experts that
+/// computing them one after the other is faster than stacking them.
+pub const SLOTS_FROM: i32 = 32;
 
 /// Where the experts' files are, and how much of them stays in use.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -65,13 +72,14 @@ pub struct ExpertFiles {
     /// layer is computed), the rest of the model, and what MLX keeps of buffers it has freed
     /// ([`mlx_rt::memory`]).
     ///
-    /// With [`Config::experts_slots`] every layer has the same share of the limit, and no
-    /// fewer slots than a token picks experts. With no limit, or one that every expert fits in,
-    /// every expert has a slot of its own and nothing is asked of the host: the experts are
-    /// computed as those in memory are, from the pages of the files. With
-    /// [`Config::experts_slots_from`] above 1 the limit is for the experts read one after the
-    /// other, and a layer's slots hold what a pass picks only while it is computed: at most a
-    /// layer's experts on top of the limit.
+    /// With [`Config::experts_slots`] and no limit, or one that every expert fits in, every
+    /// expert has a slot of its own and nothing is asked of the host: the experts are computed
+    /// as those in memory are, from the pages of the files. Under a limit the slots are for the
+    /// passes of [`Config::experts_slots_from`] tokens or more ([`SLOTS_FROM`] unless it is
+    /// set): the limit is for the experts read one after the other, and a layer's slots hold
+    /// what a pass picks only while it is computed, at most a layer's experts on top of the
+    /// limit. With [`Config::experts_slots_from`] 1 every pass has the slots: every layer has
+    /// the same share of the limit, and no fewer slots than a token picks experts.
     ///
     /// The pages of experts in use are kept in memory by the system for as long as they are in
     /// use (wired), without counting as memory of the process: the limit is what bounds them,
@@ -130,12 +138,18 @@ impl<'a> MappedSource<'a> {
         if rows.rows() != experts as usize || rows.names() != arrays {
             return Err(Error::new(format!("{} is not of this checkpoint's layer {layer}", file.display())));
         }
-        let slots_from = config.experts_slots_from.max(1);
+        // a layer's share of the limit, in experts
+        let share = self.files.limit / config.layers.max(1) as u64 / rows.row_bytes().max(1) as u64;
+        let slots_from = match config.experts_slots_from {
+            from if from >= 1 => from,
+            // every expert has a slot of its own: nothing is gained by reading any one by one
+            _ if share >= rows.rows() as u64 => 1,
+            _ => SLOTS_FROM,
+        };
         let slots = match config.experts_slots {
             true => {
                 // a layer's share of the limit, and no fewer than one token's experts; nothing
                 // where the passes of few tokens have the limit for experts read one by one
-                let share = self.files.limit / config.layers.max(1) as u64 / rows.row_bytes().max(1) as u64;
                 let keep = match slots_from > 1 {
                     true => 0,
                     false => (share as usize).max(config.experts_per_token as usize),

@@ -6,7 +6,7 @@
 //!       [--steps 64] [--rows 1] [--same] [--mtp] [--draft <directory> [--guesses 7] [--draft-bits 8]]
 //!       [--profile [--detail] | --prefix | --shared] [--restore] [--sorted-from 8]
 //!       [--table-cache-rows 2097152] [--table-records <file>] [--write-table-records <file>]
-//!       [--read-ahead] [--experts-dir <directory> [--experts-gb 4] [--experts-slots | --experts-slots-copied]
+//!       [--read-ahead] [--experts-dir <directory> [--experts-gb <GB>] [--experts-slots | --experts-slots-copied]
 //!       [--experts-slots-from <tokens>]] [--again 0] [--trace]
 //! ```
 //!
@@ -49,12 +49,16 @@
 //!
 //! `--experts-dir <directory>` leaves the experts in files of that directory, written there if they
 //! are missing, and reads them where they lie ([`mlx_rt_models::qwen4::mapped`]), at most
-//! `--experts-gb` of them mapped at once. With `--experts-slots` the picked experts are put in the
-//! slots of stacks and computed as experts in memory are, a layer keeping its share of
-//! `--experts-gb` in slots; `--experts-slots-copied` makes a slot a copy in memory of the process
-//! in place of the file's pages. `--experts-slots-from n` gives the slots to the passes of `n`
-//! tokens or more (the pieces of a prompt) and leaves the steps of fewer to the experts read one
-//! after the other, which then have all of `--experts-gb`. `--again n` reads the prompt once more
+//! `--experts-gb` of them mapped at once. Without `--experts-gb` there is no limit: every expert
+//! stays mapped once it was used, and the experts end up taking as much memory as they do in
+//! memory, as pages of the files that the system keeps for as long as they are mapped and does
+//! not count as memory of the process. With `--experts-slots` the picked experts are put in the
+//! slots of stacks and computed as experts in memory are; `--experts-slots-copied` makes a slot a
+//! copy in memory of the process in place of the file's pages. Under a limit the slots are for
+//! the passes of 32 tokens or more (the pieces of a prompt), and the steps of fewer are left to
+//! the experts read one after the other, which have all of `--experts-gb`; without a limit every
+//! pass has the slots. `--experts-slots-from n` sets that number of tokens: 1 gives every pass the
+//! slots under a limit too, a layer keeping its share of `--experts-gb` in them. `--again n` reads the prompt once more
 //! after the steps and takes the steps again, `n` times, each timed. `--trace` prints every decode step's token, its logit and how far
 //! the next token's is below it, to compare two runs.
 //!
@@ -379,7 +383,8 @@ fn main() -> Result<()> {
     // of them in use
     let experts = value("--experts-dir").map(|dir| mlx_rt_models::qwen4::ExpertFiles {
         dir: PathBuf::from(dir),
-        limit: (value("--experts-gb").map_or(4.0, |gb| gb.parse::<f64>().expect("a number of GB"))
+        // no limit unless one is given: the product is infinite then, and `u64::MAX` as an integer
+        limit: (value("--experts-gb").map_or(f64::INFINITY, |gb| gb.parse::<f64>().expect("a number of GB"))
             * (1u64 << 30) as f64) as u64,
     });
     let trace = args.iter().any(|arg| arg == "--trace");
