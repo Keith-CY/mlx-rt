@@ -311,6 +311,10 @@ impl MappedStacks {
 
     /// The picked experts' outputs summed by their weights, `[tokens, hidden]`: `x` is
     /// `[tokens, hidden]`, `experts` and `weights` `[tokens, k]`.
+    ///
+    /// `behind` is work of the layer that needs no picks. It is sent to the device behind the
+    /// picks, and computed while the picks are read here and the products are built.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn forward(
         &self,
         x: &Array,
@@ -319,10 +323,15 @@ impl MappedStacks {
         fused_ops: &Fused,
         kernel: bool,
         dtype: Dtype,
+        behind: &Array,
     ) -> Result<Array> {
         let [tokens, k] = experts.shape()[..] else { return Err(Error::new("the picked experts are [tokens, k]")) };
         let hidden = x.shape()[1];
-        let picks: Vec<u32> = experts.astype(Dtype::Uint32)?.reshape(&[-1])?.to_vec()?;
+        let picked = experts.astype(Dtype::Uint32)?.reshape(&[-1])?;
+        // the picks first and alone, so that they are there as early as they can be
+        mlx_rt::async_eval(&[&picked])?;
+        mlx_rt::async_eval(&[behind])?;
+        let picks: Vec<u32> = picked.to_vec()?;
         // the pairs in the order of their experts, and where each pair is in that order
         let mut order: Vec<u32> = (0..picks.len() as u32).collect();
         order.sort_by_key(|&pair| picks[pair as usize]);
