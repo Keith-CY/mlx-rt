@@ -127,6 +127,11 @@ pub struct Options {
     /// [`Config::experts_slots_from`] left to choose). The same values bit for bit; reading
     /// prompts is faster. Off by default.
     pub experts_slots: bool,
+    /// With the experts in files: what is done about the experts that are not in the system's
+    /// file cache when a pass picks them ([`Config::experts_reading`]). None, the default,
+    /// leaves the configuration's: they are read into the cache before they are computed.
+    /// `Some(MappedReading::default())` leaves them to their page faults.
+    pub experts_reading: Option<mlx_rt::MappedReading>,
 }
 
 impl Options {
@@ -177,6 +182,13 @@ impl Options {
         self
     }
 
+    /// With the experts in files that are not in the file cache read as `reading` says, or as
+    /// the configuration has them read.
+    pub fn experts_reading(mut self, reading: Option<mlx_rt::MappedReading>) -> Options {
+        self.experts_reading = reading;
+        self
+    }
+
     /// With the n-gram table read as `table` says.
     pub fn table(mut self, table: TableOptions) -> Options {
         self.table = table;
@@ -203,6 +215,9 @@ pub fn load_with(checkpoint: Checkpoint, options: &LoadOptions, qwen4: &Options)
     };
     let mut config = Config::from_json(&config)?;
     config.experts_slots = qwen4.experts_slots;
+    if let Some(reading) = qwen4.experts_reading {
+        config.experts_reading = reading;
+    }
     let mut model = Model::load_mapped(&config, &params, &stored, qwen4.mtp, &qwen4.table, qwen4.experts.as_ref())?;
     params.finish()?;
     model.eval()?;

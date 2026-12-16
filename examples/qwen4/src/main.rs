@@ -7,7 +7,7 @@
 //!       [--profile [--detail] | --prefix | --shared] [--restore] [--sorted-from 8]
 //!       [--table-cache-rows 2097152] [--table-records <file>] [--write-table-records <file>]
 //!       [--read-ahead] [--experts-dir <directory> [--experts-gb <GB>] [--experts-slots | --experts-slots-copied]
-//!       [--experts-slots-from <tokens>] [--experts-count] [--experts-read-ahead]
+//!       [--experts-slots-from <tokens>] [--experts-count] [--experts-read-none | --experts-read-ahead]
 //!       [--experts-read-threads <n> [--experts-read-unmerged]] [--experts-read-with read|advise|willneed]
 //!       [--experts-read-bench <layers>] [--experts-slots-cached <share>] [--experts-overlap]
 //!       [--experts-ahead <probability> [--experts-ahead-ms 50]]]
@@ -64,9 +64,11 @@
 //! pass has the slots. `--experts-slots-from n` sets that number of tokens: 1 gives every pass the
 //! slots under a limit too, a layer keeping its share of `--experts-gb` in them.
 //! `--experts-count` has every expert taken into use looked up in the system's file cache, and
-//! prints how many were there and how many pages the others lacked. `--experts-read-ahead` has
-//! those that lack pages read into the file cache before they are computed, a request an expert,
-//! in place of by the page faults of the computation. `--experts-read-threads n` has them read by
+//! prints how many were there and how many pages the others lacked. Those that lack pages are
+//! read into the file cache before they are computed, the experts that follow each other in a
+//! file together, by `fcntl(F_RDADVISE)`; `--experts-read-none` leaves them to the page faults of
+//! the computation, and `--experts-read-ahead` has them read a request an expert, into memory
+//! that is dropped. `--experts-read-threads n` has them read by
 //! requests that take the experts that follow each other in a file together, on `n` threads
 //! (`--experts-read-unmerged`: a request an expert all the same), and
 //! `--experts-read-with read|advise|willneed` says how the pages are asked for. With
@@ -79,7 +81,9 @@
 //! `--experts-ahead p` has every layer ask for the experts the layer after it is likely to pick,
 //! with a probability of `p` or more, to be read into the file cache while its own are computed:
 //! all of the layer's for a pass of many tokens, those it picked last time for a pass of few (for
-//! `p` up to 0.37); what no thread got to within `--experts-ahead-ms` (50) is dropped. `--again n` reads the prompt once more
+//! `p` up to 0.37); what no thread got to within `--experts-ahead-ms` (50) is dropped, and what
+//! was read for experts that were then used, or not, is printed with the pool's counts.
+//! `--again n` reads the prompt once more
 //! after the steps and takes the steps again, `n` times, each timed. `--trace` prints every decode step's token, its logit and how far
 //! the next token's is below it, to compare two runs.
 //!
@@ -557,10 +561,17 @@ fn main() -> Result<()> {
         config.experts_slots = true;
         config.experts_slots_from = from.parse().expect("a number of tokens");
     }
-    // `--experts-count`: the experts taken into use are looked up in the system's file cache
+    // the experts that are not in the system's file cache are read into it before they are
+    // computed, as the configuration has it; `--experts-read-none`: left to their page faults;
+    // `--experts-read-ahead`: read by a request an expert, into memory that is dropped
+    if args.iter().any(|arg| arg == "--experts-read-none") {
+        config.experts_reading = mlx_rt::MappedReading::default();
+    }
+    if args.iter().any(|arg| arg == "--experts-read-ahead") {
+        config.experts_reading = mlx_rt::MappedReading { ahead: true, ..Default::default() };
+    }
+    // `--experts-count`: the experts taken into use are looked up in the file cache and counted
     config.experts_reading.count = args.iter().any(|arg| arg == "--experts-count");
-    // `--experts-read-ahead`: those that are not there are read into it before they are computed
-    config.experts_reading.ahead = args.iter().any(|arg| arg == "--experts-read-ahead");
     // `--experts-read-threads n`: by requests that take neighbouring experts together, on `n`
     // threads; `--experts-read-unmerged` leaves a request an expert
     if let Some(threads) = value("--experts-read-threads") {
@@ -779,11 +790,12 @@ fn main() -> Result<()> {
     times.sort_by(f64::total_cmp);
     if let Some(median) = times.get(times.len() / 2) {
         println!(
-            "decode: median step {:.2} ms ({:.1} steps/s) of {rows} tokens, fastest {:.2} ms, slowest {:.2} ms",
+            "decode: median step {:.2} ms ({:.1} steps/s) of {rows} tokens, fastest {:.2} ms, slowest {:.2} ms, 19 in 20 within {:.2} ms",
             1e3 * median,
             1.0 / median,
             1e3 * times[0],
-            1e3 * times[times.len() - 1]
+            1e3 * times[times.len() - 1],
+            1e3 * times[(times.len() * 95 / 100).min(times.len() - 1)]
         );
     }
     if trace {

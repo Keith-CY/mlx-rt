@@ -424,6 +424,39 @@ fn rows_asked_for_ahead_are_read_and_change_nothing() {
     slots_hold(&slots, &arrays, &[1, 2, 5, 7], "rows asked for ahead, in slots");
 }
 
+/// What was read ahead for rows counts as used once the rows are taken into use, each once,
+/// and what was read for rows nothing takes stays apart.
+#[test]
+fn rows_read_ahead_are_counted_when_they_are_used() {
+    use std::time::{Duration, Instant};
+    let (_scratch, _arrays, file) = packed_whole_pages("ahead-used", 12);
+    let pool = MappedPool::new(u64::MAX);
+    let rows = pool.open(&file).unwrap();
+    pool.set_reading(MappedReading { count: true, ..Default::default() });
+    given_up(&file);
+    let asked = [0u32, 1, 2, 7];
+    let lacking = (asked.len() - rows.cached(&asked).unwrap()) as u64;
+    rows.ahead(&asked, Duration::from_secs(30)).unwrap();
+    let at = Instant::now();
+    while rows.cached(&asked).unwrap() < 4 && at.elapsed() < Duration::from_secs(20) {
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    // the last row's count follows its pages
+    std::thread::sleep(Duration::from_millis(50));
+    let read = pool.reads();
+    assert_eq!((read.ahead, read.ahead_read), (4, lacking), "{read:?}");
+    assert_eq!((read.ahead_used, read.ahead_used_bytes), (0, 0), "{read:?}");
+    // one row alone, two with a row that was not asked for; the fourth is never taken
+    rows.row(1).unwrap();
+    rows.bring(&[0, 2, 5]).unwrap();
+    rows.row(0).unwrap();
+    rows.row(1).unwrap();
+    let used = pool.reads();
+    assert!(used.ahead_used <= 3 && used.ahead_used + 1 >= lacking, "{used:?}");
+    assert!(used.ahead_used_bytes <= used.ahead_bytes, "{used:?}");
+    assert_eq!(used.ahead_used_bytes == used.ahead_bytes, lacking == used.ahead_used, "{used:?}");
+}
+
 /// Rows begun to be read are in the file cache once they were waited for, and the rows that
 /// lacked nothing are computed from in between.
 #[test]

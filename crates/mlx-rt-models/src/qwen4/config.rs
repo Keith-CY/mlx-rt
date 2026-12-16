@@ -100,8 +100,14 @@ pub struct Config {
     /// [`super::mapped::SLOTS_FROM`] tokens where it does not. Not in `config.json`.
     pub experts_slots_from: i32,
     /// With the experts left in files: what is done about the experts that are not in the
-    /// system's file cache when a pass picks them ([`mlx_rt::MappedReading`]). The values
-    /// computed are the same whatever is set. Not in `config.json`.
+    /// system's file cache when a pass picks them ([`mlx_rt::MappedReading`]). By default
+    /// they are looked up and those that lack pages are read into the cache before they are
+    /// computed, the neighbours in a file together ([`mlx_rt::MappedReading::read_ahead`]):
+    /// on an Apple M6 the prompt a process reads first, its experts' files not in the cache,
+    /// is read 1.4 to 4 times as fast as by the page faults of the computation, and one whose
+    /// experts are all there within 2 % as fast. `MappedReading::default()` leaves the experts
+    /// to their page faults. The values computed are the same whatever is set. Not in
+    /// `config.json`.
     pub experts_reading: mlx_rt::MappedReading,
     /// With [`Config::experts_slots`] under a limit: the share of the experts a pass picks,
     /// from 0 to 1, that must be in the system's file cache for the pass to take the slots; a
@@ -248,7 +254,7 @@ impl Config {
             experts_slots: false,
             experts_slots_copied: false,
             experts_slots_from: 0,
-            experts_reading: mlx_rt::MappedReading::default(),
+            experts_reading: mlx_rt::MappedReading::read_ahead(),
             experts_slots_cached: 0.0,
             experts_overlap: false,
             experts_ahead: 0.0,

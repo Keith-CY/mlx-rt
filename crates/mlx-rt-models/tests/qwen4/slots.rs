@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use common::{Alone, Names};
 use mlx_rt::serve::{Batcher, BatcherOptions, ModelProposer, PromptLookup, Request, Speculation};
-use mlx_rt::{weights_fingerprint, Array, Dtype, MappedUse, Parameters, Result, StoredArrays, Worker};
+use mlx_rt::{weights_fingerprint, Array, Dtype, MappedReading, MappedUse, Parameters, Result, StoredArrays, Worker};
 use mlx_rt_models::qwen4::config::Config;
 use mlx_rt_models::qwen4::mapped::SLOTS_FROM;
 use mlx_rt_models::qwen4::model::Model;
@@ -200,17 +200,31 @@ fn reading_the_experts_ahead_changes_no_value() {
     let dir = common::write("slots-reading", Dtype::Bfloat16, Names::Vlm { separate: true });
     for held in [Held::Rows, Held::Slots, Held::From, Held::Copies] {
         let mut asked = 0;
-        for (threads, overlap, ahead) in
-            [(1, false, 0.0), (3, false, 0.0), (3, true, 0.0), (3, true, 0.4), (1, false, 0.9)]
-        {
-            let plain = in_files(&dir, held).unwrap();
+        // 0 threads: read as the configuration has them read
+        for (threads, overlap, ahead) in [
+            (0, false, 0.0),
+            (1, false, 0.0),
+            (3, false, 0.0),
+            (3, true, 0.0),
+            (3, true, 0.4),
+            (1, false, 0.9),
+            (0, false, 0.9),
+        ] {
+            // left to their page faults
+            let plain = in_files_with(&dir, held, |config| config.experts_reading = MappedReading::default()).unwrap();
             let set = |config: &mut Config| {
-                let reading = &mut config.experts_reading;
-                (reading.count, reading.ahead, reading.merged, reading.threads) = (true, true, threads > 1, threads);
+                if threads > 0 {
+                    config.experts_reading =
+                        MappedReading { count: true, ahead: true, merged: threads > 1, threads, ..Default::default() };
+                }
                 config.experts_overlap = overlap;
                 config.experts_ahead = ahead;
             };
             let reads = in_files_with(&dir, held, set).unwrap();
+            if threads == 0 {
+                let reading = reads.experts_pool.as_ref().unwrap().reading();
+                assert_eq!(reading, MappedReading::read_ahead(), "read ahead unless told otherwise");
+            }
             for (length, piece) in [(5, 5), (33, 7), (64, 64), (64, 3)] {
                 let prompt = common::prompt(length, length as u32);
                 let (tokens, scores) = Alone::greedy(&plain, &prompt, piece, 8).unwrap();
@@ -452,14 +466,22 @@ fn real_experts_read_ahead_bit_for_bit() {
     for gigabytes in [1.35, 4.0] {
         for slots in [false, true] {
             let expected: Vec<(Vec<Vec<u32>>, Vec<u32>)> = {
-                let plain = load(gigabytes, slots, &|_| ());
+                // left to their page faults
+                let plain = load(gigabytes, slots, &|config| config.experts_reading = MappedReading::default());
                 prompts.iter().map(|prompt| real_pass(&plain, prompt, None)).collect()
             };
-            for (threads, overlap, ahead) in [(1, false, 0.0), (4, true, 0.4), (4, false, 0.9)] {
+            // 0 threads: read as the configuration has them read
+            for (threads, overlap, ahead) in [(0, false, 0.0), (1, false, 0.0), (4, true, 0.4), (4, false, 0.9)] {
                 let reads = load(gigabytes, slots, &|config| {
-                    let reading = &mut config.experts_reading;
-                    (reading.count, reading.ahead, reading.merged, reading.threads) =
-                        (true, true, threads > 1, threads);
+                    if threads > 0 {
+                        config.experts_reading = MappedReading {
+                            count: true,
+                            ahead: true,
+                            merged: threads > 1,
+                            threads,
+                            ..Default::default()
+                        };
+                    }
                     config.experts_overlap = overlap;
                     config.experts_ahead = ahead;
                 });

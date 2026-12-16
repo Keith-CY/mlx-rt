@@ -133,6 +133,8 @@ struct Table {
     brought: Vec<bool>,
     /// When each row was last found in the file cache or read into it ([`reads::Recent`])
     seen: Arc<[AtomicU32]>,
+    /// The bytes read for each row ahead of its use that nothing has used yet
+    fetched: Arc<[AtomicU32]>,
 }
 
 impl Table {
@@ -143,7 +145,8 @@ impl Table {
     /// [`Table::records`] for rows being taken into use, on the clock that began at `epoch`:
     /// those found in the file cache a moment ago are not looked up again.
     fn records_at(&self, epoch: std::time::Instant) -> Records<'_> {
-        Records { recent: Some(reads::Recent { seen: &self.seen, now: reads::clock(epoch) }), ..self.records() }
+        let recent = reads::Recent { seen: &self.seen, now: reads::clock(epoch), fetched: &self.fetched };
+        Records { recent: Some(recent), ..self.records() }
     }
 }
 
@@ -186,6 +189,9 @@ struct Shared {
     ahead_bytes: AtomicU64,
     late: AtomicU64,
     recent: AtomicU64,
+    ahead_read: AtomicU64,
+    ahead_used: AtomicU64,
+    ahead_used_bytes: AtomicU64,
 }
 
 /// Whether the pool's counts are printed now and then (`MLX_RT_MAPPED_LOG` is set).
@@ -270,6 +276,9 @@ impl MappedWatch {
             ahead_bytes: count(&s.ahead_bytes),
             late: count(&s.late),
             recent: count(&s.recent),
+            ahead_read: count(&s.ahead_read),
+            ahead_used: count(&s.ahead_used),
+            ahead_used_bytes: count(&s.ahead_used_bytes),
         }
     }
 }
@@ -368,7 +377,8 @@ impl MappedPool {
         let live = (0..rows).map(|_| None).collect();
         let (file, brought) = (Arc::new(file), vec![false; rows]);
         let seen = (0..rows).map(|_| AtomicU32::new(0)).collect();
-        state.tables.push(Table { file, first, record: at, rows, pieces, live, brought, seen });
+        let fetched = (0..rows).map(|_| AtomicU32::new(0)).collect();
+        state.tables.push(Table { file, first, record: at, rows, pieces, live, brought, seen, fetched });
         Ok(MappedRows { pool: self.clone(), table: state.tables.len() - 1 })
     }
 

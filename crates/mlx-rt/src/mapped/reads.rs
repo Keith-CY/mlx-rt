@@ -49,7 +49,8 @@ pub enum MappedReadWith {
 }
 
 /// What a pool does about the rows that are not in the system's file cache when they are asked
-/// for ([`super::MappedPool::set_reading`]). Nothing by default.
+/// for ([`super::MappedPool::set_reading`]). Nothing by default;
+/// [`MappedReading::read_ahead`] is what a pool of rows read from a disk is best given.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MappedReading {
     /// Whether the rows taken into use are looked up in the file cache and counted
@@ -76,6 +77,14 @@ pub struct MappedReading {
 }
 
 impl MappedReading {
+    /// Rows that lack pages in the file cache read into it before they are computed, the
+    /// neighbours together, by `fcntl(F_RDADVISE)` on the thread that asks: on an Apple M6 the
+    /// fastest way measured of bringing rows in from the disk, a thread as fast as four, and
+    /// within 2 % of doing nothing where every row is in the cache already.
+    pub const fn read_ahead() -> MappedReading {
+        MappedReading { count: false, ahead: true, merged: true, threads: 0, with: MappedReadWith::Advise }
+    }
+
     /// Whether rows are looked up in the file cache at all.
     pub(super) fn looks(&self) -> bool {
         self.count || self.ahead
@@ -109,6 +118,14 @@ pub struct MappedReads {
     /// The rows taken into use that were not looked up, having been found in the file cache
     /// or read into it within the second before
     pub recent: u64,
+    /// Of the rows asked for ahead, those that lacked pages and had them read; of those, the
+    /// rows taken into use since, and the bytes that had been read for them. The rest of
+    /// [`MappedReads::ahead_bytes`] was read for rows nothing has used, or used before the
+    /// read was done. Counted where rows taken into use are looked up
+    /// ([`MappedReading::count`], [`MappedReading::ahead`]).
+    pub ahead_read: u64,
+    pub ahead_used: u64,
+    pub ahead_used_bytes: u64,
 }
 
 /// Bytes of a file, from a page boundary on, mapped for questions about the file cache and
@@ -186,9 +203,26 @@ pub(super) struct Records<'a> {
 pub(super) struct Recent<'a> {
     pub seen: &'a Arc<[AtomicU32]>,
     pub now: u32,
+    /// Of each row, the bytes read for it ahead of its use that nothing has used yet
+    pub fetched: &'a Arc<[AtomicU32]>,
 }
 
 impl Recent<'_> {
+    /// Counts those of `rows`, being taken into use, that were read ahead of this.
+    fn used(&self, rows: &[usize], shared: &Shared) {
+        for &row in rows {
+            // most rows were not: nothing is written for them
+            if self.fetched[row].load(Ordering::Relaxed) == 0 {
+                continue;
+            }
+            let bytes = self.fetched[row].swap(0, Ordering::Relaxed);
+            if bytes > 0 {
+                shared.ahead_used.fetch_add(1, Ordering::Relaxed);
+                shared.ahead_used_bytes.fetch_add(bytes as u64, Ordering::Relaxed);
+            }
+        }
+    }
+
     /// Whether `row` was found in the file cache, or read into it, a moment ago.
     fn has(&self, row: usize) -> bool {
         let seen = self.seen[row].load(Ordering::Relaxed);
@@ -381,6 +415,8 @@ struct Ahead {
     /// When each row of the file was last found in the file cache, on the clock from `epoch`
     seen: Arc<[AtomicU32]>,
     epoch: Instant,
+    /// Of each row of the file, the bytes read ahead that nothing has used yet
+    fetched: Arc<[AtomicU32]>,
 }
 
 impl Ahead {
@@ -402,17 +438,22 @@ impl Ahead {
             if !(span.has(at)? && span.has(at + self.record - 1)?) {
                 span.missing(at, self.record, &mut stretches)?;
             }
+            let mut read = 0;
             for (mut offset, mut bytes) in stretches {
                 while bytes > 0 {
                     let len = bytes.min(REQUEST);
                     let (file, with) = (self.file.clone(), MappedReadWith::Read);
                     perform(&Request { file, offset, len, with, into: 0 })?;
                     self.shared.ahead_bytes.fetch_add(len as u64, Ordering::Relaxed);
+                    read += len;
                     offset += len as u64;
                     bytes -= len;
                 }
             }
-            Recent { seen: &self.seen, now: clock(self.epoch) }.saw(self.low + i);
+            if read > 0 && self.fetched[self.low + i].fetch_add(read as u32, Ordering::Relaxed) == 0 {
+                self.shared.ahead_read.fetch_add(1, Ordering::Relaxed);
+            }
+            Recent { seen: &self.seen, now: clock(self.epoch), fetched: &self.fetched }.saw(self.low + i);
         }
         Ok(())
     }
@@ -539,6 +580,7 @@ pub(super) fn ahead(
             shared: shared.clone(),
             seen: recent.seen.clone(),
             epoch,
+            fetched: recent.fetched.clone(),
         });
         start = end;
     }
@@ -568,6 +610,9 @@ pub(super) fn bring(
     readers: &OnceCell<Readers>,
     later: bool,
 ) -> io::Result<(Looked, Option<Arc<Batch>>)> {
+    if let Some(recent) = records.recent {
+        recent.used(rows, shared);
+    }
     let looked = look(records, rows, shared)?;
     let mut begun = None;
     if reading.ahead && !looked.stretches.is_empty() {
