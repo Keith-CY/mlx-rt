@@ -324,6 +324,22 @@ fn rows_taken_into_use_are_looked_up_in_the_file_cache() {
     assert_eq!(rows.cached(&[9, 10, 11]).unwrap(), 3, "rows computed are in the cache");
 }
 
+/// A row found in the file cache is not looked up again at once.
+#[test]
+fn a_row_found_in_the_file_cache_is_not_looked_up_again_at_once() {
+    let (_scratch, _arrays, file) = packed_whole_pages("recent", 4);
+    // every row is let go when the next is taken
+    let pool = MappedPool::new(0);
+    let rows = pool.open(&file).unwrap();
+    pool.set_reading(MappedReading { count: true, ..Default::default() });
+    std::fs::read(&file).unwrap();
+    for row in [0, 1, 0, 1, 2] {
+        rows.row(row).unwrap();
+    }
+    let reads = pool.reads();
+    assert_eq!((reads.checked, reads.cached, reads.recent), (3, 3, 2), "{reads:?}");
+}
+
 /// With `ahead`, the rows that lack pages in the file cache are read into it before they are
 /// used, one by one and in slots, and what is computed from them is what it was.
 #[test]

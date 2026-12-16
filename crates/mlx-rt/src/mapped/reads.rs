@@ -4,7 +4,7 @@
 //! A row that is mapped and not in the cache is read by the page faults of whatever touches it
 //! first, a few pages a fault. [`MappedReading`] says what a pool does about that; with nothing
 //! set it does nothing, and rows are read by their faults.
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::fs::File;
@@ -64,7 +64,8 @@ pub enum MappedReadWith {
 pub struct MappedReading {
     /// Whether the rows taken into use are looked up in the file cache and counted
     /// ([`MappedReads`]). A row is looked up by its first and last pages, and page by page
-    /// only where one of those is missing.
+    /// only where one of those is missing; one found there, or read, is not looked up again
+    /// within a second.
     pub count: bool,
     /// Whether a row taken into use that lacks pages in the file cache is read into it first,
     /// by requests of the row's missing stretches, in place of by the page faults of whatever
@@ -120,6 +121,9 @@ pub struct MappedReads {
     pub ahead: u64,
     pub ahead_bytes: u64,
     pub late: u64,
+    /// The rows taken into use that were not looked up, having been found in the file cache
+    /// or read into it within the second before
+    pub recent: u64,
 }
 
 /// The stretches of the `len` bytes at `offset` of `file`, both whole pages, that are not in
@@ -197,7 +201,22 @@ pub(super) struct Records<'a> {
     pub file: &'a Arc<File>,
     pub first: u64,
     pub record: usize,
+    /// When each row was last found in the file cache, to not look it up again at once
+    pub recent: Option<Recent<'a>>,
 }
+
+/// Of each row of a file, when it was last found in the file cache or read into it, and the
+/// time now: milliseconds on a clock of the pool's, 0 for never.
+#[derive(Clone, Copy)]
+pub(super) struct Recent<'a> {
+    pub seen: &'a RefCell<Vec<u32>>,
+    pub now: u32,
+}
+
+/// For how many milliseconds a row found in the file cache is not looked up again: the system
+/// does not give up within a second what was just used, and a prompt read in pieces takes the
+/// same rows into use piece after piece.
+const TRUSTED_MS: u32 = 1000;
 
 /// What [`look`] found.
 pub(super) struct Looked {
@@ -213,28 +232,37 @@ pub(super) fn look(records: Records<'_>, rows: &[usize], shared: &Shared) -> io:
     let mut sorted = rows.to_vec();
     sorted.sort_unstable();
     sorted.dedup();
-    let Records { file, first, record } = records;
+    let Records { file, first, record, recent } = records;
     let mut looked = Looked { rows: Vec::new(), stretches: Vec::new() };
-    let mut start = 0;
-    while start < sorted.len() {
-        // a run of neighbouring rows is one question
-        let mut end = start + 1;
-        while end < sorted.len() && sorted[end] == sorted[end - 1] + 1 {
-            end += 1;
+    // a row found there a moment ago is there
+    if let Some(Recent { seen, now }) = recent {
+        let seen = seen.borrow();
+        let asked = sorted.len();
+        sorted.retain(|&row| seen[row] == 0 || now.wrapping_sub(seen[row]) >= TRUSTED_MS);
+        shared.recent.fetch_add((asked - sorted.len()) as u64, Ordering::Relaxed);
+    }
+    let (Some(&low), Some(&high)) = (sorted.first(), sorted.last()) else { return Ok(looked) };
+    let span = Span::of(file, first + (low * record) as u64, (high - low + 1) * record)?;
+    for &row in &sorted {
+        // a row whose first and last pages are there is taken to have them all: the pages
+        // of a row are read together and last used together, and looking every one up
+        // costs as much as computing from the row
+        let at = (row - low) * record;
+        if span.has(at)? && span.has(at + record - 1)? {
+            continue;
         }
-        let span = Span::of(file, first + (sorted[start] * record) as u64, (end - start) * record)?;
-        for (i, &row) in sorted[start..end].iter().enumerate() {
-            // a row whose first and last pages are there is taken to have them all: the
-            // pages of a row are read together and last used together, and looking every
-            // one up costs as much as computing from the row
-            let at = i * record;
-            if span.has(at)? && span.has(at + record - 1)? {
-                continue;
+        looked.rows.push(row);
+        span.missing(at, record, &mut looked.stretches)?;
+    }
+    if let Some(Recent { seen, now }) = recent {
+        let mut seen = seen.borrow_mut();
+        let mut lacking = looked.rows.iter().peekable();
+        for &row in &sorted {
+            match lacking.peek() == Some(&&row) {
+                true => _ = lacking.next(),
+                false => seen[row] = now,
             }
-            looked.rows.push(row);
-            span.missing(at, record, &mut looked.stretches)?;
         }
-        start = end;
     }
     let pages: usize = looked.stretches.iter().map(|stretch| stretch.1.div_ceil(page_size())).sum();
     shared.checked.fetch_add(sorted.len() as u64, Ordering::Relaxed);
@@ -539,6 +567,11 @@ pub(super) fn bring(
             true => begun = Some(Readers::of(readers, reading.threads)?.submit(requests)),
             false => run(reading.threads, requests, readers)?,
         }
+        // read, or being read: there for a moment from now
+        if let Some(Recent { seen, now }) = records.recent {
+            let mut seen = seen.borrow_mut();
+            looked.rows.iter().for_each(|&row| seen[row] = now);
+        }
         shared.read_micros.fetch_add(at.elapsed().as_micros() as u64, Ordering::Relaxed);
     }
     Ok((looked, begun))
@@ -551,7 +584,7 @@ mod tests {
     #[test]
     fn requests_follow_the_rows_or_take_neighbours_together() {
         let file = Arc::new(File::open("/dev/null").unwrap());
-        let records = Records { file: &file, first: 100, record: 10 };
+        let records = Records { file: &file, first: 100, record: 10, recent: None };
         // rows 0 to 2 whole, and the second half of row 5
         let stretches = [(100, 30), (155, 5)];
         assert_eq!(requests(&stretches, records, false), [(100, 10), (110, 10), (120, 10), (155, 5)]);
@@ -559,7 +592,7 @@ mod tests {
         // from the middle of a row into the next
         assert_eq!(requests(&[(104, 9)], records, false), [(104, 6), (110, 3)]);
         // no request is longer than the most one reads
-        let records = Records { file: &file, first: 0, record: 3 * REQUEST };
+        let records = Records { file: &file, first: 0, record: 3 * REQUEST, recent: None };
         let long = [(0, 2 * REQUEST + 7)];
         let expected = [(0, REQUEST), (REQUEST as u64, REQUEST), (2 * REQUEST as u64, 7)];
         assert_eq!(requests(&long, records, true), expected);

@@ -135,11 +135,20 @@ struct Table {
     live: Vec<Option<(Rc<[Array]>, u64)>>,
     /// The rows [`MappedRows::bring`] looked up that have not been taken into use since
     brought: Vec<bool>,
+    /// When each row was last found in the file cache or read into it ([`reads::Recent`])
+    seen: RefCell<Vec<u32>>,
 }
 
 impl Table {
     fn records(&self) -> Records<'_> {
-        Records { file: &self.file, first: self.first as u64, record: self.record }
+        Records { file: &self.file, first: self.first as u64, record: self.record, recent: None }
+    }
+
+    /// [`Table::records`] for rows being taken into use, on the clock that began at `epoch`:
+    /// those found in the file cache a moment ago are not looked up again.
+    fn records_at(&self, epoch: std::time::Instant) -> Records<'_> {
+        let now = epoch.elapsed().as_millis() as u32 + 1;
+        Records { recent: Some(reads::Recent { seen: &self.seen, now }), ..self.records() }
     }
 
     fn uncached(&self) -> Result<&Arc<File>> {
@@ -189,6 +198,7 @@ struct Shared {
     ahead: AtomicU64,
     ahead_bytes: AtomicU64,
     late: AtomicU64,
+    recent: AtomicU64,
 }
 
 /// Whether the pool's counts are printed now and then (`MLX_RT_MAPPED_LOG` is set).
@@ -210,6 +220,8 @@ struct State {
     reading: MappedReading,
     /// The threads that read, once there was something for them to read
     readers: OnceCell<Readers>,
+    /// When the clock began by which rows were last found in the file cache
+    epoch: std::time::Instant,
 }
 
 /// What the tables of a pool have done: rows asked for, of those the rows that were not in use
@@ -270,6 +282,7 @@ impl MappedWatch {
             ahead: count(&s.ahead),
             ahead_bytes: count(&s.ahead_bytes),
             late: count(&s.late),
+            recent: count(&s.recent),
         }
     }
 }
@@ -287,6 +300,7 @@ impl MappedPool {
             slots: Vec::new(),
             reading: MappedReading::default(),
             readers: OnceCell::new(),
+            epoch: std::time::Instant::now(),
         };
         MappedPool { state: Rc::new(RefCell::new(state)), shared: Arc::default() }
     }
@@ -366,8 +380,8 @@ impl MappedPool {
         let mut state = self.state.borrow_mut();
         let live = (0..rows).map(|_| None).collect();
         let (file, brought) = (Arc::new(file), vec![false; rows]);
-        let (path, direct) = (path.to_path_buf(), OnceCell::new());
-        state.tables.push(Table { file, path, direct, first, record: at, rows, pieces, live, brought });
+        let (path, direct, seen) = (path.to_path_buf(), OnceCell::new(), RefCell::new(vec![0; rows]));
+        state.tables.push(Table { file, path, direct, first, record: at, rows, pieces, live, brought, seen });
         Ok(MappedRows { pool: self.clone(), table: state.tables.len() - 1 })
     }
 
@@ -443,7 +457,8 @@ impl MappedRows {
             // a row not looked up with others is looked up alone
             if state.reading.looks() && !std::mem::take(&mut table.brought[row]) {
                 let (reading, readers) = (&state.reading, &state.readers);
-                reads::bring(reading, table.records(), &[row], shared, readers, false).map_err(not_looked)?;
+                let records = table.records_at(state.epoch);
+                reads::bring(reading, records, &[row], shared, readers, false).map_err(not_looked)?;
             }
             let record = table.record;
             let offset = (table.first + row * record) as i64;
@@ -572,8 +587,9 @@ impl MappedRows {
             return Ok(bringing);
         }
         let (reading, shared) = (&state.reading, &self.pool.shared);
+        let records = table.records_at(state.epoch);
         let (looked, begun) =
-            reads::bring(reading, table.records(), &asked, shared, &state.readers, later).map_err(not_looked)?;
+            reads::bring(reading, records, &asked, shared, &state.readers, later).map_err(not_looked)?;
         bringing.missing = looked.rows.iter().map(|&row| row as u32).collect();
         bringing.begun = begun;
         Ok(bringing)
@@ -846,7 +862,7 @@ impl MappedSlots {
                 false => pool.reading.of_copies(),
             };
             if reading.looks() {
-                let records = table.records();
+                let records = table.records_at(pool.epoch);
                 reads::bring(&reading, records, &wanted, shared, &pool.readers, false).map_err(not_looked)?;
             }
             // with threads that read, the rows copied into slots are read side by side
