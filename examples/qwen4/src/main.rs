@@ -7,7 +7,7 @@
 //!       [--profile [--detail] | --prefix | --shared] [--restore] [--sorted-from 8]
 //!       [--table-cache-rows 2097152] [--table-records <file>] [--write-table-records <file>]
 //!       [--read-ahead] [--experts-dir <directory> [--experts-gb <GB>] [--experts-slots | --experts-slots-copied]
-//!       [--experts-slots-from <tokens>]] [--again 0] [--trace]
+//!       [--experts-slots-from <tokens>]] [--again 0] [--trace] [--no-warm]
 //! ```
 //!
 //! Without `--profile` every chunk and every step is one evaluation, as the batcher runs it, and
@@ -61,6 +61,10 @@
 //! slots under a limit too, a layer keeping its share of `--experts-gb` in them. `--again n` reads the prompt once more
 //! after the steps and takes the steps again, `n` times, each timed. `--trace` prints every decode step's token, its logit and how far
 //! the next token's is below it, to compare two runs.
+//!
+//! `--no-warm` leaves out the pass that is not timed: the prompt timed is then the first thing the
+//! process computes, with the kernels compiled and the files read for the first time inside it, as
+//! the first request of a server that has just started finds them.
 //!
 //! The prompt is the first `--tokens` ids of `--ids`, repeated if they are fewer; without
 //! `--ids`, ids made up from a counter, whose experts and table rows are spread as no text's are.
@@ -435,8 +439,9 @@ fn main() -> Result<()> {
     let mut sequence = new(blocks)?;
 
     // a first pass of each shape compiles its kernels: not timed. A second chunk, where the
-    // prompt has one, is the first whose attention selects.
-    {
+    // prompt has one, is the first whose attention selects. Not with `--no-warm`, where the
+    // timed prompt is the first thing the process computes.
+    if !args.iter().any(|arg| arg == "--no-warm") {
         let first = chunk.min(count);
         let second = chunk.min(count - first);
         let mut warm = new((first + second + rows).div_ceil(BLOCK as usize) as u32 + 2)?;
