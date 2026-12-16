@@ -274,6 +274,64 @@ fn prompts_are_read_most_urgent_first() {
     assert!(step_of(slow_id) > step_of(urgent_id), "{seen:?}");
 }
 
+/// [`Summing`] that records how many rows each of its passes had.
+struct Rows {
+    seen: Arc<Mutex<Vec<usize>>>,
+}
+
+impl BatchModel for Rows {
+    fn layers(&self) -> Vec<LayerCache> {
+        Summing { peaked: true }.layers()
+    }
+
+    fn fingerprint(&self) -> [u8; 16] {
+        Summing { peaked: true }.fingerprint()
+    }
+
+    fn forward(&self, cx: &mut Cx<'_>, batch: &Batch, cache: &mut CacheView<'_>) -> Result<Array> {
+        self.seen.lock().unwrap().push(batch.spans().len());
+        Summing { peaked: true }.forward(cx, batch, cache)
+    }
+}
+
+#[test]
+fn in_turn_every_pass_has_the_one_row_of_a_sequence_alone() {
+    for in_turn in [false, true] {
+        let rows = Arc::new(Mutex::new(Vec::new()));
+        let seen = rows.clone();
+        let worker = Worker::spawn("batcher").unwrap();
+        let model = worker.own(move || Ok(Rows { seen })).unwrap();
+        // hold the worker so that every request is there at the batcher's first step
+        let gate = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let held = gate.clone();
+        let blocker = worker.spawn_task(Priority::Interactive, move |_| {
+            held.wait();
+            std::thread::sleep(Duration::from_millis(50));
+            Ok(Step::Done(()))
+        });
+        gate.wait();
+        let handle = Batcher::spawn(&worker, model, BatcherOptions { in_turn, ..small() }).unwrap();
+        // prompts of two steps, of one and of less, each with 12 tokens to generate
+        let prompts = [prompt(40, 1), prompt(20, 2), prompt(9, 3), prompt(24, 4)];
+        let running: Vec<_> = prompts.iter().map(|p| handle.submit(Request::new(p.clone(), 12)).unwrap()).collect();
+        for (generation, prompt) in running.into_iter().zip(&prompts) {
+            let got: Vec<u32> = generation.map(|t| t.unwrap()).collect();
+            assert_eq!(got, expected(prompt, 12, None), "in turn: {in_turn}");
+        }
+        blocker.wait().unwrap();
+        let rows = rows.lock().unwrap().clone();
+        if in_turn {
+            // no pass has two rows, and each token after a sequence's first has its own
+            assert!(rows.iter().all(|&n| n == 1), "{rows:?}");
+            assert!(rows.len() >= 4 * 12, "{rows:?}");
+        } else {
+            assert!(rows.contains(&4), "{rows:?}");
+        }
+        drop(handle);
+        drop(worker);
+    }
+}
+
 #[test]
 fn prompts_that_arrive_together_are_read_together() {
     for share in [PromptShare::Even, PromptShare::ShortestFirst] {

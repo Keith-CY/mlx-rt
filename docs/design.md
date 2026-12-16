@@ -1607,6 +1607,13 @@ arguments, and writing files to memory and as `.npz`.
     With no step in flight, what a step kept is read once MLX has let go of what its work used
     (`synchronize`): Metal reports the work complete on a thread of its own, and until then its
     buffers count as active, so that the step would seem to keep them.
+  - **In turn** (`BatcherOptions::in_turn`, off by default). Rows computed in one pass round
+    differently in the last bits than each alone, and a model whose quantization leaves two tokens
+    close answers differently in a batch than alone. With the option a step is for one sequence,
+    the next in turn among those of the most urgent priority: every pass has the one row it has
+    when the sequence is alone, so its answer does not depend on who else is running. The
+    sequences are admitted together and share the cache as before; the throughput is one
+    sequence's. `BatcherOptions::alone` is not used.
   - **Exact resume** (`BatcherOptions::exact_resume`, off by default). A model with state reads a
     prompt in pieces, and the same tokens read in other pieces round differently in the last
     bits: with a prefix in the cache a request reads less in its first piece than without, and a
