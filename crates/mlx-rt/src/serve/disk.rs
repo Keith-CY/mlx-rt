@@ -670,23 +670,31 @@ impl DiskTier {
                             let _ = worker.write(&name, part, fingerprint, &tensors);
                         }
                         Job::Read { blocks, state, fingerprint, reply, waker } => {
-                            // after a bad file the files that follow it in the prefix are removed
-                            // unread: what damaged one may have damaged them, and the request
-                            // computes their blocks again, to be written anew
+                            // after a bad file the files that follow it in the prefix are
+                            // checked: what damaged one may have damaged them, and a bad file left
+                            // there would stand for its block until a request read as far, one
+                            // file a request. The bad ones are removed, for the request to write
+                            // them anew with the blocks it computes; the good ones stay
                             let (mut whole, mut bad) = (true, false);
                             let mut read = |name: &BlockName, part: Part| {
-                                if bad {
-                                    worker.remove(name, part);
-                                    worker.remove(name, Part::State);
+                                // a snapshot asked for after a bad file was checked with its block
+                                if bad && part == Part::State {
+                                    return None;
                                 }
-                                let loaded = match whole {
-                                    true => worker.read_or_bad(name, part, fingerprint).unwrap_or_else(|()| {
+                                let loaded = match (whole, bad) {
+                                    (true, _) => worker.read_or_bad(name, part, fingerprint).unwrap_or_else(|()| {
                                         bad = true;
-                                        worker.remove(name, Part::State);
                                         None
                                     }),
-                                    false => None,
+                                    (false, true) => {
+                                        let _ = worker.read_or_bad(name, part, fingerprint);
+                                        None
+                                    }
+                                    (false, false) => None,
                                 };
+                                if bad && part == Part::Block {
+                                    let _ = worker.read_or_bad(name, Part::State, fingerprint);
+                                }
                                 whole = loaded.is_some();
                                 loaded
                             };
@@ -910,7 +918,7 @@ mod tests {
     }
 
     #[test]
-    fn a_bad_file_takes_the_files_after_it_in_the_prefix() {
+    fn after_a_bad_file_the_bad_files_of_the_prefix_go_and_the_good_ones_stay() {
         let dir = scratch("bad");
         let disk = DiskTier::open(&dir, 1 << 20).unwrap();
         let names: Vec<BlockName> = (1..=4).map(|n| BlockName([n; 16])).collect();
@@ -920,20 +928,29 @@ mod tests {
         }
         disk.flush();
         assert_eq!(disk.len(), 8);
-        // the second block's file is cut short
-        let second = disk.path(&names[1]).unwrap();
-        let whole = fs::read(&second).unwrap();
-        fs::write(&second, &whole[..whole.len() / 2]).unwrap();
+        // the files of the second block and of the fourth, and the third's snapshot, are cut short
+        let cut = |path: PathBuf| {
+            let whole = fs::read(&path).unwrap();
+            fs::write(&path, &whole[..whole.len() / 2]).unwrap();
+        };
+        cut(disk.path(&names[1]).unwrap());
+        cut(disk.path(&names[3]).unwrap());
+        cut(path_of(&dir, &names[2], Part::State));
         let (reply, _) = disk.read_later(names.clone(), Some(names[3]), PRINT);
         disk.flush();
         let restored = reply.lock().unwrap().take().unwrap();
         let found: Vec<bool> = restored.blocks.iter().map(Option::is_some).collect();
         assert_eq!(found, [true, false, false, false]);
         assert!(restored.state.is_none());
-        // the first block and its snapshot stay; the rest are gone, to be written again
-        assert_eq!(disk.len(), 2);
+        // the bad files are gone, to be written again; the good ones stay, the third block's
+        // and the snapshots of the second and the fourth among them
+        assert_eq!(disk.len(), 5);
         assert_eq!(disk.contains(&names[0]), Some(true));
-        assert!(names[1..].iter().all(|name| disk.contains(name).is_none()));
+        assert_eq!(disk.contains(&names[1]), None);
+        assert!(disk.has(&names[1], Part::State));
+        assert_eq!(disk.contains(&names[2]), Some(false));
+        assert_eq!(disk.contains(&names[3]), None);
+        assert!(disk.has(&names[3], Part::State));
         let _ = fs::remove_dir_all(&dir);
     }
 
