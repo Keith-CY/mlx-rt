@@ -36,7 +36,7 @@
 //! [`MappedPool::set_reading`]; what it found is [`MappedPool::reads`].
 mod reads;
 
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::fs::File;
@@ -48,8 +48,8 @@ use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-pub use self::reads::{MappedReading, MappedReads};
-use self::reads::Records;
+pub use self::reads::{MappedReadWith, MappedReading, MappedReads};
+use self::reads::{Readers, Records, Request};
 use crate::table::{dtype_of, name_of};
 use crate::{page_size, Array, Dtype, Error, Result, StoredArrays};
 
@@ -120,7 +120,8 @@ struct Piece {
 
 /// A file of rows.
 struct Table {
-    file: File,
+    /// Shared with the threads that read ([`MappedReading::threads`])
+    file: Arc<File>,
     /// Where the first row starts
     first: usize,
     record: usize,
@@ -192,6 +193,8 @@ struct State {
     /// The slots made of the tables' rows ([`MappedRows::slots`])
     slots: Vec<Weak<RefCell<SlotState>>>,
     reading: MappedReading,
+    /// The threads that read, once there was something for them to read
+    readers: OnceCell<Readers>,
 }
 
 /// What the tables of a pool have done: rows asked for, of those the rows that were not in use
@@ -265,6 +268,7 @@ impl MappedPool {
             held: 0,
             slots: Vec::new(),
             reading: MappedReading::default(),
+            readers: OnceCell::new(),
         };
         MappedPool { state: Rc::new(RefCell::new(state)), shared: Arc::default() }
     }
@@ -272,7 +276,13 @@ impl MappedPool {
     /// Sets what the pool does about the rows that are not in the system's file cache when
     /// they are taken into use. What is computed from the rows is the same whatever is set.
     pub fn set_reading(&self, reading: MappedReading) {
-        self.state.borrow_mut().reading = reading;
+        let mut state = self.state.borrow_mut();
+        if state.reading != reading {
+            state.reading = reading;
+            // the threads that read are started again, as many as are asked for now, when
+            // they are next needed
+            state.readers = OnceCell::new();
+        }
     }
 
     pub fn reading(&self) -> MappedReading {
@@ -337,7 +347,8 @@ impl MappedPool {
         }
         let mut state = self.state.borrow_mut();
         let live = (0..rows).map(|_| None).collect();
-        state.tables.push(Table { file, first, record: at, rows, pieces, live, brought: vec![false; rows] });
+        let (file, brought) = (Arc::new(file), vec![false; rows]);
+        state.tables.push(Table { file, first, record: at, rows, pieces, live, brought });
         Ok(MappedRows { pool: self.clone(), table: state.tables.len() - 1 })
     }
 
@@ -412,7 +423,8 @@ impl MappedRows {
             }
             // a row not looked up with others is looked up alone
             if state.reading.looks() && !std::mem::take(&mut table.brought[row]) {
-                reads::bring(&state.reading, table.records(), &[row], shared).map_err(not_looked)?;
+                reads::bring(&state.reading, table.records(), &[row], shared, &state.readers)
+                    .map_err(not_looked)?;
             }
             let record = table.record;
             let offset = (table.first + row * record) as i64;
@@ -505,7 +517,8 @@ impl MappedRows {
             return Ok(0);
         }
         let looked =
-            reads::bring(&state.reading, table.records(), &asked, &self.pool.shared).map_err(not_looked)?;
+            reads::bring(&state.reading, table.records(), &asked, &self.pool.shared, &state.readers)
+                .map_err(not_looked)?;
         Ok(looked.rows.len())
     }
 }
@@ -628,8 +641,9 @@ impl SlotState {
         Ok(())
     }
 
-    /// Puts `row` of `table` in `slot`.
-    fn fill(&mut self, table: &Table, slot: usize, row: usize) -> Result<()> {
+    /// Puts `row` of `table` in `slot`. With `later`, a row that is copied into its slot is not
+    /// read here: the requests that read it are added to `later`.
+    fn fill(&mut self, table: &Table, slot: usize, row: usize, mut later: Option<&mut Vec<Request>>) -> Result<()> {
         let start = table.first + row * table.record;
         for (piece, (region, stride)) in table.pieces.iter().zip(&self.regions) {
             let at = region.base + slot * stride;
@@ -640,6 +654,11 @@ impl SlotState {
                 if got as isize == -1 {
                     return Err(Error::new(format!("row {row} not mapped: {}", std::io::Error::last_os_error())));
                 }
+            } else if let Some(later) = later.as_deref_mut() {
+                // the slot is `stride` bytes of the region, which nothing reads until the
+                // requests are done
+                let (file, offset) = (table.file.clone(), (start + piece.at) as u64);
+                later.push(Request { file, offset, len: *stride, with: MappedReadWith::Read, into: at });
             } else {
                 // SAFETY: the slot is `stride` bytes of the region, which nothing reads now
                 let into = unsafe { std::slice::from_raw_parts_mut(at as *mut u8, *stride) };
@@ -743,8 +762,10 @@ impl MappedSlots {
                 false => pool.reading.of_copies(),
             };
             if reading.looks() {
-                reads::bring(&reading, table.records(), &wanted, shared).map_err(not_looked)?;
+                reads::bring(&reading, table.records(), &wanted, shared, &pool.readers).map_err(not_looked)?;
             }
+            // with threads that read, the rows copied into slots are read side by side
+            let mut copies = (!state.lying && reading.threads > 1).then(Vec::new);
             for row in wanted {
                 let slot = if state.held.len() < most {
                     state.held.push(Held { row, used: clock });
@@ -761,8 +782,12 @@ impl MappedSlots {
                     slot
                 };
                 state.slot_of[row] = slot as u32;
-                state.fill(table, slot, row)?;
+                state.fill(table, slot, row, copies.as_mut())?;
                 shared.opened.fetch_add(1, Ordering::Relaxed);
+            }
+            if let Some(copies) = copies {
+                reads::run(reading.threads, copies, &pool.readers)
+                    .map_err(|e| Error::new(format!("rows not read into their slots: {e}")))?;
             }
         }
         let stacks = match &state.arrays {

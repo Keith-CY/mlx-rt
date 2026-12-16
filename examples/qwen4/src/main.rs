@@ -7,7 +7,9 @@
 //!       [--profile [--detail] | --prefix | --shared] [--restore] [--sorted-from 8]
 //!       [--table-cache-rows 2097152] [--table-records <file>] [--write-table-records <file>]
 //!       [--read-ahead] [--experts-dir <directory> [--experts-gb <GB>] [--experts-slots | --experts-slots-copied]
-//!       [--experts-slots-from <tokens>] [--experts-count]] [--again 0] [--trace] [--no-warm]
+//!       [--experts-slots-from <tokens>] [--experts-count] [--experts-read-ahead]
+//!       [--experts-read-threads <n> [--experts-read-unmerged]] [--experts-read-with read|advise|willneed]
+//!       [--experts-read-bench <layers>]] [--again 0] [--trace] [--no-warm]
 //! ```
 //!
 //! Without `--profile` every chunk and every step is one evaluation, as the batcher runs it, and
@@ -62,7 +64,13 @@
 //! `--experts-count` has every expert taken into use looked up in the system's file cache, and
 //! prints how many were there and how many pages the others lacked. `--experts-read-ahead` has
 //! those that lack pages read into the file cache before they are computed, a request an expert,
-//! in place of by the page faults of the computation. `--again n` reads the prompt once more
+//! in place of by the page faults of the computation. `--experts-read-threads n` has them read by
+//! requests that take the experts that follow each other in a file together, on `n` threads
+//! (`--experts-read-unmerged`: a request an expert all the same), and
+//! `--experts-read-with read|advise|willneed` says how the pages are asked for. With
+//! `--experts-read-bench n` nothing is loaded or computed: the first `n` experts' files are brought
+//! into the file cache by each way in turn, after the system was asked to give them up, and how
+//! fast each was is printed. `--again n` reads the prompt once more
 //! after the steps and takes the steps again, `n` times, each timed. `--trace` prints every decode step's token, its logit and how far
 //! the next token's is below it, to compare two runs.
 //!
@@ -371,6 +379,125 @@ fn in_files(pool: &mlx_rt::MappedPool) -> String {
     }
 }
 
+fn read_with(name: &str) -> mlx_rt::MappedReadWith {
+    match name {
+        "read" => mlx_rt::MappedReadWith::Read,
+        "advise" => mlx_rt::MappedReadWith::Advise,
+        "willneed" => mlx_rt::MappedReadWith::WillNeed,
+        _ => panic!("--experts-read-with read|advise|willneed"),
+    }
+}
+
+extern "C" {
+    fn mmap(addr: *mut std::ffi::c_void, len: usize, prot: i32, flags: i32, fd: i32, offset: i64)
+        -> *mut std::ffi::c_void;
+    fn munmap(addr: *mut std::ffi::c_void, len: usize) -> i32;
+    fn msync(addr: *mut std::ffi::c_void, len: usize, flags: i32) -> i32;
+}
+
+/// A file mapped whole to read (`PROT_READ`, `MAP_SHARED`), for [`read_bench`].
+struct Whole(*mut std::ffi::c_void, usize);
+
+impl Whole {
+    fn of(path: &std::path::Path) -> Whole {
+        use std::os::fd::AsRawFd;
+        let file = std::fs::File::open(path).expect("an experts' file");
+        let len = file.metadata().expect("its length").len() as usize;
+        let base = unsafe { mmap(std::ptr::null_mut(), len, 1, 1, file.as_raw_fd(), 0) };
+        assert_ne!(base as isize, -1, "{} not mapped", path.display());
+        Whole(base, len)
+    }
+}
+
+impl Drop for Whole {
+    fn drop(&mut self) {
+        unsafe { munmap(self.0, self.1) };
+    }
+}
+
+/// `--experts-read-bench n`: how fast the first `n` experts' files of `--experts-dir` come into
+/// the system's file cache, by each way of asking for them. Before each way the system is asked
+/// to give the files up (`msync(MS_INVALIDATE)`), and how much it kept is printed; nothing of
+/// the model is loaded and nothing is computed.
+fn read_bench(dir: &std::path::Path, layers: usize) -> Result<()> {
+    use mlx_rt::{MappedPool, MappedReadWith, MappedReading};
+    let files: Vec<PathBuf> = (0..layers).map(|layer| dir.join(format!("layer-{layer}.rows"))).collect();
+    let page = mlx_rt::page_size();
+    let reading = |threads: usize, merged: bool, with: MappedReadWith| {
+        Some(MappedReading { ahead: true, merged, threads, with, ..Default::default() })
+    };
+    let ways: Vec<(String, Option<MappedReading>)> = vec![
+        ("page faults of a thread that touches every page".into(), None),
+        ("read, a request a row, 1 thread".into(), reading(1, false, MappedReadWith::Read)),
+        ("read, merged, 1 thread".into(), reading(1, true, MappedReadWith::Read)),
+        ("read, a request a row, 4 threads".into(), reading(4, false, MappedReadWith::Read)),
+        ("read, merged, 2 threads".into(), reading(2, true, MappedReadWith::Read)),
+        ("read, merged, 4 threads".into(), reading(4, true, MappedReadWith::Read)),
+        ("read, merged, 8 threads".into(), reading(8, true, MappedReadWith::Read)),
+        ("read, merged, 16 threads".into(), reading(16, true, MappedReadWith::Read)),
+        ("F_RDADVISE, merged, 1 thread".into(), reading(1, true, MappedReadWith::Advise)),
+        ("F_RDADVISE, merged, 4 threads".into(), reading(4, true, MappedReadWith::Advise)),
+        ("MADV_WILLNEED, merged, 1 thread".into(), reading(1, true, MappedReadWith::WillNeed)),
+        ("MADV_WILLNEED, merged, 4 threads".into(), reading(4, true, MappedReadWith::WillNeed)),
+    ];
+    for (name, reading) in ways {
+        for file in &files {
+            let whole = Whole::of(file);
+            // MS_INVALIDATE
+            unsafe { msync(whole.0, whole.1, 2) };
+        }
+        let pool = MappedPool::new(u64::MAX);
+        let tables: Vec<mlx_rt::MappedRows> = files.iter().map(|file| pool.open(file)).collect::<Result<_>>()?;
+        let all: Vec<u32> = (0..tables[0].rows() as u32).collect();
+        let total = tables.len() * all.len();
+        let cached = |tables: &[mlx_rt::MappedRows]| -> Result<usize> {
+            tables.iter().map(|rows| rows.cached(&all)).sum::<Result<usize>>()
+        };
+        let at = Instant::now();
+        let before = cached(&tables)?;
+        let looked = at.elapsed().as_secs_f64();
+        let bytes = (total - before) * tables[0].row_bytes();
+        let at = Instant::now();
+        match reading {
+            Some(reading) => {
+                pool.set_reading(reading);
+                for rows in &tables {
+                    rows.bring(&all)?;
+                }
+            }
+            None => {
+                let mut sum = 0u64;
+                for file in &files {
+                    let whole = Whole::of(file);
+                    for at in (0..whole.1).step_by(page) {
+                        sum += unsafe { std::ptr::read_volatile((whole.0 as *const u8).add(at)) } as u64;
+                    }
+                }
+                std::hint::black_box(sum);
+            }
+        }
+        let returned = at.elapsed().as_secs_f64();
+        let right_after = cached(&tables)?;
+        // what was only asked for arrives later, or not at all
+        let mut now = right_after;
+        while now < total && at.elapsed().as_secs_f64() < returned + 5.0 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            now = cached(&tables)?;
+        }
+        let arrived = at.elapsed().as_secs_f64();
+        println!(
+            "{name}: {before} of {total} rows in the cache before ({:.1} ms to look them all up), \
+             {:.0} MiB asked for, returned in {returned:.3} s with {right_after} rows in the cache, \
+             {now} after {arrived:.3} s: {:.0} MiB/s",
+            1e3 * looked,
+            bytes as f64 / (1 << 20) as f64,
+            bytes as f64 / (1 << 20) as f64 / if right_after == total { returned } else { arrived }
+        );
+        println!("  {:?}", pool.reads());
+    }
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let value = |name: &str| args.iter().position(|arg| arg == name).and_then(|at| args.get(at + 1)).cloned();
@@ -406,6 +533,19 @@ fn main() -> Result<()> {
     config.experts_reading.count = args.iter().any(|arg| arg == "--experts-count");
     // `--experts-read-ahead`: those that are not there are read into it before they are computed
     config.experts_reading.ahead = args.iter().any(|arg| arg == "--experts-read-ahead");
+    // `--experts-read-threads n`: by requests that take neighbouring experts together, on `n`
+    // threads; `--experts-read-unmerged` leaves a request an expert
+    if let Some(threads) = value("--experts-read-threads") {
+        config.experts_reading.ahead = true;
+        config.experts_reading.merged = !args.iter().any(|arg| arg == "--experts-read-unmerged");
+        config.experts_reading.threads = threads.parse().expect("a number of threads");
+    }
+    if let Some(with) = value("--experts-read-with") {
+        config.experts_reading.with = read_with(&with);
+    }
+    if let (Some(dir), Some(layers)) = (value("--experts-dir"), value("--experts-read-bench")) {
+        return read_bench(&PathBuf::from(dir), layers.parse().expect("a number of layers"));
+    }
     let again = number("--again", 0);
     // the experts left in files of this directory and read where they lie, at most `--experts-gb`
     // of them in use

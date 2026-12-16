@@ -367,3 +367,44 @@ fn rows_not_in_the_file_cache_are_read_before_they_are_used() {
     slots_hold(&copies, &arrays, &[0, 5, 7], "rows copied");
     assert_eq!(pool.reads().requests, before.requests);
 }
+
+/// The rows a pass lacks are read by requests that take neighbouring rows together, on
+/// several threads, by each way of asking; rows copied into slots are read side by side.
+#[test]
+fn missing_rows_are_read_together_on_threads() {
+    use mlx_rt::MappedReadWith;
+    let page = mlx_rt::page_size() as u64;
+    for with in [MappedReadWith::Read, MappedReadWith::Advise, MappedReadWith::WillNeed] {
+        for (threads, merged) in [(1, true), (3, true), (3, false)] {
+            let what = format!("{with:?}, {threads} threads, merged {merged}");
+            let (_scratch, arrays, file) = packed_whole_pages(&format!("merged-{with:?}-{threads}-{merged}"), 12);
+            let pool = MappedPool::new(u64::MAX);
+            let rows = pool.open(&file).unwrap();
+            pool.set_reading(MappedReading { ahead: true, merged, threads, with, ..Default::default() });
+            given_up(&file);
+            // three runs of neighbours: rows 0 to 2, 5 and 6, and 9
+            let asked = [6u32, 0, 1, 9, 2, 5];
+            let lacking = rows.bring(&asked).unwrap() as u64;
+            let reads = pool.reads();
+            assert_eq!(reads.checked - reads.cached, lacking, "{what}");
+            assert_eq!(reads.bytes_read, reads.pages_missing * page, "{what}");
+            // a row here is 17 pages: where the system gave all six up, the requests are known
+            if reads.pages_missing == 6 * 17 {
+                assert_eq!(reads.requests, if merged { 3 } else { 6 }, "{what}");
+            }
+            if with == MappedReadWith::Read {
+                assert_eq!(rows.cached(&asked).unwrap(), 6, "{what}");
+            }
+            for row in [5usize, 9] {
+                same(&rows.row(row).unwrap()[0], &arrays["a.weight"].at(0, row as i32).unwrap(), &what);
+            }
+            let slots = rows.slots(2, false).unwrap();
+            slots_hold(&slots, &arrays, &[3, 4, 7, 8, 11], &what);
+            let copies = rows.slots(3, true).unwrap();
+            slots_hold(&copies, &arrays, &[0, 5, 7, 11], &what);
+            slots_hold(&copies, &arrays, &[1, 2], &what);
+            slots_hold(&copies, &arrays, &[11, 10, 9, 8, 7, 6, 5, 4, 3], &what);
+            assert_eq!(pool.used().copied, 0, "{what}");
+        }
+    }
+}

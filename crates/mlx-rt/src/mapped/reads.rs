@@ -4,11 +4,15 @@
 //! A row that is mapped and not in the cache is read by the page faults of whatever touches it
 //! first, a few pages a fault. [`MappedReading`] says what a pool does about that; with nothing
 //! set it does nothing, and rows are read by their faults.
+use std::cell::OnceCell;
+use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::fs::File;
 use std::io;
 use std::os::fd::AsRawFd;
+use std::os::unix::fs::FileExt;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Instant;
 
 use super::{mmap, munmap, Shared, MAP_SHARED, PROT_READ};
@@ -16,9 +20,33 @@ use crate::page_size;
 
 extern "C" {
     fn mincore(addr: *const c_void, len: usize, vec: *mut u8) -> i32;
+    fn madvise(addr: *mut c_void, len: usize, advice: i32) -> i32;
+    fn fcntl(fd: i32, command: i32, ...) -> i32;
 }
 /// The bit `mincore` sets for a page that is in memory
 const MINCORE_INCORE: u8 = 1;
+const MADV_WILLNEED: i32 = 3;
+const F_RDADVISE: i32 = 44;
+
+/// What `fcntl(F_RDADVISE)` takes: `struct radvisory`.
+#[repr(C)]
+struct Radvisory {
+    offset: i64,
+    count: i32,
+}
+
+/// How pages are asked into the file cache ([`MappedReading::with`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MappedReadWith {
+    /// Read into memory that is dropped: the request returns when the pages are in the cache.
+    #[default]
+    Read,
+    /// `fcntl(F_RDADVISE)`: the system is told the stretch will be read, and the request
+    /// returns before it has been.
+    Advise,
+    /// `madvise(MADV_WILLNEED)` on a mapping of the stretch: likewise.
+    WillNeed,
+}
 
 /// What a pool does about the rows that are not in the system's file cache when they are asked
 /// for ([`super::MappedPool::set_reading`]). Nothing by default.
@@ -32,6 +60,17 @@ pub struct MappedReading {
     /// touches it: the row is looked up as with [`MappedReading::count`], and what is computed
     /// from it then finds every page in memory. Rows that have their pages are used at once.
     pub ahead: bool,
+    /// With [`MappedReading::ahead`]: whether the missing stretches of rows that follow each
+    /// other in the file are read by one request, of at most 4 MiB, in place of a request a
+    /// row.
+    pub merged: bool,
+    /// How many threads read: the requests of the rows taken into use together, and the rows
+    /// copied into slots ([`super::MappedRows::slots`]), which are then read into their slots
+    /// side by side whether or not anything else is set. 0 or 1 reads on the thread that asks.
+    /// The threads read files and nothing else.
+    pub threads: usize,
+    /// With [`MappedReading::ahead`]: how the pages are asked into the file cache.
+    pub with: MappedReadWith,
 }
 
 impl MappedReading {
@@ -43,7 +82,7 @@ impl MappedReading {
     /// This, for rows that are read into memory of the process whatever is set: looked up if
     /// they are counted, and not read twice.
     pub(super) fn of_copies(&self) -> MappedReading {
-        MappedReading { count: self.count, ahead: false }
+        MappedReading { ahead: false, ..*self }
     }
 }
 
@@ -100,7 +139,7 @@ pub(super) fn missing(file: &File, offset: u64, len: usize) -> io::Result<Vec<(u
 /// The rows of a file: where the first starts, and the bytes of each.
 #[derive(Clone, Copy)]
 pub(super) struct Records<'a> {
-    pub file: &'a File,
+    pub file: &'a Arc<File>,
     pub first: u64,
     pub record: usize,
 }
@@ -160,32 +199,180 @@ thread_local! {
     static SCRATCH: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// Reads `len` bytes at `offset` of `file` and drops them: they are in the file cache after it.
-fn read(file: &File, offset: u64, len: usize) -> io::Result<()> {
-    use std::os::unix::fs::FileExt;
-    SCRATCH.with(|scratch| {
-        let mut scratch = scratch.borrow_mut();
-        if scratch.len() < len {
-            scratch.resize(len, 0);
-        }
-        file.read_exact_at(&mut scratch[..len], offset)
-    })
+/// One request: `len` bytes at `offset` of `file`, into the memory at `into` or, with 0, into
+/// the file cache alone by the way `with` says.
+pub(super) struct Request {
+    pub file: Arc<File>,
+    pub offset: u64,
+    pub len: usize,
+    pub with: MappedReadWith,
+    pub into: usize,
 }
 
-/// The requests that read `stretches`: (offset, bytes), a row's part of a stretch each, none
-/// longer than [`REQUEST`].
-fn requests(stretches: &[(u64, usize)], records: Records<'_>) -> Vec<(u64, usize)> {
+fn perform(request: &Request) -> io::Result<()> {
+    let Request { file, offset, len, .. } = request;
+    let (offset, len) = (*offset, *len);
+    if request.into != 0 {
+        // SAFETY: whoever made the request keeps these bytes for it until it is done
+        let into = unsafe { std::slice::from_raw_parts_mut(request.into as *mut u8, len) };
+        return file.read_exact_at(into, offset);
+    }
+    match request.with {
+        MappedReadWith::Read => SCRATCH.with(|scratch| {
+            let mut scratch = scratch.borrow_mut();
+            if scratch.len() < len {
+                scratch.resize(len, 0);
+            }
+            file.read_exact_at(&mut scratch[..len], offset)
+        }),
+        MappedReadWith::Advise => {
+            let advisory = Radvisory { offset: offset as i64, count: len as i32 };
+            match unsafe { fcntl(file.as_raw_fd(), F_RDADVISE, &advisory as *const Radvisory) } {
+                -1 => Err(io::Error::last_os_error()),
+                _ => Ok(()),
+            }
+        }
+        MappedReadWith::WillNeed => {
+            let fd = file.as_raw_fd();
+            let base = unsafe { mmap(std::ptr::null_mut(), len, PROT_READ, MAP_SHARED, fd, offset as i64) };
+            if base as isize == -1 {
+                return Err(io::Error::last_os_error());
+            }
+            let failed = match unsafe { madvise(base, len, MADV_WILLNEED) } {
+                0 => None,
+                _ => Some(io::Error::last_os_error()),
+            };
+            unsafe { munmap(base, len) };
+            failed.map_or(Ok(()), Err)
+        }
+    }
+}
+
+/// The requests that read `stretches`: (offset, bytes), none longer than [`REQUEST`]; a row's
+/// part of a stretch each unless `merged`, where neighbouring rows are read as one.
+fn requests(stretches: &[(u64, usize)], records: Records<'_>, merged: bool) -> Vec<(u64, usize)> {
     let mut out = Vec::new();
     for &(mut offset, mut bytes) in stretches {
         while bytes > 0 {
             let in_row = (offset - records.first) as usize % records.record;
-            let request = bytes.min(REQUEST).min(records.record - in_row);
+            let request = match merged {
+                true => bytes.min(REQUEST),
+                false => bytes.min(REQUEST).min(records.record - in_row),
+            };
             out.push((offset, request));
             offset += request as u64;
             bytes -= request;
         }
     }
     out
+}
+
+/// Requests made together, and waited for together.
+pub(super) struct Batch {
+    /// How many are not done, and the first error
+    state: Mutex<(usize, Option<io::Error>)>,
+    done: Condvar,
+}
+
+impl Batch {
+    fn finished(&self, result: io::Result<()>) {
+        let mut state = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.0 -= 1;
+        if let (Err(error), None) = (result, &state.1) {
+            state.1 = Some(error);
+        }
+        if state.0 == 0 {
+            self.done.notify_all();
+        }
+    }
+
+    pub(super) fn wait(&self) -> io::Result<()> {
+        let mut state = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        while state.0 > 0 {
+            state = self.done.wait(state).unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+        state.1.take().map_or(Ok(()), Err)
+    }
+}
+
+#[derive(Default)]
+struct Jobs {
+    now: VecDeque<(Request, Arc<Batch>)>,
+    closed: bool,
+}
+
+#[derive(Default)]
+struct Queue {
+    jobs: Mutex<Jobs>,
+    wake: Condvar,
+}
+
+/// The threads of a pool that read: they read from files and touch nothing of MLX.
+pub(super) struct Readers {
+    queue: Arc<Queue>,
+}
+
+impl Readers {
+    fn new(threads: usize) -> io::Result<Readers> {
+        let queue = Arc::new(Queue::default());
+        let readers = Readers { queue };
+        for _ in 0..threads.max(1) {
+            let queue = readers.queue.clone();
+            std::thread::Builder::new().name("mlx-rt rows".into()).spawn(move || work(&queue))?;
+        }
+        Ok(readers)
+    }
+
+    /// The readers of `cell`, started with `threads` threads if they have not been.
+    fn of(cell: &OnceCell<Readers>, threads: usize) -> io::Result<&Readers> {
+        if cell.get().is_none() {
+            let _ = cell.set(Readers::new(threads)?);
+        }
+        cell.get().ok_or_else(|| io::Error::other("no threads to read"))
+    }
+
+    fn submit(&self, requests: Vec<Request>) -> Arc<Batch> {
+        let batch = Arc::new(Batch { state: Mutex::new((requests.len(), None)), done: Condvar::new() });
+        let mut jobs = self.queue.jobs.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        jobs.now.extend(requests.into_iter().map(|request| (request, batch.clone())));
+        drop(jobs);
+        self.queue.wake.notify_all();
+        batch
+    }
+}
+
+impl Drop for Readers {
+    fn drop(&mut self) {
+        self.queue.jobs.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).closed = true;
+        self.queue.wake.notify_all();
+    }
+}
+
+fn work(queue: &Queue) {
+    loop {
+        let (request, batch) = {
+            let mut jobs = queue.jobs.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            loop {
+                if let Some(job) = jobs.now.pop_front() {
+                    break job;
+                }
+                if jobs.closed {
+                    return;
+                }
+                jobs = queue.wake.wait(jobs).unwrap_or_else(|poisoned| poisoned.into_inner());
+            }
+        };
+        batch.finished(perform(&request));
+    }
+}
+
+/// Performs `requests` and waits for them: on the readers' threads where `threads` is more
+/// than 1 and there is more than one request, on this thread otherwise.
+pub(super) fn run(threads: usize, requests: Vec<Request>, readers: &OnceCell<Readers>) -> io::Result<()> {
+    if threads <= 1 || requests.len() <= 1 {
+        return requests.iter().try_for_each(perform);
+    }
+    Readers::of(readers, threads)?.submit(requests).wait()
 }
 
 /// Looks `rows` up in the file cache ([`look`]), and with [`MappedReading::ahead`] reads what
@@ -195,18 +382,79 @@ pub(super) fn bring(
     records: Records<'_>,
     rows: &[usize],
     shared: &Shared,
+    readers: &OnceCell<Readers>,
 ) -> io::Result<Looked> {
     let looked = look(records, rows, shared)?;
     if reading.ahead && !looked.stretches.is_empty() {
         let at = Instant::now();
-        let requests = requests(&looked.stretches, records);
-        for &(offset, bytes) in &requests {
-            read(records.file, offset, bytes)?;
-        }
+        let requests = requests(&looked.stretches, records, reading.merged);
         let bytes: usize = requests.iter().map(|request| request.1).sum();
         shared.requests.fetch_add(requests.len() as u64, Ordering::Relaxed);
         shared.bytes_read.fetch_add(bytes as u64, Ordering::Relaxed);
+        let requests = requests
+            .into_iter()
+            .map(|(offset, len)| Request { file: records.file.clone(), offset, len, with: reading.with, into: 0 })
+            .collect();
+        run(reading.threads, requests, readers)?;
         shared.read_micros.fetch_add(at.elapsed().as_micros() as u64, Ordering::Relaxed);
     }
     Ok(looked)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn requests_follow_the_rows_or_take_neighbours_together() {
+        let file = Arc::new(File::open("/dev/null").unwrap());
+        let records = Records { file: &file, first: 100, record: 10 };
+        // rows 0 to 2 whole, and the second half of row 5
+        let stretches = [(100, 30), (155, 5)];
+        assert_eq!(requests(&stretches, records, false), [(100, 10), (110, 10), (120, 10), (155, 5)]);
+        assert_eq!(requests(&stretches, records, true), [(100, 30), (155, 5)]);
+        // from the middle of a row into the next
+        assert_eq!(requests(&[(104, 9)], records, false), [(104, 6), (110, 3)]);
+        // no request is longer than the most one reads
+        let records = Records { file: &file, first: 0, record: 3 * REQUEST };
+        let long = [(0, 2 * REQUEST + 7)];
+        let expected = [(0, REQUEST), (REQUEST as u64, REQUEST), (2 * REQUEST as u64, 7)];
+        assert_eq!(requests(&long, records, true), expected);
+        assert_eq!(requests(&long, records, false), expected);
+    }
+
+    #[test]
+    fn requests_on_threads_are_all_done_and_an_error_is_told() {
+        let dir = std::env::temp_dir().join(format!("mlx-rt-reads-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("bytes");
+        let bytes: Vec<u8> = (0..64 * 1024u32).map(|i| (i % 251) as u8).collect();
+        std::fs::write(&path, &bytes).unwrap();
+        let file = Arc::new(File::open(&path).unwrap());
+        let readers = OnceCell::new();
+        let mut into = vec![0u8; bytes.len()];
+        let request = |offset: usize, len: usize, into: usize| Request {
+            file: file.clone(),
+            offset: offset as u64,
+            len,
+            with: MappedReadWith::Read,
+            into,
+        };
+        let at = into.as_mut_ptr() as usize;
+        let pieces: Vec<Request> = (0..64).map(|i| request(i * 1024, 1024, at + i * 1024)).collect();
+        run(4, pieces, &readers).unwrap();
+        assert_eq!(into, bytes);
+        // into the cache alone, by each way of asking
+        for with in [MappedReadWith::Read, MappedReadWith::Advise, MappedReadWith::WillNeed] {
+            let page = page_size();
+            let pieces: Vec<Request> =
+                (0..2).map(|i| Request { with, ..request(i * page, page.min(bytes.len() / 2), 0) }).collect();
+            run(4, pieces, &readers).unwrap();
+        }
+        // past the end of the file
+        let pieces = vec![request(0, 1024, at), request(bytes.len(), 1024, at + 1024)];
+        assert!(run(4, pieces, &readers).is_err());
+        assert!(run(1, vec![request(bytes.len(), 1024, at)], &readers).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
