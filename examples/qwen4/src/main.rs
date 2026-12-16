@@ -7,7 +7,11 @@
 //!       [--profile [--detail] | --prefix | --shared] [--restore] [--sorted-from 8]
 //!       [--table-cache-rows 2097152] [--table-records <file>] [--write-table-records <file>]
 //!       [--read-ahead] [--experts-dir <directory> [--experts-gb <GB>] [--experts-slots | --experts-slots-copied]
-//!       [--experts-slots-from <tokens>]] [--again 0] [--trace]
+//!       [--experts-slots-from <tokens>] [--experts-count] [--experts-read-none | --experts-read-ahead]
+//!       [--experts-read-threads <n> [--experts-read-unmerged]] [--experts-read-with read|advise|willneed]
+//!       [--experts-read-bench <layers>] [--experts-slots-cached <share>] [--experts-overlap]
+//!       [--experts-ahead <probability> [--experts-ahead-ms 50]]]
+//!       [--again 0] [--trace] [--no-warm]
 //! ```
 //!
 //! Without `--profile` every chunk and every step is one evaluation, as the batcher runs it, and
@@ -58,14 +62,40 @@
 //! the passes of 32 tokens or more (the pieces of a prompt), and the steps of fewer are left to
 //! the experts read one after the other, which have all of `--experts-gb`; without a limit every
 //! pass has the slots. `--experts-slots-from n` sets that number of tokens: 1 gives every pass the
-//! slots under a limit too, a layer keeping its share of `--experts-gb` in them. `--again n` reads the prompt once more
+//! slots under a limit too, a layer keeping its share of `--experts-gb` in them.
+//! `--experts-count` has every expert taken into use looked up in the system's file cache, and
+//! prints how many were there and how many pages the others lacked. Those that lack pages are
+//! read into the file cache before they are computed, the experts that follow each other in a
+//! file together, by `fcntl(F_RDADVISE)`; `--experts-read-none` leaves them to the page faults of
+//! the computation, and `--experts-read-ahead` has them read a request an expert, into memory
+//! that is dropped. `--experts-read-threads n` has them read by
+//! requests that take the experts that follow each other in a file together, on `n` threads
+//! (`--experts-read-unmerged`: a request an expert all the same), and
+//! `--experts-read-with read|advise|willneed` says how the pages are asked for. With
+//! `--experts-read-bench n` nothing is loaded or computed: the first `n` experts' files are brought
+//! into the file cache by each way in turn, after the system was asked to give them up, and how
+//! fast each was is printed. `--experts-slots-cached share` gives the slots to the passes that have
+//! that share of their experts, from 0 to 1, in the file cache, and leaves the others to the experts
+//! read one after the other. `--experts-overlap` has a pass of experts read one after the other send
+//! those that are in the file cache to the GPU while the others are read.
+//! `--experts-ahead p` has every layer ask for the experts the layer after it is likely to pick,
+//! with a probability of `p` or more, to be read into the file cache while its own are computed:
+//! all of the layer's for a pass of many tokens, those it picked last time for a pass of few (for
+//! `p` up to 0.37); what no thread got to within `--experts-ahead-ms` (50) is dropped, and what
+//! was read for experts that were then used, or not, is printed with the pool's counts.
+//! `--again n` reads the prompt once more
 //! after the steps and takes the steps again, `n` times, each timed. `--trace` prints every decode step's token, its logit and how far
 //! the next token's is below it, to compare two runs.
+//!
+//! `--no-warm` leaves out the pass that is not timed: the prompt timed is then the first thing the
+//! process computes, with the kernels compiled and the files read for the first time inside it, as
+//! the first request of a server that has just started finds them.
 //!
 //! The prompt is the first `--tokens` ids of `--ids`, repeated if they are fewer; without
 //! `--ids`, ids made up from a counter, whose experts and table rows are spread as no text's are.
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
+use std::ffi::c_void;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Instant;
@@ -103,7 +133,18 @@ enum Timing<'a> {
     Prefix { cut: usize, seen: &'a mut (Vec<&'static str>, f64) },
     /// One evaluation, and the experts every layer picked: `shared` gets, per layer, how many
     /// different experts the pass's tokens picked
-    Shared(&'a mut Vec<usize>),
+    Shared(&'a mut Picked),
+}
+
+/// With `--shared`: per pass and layer, how many different experts were picked; each layer's
+/// experts of the last pass, and how many of the experts picked since (`of`) the layer had
+/// picked in the pass before (`again`).
+#[derive(Default)]
+struct Picked {
+    different: Vec<usize>,
+    last: Vec<Vec<u32>>,
+    again: usize,
+    of: usize,
 }
 
 /// The seconds of each part, in the order first seen.
@@ -288,11 +329,19 @@ impl Sequence {
                 arrays.extend(&proposal);
                 arrays.extend(&picked);
                 eval_all(&arrays)?;
-                for experts in &picked {
+                for (layer, experts) in picked.iter().enumerate() {
                     let mut ids = experts.astype(Dtype::Uint32)?.reshape(&[-1])?.to_vec::<u32>()?;
                     ids.sort_unstable();
                     ids.dedup();
-                    shared.push(ids.len());
+                    shared.different.push(ids.len());
+                    match shared.last.get_mut(layer) {
+                        Some(last) => {
+                            shared.again += ids.iter().filter(|id| last.binary_search(id).is_ok()).count();
+                            shared.of += ids.len();
+                            *last = ids;
+                        }
+                        None => shared.last.push(ids),
+                    }
                 }
                 logits
             }
@@ -347,6 +396,140 @@ impl Sequence {
     }
 }
 
+/// What the pool of the experts' files has done, and with `--experts-count` where it found the
+/// experts it took into use.
+fn in_files(pool: &mlx_rt::MappedPool) -> String {
+    let reads = pool.reads();
+    match reads == mlx_rt::MappedReads::default() {
+        true => format!("{:?}", pool.used()),
+        false => format!(
+            "{:?}; of {} experts taken into use {} were in the file cache ({:.1} %); {reads:?}",
+            pool.used(),
+            reads.checked,
+            reads.cached,
+            100.0 * reads.cached as f64 / reads.checked.max(1) as f64
+        ),
+    }
+}
+
+fn read_with(name: &str) -> mlx_rt::MappedReadWith {
+    match name {
+        "read" => mlx_rt::MappedReadWith::Read,
+        "advise" => mlx_rt::MappedReadWith::Advise,
+        "willneed" => mlx_rt::MappedReadWith::WillNeed,
+        _ => panic!("--experts-read-with read|advise|willneed"),
+    }
+}
+
+extern "C" {
+    fn mmap(addr: *mut c_void, len: usize, prot: i32, flags: i32, fd: i32, offset: i64) -> *mut c_void;
+    fn munmap(addr: *mut c_void, len: usize) -> i32;
+    fn msync(addr: *mut c_void, len: usize, flags: i32) -> i32;
+}
+
+/// A file mapped whole to read (`PROT_READ`, `MAP_SHARED`), for [`read_bench`].
+struct Whole(*mut c_void, usize);
+
+impl Whole {
+    fn of(path: &std::path::Path) -> Whole {
+        use std::os::fd::AsRawFd;
+        let file = std::fs::File::open(path).expect("an experts' file");
+        let len = file.metadata().expect("its length").len() as usize;
+        let base = unsafe { mmap(std::ptr::null_mut(), len, 1, 1, file.as_raw_fd(), 0) };
+        assert_ne!(base as isize, -1, "{} not mapped", path.display());
+        Whole(base, len)
+    }
+}
+
+impl Drop for Whole {
+    fn drop(&mut self) {
+        unsafe { munmap(self.0, self.1) };
+    }
+}
+
+/// `--experts-read-bench n`: how fast the first `n` experts' files of `--experts-dir` come into
+/// the system's file cache, by each way of asking for them. Before each way the system is asked
+/// to give the files up (`msync(MS_INVALIDATE)`), and how much it kept is printed; nothing of
+/// the model is loaded and nothing is computed.
+fn read_bench(dir: &std::path::Path, layers: usize) -> Result<()> {
+    use mlx_rt::{MappedPool, MappedReadWith, MappedReading};
+    let files: Vec<PathBuf> = (0..layers).map(|layer| dir.join(format!("layer-{layer}.rows"))).collect();
+    let page = mlx_rt::page_size();
+    let reading = |threads: usize, merged: bool, with: MappedReadWith| {
+        Some(MappedReading { ahead: true, merged, threads, with, ..Default::default() })
+    };
+    let ways: Vec<(String, Option<MappedReading>)> = vec![
+        ("page faults of a thread that touches every page".into(), None),
+        ("read, a request a row, 1 thread".into(), reading(1, false, MappedReadWith::Read)),
+        ("read, merged, 1 thread".into(), reading(1, true, MappedReadWith::Read)),
+        ("read, a request a row, 4 threads".into(), reading(4, false, MappedReadWith::Read)),
+        ("read, merged, 2 threads".into(), reading(2, true, MappedReadWith::Read)),
+        ("read, merged, 4 threads".into(), reading(4, true, MappedReadWith::Read)),
+        ("read, merged, 8 threads".into(), reading(8, true, MappedReadWith::Read)),
+        ("read, merged, 16 threads".into(), reading(16, true, MappedReadWith::Read)),
+        ("F_RDADVISE, merged, 1 thread".into(), reading(1, true, MappedReadWith::Advise)),
+        ("F_RDADVISE, merged, 4 threads".into(), reading(4, true, MappedReadWith::Advise)),
+        ("MADV_WILLNEED, merged, 1 thread".into(), reading(1, true, MappedReadWith::WillNeed)),
+        ("MADV_WILLNEED, merged, 4 threads".into(), reading(4, true, MappedReadWith::WillNeed)),
+    ];
+    for (name, reading) in ways {
+        for file in &files {
+            let whole = Whole::of(file);
+            // MS_INVALIDATE
+            unsafe { msync(whole.0, whole.1, 2) };
+        }
+        let pool = MappedPool::new(u64::MAX);
+        let tables: Vec<mlx_rt::MappedRows> = files.iter().map(|file| pool.open(file)).collect::<Result<_>>()?;
+        let all: Vec<u32> = (0..tables[0].rows() as u32).collect();
+        let total = tables.len() * all.len();
+        let cached = |tables: &[mlx_rt::MappedRows]| -> Result<usize> {
+            tables.iter().map(|rows| rows.cached(&all)).sum::<Result<usize>>()
+        };
+        let at = Instant::now();
+        let before = cached(&tables)?;
+        let looked = at.elapsed().as_secs_f64();
+        let bytes = (total - before) * tables[0].row_bytes();
+        let at = Instant::now();
+        match reading {
+            Some(reading) => {
+                pool.set_reading(reading);
+                for rows in &tables {
+                    rows.bring(&all)?;
+                }
+            }
+            None => {
+                let mut sum = 0u64;
+                for file in &files {
+                    let whole = Whole::of(file);
+                    for at in (0..whole.1).step_by(page) {
+                        sum += unsafe { std::ptr::read_volatile((whole.0 as *const u8).add(at)) } as u64;
+                    }
+                }
+                std::hint::black_box(sum);
+            }
+        }
+        let returned = at.elapsed().as_secs_f64();
+        let right_after = cached(&tables)?;
+        // what was only asked for arrives later, or not at all
+        let mut now = right_after;
+        while now < total && at.elapsed().as_secs_f64() < returned + 5.0 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            now = cached(&tables)?;
+        }
+        let arrived = at.elapsed().as_secs_f64();
+        println!(
+            "{name}: {before} of {total} rows in the cache before ({:.1} ms to look them all up), \
+             {:.0} MiB asked for, returned in {returned:.3} s with {right_after} rows in the cache, \
+             {now} after {arrived:.3} s: {:.0} MiB/s",
+            1e3 * looked,
+            bytes as f64 / (1 << 20) as f64,
+            bytes as f64 / (1 << 20) as f64 / if right_after == total { returned } else { arrived }
+        );
+        println!("  {:?}", pool.reads());
+    }
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let value = |name: &str| args.iter().position(|arg| arg == name).and_then(|at| args.get(at + 1)).cloned();
@@ -377,6 +560,44 @@ fn main() -> Result<()> {
     if let Some(from) = value("--experts-slots-from") {
         config.experts_slots = true;
         config.experts_slots_from = from.parse().expect("a number of tokens");
+    }
+    // the experts that are not in the system's file cache are read into it before they are
+    // computed, as the configuration has it; `--experts-read-none`: left to their page faults;
+    // `--experts-read-ahead`: read by a request an expert, into memory that is dropped
+    if args.iter().any(|arg| arg == "--experts-read-none") {
+        config.experts_reading = mlx_rt::MappedReading::default();
+    }
+    if args.iter().any(|arg| arg == "--experts-read-ahead") {
+        config.experts_reading = mlx_rt::MappedReading { ahead: true, ..Default::default() };
+    }
+    // `--experts-count`: the experts taken into use are looked up in the file cache and counted
+    config.experts_reading.count = args.iter().any(|arg| arg == "--experts-count");
+    // `--experts-read-threads n`: by requests that take neighbouring experts together, on `n`
+    // threads; `--experts-read-unmerged` leaves a request an expert
+    if let Some(threads) = value("--experts-read-threads") {
+        config.experts_reading.ahead = true;
+        config.experts_reading.merged = !args.iter().any(|arg| arg == "--experts-read-unmerged");
+        config.experts_reading.threads = threads.parse().expect("a number of threads");
+    }
+    // `--experts-slots-cached share`: slots for the passes with that share of their experts in
+    // the file cache only
+    if let Some(share) = value("--experts-slots-cached") {
+        config.experts_slots_cached = share.parse().expect("a share from 0 to 1");
+    }
+    // `--experts-overlap`: one expert after the other, those in the file cache are computed
+    // while the others are read
+    config.experts_overlap = args.iter().any(|arg| arg == "--experts-overlap");
+    // `--experts-ahead p`: the experts the next layer is that likely to pick are read ahead of
+    // it, those no thread got to within `--experts-ahead-ms` dropped
+    if let Some(from) = value("--experts-ahead") {
+        config.experts_ahead = from.parse().expect("a probability from 0 to 1");
+    }
+    config.experts_ahead_within_ms = number("--experts-ahead-ms", config.experts_ahead_within_ms as usize) as u32;
+    if let Some(with) = value("--experts-read-with") {
+        config.experts_reading.with = read_with(&with);
+    }
+    if let (Some(dir), Some(layers)) = (value("--experts-dir"), value("--experts-read-bench")) {
+        return read_bench(&PathBuf::from(dir), layers.parse().expect("a number of layers"));
     }
     let again = number("--again", 0);
     // the experts left in files of this directory and read where they lie, at most `--experts-gb`
@@ -435,8 +656,9 @@ fn main() -> Result<()> {
     let mut sequence = new(blocks)?;
 
     // a first pass of each shape compiles its kernels: not timed. A second chunk, where the
-    // prompt has one, is the first whose attention selects.
-    {
+    // prompt has one, is the first whose attention selects. Not with `--no-warm`, where the
+    // timed prompt is the first thing the process computes.
+    if !args.iter().any(|arg| arg == "--no-warm") {
         let first = chunk.min(count);
         let second = chunk.min(count - first);
         let mut warm = new((first + second + rows).div_ceil(BLOCK as usize) as u32 + 2)?;
@@ -487,7 +709,7 @@ fn main() -> Result<()> {
     let prompt = start.elapsed().as_secs_f64();
     println!("prompt: {count} tokens in {prompt:.3} s, {:.0} tokens/s", count as f64 / prompt);
     if let Some(pool) = &model.experts_pool {
-        println!("experts in files after the prompt: {:?}", pool.used());
+        println!("experts in files after the prompt: {}", in_files(pool));
     }
 
     let mut logits = logits.expect("a prompt");
@@ -501,7 +723,7 @@ fn main() -> Result<()> {
     let mut up_to: Vec<Vec<f64>> = Vec::new();
     // with `--shared`: per step and layer, the different experts picked; and the steps whose
     // last row picked another token than the pass of one token at a time
-    let mut different: Vec<usize> = Vec::new();
+    let mut different = Picked::default();
     let mut apart = 0;
     let mut traced: Vec<(u32, f32, f32)> = Vec::new();
     for step in 0..steps {
@@ -568,11 +790,12 @@ fn main() -> Result<()> {
     times.sort_by(f64::total_cmp);
     if let Some(median) = times.get(times.len() / 2) {
         println!(
-            "decode: median step {:.2} ms ({:.1} steps/s) of {rows} tokens, fastest {:.2} ms, slowest {:.2} ms",
+            "decode: median step {:.2} ms ({:.1} steps/s) of {rows} tokens, fastest {:.2} ms, slowest {:.2} ms, 19 in 20 within {:.2} ms",
             1e3 * median,
             1.0 / median,
             1e3 * times[0],
-            1e3 * times[times.len() - 1]
+            1e3 * times[times.len() - 1],
+            1e3 * times[(times.len() * 95 / 100).min(times.len() - 1)]
         );
     }
     if trace {
@@ -581,7 +804,7 @@ fn main() -> Result<()> {
         }
     }
     if let Some(pool) = &model.experts_pool {
-        println!("experts in files: {:?}", pool.used());
+        println!("experts in files: {}", in_files(pool));
     }
     // `--again n`: the prompt once more after what was generated, then the steps, `n` times, on
     // the same sequence: what going from steps to a prompt and back costs
@@ -619,18 +842,22 @@ fn main() -> Result<()> {
             );
         }
         if let Some(pool) = &model.experts_pool {
-            println!("round {round} experts in files: {:?}", pool.used());
+            println!("round {round} experts in files: {}", in_files(pool));
         }
     }
     if !picked.is_empty() {
         println!("{apart} of {steps} steps began with another token than the pass of one token at a time picked");
     }
-    if !different.is_empty() {
+    if !different.different.is_empty() {
         let pairs = rows * config.experts_per_token as usize;
-        let mean = different.iter().sum::<usize>() as f64 / different.len() as f64;
+        let mean = different.different.iter().sum::<usize>() as f64 / different.different.len() as f64;
         println!(
             "experts: a layer's {pairs} picks of a step are {mean:.1} different experts on average ({:.0} % of them)",
             100.0 * mean / pairs as f64
+        );
+        println!(
+            "experts: of the experts a layer picks in a step, {:.1} % it picked in the step before",
+            100.0 * different.again as f64 / different.of.max(1) as f64
         );
     }
     draft_times.sort_by(|a, b| a.0.total_cmp(&b.0));

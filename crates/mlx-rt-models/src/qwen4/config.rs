@@ -99,6 +99,43 @@ pub struct Config {
     /// ([`super::ExpertFiles::limit`]) leaves every expert a slot of its own, and
     /// [`super::mapped::SLOTS_FROM`] tokens where it does not. Not in `config.json`.
     pub experts_slots_from: i32,
+    /// With the experts left in files: what is done about the experts that are not in the
+    /// system's file cache when a pass picks them ([`mlx_rt::MappedReading`]). By default
+    /// they are looked up and those that lack pages are read into the cache before they are
+    /// computed, the neighbours in a file together ([`mlx_rt::MappedReading::read_ahead`]):
+    /// on an Apple M6 the prompt a process reads first, its experts' files not in the cache,
+    /// is read 1.4 to 4 times as fast as by the page faults of the computation, and one whose
+    /// experts are all there within 2 % as fast. `MappedReading::default()` leaves the experts
+    /// to their page faults. The values computed are the same whatever is set. Not in
+    /// `config.json`.
+    pub experts_reading: mlx_rt::MappedReading,
+    /// With [`Config::experts_slots`] under a limit: the share of the experts a pass picks,
+    /// from 0 to 1, that must be in the system's file cache for the pass to take the slots; a
+    /// pass with a smaller share is computed one expert after the other, as one of fewer
+    /// tokens than [`Config::experts_slots_from`] is, and gives that path's values. 0, the
+    /// default, leaves the choice to the number of tokens alone, and nothing is looked up:
+    /// measured on an Apple M6, a pass in slots was the faster one whatever share of its
+    /// experts had to be read. Not in `config.json`.
+    pub experts_slots_cached: f32,
+    /// With the experts left in files and read before they are computed
+    /// ([`mlx_rt::MappedReading::ahead`]): whether, in a pass computed one expert after the
+    /// other, the experts that are in the file cache are sent to the GPU while the others are
+    /// read, in place of after them. The same products in another order of starting them: the
+    /// same values bit for bit. A pass in slots is one computation over one stack, which Metal
+    /// brings into memory whole, and is not divided. Not set by default; not in `config.json`.
+    pub experts_overlap: bool,
+    /// With the experts left in files: how likely an expert must be picked by the next layer's
+    /// pass, from 0 to 1, to be read into the system's file cache ahead of it, while this
+    /// layer's are computed. A pass of many tokens picks most of a layer's experts, and all
+    /// are asked for where experts picked evenly would each be picked that likely (0.9: from
+    /// 73 tokens with 8 of 256 a token); a pass of few has the experts the layer picked last
+    /// time asked for, which a token picks again about 0.37 of the time. The reads are done
+    /// by threads that only read, behind those of the experts being taken into use, and they
+    /// change no value. 0, the default, asks for none. Not in `config.json`.
+    pub experts_ahead: f32,
+    /// With [`Config::experts_ahead`]: the milliseconds after which experts asked for ahead
+    /// that no thread has got to are dropped, to be read when they are picked. 50 by default.
+    pub experts_ahead_within_ms: u32,
 }
 
 impl Config {
@@ -217,6 +254,11 @@ impl Config {
             experts_slots: false,
             experts_slots_copied: false,
             experts_slots_from: 0,
+            experts_reading: mlx_rt::MappedReading::read_ahead(),
+            experts_slots_cached: 0.0,
+            experts_overlap: false,
+            experts_ahead: 0.0,
+            experts_ahead_within_ms: 50,
         };
         config.check().map_err(wrong)?;
         Ok(config)

@@ -28,7 +28,15 @@
 //! The pieces of a row must start on page boundaries, which the arrays of a checkpoint do not.
 //! [`StoredArrays::pack_rows`] writes the rows of arrays that have the same first axis to a file
 //! of its own: a header, then row after row, each piece of a row padded to whole pages.
-use std::cell::RefCell;
+//!
+//! # Rows that are not in the file cache
+//!
+//! A row whose pages the system does not have in memory is read from the disk when it is first
+//! touched. What a pool does about such rows is [`MappedReading`], set by
+//! [`MappedPool::set_reading`]; what it found is [`MappedPool::reads`].
+mod reads;
+
+use std::cell::{OnceCell, RefCell};
 use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::fs::File;
@@ -37,9 +45,11 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::FileExt;
 use std::path::Path;
 use std::rc::{Rc, Weak};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 
+pub use self::reads::{MappedReadWith, MappedReading, MappedReads};
+use self::reads::{Readers, Records, Request};
 use crate::table::{dtype_of, name_of};
 use crate::{page_size, Array, Dtype, Error, Result, StoredArrays};
 
@@ -110,7 +120,8 @@ struct Piece {
 
 /// A file of rows.
 struct Table {
-    file: File,
+    /// Shared with the threads that read ([`MappedReading::threads`])
+    file: Arc<File>,
     /// Where the first row starts
     first: usize,
     record: usize,
@@ -118,6 +129,30 @@ struct Table {
     pieces: Vec<Piece>,
     /// The arrays of each row in use, and when it was last used
     live: Vec<Option<(Rc<[Array]>, u64)>>,
+    /// The rows [`MappedRows::bring`] looked up that have not been taken into use since
+    brought: Vec<bool>,
+    /// When each row was last found in the file cache or read into it ([`reads::Recent`])
+    seen: Arc<[AtomicU32]>,
+    /// The bytes read for each row ahead of its use that nothing has used yet
+    fetched: Arc<[AtomicU32]>,
+}
+
+impl Table {
+    fn records(&self) -> Records<'_> {
+        Records { file: &self.file, first: self.first as u64, record: self.record, recent: None }
+    }
+
+    /// [`Table::records`] for rows being taken into use, on the clock that began at `epoch`:
+    /// those found in the file cache a moment ago are not looked up again.
+    fn records_at(&self, epoch: std::time::Instant) -> Records<'_> {
+        let recent = reads::Recent { seen: &self.seen, now: reads::clock(epoch), fetched: &self.fetched };
+        Records { recent: Some(recent), ..self.records() }
+    }
+}
+
+/// An error of looking rows up in the file cache.
+fn not_looked(error: std::io::Error) -> Error {
+    Error::new(format!("rows not looked up in the file cache: {error}"))
 }
 
 /// One row, mapped: unmapped when the last of its arrays is released.
@@ -143,6 +178,20 @@ struct Shared {
     let_go: AtomicU64,
     copied: AtomicU64,
     mapped: AtomicU64,
+    checked: AtomicU64,
+    cached: AtomicU64,
+    pages_missing: AtomicU64,
+    check_micros: AtomicU64,
+    requests: AtomicU64,
+    bytes_read: AtomicU64,
+    read_micros: AtomicU64,
+    ahead: AtomicU64,
+    ahead_bytes: AtomicU64,
+    late: AtomicU64,
+    recent: AtomicU64,
+    ahead_read: AtomicU64,
+    ahead_used: AtomicU64,
+    ahead_used_bytes: AtomicU64,
 }
 
 /// Whether the pool's counts are printed now and then (`MLX_RT_MAPPED_LOG` is set).
@@ -161,6 +210,11 @@ struct State {
     held: u64,
     /// The slots made of the tables' rows ([`MappedRows::slots`])
     slots: Vec<Weak<RefCell<SlotState>>>,
+    reading: MappedReading,
+    /// The threads that read, once there was something for them to read
+    readers: OnceCell<Readers>,
+    /// When the clock began by which rows were last found in the file cache
+    epoch: std::time::Instant,
 }
 
 /// What the tables of a pool have done: rows asked for, of those the rows that were not in use
@@ -205,14 +259,67 @@ impl MappedWatch {
             bytes_mapped: count(&s.mapped),
         }
     }
+
+    /// What the pool found of its rows in the file cache ([`MappedPool::reads`]).
+    pub fn reads(&self) -> MappedReads {
+        let count = |n: &AtomicU64| n.load(Ordering::Relaxed);
+        let s = &self.0;
+        MappedReads {
+            checked: count(&s.checked),
+            cached: count(&s.cached),
+            pages_missing: count(&s.pages_missing),
+            check_micros: count(&s.check_micros),
+            requests: count(&s.requests),
+            bytes_read: count(&s.bytes_read),
+            read_micros: count(&s.read_micros),
+            ahead: count(&s.ahead),
+            ahead_bytes: count(&s.ahead_bytes),
+            late: count(&s.late),
+            recent: count(&s.recent),
+            ahead_read: count(&s.ahead_read),
+            ahead_used: count(&s.ahead_used),
+            ahead_used_bytes: count(&s.ahead_used_bytes),
+        }
+    }
 }
 
 impl MappedPool {
     /// A pool whose rows in use are let go past `limit` bytes, the least recently used first.
     /// The rows of one computation all stay mapped until it is evaluated, whatever the limit.
     pub fn new(limit: u64) -> MappedPool {
-        let state = State { tables: Vec::new(), order: BTreeMap::new(), clock: 0, limit, held: 0, slots: Vec::new() };
+        let state = State {
+            tables: Vec::new(),
+            order: BTreeMap::new(),
+            clock: 0,
+            limit,
+            held: 0,
+            slots: Vec::new(),
+            reading: MappedReading::default(),
+            readers: OnceCell::new(),
+            epoch: std::time::Instant::now(),
+        };
         MappedPool { state: Rc::new(RefCell::new(state)), shared: Arc::default() }
+    }
+
+    /// Sets what the pool does about the rows that are not in the system's file cache when
+    /// they are taken into use. What is computed from the rows is the same whatever is set.
+    pub fn set_reading(&self, reading: MappedReading) {
+        let mut state = self.state.borrow_mut();
+        if state.reading != reading {
+            state.reading = reading;
+            // the threads that read are started again, as many as are asked for now, when
+            // they are next needed
+            state.readers = OnceCell::new();
+        }
+    }
+
+    pub fn reading(&self) -> MappedReading {
+        self.state.borrow().reading
+    }
+
+    /// What the pool found of the rows it took into use, where [`MappedReading`] has it look.
+    pub fn reads(&self) -> MappedReads {
+        self.watch().reads()
     }
 
     pub fn watch(&self) -> MappedWatch {
@@ -268,7 +375,10 @@ impl MappedPool {
         }
         let mut state = self.state.borrow_mut();
         let live = (0..rows).map(|_| None).collect();
-        state.tables.push(Table { file, first, record: at, rows, pieces, live });
+        let (file, brought) = (Arc::new(file), vec![false; rows]);
+        let seen = (0..rows).map(|_| AtomicU32::new(0)).collect();
+        let fetched = (0..rows).map(|_| AtomicU32::new(0)).collect();
+        state.tables.push(Table { file, first, record: at, rows, pieces, live, brought, seen, fetched });
         Ok(MappedRows { pool: self.clone(), table: state.tables.len() - 1 })
     }
 
@@ -341,6 +451,12 @@ impl MappedRows {
                 state.order.insert(clock, (self.table, row));
                 return Ok(arrays.clone());
             }
+            // a row not looked up with others is looked up alone
+            if state.reading.looks() && !std::mem::take(&mut table.brought[row]) {
+                let (reading, readers) = (&state.reading, &state.readers);
+                let records = table.records_at(state.epoch);
+                reads::bring(reading, records, &[row], shared, readers, false).map_err(not_looked)?;
+            }
             let record = table.record;
             let offset = (table.first + row * record) as i64;
             let base =
@@ -389,6 +505,111 @@ impl MappedRows {
         // outside the borrow: dropping an array may call its release at once
         drop(let_go);
         Ok(arrays)
+    }
+
+    /// How many of `rows` have every page in the system's file cache now, each row counted
+    /// once. Nothing is read, and nothing is added to [`MappedPool::reads`].
+    pub fn cached(&self, rows: &[u32]) -> Result<usize> {
+        let state = self.pool.state.borrow();
+        let table = &state.tables[self.table];
+        let mut asked: Vec<usize> = rows.iter().map(|&row| row as usize).collect();
+        asked.sort_unstable();
+        asked.dedup();
+        if let Some(&row) = asked.last().filter(|&&row| row >= table.rows) {
+            return Err(Error::new(format!("row {row} of {}", table.rows)));
+        }
+        let looked = reads::look(table.records(), &asked, &Shared::default()).map_err(not_looked)?;
+        Ok(asked.len() - looked.rows.len())
+    }
+
+    /// Does for those of `rows` that are not in use what [`MappedReading`] has done for a row
+    /// taken into use, for all of them at once: what [`MappedRows::row`] then does one row at
+    /// a time is done here for the rows of a pass together. Returns how many of them lacked
+    /// pages in the file cache; 0 with nothing set.
+    pub fn bring(&self, rows: &[u32]) -> Result<usize> {
+        Ok(self.brought(rows, false)?.missing.len())
+    }
+
+    /// [`MappedRows::bring`] without waiting for what is read: the rows that lacked pages are
+    /// read on the pool's threads from here on, and [`MappedBringing::wait`] returns when they
+    /// have been. Between the two, a caller computes from the rows that lacked nothing.
+    pub fn begin(&self, rows: &[u32]) -> Result<MappedBringing> {
+        self.brought(rows, true)
+    }
+
+    /// Asks for `rows` ahead of their use: those that are not in use are looked up in the
+    /// file cache and read into it where they lack pages, on the pool's threads
+    /// ([`MappedReading::threads`], at least one) when those have nothing to read for rows
+    /// being taken into use. Returns at once. Rows no thread got to within `within` are
+    /// dropped, to be read when they are used, if they are. Nothing is mapped and nothing is
+    /// taken into use: what is computed later is the same with this and without it.
+    pub fn ahead(&self, rows: &[u32], within: std::time::Duration) -> Result<()> {
+        let state = self.pool.state.borrow();
+        let table = &state.tables[self.table];
+        let mut asked: Vec<usize> = rows.iter().map(|&row| row as usize).collect();
+        asked.sort_unstable();
+        asked.dedup();
+        if let Some(&row) = asked.last().filter(|&&row| row >= table.rows) {
+            return Err(Error::new(format!("row {row} of {}", table.rows)));
+        }
+        asked.retain(|&row| table.live[row].is_none());
+        if asked.is_empty() {
+            return Ok(());
+        }
+        let by = std::time::Instant::now() + within;
+        let (records, shared) = (table.records_at(state.epoch), &self.pool.shared);
+        reads::ahead(&state.readers, state.reading.threads, records, &asked, by, shared, state.epoch)
+            .map_err(|e| Error::new(format!("rows not asked for ahead: {e}")))
+    }
+
+    fn brought(&self, rows: &[u32], later: bool) -> Result<MappedBringing> {
+        let mut guard = self.pool.state.borrow_mut();
+        let state = &mut *guard;
+        let mut bringing = MappedBringing { missing: Vec::new(), begun: None, shared: self.pool.shared.clone() };
+        if !state.reading.looks() {
+            return Ok(bringing);
+        }
+        let table = &mut state.tables[self.table];
+        let mut asked = Vec::with_capacity(rows.len());
+        for &row in rows {
+            let row = row as usize;
+            if row >= table.rows {
+                return Err(Error::new(format!("row {row} of {}", table.rows)));
+            }
+            if table.live[row].is_none() && !table.brought[row] {
+                table.brought[row] = true;
+                asked.push(row);
+            }
+        }
+        if asked.is_empty() {
+            return Ok(bringing);
+        }
+        let (reading, shared) = (&state.reading, &self.pool.shared);
+        let records = table.records_at(state.epoch);
+        let (looked, begun) =
+            reads::bring(reading, records, &asked, shared, &state.readers, later).map_err(not_looked)?;
+        bringing.missing = looked.rows.iter().map(|&row| row as u32).collect();
+        bringing.begun = begun;
+        Ok(bringing)
+    }
+}
+
+/// Rows being read into the file cache ([`MappedRows::begin`]).
+pub struct MappedBringing {
+    /// The rows that lacked pages in the file cache, in order
+    pub missing: Vec<u32>,
+    begun: Option<Arc<reads::Batch>>,
+    shared: Arc<Shared>,
+}
+
+impl MappedBringing {
+    /// Waits until the rows have been read; at once where none is being read.
+    pub fn wait(self) -> Result<()> {
+        let Some(begun) = self.begun else { return Ok(()) };
+        let at = std::time::Instant::now();
+        let read = begun.wait();
+        self.shared.read_micros.fetch_add(at.elapsed().as_micros() as u64, Ordering::Relaxed);
+        read.map_err(not_looked)
     }
 }
 
@@ -510,8 +731,9 @@ impl SlotState {
         Ok(())
     }
 
-    /// Puts `row` of `table` in `slot`.
-    fn fill(&mut self, table: &Table, slot: usize, row: usize) -> Result<()> {
+    /// Puts `row` of `table` in `slot`. With `later`, a row that is copied into its slot is not
+    /// read here: the requests that read it are added to `later`.
+    fn fill(&mut self, table: &Table, slot: usize, row: usize, mut later: Option<&mut Vec<Request>>) -> Result<()> {
         let start = table.first + row * table.record;
         for (piece, (region, stride)) in table.pieces.iter().zip(&self.regions) {
             let at = region.base + slot * stride;
@@ -522,6 +744,11 @@ impl SlotState {
                 if got as isize == -1 {
                     return Err(Error::new(format!("row {row} not mapped: {}", std::io::Error::last_os_error())));
                 }
+            } else if let Some(later) = later.as_deref_mut() {
+                // the slot is `stride` bytes of the region, which nothing reads until the
+                // requests are done
+                let (file, offset) = (table.file.clone(), (start + piece.at) as u64);
+                later.push(Request { file, offset, len: *stride, with: MappedReadWith::Read, into: at });
             } else {
                 // SAFETY: the slot is `stride` bytes of the region, which nothing reads now
                 let into = unsafe { std::slice::from_raw_parts_mut(at as *mut u8, *stride) };
@@ -618,6 +845,18 @@ impl MappedSlots {
                 shared.mapped.fetch_sub(((before - most) * table.record) as u64, Ordering::Relaxed);
                 shared.let_go.fetch_add((before - most) as u64, Ordering::Relaxed);
             }
+            // the rows that lack pages in the file cache are read before any is mapped; rows
+            // copied into their slots are read by the copying
+            let reading = match state.lying {
+                true => pool.reading,
+                false => pool.reading.of_copies(),
+            };
+            if reading.looks() {
+                let records = table.records_at(pool.epoch);
+                reads::bring(&reading, records, &wanted, shared, &pool.readers, false).map_err(not_looked)?;
+            }
+            // with threads that read, the rows copied into slots are read side by side
+            let mut copies = (!state.lying && reading.threads > 1).then(Vec::new);
             for row in wanted {
                 let slot = if state.held.len() < most {
                     state.held.push(Held { row, used: clock });
@@ -634,8 +873,12 @@ impl MappedSlots {
                     slot
                 };
                 state.slot_of[row] = slot as u32;
-                state.fill(table, slot, row)?;
+                state.fill(table, slot, row, copies.as_mut())?;
                 shared.opened.fetch_add(1, Ordering::Relaxed);
+            }
+            if let Some(copies) = copies {
+                reads::run(reading.threads, copies, &pool.readers)
+                    .map_err(|e| Error::new(format!("rows not read into their slots: {e}")))?;
             }
         }
         let stacks = match &state.arrays {

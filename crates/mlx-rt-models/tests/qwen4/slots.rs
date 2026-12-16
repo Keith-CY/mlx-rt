@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use common::{Alone, Names};
 use mlx_rt::serve::{Batcher, BatcherOptions, ModelProposer, PromptLookup, Request, Speculation};
-use mlx_rt::{weights_fingerprint, Array, Dtype, MappedUse, Parameters, Result, StoredArrays, Worker};
+use mlx_rt::{weights_fingerprint, Array, Dtype, MappedReading, MappedUse, Parameters, Result, StoredArrays, Worker};
 use mlx_rt_models::qwen4::config::Config;
 use mlx_rt_models::qwen4::mapped::SLOTS_FROM;
 use mlx_rt_models::qwen4::model::Model;
@@ -41,8 +41,14 @@ const FROM: usize = 8;
 
 /// The test model with its experts left in files under `dir`.
 fn in_files(dir: &Path, held: Held) -> Result<Model> {
+    in_files_with(dir, held, |_| ())
+}
+
+/// [`in_files`], with what `set` sets of the configuration.
+fn in_files_with(dir: &Path, held: Held, set: impl Fn(&mut Config)) -> Result<Model> {
     let Checkpoint { config, params, .. } = Checkpoint::open(dir)?;
     let mut config = Config::from_json(&config)?;
+    set(&mut config);
     config.experts_slots = held != Held::Rows;
     config.experts_slots_copied = held == Held::Copies;
     config.experts_slots_from = match held {
@@ -132,6 +138,112 @@ fn experts_in_slots_are_the_experts_in_memory_bit_for_bit() {
         }
         std::fs::remove_dir_all(dir).unwrap();
     }
+}
+
+/// With a share of a pass's experts asked for in the file cache: a pass that has it takes the
+/// slots, and one that does not is computed one expert after the other, bit for bit.
+#[test]
+fn the_share_of_experts_in_the_file_cache_chooses_the_path() {
+    let dir = common::write("slots-cached", Dtype::Float32, Names::Vlm { separate: true });
+    let rows = in_files(&dir, Held::Rows).unwrap();
+    let slots = in_files(&dir, Held::Slots).unwrap();
+    // more than every expert: no pass has it; and half of them, of files just written
+    let never = in_files_with(&dir, Held::Slots, |config| config.experts_slots_cached = 2.0).unwrap();
+    let half = in_files_with(&dir, Held::Slots, |config| config.experts_slots_cached = 0.5).unwrap();
+    for (length, piece) in [(5, 5), (33, 7), (64, 64)] {
+        let prompt = common::prompt(length, length as u32);
+        let at = format!("{length} tokens in pieces of {piece}");
+        let (tokens, scores) = Alone::greedy(&rows, &prompt, piece, 8).unwrap();
+        let (got, theirs) = Alone::greedy(&never, &prompt, piece, 8).unwrap();
+        assert_eq!((got, bits(&theirs)), (tokens, bits(&scores)), "{at}: one expert after the other");
+        let (tokens, scores) = Alone::greedy(&slots, &prompt, piece, 8).unwrap();
+        let (got, theirs) = Alone::greedy(&half, &prompt, piece, 8).unwrap();
+        assert_eq!((got, bits(&theirs)), (tokens, bits(&scores)), "{at}: in slots");
+    }
+    assert_eq!(used(&never).bytes_mapped, used(&rows).bytes_mapped, "no slot stays filled");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+use std::ffi::c_void;
+
+extern "C" {
+    fn mmap(addr: *mut c_void, len: usize, prot: i32, flags: i32, fd: i32, offset: i64) -> *mut c_void;
+    fn munmap(addr: *mut c_void, len: usize) -> i32;
+    fn msync(addr: *mut c_void, len: usize, flags: i32) -> i32;
+}
+
+/// Asks the system to give up its copy of the experts' files under `dir`. It may keep some.
+fn experts_given_up(dir: &Path) {
+    files_given_up(&dir.join("experts"));
+}
+
+/// Asks the system to give up its copy of the files of `dir`.
+fn files_given_up(dir: &Path) {
+    use std::os::fd::AsRawFd;
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let file = std::fs::File::open(entry.unwrap().path()).unwrap();
+        file.sync_all().unwrap();
+        let len = file.metadata().unwrap().len() as usize;
+        // PROT_READ, MAP_SHARED; MS_INVALIDATE
+        let base = unsafe { mmap(std::ptr::null_mut(), len, 1, 1, file.as_raw_fd(), 0) };
+        assert_ne!(base as isize, -1);
+        unsafe { msync(base, len, 2) };
+        unsafe { munmap(base, len) };
+    }
+}
+
+/// What is done about the experts that are not in the file cache changes no value: read before
+/// they are computed, by merged requests on threads, with those in the cache computed
+/// meanwhile, with the next layer's asked for ahead, each path gives its scores bit for bit.
+#[test]
+fn reading_the_experts_ahead_changes_no_value() {
+    let dir = common::write("slots-reading", Dtype::Bfloat16, Names::Vlm { separate: true });
+    for held in [Held::Rows, Held::Slots, Held::From, Held::Copies] {
+        let mut asked = 0;
+        // 0 threads: read as the configuration has them read
+        for (threads, overlap, ahead) in [
+            (0, false, 0.0),
+            (1, false, 0.0),
+            (3, false, 0.0),
+            (3, true, 0.0),
+            (3, true, 0.4),
+            (1, false, 0.9),
+            (0, false, 0.9),
+        ] {
+            // left to their page faults
+            let plain = in_files_with(&dir, held, |config| config.experts_reading = MappedReading::default()).unwrap();
+            let set = |config: &mut Config| {
+                if threads > 0 {
+                    config.experts_reading =
+                        MappedReading { count: true, ahead: true, merged: threads > 1, threads, ..Default::default() };
+                }
+                config.experts_overlap = overlap;
+                config.experts_ahead = ahead;
+            };
+            let reads = in_files_with(&dir, held, set).unwrap();
+            if threads == 0 {
+                let reading = reads.experts_pool.as_ref().unwrap().reading();
+                assert_eq!(reading, MappedReading::read_ahead(), "read ahead unless told otherwise");
+            }
+            for (length, piece) in [(5, 5), (33, 7), (64, 64), (64, 3)] {
+                let prompt = common::prompt(length, length as u32);
+                let (tokens, scores) = Alone::greedy(&plain, &prompt, piece, 8).unwrap();
+                experts_given_up(&dir);
+                let (got, theirs) = Alone::greedy(&reads, &prompt, piece, 8).unwrap();
+                let at = format!("{held:?}, {threads} threads, overlap {overlap}, ahead {ahead}, {length} by {piece}");
+                assert_eq!((got, bits(&theirs)), (tokens, bits(&scores)), "{at}");
+            }
+            // computed meanwhile, the experts of a pass are taken in another order, and others
+            // are the least recently used
+            match overlap {
+                true => assert_eq!(used(&reads).lookups, used(&plain).lookups, "{held:?}"),
+                false => assert_eq!(used(&reads), used(&plain), "{held:?}: the same experts taken and let go"),
+            }
+            asked += reads.experts_pool.as_ref().unwrap().reads().checked;
+        }
+        assert!(asked > 0, "{held:?}: experts were looked up");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// A step with proposed tokens picks more experts than a layer keeps, keeps a state after each
@@ -322,6 +434,73 @@ fn real_experts_in_slots_bit_for_bit() {
         let used = used(&files);
         println!("{gigabytes} GB, copies {copied}: {used:?}");
         assert_eq!(used.copied, 0);
+    }
+    assert!(failed.is_empty(), "{failed:?}");
+}
+
+/// On a real checkpoint as shipped, with the system asked to give the experts' files up before
+/// every prompt: the experts read before they are computed, by merged requests on threads,
+/// with those in the file cache computed meanwhile and the next layer's asked for ahead, give
+/// the scores they give read by their page faults, bit for bit, one expert after the other
+/// and with the slots for the pieces of prompts.
+#[test]
+#[ignore = "needs a real checkpoint, prompts and a directory for the experts' files: MLX_RT_QWEN4_MODEL, MLX_RT_QWEN4_REFERENCE, MLX_RT_QWEN4_EXPERTS"]
+fn real_experts_read_ahead_bit_for_bit() {
+    let dir = directory("MLX_RT_QWEN4_MODEL");
+    let experts = directory("MLX_RT_QWEN4_EXPERTS");
+    let prompts = real_prompts(1300);
+    let load = |gigabytes: f64, slots: bool, set: &dyn Fn(&mut Config)| -> Model {
+        let Checkpoint { config, params, .. } = Checkpoint::open(&dir).unwrap();
+        let mut config = Config::from_json(&config).unwrap();
+        config.experts_slots = slots;
+        set(&mut config);
+        let files = ExpertFiles { dir: experts.clone(), limit: (gigabytes * (1u64 << 30) as f64) as u64 };
+        let stored = StoredArrays::from_dir(&dir).unwrap();
+        let model =
+            Model::load_mapped(&config, &params, &stored, false, &TableOptions::default(), Some(&files)).unwrap();
+        params.finish().unwrap();
+        Parameters::eval(&model).unwrap();
+        model
+    };
+    let mut failed = Vec::new();
+    for gigabytes in [1.35, 4.0] {
+        for slots in [false, true] {
+            let expected: Vec<(Vec<Vec<u32>>, Vec<u32>)> = {
+                // left to their page faults
+                let plain = load(gigabytes, slots, &|config| config.experts_reading = MappedReading::default());
+                prompts.iter().map(|prompt| real_pass(&plain, prompt, None)).collect()
+            };
+            // 0 threads: read as the configuration has them read
+            for (threads, overlap, ahead) in [(0, false, 0.0), (1, false, 0.0), (4, true, 0.4), (4, false, 0.9)] {
+                let reads = load(gigabytes, slots, &|config| {
+                    if threads > 0 {
+                        config.experts_reading = MappedReading {
+                            count: true,
+                            ahead: true,
+                            merged: threads > 1,
+                            threads,
+                            ..Default::default()
+                        };
+                    }
+                    config.experts_overlap = overlap;
+                    config.experts_ahead = ahead;
+                });
+                for (i, (prompt, (scores, tokens))) in prompts.iter().zip(&expected).enumerate() {
+                    files_given_up(&experts);
+                    let (got, _) = real_pass(&reads, prompt, Some(tokens));
+                    let same = got.iter().zip(scores).take_while(|(a, b)| a == b).count();
+                    if same != scores.len() {
+                        let at = format!("{gigabytes} GB, slots {slots}, {threads} threads, overlap {overlap}");
+                        failed.push(format!("{at}, ahead {ahead}, prompt {i}: {same} of {} the same", scores.len()));
+                    }
+                }
+                let found = reads.experts_pool.as_ref().unwrap().reads();
+                println!(
+                    "{gigabytes} GB, slots {slots}, {threads} threads, overlap {overlap}, ahead {ahead}: {found:?}"
+                );
+                assert!(found.bytes_read > 0, "nothing was read ahead");
+            }
+        }
     }
     assert!(failed.is_empty(), "{failed:?}");
 }

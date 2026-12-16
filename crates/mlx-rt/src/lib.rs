@@ -153,7 +153,10 @@ pub use io::{
     save_safetensors_bytes, version, weights_fingerprint,
 };
 pub use layers::{Embedding, Linear};
-pub use mapped::{MappedPool, MappedRows, MappedSlots, MappedUse, MappedWatch, Placed};
+pub use mapped::{
+    MappedBringing, MappedPool, MappedReadWith, MappedReading, MappedReads, MappedRows, MappedSlots, MappedUse,
+    MappedWatch, Placed,
+};
 pub use ops::{
     addmm, block_masked_mm, conv1d, conv2d, conv3d, conv_general, conv_transpose1d, conv_transpose2d, conv_transpose3d,
     einsum, gather_mm, inner, kron, outer, segmented_mm, tensordot, tensordot_axes, vecdot, where_, ConvOptions,

@@ -39,7 +39,10 @@
 //! the next layer's are placed, or the next pass of few tokens begins. Left at 0, it is
 //! [`SLOTS_FROM`] tokens under a limit, and every pass where the limit leaves every expert a
 //! slot of its own.
+use std::cell::RefCell;
 use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::Duration;
 
 use mlx_rt::moe::SwitchLinear;
 use mlx_rt::{
@@ -92,12 +95,27 @@ pub(crate) struct MappedSource<'a> {
     files: &'a ExpertFiles,
     stored: &'a StoredArrays,
     pub(crate) pool: MappedPool,
+    layers: Rc<Layers>,
 }
+
+/// What the layers opened from one source know of each other, to ask for the experts of the
+/// layer after them ahead of its pass ([`Config::experts_ahead`]): each layer's file, and the
+/// experts its last pass picked, each once and in order.
+#[derive(Default)]
+struct Layers {
+    rows: RefCell<Vec<MappedRows>>,
+    last: RefCell<Vec<Vec<u32>>>,
+}
+
+/// The share of a token's experts that the token before it picked in the same layer, about:
+/// what asking for a layer's last picks ahead of a pass of few tokens is worth. Counted on
+/// Qwen4-35B-A3B over the 256 steps of a generation (the example's `--shared`): 37 %.
+const PICKED_AGAIN: f32 = 0.37;
 
 impl<'a> MappedSource<'a> {
     pub(crate) fn new(files: &'a ExpertFiles, stored: &'a StoredArrays) -> Result<MappedSource<'a>> {
         std::fs::create_dir_all(&files.dir).map_err(|e| Error::new(format!("{}: {e}", files.dir.display())))?;
-        Ok(MappedSource { files, stored, pool: MappedPool::new(files.limit) })
+        Ok(MappedSource { files, stored, pool: MappedPool::new(files.limit), layers: Rc::default() })
     }
 
     /// The experts of layer `layer`, whose stacks are under `stacks` in the checkpoint; the
@@ -134,6 +152,7 @@ impl<'a> MappedSource<'a> {
             self.stored.pack_rows(&names, &partial)?;
             std::fs::rename(&partial, &file).map_err(|e| Error::new(format!("{}: {e}", file.display())))?;
         }
+        self.pool.set_reading(config.experts_reading);
         let rows = self.pool.open(&file)?;
         if rows.rows() != experts as usize || rows.names() != arrays {
             return Err(Error::new(format!("{} is not of this checkpoint's layer {layer}", file.display())));
@@ -159,7 +178,18 @@ impl<'a> MappedSource<'a> {
             false => None,
         };
         let pool = self.pool.clone();
-        Ok(MappedStacks { rows, schemes: [schemes[0], schemes[1], schemes[2]], slots, slots_from, pool })
+        let (slots_cached, overlap) = (config.experts_slots_cached, config.experts_overlap);
+        let schemes = [schemes[0], schemes[1], schemes[2]];
+        let ahead = Ahead {
+            layers: self.layers.clone(),
+            at: self.layers.rows.borrow().len(),
+            from: config.experts_ahead,
+            within: Duration::from_millis(config.experts_ahead_within_ms as u64),
+            per_token: config.experts_per_token,
+        };
+        self.layers.rows.borrow_mut().push(rows.clone());
+        self.layers.last.borrow_mut().push(Vec::new());
+        Ok(MappedStacks { rows, schemes, slots, slots_from, slots_cached, overlap, ahead, pool })
     }
 }
 
@@ -171,7 +201,53 @@ pub(crate) struct MappedStacks {
     slots: Option<MappedSlots>,
     /// From how many tokens a pass takes the slots ([`Config::experts_slots_from`])
     slots_from: i32,
+    /// The share of a pass's experts that must be in the file cache for it to take the slots
+    /// ([`Config::experts_slots_cached`])
+    slots_cached: f32,
+    /// Whether the experts in the file cache are computed while the others are read
+    /// ([`Config::experts_overlap`])
+    overlap: bool,
+    ahead: Ahead,
     pool: MappedPool,
+}
+
+/// How a layer asks for the experts of the layer after it ahead of that layer's pass
+/// ([`Config::experts_ahead`]).
+struct Ahead {
+    layers: Rc<Layers>,
+    /// Which of the layers this is
+    at: usize,
+    /// How likely an expert must be picked to be asked for; 0 asks for none
+    from: f32,
+    within: Duration,
+    per_token: i32,
+}
+
+impl Ahead {
+    /// After a pass of `tokens` tokens has taken its experts, `picked`, each once and in
+    /// order: remembers them, and asks for those the layer after this one is likely to pick in
+    /// the same pass (the first layer's, from the last layer, for the pass after). A pass of
+    /// many tokens picks most of a layer's experts, whichever: all of them are asked for where
+    /// experts picked evenly would each be picked with the probability asked. Otherwise the
+    /// experts the layer picked last time are, where [`PICKED_AGAIN`] is likely enough.
+    fn ask(&self, tokens: i32, picked: impl FnOnce() -> Vec<u32>) -> Result<()> {
+        if self.from <= 0.0 {
+            return Ok(());
+        }
+        self.layers.last.borrow_mut()[self.at] = picked();
+        let rows = self.layers.rows.borrow();
+        let after = (self.at + 1) % rows.len();
+        let experts = rows[after].rows();
+        let spread = 1.0 - (1.0 - self.per_token as f32 / experts as f32).powi(tokens);
+        if spread >= self.from {
+            return rows[after].ahead(&(0..experts as u32).collect::<Vec<_>>(), self.within);
+        }
+        let last = self.layers.last.borrow();
+        match PICKED_AGAIN >= self.from && !last[after].is_empty() {
+            true => rows[after].ahead(&last[after], self.within),
+            false => Ok(()),
+        }
+    }
 }
 
 impl MappedStacks {
@@ -198,7 +274,24 @@ impl MappedStacks {
             return Ok(Some((stacks(&whole)?, experts.clone())));
         }
         let picks: Vec<u32> = experts.astype(Dtype::Uint32)?.reshape(&[-1])?.to_vec()?;
+        if self.slots_cached > 0.0 {
+            // too few of the picked experts are in the file cache: one after the other
+            let mut distinct = picks.clone();
+            distinct.sort_unstable();
+            distinct.dedup();
+            let cached = self.rows.cached(&distinct)?;
+            if (cached as f32) < self.slots_cached * distinct.len() as f32 {
+                self.pool.trim_slots()?;
+                return Ok(None);
+            }
+        }
         let placed = slots.place(&picks)?;
+        self.ahead.ask(experts.shape()[0], || {
+            let mut distinct = picks.clone();
+            distinct.sort_unstable();
+            distinct.dedup();
+            distinct
+        })?;
         let slots = Array::from_slice(&placed.slots, &experts.shape())?;
         Ok(Some((stacks(&placed.stacks)?, slots)))
     }
@@ -237,11 +330,27 @@ impl MappedStacks {
         for (at, &pair) in order.iter().enumerate() {
             place[pair as usize] = at as u32;
         }
-        let mut outputs = Vec::new();
+        // the experts of the pass, each once: looked up in the file cache together
+        let mut distinct: Vec<u32> = order.iter().map(|&pair| picks[pair as usize]).collect();
+        distinct.dedup();
+        let bringing = match self.overlap {
+            true => Some(self.rows.begin(&distinct)?),
+            false => {
+                self.rows.bring(&distinct)?;
+                None
+            }
+        };
+        self.ahead.ask(tokens, || distinct.clone())?;
+        // every expert, and where its pairs begin and end in their order
+        let mut groups: Vec<(u32, usize, usize)> = Vec::with_capacity(distinct.len());
         let mut start = 0;
         while start < order.len() {
             let expert = picks[order[start] as usize];
             let end = start + order[start..].iter().take_while(|&&pair| picks[pair as usize] == expert).count();
+            groups.push((expert, start, end));
+            start = end;
+        }
+        let output = |&(expert, start, end): &(u32, usize, usize)| -> Result<Array> {
             let rows: Vec<i32> = order[start..end].iter().map(|&pair| (pair / k as u32) as i32).collect();
             let all = rows.len() == tokens as usize && rows.iter().enumerate().all(|(i, &row)| row == i as i32);
             let xs = match all {
@@ -254,9 +363,29 @@ impl MappedStacks {
                 Linear::quantized(piece(0), piece(1), Some(piece(2)), None, self.schemes[stack])
             };
             let inner = fused(&fused_ops.swiglu, &[&layer(0)?.forward(&xs)?, &layer(1)?.forward(&xs)?])?;
-            outputs.push(layer(2)?.forward(&inner)?);
-            start = end;
+            layer(2)?.forward(&inner)
+        };
+        let mut outputs: Vec<Option<Array>> = vec![None; groups.len()];
+        if let Some(bringing) = bringing.filter(|bringing| !bringing.missing.is_empty()) {
+            // the experts that lack nothing are computed while the others are read: the
+            // same products, begun earlier
+            for (group, output_of) in groups.iter().zip(&mut outputs) {
+                if bringing.missing.binary_search(&group.0).is_err() {
+                    *output_of = Some(output(group)?);
+                }
+            }
+            let ready: Vec<&Array> = outputs.iter().flatten().collect();
+            if !ready.is_empty() {
+                mlx_rt::async_eval(&ready)?;
+            }
+            bringing.wait()?;
         }
+        for (group, output_of) in groups.iter().zip(&mut outputs) {
+            if output_of.is_none() {
+                *output_of = Some(output(group)?);
+            }
+        }
+        let mut outputs: Vec<Array> = outputs.into_iter().flatten().collect();
         let outputs = match outputs.len() {
             1 => outputs.remove(0),
             _ => concatenate(&outputs.iter().collect::<Vec<_>>(), 0)?,
