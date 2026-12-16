@@ -471,6 +471,29 @@ fn pools_grow_only_as_far_as_the_budget_grants() {
 }
 
 #[test]
+fn what_the_budget_can_never_hold_fails_at_once_and_runs_under_a_higher_limit() {
+    let budget = MemoryBudget::new(64 * BLOCK_BYTES);
+    let options = BatcherOptions { blocks: 4, budget: Some(budget.clone()), ..small() };
+    let (_worker, handle) = start(options);
+    // another part of the program holds all but 4 blocks and cannot give them back
+    let other = budget.account("other");
+    other.set(60 * BLOCK_BYTES);
+    let tokens = prompt(48, 1);
+    let failed: Vec<_> = handle.submit(Request::new(tokens.clone(), 3)).unwrap().collect();
+    assert!(matches!(failed.as_slice(), [Err(e)] if e.is_no_room()), "{failed:?}");
+    assert_eq!(handle.stats().held, 0, "none of it was read");
+    // what fits still runs
+    let short = prompt(9, 2);
+    let got: Vec<u32> = handle.submit(Request::new(short.clone(), 3)).unwrap().map(|t| t.unwrap()).collect();
+    assert_eq!(got, expected(&short, 3, None));
+    // and so does the long one once the limit is higher
+    budget.set_limit(128 * BLOCK_BYTES);
+    let got: Vec<u32> = handle.submit(Request::new(tokens.clone(), 3)).unwrap().map(|t| t.unwrap()).collect();
+    assert_eq!(got, expected(&tokens, 3, None));
+    assert!(budget.held() <= budget.limit());
+}
+
+#[test]
 fn another_holder_gets_cached_blocks_back() {
     let budget = MemoryBudget::new(64 * BLOCK_BYTES);
     let options = BatcherOptions { budget: Some(budget.clone()), ..small() };

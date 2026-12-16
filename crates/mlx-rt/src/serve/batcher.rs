@@ -2938,6 +2938,12 @@ impl Engine {
     fn reserve(&mut self, index: usize, tokens: usize) -> Result<Reserved> {
         let size = self.block_size as usize;
         let needed = (self.running[index].cached + tokens).div_ceil(size);
+        // what the budget can never hold, whoever gives memory back, fails before any of it is read
+        let whole = self.running[index].tokens.len().div_ceil(size).max(needed);
+        if self.account.as_ref().is_some_and(|a| whole * self.cache.bytes_per_block() > a.room()) {
+            self.fail_for_room(index);
+            return Ok(Reserved::Preempted(index));
+        }
         while self.running[index].table.len() < needed {
             self.make_room(needed - self.running[index].table.len())?;
             if let Some(block) = self.cache.allocate() {
@@ -2962,22 +2968,11 @@ impl Engine {
                     return Ok(Reserved::Preempted(victim));
                 }
                 _ => {
-                    let over_budget = self
-                        .account
-                        .as_ref()
-                        .is_some_and(|a| needed * self.cache.bytes_per_block() > a.configured_limit());
-                    // blocks held for a prefix being read from the disk come back when it is in
-                    if self.running.len() == 1 && self.loading.is_empty() && (!refused || over_budget) {
+                    // blocks held for a prefix being read from the disk come back when it is in;
+                    // refused by the budget, it waits for the others to give memory back
+                    if self.running.len() == 1 && self.loading.is_empty() && !refused {
                         // alone and still too long: it can never run
-                        let sequence = self.running.remove(index);
-                        let sequence = self.let_go(sequence);
-                        self.tell_ended(sequence.id);
-                        sequence.send(Event::Failed(Error::new(format!(
-                            "a sequence of {} tokens does not fit in {} blocks of {} or in the memory budget",
-                            sequence.tokens.len(),
-                            self.max_blocks,
-                            size
-                        ))));
+                        self.fail_for_room(index);
                         return Ok(Reserved::Preempted(index));
                     }
                     return Ok(Reserved::No);
@@ -2985,6 +2980,20 @@ impl Engine {
             }
         }
         Ok(Reserved::Yes)
+    }
+
+    /// Ends running sequence `index` with the error of a sequence that can never run
+    /// ([`Error::is_no_room`]).
+    fn fail_for_room(&mut self, index: usize) {
+        let sequence = self.running.remove(index);
+        let sequence = self.let_go(sequence);
+        self.tell_ended(sequence.id);
+        sequence.send(Event::Failed(Error::no_room(format!(
+            "a sequence of {} tokens does not fit in {} blocks of {} or in the memory budget",
+            sequence.tokens.len(),
+            self.max_blocks,
+            self.block_size
+        ))));
     }
 
     /// Blocks for up to `proposed` more positions of running sequence `index` after the one its
