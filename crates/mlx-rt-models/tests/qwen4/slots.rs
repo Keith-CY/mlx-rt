@@ -174,8 +174,13 @@ extern "C" {
 
 /// Asks the system to give up its copy of the experts' files under `dir`. It may keep some.
 fn experts_given_up(dir: &Path) {
+    files_given_up(&dir.join("experts"));
+}
+
+/// Asks the system to give up its copy of the files of `dir`.
+fn files_given_up(dir: &Path) {
     use std::os::fd::AsRawFd;
-    for entry in std::fs::read_dir(dir.join("experts")).unwrap() {
+    for entry in std::fs::read_dir(dir).unwrap() {
         let file = std::fs::File::open(entry.unwrap().path()).unwrap();
         file.sync_all().unwrap();
         let len = file.metadata().unwrap().len() as usize;
@@ -415,6 +420,62 @@ fn real_experts_in_slots_bit_for_bit() {
         let used = used(&files);
         println!("{gigabytes} GB, copies {copied}: {used:?}");
         assert_eq!(used.copied, 0);
+    }
+    assert!(failed.is_empty(), "{failed:?}");
+}
+
+/// On a real checkpoint as shipped, with the system asked to give the experts' files up before
+/// every prompt: the experts read before they are computed, by merged requests on threads,
+/// with those in the file cache computed meanwhile and the next layer's asked for ahead, give
+/// the scores they give read by their page faults, bit for bit, one expert after the other
+/// and with the slots for the pieces of prompts.
+#[test]
+#[ignore = "needs a real checkpoint, prompts and a directory for the experts' files: MLX_RT_QWEN4_MODEL, MLX_RT_QWEN4_REFERENCE, MLX_RT_QWEN4_EXPERTS"]
+fn real_experts_read_ahead_bit_for_bit() {
+    let dir = directory("MLX_RT_QWEN4_MODEL");
+    let experts = directory("MLX_RT_QWEN4_EXPERTS");
+    let prompts = real_prompts(1300);
+    let load = |gigabytes: f64, slots: bool, set: &dyn Fn(&mut Config)| -> Model {
+        let Checkpoint { config, params, .. } = Checkpoint::open(&dir).unwrap();
+        let mut config = Config::from_json(&config).unwrap();
+        config.experts_slots = slots;
+        set(&mut config);
+        let files = ExpertFiles { dir: experts.clone(), limit: (gigabytes * (1u64 << 30) as f64) as u64 };
+        let stored = StoredArrays::from_dir(&dir).unwrap();
+        let model =
+            Model::load_mapped(&config, &params, &stored, false, &TableOptions::default(), Some(&files)).unwrap();
+        params.finish().unwrap();
+        Parameters::eval(&model).unwrap();
+        model
+    };
+    let mut failed = Vec::new();
+    for gigabytes in [1.35, 4.0] {
+        for slots in [false, true] {
+            let expected: Vec<(Vec<Vec<u32>>, Vec<u32>)> = {
+                let plain = load(gigabytes, slots, &|_| ());
+                prompts.iter().map(|prompt| real_pass(&plain, prompt, None)).collect()
+            };
+            for (threads, overlap, ahead) in [(1, false, 0.0), (4, true, 0.4), (4, false, 0.9)] {
+                let reads = load(gigabytes, slots, &|config| {
+                    let reading = &mut config.experts_reading;
+                    (reading.count, reading.ahead, reading.merged, reading.threads) = (true, true, threads > 1, threads);
+                    config.experts_overlap = overlap;
+                    config.experts_ahead = ahead;
+                });
+                for (i, (prompt, (scores, tokens))) in prompts.iter().zip(&expected).enumerate() {
+                    files_given_up(&experts);
+                    let (got, _) = real_pass(&reads, prompt, Some(tokens));
+                    let same = got.iter().zip(scores).take_while(|(a, b)| a == b).count();
+                    if same != scores.len() {
+                        let at = format!("{gigabytes} GB, slots {slots}, {threads} threads, overlap {overlap}");
+                        failed.push(format!("{at}, ahead {ahead}, prompt {i}: {same} of {} the same", scores.len()));
+                    }
+                }
+                let found = reads.experts_pool.as_ref().unwrap().reads();
+                println!("{gigabytes} GB, slots {slots}, {threads} threads, overlap {overlap}, ahead {ahead}: {found:?}");
+                assert!(found.bytes_read > 0, "nothing was read ahead");
+            }
+        }
     }
     assert!(failed.is_empty(), "{failed:?}");
 }
