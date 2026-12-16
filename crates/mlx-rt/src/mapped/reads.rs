@@ -27,6 +27,16 @@ extern "C" {
 const MINCORE_INCORE: u8 = 1;
 const MADV_WILLNEED: i32 = 3;
 const F_RDADVISE: i32 = 44;
+const F_NOCACHE: i32 = 48;
+
+/// `path` opened for reads that leave nothing in the file cache.
+pub(super) fn uncached(path: &std::path::Path) -> io::Result<File> {
+    let file = File::open(path)?;
+    match unsafe { fcntl(file.as_raw_fd(), F_NOCACHE, 1i32) } {
+        -1 => Err(io::Error::last_os_error()),
+        _ => Ok(file),
+    }
+}
 
 /// What `fcntl(F_RDADVISE)` takes: `struct radvisory`.
 #[repr(C)]
@@ -71,6 +81,11 @@ pub struct MappedReading {
     pub threads: usize,
     /// With [`MappedReading::ahead`]: how the pages are asked into the file cache.
     pub with: MappedReadWith,
+    /// Whether the rows copied into slots ([`super::MappedRows::slots`]) are read past the
+    /// file cache (`F_NOCACHE`): what is read is in the slot and nowhere else, where a read
+    /// through the cache leaves a second copy for the system to find room for and give up.
+    /// Rows computed where they lie are the cache's pages, and are never read this way.
+    pub uncached: bool,
 }
 
 impl MappedReading {

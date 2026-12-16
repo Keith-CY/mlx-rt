@@ -369,6 +369,36 @@ fn rows_not_in_the_file_cache_are_read_before_they_are_used() {
     assert_eq!(pool.reads().requests, before.requests);
 }
 
+/// Rows copied into slots past the file cache are the rows, on one thread and on several, and
+/// rows that lie where the file has them are not read that way.
+#[test]
+fn rows_copied_past_the_file_cache_are_the_rows() {
+    for threads in [1, 3] {
+        for whole_pages in [true, false] {
+            let what = format!("{threads} threads, whole pages {whole_pages}");
+            let (_scratch, arrays, file) = match whole_pages {
+                true => packed_whole_pages(&format!("uncached-{threads}"), 12),
+                false => packed(&format!("uncached-part-{threads}"), 12),
+            };
+            let pool = MappedPool::new(0);
+            let rows = pool.open(&file).unwrap();
+            pool.set_reading(MappedReading { uncached: true, threads, count: true, ..Default::default() });
+            given_up(&file);
+            let copies = rows.slots(3, true).unwrap();
+            assert!(!copies.lying());
+            for asked in [vec![0u32, 5, 7, 11], vec![1, 2], vec![11, 10, 9, 8, 7, 6, 5, 4, 3], vec![0]] {
+                slots_hold(&copies, &arrays, &asked, &what);
+            }
+            if whole_pages {
+                let lying = rows.slots(3, false).unwrap();
+                slots_hold(&lying, &arrays, &[2, 6, 10, 1], &what);
+            }
+            assert_eq!(pool.used().copied, 0, "{what}");
+            assert!(pool.reads().checked > 0, "{what}");
+        }
+    }
+}
+
 /// Rows begun to be read are in the file cache once they were waited for, and the rows that
 /// lacked nothing are computed from in between.
 #[test]

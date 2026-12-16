@@ -9,7 +9,8 @@
 //!       [--read-ahead] [--experts-dir <directory> [--experts-gb <GB>] [--experts-slots | --experts-slots-copied]
 //!       [--experts-slots-from <tokens>] [--experts-count] [--experts-read-ahead]
 //!       [--experts-read-threads <n> [--experts-read-unmerged]] [--experts-read-with read|advise|willneed]
-//!       [--experts-read-bench <layers>] [--experts-slots-cached <share>] [--experts-overlap]]
+//!       [--experts-read-bench <layers>] [--experts-slots-cached <share>] [--experts-overlap]
+//!       [--experts-uncached]]
 //!       [--again 0] [--trace] [--no-warm]
 //! ```
 //!
@@ -74,7 +75,8 @@
 //! fast each was is printed. `--experts-slots-cached share` gives the slots to the passes that have
 //! that share of their experts, from 0 to 1, in the file cache, and leaves the others to the experts
 //! read one after the other. `--experts-overlap` has a pass of experts read one after the other send
-//! those that are in the file cache to the GPU while the others are read. `--again n` reads the prompt once more
+//! those that are in the file cache to the GPU while the others are read. `--experts-uncached` has
+//! the experts copied into slots (`--experts-slots-copied`) read past the file cache. `--again n` reads the prompt once more
 //! after the steps and takes the steps again, `n` times, each timed. `--trace` prints every decode step's token, its logit and how far
 //! the next token's is below it, to compare two runs.
 //!
@@ -552,6 +554,8 @@ fn main() -> Result<()> {
     // `--experts-overlap`: one expert after the other, those in the file cache are computed
     // while the others are read
     config.experts_overlap = args.iter().any(|arg| arg == "--experts-overlap");
+    // `--experts-uncached`: the experts copied into slots are read past the file cache
+    config.experts_reading.uncached = args.iter().any(|arg| arg == "--experts-uncached");
     if let Some(with) = value("--experts-read-with") {
         config.experts_reading.with = read_with(&with);
     }

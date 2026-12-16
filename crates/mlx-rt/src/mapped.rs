@@ -43,7 +43,7 @@ use std::fs::File;
 use std::io::{BufWriter, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::FileExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -122,6 +122,10 @@ struct Piece {
 struct Table {
     /// Shared with the threads that read ([`MappedReading::threads`])
     file: Arc<File>,
+    path: PathBuf,
+    /// The file opened once more for reads that leave nothing in the file cache
+    /// ([`MappedReading::uncached`]), when there was one
+    direct: OnceCell<Arc<File>>,
     /// Where the first row starts
     first: usize,
     record: usize,
@@ -136,6 +140,14 @@ struct Table {
 impl Table {
     fn records(&self) -> Records<'_> {
         Records { file: &self.file, first: self.first as u64, record: self.record }
+    }
+
+    fn uncached(&self) -> Result<&Arc<File>> {
+        if self.direct.get().is_none() {
+            let wrong = |e: std::io::Error| Error::new(format!("{}: {e}", self.path.display()));
+            let _ = self.direct.set(Arc::new(reads::uncached(&self.path).map_err(wrong)?));
+        }
+        self.direct.get().ok_or_else(|| Error::new("no file to read past the file cache"))
     }
 }
 
@@ -348,7 +360,8 @@ impl MappedPool {
         let mut state = self.state.borrow_mut();
         let live = (0..rows).map(|_| None).collect();
         let (file, brought) = (Arc::new(file), vec![false; rows]);
-        state.tables.push(Table { file, first, record: at, rows, pieces, live, brought });
+        let (path, direct) = (path.to_path_buf(), OnceCell::new());
+        state.tables.push(Table { file, path, direct, first, record: at, rows, pieces, live, brought });
         Ok(MappedRows { pool: self.clone(), table: state.tables.len() - 1 })
     }
 
@@ -674,9 +687,17 @@ impl SlotState {
         Ok(())
     }
 
-    /// Puts `row` of `table` in `slot`. With `later`, a row that is copied into its slot is not
-    /// read here: the requests that read it are added to `later`.
-    fn fill(&mut self, table: &Table, slot: usize, row: usize, mut later: Option<&mut Vec<Request>>) -> Result<()> {
+    /// Puts `row` of `table` in `slot`. A row that is copied into its slot is read from
+    /// `source`, the table's file as opened for copies; with `later` it is not read here, and
+    /// the requests that read it are added to `later`.
+    fn fill(
+        &mut self,
+        table: &Table,
+        slot: usize,
+        row: usize,
+        source: &Arc<File>,
+        mut later: Option<&mut Vec<Request>>,
+    ) -> Result<()> {
         let start = table.first + row * table.record;
         for (piece, (region, stride)) in table.pieces.iter().zip(&self.regions) {
             let at = region.base + slot * stride;
@@ -690,12 +711,12 @@ impl SlotState {
             } else if let Some(later) = later.as_deref_mut() {
                 // the slot is `stride` bytes of the region, which nothing reads until the
                 // requests are done
-                let (file, offset) = (table.file.clone(), (start + piece.at) as u64);
+                let (file, offset) = (source.clone(), (start + piece.at) as u64);
                 later.push(Request { file, offset, len: *stride, with: MappedReadWith::Read, into: at });
             } else {
                 // SAFETY: the slot is `stride` bytes of the region, which nothing reads now
                 let into = unsafe { std::slice::from_raw_parts_mut(at as *mut u8, *stride) };
-                let read = table.file.read_exact_at(into, (start + piece.at) as u64);
+                let read = source.read_exact_at(into, (start + piece.at) as u64);
                 read.map_err(|e| Error::new(format!("row {row} not read: {e}")))?;
             }
         }
@@ -800,6 +821,11 @@ impl MappedSlots {
             }
             // with threads that read, the rows copied into slots are read side by side
             let mut copies = (!state.lying && reading.threads > 1).then(Vec::new);
+            // and with nothing of them left in the file cache, where that is asked for
+            let source = match !state.lying && reading.uncached {
+                true => table.uncached()?,
+                false => &table.file,
+            };
             for row in wanted {
                 let slot = if state.held.len() < most {
                     state.held.push(Held { row, used: clock });
@@ -816,7 +842,7 @@ impl MappedSlots {
                     slot
                 };
                 state.slot_of[row] = slot as u32;
-                state.fill(table, slot, row, copies.as_mut())?;
+                state.fill(table, slot, row, source, copies.as_mut())?;
                 shared.opened.fetch_add(1, Ordering::Relaxed);
             }
             if let Some(copies) = copies {
