@@ -295,7 +295,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/engine"
           cp "$serve" "$RUNNER_TEMP/engine/mlx-rt-serve"
           python3 -m venv "$RUNNER_TEMP/bench"
-          "$RUNNER_TEMP/bench/bin/pip" install --quiet tokenizers
+          "$RUNNER_TEMP/bench/bin/pip" install --quiet 'tokenizers<1'
           "$RUNNER_TEMP/bench/bin/python" tools/bench/bench.py run --server serve --workloads smoke --runs 2 \
             --model "$RUNNER_TEMP/model.safetensors" --tokenizer examples/serve/tests/tiny --out "$RUNNER_TEMP/bench-out" \
             --command "$RUNNER_TEMP/engine/mlx-rt-serve --model {model} --tokenizer $PWD/examples/serve/tests/tiny --port {port}"
