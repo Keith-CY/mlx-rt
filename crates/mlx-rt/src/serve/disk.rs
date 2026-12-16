@@ -440,6 +440,8 @@ struct Shared {
     index: Mutex<Index>,
     /// Bytes of the files read so far
     read: AtomicU64,
+    /// Files that could not be written
+    failed: AtomicU64,
 }
 
 impl Shared {
@@ -474,6 +476,7 @@ impl Shared {
         })();
         if let Err(error) = written {
             let _ = fs::remove_file(&partial);
+            self.failed.fetch_add(1, Ordering::Relaxed);
             return Err(Error::new(format!("writing block file {}: {error}", name.hex())));
         }
         let mut index = self.index();
@@ -630,7 +633,7 @@ impl DiskTier {
             let part = if state { Part::State } else { Part::Block };
             index.entries.insert((name, part), Entry { bytes, tick: index.tick });
         }
-        let shared = Arc::new(Shared { dir, limit, codec, index: Mutex::new(index), read: AtomicU64::new(0) });
+        let shared = Arc::new(Shared { dir, limit, codec, index: Mutex::new(index), read: AtomicU64::new(0), failed: AtomicU64::new(0) });
         let (jobs, receive) = channel::<Job>();
         let worker = shared.clone();
         let handle = std::thread::Builder::new()
@@ -683,6 +686,12 @@ impl DiskTier {
     /// The bytes of the files read back so far, the misses not counted.
     pub fn bytes_read(&self) -> u64 {
         self.shared.read.load(Ordering::Relaxed)
+    }
+
+    /// The files that could not be written so far (the directory gone or read-only, the disk
+    /// full): their blocks are recomputed when asked for again, and nobody else is told.
+    pub fn write_failures(&self) -> u64 {
+        self.shared.failed.load(Ordering::Relaxed)
     }
 
     /// Whether a file holds the block of that name: `Some(true)` if another holds a snapshot of
@@ -854,6 +863,21 @@ mod tests {
         assert!(restored.state.is_none());
         assert_eq!(disk.bytes_read(), whole + 2 * block);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_written_is_counted() {
+        let dir = scratch("failures");
+        let disk = DiskTier::open(&dir, 1 << 20).unwrap();
+        let names = [BlockName([1; 16]), BlockName([2; 16])];
+        disk.write_later(names[0], Part::Block, PRINT, vec![tensor("kv.0", Bytes::Owned(vec![1; 64]))], None);
+        disk.flush();
+        assert_eq!((disk.len(), disk.write_failures()), (1, 0));
+        // the directory goes away under the tier
+        fs::remove_dir_all(&dir).unwrap();
+        disk.write_later(names[1], Part::Block, PRINT, vec![tensor("kv.0", Bytes::Owned(vec![2; 64]))], None);
+        disk.flush();
+        assert_eq!((disk.len(), disk.write_failures()), (1, 1));
     }
 
     #[test]
