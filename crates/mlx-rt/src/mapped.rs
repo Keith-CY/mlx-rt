@@ -271,6 +271,38 @@ impl MappedPool {
         state.tables.push(Table { file, first, record: at, rows, pieces, live });
         Ok(MappedRows { pool: self.clone(), table: state.tables.len() - 1 })
     }
+
+    /// Gives up the slots every table of the pool filled past what it keeps
+    /// ([`MappedRows::slots`]), once what was computed from them has been: for a caller that
+    /// goes on without slots, where no next call on slots would give them up.
+    pub fn trim_slots(&self) -> Result<()> {
+        self.trim_slots_but(None)
+    }
+
+    /// [`MappedPool::trim_slots`], but for the slots `but`.
+    fn trim_slots_but(&self, but: Option<&Rc<RefCell<SlotState>>>) -> Result<()> {
+        let all: Vec<Rc<RefCell<SlotState>>> = {
+            let mut pool = self.state.borrow_mut();
+            pool.slots.retain(|slots| slots.strong_count() > 0);
+            pool.slots.iter().filter_map(|slots| slots.upgrade()).collect()
+        };
+        for slots in all {
+            if but.is_some_and(|but| Rc::ptr_eq(but, &slots)) {
+                continue;
+            }
+            let mut slots = slots.borrow_mut();
+            if slots.held.len() > slots.keep {
+                slots.settle()?;
+                let record = self.state.borrow().tables[slots.table].record;
+                let before = slots.held.len();
+                let keep = slots.keep;
+                slots.shorten(keep)?;
+                self.shared.mapped.fetch_sub(((before - keep) * record) as u64, Ordering::Relaxed);
+                self.shared.let_go.fetch_add((before - keep) as u64, Ordering::Relaxed);
+            }
+        }
+        Ok(())
+    }
 }
 
 impl MappedRows {
@@ -424,8 +456,8 @@ pub struct Placed {
 }
 
 impl MappedRows {
-    /// The rows in slots of stacks, of which `keep` stay filled between calls (no fewer than
-    /// one, no more than the file has rows).
+    /// The rows in slots of stacks, of which `keep` stay filled between calls (no more than
+    /// the file has rows; with none, the slots are filled for a call and given up after it).
     ///
     /// Where every piece of a row fills whole pages, a slot is the pages of the file, mapped
     /// where the stack has the slot: nothing is copied, and what is in memory is the system's
@@ -433,7 +465,8 @@ impl MappedRows {
     /// is read into.
     ///
     /// A call that asks for more rows than `keep` has its stacks as long as it needs; the slots
-    /// past `keep` are given up at the next call on any slots of the pool.
+    /// past `keep` are given up at the next call on any slots of the pool, or by
+    /// [`MappedPool::trim_slots`].
     pub fn slots(&self, keep: usize, copied: bool) -> Result<MappedSlots> {
         let page = page_size();
         let mut pool = self.pool.state.borrow_mut();
@@ -453,7 +486,7 @@ impl MappedRows {
         }
         let state = Rc::new(RefCell::new(SlotState {
             table: self.table,
-            keep: keep.clamp(1, table.rows),
+            keep: keep.min(table.rows),
             lying,
             regions,
             slot_of: vec![u32::MAX; table.rows],
@@ -546,23 +579,7 @@ impl MappedSlots {
         let shared = &self.pool.shared;
         shared.lookups.fetch_add(rows.len() as u64, Ordering::Relaxed);
         // slots another table took past what it keeps go first
-        let others: Vec<Rc<RefCell<SlotState>>> = {
-            let mut pool = self.pool.state.borrow_mut();
-            pool.slots.retain(|slots| slots.strong_count() > 0);
-            pool.slots.iter().filter_map(|slots| slots.upgrade()).filter(|s| !Rc::ptr_eq(s, &self.state)).collect()
-        };
-        for other in others {
-            let mut other = other.borrow_mut();
-            if other.held.len() > other.keep {
-                other.settle()?;
-                let record = self.pool.state.borrow().tables[other.table].record;
-                let before = other.held.len();
-                let keep = other.keep;
-                other.shorten(keep)?;
-                shared.mapped.fetch_sub(((before - keep) * record) as u64, Ordering::Relaxed);
-                shared.let_go.fetch_add((before - keep) as u64, Ordering::Relaxed);
-            }
-        }
+        self.pool.trim_slots_but(Some(&self.state))?;
         let pool = self.pool.state.borrow();
         let mut guard = self.state.borrow_mut();
         let state = &mut *guard;

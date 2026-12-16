@@ -226,3 +226,33 @@ fn slots_past_what_is_kept_go_at_the_next_call() {
     assert_eq!(pool.used().bytes_mapped, (2 + 3) * record);
     assert!(a.place(&[10]).is_err());
 }
+
+/// Slots that keep nothing hold rows for the calls that ask, and the pool gives them up when it
+/// is told that what follows takes no slots; rows read one by one stay.
+#[test]
+fn slots_that_keep_nothing_are_given_up() {
+    let (_scratch, arrays, file) = packed_whole_pages("slots-none", 10);
+    let pool = MappedPool::new(0);
+    let rows = pool.open(&file).unwrap();
+    let record = rows.row_bytes() as u64;
+    let slots = rows.slots(0, false).unwrap();
+    assert_eq!(slots.keep(), 0);
+    let (_, lazy) = slots_hold(&slots, &arrays, &[1, 4, 6], "three rows");
+    assert_eq!(pool.used().bytes_mapped, 3 * record);
+    pool.trim_slots().unwrap();
+    assert_eq!(pool.used().bytes_mapped, 0);
+    // what was left to compute was computed before the slots went
+    let at = Array::from_slice(&[1u32, 4, 6], &[3]).unwrap();
+    for (result, name) in lazy.iter().zip(["a.weight", "a.scales"]) {
+        same(result, &arrays[name].take(&at, 0).unwrap().mul_scalar(2.0).unwrap(), name);
+    }
+    let row = rows.row(2).unwrap();
+    slots_hold(&slots, &arrays, &[6, 2], "rows after the slots were given up");
+    assert_eq!(pool.used().bytes_mapped, (1 + 2) * record);
+    pool.trim_slots().unwrap();
+    assert_eq!(pool.used().bytes_mapped, record);
+    same(&row[0], &arrays["a.weight"].at(0, 2).unwrap(), "the row read alone");
+    // nothing to give up is nothing done
+    pool.trim_slots().unwrap();
+    assert_eq!(pool.used().bytes_mapped, record);
+}

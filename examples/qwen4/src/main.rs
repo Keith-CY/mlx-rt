@@ -6,8 +6,8 @@
 //!       [--steps 64] [--rows 1] [--same] [--mtp] [--draft <directory> [--guesses 7] [--draft-bits 8]]
 //!       [--profile [--detail] | --prefix | --shared] [--restore] [--sorted-from 8]
 //!       [--table-cache-rows 2097152] [--table-records <file>] [--write-table-records <file>]
-//!       [--read-ahead] [--experts-dir <directory> [--experts-gb 4] [--experts-slots | --experts-slots-copied]]
-//!       [--trace]
+//!       [--read-ahead] [--experts-dir <directory> [--experts-gb 4] [--experts-slots | --experts-slots-copied]
+//!       [--experts-slots-from <tokens>]] [--again 0] [--trace]
 //! ```
 //!
 //! Without `--profile` every chunk and every step is one evaluation, as the batcher runs it, and
@@ -52,7 +52,10 @@
 //! `--experts-gb` of them mapped at once. With `--experts-slots` the picked experts are put in the
 //! slots of stacks and computed as experts in memory are, a layer keeping its share of
 //! `--experts-gb` in slots; `--experts-slots-copied` makes a slot a copy in memory of the process
-//! in place of the file's pages. `--trace` prints every decode step's token, its logit and how far
+//! in place of the file's pages. `--experts-slots-from n` gives the slots to the passes of `n`
+//! tokens or more (the pieces of a prompt) and leaves the steps of fewer to the experts read one
+//! after the other, which then have all of `--experts-gb`. `--again n` reads the prompt once more
+//! after the steps and takes the steps again, `n` times, each timed. `--trace` prints every decode step's token, its logit and how far
 //! the next token's is below it, to compare two runs.
 //!
 //! The prompt is the first `--tokens` ids of `--ids`, repeated if they are fewer; without
@@ -366,6 +369,12 @@ fn main() -> Result<()> {
     // (`--experts-slots`) or as copies of them (`--experts-slots-copied`)
     config.experts_slots_copied = args.iter().any(|arg| arg == "--experts-slots-copied");
     config.experts_slots = config.experts_slots_copied || args.iter().any(|arg| arg == "--experts-slots");
+    // `--experts-slots-from n`: slots for the passes of `n` tokens or more only
+    if let Some(from) = value("--experts-slots-from") {
+        config.experts_slots = true;
+        config.experts_slots_from = from.parse().expect("a number of tokens");
+    }
+    let again = number("--again", 0);
     // the experts left in files of this directory and read where they lie, at most `--experts-gb`
     // of them in use
     let experts = value("--experts-dir").map(|dir| mlx_rt_models::qwen4::ExpertFiles {
@@ -411,7 +420,7 @@ fn main() -> Result<()> {
         }
         None => (0..count as u64).map(|i| ((i * 2654435761 + 97) % 200_000) as u32).collect(),
     };
-    let blocks = (count + steps * rows).div_ceil(BLOCK as usize) as u32 + 2;
+    let blocks = ((count + steps * rows) * (again + 1)).div_ceil(BLOCK as usize) as u32 + 2;
     let detail = args.iter().any(|arg| arg == "--detail");
     let restore = args.iter().any(|arg| arg == "--restore");
     let new = |blocks: u32| -> Result<Sequence> {
@@ -547,6 +556,10 @@ fn main() -> Result<()> {
             names = seen.0;
         }
     }
+    if again > 0 {
+        let early: Vec<String> = times.iter().take(4).map(|time| format!("{:.2}", 1e3 * time)).collect();
+        println!("decode: the first steps {} ms", early.join(" "));
+    }
     times.sort_by(f64::total_cmp);
     if let Some(median) = times.get(times.len() / 2) {
         println!(
@@ -564,6 +577,45 @@ fn main() -> Result<()> {
     }
     if let Some(pool) = &model.experts_pool {
         println!("experts in files: {:?}", pool.used());
+    }
+    // `--again n`: the prompt once more after what was generated, then the steps, `n` times, on
+    // the same sequence: what going from steps to a prompt and back costs
+    for round in 1..=again {
+        let at = Instant::now();
+        let mut first = Vec::new();
+        for tokens in ids.chunks(chunk) {
+            let chunk_at = Instant::now();
+            logits = sequence.read(&model, tokens, false, Timing::Whole)?;
+            first.push(chunk_at.elapsed().as_secs_f64());
+        }
+        let prompt = at.elapsed().as_secs_f64();
+        println!(
+            "round {round} prompt: {count} tokens in {prompt:.3} s, {:.0} tokens/s, the first chunk in {:.3} s",
+            count as f64 / prompt,
+            first[0]
+        );
+        let mut times = Vec::with_capacity(steps);
+        for _ in 0..steps {
+            let at = Instant::now();
+            let last = logits.shape()[0] - 1;
+            let token =
+                logits.at(0, last)?.argmax(Some(-1), false)?.astype(Dtype::Uint32)?.reshape(&[])?.item::<u32>()?;
+            logits = sequence.read(&model, &[token], true, Timing::Whole)?;
+            times.push(at.elapsed().as_secs_f64());
+        }
+        let early: Vec<String> = times.iter().take(4).map(|time| format!("{:.2}", 1e3 * time)).collect();
+        times.sort_by(f64::total_cmp);
+        if let Some(median) = times.get(times.len() / 2) {
+            println!(
+                "round {round} decode: median step {:.2} ms, slowest {:.2} ms, the first steps {} ms",
+                1e3 * median,
+                1e3 * times[times.len() - 1],
+                early.join(" ")
+            );
+        }
+        if let Some(pool) = &model.experts_pool {
+            println!("round {round} experts in files: {:?}", pool.used());
+        }
     }
     if !picked.is_empty() {
         println!("{apart} of {steps} steps began with another token than the pass of one token at a time picked");

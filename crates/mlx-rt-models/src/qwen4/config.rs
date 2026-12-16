@@ -87,6 +87,11 @@ pub struct Config {
     /// do not fill whole pages has copies either way. Not set by default; not in
     /// `config.json`.
     pub experts_slots_copied: bool,
+    /// With [`Config::experts_slots`]: from how many tokens a pass has its experts put in
+    /// slots; a pass of fewer is computed one expert after the other. 1 by default, every
+    /// pass. Above 1 the slots are for the pieces of prompts and keep nothing between passes:
+    /// see [`super::mapped`]. Not in `config.json`.
+    pub experts_slots_from: i32,
 }
 
 impl Config {
@@ -204,6 +209,7 @@ impl Config {
             span_conv: true,
             experts_slots: false,
             experts_slots_copied: false,
+            experts_slots_from: 1,
         };
         config.check().map_err(wrong)?;
         Ok(config)

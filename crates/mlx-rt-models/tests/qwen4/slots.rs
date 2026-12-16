@@ -30,7 +30,13 @@ enum Held {
     Copies,
     /// In slots without a limit: every expert in a slot of its own
     Whole,
+    /// In slots for the passes of [`FROM`] tokens or more, one expert after the other for the
+    /// rest
+    From,
 }
+
+/// From how many tokens a pass of [`Held::From`] takes the slots.
+const FROM: usize = 8;
 
 /// The test model with its experts left in files under `dir`.
 fn in_files(dir: &Path, held: Held) -> Result<Model> {
@@ -38,6 +44,9 @@ fn in_files(dir: &Path, held: Held) -> Result<Model> {
     let mut config = Config::from_json(&config)?;
     config.experts_slots = held != Held::Rows;
     config.experts_slots_copied = held == Held::Copies;
+    if held == Held::From {
+        config.experts_slots_from = FROM as i32;
+    }
     let stored = StoredArrays::from_dir(dir)?;
     // an expert's nine arrays are a page each here: three experts a layer of four layers
     let record = 9 * mlx_rt::page_size() as u64;
@@ -71,7 +80,7 @@ fn experts_in_slots_are_the_experts_in_memory_bit_for_bit() {
     for dtype in [Dtype::Float32, Dtype::Bfloat16] {
         let dir = common::write(&format!("slots-{dtype:?}"), dtype, Names::Vlm { separate: true });
         let memory = common::load(&dir).unwrap();
-        for held in [Held::FewSlots, Held::Slots, Held::Copies, Held::Whole, Held::Rows] {
+        for held in [Held::FewSlots, Held::Slots, Held::Copies, Held::Whole, Held::Rows, Held::From] {
             let files = in_files(&dir, held).unwrap();
             // prompts read whole (a pass that picks every expert of a layer) and in pieces,
             // then one token a step
@@ -83,11 +92,16 @@ fn experts_in_slots_are_the_experts_in_memory_bit_for_bit() {
                 match held {
                     // one expert after the other is other products: the same tokens where the
                     // scores are float32, and scores that close
-                    Held::Rows => {
+                    Held::Rows | Held::From => {
                         let worst = scores.iter().zip(&theirs).map(|(a, b)| common::worst(a, b)).fold(0.0, f32::max);
                         if dtype == Dtype::Float32 {
                             assert_eq!(got, tokens, "{at}");
                             assert!(worst < 2e-3, "{at}: {worst}");
+                        }
+                        // a prompt read in one pass that takes the slots: the scores after it
+                        // are those of the experts in memory
+                        if held == Held::From && length == piece && piece >= FROM {
+                            assert_eq!(bits(&theirs[..1]), bits(&scores[..1]), "{at}");
                         }
                     }
                     _ => {
@@ -102,6 +116,13 @@ fn experts_in_slots_are_the_experts_in_memory_bit_for_bit() {
                 Held::Rows => {}
                 // without a limit every expert is put in its slot once and stays
                 Held::Whole => assert_eq!((used.opened, used.let_go), (4 * 8, 0), "{held:?}"),
+                // the passes end with steps of one token: the slots hold nothing then, and
+                // the experts read one after the other no more than the limit
+                Held::From => {
+                    let limit = 3 * 4 * 9 * mlx_rt::page_size() as u64;
+                    assert!(used.opened > 0 && used.let_go > 0, "{held:?}: {used:?}");
+                    assert!(used.bytes_mapped <= limit, "{held:?}: {used:?}");
+                }
                 _ => assert!(used.opened > 0 && used.let_go > 0, "{held:?}: {used:?}"),
             }
         }
@@ -152,7 +173,7 @@ fn requests_together_in_slots() {
             (piece.repeat(1 + i % 3), 6 + (i * 5) % 11)
         })
         .collect();
-    for held in [Held::FewSlots, Held::Slots] {
+    for held in [Held::FewSlots, Held::Slots, Held::From] {
         let worker = Worker::spawn("slots").unwrap();
         let expected: Vec<Vec<u32>> = {
             let (requests, dir) = (requests.clone(), dir.clone());
@@ -213,10 +234,16 @@ fn real_prompts(most: usize) -> Vec<Vec<u32>> {
 /// A real checkpoint with its experts in the files of `MLX_RT_QWEN4_EXPERTS`, in slots under a
 /// limit of `gigabytes`, or one expert after the other without `slots`.
 fn real_in_files(dir: &Path, gigabytes: f64, slots: bool, copied: bool, head: bool) -> Result<Model> {
+    real_in_files_from(dir, gigabytes, slots, copied, head, 1)
+}
+
+/// [`real_in_files`], the slots for the passes of `from` tokens or more.
+fn real_in_files_from(dir: &Path, gigabytes: f64, slots: bool, copied: bool, head: bool, from: i32) -> Result<Model> {
     let Checkpoint { config, params, .. } = Checkpoint::open(dir)?;
     let mut config = Config::from_json(&config)?;
     config.experts_slots = slots;
     config.experts_slots_copied = copied;
+    config.experts_slots_from = from;
     let limit = (gigabytes * (1u64 << 30) as f64) as u64;
     let files = ExpertFiles { dir: directory("MLX_RT_QWEN4_EXPERTS"), limit };
     let stored = StoredArrays::from_dir(dir)?;
@@ -352,4 +379,61 @@ fn real_tokens_with_the_head_in_slots() {
         }
         assert_eq!(memory, files, "{gigabytes} GB");
     }
+}
+
+/// On a real checkpoint as shipped, the slots for the pieces of prompts and one expert after
+/// the other for the steps: the scores after a prompt are those of the experts in memory bit
+/// for bit, the steps pick the tokens the experts in memory pick, and their scores are as close
+/// to those as the scores of one expert after the other throughout are.
+#[test]
+#[ignore = "needs a real checkpoint, prompts and a directory for the experts' files: MLX_RT_QWEN4_MODEL, MLX_RT_QWEN4_REFERENCE, MLX_RT_QWEN4_EXPERTS"]
+fn real_experts_in_slots_for_prompts() {
+    let dir = directory("MLX_RT_QWEN4_MODEL");
+    let prompts = real_prompts(1300);
+    let expected: Vec<(Vec<Vec<u32>>, Vec<u32>)> = {
+        let memory = common::load(&dir).unwrap();
+        prompts.iter().map(|prompt| real_pass(&memory, prompt, None)).collect()
+    };
+    let far = |a: &[u32], b: &[u32]| {
+        a.iter().zip(b).map(|(x, y)| (f32::from_bits(*x) - f32::from_bits(*y)).abs()).fold(0.0, f32::max)
+    };
+    let top = |scores: &[u32]| {
+        let best = scores.iter().enumerate().max_by(|a, b| f32::from_bits(*a.1).total_cmp(&f32::from_bits(*b.1)));
+        best.map(|(at, _)| at as u32)
+    };
+    let mut failed = Vec::new();
+    for gigabytes in [1.35, 4.0] {
+        // (slots for prompts, one expert after the other throughout): how far each is at worst
+        let mut worst = [0.0f32; 2];
+        for (which, from) in [(0, 16), (1, 0)] {
+            let files = real_in_files_from(&dir, gigabytes, from > 0, false, false, from.max(1)).unwrap();
+            for (i, (prompt, (scores, tokens))) in prompts.iter().zip(&expected).enumerate() {
+                let (got, _) = real_pass(&files, prompt, Some(tokens));
+                let apart = got.iter().zip(scores).map(|(a, b)| far(a, b)).fold(0.0, f32::max);
+                worst[which] = worst[which].max(apart);
+                // the tokens the scores pick, at the steps of one token
+                let picks = got.iter().zip(scores).take(25).filter(|(a, b)| top(a) == top(b)).count();
+                let prompt_same = got[0] == scores[0];
+                println!(
+                    "{gigabytes} GB, slots from {from}, prompt {i} ({} tokens): after the prompt the same bits {prompt_same}, {picks} of 25 picks the same, scores at most {apart} apart",
+                    prompt.len()
+                );
+                if which == 0 && !(prompt_same || prompt.len() > 512) {
+                    failed.push(format!("{gigabytes} GB, prompt {i}: the scores after the prompt"));
+                }
+                if which == 0 && picks != 25 {
+                    failed.push(format!("{gigabytes} GB, prompt {i}: {picks} of 25 picks"));
+                }
+            }
+            let used = used(&files);
+            println!("{gigabytes} GB, slots from {from}: {used:?}");
+            assert_eq!(used.copied, 0);
+            if which == 0 {
+                let limit = (gigabytes * (1u64 << 30) as f64) as u64;
+                assert!(used.bytes_mapped <= limit, "{gigabytes} GB: {used:?}");
+            }
+        }
+        println!("{gigabytes} GB: at most {} apart with slots for prompts, {} without slots", worst[0], worst[1]);
+    }
+    assert!(failed.is_empty(), "{failed:?}");
 }
