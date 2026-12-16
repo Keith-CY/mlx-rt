@@ -63,7 +63,8 @@ pub enum MappedReadWith {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MappedReading {
     /// Whether the rows taken into use are looked up in the file cache and counted
-    /// ([`MappedReads`]): one call of the system for each run of neighbouring rows.
+    /// ([`MappedReads`]). A row is looked up by its first and last pages, and page by page
+    /// only where one of those is missing.
     pub count: bool,
     /// Whether a row taken into use that lacks pages in the file cache is read into it first,
     /// by requests of the row's missing stretches, in place of by the page faults of whatever
@@ -127,33 +128,67 @@ pub struct MappedReads {
 /// The bytes are mapped for the question and unmapped after it: `mincore` answers for the pages
 /// of the file whichever mapping asks, and mapping reads nothing.
 pub(super) fn missing(file: &File, offset: u64, len: usize) -> io::Result<Vec<(u64, usize)>> {
-    let page = page_size();
-    let base = unsafe { mmap(std::ptr::null_mut(), len, PROT_READ, MAP_SHARED, file.as_raw_fd(), offset as i64) };
-    if base as isize == -1 {
-        return Err(io::Error::last_os_error());
-    }
-    let mut seen = vec![0u8; len.div_ceil(page)];
-    let failed = match unsafe { mincore(base, len, seen.as_mut_ptr()) } {
-        0 => None,
-        _ => Some(io::Error::last_os_error()),
-    };
-    unsafe { munmap(base, len) };
-    if let Some(error) = failed {
-        return Err(error);
-    }
-    let mut out: Vec<(u64, usize)> = Vec::new();
-    for (i, flags) in seen.iter().enumerate() {
-        if flags & MINCORE_INCORE != 0 {
-            continue;
-        }
-        let at = offset + (i * page) as u64;
-        let bytes = page.min(len - i * page);
-        match out.last_mut() {
-            Some((start, so_far)) if *start + *so_far as u64 == at => *so_far += bytes,
-            _ => out.push((at, bytes)),
-        }
-    }
+    let mut out = Vec::new();
+    Span::of(file, offset, len)?.missing(0, len, &mut out)?;
     Ok(out)
+}
+
+/// Bytes of a file, from a page boundary on, mapped for questions about the file cache and
+/// unmapped when dropped.
+struct Span {
+    base: usize,
+    len: usize,
+    offset: u64,
+}
+
+impl Span {
+    fn of(file: &File, offset: u64, len: usize) -> io::Result<Span> {
+        let base = unsafe { mmap(std::ptr::null_mut(), len, PROT_READ, MAP_SHARED, file.as_raw_fd(), offset as i64) };
+        match base as isize {
+            -1 => Err(io::Error::last_os_error()),
+            _ => Ok(Span { base: base as usize, len, offset }),
+        }
+    }
+
+    /// Whether the page of the byte `at` bytes into the span is in the file cache.
+    fn has(&self, at: usize) -> io::Result<bool> {
+        let page = page_size();
+        let at = at / page * page;
+        let mut seen = 0u8;
+        match unsafe { mincore((self.base + at) as *const c_void, page.min(self.len - at), &mut seen) } {
+            0 => Ok(seen & MINCORE_INCORE != 0),
+            _ => Err(io::Error::last_os_error()),
+        }
+    }
+
+    /// Adds to `out` the stretches of the `len` bytes `at` bytes into the span, whole pages,
+    /// that are not in the file cache: where they are in the file and their bytes, a stretch
+    /// that follows the last of `out` made one with it.
+    fn missing(&self, at: usize, len: usize, out: &mut Vec<(u64, usize)>) -> io::Result<()> {
+        let page = page_size();
+        let mut seen = vec![0u8; len.div_ceil(page)];
+        if unsafe { mincore((self.base + at) as *const c_void, len, seen.as_mut_ptr()) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        for (i, flags) in seen.iter().enumerate() {
+            if flags & MINCORE_INCORE != 0 {
+                continue;
+            }
+            let from = self.offset + (at + i * page) as u64;
+            let bytes = page.min(len - i * page);
+            match out.last_mut() {
+                Some((start, so_far)) if *start + *so_far as u64 == from => *so_far += bytes,
+                _ => out.push((from, bytes)),
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Span {
+    fn drop(&mut self) {
+        unsafe { munmap(self.base as *mut c_void, self.len) };
+    }
 }
 
 /// The rows of a file: where the first starts, and the bytes of each.
@@ -187,19 +222,17 @@ pub(super) fn look(records: Records<'_>, rows: &[usize], shared: &Shared) -> io:
         while end < sorted.len() && sorted[end] == sorted[end - 1] + 1 {
             end += 1;
         }
-        let offset = first + (sorted[start] * record) as u64;
-        for (from, bytes) in missing(file, offset, (end - start) * record)? {
-            let rows_from = ((from - first) as usize) / record;
-            let rows_to = ((from - first) as usize + bytes - 1) / record;
-            for row in rows_from..=rows_to {
-                if looked.rows.last() != Some(&row) {
-                    looked.rows.push(row);
-                }
+        let span = Span::of(file, first + (sorted[start] * record) as u64, (end - start) * record)?;
+        for (i, &row) in sorted[start..end].iter().enumerate() {
+            // a row whose first and last pages are there is taken to have them all: the
+            // pages of a row are read together and last used together, and looking every
+            // one up costs as much as computing from the row
+            let at = i * record;
+            if span.has(at)? && span.has(at + record - 1)? {
+                continue;
             }
-            match looked.stretches.last_mut() {
-                Some((start, so_far)) if *start + *so_far as u64 == from => *so_far += bytes,
-                _ => looked.stretches.push((from, bytes)),
-            }
+            looked.rows.push(row);
+            span.missing(at, record, &mut looked.stretches)?;
         }
         start = end;
     }
