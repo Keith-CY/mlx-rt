@@ -98,6 +98,15 @@ fn rows_past_the_limit_are_let_go_and_come_back() {
     same(&kept[0], &arrays["a.weight"].at(0, 7).unwrap(), "a row the pool let go");
     drop(kept);
     assert_eq!(pool.used().bytes_mapped, 2 * first);
+    // one piece of a row keeps the row's memory, which the pieces share, and reads its own part
+    let scales = rows.row(4).unwrap()[1].clone();
+    rows.row(3).unwrap();
+    rows.row(2).unwrap();
+    assert_eq!(pool.used().bytes_mapped, 3 * first);
+    same(&scales, &arrays["a.scales"].at(0, 4).unwrap(), "the second piece of a row the pool let go");
+    drop(scales);
+    mlx_rt::synchronize().unwrap();
+    assert_eq!(pool.used().bytes_mapped, 2 * first);
 }
 
 #[test]
