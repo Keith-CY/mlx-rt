@@ -233,11 +233,18 @@ pub struct Request {
     /// same either way ([`Speculation`]); with an adapter, the proposed tokens are read with it
     /// like the request's other tokens.
     pub speculate: u32,
+    /// For models with per-sequence state: positions of the prompt at which a snapshot of the
+    /// state is kept as well as where the batcher keeps them
+    /// ([`BatcherOptions::snapshot_every`], the end of the prompt), each rounded down to a block.
+    /// A later request whose prompt is the same up to such a position resumes there: the end of
+    /// a system prompt that many requests share, for one. Positions past the prompt's last full
+    /// block and those of models without state are left out. Empty by default.
+    pub snapshots: Vec<u32>,
 }
 
 impl Request {
     /// Greedy, at [`Priority::Normal`], no stop sequence, no salt, no media, no adapter, no
-    /// speculation.
+    /// speculation, no snapshots of its own.
     pub fn new(tokens: Vec<u32>, max_tokens: u32) -> Request {
         Request {
             tokens,
@@ -249,6 +256,7 @@ impl Request {
             media: Vec::new(),
             adapter: None,
             speculate: 0,
+            snapshots: Vec::new(),
         }
     }
 }
@@ -899,6 +907,8 @@ struct Sequence {
     generated_snapshot: Option<BlockName>,
     /// [`Request::speculate`]
     speculate: u32,
+    /// [`Request::snapshots`]
+    snapshots: Vec<u32>,
     /// What its proposed tokens have been worth lately ([`Speculation::adaptive`])
     record: Record,
     /// The tokens proposed to follow its last, for the step being planned
@@ -1705,8 +1715,18 @@ impl Engine {
             (std::mem::take(&mut state.incoming), state.handles)
         };
         for Incoming { id, submitted, request, events, cancel } in incoming {
-            let Request { tokens, max_tokens, stop, sampling, priority, cache_salt, media, adapter, speculate } =
-                request;
+            let Request {
+                tokens,
+                max_tokens,
+                stop,
+                sampling,
+                priority,
+                cache_salt,
+                media,
+                adapter,
+                speculate,
+                snapshots,
+            } = request;
             let bad_media = media.iter().any(|m| m.start as usize + m.len as usize > tokens.len());
             let sequence = Sequence {
                 id,
@@ -1735,6 +1755,7 @@ impl Engine {
                 submitted,
                 generated_snapshot: None,
                 speculate,
+                snapshots,
                 proposal: Vec::new(),
                 own: 0,
                 hooked: false,
@@ -2841,8 +2862,8 @@ impl Engine {
     }
 
     /// The positions of the sequence's prompt after its cached ones at which a snapshot of its
-    /// state is kept, in order: every `snapshot_every` blocks, and the end of the prompt's last
-    /// full block.
+    /// state is kept, in order: every `snapshot_every` blocks, those the request asked for
+    /// ([`Request::snapshots`]), and the end of the prompt's last full block.
     fn snapshot_points(&self, sequence: &Sequence) -> Vec<usize> {
         let size = self.block_size as usize;
         let last = (sequence.tokens.len() - 1) / size * size;
@@ -2851,6 +2872,10 @@ impl Engine {
             let every = every as usize * size;
             points.extend((sequence.cached / every + 1..).map(|k| k * every).take_while(|&at| at < last));
         }
+        let asked = sequence.snapshots.iter().map(|&at| at as usize / size * size);
+        points.extend(asked.filter(|&at| at > sequence.cached && at < last));
+        points.sort_unstable();
+        points.dedup();
         if last > sequence.cached {
             points.push(last);
         }
