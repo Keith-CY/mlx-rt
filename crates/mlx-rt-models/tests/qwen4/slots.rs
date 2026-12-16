@@ -214,7 +214,12 @@ fn reading_the_experts_ahead_changes_no_value() {
                 let at = format!("{held:?}, {threads} threads, overlap {overlap}, ahead {ahead}, {length} by {piece}");
                 assert_eq!((got, bits(&theirs)), (tokens, bits(&scores)), "{at}");
             }
-            assert_eq!(used(&reads), used(&plain), "{held:?}: the same experts taken and let go");
+            // computed meanwhile, the experts of a pass are taken in another order, and others
+            // are the least recently used
+            match overlap {
+                true => assert_eq!(used(&reads).lookups, used(&plain).lookups, "{held:?}"),
+                false => assert_eq!(used(&reads), used(&plain), "{held:?}: the same experts taken and let go"),
+            }
             asked += reads.experts_pool.as_ref().unwrap().reads().checked;
         }
         assert!(asked > 0, "{held:?}: experts were looked up");
