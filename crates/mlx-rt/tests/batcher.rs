@@ -1154,6 +1154,54 @@ impl BatchModel for Running {
 }
 
 #[test]
+fn with_exact_resume_a_prompt_is_read_in_the_same_pieces_from_any_of_its_points() {
+    // blocks of 8, a model that keeps its state inside a piece, and no snapshots but those asked
+    // for and at a prompt's last full block
+    for exact in [false, true] {
+        let worker = Worker::spawn("batcher").unwrap();
+        let passes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = passes.clone();
+        let model = worker.own(move || Ok(Running { inside: true, prompt_passes: counted })).unwrap();
+        let options =
+            BatcherOptions { step: ChunkSize::Fixed(64), snapshot_every: None, exact_resume: exact, ..small() };
+        let handle = Batcher::spawn(&worker, model, options).unwrap();
+        let read = || passes.swap(0, std::sync::atomic::Ordering::SeqCst);
+        let ask = |tokens: &[u32], snapshots: Vec<u32>| {
+            let request = Request { snapshots, ..Request::new(tokens.to_vec(), 3) };
+            let mut generation = handle.submit(request).unwrap();
+            let got: Vec<u32> = generation.by_ref().map(|t| t.unwrap()).collect();
+            assert_eq!(got, expected(tokens, 3, None), "exact: {exact}");
+            generation.cached().unwrap()
+        };
+        // 40 tokens with a point at 16 and one at 32, the last full block: one pass, or one to
+        // each point and one for the rest
+        let first = prompt(40, 1);
+        assert_eq!(ask(&first, vec![16]), 0);
+        assert_eq!(read(), if exact { 3 } else { 1 }, "exact: {exact}");
+        // 54 tokens that start with those: there are snapshots at 16 and 32. A request that names
+        // 16 resumes at 32 all the same, or at 16, its own point, and reads on to 48 and to the end
+        let longer = [&first[..], &prompt(14, 6)[..]].concat();
+        assert_eq!(ask(&longer, vec![16]), if exact { 16 } else { 32 }, "exact: {exact}");
+        assert_eq!(read(), if exact { 2 } else { 1 }, "exact: {exact}");
+        // one that names 32 resumes there
+        let other = [&first[..], &prompt(14, 7)[..]].concat();
+        assert_eq!(ask(&other, vec![32]), 32, "exact: {exact}");
+        assert_eq!(read(), if exact { 2 } else { 1 }, "exact: {exact}");
+        // and the same prompt again resumes at its last full block
+        assert_eq!(ask(&other, Vec::new()), 48, "exact: {exact}");
+        assert_eq!(read(), 1, "exact: {exact}");
+        // the next turn: the prompt, the three tokens of its answer and more, naming where the
+        // prompt before it ended. The answer's blocks and state are found again, or only what was
+        // read as a prompt
+        let answer = expected(&other, 3, None);
+        let next = [&other[..], &answer[..], &prompt(10, 8)[..]].concat();
+        assert_eq!(ask(&next, vec![48]), if exact { 48 } else { 56 }, "exact: {exact}");
+        drop(handle);
+        drop(worker);
+    }
+}
+
+#[test]
 fn snapshots_kept_inside_a_piece_resume_their_prefixes() {
     for inside in [false, true] {
         let worker = Worker::spawn("batcher").unwrap();
