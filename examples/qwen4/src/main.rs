@@ -584,8 +584,7 @@ fn main() -> Result<()> {
     if let Some(from) = value("--experts-ahead") {
         config.experts_ahead = from.parse().expect("a probability from 0 to 1");
     }
-    config.experts_ahead_within_ms =
-        number("--experts-ahead-ms", config.experts_ahead_within_ms as usize) as u32;
+    config.experts_ahead_within_ms = number("--experts-ahead-ms", config.experts_ahead_within_ms as usize) as u32;
     if let Some(with) = value("--experts-read-with") {
         config.experts_reading.with = read_with(&with);
     }

@@ -195,7 +195,8 @@ fn reading_the_experts_ahead_changes_no_value() {
     let dir = common::write("slots-reading", Dtype::Bfloat16, Names::Vlm { separate: true });
     for held in [Held::Rows, Held::Slots, Held::From, Held::Copies] {
         let mut asked = 0;
-        for (threads, overlap, ahead) in [(1, false, 0.0), (3, false, 0.0), (3, true, 0.0), (3, true, 0.4), (1, false, 0.9)]
+        for (threads, overlap, ahead) in
+            [(1, false, 0.0), (3, false, 0.0), (3, true, 0.0), (3, true, 0.4), (1, false, 0.9)]
         {
             let plain = in_files(&dir, held).unwrap();
             let set = |config: &mut Config| {
