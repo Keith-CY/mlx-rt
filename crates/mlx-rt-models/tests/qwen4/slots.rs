@@ -458,7 +458,8 @@ fn real_experts_read_ahead_bit_for_bit() {
             for (threads, overlap, ahead) in [(1, false, 0.0), (4, true, 0.4), (4, false, 0.9)] {
                 let reads = load(gigabytes, slots, &|config| {
                     let reading = &mut config.experts_reading;
-                    (reading.count, reading.ahead, reading.merged, reading.threads) = (true, true, threads > 1, threads);
+                    (reading.count, reading.ahead, reading.merged, reading.threads) =
+                        (true, true, threads > 1, threads);
                     config.experts_overlap = overlap;
                     config.experts_ahead = ahead;
                 });
@@ -472,7 +473,9 @@ fn real_experts_read_ahead_bit_for_bit() {
                     }
                 }
                 let found = reads.experts_pool.as_ref().unwrap().reads();
-                println!("{gigabytes} GB, slots {slots}, {threads} threads, overlap {overlap}, ahead {ahead}: {found:?}");
+                println!(
+                    "{gigabytes} GB, slots {slots}, {threads} threads, overlap {overlap}, ahead {ahead}: {found:?}"
+                );
                 assert!(found.bytes_read > 0, "nothing was read ahead");
             }
         }

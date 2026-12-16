@@ -4,14 +4,14 @@
 //! A row that is mapped and not in the cache is read by the page faults of whatever touches it
 //! first, a few pages a fault. [`MappedReading`] says what a pool does about that; with nothing
 //! set it does nothing, and rows are read by their faults.
-use std::cell::{OnceCell, RefCell};
+use std::cell::OnceCell;
 use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::fs::File;
 use std::io;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::FileExt;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Instant;
 
@@ -126,19 +126,9 @@ pub struct MappedReads {
     pub recent: u64,
 }
 
-/// The stretches of the `len` bytes at `offset` of `file`, both whole pages, that are not in
-/// the file cache: (offset, bytes) in order, neighbouring pages as one stretch.
-///
-/// The bytes are mapped for the question and unmapped after it: `mincore` answers for the pages
-/// of the file whichever mapping asks, and mapping reads nothing.
-pub(super) fn missing(file: &File, offset: u64, len: usize) -> io::Result<Vec<(u64, usize)>> {
-    let mut out = Vec::new();
-    Span::of(file, offset, len)?.missing(0, len, &mut out)?;
-    Ok(out)
-}
-
 /// Bytes of a file, from a page boundary on, mapped for questions about the file cache and
-/// unmapped when dropped.
+/// unmapped when dropped: `mincore` answers for the pages of the file whichever mapping asks,
+/// and mapping reads nothing.
 struct Span {
     base: usize,
     len: usize,
@@ -209,8 +199,25 @@ pub(super) struct Records<'a> {
 /// time now: milliseconds on a clock of the pool's, 0 for never.
 #[derive(Clone, Copy)]
 pub(super) struct Recent<'a> {
-    pub seen: &'a RefCell<Vec<u32>>,
+    pub seen: &'a Arc<[AtomicU32]>,
     pub now: u32,
+}
+
+impl Recent<'_> {
+    /// Whether `row` was found in the file cache, or read into it, a moment ago.
+    fn has(&self, row: usize) -> bool {
+        let seen = self.seen[row].load(Ordering::Relaxed);
+        seen != 0 && self.now.wrapping_sub(seen) < TRUSTED_MS
+    }
+
+    fn saw(&self, row: usize) {
+        self.seen[row].store(self.now, Ordering::Relaxed);
+    }
+}
+
+/// The milliseconds since `epoch`, from 1: the time [`Recent`] keeps.
+pub(super) fn clock(epoch: Instant) -> u32 {
+    epoch.elapsed().as_millis() as u32 + 1
 }
 
 /// For how many milliseconds a row found in the file cache is not looked up again: the system
@@ -235,10 +242,9 @@ pub(super) fn look(records: Records<'_>, rows: &[usize], shared: &Shared) -> io:
     let Records { file, first, record, recent } = records;
     let mut looked = Looked { rows: Vec::new(), stretches: Vec::new() };
     // a row found there a moment ago is there
-    if let Some(Recent { seen, now }) = recent {
-        let seen = seen.borrow();
+    if let Some(recent) = recent {
         let asked = sorted.len();
-        sorted.retain(|&row| seen[row] == 0 || now.wrapping_sub(seen[row]) >= TRUSTED_MS);
+        sorted.retain(|&row| !recent.has(row));
         shared.recent.fetch_add((asked - sorted.len()) as u64, Ordering::Relaxed);
     }
     let (Some(&low), Some(&high)) = (sorted.first(), sorted.last()) else { return Ok(looked) };
@@ -254,13 +260,12 @@ pub(super) fn look(records: Records<'_>, rows: &[usize], shared: &Shared) -> io:
         looked.rows.push(row);
         span.missing(at, record, &mut looked.stretches)?;
     }
-    if let Some(Recent { seen, now }) = recent {
-        let mut seen = seen.borrow_mut();
+    if let Some(recent) = recent {
         let mut lacking = looked.rows.iter().peekable();
         for &row in &sorted {
             match lacking.peek() == Some(&&row) {
                 true => _ = lacking.next(),
-                false => seen[row] = now,
+                false => recent.saw(row),
             }
         }
     }
@@ -381,33 +386,50 @@ impl Batch {
 /// is after `by`.
 struct Ahead {
     file: Arc<File>,
+    /// Where the first of the rows starts in the file, which row it is, and how many follow it
     offset: u64,
-    len: usize,
-    rows: u64,
+    low: usize,
+    rows: usize,
+    record: usize,
     by: Instant,
     shared: Arc<Shared>,
+    /// When each row of the file was last found in the file cache, on the clock from `epoch`
+    seen: Arc<[AtomicU32]>,
+    epoch: Instant,
 }
 
 impl Ahead {
     fn read(&self) {
         if Instant::now() > self.by {
-            self.shared.late.fetch_add(self.rows, Ordering::Relaxed);
+            self.shared.late.fetch_add(self.rows as u64, Ordering::Relaxed);
             return;
         }
         // an error here is left to whoever takes the rows into use
-        let Ok(stretches) = missing(&self.file, self.offset, self.len) else { return };
-        for (mut offset, mut bytes) in stretches {
-            while bytes > 0 {
-                let len = bytes.min(REQUEST);
-                let request = Request { file: self.file.clone(), offset, len, with: MappedReadWith::Read, into: 0 };
-                if perform(&request).is_err() {
-                    return;
-                }
-                self.shared.ahead_bytes.fetch_add(len as u64, Ordering::Relaxed);
-                offset += len as u64;
-                bytes -= len;
+        let _ = self.bring();
+    }
+
+    fn bring(&self) -> io::Result<()> {
+        let span = Span::of(&self.file, self.offset, self.rows * self.record)?;
+        for i in 0..self.rows {
+            let at = i * self.record;
+            let mut stretches = Vec::new();
+            // looked up as a row taken into use is: by its first and last pages
+            if !(span.has(at)? && span.has(at + self.record - 1)?) {
+                span.missing(at, self.record, &mut stretches)?;
             }
+            for (mut offset, mut bytes) in stretches {
+                while bytes > 0 {
+                    let len = bytes.min(REQUEST);
+                    let (file, with) = (self.file.clone(), MappedReadWith::Read);
+                    perform(&Request { file, offset, len, with, into: 0 })?;
+                    self.shared.ahead_bytes.fetch_add(len as u64, Ordering::Relaxed);
+                    offset += len as u64;
+                    bytes -= len;
+                }
+            }
+            Recent { seen: &self.seen, now: clock(self.epoch) }.saw(self.low + i);
         }
+        Ok(())
     }
 }
 
@@ -504,7 +526,14 @@ pub(super) fn ahead(
     rows: &[usize],
     by: Instant,
     shared: &Arc<Shared>,
+    epoch: Instant,
 ) -> io::Result<()> {
+    // rows found in the file cache a moment ago are not asked for
+    let Some(recent) = records.recent else { return Ok(()) };
+    let rows: Vec<usize> = rows.iter().copied().filter(|&row| !recent.has(row)).collect();
+    if rows.is_empty() {
+        return Ok(());
+    }
     let readers = Readers::of(readers, threads)?;
     // neighbouring rows are one job, of no more than a request's bytes where a row is less
     let most = (REQUEST / records.record).max(1);
@@ -518,10 +547,13 @@ pub(super) fn ahead(
         asked.push(Ahead {
             file: records.file.clone(),
             offset: records.first + (rows[start] * records.record) as u64,
-            len: (end - start) * records.record,
-            rows: (end - start) as u64,
+            low: rows[start],
+            rows: end - start,
+            record: records.record,
             by,
             shared: shared.clone(),
+            seen: recent.seen.clone(),
+            epoch,
         });
         start = end;
     }
@@ -568,9 +600,8 @@ pub(super) fn bring(
             false => run(reading.threads, requests, readers)?,
         }
         // read, or being read: there for a moment from now
-        if let Some(Recent { seen, now }) = records.recent {
-            let mut seen = seen.borrow_mut();
-            looked.rows.iter().for_each(|&row| seen[row] = now);
+        if let Some(recent) = records.recent {
+            looked.rows.iter().for_each(|&row| recent.saw(row));
         }
         shared.read_micros.fetch_add(at.elapsed().as_micros() as u64, Ordering::Relaxed);
     }

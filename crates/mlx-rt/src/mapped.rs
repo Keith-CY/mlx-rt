@@ -45,7 +45,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 
 pub use self::reads::{MappedReadWith, MappedReading, MappedReads};
@@ -136,7 +136,7 @@ struct Table {
     /// The rows [`MappedRows::bring`] looked up that have not been taken into use since
     brought: Vec<bool>,
     /// When each row was last found in the file cache or read into it ([`reads::Recent`])
-    seen: RefCell<Vec<u32>>,
+    seen: Arc<[AtomicU32]>,
 }
 
 impl Table {
@@ -147,8 +147,7 @@ impl Table {
     /// [`Table::records`] for rows being taken into use, on the clock that began at `epoch`:
     /// those found in the file cache a moment ago are not looked up again.
     fn records_at(&self, epoch: std::time::Instant) -> Records<'_> {
-        let now = epoch.elapsed().as_millis() as u32 + 1;
-        Records { recent: Some(reads::Recent { seen: &self.seen, now }), ..self.records() }
+        Records { recent: Some(reads::Recent { seen: &self.seen, now: reads::clock(epoch) }), ..self.records() }
     }
 
     fn uncached(&self) -> Result<&Arc<File>> {
@@ -380,7 +379,8 @@ impl MappedPool {
         let mut state = self.state.borrow_mut();
         let live = (0..rows).map(|_| None).collect();
         let (file, brought) = (Arc::new(file), vec![false; rows]);
-        let (path, direct, seen) = (path.to_path_buf(), OnceCell::new(), RefCell::new(vec![0; rows]));
+        let (path, direct, seen) =
+            (path.to_path_buf(), OnceCell::new(), (0..rows).map(|_| AtomicU32::new(0)).collect());
         state.tables.push(Table { file, path, direct, first, record: at, rows, pieces, live, brought, seen });
         Ok(MappedRows { pool: self.clone(), table: state.tables.len() - 1 })
     }
@@ -560,7 +560,8 @@ impl MappedRows {
             return Ok(());
         }
         let by = std::time::Instant::now() + within;
-        reads::ahead(&state.readers, state.reading.threads, table.records(), &asked, by, &self.pool.shared)
+        let (records, shared) = (table.records_at(state.epoch), &self.pool.shared);
+        reads::ahead(&state.readers, state.reading.threads, records, &asked, by, shared, state.epoch)
             .map_err(|e| Error::new(format!("rows not asked for ahead: {e}")))
     }
 
