@@ -941,7 +941,13 @@ mod tests {
     fn a_file_larger_than_the_limit_is_counted_and_not_written() {
         let dir = scratch("large");
         let disk = DiskTier::open(&dir, 200).unwrap();
-        disk.write_later(BlockName([1; 16]), Part::Block, PRINT, vec![tensor("kv.0", Bytes::Owned(vec![1; 4096]))], None);
+        disk.write_later(
+            BlockName([1; 16]),
+            Part::Block,
+            PRINT,
+            vec![tensor("kv.0", Bytes::Owned(vec![1; 4096]))],
+            None,
+        );
         disk.flush();
         let (count, largest) = disk.too_large();
         assert_eq!((disk.len(), count, disk.write_failures()), (0, 1, 0));
