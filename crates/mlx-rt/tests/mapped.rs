@@ -444,7 +444,8 @@ fn rows_read_ahead_are_counted_when_they_are_used() {
     // the last row's count follows its pages
     std::thread::sleep(Duration::from_millis(50));
     let read = pool.reads();
-    assert_eq!((read.ahead, read.ahead_read), (4, lacking), "{read:?}");
+    // a row the system read along with its neighbour had nothing left to read
+    assert!(read.ahead == 4 && read.ahead_read <= lacking && (read.ahead_read > 0) == (lacking > 0), "{read:?}");
     assert_eq!((read.ahead_used, read.ahead_used_bytes), (0, 0), "{read:?}");
     // one row alone, two with a row that was not asked for; the fourth is never taken
     rows.row(1).unwrap();
@@ -452,9 +453,10 @@ fn rows_read_ahead_are_counted_when_they_are_used() {
     rows.row(0).unwrap();
     rows.row(1).unwrap();
     let used = pool.reads();
-    assert!(used.ahead_used <= 3 && used.ahead_used + 1 >= lacking, "{used:?}");
+    assert_eq!(used.ahead_read, read.ahead_read, "{used:?}");
+    assert!(used.ahead_used <= 3 && used.ahead_used + 1 >= used.ahead_read, "{used:?}");
     assert!(used.ahead_used_bytes <= used.ahead_bytes, "{used:?}");
-    assert_eq!(used.ahead_used_bytes == used.ahead_bytes, lacking == used.ahead_used, "{used:?}");
+    assert_eq!(used.ahead_used_bytes == used.ahead_bytes, used.ahead_used == used.ahead_read, "{used:?}");
 }
 
 /// Rows begun to be read are in the file cache once they were waited for, and the rows that
