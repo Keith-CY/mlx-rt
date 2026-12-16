@@ -122,6 +122,11 @@ pub struct Options {
     /// Leaves the experts in files and reads them where they lie ([`super::mapped`]), keeping
     /// the experts in use under a limit. None, the default, reads them all into memory.
     pub experts: Option<ExpertFiles>,
+    /// With the experts in files: the experts a pass picks are put in the slots of stacks and
+    /// computed as experts in memory are ([`Config::experts_slots`], with
+    /// [`Config::experts_slots_from`] left to choose). The same values bit for bit; reading
+    /// prompts is faster. Off by default.
+    pub experts_slots: bool,
 }
 
 impl Options {
@@ -165,6 +170,13 @@ impl Options {
         self
     }
 
+    /// With the experts in files put in slots for the passes that gain by it, or one after the
+    /// other on every pass.
+    pub fn experts_slots(mut self, slots: bool) -> Options {
+        self.experts_slots = slots;
+        self
+    }
+
     /// With the n-gram table read as `table` says.
     pub fn table(mut self, table: TableOptions) -> Options {
         self.table = table;
@@ -189,14 +201,9 @@ pub fn load_with(checkpoint: Checkpoint, options: &LoadOptions, qwen4: &Options)
         true => StoredArrays::from_dir(&path)?,
         false => StoredArrays::open(&[&path])?,
     };
-    let mut model = Model::load_mapped(
-        &Config::from_json(&config)?,
-        &params,
-        &stored,
-        qwen4.mtp,
-        &qwen4.table,
-        qwen4.experts.as_ref(),
-    )?;
+    let mut config = Config::from_json(&config)?;
+    config.experts_slots = qwen4.experts_slots;
+    let mut model = Model::load_mapped(&config, &params, &stored, qwen4.mtp, &qwen4.table, qwen4.experts.as_ref())?;
     params.finish()?;
     model.eval()?;
     if let Some(dir) = &qwen4.draft {
