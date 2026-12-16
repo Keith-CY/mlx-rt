@@ -412,6 +412,14 @@ pub struct BatcherOptions {
     ///
     /// The cost is the passes, one per point, and the answers read again. Off by default.
     pub exact_resume: bool,
+    /// One sequence a step, in turn, instead of all of them in one batch: each forward pass has
+    /// the one row it has when the sequence runs alone, so a sequence gets the bits it gets alone
+    /// whoever runs with it (rows computed together round differently in the last bits, and a
+    /// model whose quantization leaves two tokens close answers differently in a batch). The turn
+    /// goes round those of the most urgent priority, in the order they came. The sequences still
+    /// share the cache and are admitted together; the throughput is that of one.
+    /// [`BatcherOptions::alone`] is not used. Off by default.
+    pub in_turn: bool,
     /// Whether decoding sequences and prompt chunks go through one forward pass (the default) or
     /// two
     pub mixed: bool,
@@ -525,6 +533,7 @@ impl Default for BatcherOptions {
             together: Duration::from_millis(20),
             hook: None,
             exact_resume: false,
+            in_turn: false,
             budget: None,
             cache_limit: None,
             disk: None,
@@ -1064,6 +1073,10 @@ struct Engine {
     keeps_inside: bool,
     /// [`BatcherOptions::exact_resume`]
     exact_resume: bool,
+    /// [`BatcherOptions::in_turn`]
+    in_turn: bool,
+    /// With `in_turn`, the sequence the last step was for
+    turn: u64,
     /// The model puts its state back to a place inside a span ([`BatchModel::settles_state`])
     settles: bool,
     /// The model reads the token ids on the host ([`BatchModel::reads_token_ids`])
@@ -1513,6 +1526,8 @@ impl Engine {
             has_state,
             keeps_inside: model.keeps_state_inside(),
             exact_resume: options.exact_resume,
+            in_turn: options.in_turn,
+            turn: 0,
             settles: model.settles_state(),
             host_ids: model.reads_token_ids(),
             history: model.history(),
@@ -2755,11 +2770,22 @@ impl Engine {
     fn plan(&mut self) -> Result<Vec<Piece>> {
         // most urgent first, then in the order they came
         self.running.sort_by_key(|s| (s.priority.line(), s.id));
+        // in turn: the step is for one sequence, the next after the last step's among the most
+        // urgent, or the first of them
+        let only = match (self.in_turn, self.running.first().map(|s| s.priority.line())) {
+            (true, Some(line)) => {
+                let urgent = || self.running.iter().take_while(|s| s.priority.line() == line).map(|s| s.id);
+                let id = urgent().find(|&id| id > self.turn).or_else(|| urgent().next());
+                self.turn = id.unwrap_or(0);
+                id
+            }
+            _ => None,
+        };
         let mut pieces: Vec<Piece> = Vec::new();
         let mut i = 0;
         // decoding sequences
         while i < self.running.len() {
-            if self.running[i].decoding() {
+            if self.running[i].decoding() && only.is_none_or(|id| id == self.running[i].id) {
                 match self.reserve(i, 1)? {
                     Reserved::Yes => {
                         let size = self.block_size as usize;
@@ -2817,6 +2843,7 @@ impl Engine {
         // one request, reading its prompt, and nothing else: nobody waits for the step's end.
         // Not for its first piece: those that arrive with it are not here yet
         self.lone_step = self.alone.is_some()
+            && !self.in_turn
             && decoding == 0
             && self.running.len() == 1
             && self.running[0].read
@@ -2852,6 +2879,7 @@ impl Engine {
             .iter()
             .enumerate()
             .filter(|&(i, s)| !s.decoding() && !pieces.iter().any(|p| p.sequence == i))
+            .filter(|&(_, s)| only.is_none_or(|id| id == s.id))
             .map(|(_, s)| ((s.priority.line(), s.passed_over < MAX_YIELDS, s.tokens.len() - s.cached, s.id), s.id))
             .collect();
         order.sort();
