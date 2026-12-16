@@ -16,7 +16,8 @@ use serde::de::{MapAccess, SeqAccess, Visitor};
 use serde::ser::{SerializeMap, SerializeSeq};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
-use tokenizers::{DecoderWrapper, Tokenizer};
+use tokenizers::decoders::Decoder;
+use tokenizers::{DecodeOptions, EncodeOptions, Tokenizer};
 
 use crate::tiktoken::Tiktoken;
 
@@ -391,7 +392,7 @@ enum Tokens {
     /// `tokenizer.json`
     Json(Box<Tokenizer>),
     /// `tiktoken.model`, with the special tokens of `tokenizer_config.json`
-    Tiktoken(Tiktoken),
+    Tiktoken(Box<Tiktoken>),
 }
 
 /// What Qwen4's tokenizer cuts a text with before merging bytes (`tokenization_qwen4.py`), for a
@@ -471,9 +472,9 @@ impl Text {
         let tiktoken = dir.join("tiktoken.model");
         let tokenizer = match !path.exists() && tiktoken.exists() {
             false => {
-                Tokens::Json(Box::new(Tokenizer::from_file(&path).map_err(|e| format!("{}: {e}", path.display()))?))
+                Tokens::Json(Box::new(tokenizers::from_file(&path).map_err(|e| format!("{}: {e}", path.display()))?))
             }
-            true => Tokens::Tiktoken(tiktoken_of(&tiktoken, &config)?),
+            true => Tokens::Tiktoken(Box::new(tiktoken_of(&tiktoken, &config)?)),
         };
         let qwen4 = matches!(tokenizer, Tokens::Tiktoken(_))
             && config.get("tokenizer_class").and_then(Value::as_str) == Some("Qwen4Tokenizer");
@@ -506,7 +507,7 @@ impl Text {
     /// The ids of `text`; a special token written in it is its id.
     pub fn encode(&self, text: &str) -> Result<Vec<u32>, Failure> {
         match &self.tokenizer {
-            Tokens::Json(tokenizer) => Ok(tokenizer.encode(text, false)?.get_ids().to_vec()),
+            Tokens::Json(tokenizer) => json_ids(tokenizer, text),
             Tokens::Tiktoken(tokenizer) => tokenizer.encode(text, true),
         }
     }
@@ -524,7 +525,7 @@ impl Text {
     /// The text of `ids`, without special tokens.
     pub fn decode(&self, ids: &[u32]) -> Result<String, Failure> {
         match &self.tokenizer {
-            Tokens::Json(tokenizer) => tokenizer.decode(ids, true),
+            Tokens::Json(tokenizer) => Ok(tokenizer.decode(ids, &DecodeOptions::default())?),
             Tokens::Tiktoken(tokenizer) => tokenizer.decode(ids, false),
         }
     }
@@ -652,12 +653,22 @@ impl Text {
     }
 }
 
+/// The ids of `text` with a `tokenizer.json`: nothing added at either end.
+fn json_ids(tokenizer: &Tokenizer, text: &str) -> Result<Vec<u32>, Failure> {
+    let mut options = EncodeOptions::default();
+    options.add_special_tokens = false;
+    let encoded = tokenizer.encode(text, &options).wait()?;
+    Ok(encoded.iter().flat_map(|encoding| encoding.ids()).copied().collect())
+}
+
 /// What each token of a `tokenizer.json` writes ([`Text::token_bytes`]).
 fn json_token_bytes(tokenizer: &Tokenizer) -> Vec<Option<Vec<u8>>> {
     let count = tokenizer.get_vocab_size(true) as u32;
-    let added = tokenizer.get_added_tokens_decoder();
-    let special = |id: u32| added.get(&id).is_some_and(|token| token.special);
-    if matches!(tokenizer.get_decoder(), Some(DecoderWrapper::ByteLevel(_))) {
+    let added: HashMap<u32, bool> =
+        tokenizer.get_added_vocabulary().get_added_tokens_decoder().map(|(id, token)| (id, token.special)).collect();
+    let special = |id: u32| added.get(&id).copied().unwrap_or(false);
+    let skip = DecodeOptions::default();
+    if matches!(tokenizer.get_decoder(), Some(Decoder::ByteLevel(_))) {
         // a byte-level token is written with a character per byte: the byte's own where that
         // can be printed, and the characters from U+0100 on for the others, in their order
         let mut byte_of = HashMap::new();
@@ -684,15 +695,15 @@ fn json_token_bytes(tokenizer: &Tokenizer) -> Vec<Option<Vec<u8>>> {
             .collect();
     }
     // what a token adds after another one: alone, a decoder may drop the space it starts with
-    let before = tokenizer.token_to_id("a").filter(|&a| tokenizer.decode(&[a], true).is_ok_and(|text| text == "a"));
+    let before = tokenizer.token_to_id("a").filter(|&a| tokenizer.decode(&[a], &skip).is_ok_and(|text| text == "a"));
     (0..count)
         .map(|id| {
             if special(id) {
                 return None;
             }
             let text = match before {
-                Some(a) => tokenizer.decode(&[a, id], true).ok()?.strip_prefix('a')?.to_string(),
-                None => tokenizer.decode(&[id], true).ok()?,
+                Some(a) => tokenizer.decode(&[a, id], &skip).ok()?.strip_prefix('a')?.to_string(),
+                None => tokenizer.decode(&[id], &skip).ok()?,
             };
             (!text.is_empty() && !text.contains('\u{fffd}')).then(|| text.into_bytes())
         })
@@ -778,7 +789,6 @@ impl Detokenizer {
 
 #[cfg(test)]
 mod tests {
-    use std::str::FromStr;
 
     use super::*;
 
@@ -800,7 +810,7 @@ mod tests {
     /// text it adds inside a sequence, its space included, and a special token has none.
     #[test]
     fn the_text_of_tokens_that_start_with_a_space() {
-        let tokenizer = Tokenizer::from_str(
+        let tokenizer = tokenizers::from_str(
             r#"{"version": "1.0", "truncation": null, "padding": null,
                 "added_tokens": [{"id": 5, "content": "<s>", "single_word": false, "lstrip": false, "rstrip": false,
                     "normalized": false, "special": true}],
@@ -821,6 +831,6 @@ mod tests {
         // what the tokens write one by one is what the sequence decodes to
         let ids = [2u32, 1, 3, 4, 0];
         let written: String = ids.iter().map(|&id| text(id as usize).unwrap()).collect();
-        assert_eq!(written, tokenizer.decode(&ids, true).unwrap());
+        assert_eq!(written, tokenizer.decode(&ids, &DecodeOptions::default()).unwrap());
     }
 }

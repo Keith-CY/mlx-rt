@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use tokenizers::utils::SysRegex;
+use fancy_regex::Regex;
 
 use crate::text::Failure;
 
@@ -19,7 +19,7 @@ pub(crate) struct Tiktoken {
     by_name: HashMap<String, u32>,
     /// The ids `decode` leaves out
     hidden: Vec<bool>,
-    pattern: SysRegex,
+    pattern: Regex,
 }
 
 /// Standard base64 with padding, as tiktoken's files have it.
@@ -81,7 +81,7 @@ impl Tiktoken {
         for list in specials.values_mut() {
             list.sort_by_key(|entry| std::cmp::Reverse(entry.0.len()));
         }
-        Ok(Tiktoken { ranks, bytes, specials, by_name, hidden, pattern: SysRegex::new(pattern)? })
+        Ok(Tiktoken { ranks, bytes, specials, by_name, hidden, pattern: Regex::new(pattern)? })
     }
 
     pub(crate) fn from_file(path: &Path, pattern: &str, special: &[(String, u32, bool)]) -> Result<Tiktoken, Failure> {
@@ -131,8 +131,9 @@ impl Tiktoken {
     }
 
     fn ordinary(&self, text: &str, out: &mut Vec<u32>) -> Result<(), Failure> {
-        for (start, end) in self.pattern.find_iter(text) {
-            self.merge(&text.as_bytes()[start..end], out)?;
+        for found in self.pattern.find_iter(text) {
+            let found = found?;
+            self.merge(&text.as_bytes()[found.start()..found.end()], out)?;
         }
         Ok(())
     }
