@@ -109,8 +109,8 @@ struct Layers {
 
 /// The share of a token's experts that the token before it picked in the same layer, about:
 /// what asking for a layer's last picks ahead of a pass of few tokens is worth. Counted on
-/// Qwen4-35B-A3B over the steps of a generation (the example's `--shared`).
-const PICKED_AGAIN: f32 = 0.45;
+/// Qwen4-35B-A3B over the 256 steps of a generation (the example's `--shared`): 37 %.
+const PICKED_AGAIN: f32 = 0.37;
 
 impl<'a> MappedSource<'a> {
     pub(crate) fn new(files: &'a ExpertFiles, stored: &'a StoredArrays) -> Result<MappedSource<'a>> {

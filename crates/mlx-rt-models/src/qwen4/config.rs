@@ -123,7 +123,7 @@ pub struct Config {
     /// layer's are computed. A pass of many tokens picks most of a layer's experts, and all
     /// are asked for where experts picked evenly would each be picked that likely (0.9: from
     /// 73 tokens with 8 of 256 a token); a pass of few has the experts the layer picked last
-    /// time asked for, which a token picks again about 0.45 of the time. The reads are done
+    /// time asked for, which a token picks again about 0.37 of the time. The reads are done
     /// by threads that only read, behind those of the experts being taken into use, and they
     /// change no value. 0, the default, asks for none. Not in `config.json`.
     pub experts_ahead: f32,
