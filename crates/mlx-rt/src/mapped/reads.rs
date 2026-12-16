@@ -114,6 +114,11 @@ pub struct MappedReads {
     pub requests: u64,
     pub bytes_read: u64,
     pub read_micros: u64,
+    /// The rows asked for ahead of their use ([`super::MappedRows::ahead`]), the bytes read
+    /// for them, and the rows that were dropped because no thread got to them in time
+    pub ahead: u64,
+    pub ahead_bytes: u64,
+    pub late: u64,
 }
 
 /// The stretches of the `len` bytes at `offset` of `file`, both whole pages, that are not in
@@ -310,9 +315,51 @@ impl Batch {
     }
 }
 
+/// Rows asked for ahead of their use ([`ahead`]): `len` bytes at `offset`, looked up in the
+/// file cache when a thread gets to them and read where they lack pages, or dropped where that
+/// is after `by`.
+struct Ahead {
+    file: Arc<File>,
+    offset: u64,
+    len: usize,
+    rows: u64,
+    by: Instant,
+    shared: Arc<Shared>,
+}
+
+impl Ahead {
+    fn read(&self) {
+        if Instant::now() > self.by {
+            self.shared.late.fetch_add(self.rows, Ordering::Relaxed);
+            return;
+        }
+        // an error here is left to whoever takes the rows into use
+        let Ok(stretches) = missing(&self.file, self.offset, self.len) else { return };
+        for (mut offset, mut bytes) in stretches {
+            while bytes > 0 {
+                let len = bytes.min(REQUEST);
+                let request = Request { file: self.file.clone(), offset, len, with: MappedReadWith::Read, into: 0 };
+                if perform(&request).is_err() {
+                    return;
+                }
+                self.shared.ahead_bytes.fetch_add(len as u64, Ordering::Relaxed);
+                offset += len as u64;
+                bytes -= len;
+            }
+        }
+    }
+}
+
+enum Job {
+    Now(Request, Arc<Batch>),
+    Ahead(Ahead),
+}
+
 #[derive(Default)]
 struct Jobs {
     now: VecDeque<(Request, Arc<Batch>)>,
+    /// Taken when there is nothing in `now`
+    ahead: VecDeque<Ahead>,
     closed: bool,
 }
 
@@ -365,20 +412,62 @@ impl Drop for Readers {
 
 fn work(queue: &Queue) {
     loop {
-        let (request, batch) = {
+        let job = {
             let mut jobs = queue.jobs.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             loop {
-                if let Some(job) = jobs.now.pop_front() {
-                    break job;
+                if let Some((request, batch)) = jobs.now.pop_front() {
+                    break Job::Now(request, batch);
                 }
                 if jobs.closed {
                     return;
                 }
+                if let Some(ahead) = jobs.ahead.pop_front() {
+                    break Job::Ahead(ahead);
+                }
                 jobs = queue.wake.wait(jobs).unwrap_or_else(|poisoned| poisoned.into_inner());
             }
         };
-        batch.finished(perform(&request));
+        match job {
+            Job::Now(request, batch) => batch.finished(perform(&request)),
+            Job::Ahead(ahead) => ahead.read(),
+        }
     }
+}
+
+/// Has the readers' threads bring `rows`, in order and each once, into the file cache when
+/// they have nothing else to read, and no later than `by`. Returns at once.
+pub(super) fn ahead(
+    readers: &OnceCell<Readers>,
+    threads: usize,
+    records: Records<'_>,
+    rows: &[usize],
+    by: Instant,
+    shared: &Arc<Shared>,
+) -> io::Result<()> {
+    let readers = Readers::of(readers, threads)?;
+    // neighbouring rows are one job, of no more than a request's bytes where a row is less
+    let most = (REQUEST / records.record).max(1);
+    let mut asked = Vec::new();
+    let mut start = 0;
+    while start < rows.len() {
+        let mut end = start + 1;
+        while end < rows.len() && end - start < most && rows[end] == rows[end - 1] + 1 {
+            end += 1;
+        }
+        asked.push(Ahead {
+            file: records.file.clone(),
+            offset: records.first + (rows[start] * records.record) as u64,
+            len: (end - start) * records.record,
+            rows: (end - start) as u64,
+            by,
+            shared: shared.clone(),
+        });
+        start = end;
+    }
+    shared.ahead.fetch_add(rows.len() as u64, Ordering::Relaxed);
+    readers.queue.jobs.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).ahead.extend(asked);
+    readers.queue.wake.notify_all();
+    Ok(())
 }
 
 /// Performs `requests` and waits for them: on the readers' threads where `threads` is more

@@ -399,6 +399,45 @@ fn rows_copied_past_the_file_cache_are_the_rows() {
     }
 }
 
+/// Rows asked for ahead of their use come into the file cache without being taken into use,
+/// those no thread got to in time are dropped, and the rows computed after are the rows.
+#[test]
+fn rows_asked_for_ahead_are_read_and_change_nothing() {
+    use std::time::{Duration, Instant};
+    let (_scratch, arrays, file) = packed_whole_pages("ahead-of-use", 12);
+    let pool = MappedPool::new(u64::MAX);
+    let rows = pool.open(&file).unwrap();
+    let in_use = rows.row(3).unwrap();
+    given_up(&file);
+    rows.ahead(&[0, 1, 2, 3, 7, 7, 9], Duration::from_secs(30)).unwrap();
+    let asked = [0u32, 1, 2, 7, 9];
+    let at = Instant::now();
+    while rows.cached(&asked).unwrap() < 5 && at.elapsed() < Duration::from_secs(20) {
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(rows.cached(&asked).unwrap(), 5);
+    let reads = pool.reads();
+    // the row in use is not asked for, and a row asked for twice is asked for once
+    assert_eq!((reads.ahead, reads.late, reads.checked), (5, 0, 0), "{reads:?}");
+    assert!(reads.ahead_bytes <= 5 * rows.row_bytes() as u64);
+    assert_eq!(pool.used().opened, 1, "nothing is taken into use");
+    assert!(rows.ahead(&[12], Duration::from_secs(1)).is_err());
+    // rows no thread can get to in time are dropped
+    rows.ahead(&[4, 5], Duration::ZERO).unwrap();
+    let at = Instant::now();
+    while pool.reads().late < 2 && at.elapsed() < Duration::from_secs(20) {
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(pool.reads().late, 2);
+    assert_eq!(pool.reads().ahead, 7);
+    same(&in_use[0], &arrays["a.weight"].at(0, 3).unwrap(), "the row in use");
+    for row in [0usize, 4, 9] {
+        same(&rows.row(row).unwrap()[0], &arrays["a.weight"].at(0, row as i32).unwrap(), "a row asked for ahead");
+    }
+    let slots = rows.slots(2, false).unwrap();
+    slots_hold(&slots, &arrays, &[1, 2, 5, 7], "rows asked for ahead, in slots");
+}
+
 /// Rows begun to be read are in the file cache once they were waited for, and the rows that
 /// lacked nothing are computed from in between.
 #[test]

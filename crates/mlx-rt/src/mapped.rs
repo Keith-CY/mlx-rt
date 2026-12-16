@@ -186,6 +186,9 @@ struct Shared {
     requests: AtomicU64,
     bytes_read: AtomicU64,
     read_micros: AtomicU64,
+    ahead: AtomicU64,
+    ahead_bytes: AtomicU64,
+    late: AtomicU64,
 }
 
 /// Whether the pool's counts are printed now and then (`MLX_RT_MAPPED_LOG` is set).
@@ -264,6 +267,9 @@ impl MappedWatch {
             requests: count(&s.requests),
             bytes_read: count(&s.bytes_read),
             read_micros: count(&s.read_micros),
+            ahead: count(&s.ahead),
+            ahead_bytes: count(&s.ahead_bytes),
+            late: count(&s.late),
         }
     }
 }
@@ -517,6 +523,30 @@ impl MappedRows {
     /// have been. Between the two, a caller computes from the rows that lacked nothing.
     pub fn begin(&self, rows: &[u32]) -> Result<MappedBringing> {
         self.brought(rows, true)
+    }
+
+    /// Asks for `rows` ahead of their use: those that are not in use are looked up in the
+    /// file cache and read into it where they lack pages, on the pool's threads
+    /// ([`MappedReading::threads`], at least one) when those have nothing to read for rows
+    /// being taken into use. Returns at once. Rows no thread got to within `within` are
+    /// dropped, to be read when they are used, if they are. Nothing is mapped and nothing is
+    /// taken into use: what is computed later is the same with this and without it.
+    pub fn ahead(&self, rows: &[u32], within: std::time::Duration) -> Result<()> {
+        let state = self.pool.state.borrow();
+        let table = &state.tables[self.table];
+        let mut asked: Vec<usize> = rows.iter().map(|&row| row as usize).collect();
+        asked.sort_unstable();
+        asked.dedup();
+        if let Some(&row) = asked.last().filter(|&&row| row >= table.rows) {
+            return Err(Error::new(format!("row {row} of {}", table.rows)));
+        }
+        asked.retain(|&row| table.live[row].is_none());
+        if asked.is_empty() {
+            return Ok(());
+        }
+        let by = std::time::Instant::now() + within;
+        reads::ahead(&state.readers, state.reading.threads, table.records(), &asked, by, &self.pool.shared)
+            .map_err(|e| Error::new(format!("rows not asked for ahead: {e}")))
     }
 
     fn brought(&self, rows: &[u32], later: bool) -> Result<MappedBringing> {

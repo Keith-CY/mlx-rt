@@ -118,6 +118,18 @@ pub struct Config {
     /// same values bit for bit. A pass in slots is one computation over one stack, which Metal
     /// brings into memory whole, and is not divided. Not set by default; not in `config.json`.
     pub experts_overlap: bool,
+    /// With the experts left in files: how likely an expert must be picked by the next layer's
+    /// pass, from 0 to 1, to be read into the system's file cache ahead of it, while this
+    /// layer's are computed. A pass of many tokens picks most of a layer's experts, and all
+    /// are asked for where experts picked evenly would each be picked that likely (0.9: from
+    /// 73 tokens with 8 of 256 a token); a pass of few has the experts the layer picked last
+    /// time asked for, which a token picks again about 0.45 of the time. The reads are done
+    /// by threads that only read, behind those of the experts being taken into use, and they
+    /// change no value. 0, the default, asks for none. Not in `config.json`.
+    pub experts_ahead: f32,
+    /// With [`Config::experts_ahead`]: the milliseconds after which experts asked for ahead
+    /// that no thread has got to are dropped, to be read when they are picked. 50 by default.
+    pub experts_ahead_within_ms: u32,
 }
 
 impl Config {
@@ -239,6 +251,8 @@ impl Config {
             experts_reading: mlx_rt::MappedReading::default(),
             experts_slots_cached: 0.0,
             experts_overlap: false,
+            experts_ahead: 0.0,
+            experts_ahead_within_ms: 50,
         };
         config.check().map_err(wrong)?;
         Ok(config)

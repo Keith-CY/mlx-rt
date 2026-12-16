@@ -189,18 +189,20 @@ fn experts_given_up(dir: &Path) {
 
 /// What is done about the experts that are not in the file cache changes no value: read before
 /// they are computed, by merged requests on threads, with those in the cache computed
-/// meanwhile, each path gives its scores bit for bit.
+/// meanwhile, with the next layer's asked for ahead, each path gives its scores bit for bit.
 #[test]
 fn reading_the_experts_ahead_changes_no_value() {
     let dir = common::write("slots-reading", Dtype::Bfloat16, Names::Vlm { separate: true });
     for held in [Held::Rows, Held::Slots, Held::From, Held::Copies] {
         let mut asked = 0;
-        for (threads, overlap) in [(1, false), (3, false), (3, true)] {
+        for (threads, overlap, ahead) in [(1, false, 0.0), (3, false, 0.0), (3, true, 0.0), (3, true, 0.4), (1, false, 0.9)]
+        {
             let plain = in_files(&dir, held).unwrap();
             let set = |config: &mut Config| {
                 let reading = &mut config.experts_reading;
                 (reading.count, reading.ahead, reading.merged, reading.threads) = (true, true, threads > 1, threads);
                 config.experts_overlap = overlap;
+                config.experts_ahead = ahead;
             };
             let reads = in_files_with(&dir, held, set).unwrap();
             for (length, piece) in [(5, 5), (33, 7), (64, 64), (64, 3)] {
@@ -208,7 +210,7 @@ fn reading_the_experts_ahead_changes_no_value() {
                 let (tokens, scores) = Alone::greedy(&plain, &prompt, piece, 8).unwrap();
                 experts_given_up(&dir);
                 let (got, theirs) = Alone::greedy(&reads, &prompt, piece, 8).unwrap();
-                let at = format!("{held:?}, {threads} threads, overlap {overlap}, {length} in pieces of {piece}");
+                let at = format!("{held:?}, {threads} threads, overlap {overlap}, ahead {ahead}, {length} by {piece}");
                 assert_eq!((got, bits(&theirs)), (tokens, bits(&scores)), "{at}");
             }
             assert_eq!(used(&reads), used(&plain), "{held:?}: the same experts taken and let go");

@@ -10,7 +10,7 @@
 //!       [--experts-slots-from <tokens>] [--experts-count] [--experts-read-ahead]
 //!       [--experts-read-threads <n> [--experts-read-unmerged]] [--experts-read-with read|advise|willneed]
 //!       [--experts-read-bench <layers>] [--experts-slots-cached <share>] [--experts-overlap]
-//!       [--experts-uncached]]
+//!       [--experts-uncached] [--experts-ahead <probability> [--experts-ahead-ms 50]]]
 //!       [--again 0] [--trace] [--no-warm]
 //! ```
 //!
@@ -76,7 +76,11 @@
 //! that share of their experts, from 0 to 1, in the file cache, and leaves the others to the experts
 //! read one after the other. `--experts-overlap` has a pass of experts read one after the other send
 //! those that are in the file cache to the GPU while the others are read. `--experts-uncached` has
-//! the experts copied into slots (`--experts-slots-copied`) read past the file cache. `--again n` reads the prompt once more
+//! the experts copied into slots (`--experts-slots-copied`) read past the file cache.
+//! `--experts-ahead p` has every layer ask for the experts the layer after it is likely to pick,
+//! with a probability of `p` or more, to be read into the file cache while its own are computed:
+//! all of the layer's for a pass of many tokens, those it picked last time for a pass of few (for
+//! `p` up to 0.45); what no thread got to within `--experts-ahead-ms` (50) is dropped. `--again n` reads the prompt once more
 //! after the steps and takes the steps again, `n` times, each timed. `--trace` prints every decode step's token, its logit and how far
 //! the next token's is below it, to compare two runs.
 //!
@@ -126,7 +130,18 @@ enum Timing<'a> {
     Prefix { cut: usize, seen: &'a mut (Vec<&'static str>, f64) },
     /// One evaluation, and the experts every layer picked: `shared` gets, per layer, how many
     /// different experts the pass's tokens picked
-    Shared(&'a mut Vec<usize>),
+    Shared(&'a mut Picked),
+}
+
+/// With `--shared`: per pass and layer, how many different experts were picked; each layer's
+/// experts of the last pass, and how many of the experts picked since (`of`) the layer had
+/// picked in the pass before (`again`).
+#[derive(Default)]
+struct Picked {
+    different: Vec<usize>,
+    last: Vec<Vec<u32>>,
+    again: usize,
+    of: usize,
 }
 
 /// The seconds of each part, in the order first seen.
@@ -311,11 +326,19 @@ impl Sequence {
                 arrays.extend(&proposal);
                 arrays.extend(&picked);
                 eval_all(&arrays)?;
-                for experts in &picked {
+                for (layer, experts) in picked.iter().enumerate() {
                     let mut ids = experts.astype(Dtype::Uint32)?.reshape(&[-1])?.to_vec::<u32>()?;
                     ids.sort_unstable();
                     ids.dedup();
-                    shared.push(ids.len());
+                    shared.different.push(ids.len());
+                    match shared.last.get_mut(layer) {
+                        Some(last) => {
+                            shared.again += ids.iter().filter(|id| last.binary_search(id).is_ok()).count();
+                            shared.of += ids.len();
+                            *last = ids;
+                        }
+                        None => shared.last.push(ids),
+                    }
                 }
                 logits
             }
@@ -556,6 +579,13 @@ fn main() -> Result<()> {
     config.experts_overlap = args.iter().any(|arg| arg == "--experts-overlap");
     // `--experts-uncached`: the experts copied into slots are read past the file cache
     config.experts_reading.uncached = args.iter().any(|arg| arg == "--experts-uncached");
+    // `--experts-ahead p`: the experts the next layer is that likely to pick are read ahead of
+    // it, those no thread got to within `--experts-ahead-ms` dropped
+    if let Some(from) = value("--experts-ahead") {
+        config.experts_ahead = from.parse().expect("a probability from 0 to 1");
+    }
+    config.experts_ahead_within_ms =
+        number("--experts-ahead-ms", config.experts_ahead_within_ms as usize) as u32;
     if let Some(with) = value("--experts-read-with") {
         config.experts_reading.with = read_with(&with);
     }
@@ -686,7 +716,7 @@ fn main() -> Result<()> {
     let mut up_to: Vec<Vec<f64>> = Vec::new();
     // with `--shared`: per step and layer, the different experts picked; and the steps whose
     // last row picked another token than the pass of one token at a time
-    let mut different: Vec<usize> = Vec::new();
+    let mut different = Picked::default();
     let mut apart = 0;
     let mut traced: Vec<(u32, f32, f32)> = Vec::new();
     for step in 0..steps {
@@ -810,12 +840,16 @@ fn main() -> Result<()> {
     if !picked.is_empty() {
         println!("{apart} of {steps} steps began with another token than the pass of one token at a time picked");
     }
-    if !different.is_empty() {
+    if !different.different.is_empty() {
         let pairs = rows * config.experts_per_token as usize;
-        let mean = different.iter().sum::<usize>() as f64 / different.len() as f64;
+        let mean = different.different.iter().sum::<usize>() as f64 / different.different.len() as f64;
         println!(
             "experts: a layer's {pairs} picks of a step are {mean:.1} different experts on average ({:.0} % of them)",
             100.0 * mean / pairs as f64
+        );
+        println!(
+            "experts: of the experts a layer picks in a step, {:.1} % it picked in the step before",
+            100.0 * different.again as f64 / different.of.max(1) as f64
         );
     }
     draft_times.sort_by(|a, b| a.0.total_cmp(&b.0));
