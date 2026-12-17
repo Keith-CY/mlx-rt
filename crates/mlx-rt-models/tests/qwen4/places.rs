@@ -138,7 +138,7 @@ fn a_batch_places_an_image_and_the_text_after_it() -> Result<()> {
     assert!(later.place_axes()?.is_none());
     assert_eq!(later.place(0, 5), [4, 4, 5]);
 
-    // a step may not end inside the image
+    // a step that ends inside the image, and the one that goes on from there
     let mut split = Batch::new(8);
     split.push(BatchSequence {
         tokens: &tokens[..6],
@@ -149,6 +149,24 @@ fn a_batch_places_an_image_and_the_text_after_it() -> Result<()> {
         sample: false,
         bidirectional: &[],
     })?;
-    assert!(split.set_placements(0, std::slice::from_ref(&image)).is_err());
+    split.set_placements(0, std::slice::from_ref(&image))?;
+    assert_eq!(split.places()?.to_vec_i32()?, vec![0, 1, 2, 3, 4, 4]);
+    assert_eq!(&split.place_axes()?.expect("an image in the step").to_vec_i32()?[12..], &[4, 4, 4, 4, 4, 5]);
+    let mut rest = Batch::new(8);
+    rest.push(BatchSequence {
+        tokens: &tokens[6..],
+        position: 6,
+        table: &table,
+        slot: 0,
+        fresh: false,
+        sample: true,
+        bidirectional: &[],
+    })?;
+    rest.set_placements(0, std::slice::from_ref(&image))?;
+    assert_eq!(rest.places()?.to_vec_i32()?, vec![4, 4, 4, 4, 7, 8]);
+    assert_eq!(
+        &rest.place_axes()?.expect("an image in the step").to_vec_i32()?[..12],
+        &[4, 4, 6, 4, 5, 4, 4, 5, 5, 4, 5, 6]
+    );
     Ok(())
 }
