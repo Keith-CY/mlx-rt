@@ -8,7 +8,7 @@ the paged cache of mlx-rt's batcher (`mlx_rt::serve`).
 |---|---|---|
 | `qwen35` | Qwen3.5, the text model, with adapters (LoRA, DoRA) | `qwen3_5`, `qwen3_5_text` |
 | `gemma4` | Gemma 4, the text model with its mixture of experts and its vision tower | `gemma4`, `gemma4_text` |
-| `qwen4` | Qwen4, the text model: hyper-connections, gated delta layers, attention over selected blocks, a mixture of experts, and an n-gram table read from the checkpoint's files by row | `qwen4_moe`, `qwen4_moe_text`, `qwen4_exp` |
+| `qwen4` | Qwen4, the text model (hyper-connections, gated delta layers, attention over selected blocks, a mixture of experts, and an n-gram table read from the checkpoint's files by row) and its vision tower | `qwen4_moe`, `qwen4_moe_text`, `qwen4_exp` |
 
 Status: early.
 

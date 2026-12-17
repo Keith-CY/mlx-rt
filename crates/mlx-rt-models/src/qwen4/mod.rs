@@ -18,8 +18,10 @@
 //! - [`load`]: the loader of the [`Registry`](crate::Registry), and the layouts of names it reads.
 //!
 //! The gated delta layers are Qwen3.5's ([`crate::qwen35::model::GatedDelta`]) with a sigmoid
-//! output gate. The loader leaves the vision tower of a checkpoint in its files, and so the
-//! multi-token-prediction head unless it is asked for ([`load_with`]).
+//! output gate. The loader reads the vision tower of a checkpoint that has one, unless it is asked
+//! not to, and leaves the multi-token-prediction head in the files unless it is asked for
+//! ([`load_with`]). An image's tokens are placed by their rows and columns ([`places`],
+//! [`image::grid_places`]); video is not read.
 pub mod config;
 pub mod dflash;
 pub mod experts_kernel;

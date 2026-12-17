@@ -44,7 +44,7 @@ impl Rotary {
             .collect();
         // as MLX's kernel has them: exp(-pair * ln(base) / pairs), in float32
         let rate = Array::arange(0.0, -(pairs as f64), -1.0, Dtype::Float32)?
-            .mul(&Array::scalar((base.ln() / pairs as f32) as f32)?)?
+            .mul(&Array::scalar(base.ln() / pairs as f32)?)?
             .exp()?;
         Ok(Rotary { dims, base, axis: Array::from_i32(&axis, &[pairs])?, rate })
     }

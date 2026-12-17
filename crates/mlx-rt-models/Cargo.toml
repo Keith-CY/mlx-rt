@@ -1,6 +1,6 @@
 [package]
 name = "mlx-rt-models"
-description = "Language models on mlx-rt (Qwen3.5, Gemma 4 with its vision tower, Qwen4), one cargo feature each, and a registry by model_type that other crates add architectures to"
+description = "Language models on mlx-rt (Qwen3.5, Gemma 4 and Qwen4 with their vision towers), one cargo feature each, and a registry by model_type that other crates add architectures to"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -237,6 +237,67 @@ fn the_references_rows() {
     assert!(with_eos > 0);
 }
 
+/// A prompt with an image in float32, against the float32 reference
+/// (`tools/qwen4/image_reference.py`): from the reference's embeddings of the image, placed by its
+/// rows and columns, the scores after the prompt and the greedy continuation. The same prompt
+/// with the image's tokens counted one after another, as text is, is reported beside it: what the
+/// places are worth. Required: the same most probable token, the same greedy continuation, and a
+/// divergence of at most 5e-3 (most prompts are within 1e-6; one where the two sides pick another
+/// expert or block at a near tie is further off, as for text).
+#[test]
+#[ignore = "needs a real checkpoint and the reference's export: MLX_RT_QWEN4_MODEL, MLX_RT_QWEN4_IMAGE_REFERENCE"]
+fn float32_with_an_image_against_the_reference() {
+    use mlx_rt::serve::Placement;
+    use mlx_rt_models::qwen4::image::grid_places;
+
+    let (dir, reference) = (directory("MLX_RT_QWEN4_MODEL"), directory("MLX_RT_QWEN4_IMAGE_REFERENCE"));
+    let model = load_float32(&dir).unwrap();
+    let (expected, _) = load_safetensors(reference.join("image.safetensors")).unwrap();
+    let meta: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(reference.join("image.json")).unwrap()).unwrap();
+    assert_eq!(meta["float32"].as_bool(), Some(true));
+    let ids = |value: &serde_json::Value| -> Vec<u32> {
+        value.as_array().unwrap().iter().map(|v| v.as_u64().unwrap() as u32).collect()
+    };
+    let mut failed = Vec::new();
+    for (i, case) in meta["cases"].as_array().unwrap().iter().enumerate() {
+        let name = case["name"].as_str().unwrap();
+        let (tokens, greedy) = (ids(&case["tokens"]), ids(&case["greedy"]));
+        let start = case["start"].as_u64().unwrap() as usize;
+        let (rows, columns) = (case["rows"].as_u64().unwrap() as usize, case["columns"].as_u64().unwrap() as usize);
+        let embeddings = &expected[&format!("c{i}.embeddings")];
+        let theirs = floats(&expected[&format!("c{i}.logits")]);
+        let places = grid_places(rows, columns);
+        let placement = Placement { start: start as i32, offsets: places.offsets, advance: places.advance as i32 };
+        let run = |placement: Option<Placement>| {
+            let mut alone = Alone::sized(&model, 32, tokens.len().div_ceil(32) as u32 + 2);
+            alone.image = Some((start, embeddings.clone(), placement));
+            let (logits, _) = alone.read(&model, &tokens).unwrap();
+            let ours = floats(&logits);
+            let off = ours.iter().zip(&theirs).fold(0f32, |worst, (a, b)| worst.max((a - b).abs()));
+            let same_top = argmax(&ours) == argmax(&theirs);
+            let continued = continue_greedy(&model, &mut alone, logits, greedy.len());
+            let same = continued.iter().zip(&greedy).take_while(|(a, b)| a == b).count();
+            (off, same_top, divergence(&theirs, &ours), same)
+        };
+        let (off, same_top, kl, same) = run(Some(placement));
+        let (flat_off, flat_top, flat_kl, flat_same) = run(None);
+        println!(
+            "{name} ({} tokens, an image of {rows} by {columns}): scores off by {off:.3e}, most probable token {}, \
+             KL(reference || ours) {kl:.3e}, greedy tokens equal: {same} of {}; counted as text: scores off by \
+             {flat_off:.3e}, most probable token {}, KL {flat_kl:.3e}, greedy tokens equal: {flat_same}",
+            tokens.len(),
+            if same_top { "the same" } else { "another" },
+            greedy.len(),
+            if flat_top { "the same" } else { "another" },
+        );
+        if !same_top || same != greedy.len() || kl > 5e-3 {
+            failed.push(name.to_string());
+        }
+    }
+    assert!(failed.is_empty(), "apart from the reference: {failed:?}");
+}
+
 /// In float32, against the float32 reference. Prompts of up to 512 tokens: the hyper state after
 /// every layer within a thousandth of the reference's largest value, the same most probable
 /// token, the same greedy continuation. Longer prompts: the first four layers (three gated delta

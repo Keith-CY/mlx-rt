@@ -204,8 +204,9 @@
 //! `data:` URL of a PNG or JPEG file, in the order the template is to show them. Each image is
 //! read and resized as mlx-vlm does it (the model's [`mlx_rt_models::ImageReader`]), its
 //! placeholder in the prompt becomes the image's soft tokens between the begin and end tokens,
-//! and its embeddings, made on the batcher's worker, go with the request: the image's tokens see
-//! each other, and its blocks are named by a hash of its pixels.
+//! and its embeddings, made on the batcher's worker, go with the request: its blocks are named by a hash of its pixels.
+//! Gemma 4's image tokens see each other; Qwen4's are placed by their rows and columns, and the
+//! text after an image goes on from the larger of its sides.
 //!
 //! What is not here: loading and unloading adapters while the server runs (the library does it:
 //! [`mlx_rt::lora::AdapterSet`]); the tool calls of models other than Qwen4 read into `tool_calls` of the
