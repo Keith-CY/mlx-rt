@@ -145,6 +145,92 @@ fn decode_steps_without_a_hook() {
     check("no-hook", Dtype::Float32, 0.0, options(), false);
 }
 
+/// A prompt with an image whose tokens are placed by rows and columns, through the batcher: read
+/// in steps that end inside the image, with a snapshot every block, it gives the tokens it gives
+/// read alone in one piece, and again resumed from the blocks kept, the image's among them.
+#[test]
+fn an_image_cut_by_steps_reads_as_in_one_piece() {
+    use mlx_rt::serve::{Media, Placement};
+    use mlx_rt::{random, Priority, Step};
+    use mlx_rt_models::qwen4::image::grid_places;
+
+    let dir = common::write("image", Dtype::Float32, Names::Vlm { separate: true });
+    let prompt = common::prompt(61, 3);
+    // 4 rows of 6 tokens at positions 13 to 36: neither end at a block's
+    let (start, rows, columns) = (13usize, 4usize, 6usize);
+    let places = grid_places(rows, columns);
+    let values: Vec<f32> = {
+        let count = (rows * columns) as i32;
+        Worker::spawn("values")
+            .unwrap()
+            .run(move || {
+                random::normal(&[count, common::HIDDEN], Dtype::Float32, 0.0, 0.5, Some(&random::key(21)?))?
+                    .to_vec_f32()
+            })
+            .unwrap()
+    };
+    for (name, options) in [
+        ("steps of a block", BatcherOptions { step: ChunkSize::Fixed(8), snapshot_every: Some(1), ..options() }),
+        ("steps of 20", BatcherOptions { step: ChunkSize::Fixed(20), snapshot_every: Some(1), ..options() }),
+        (
+            "exact resume",
+            BatcherOptions { step: ChunkSize::Fixed(20), snapshot_every: Some(2), exact_resume: true, ..options() },
+        ),
+        ("one step", BatcherOptions { step: ChunkSize::Fixed(512), snapshot_every: Some(1), ..options() }),
+    ] {
+        let (worker, handle, _) = serve(&dir, options, false);
+        let expected: Vec<u32> = {
+            let (prompt, dir, values, places) = (prompt.clone(), dir.clone(), values.clone(), places.clone());
+            worker.run(move || {
+                let model = common::load(&dir)?;
+                let rows = Array::from_f32(&values, &[places.offsets.len() as i32, common::HIDDEN])?;
+                let placement =
+                    Placement { start: start as i32, offsets: places.offsets.clone(), advance: places.advance as i32 };
+                let mut alone = Alone::new(&model);
+                alone.image = Some((start, rows, Some(placement)));
+                let mut logits = alone.read(&model, &prompt)?.0;
+                let mut tokens = Vec::new();
+                for _ in 0..9 {
+                    let token = logits.argmax(Some(-1), false)?.reshape(&[])?.item::<u32>()?;
+                    tokens.push(token);
+                    logits = alone.read(&model, &[token])?.0;
+                }
+                Ok(tokens)
+            })
+        }
+        .unwrap();
+        let mut cached = Vec::new();
+        for _ in 0..2 {
+            let (values, count) = (values.clone(), places.offsets.len() as i32);
+            let embeddings = worker
+                .spawn_task(Priority::Normal, move |cx| {
+                    Ok(Step::Done(cx.own(Array::from_f32(&values, &[count, common::HIDDEN])?)))
+                })
+                .wait()
+                .unwrap();
+            let mut request = Request::new(prompt.clone(), 9);
+            request.media = vec![Media {
+                hash: [5; 16],
+                start: start as u32,
+                len: count as u32,
+                embeddings,
+                bidirectional: false,
+                places: Some(places.clone()),
+            }];
+            let mut generation = handle.submit(request).unwrap();
+            let got: Vec<u32> = generation.by_ref().map(|t| t.unwrap()).collect();
+            assert_eq!(got, expected, "{name}");
+            cached.push(generation.cached().unwrap_or(0));
+        }
+        println!("{name}: resumed after {} of 61 tokens", cached[1]);
+        assert_eq!(cached[0], 0, "{name}");
+        assert!(cached[1] >= 40, "{name}: resumed after {} tokens, before the image's end", cached[1]);
+        drop(handle);
+        drop(worker);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn snapshots_kept_inside_a_chunk_resume_prompts() {
     // prompts read in one chunk, with a snapshot every block: every layer with a state keeps it

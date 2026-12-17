@@ -1058,10 +1058,13 @@ impl Sequence {
             .collect()
     }
 
-    /// If `end` falls strictly inside a media span, the end of that span.
+    /// If `end` falls strictly inside a media span whose tokens attend both ways, the end of that
+    /// span: such a span is read in one piece, and a block that ends inside it is not kept by
+    /// name. The tokens of other media are read as text is.
     fn media_end(&self, end: usize) -> Option<usize> {
         self.media
             .iter()
+            .filter(|m| m.bidirectional)
             .map(|m| (m.start as usize, m.start as usize + m.len as usize))
             .find(|&(s, e)| s < end && end < e)
             .map(|(_, e)| e)
@@ -2968,7 +2971,7 @@ impl Engine {
                 }
             };
             let end = sequence.cached + n;
-            // a media span is read in one piece
+            // a media span whose tokens attend both ways is read in one piece
             if let Some(span_end) = sequence.media_end(end) {
                 n = span_end - sequence.cached;
             }

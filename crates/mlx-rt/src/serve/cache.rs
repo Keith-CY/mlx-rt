@@ -558,25 +558,19 @@ impl Batch {
 
     /// Gives span `span` the runs of its sequence that a rotary encoding of several axes places
     /// ([`Placement`]): all of them up to the span's last token, in order, whichever step read
-    /// them. An error for runs out of order or one over another, a run split by the span's end,
+    /// them; a step may begin or end inside a run. An error for runs out of order or one over another,
     /// or a batch whose arrays were made already.
     pub fn set_placements(&mut self, span: usize, placements: &[Placement]) -> Result<()> {
         if self.arrays.get().is_some() {
             return Err(Error::new("placements given to a batch whose arrays were made already"));
         }
-        let s = self.spans.get(span).ok_or_else(|| Error::new(format!("no span {span} in the batch")))?;
-        let (first, end) = (s.position, s.position + s.len as i32);
+        if span >= self.spans.len() {
+            return Err(Error::new(format!("no span {span} in the batch")));
+        }
         let mut before = 0;
         for run in placements {
             if run.start < before || run.offsets.is_empty() || run.advance < 0 {
                 return Err(Error::new("placements out of order, one over another, or of no tokens"));
-            }
-            if (run.start < end && end < run.end()) || (run.start < first && first < run.end()) {
-                return Err(Error::new(format!(
-                    "a placed run of positions {} to {} split by a step of positions {first} to {end}",
-                    run.start,
-                    run.end()
-                )));
             }
             before = run.end();
         }
