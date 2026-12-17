@@ -10,6 +10,7 @@
 //!       [--experts-slots-from <tokens>] [--experts-count] [--experts-read-none | --experts-read-ahead]
 //!       [--experts-read-threads <n> [--experts-read-unmerged]] [--experts-read-with read|advise|willneed]
 //!       [--experts-read-bench <layers>] [--experts-slots-cached <share>] [--experts-overlap]
+//!       [--experts-apart]
 //!       [--experts-ahead <probability> [--experts-ahead-ms 50]]]
 //!       [--again 0] [--trace] [--no-warm]
 //! ```
@@ -77,7 +78,9 @@
 //! fast each was is printed. `--experts-slots-cached share` gives the slots to the passes that have
 //! that share of their experts, from 0 to 1, in the file cache, and leaves the others to the experts
 //! read one after the other. `--experts-overlap` has a pass of experts read one after the other send
-//! those that are in the file cache to the GPU while the others are read.
+//! those that are in the file cache to the GPU while the others are read. `--experts-apart` has a
+//! step of one token compute each of its experts read from files with products of its own, in
+//! place of all of them in two calls of one kernel (the same values).
 //! `--experts-ahead p` has every layer ask for the experts the layer after it is likely to pick,
 //! with a probability of `p` or more, to be read into the file cache while its own are computed:
 //! all of the layer's for a pass of many tokens, those it picked last time for a pass of few (for
@@ -587,6 +590,8 @@ fn main() -> Result<()> {
     // `--experts-overlap`: one expert after the other, those in the file cache are computed
     // while the others are read
     config.experts_overlap = args.iter().any(|arg| arg == "--experts-overlap");
+    // `--experts-apart`: a step's experts each with products of its own
+    config.experts_together = !args.iter().any(|arg| arg == "--experts-apart");
     // `--experts-ahead p`: the experts the next layer is that likely to pick are read ahead of
     // it, those no thread got to within `--experts-ahead-ms` dropped
     if let Some(from) = value("--experts-ahead") {

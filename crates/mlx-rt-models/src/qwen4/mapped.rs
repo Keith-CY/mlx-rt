@@ -39,7 +39,7 @@
 //! the next layer's are placed, or the next pass of few tokens begins. Left at 0, it is
 //! [`SLOTS_FROM`] tokens under a limit, and every pass where the limit leaves every expert a
 //! slot of its own.
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
@@ -52,7 +52,7 @@ use mlx_rt::{
 
 use super::config::Config;
 use super::hyper::{fused, Fused};
-use super::moe_kernel;
+use super::{experts_kernel, moe_kernel};
 
 /// From how many tokens a pass takes the slots when [`Config::experts_slots_from`] leaves the
 /// choice and the limit does not hold every expert: below it, a pass picks so few experts that
@@ -189,7 +189,8 @@ impl<'a> MappedSource<'a> {
         };
         self.layers.rows.borrow_mut().push(rows.clone());
         self.layers.last.borrow_mut().push(Vec::new());
-        Ok(MappedStacks { rows, schemes, slots, slots_from, slots_cached, overlap, ahead, pool })
+        let (together, fits) = (config.experts_together, Cell::new(None));
+        Ok(MappedStacks { rows, schemes, slots, slots_from, slots_cached, overlap, together, fits, ahead, pool })
     }
 }
 
@@ -207,6 +208,10 @@ pub(crate) struct MappedStacks {
     /// Whether the experts in the file cache are computed while the others are read
     /// ([`Config::experts_overlap`])
     overlap: bool,
+    /// Whether a step's experts are computed together ([`Config::experts_together`]), and
+    /// whether the kernel that does it takes this layer's experts, once that is known
+    together: bool,
+    fits: Cell<Option<bool>>,
     ahead: Ahead,
     pool: MappedPool,
 }
@@ -309,8 +314,56 @@ impl MappedStacks {
         }
     }
 
+    /// The outputs of the experts `picks` of one token for `x`, `[picks, hidden]` in the order
+    /// of the picks, computed by [`experts_kernel`]: the gate and up products of all of them in
+    /// one call and their down products in another, in place of three products an expert. The
+    /// same values bit for bit. `None` where the kernel does not take the experts: not eight of
+    /// them, sizes or a packing it does not compute, or rows the device has not as one buffer
+    /// each.
+    fn together(&self, x: &Array, picks: &[u32], distinct: &[u32], fused_ops: &Fused) -> Result<Option<Array>> {
+        let [gate, up, down] = self.schemes;
+        let fits = self.fits.get() != Some(false);
+        if !fits || picks.len() != experts_kernel::EXPERTS || distinct.len() != picks.len() {
+            return Ok(None);
+        }
+        // taken into use in the order they are when computed one after the other
+        let mut taken: Vec<(u32, Option<Array>)> = Vec::with_capacity(distinct.len());
+        let mut sizes = None;
+        for &expert in distinct {
+            let pieces = self.rows.row(expert as usize)?;
+            sizes = Some((pieces[1].shape(), pieces[7].shape(), pieces[1].dtype()));
+            taken.push((expert, self.rows.bytes(expert as usize)));
+        }
+        let Some((inner_by_groups, hidden_by_groups, packed)) = sizes else { return Ok(None) };
+        let (&[inner, _], &[hidden, _]) = (&inner_by_groups[..], &hidden_by_groups[..]) else { return Ok(None) };
+        // what does not change from one step to the next is asked once
+        let fits = x.shape() == [1, hidden]
+            && packed.is_some()
+            && packed == x.dtype()
+            && gate == up
+            && experts_kernel::fits(hidden, inner, gate)
+            && experts_kernel::fits(inner, hidden, down);
+        self.fits.set(Some(fits));
+        if !fits {
+            return Ok(None);
+        }
+        let row = |expert: &u32| taken.iter().find(|(taken, _)| taken == expert).and_then(|(_, bytes)| bytes.clone());
+        let Some(rows) = picks.iter().map(row).collect::<Option<Vec<Array>>>() else { return Ok(None) };
+        let at = self.rows.places();
+        let places = |stack: usize| [at[stack * 3], at[stack * 3 + 1], at[stack * 3 + 2]];
+        let count = picks.len() as i32;
+        let both = experts_kernel::products(x, &rows, &[places(0), places(1)], hidden, inner, gate, false)?;
+        let inner_values =
+            fused(&fused_ops.swiglu, &[&both.slice_axis(0, 0, count, 1)?, &both.slice_axis(0, count, 2 * count, 1)?])?;
+        experts_kernel::products(&inner_values, &rows, &[places(2)], inner, hidden, down, true).map(Some)
+    }
+
     /// The picked experts' outputs summed by their weights, `[tokens, hidden]`: `x` is
     /// `[tokens, hidden]`, `experts` and `weights` `[tokens, k]`.
+    ///
+    /// `behind` is work of the layer that needs no picks. It is sent to the device behind the
+    /// picks, and computed while the picks are read here and the products are built.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn forward(
         &self,
         x: &Array,
@@ -319,10 +372,15 @@ impl MappedStacks {
         fused_ops: &Fused,
         kernel: bool,
         dtype: Dtype,
+        behind: &Array,
     ) -> Result<Array> {
         let [tokens, k] = experts.shape()[..] else { return Err(Error::new("the picked experts are [tokens, k]")) };
         let hidden = x.shape()[1];
-        let picks: Vec<u32> = experts.astype(Dtype::Uint32)?.reshape(&[-1])?.to_vec()?;
+        let picked = experts.astype(Dtype::Uint32)?.reshape(&[-1])?;
+        // the picks first and alone, so that they are there as early as they can be
+        mlx_rt::async_eval(&[&picked])?;
+        mlx_rt::async_eval(&[behind])?;
+        let picks: Vec<u32> = picked.to_vec()?;
         // the pairs in the order of their experts, and where each pair is in that order
         let mut order: Vec<u32> = (0..picks.len() as u32).collect();
         order.sort_by_key(|&pair| picks[pair as usize]);
@@ -341,6 +399,21 @@ impl MappedStacks {
             }
         };
         self.ahead.ask(tokens, || distinct.clone())?;
+        let weights = match weights.dtype() == Some(dtype) {
+            true => weights.clone(),
+            false => weights.astype(dtype)?,
+        };
+        // a step of one token whose experts are all there: their products in two calls
+        if tokens == 1 && self.together && bringing.as_ref().is_none_or(|bringing| bringing.missing.is_empty()) {
+            if let Some(outputs) = self.together(x, &picks, &distinct, fused_ops)? {
+                return match kernel && outputs.dtype() == Some(dtype) {
+                    true => moe_kernel::weighted_sum(&outputs, &weights, None, hidden),
+                    false => {
+                        outputs.reshape(&[tokens, k, hidden])?.mul(&weights.expand_dims(-1)?)?.sum(Some(-2), false)
+                    }
+                };
+            }
+        }
         // every expert, and where its pairs begin and end in their order
         let mut groups: Vec<(u32, usize, usize)> = Vec::with_capacity(distinct.len());
         let mut start = 0;
@@ -389,10 +462,6 @@ impl MappedStacks {
         let outputs = match outputs.len() {
             1 => outputs.remove(0),
             _ => concatenate(&outputs.iter().collect::<Vec<_>>(), 0)?,
-        };
-        let weights = match weights.dtype() == Some(dtype) {
-            true => weights.clone(),
-            false => weights.astype(dtype)?,
         };
         let place = Array::from_slice(&place, &[place.len() as i32])?;
         match kernel && outputs.dtype() == Some(dtype) {

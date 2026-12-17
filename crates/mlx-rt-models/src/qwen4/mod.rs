@@ -19,6 +19,7 @@
 //! multi-token-prediction head unless it is asked for ([`load_with`]).
 pub mod config;
 pub mod dflash;
+pub mod experts_kernel;
 pub mod hash;
 pub mod hyper;
 pub mod hyper_kernel;

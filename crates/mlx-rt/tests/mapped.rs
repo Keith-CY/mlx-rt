@@ -73,6 +73,18 @@ fn rows_are_the_arrays_rows_without_a_copy() {
     assert_eq!((used.lookups, used.opened, used.let_go, used.copied), (4, 3, 0, 0));
     assert_eq!(used.bytes_mapped, 3 * rows.row_bytes() as u64);
     assert!(rows.row(6).is_err());
+    // a row in use is also there as its bytes, the pieces at their places in them
+    let places = rows.places();
+    assert_eq!((places.len(), places[0]), (2, 0));
+    assert!(places[1] >= 24 * 700 * 4 && places[1] % mlx_rt::page_size() == 0);
+    assert!(rows.bytes(1).is_none() && rows.bytes(6).is_none());
+    if let Some(bytes) = rows.bytes(3) {
+        assert_eq!((bytes.shape(), bytes.dtype()), (vec![rows.row_bytes() as i32], Some(Dtype::Uint8)));
+        let at = places[1] as i32;
+        let scales: Vec<u8> = bytes.slice_axis(0, at, at + 30, 1).unwrap().to_vec().unwrap();
+        let stored = arrays["a.scales"].at(0, 3).unwrap().reshape(&[-1]).unwrap().view(Dtype::Uint8).unwrap();
+        assert_eq!(scales, stored.to_vec::<u8>().unwrap());
+    }
 }
 
 #[test]
@@ -97,6 +109,15 @@ fn rows_past_the_limit_are_let_go_and_come_back() {
     assert_eq!(pool.used().bytes_mapped, 3 * first);
     same(&kept[0], &arrays["a.weight"].at(0, 7).unwrap(), "a row the pool let go");
     drop(kept);
+    assert_eq!(pool.used().bytes_mapped, 2 * first);
+    // one piece of a row keeps the row's memory, which the pieces share, and reads its own part
+    let scales = rows.row(4).unwrap()[1].clone();
+    rows.row(3).unwrap();
+    rows.row(2).unwrap();
+    assert_eq!(pool.used().bytes_mapped, 3 * first);
+    same(&scales, &arrays["a.scales"].at(0, 4).unwrap(), "the second piece of a row the pool let go");
+    drop(scales);
+    mlx_rt::synchronize().unwrap();
     assert_eq!(pool.used().bytes_mapped, 2 * first);
 }
 

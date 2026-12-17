@@ -3,6 +3,10 @@
 //! ([`Array::from_external`]). Nothing of a row is in memory before the row is used, and what is
 //! in memory then is the system's copy of the file, not memory of the process.
 //!
+//! A row is one buffer of the device, and its pieces are arrays over parts of that buffer: the
+//! device takes and lets go of a buffer at about the same cost whatever its size, and a row's
+//! pieces are used together. Using one piece of a row therefore brings in the whole row.
+//!
 //! For stacks too large to keep whole whose rows are used a few at a time, such as the experts
 //! of a mixture of experts: a layer of Qwen4-35B-A3B has 256 experts and a token uses 8 of them.
 //!
@@ -45,7 +49,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::FileExt;
 use std::path::Path;
 use std::rc::{Rc, Weak};
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 
 pub use self::reads::{MappedReadWith, MappedReading, MappedReads};
@@ -129,6 +133,8 @@ struct Table {
     pieces: Vec<Piece>,
     /// The arrays of each row in use, and when it was last used
     live: Vec<Option<(Rc<[Array]>, u64)>>,
+    /// The bytes of each row in use that the device took as one buffer
+    whole: Vec<Option<Array>>,
     /// The rows [`MappedRows::bring`] looked up that have not been taken into use since
     brought: Vec<bool>,
     /// When each row was last found in the file cache or read into it ([`reads::Recent`])
@@ -177,6 +183,8 @@ struct Shared {
     opened: AtomicU64,
     let_go: AtomicU64,
     copied: AtomicU64,
+    /// MLX copied a row given to it whole: the rows after it are given piece by piece
+    pieces_alone: AtomicBool,
     mapped: AtomicU64,
     checked: AtomicU64,
     cached: AtomicU64,
@@ -378,7 +386,8 @@ impl MappedPool {
         let (file, brought) = (Arc::new(file), vec![false; rows]);
         let seen = (0..rows).map(|_| AtomicU32::new(0)).collect();
         let fetched = (0..rows).map(|_| AtomicU32::new(0)).collect();
-        state.tables.push(Table { file, first, record: at, rows, pieces, live, brought, seen, fetched });
+        let whole = vec![None; rows];
+        state.tables.push(Table { file, first, record: at, rows, pieces, live, whole, brought, seen, fetched });
         Ok(MappedRows { pool: self.clone(), table: state.tables.len() - 1 })
     }
 
@@ -436,6 +445,7 @@ impl MappedRows {
         let shared = &self.pool.shared;
         shared.lookups.fetch_add(1, Ordering::Relaxed);
         let mut let_go = Vec::new();
+        let mut let_go_whole = Vec::new();
         let arrays = {
             let mut guard = self.pool.state.borrow_mut();
             let state = &mut *guard;
@@ -467,7 +477,27 @@ impl MappedRows {
             shared.mapped.fetch_add(record as u64, Ordering::Relaxed);
             let mapping = Arc::new(Mapping { base: base as usize, len: record, shared: shared.clone() });
             let mut arrays = Vec::with_capacity(table.pieces.len());
-            for piece in &table.pieces {
+            // the row is one buffer of the device and its pieces are parts of it: a buffer costs
+            // the device about as much to take and to let go whatever its size, so one a row is
+            // cheaper than one a piece. Where MLX copies memory in place of taking it, the
+            // pieces are given to it one by one as they were, each copied alone.
+            if !shared.pieces_alone.load(Ordering::Relaxed) && record <= i32::MAX as usize {
+                let held = mapping.clone();
+                // SAFETY: as for the pieces below
+                let (whole, copied) = unsafe {
+                    Array::from_external(base as *mut u8, record, &[record as i32], Dtype::Uint8, move || drop(held))?
+                };
+                match copied {
+                    true => shared.pieces_alone.store(true, Ordering::Relaxed),
+                    false => {
+                        for piece in &table.pieces {
+                            arrays.push(whole.part(piece.at, &piece.shape, piece.dtype)?);
+                        }
+                        table.whole[row] = Some(whole);
+                    }
+                }
+            }
+            for piece in table.pieces.iter().skip(arrays.len()) {
                 let held = mapping.clone();
                 let at = (mapping.base + piece.at) as *mut u8;
                 // SAFETY: the pages stay mapped until the last of the row's arrays is released,
@@ -494,6 +524,7 @@ impl MappedRows {
                 if let Some((gone, _)) = state.tables[t].live[r].take() {
                     state.held -= state.tables[t].record as u64;
                     let_go.push(gone);
+                    let_go_whole.push(state.tables[t].whole[r].take());
                 }
             }
             arrays
@@ -503,8 +534,22 @@ impl MappedRows {
             eprintln!("mapped rows: {:?}", self.pool.used());
         }
         // outside the borrow: dropping an array may call its release at once
-        drop(let_go);
+        drop((let_go, let_go_whole));
         Ok(arrays)
+    }
+
+    /// The bytes of row `row` as one array of uint8, for a kernel that reads several pieces of
+    /// several rows in one call: where the row is in use ([`MappedRows::row`], which is what
+    /// counts it as used) and the device took its memory as one buffer. The pieces start at
+    /// [`MappedRows::places`] in it. `None` for a row that is not in use, and where MLX copies
+    /// the memory it is given.
+    pub fn bytes(&self, row: usize) -> Option<Array> {
+        self.pool.state.borrow().tables[self.table].whole.get(row).cloned().flatten()
+    }
+
+    /// Where each piece starts in the bytes of a row, in the order of [`MappedRows::names`].
+    pub fn places(&self) -> Vec<usize> {
+        self.pool.state.borrow().tables[self.table].pieces.iter().map(|piece| piece.at).collect()
     }
 
     /// How many of `rows` have every page in the system's file cache now, each row counted

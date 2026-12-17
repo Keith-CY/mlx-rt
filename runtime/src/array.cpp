@@ -171,6 +171,54 @@ extern "C" int mlx_rt_array_new_external(
   }
 }
 
+extern "C" int mlx_rt_array_new_part(
+    mlx_array* res,
+    const mlx_array whole,
+    size_t offset,
+    const int* shape,
+    int dim,
+    mlx_dtype dtype) {
+  try {
+    if (dim < 0 || (dim > 0 && shape == nullptr)) {
+      throw mlx_rt::Failure("no shape was given");
+    }
+    mx::array& of = mlx_array_get_(whole);
+    if (!of.is_available()) {
+      throw mlx_rt::Failure("a part of an array that is not computed");
+    }
+    auto type = mlx_dtype_to_cpp(dtype);
+    size_t item = mx::size_of(type);
+    size_t count = 1;
+    for (int i = 0; i < dim; ++i) {
+      if (shape[i] < 0) {
+        throw mlx_rt::Failure("a negative size in the shape of a part");
+      }
+      count *= static_cast<size_t>(shape[i]);
+    }
+    if (count == 0 || offset % item != 0 || offset + count * item > of.nbytes()) {
+      throw mlx_rt::Failure("a part that does not lie within its array");
+    }
+    mx::array part(mx::Shape(shape, shape + dim), type, std::shared_ptr<mx::Primitive>(), std::vector<mx::array>());
+    // as an array made over memory is described: row-major without gaps
+    mx::array::Flags flags{};
+    flags.contiguous = true;
+    flags.row_contiguous = true;
+    int longest = 1;
+    for (int i = 0; i < dim; ++i) {
+      longest = std::max(longest, shape[i]);
+    }
+    flags.col_contiguous = count <= 1 || count == static_cast<size_t>(longest);
+    part.copy_shared_buffer(of, part.strides(), flags, count, static_cast<int64_t>(offset / item));
+    part.set_status(mx::array::Status::available);
+    mlx_array_free(*res);
+    *res = mlx_array_new_(part);
+    return 0;
+  } catch (const std::exception& e) {
+    MLX_RT_REPORT(e.what());
+    return 1;
+  }
+}
+
 namespace {
 
 // Runs `body`, turning an exception into a reported error.

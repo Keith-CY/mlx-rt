@@ -12,6 +12,7 @@ use common::{Alone, Names};
 use mlx_rt::serve::{Batcher, BatcherOptions, ModelProposer, PromptLookup, Request, Speculation};
 use mlx_rt::{weights_fingerprint, Array, Dtype, MappedReading, MappedUse, Parameters, Result, StoredArrays, Worker};
 use mlx_rt_models::qwen4::config::Config;
+use mlx_rt_models::qwen4::experts_kernel;
 use mlx_rt_models::qwen4::mapped::SLOTS_FROM;
 use mlx_rt_models::qwen4::model::Model;
 use mlx_rt_models::qwen4::served::Served;
@@ -434,6 +435,50 @@ fn real_experts_in_slots_bit_for_bit() {
         let used = used(&files);
         println!("{gigabytes} GB, copies {copied}: {used:?}");
         assert_eq!(used.copied, 0);
+    }
+    assert!(failed.is_empty(), "{failed:?}");
+}
+
+/// On a real checkpoint as shipped, the experts read one after the other under two limits: the
+/// steps of one token that compute their experts together, in two calls of one kernel
+/// (`Config::experts_together`), give the scores of the steps that compute every expert with
+/// products of its own, bit for bit.
+#[test]
+#[ignore = "needs a real checkpoint, prompts and a directory for the experts' files: MLX_RT_QWEN4_MODEL, MLX_RT_QWEN4_REFERENCE, MLX_RT_QWEN4_EXPERTS"]
+fn real_experts_together_bit_for_bit() {
+    let dir = directory("MLX_RT_QWEN4_MODEL");
+    let prompts = real_prompts(1300);
+    let load = |gigabytes: f64, together: bool| -> Result<Model> {
+        let Checkpoint { config, params, .. } = Checkpoint::open(&dir)?;
+        let mut config = Config::from_json(&config)?;
+        config.experts_together = together;
+        let limit = (gigabytes * (1u64 << 30) as f64) as u64;
+        let files = ExpertFiles { dir: directory("MLX_RT_QWEN4_EXPERTS"), limit };
+        let stored = StoredArrays::from_dir(&dir)?;
+        let model = Model::load_mapped(&config, &params, &stored, false, &TableOptions::default(), Some(&files))?;
+        params.finish()?;
+        Parameters::eval(&model)?;
+        Ok(model)
+    };
+    let mut failed = Vec::new();
+    for gigabytes in [1.35, 4.0] {
+        let before = experts_kernel::compilations();
+        let expected: Vec<(Vec<Vec<u32>>, Vec<u32>)> = {
+            let apart = load(gigabytes, false).unwrap();
+            prompts.iter().map(|prompt| real_pass(&apart, prompt, None)).collect()
+        };
+        assert_eq!(experts_kernel::compilations(), before, "the kernel ran for experts computed apart");
+        let together = load(gigabytes, true).unwrap();
+        for (i, (prompt, (scores, tokens))) in prompts.iter().zip(&expected).enumerate() {
+            let (got, _) = real_pass(&together, prompt, Some(tokens));
+            let same = got.iter().zip(scores).take_while(|(a, b)| a == b).count();
+            println!("{gigabytes} GB, prompt {i} ({} tokens): {same} of {} the same", prompt.len(), scores.len());
+            if same != scores.len() {
+                failed.push(format!("{gigabytes} GB, prompt {i}"));
+            }
+        }
+        println!("{gigabytes} GB: {:?}, the kernel in {} forms", used(&together), experts_kernel::compilations());
+        assert!(experts_kernel::compilations() > 0, "no step computed its experts together");
     }
     assert!(failed.is_empty(), "{failed:?}");
 }

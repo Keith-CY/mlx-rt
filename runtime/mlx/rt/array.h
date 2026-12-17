@@ -80,6 +80,23 @@ int mlx_rt_array_new_external(
     void (*release)(void* payload));
 
 /**
+ * An array over a part of the memory of `whole`, which must be computed: `shape` and `dtype`
+ * from `offset` bytes into it. The part shares the memory, and keeps it alive, as an array
+ * sliced from `whole` would; nothing is copied. `offset` must be a multiple of the size of an
+ * element of `dtype`, and the part must lie within `whole`.
+ *
+ * Returns 0 on success. On failure, reports the error through mlx-c's error handler and returns
+ * a non-zero value.
+ */
+int mlx_rt_array_new_part(
+    mlx_array* res,
+    const mlx_array whole,
+    size_t offset,
+    const int* shape,
+    int dim,
+    mlx_dtype dtype);
+
+/**
  * Makes `array` ready to be read in place by another framework: of `dtype` (converted by MLX if
  * not: MLX_RT_COPIED_CONVERTED), evaluated, and laid out row-major without gaps (copied by MLX if
  * not: MLX_RT_COPIED_CONTIGUOUS). The shape must be `shape`. `*res` is a new handle: to `array`

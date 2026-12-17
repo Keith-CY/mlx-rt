@@ -5096,6 +5096,17 @@ unsafe extern "C" {
     ) -> ::std::os::raw::c_int;
 }
 unsafe extern "C" {
+    #[doc = " An array over a part of the memory of `whole`, which must be computed: `shape` and `dtype`\n from `offset` bytes into it. The part shares the memory, and keeps it alive, as an array\n sliced from `whole` would; nothing is copied. `offset` must be a multiple of the size of an\n element of `dtype`, and the part must lie within `whole`.\n\n Returns 0 on success. On failure, reports the error through mlx-c's error handler and returns\n a non-zero value."]
+    pub fn mlx_rt_array_new_part(
+        res: *mut mlx_array,
+        whole: mlx_array,
+        offset: usize,
+        shape: *const ::std::os::raw::c_int,
+        dim: ::std::os::raw::c_int,
+        dtype: mlx_dtype,
+    ) -> ::std::os::raw::c_int;
+}
+unsafe extern "C" {
     #[doc = " Makes `array` ready to be read in place by another framework: of `dtype` (converted by MLX if\n not: MLX_RT_COPIED_CONVERTED), evaluated, and laid out row-major without gaps (copied by MLX if\n not: MLX_RT_COPIED_CONTIGUOUS). The shape must be `shape`. `*res` is a new handle: to `array`\n itself if nothing had to change, or to the copy. Evaluates on the calling thread's default\n stream, and returns once the array is computed."]
     pub fn mlx_rt_array_prepare(
         res: *mut mlx_array,

@@ -154,9 +154,17 @@ impl Experts {
                     (&placed, slots)
                 }
                 None => {
-                    let picked = mapped.forward(x, &experts, &weights, &self.fused, self.kernel, self.dtype)?;
+                    // The picks are read here before the experts' products can be built, and
+                    // the device has nothing to do meanwhile. So the shared expert, which needs
+                    // no picks, is sent behind them, and the layer's sum is sent as soon as it
+                    // is built, in place of with the next layer's picks: the same values, sooner.
+                    let shared = self.shared_expert(x)?;
+                    let picked =
+                        mapped.forward(x, &experts, &weights, &self.fused, self.kernel, self.dtype, &shared)?;
                     mark("experts: weighted sum", &picked)?;
-                    return picked.add(&self.shared_expert(x)?);
+                    let sum = picked.add(&shared)?;
+                    mlx_rt::async_eval(&[&sum])?;
+                    return Ok(sum);
                 }
             },
             (None, None) => return Err(Error::new("experts without their stacks")),
