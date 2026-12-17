@@ -7,11 +7,13 @@ use mlx_rt::{weights_fingerprint, Dtype, Error, Parameters, Params, Result, Stor
 use super::config::Config;
 use super::dflash::Dflash;
 use super::hash::NgramHash;
+use super::image::{ImageOptions, Reader};
 use super::mapped::ExpertFiles;
 use super::model::Model;
 use super::ple::TableOptions;
 use super::served::Served;
-use crate::{Checkpoint, LoadOptions, Loaded};
+use super::vision::{Vision as Tower, VisionConfig};
+use crate::{Checkpoint, LoadOptions, Loaded, Vision};
 
 /// The `model_type`s of the checkpoints [`load`] reads: one text model under three names.
 pub const MODEL_TYPES: &[&str] = &["qwen4_moe", "qwen4_moe_text", "qwen4_exp"];
@@ -132,6 +134,14 @@ pub struct Options {
     /// leaves the configuration's: they are read into the cache before they are computed.
     /// `Some(MappedReading::default())` leaves them to their page faults.
     pub experts_reading: Option<mlx_rt::MappedReading>,
+    /// Leaves the checkpoint's vision tower in the files: the model then reads no images. Off by
+    /// default: the tower of a checkpoint that has one is in memory (about 0.8 GB for
+    /// Qwen4-35B-A3B).
+    pub text_only: bool,
+    /// The most tokens an image is made into ([`ImageOptions::with_soft_token_cap`]): a larger
+    /// image is reduced. None, the default, leaves the checkpoint's own limit (16,384 tokens for
+    /// Qwen4-35B-A3B).
+    pub image_tokens: Option<usize>,
 }
 
 impl Options {
@@ -142,6 +152,18 @@ impl Options {
     /// With or without the multi-token-prediction head.
     pub fn mtp(mut self, mtp: bool) -> Options {
         self.mtp = mtp;
+        self
+    }
+
+    /// Without the vision tower, or with it.
+    pub fn text_only(mut self, text_only: bool) -> Options {
+        self.text_only = text_only;
+        self
+    }
+
+    /// With at most `tokens` tokens to an image, or the checkpoint's own limit.
+    pub fn image_tokens(mut self, tokens: Option<usize>) -> Options {
+        self.image_tokens = tokens;
         self
     }
 
@@ -213,6 +235,29 @@ pub fn load_with(checkpoint: Checkpoint, options: &LoadOptions, qwen4: &Options)
         true => StoredArrays::from_dir(&path)?,
         false => StoredArrays::open(&[&path])?,
     };
+    // the tower's arrays are taken before the text model declares what it leaves in the files
+    let vision = match (qwen4.text_only, VisionConfig::from_json(&config)?) {
+        (false, Some(vision)) if params.sub("vision_tower").contains("patch_embed.proj.weight") => {
+            let tower = Tower::new(&vision, &params)?;
+            let mut options = ImageOptions::new(
+                vision.patch_size as usize,
+                vision.merge as usize,
+                vision.temporal_patch_size as usize,
+            );
+            let preprocessor = match path.is_dir() {
+                true => path.join("preprocessor_config.json"),
+                false => path.with_file_name("preprocessor_config.json"),
+            };
+            if let Ok(text) = std::fs::read_to_string(preprocessor) {
+                options = options.with_preprocessor_config(&text)?;
+            }
+            if let Some(tokens) = qwen4.image_tokens {
+                options = options.with_soft_token_cap(tokens);
+            }
+            Some((tower, Reader::new(options, vision.tokens())))
+        }
+        _ => None,
+    };
     let mut config = Config::from_json(&config)?;
     config.experts_slots = qwen4.experts_slots;
     if let Some(reading) = qwen4.experts_reading {
@@ -230,6 +275,14 @@ pub fn load_with(checkpoint: Checkpoint, options: &LoadOptions, qwen4: &Options)
         model.set_draft(draft);
         model.warm_draft()?;
     }
-    let served = Served::new(model, weights_fingerprint(&path)?)?;
-    Ok(Loaded::new(served))
+    let mut served = Served::new(model, weights_fingerprint(&path)?)?;
+    let vision = match vision {
+        Some((tower, reader)) => {
+            tower.eval()?;
+            served = served.with_more_weights(&tower)?;
+            Some(Vision { encoder: Box::new(tower), reader })
+        }
+        None => None,
+    };
+    Ok(Loaded { vision, ..Loaded::new(served) })
 }

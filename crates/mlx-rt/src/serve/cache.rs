@@ -2,6 +2,7 @@
 use std::cell::OnceCell;
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::array::Array;
 use crate::dtype::Dtype;
@@ -209,6 +210,47 @@ pub struct BatchSequence<'a> {
     pub bidirectional: &'a [Range<i32>],
 }
 
+/// Where a run of a sequence's tokens stands for a rotary encoding that counts on more than one
+/// axis: an image's tokens, which such a model places by row and column as well as by where the
+/// image is in the prompt.
+///
+/// A token's place is three numbers, one per axis. A token outside every run has the same number
+/// on all three: its position, moved by what the runs before it say. The run's first token would
+/// be at `base` (its position, moved likewise); token `i` of the run is at `base + offsets[i]` on
+/// each axis, and the token after the run at `base + advance`, where it would have been at
+/// `base + offsets.len()`. See [`Batch::set_placements`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Placement {
+    /// The position of the run's first token in its sequence
+    pub start: i32,
+    /// For each token of the run, what it adds to the run's base on each axis
+    pub offsets: Arc<[[i32; 3]]>,
+    /// How many places the run takes: where the tokens after it go on from
+    pub advance: i32,
+}
+
+impl Placement {
+    fn end(&self) -> i32 {
+        self.start + self.offsets.len() as i32
+    }
+}
+
+/// The place of the token at `position` of a sequence with the runs `placements`, in order.
+fn place(placements: &[Placement], position: i32) -> [i32; 3] {
+    let mut moved = 0;
+    for run in placements {
+        if position < run.start {
+            break;
+        }
+        let base = run.start + moved;
+        if position < run.end() {
+            return run.offsets[(position - run.start) as usize].map(|offset| base + offset);
+        }
+        moved += run.advance - run.offsets.len() as i32;
+    }
+    [position + moved; 3]
+}
+
 /// A sequence's place in the flat list of a step's tokens.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Span {
@@ -251,6 +293,8 @@ pub struct Batch {
     tables: Vec<Vec<u32>>,
     fresh: Vec<bool>,
     bidirectional: Vec<Vec<Range<i32>>>,
+    /// The runs of each span's sequence that a rotary encoding of several axes places
+    placements: Vec<Vec<Placement>>,
     embeddings: Vec<(usize, Array)>,
     /// The tokens before each span's first, for the models that ask for them
     history: Vec<Vec<u32>>,
@@ -265,6 +309,8 @@ pub struct Batch {
 struct BatchArrays {
     tokens: Array,
     positions: Array,
+    places: Array,
+    place_axes: Option<Array>,
     sample_rows: Array,
 }
 
@@ -279,6 +325,7 @@ impl Batch {
             tables: Vec::new(),
             fresh: Vec::new(),
             bidirectional: Vec::new(),
+            placements: Vec::new(),
             embeddings: Vec::new(),
             history: Vec::new(),
             next: Vec::new(),
@@ -321,6 +368,7 @@ impl Batch {
         self.tables.push(table[..needed].to_vec());
         self.fresh.push(fresh);
         self.bidirectional.push(bidirectional.to_vec());
+        self.placements.push(Vec::new());
         self.history.push(Vec::new());
         self.next.push(None);
         Ok(())
@@ -508,6 +556,60 @@ impl Batch {
         Ok(&self.arrays()?.positions)
     }
 
+    /// Gives span `span` the runs of its sequence that a rotary encoding of several axes places
+    /// ([`Placement`]): all of them up to the span's last token, in order, whichever step read
+    /// them. An error for runs out of order or one over another, a run split by the span's end,
+    /// or a batch whose arrays were made already.
+    pub fn set_placements(&mut self, span: usize, placements: &[Placement]) -> Result<()> {
+        if self.arrays.get().is_some() {
+            return Err(Error::new("placements given to a batch whose arrays were made already"));
+        }
+        let s = self.spans.get(span).ok_or_else(|| Error::new(format!("no span {span} in the batch")))?;
+        let (first, end) = (s.position, s.position + s.len as i32);
+        let mut before = 0;
+        for run in placements {
+            if run.start < before || run.offsets.is_empty() || run.advance < 0 {
+                return Err(Error::new("placements out of order, one over another, or of no tokens"));
+            }
+            if (run.start < end && end < run.end()) || (run.start < first && first < run.end()) {
+                return Err(Error::new(format!(
+                    "a placed run of positions {} to {} split by a step of positions {first} to {end}",
+                    run.start,
+                    run.end()
+                )));
+            }
+            before = run.end();
+        }
+        self.placements[span] = placements.to_vec();
+        Ok(())
+    }
+
+    /// Whether some span has placed runs: the places of the batch's tokens are then not their
+    /// positions.
+    pub fn placed(&self) -> bool {
+        self.placements.iter().any(|runs| !runs.is_empty())
+    }
+
+    /// The place of the token at `position` of span `span`'s sequence, on each axis
+    /// ([`Placement`]): of any position up to the span's last, not only those of this step.
+    pub fn place(&self, span: usize, position: i32) -> [i32; 3] {
+        place(&self.placements[span], position)
+    }
+
+    /// The place of every token on the first axis, int32 `[tokens]`: what a rotary encoding takes
+    /// for every token whose place is the same on all axes. [`Batch::positions`] itself in a batch
+    /// without placed runs.
+    pub fn places(&self) -> Result<&Array> {
+        Ok(&self.arrays()?.places)
+    }
+
+    /// The place of every token on each axis, int32 `[tokens, 3]`, when some token of the step is
+    /// in a placed run; `None` when every token of the step has one place on all axes
+    /// ([`Batch::places`]).
+    pub fn place_axes(&self) -> Result<Option<&Array>> {
+        Ok(self.arrays()?.place_axes.as_ref())
+    }
+
     /// The index in [`Batch::tokens`] of the last token of every span that samples, and of every
     /// token of a span that samples at each ([`Span::every`]), int32 `[rows]` in the order of the
     /// tokens: the rows of the hidden states to make logits of.
@@ -539,9 +641,27 @@ impl Batch {
             Some(tokens) => tokens.clone(),
             None => Array::from_i32(&ids, &[ids.len() as i32])?,
         };
+        let positions = Array::from_i32(&self.positions, &[self.positions.len() as i32])?;
+        let (places, place_axes) = match self.placed() {
+            false => (positions.clone(), None),
+            true => {
+                let mut axes = Vec::with_capacity(self.positions.len() * 3);
+                for (span, runs) in self.spans.iter().zip(&self.placements) {
+                    for position in span.position..span.position + span.len as i32 {
+                        axes.extend(place(runs, position));
+                    }
+                }
+                let first: Vec<i32> = axes.iter().step_by(3).copied().collect();
+                let apart = axes.chunks_exact(3).any(|at| at[0] != at[1] || at[0] != at[2]);
+                let tokens = self.positions.len() as i32;
+                (Array::from_i32(&first, &[tokens])?, apart.then(|| Array::from_i32(&axes, &[tokens, 3])).transpose()?)
+            }
+        };
         let arrays = BatchArrays {
             tokens,
-            positions: Array::from_i32(&self.positions, &[self.positions.len() as i32])?,
+            positions,
+            places,
+            place_axes,
             sample_rows: Array::from_i32(&rows, &[rows.len() as i32])?,
         };
         Ok(self.arrays.get_or_init(|| arrays))

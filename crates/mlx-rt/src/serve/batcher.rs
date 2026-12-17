@@ -21,7 +21,7 @@ use crate::worker::{Cx, Owned, Priority, Step, Task, TaskControl, Worker};
 
 use super::adapt::{choose, Candidate, Costs, Record};
 use super::budget::{bounded, Account, Grant, Level, MemoryBudget, Reclaim};
-use super::cache::{Batch, BatchSequence, CacheView, LayerCache, PagedCache};
+use super::cache::{Batch, BatchSequence, CacheView, LayerCache, PagedCache, Placement};
 use super::disk::{Bytes, DiskTier, Lease, Lent, LentWatch, Part, Reply, Restored, Tensor};
 use super::name::{BlockName, NameKeys};
 use super::sample::{one, sample, Row, Sampling};
@@ -192,7 +192,8 @@ pub type Pick<'a> = &'a mut dyn FnMut(usize, usize, &Array) -> Result<Array>;
 /// request's prompt.
 pub struct Media {
     /// A hash of the content, which names the blocks that hold its tokens: two requests with the
-    /// same placeholders and different images do not share blocks
+    /// same placeholders and different images do not share blocks. It covers [`Media::places`]
+    /// too, which the tokens after the media are computed with
     pub hash: [u8; 16],
     /// The index of the first placeholder token in the prompt
     pub start: u32,
@@ -203,6 +204,17 @@ pub struct Media {
     /// Whether the tokens attend to each other in both directions (with
     /// [`Attend::bidirectional`](super::Attend::bidirectional))
     pub bidirectional: bool,
+    /// Where the tokens stand for a model whose rotary encoding counts on more than one axis
+    /// ([`Placement`](super::Placement)); `None` for tokens placed one after another like text
+    pub places: Option<MediaPlaces>,
+}
+
+/// The places of a [`Media`]'s tokens: [`Placement::offsets`](super::Placement::offsets), one per
+/// token, and [`Placement::advance`](super::Placement::advance).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MediaPlaces {
+    pub offsets: Arc<[[i32; 3]]>,
+    pub advance: u32,
 }
 
 /// What [`BatchHandle::submit`] takes.
@@ -962,6 +974,8 @@ struct Sequence {
     sampling: Sampling,
     salt: Option<[u8; 16]>,
     media: Vec<Media>,
+    /// The media with places ([`Media::places`]), in the order of the prompt
+    placements: Vec<Placement>,
     adapter: Option<AdapterRef>,
     events: Sender<Event>,
     cancel: Arc<AtomicBool>,
@@ -1820,7 +1834,22 @@ impl Engine {
                 speculate,
                 snapshots,
             } = request;
-            let bad_media = media.iter().any(|m| m.start as usize + m.len as usize > tokens.len());
+            let bad_media = media.iter().any(|m| {
+                m.start as usize + m.len as usize > tokens.len()
+                    || m.places.as_ref().is_some_and(|places| places.offsets.len() != m.len as usize)
+            });
+            let mut placements: Vec<Placement> = media
+                .iter()
+                .filter_map(|m| {
+                    let places = m.places.as_ref()?;
+                    Some(Placement {
+                        start: m.start as i32,
+                        offsets: places.offsets.clone(),
+                        advance: places.advance as i32,
+                    })
+                })
+                .collect();
+            placements.sort_by_key(|run| run.start);
             let sequence = Sequence {
                 id,
                 priority,
@@ -1831,6 +1860,7 @@ impl Engine {
                 sampling,
                 salt: cache_salt,
                 media,
+                placements,
                 adapter,
                 events,
                 cancel,
@@ -1858,7 +1888,9 @@ impl Engine {
             };
             if bad_media {
                 self.tell_ended(sequence.id);
-                sequence.send(Event::Failed(Error::new("media beyond the end of the prompt")));
+                sequence.send(Event::Failed(Error::new(
+                    "media beyond the end of the prompt, or with places for another number of tokens",
+                )));
                 continue;
             }
             self.waiting.push(sequence);
@@ -3409,6 +3441,9 @@ impl Engine {
                 bidirectional: &bidirectional,
             })?;
             batch.set_adapter(batch.spans().len() - 1, s.adapter.as_ref().map(AdapterRef::id))?;
+            if !s.placements.is_empty() {
+                batch.set_placements(batch.spans().len() - 1, &s.placements)?;
+            }
             if self.history > 0 {
                 let before = &s.tokens[s.cached.saturating_sub(self.history)..s.cached];
                 batch.set_history(batch.spans().len() - 1, before)?;
@@ -3478,6 +3513,9 @@ impl Engine {
                 bidirectional: &[],
             })?;
             batch.set_adapter(batch.spans().len() - 1, s.adapter.as_ref().map(AdapterRef::id))?;
+            if !s.placements.is_empty() {
+                batch.set_placements(batch.spans().len() - 1, &s.placements)?;
+            }
             if self.history > 0 {
                 // of a step built on the tokens of the step before, the token that step reads
                 // is the last before this one's

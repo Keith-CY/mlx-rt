@@ -126,8 +126,14 @@ fn prompt_matches(file: &str, tolerance: f32, step: ChunkSize) {
     let start = prompt.iter().position(|&t| t == config.image_token).unwrap();
     let len = prompt.iter().filter(|&&t| t == config.image_token).count();
     let mut request = Request::new(prompt, tokens.len() as u32);
-    request.media =
-        vec![Media { hash: [7; 16], start: start as u32, len: len as u32, embeddings, bidirectional: true }];
+    request.media = vec![Media {
+        hash: [7; 16],
+        start: start as u32,
+        len: len as u32,
+        embeddings,
+        bidirectional: true,
+        places: None,
+    }];
 
     let scores: Scores = Arc::new(Mutex::new(HashMap::new()));
     let options = BatcherOptions { hook: Some(Box::new(Record(scores.clone()))), step, ..BatcherOptions::default() };

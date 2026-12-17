@@ -8,7 +8,8 @@
 //! - [`gemma4`] (feature `gemma4`): Gemma 4, the text model with its mixture of experts and its
 //!   vision tower.
 //! - [`qwen4`] (feature `qwen4`, which turns `qwen35` on for its gated delta layers): Qwen4, the
-//!   text model, with its n-gram table read from the checkpoint's files by row.
+//!   text model, with its n-gram table read from the checkpoint's files by row, and its vision
+//!   tower.
 //!
 //! An engine that ships some of them compiles only those:
 //!
@@ -66,6 +67,8 @@
 //! ```
 #[cfg(feature = "gemma4")]
 pub mod gemma4;
+#[cfg(any(feature = "gemma4", feature = "qwen4"))]
+pub mod image;
 pub mod profile;
 #[cfg(feature = "qwen35")]
 pub mod qwen35;

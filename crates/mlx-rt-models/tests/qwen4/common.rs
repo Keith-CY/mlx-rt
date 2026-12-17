@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use mlx_rt::serve::{Batch, BatchSequence, PagedCache};
+use mlx_rt::serve::{Batch, BatchSequence, PagedCache, Placement};
 use mlx_rt::{eval_all, quantize, random, save_safetensors, Array, Dtype, Quantization, Result, StoredArrays};
 use mlx_rt_models::qwen4::config::Config;
 use mlx_rt_models::qwen4::model::Model;
@@ -328,6 +328,10 @@ pub struct Alone {
     block: i32,
     table: Vec<u32>,
     tokens: Vec<u32>,
+    /// An image in the sequence: the position of its first token, its embeddings and, for a
+    /// model that places its tokens on several axes, where they are
+    #[allow(dead_code)]
+    pub image: Option<(usize, Array, Option<Placement>)>,
 }
 
 impl Alone {
@@ -338,7 +342,7 @@ impl Alone {
     /// With a cache of `blocks` blocks of `block` positions.
     pub fn sized(model: &Model, block: i32, blocks: u32) -> Alone {
         let cache = PagedCache::new(model.served_layers(), block, blocks, 1).unwrap();
-        Alone { cache, block, table: Vec::new(), tokens: Vec::new() }
+        Alone { cache, block, table: Vec::new(), tokens: Vec::new(), image: None }
     }
 
     /// Reads `tokens` after those read before, in one step, and returns the scores of the token
@@ -369,6 +373,14 @@ impl Alone {
             bidirectional: &[],
         })?;
         batch.set_history(0, &self.tokens[position.saturating_sub(model.config.context())..])?;
+        if let Some((start, rows, placement)) = &self.image {
+            if (position..position + tokens.len()).contains(start) {
+                batch.add_embeddings(0, start - position, rows.clone())?;
+            }
+            if let Some(placement) = placement {
+                batch.set_placements(0, std::slice::from_ref(placement))?;
+            }
+        }
         let (logits, hidden) = {
             let mut view = self.cache.view(&batch)?;
             let hidden = model.hidden_with_boundaries(&batch, &mut view, boundary)?;

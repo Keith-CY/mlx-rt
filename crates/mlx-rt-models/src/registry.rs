@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use mlx_rt::lora::AdapterRef;
-use mlx_rt::serve::{Ask, Batch, BatchModel, CacheView, DraftRow, LayerCache, Pick};
+use mlx_rt::serve::{Ask, Batch, BatchModel, CacheView, DraftRow, LayerCache, MediaPlaces, Pick};
 use mlx_rt::{load_safetensors, Array, Cx, Error, Params, QuantizationConfig, Result};
 use serde_json::Value;
 
@@ -174,6 +174,10 @@ pub struct PreparedImage {
     pub pixels: Vec<f32>,
     /// The tokens the tower makes of it
     pub soft_tokens: usize,
+    /// Where the model's rotary encoding has those tokens, for a model that places an image's
+    /// tokens on several axes ([`mlx_rt::serve::Media::places`]); `None` for a model that counts
+    /// them one after another as it does text
+    pub places: Option<MediaPlaces>,
 }
 
 /// How a model with a vision tower reads image files, on any thread: what can be done before the
@@ -181,6 +185,12 @@ pub struct PreparedImage {
 pub trait ImageReader: Send + Sync {
     /// A PNG or JPEG file, decoded and prepared as the model's processor prepares it.
     fn prepare(&self, file: &[u8]) -> Result<PreparedImage>;
+
+    /// Whether an image's tokens attend to one another in both directions
+    /// ([`mlx_rt::serve::Media::bidirectional`]). They do not, unless a model says so.
+    fn bidirectional(&self) -> bool {
+        false
+    }
 
     /// The tokens that stand for an image in a prompt.
     fn tokens(&self) -> ImageTokens;
