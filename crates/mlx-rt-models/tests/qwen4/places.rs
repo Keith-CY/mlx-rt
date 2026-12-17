@@ -24,21 +24,24 @@ fn worst(a: &Array, b: &Array) -> Result<f32> {
 fn one_place_on_all_axes_turns_as_the_kernel_does() -> Result<()> {
     // the real model's: 64 of a head's 256 features, sections of 11, 11 and 10 pairs
     let rotary = Rotary::new(64, 10_000_000.0, Some([11, 11, 10]))?;
-    let places: Vec<i32> = vec![0, 1, 7, 300, 4_095, 70_000, 262_143];
-    let rows = places.len() as i32;
-    let at = Array::from_i32(&places, &[rows])?;
-    let axes = Array::from_i32(&places.iter().flat_map(|&p| [p; 3]).collect::<Vec<_>>(), &[rows, 3])?;
-    // a pair's rate is a float32: at place 262,143 its last bit is some thousandths of a radian,
-    // and the kernel's exponential on the GPU need not round it as the CPU's does
-    for (dtype, allowed) in [(Dtype::Float32, 4e-3), (Dtype::Bfloat16, 0.0625)] {
-        let x = normal(&[rows, 4, 256], dtype, 3)?;
-        let kernel = rotary.turn(&x, &at, None, 1.0)?;
-        let written = rotary.turn(&x, &at, Some(&axes), 1.0)?;
-        assert_eq!(written.shape(), kernel.shape());
-        assert_eq!(written.dtype(), kernel.dtype());
-        let off = worst(&kernel, &written)?;
-        println!("{dtype:?}: within {off}");
-        assert!(off <= allowed, "{dtype:?}: off by {off} (allowed {allowed})");
+    // An angle is a float32 product of a place and a rate, and the two sides need not round the
+    // rates' exponential alike: the angles may differ by some of their last bits, which at place
+    // 4,095 are thousandths of a radian and at place 262,143 hundredths.
+    for (places, float32, bfloat16) in [(vec![0, 1, 7, 300, 4_095], 4e-3, 0.0625), (vec![70_000, 262_143], 0.25, 0.25)]
+    {
+        let rows = places.len() as i32;
+        let at = Array::from_i32(&places, &[rows])?;
+        let axes = Array::from_i32(&places.iter().flat_map(|&p| [p; 3]).collect::<Vec<_>>(), &[rows, 3])?;
+        for (dtype, allowed) in [(Dtype::Float32, float32), (Dtype::Bfloat16, bfloat16)] {
+            let x = normal(&[rows, 4, 256], dtype, 3)?;
+            let kernel = rotary.turn(&x, &at, None, 1.0)?;
+            let written = rotary.turn(&x, &at, Some(&axes), 1.0)?;
+            assert_eq!(written.shape(), kernel.shape());
+            assert_eq!(written.dtype(), kernel.dtype());
+            let off = worst(&kernel, &written)?;
+            println!("{dtype:?} up to place {}: within {off}", places[places.len() - 1]);
+            assert!(off <= allowed, "{dtype:?}: off by {off} (allowed {allowed})");
+        }
     }
     Ok(())
 }
