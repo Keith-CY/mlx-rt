@@ -1036,17 +1036,23 @@ fn expand_images(
     let mut images = images.into_iter();
     let mut expanded = Vec::with_capacity(prompt.len());
     let mut placed = Vec::new();
-    for id in prompt {
+    let mut rest = prompt.into_iter().peekable();
+    while let Some(id) = rest.next() {
         if id != tokens.image {
             expanded.push(id);
             continue;
         }
         let image = images.next().ok_or("more places than images")?;
-        expanded.push(tokens.begin);
+        // a template may have written the begin and end tokens itself
+        if expanded.last() != Some(&tokens.begin) {
+            expanded.push(tokens.begin);
+        }
         let soft_tokens = image.soft_tokens;
         placed.push((expanded.len(), image));
         expanded.extend(std::iter::repeat_n(tokens.image, soft_tokens));
-        expanded.push(tokens.end);
+        if rest.peek() != Some(&tokens.end) {
+            expanded.push(tokens.end);
+        }
     }
     Ok((expanded, placed))
 }
@@ -1238,6 +1244,7 @@ fn media(state: &State, start: usize, image: PreparedImage) -> mlx_rt::Result<Me
     let vision = state.vision.as_ref().ok_or_else(|| Error::new("the model reads no images"))?;
     let hash = models::image_hash(&image);
     let len = image.soft_tokens as u32;
+    let (places, bidirectional) = (image.places.clone(), vision.reader.bidirectional());
     let eyes = vision.eyes.clone();
     let mut image = Some(image);
     let embeddings = state
@@ -1250,7 +1257,7 @@ fn media(state: &State, start: usize, image: PreparedImage) -> mlx_rt::Result<Me
             Ok(Step::Done(cx.own(embeddings)))
         })
         .wait()?;
-    Ok(Media { hash, start: start as u32, len, embeddings, bidirectional: true, places: None })
+    Ok(Media { hash, start: start as u32, len, embeddings, bidirectional, places })
 }
 
 fn generate(state: &State, request: Request, mut job: Job) {

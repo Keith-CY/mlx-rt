@@ -18,6 +18,7 @@
 //! an image to what the caller's context and memory take.
 use std::sync::Arc;
 
+use mlx_rt::serve::MediaPlaces;
 use mlx_rt::{Error, Result};
 use serde_json::Value;
 
@@ -242,6 +243,16 @@ pub fn patch_rows(image: &Prepared, options: &ImageOptions) -> Vec<f32> {
     out
 }
 
+/// Where the text model's rotary encoding has the tokens of an image of `rows` by `columns` tokens,
+/// which the tower gives row after row: the token of a row and column is at the image's place on
+/// the first axis, that plus its row on the second and that plus its column on the third, and the
+/// text after the image goes on from the image's place plus the larger of its sides
+/// (transformers' `get_rope_index` for Qwen3-VL, which mlx-vlm 0.7.4 follows).
+pub fn grid_places(rows: usize, columns: usize) -> MediaPlaces {
+    let offsets = (0..rows).flat_map(|row| (0..columns).map(move |column| [0, row as i32, column as i32])).collect();
+    MediaPlaces { offsets, advance: rows.max(columns) as u32 }
+}
+
 /// Image files as mlx-vlm prepares them for the tower ([`decode`], [`prepare`]), and the tokens
 /// that stand for an image in a prompt: what a loader gives the
 /// [`Registry`](crate::Registry) beside the tower.
@@ -260,7 +271,9 @@ impl Reader {
 impl ImageReader for Reader {
     fn prepare(&self, file: &[u8]) -> Result<PreparedImage> {
         let Prepared { height, width, pixels, soft_tokens } = prepare(&decode(file)?, &self.options)?;
-        Ok(PreparedImage { height, width, pixels, soft_tokens })
+        let block = self.options.patch * self.options.merge;
+        let places = Some(grid_places(height / block, width / block));
+        Ok(PreparedImage { height, width, pixels, soft_tokens, places })
     }
 
     fn tokens(&self) -> ImageTokens {

@@ -47,6 +47,13 @@ impl Served {
         }
         Ok(Served { model, fingerprint, weight_bytes })
     }
+
+    /// Counts the weights of what runs beside the model, such as its vision tower, with the
+    /// model's: in the batcher's budget, the bytes of both.
+    pub fn with_more_weights<P: mlx_rt::Parameters>(mut self, other: &P) -> Result<Served> {
+        self.weight_bytes += memory::held(other)?;
+        Ok(self)
+    }
 }
 
 impl BatchModel for Served {

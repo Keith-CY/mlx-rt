@@ -27,7 +27,12 @@ impl ImageReader for Reader {
             width: prepared.width,
             pixels: prepared.pixels,
             soft_tokens: prepared.soft_tokens,
+            places: None,
         })
+    }
+
+    fn bidirectional(&self) -> bool {
+        true
     }
 
     fn tokens(&self) -> ImageTokens {

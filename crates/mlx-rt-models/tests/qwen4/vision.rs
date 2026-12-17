@@ -113,6 +113,7 @@ fn a_prepared_image_is_encoded() {
                 width: shape[2] as usize,
                 pixels: pixels.to_vec_f32()?,
                 soft_tokens: 20,
+                places: None,
             };
             let got = ImageEncoder::encode(&vision, &image)?;
             assert_eq!(got.shape(), vec![20, 40]);
