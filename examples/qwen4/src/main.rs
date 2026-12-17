@@ -6,7 +6,7 @@
 //!       [--steps 64] [--rows 1] [--same] [--mtp] [--draft <directory> [--guesses 7] [--draft-bits 8]]
 //!       [--profile [--detail] | --prefix | --shared] [--restore] [--sorted-from 8]
 //!       [--table-cache-rows 2097152] [--table-records <file>] [--write-table-records <file>]
-//!       [--read-ahead] [--experts-dir <directory> [--experts-gb <GB>] [--experts-slots | --experts-slots-copied]
+//!       [--read-ahead] [--experts-dir <directory> [--experts-gb <GB> | --experts-memory-gb <GB> | --experts-no-limit] [--experts-slots | --experts-slots-copied]
 //!       [--experts-slots-from <tokens>] [--experts-count] [--experts-read-none | --experts-read-ahead]
 //!       [--experts-read-threads <n> [--experts-read-unmerged]] [--experts-read-with read|advise|willneed]
 //!       [--experts-read-bench <layers>] [--experts-slots-cached <share>] [--experts-overlap]
@@ -54,7 +54,10 @@
 //!
 //! `--experts-dir <directory>` leaves the experts in files of that directory, written there if they
 //! are missing, and reads them where they lie ([`mlx_rt_models::qwen4::mapped`]), at most
-//! `--experts-gb` of them mapped at once. Without `--experts-gb` there is no limit: every expert
+//! `--experts-gb` of them mapped at once. Without `--experts-gb` the limit is chosen for the
+//! machine: none where the experts take half its memory at most, and a quarter of its memory
+//! where they take more (`--experts-memory-gb` chooses as for a machine of that memory, and
+//! `--experts-no-limit` chooses none). Without a limit every expert
 //! stays mapped once it was used, and the experts end up taking as much memory as they do in
 //! memory, as pages of the files that the system keeps for as long as they are mapped and does
 //! not count as memory of the process. With `--experts-slots` the picked experts are put in the
@@ -598,6 +601,13 @@ fn main() -> Result<()> {
         config.experts_ahead = from.parse().expect("a probability from 0 to 1");
     }
     config.experts_ahead_within_ms = number("--experts-ahead-ms", config.experts_ahead_within_ms as usize) as u32;
+    // without `--experts-gb`: `--experts-no-limit` leaves the experts without a limit whatever
+    // the machine, and `--experts-memory-gb` has the limit chosen as on a machine of that memory
+    if args.iter().any(|arg| arg == "--experts-no-limit") {
+        config.experts_memory = u64::MAX;
+    } else if let Some(gb) = value("--experts-memory-gb") {
+        config.experts_memory = (gb.parse::<f64>().expect("a number of GB") * (1u64 << 30) as f64) as u64;
+    }
     if let Some(with) = value("--experts-read-with") {
         config.experts_reading.with = read_with(&with);
     }
@@ -642,6 +652,12 @@ fn main() -> Result<()> {
         memory::held(&model)? as f64 / 1e9,
         model.table_bytes() as f64 / 1e9
     );
+    if let Some(pool) = &model.experts_pool {
+        match pool.limit() {
+            u64::MAX => println!("the experts in files: no limit"),
+            limit => println!("the experts in files: at most {:.2} GiB in use", limit as f64 / (1u64 << 30) as f64),
+        }
+    }
 
     let ids: Vec<u32> = match value("--ids") {
         Some(path) => {
