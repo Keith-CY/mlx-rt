@@ -12,10 +12,12 @@
 //!   hidden states.
 //! - [`ple`] and [`hash`]: the n-gram layer, whose table stays in the checkpoint's files.
 //! - [`served`]: the model as the batcher takes it.
+//! - [`vision`]: the vision tower, an image's pixels in, the embeddings of its soft tokens out.
+//! - [`image`]: image files decoded and prepared for the tower as mlx-vlm prepares them.
 //! - [`load`]: the loader of the [`Registry`](crate::Registry), and the layouts of names it reads.
 //!
 //! The gated delta layers are Qwen3.5's ([`crate::qwen35::model::GatedDelta`]) with a sigmoid
-//! output gate. The vision tower of a checkpoint is left in its files, and so is the
+//! output gate. The loader leaves the vision tower of a checkpoint in its files, and so the
 //! multi-token-prediction head unless it is asked for ([`load_with`]).
 pub mod config;
 pub mod dflash;
@@ -23,6 +25,7 @@ pub mod experts_kernel;
 pub mod hash;
 pub mod hyper;
 pub mod hyper_kernel;
+pub mod image;
 pub mod load;
 pub mod mapped;
 pub mod model;
@@ -32,6 +35,7 @@ pub mod mtp;
 pub mod ple;
 pub mod qsa;
 pub mod served;
+pub mod vision;
 
 pub use load::{load, load_with, Options, MODEL_TYPES};
 pub use mapped::ExpertFiles;
