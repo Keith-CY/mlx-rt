@@ -109,6 +109,11 @@ path = "tests/qwen4/model.rs"
 required-features = ["qwen4"]
 
 [[test]]
+name = "qwen4_places"
+path = "tests/qwen4/places.rs"
+required-features = ["qwen4"]
+
+[[test]]
 name = "qwen4_hyper"
 path = "tests/qwen4/hyper.rs"
 required-features = ["qwen4"]

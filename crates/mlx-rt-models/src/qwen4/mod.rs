@@ -5,6 +5,7 @@
 //! - [`model`]: the layers and the forward pass over a batch with a paged cache.
 //! - [`hyper`]: the norm and the hyper-connections around every branch.
 //! - [`qsa`]: attention over the blocks a scorer selects.
+//! - [`places`]: the rotary encoding of attention, on the three axes an image's tokens are placed by.
 //! - [`moe`]: the mixture of experts.
 //! - [`mapped`]: the experts left in files and read where they lie.
 //! - [`mtp`]: the multi-token-prediction head, with which the model proposes tokens.
@@ -29,6 +30,7 @@ pub mod model;
 pub mod moe;
 pub mod moe_kernel;
 pub mod mtp;
+pub mod places;
 pub mod ple;
 pub mod qsa;
 pub mod served;

@@ -1250,7 +1250,7 @@ fn media(state: &State, start: usize, image: PreparedImage) -> mlx_rt::Result<Me
             Ok(Step::Done(cx.own(embeddings)))
         })
         .wait()?;
-    Ok(Media { hash, start: start as u32, len, embeddings, bidirectional: true })
+    Ok(Media { hash, start: start as u32, len, embeddings, bidirectional: true, places: None })
 }
 
 fn generate(state: &State, request: Request, mut job: Job) {

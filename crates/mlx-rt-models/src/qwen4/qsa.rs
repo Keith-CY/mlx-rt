@@ -24,13 +24,13 @@
 //! every position up to its own; so a step whose sequences all end within `budget + ratio - 1`
 //! positions is plain causal attention, and scores nothing.
 use crate::profile::mark;
-use mlx_rt::fast::{rope_dynamic, Frequencies};
 use mlx_rt::serve::{Attend, Batch, CacheView, GroupRead, SelectedGroups};
 use mlx_rt::{concatenate, where_, Array, Compiled, Dtype, Error, Linear, Parameters, Params, Result};
 
 use super::config::Config;
 use super::hyper::{fused, Fused, Norm};
 use super::load::Layout;
+use super::places::Rotary;
 
 /// Where a layer's parts are in the batch's cache.
 #[derive(Clone, Copy, Debug)]
@@ -56,8 +56,7 @@ pub struct Qsa {
     index_k_norm: Norm,
     heads: i32,
     kv_heads: i32,
-    rope_dims: i32,
-    rope_base: f32,
+    rotary: Rotary,
     scale: f32,
     scorer_heads: i32,
     scorer_dim: i32,
@@ -100,8 +99,7 @@ impl Qsa {
             index_k_norm: norm(scorer.sub("k_layernorm"), config.scorer_dim)?,
             heads: config.heads,
             kv_heads: config.kv_heads,
-            rope_dims: config.rope_dims(),
-            rope_base: config.rope_base,
+            rotary: Rotary::new(config.rope_dims(), config.rope_base, config.rope_sections)?,
             scale: (config.head_dim as f32).powf(-0.5),
             scorer_heads: config.scorer_heads,
             scorer_dim: config.scorer_dim,
@@ -130,19 +128,20 @@ impl Qsa {
         self.top * self.ratio + self.ratio - 1
     }
 
-    /// `x`, `[rows, heads, dims]`, with every row turned by its own position: `positions` is
-    /// int32 `[rows]`, and a position counts `step` in the encoding.
-    fn turn(&self, x: &Array, positions: &Array, step: f32) -> Result<Array> {
-        let shape = x.shape();
-        let rows = rope_dynamic(
-            &x.reshape(&[shape[0], shape[1], 1, shape[2]])?,
-            self.rope_dims,
-            false,
-            Frequencies::Base(self.rope_base),
-            step,
-            positions,
-        )?;
-        rows.reshape(&shape)
+    /// The keys of the `complete` blocks from the `first` of span `span`'s sequence, `[complete, 1,
+    /// dim]`, turned: a block is at the place of its first token.
+    fn turn_blocks(&self, keys: &Array, batch: &Batch, span: usize, first: i32, complete: i32) -> Result<Array> {
+        if !batch.placed() {
+            let places = Array::arange(first as f64, (first + complete) as f64, 1.0, Dtype::Int32)?;
+            return self.rotary.turn(keys, &places, None, self.ratio as f32);
+        }
+        let at: Vec<[i32; 3]> = (first..first + complete).map(|block| batch.place(span, block * self.ratio)).collect();
+        let places = Array::from_i32(&at.iter().map(|at| at[0]).collect::<Vec<_>>(), &[complete])?;
+        let axes = match at.iter().any(|at| at[0] != at[1] || at[0] != at[2]) {
+            true => Some(Array::from_i32(&at.concat(), &[complete, 3])?),
+            false => None,
+        };
+        self.rotary.turn(keys, &places, axes.as_ref(), 1.0)
     }
 
     /// `rows`, `[n, dim]` with `n` at most the state's rows, as the state of one sequence.
@@ -185,9 +184,8 @@ impl Qsa {
                 // the mean in float32, rounded to the keys' type as the reference rounds it
                 let mean = blocks.astype(Dtype::Float32)?.mean(Some(1), false)?.astype(self.dtype)?;
                 let normed = self.index_k_norm.forward(&mean)?.reshape(&[complete, 1, self.scorer_dim])?;
-                // a block is at the position of its first token
-                let places = Array::arange(first as f64, (first + complete) as f64, 1.0, Dtype::Int32)?;
-                let rows = self.turn(&normed, &places, self.ratio as f32)?.reshape(&[complete, self.scorer_dim])?;
+                let rows =
+                    self.turn_blocks(&normed, batch, i, first, complete)?.reshape(&[complete, self.scorer_dim])?;
                 cache.set_rows_of(at.blocks, i, first, &rows)?;
             }
             let rest = kept + len - complete * self.ratio;
@@ -219,12 +217,14 @@ impl Qsa {
     /// those complete by its own position. `None` for a span that ends within the positions every
     /// query reads whole: its tokens read every position up to their own. `queries` has the
     /// scorer queries of the span's tokens, `[tokens, scorer_heads, dim]`, `positions` their
-    /// positions, `[tokens]`.
+    /// positions, `[tokens]`, and `places` where the rotary encoding has them (`[tokens]`, and
+    /// `[tokens, 3]` for a step with tokens placed on several axes).
     #[allow(clippy::too_many_arguments)]
     fn select(
         &self,
         queries: &Array,
         positions: &Array,
+        places: (&Array, Option<&Array>),
         batch: &Batch,
         span: usize,
         cache: &CacheView<'_>,
@@ -244,7 +244,7 @@ impl Qsa {
         let blocks = end / self.ratio;
         let keys = cache.rows(at.blocks, span, 0..blocks)?;
         // scored in float32: which blocks are picked is a discrete choice, which rounding flips
-        let queries = self.turn(&self.index_q_norm.forward(queries)?, positions, 1.0)?;
+        let queries = self.rotary.turn(&self.index_q_norm.forward(queries)?, places.0, places.1, 1.0)?;
         let queries = queries.astype(Dtype::Float32)?.transpose_axes(&[1, 0, 2])?; // [heads, tokens, dim]
         let scores = queries.matmul(&keys.astype(Dtype::Float32)?.transpose()?)?; // [heads, tokens, blocks]
         let zero = Array::scalar(0.0f32)?;
@@ -304,8 +304,11 @@ impl Qsa {
         let queries = self.q_norm.forward(&queries)?;
         let keys = self.k_norm.forward(&self.k_proj.forward(x)?.reshape(&[tokens, self.kv_heads, -1])?)?;
         let values = self.v_proj.forward(x)?.reshape(&[tokens, self.kv_heads, -1])?;
-        let queries = self.turn(&queries, positions, 1.0)?;
-        let keys = self.turn(&keys, positions, 1.0)?;
+        // where the rotary encoding has the tokens: their positions, but for a sequence with an
+        // image before or in the step
+        let (places, axes) = (batch.places()?, batch.place_axes()?);
+        let queries = self.rotary.turn(&queries, places, axes, 1.0)?;
+        let keys = self.rotary.turn(&keys, places, axes, 1.0)?;
         for built in [&queries, &keys, &values, &gate] {
             mark("attention: projections", built)?;
         }
@@ -327,11 +330,16 @@ impl Qsa {
                 let mut gaps = told.as_ref().map(|_| Vec::new());
                 for (i, span) in spans.iter().enumerate() {
                     let range = span.start as i32..(span.start + span.len) as i32;
-                    let (q, p) = match spans.len() {
-                        1 => (scorer_queries.clone(), positions.clone()),
-                        _ => (scorer_queries.range(0, range.clone())?, positions.range(0, range)?),
+                    let (q, p, place, axis) = match spans.len() {
+                        1 => (scorer_queries.clone(), positions.clone(), places.clone(), axes.cloned()),
+                        _ => (
+                            scorer_queries.range(0, range.clone())?,
+                            positions.range(0, range.clone())?,
+                            places.range(0, range.clone())?,
+                            axes.map(|axes| axes.range(0, range)).transpose()?,
+                        ),
                     };
-                    let picked = self.select(&q, &p, batch, i, cache, at, gaps.as_mut())?;
+                    let picked = self.select(&q, &p, (&place, axis.as_ref()), batch, i, cache, at, gaps.as_mut())?;
                     every.push(picked.is_none());
                     rows.push(match picked {
                         Some(picked) => picked,

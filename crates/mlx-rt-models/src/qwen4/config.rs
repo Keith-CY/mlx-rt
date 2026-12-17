@@ -25,6 +25,9 @@ pub struct Config {
     /// How many features of a head the rotary encoding turns, as a share of the head
     pub rope_factor: f64,
     pub rope_base: f32,
+    /// `mrope_section`: how many pairs of the rotary encoding turn by each of the three axes an
+    /// image's tokens are placed on; `None` for a model that places every token by one number
+    pub rope_sections: Option<[i32; 3]>,
     pub delta_key_heads: i32,
     pub delta_value_heads: i32,
     pub delta_key_dim: i32,
@@ -172,6 +175,19 @@ impl Config {
             None | Some("default") => {}
             Some(other) => return Err(wrong(format!("rotary encoding of type {other}"))),
         }
+        let rope_sections = match rope["mrope_section"].as_array() {
+            None => None,
+            Some(sections) => {
+                let sections: Vec<i32> = sections.iter().filter_map(|v| v.as_i64()).map(|v| v as i32).collect();
+                if rope["mrope_interleaved"].as_bool() == Some(false) {
+                    return Err(wrong("mrope_section without mrope_interleaved".to_string()));
+                }
+                Some(
+                    <[i32; 3]>::try_from(sections)
+                        .map_err(|_| wrong("mrope_section of other than three".to_string()))?,
+                )
+            }
+        };
         let layers = int("num_hidden_layers")? as i32;
         let interval = or("full_attention_interval", 4);
         let delta: Vec<bool> = match model["layer_types"].as_array() {
@@ -230,6 +246,7 @@ impl Config {
                 .or(model["partial_rotary_factor"].as_f64())
                 .unwrap_or(0.25),
             rope_base: rope["rope_theta"].as_f64().unwrap_or(10_000_000.0) as f32,
+            rope_sections,
             delta_key_heads: int("linear_num_key_heads")? as i32,
             delta_value_heads: int("linear_num_value_heads")? as i32,
             delta_key_dim: int("linear_key_head_dim")? as i32,

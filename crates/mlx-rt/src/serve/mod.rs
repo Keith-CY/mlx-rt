@@ -39,12 +39,12 @@ mod speculate;
 
 pub use batcher::{
     BatchHandle, BatchModel, BatchStats, Batcher, BatcherOptions, DraftRow, Finish, Generation, HookRow, LogitsHook,
-    Media, Pick, PromptShare, ProposalStats, Request,
+    Media, MediaPlaces, Pick, PromptShare, ProposalStats, Request,
 };
 pub use budget::{Account, Grant, Level, MemoryBudget, Pressure, PressureWatch, Reclaim};
 pub use cache::{
-    Attend, Batch, BatchSequence, CacheView, GroupRead, LayerCache, PagedCache, Selected, SelectedGroups, SelectedRead,
-    Span,
+    Attend, Batch, BatchSequence, CacheView, GroupRead, LayerCache, PagedCache, Placement, Selected, SelectedGroups,
+    SelectedRead, Span,
 };
 pub use disk::{BlockCodec, DiskTier};
 pub(crate) use name::siphash128;
