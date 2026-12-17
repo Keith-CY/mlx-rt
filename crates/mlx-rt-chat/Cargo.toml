@@ -22,8 +22,13 @@ all-features = true
 serde_json = "1"
 # the request's objects with their keys in the order given, for the chat template
 serde = "1"
-# tokenizer.json; onig for the look-ahead in Qwen's pre-tokenizer pattern
-tokenizers = { version = "0.22", default-features = false, features = ["onig"] }
+# tokenizer.json; regex for the look-ahead in Qwen's pre-tokenizer pattern, convert for the files
+# of the first format, and no threads of its own
+tokenizers = { version = "1.0", default-features = false, features = [
+    "serialize", "convert", "normalizers", "bpe", "unigram", "wordlevel", "wordpiece", "unicode-scripts", "regex",
+] }
+# the pattern of a tiktoken.model: it has possessive quantifiers and a look-ahead
+fancy-regex = "0.19"
 # chat templates (Jinja) as Hugging Face checkpoints ship them; pycompat for the Python string
 # methods they call; preserve_order so that a template sees an object's keys in the request's order
 minijinja = { version = "2", features = ["json", "preserve_order"] }
