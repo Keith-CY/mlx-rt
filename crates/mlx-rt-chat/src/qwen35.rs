@@ -4,7 +4,7 @@
 //! the checkpoint's own template.
 use std::path::Path;
 
-use tokenizers::Tokenizer;
+use tokenizers::{DecodeOptions, EncodeOptions, Tokenizer};
 
 use crate::Failure;
 
@@ -33,21 +33,23 @@ impl Vocabulary {
     /// Reads `tokenizer.json` from the model directory.
     pub fn from_dir(dir: &Path) -> Result<Vocabulary, Failure> {
         let path = dir.join("tokenizer.json");
-        let tokenizer = Tokenizer::from_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let tokenizer = tokenizers::from_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         Ok(Vocabulary { tokenizer })
     }
 
     /// The token ids of `text`. Nothing is added at either end; the markers of the chat format
     /// are in the text already and each becomes its one token.
     pub fn encode(&self, text: &str) -> Result<Vec<i32>, Failure> {
-        let encoding = self.tokenizer.encode(text, false)?;
-        Ok(encoding.get_ids().iter().map(|&id| id as i32).collect())
+        let mut options = EncodeOptions::default();
+        options.add_special_tokens = false;
+        let encoding = self.tokenizer.encode(text, &options).wait()?;
+        Ok(encoding.iter().flat_map(|encoding| encoding.ids()).map(|&id| id as i32).collect())
     }
 
     /// The text of `ids`, markers included.
     pub fn decode(&self, ids: &[i32]) -> Result<String, Failure> {
         let ids: Vec<u32> = ids.iter().map(|&id| id as u32).collect();
-        self.tokenizer.decode(&ids, false)
+        self.tokenizer.decode(&ids, &DecodeOptions::keep_specials())
     }
 
     /// The ids generation stops at: the end of the turn and the end of the text.

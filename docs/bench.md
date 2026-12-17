@@ -735,6 +735,10 @@ link-arg=-Wl,-map,<file>`):
 | against the Swift server's 31,011,938 | 0.73 × | 0.38 × |
 | against mlx-lm's environment, 398,256,009 | 0.057 × | 0.030 × |
 
+Since then the `tokenizers` crate went from 0.22 to 1.0 (#109): Oniguruma is gone, and `fancy-regex` matches the
+patterns with a look-ahead in its place. Built the same way before and after on one machine (Rust 1.97.1), the
+executable went from 13,655,216 to 13,322,000 bytes.
+
 The build with the library's default features (the Core ML bridge in as well, as serve was built
 before, at 5fd7fe6) is 22,700,928 bytes too: serve does not call the bridge, so the linker leaves
 it out.
