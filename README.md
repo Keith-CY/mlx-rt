@@ -39,7 +39,7 @@ existing project (oxiglade/mlx-rs).
 | Directory | What it holds |
 |---|---|
 | `crates/mlx-rt-sys` | The pinned core's build (MLX and mlx-c in `vendor/`, the runtime layer in `runtime/`) and the raw bindings |
-| `crates/mlx-rt` | The library: the safe API, the scheduling runtime, and what serving many sequences takes (`mlx_rt::serve`: the batcher, the paged KV cache, the prefix cache in memory and on disk, speculative decoding, the memory budget, adapters) |
+| `crates/mlx-rt` | The library: the safe API, the scheduling runtime, and what serving many sequences takes (`mlx_rt::serve`: the batcher, the paged KV cache, the prefix cache in memory and on disk, speculative decoding, the memory budget, a cache of what towers made of media, adapters) |
 | `crates/mlx-rt-models` | Models on the library, to depend on: Qwen3.5, Gemma 4 and Qwen4 (the last two with their vision towers) and the EmbeddingGemma 2 encoder of texts and images ([docs/embedding-gemma2.md](docs/embedding-gemma2.md)), a cargo feature each, and a registry that picks the model of a checkpoint by its `model_type`, to which a program adds architectures of other crates |
 | `crates/mlx-rt-chat` | What goes between a chat request and the model's token ids: a checkpoint's tokenizer and chat template rendered as Hugging Face transformers renders it, a request's messages to its prompt, generated tokens to text with stop strings. It does not depend on mlx-rt |
 | `examples/serve` | An OpenAI-compatible server on the batcher, the models and the chat crate: the reference engine of the benchmarks |
@@ -79,7 +79,7 @@ GitHub release as archives (about 9 MB each). Then neither the Metal toolchain n
 needed, only the Command Line Tools.
 
 ```toml
-mlx-rt = { version = "0.1", features = ["prebuilt"] }
+mlx-rt = { version = "0.2", features = ["prebuilt"] }
 ```
 
 The archive is downloaded once into `$CARGO_HOME/mlx-rt-prebuilt` and checked against the SHA-256
@@ -112,7 +112,7 @@ The `coreml` feature, on by default, adds `mlx_rt::coreml` and links the Core ML
 frameworks. A program without Core ML, the shader library still inside it:
 
 ```toml
-mlx-rt = { version = "0.1", default-features = false, features = ["cpu", "embed-metallib"] }
+mlx-rt = { version = "0.2", default-features = false, features = ["cpu", "embed-metallib"] }
 ```
 
 The `cpu` feature, on by default, is MLX's CPU backend. Every operation of this library runs on
@@ -135,7 +135,7 @@ decompositions MLX computes only there (`svd`, `qr`, `eigh`, `inv`, `solve`, ...
 both are errors that say so. A program on the GPU alone, without Core ML:
 
 ```toml
-mlx-rt = { version = "0.1", default-features = false, features = ["embed-metallib"] }
+mlx-rt = { version = "0.2", default-features = false, features = ["embed-metallib"] }
 ```
 
 The prebuilt core of a release has the CPU backend; a build without it builds MLX from source.

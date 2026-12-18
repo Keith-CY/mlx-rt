@@ -147,6 +147,13 @@ pub struct Config {
     /// With [`Config::experts_ahead`]: the milliseconds after which experts asked for ahead
     /// that no thread has got to are dropped, to be read when they are picked. 50 by default.
     pub experts_ahead_within_ms: u32,
+    /// With the experts left in files and no limit set ([`super::ExpertFiles::limit`]
+    /// `u64::MAX`): the bytes of memory a limit is chosen for
+    /// ([`super::ExpertFiles::limit_for`]), so that a machine the experts do not fit in half
+    /// of keeps at most three quarters of its memory of them in use, and one they fit in has
+    /// no limit. 0, the default, is the memory of the machine; `u64::MAX` chooses nothing and
+    /// leaves the experts without a limit. Not in `config.json`.
+    pub experts_memory: u64,
 }
 
 impl Config {
@@ -285,6 +292,7 @@ impl Config {
             experts_together: true,
             experts_ahead: 0.0,
             experts_ahead_within_ms: 50,
+            experts_memory: 0,
         };
         config.check().map_err(wrong)?;
         Ok(config)

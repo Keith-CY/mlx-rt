@@ -87,6 +87,32 @@ fn used(model: &Model) -> MappedUse {
 }
 
 #[test]
+fn experts_without_a_limit_have_one_chosen_where_they_do_not_fit_the_memory() {
+    let dir = common::write("slots-limit-chosen", Dtype::Float32, Names::Vlm { separate: true });
+    // about what the test model's experts take: three a layer of four layers, nine pages each
+    let experts = 3 * 4 * 9 * mlx_rt::page_size() as u64;
+    let limit = |held: Held, memory: u64| {
+        let model = in_files_with(&dir, held, |config| config.experts_memory = memory).unwrap();
+        model.experts_pool.as_ref().expect("experts in files").limit()
+    };
+    // the machine's own memory holds them many times over
+    assert_eq!(limit(Held::Whole, 0), u64::MAX);
+    // half the memory at most: no limit
+    assert_eq!(limit(Held::Whole, 8 * experts), u64::MAX);
+    // more than half: three quarters of the memory
+    assert_eq!(limit(Held::Whole, experts), experts / 4 * 3);
+    assert_eq!(ExpertFiles::limit_for(experts, 2 * experts), u64::MAX);
+    assert_eq!(ExpertFiles::limit_for(experts, 2 * experts - 4), (2 * experts - 4) / 4 * 3);
+    // nothing chosen where the caller says so, or sets a limit
+    assert_eq!(limit(Held::Whole, u64::MAX), u64::MAX);
+    assert_eq!(limit(Held::Slots, experts), experts);
+    assert_eq!(limit(Held::Rows, experts), experts);
+    assert_eq!(limit(Held::FewSlots, experts), 0);
+    assert_eq!(ExpertFiles::limit_for(13 << 30, 32 << 30), u64::MAX);
+    assert_eq!(ExpertFiles::limit_for(13 << 30, 16 << 30), 12 << 30);
+}
+
+#[test]
 fn experts_in_slots_are_the_experts_in_memory_bit_for_bit() {
     for dtype in [Dtype::Float32, Dtype::Bfloat16] {
         let dir = common::write(&format!("slots-{dtype:?}"), dtype, Names::Vlm { separate: true });

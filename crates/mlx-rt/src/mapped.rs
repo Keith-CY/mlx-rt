@@ -309,6 +309,16 @@ impl MappedPool {
         MappedPool { state: Rc::new(RefCell::new(state)), shared: Arc::default() }
     }
 
+    /// The bytes of rows in use past which the rows used least recently are let go.
+    pub fn limit(&self) -> u64 {
+        self.state.borrow().limit
+    }
+
+    /// Sets the limit; the rows in use beyond it are let go when a row is next taken into use.
+    pub fn set_limit(&self, limit: u64) {
+        self.state.borrow_mut().limit = limit;
+    }
+
     /// Sets what the pool does about the rows that are not in the system's file cache when
     /// they are taken into use. What is computed from the rows is the same whatever is set.
     pub fn set_reading(&self, reading: MappedReading) {

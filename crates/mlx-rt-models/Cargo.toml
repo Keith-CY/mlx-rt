@@ -36,7 +36,7 @@ embedding_gemma2 = ["gemma4"]
 [dependencies]
 # without its default features: the engine that uses these models picks MLX's CPU backend, Core
 # ML and the embedded shader library
-mlx-rt = { path = "../mlx-rt", version = "0.1.1", default-features = false }
+mlx-rt = { path = "../mlx-rt", version = "0.2.0", default-features = false }
 # config.json and the reference files
 serde_json = "1"
 png = { version = "0.18", optional = true }

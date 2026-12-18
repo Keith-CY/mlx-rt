@@ -87,7 +87,32 @@ pub struct ExpertFiles {
     /// The pages of experts in use are kept in memory by the system for as long as they are in
     /// use (wired), without counting as memory of the process: the limit is what bounds them,
     /// not the process's footprint.
+    ///
+    /// Left at `u64::MAX`, a limit is chosen where the experts do not fit the machine
+    /// ([`ExpertFiles::limit_for`], [`Config::experts_memory`]); the one in force is the
+    /// model's pool's ([`mlx_rt::MappedPool::limit`]).
     pub limit: u64,
+}
+
+impl ExpertFiles {
+    /// The limit chosen for `experts` bytes of experts on a machine with `memory` bytes of
+    /// memory where the caller sets none: none (`u64::MAX`) where the experts take half the
+    /// memory at most, and three quarters of the memory where they take more.
+    ///
+    /// Without a limit every expert stays in use once it was used, and the experts end up
+    /// holding as much memory as their files are long. Qwen4-35B-A3B's 13.4 GiB do that in
+    /// 32 GB with room for the rest; in 16 GB they leave none, and the system pages them in
+    /// and out within a pass. With the 12 GiB chosen here for that machine (an Apple M2)
+    /// nothing was swapped out; against limits of 4 and 6.75 GB, the experts in slots read
+    /// prompts and took steps as fast, and the experts read one after the other took a step
+    /// in 75 to 78 ms where they took 85 to 91, and read a prompt in pieces of 512 tokens at
+    /// 50 tokens a second where they read 59.
+    pub fn limit_for(experts: u64, memory: u64) -> u64 {
+        match experts <= memory / 2 {
+            true => u64::MAX,
+            false => memory / 4 * 3,
+        }
+    }
 }
 
 /// The files and the pool the layers of one model share.
@@ -96,6 +121,8 @@ pub(crate) struct MappedSource<'a> {
     stored: &'a StoredArrays,
     pub(crate) pool: MappedPool,
     layers: Rc<Layers>,
+    /// The limit in force, once the first layer's file told how long the experts are
+    limit: Cell<Option<u64>>,
 }
 
 /// What the layers opened from one source know of each other, to ask for the experts of the
@@ -115,7 +142,32 @@ const PICKED_AGAIN: f32 = 0.37;
 impl<'a> MappedSource<'a> {
     pub(crate) fn new(files: &'a ExpertFiles, stored: &'a StoredArrays) -> Result<MappedSource<'a>> {
         std::fs::create_dir_all(&files.dir).map_err(|e| Error::new(format!("{}: {e}", files.dir.display())))?;
-        Ok(MappedSource { files, stored, pool: MappedPool::new(files.limit), layers: Rc::default() })
+        let pool = MappedPool::new(files.limit);
+        Ok(MappedSource { files, stored, pool, layers: Rc::default(), limit: Cell::new(None) })
+    }
+
+    /// The limit in force: the caller's, or where there is none the one chosen for the
+    /// machine's memory and the experts of all the layers, each as long as `rows`. The pool
+    /// has it from the first layer on.
+    fn limit(&self, rows: &MappedRows, config: &Config) -> Result<u64> {
+        if let Some(limit) = self.limit.get() {
+            return Ok(limit);
+        }
+        let limit = match (self.files.limit, config.experts_memory) {
+            (u64::MAX, u64::MAX) => u64::MAX,
+            (u64::MAX, memory) => {
+                let memory = match memory {
+                    0 => mlx_rt::memory::physical()? as u64,
+                    memory => memory,
+                };
+                let experts = config.layers.max(1) as u64 * rows.rows() as u64 * rows.row_bytes() as u64;
+                ExpertFiles::limit_for(experts, memory)
+            }
+            (limit, _) => limit,
+        };
+        self.pool.set_limit(limit);
+        self.limit.set(Some(limit));
+        Ok(limit)
     }
 
     /// The experts of layer `layer`, whose stacks are under `stacks` in the checkpoint; the
@@ -158,7 +210,7 @@ impl<'a> MappedSource<'a> {
             return Err(Error::new(format!("{} is not of this checkpoint's layer {layer}", file.display())));
         }
         // a layer's share of the limit, in experts
-        let share = self.files.limit / config.layers.max(1) as u64 / rows.row_bytes().max(1) as u64;
+        let share = self.limit(&rows, config)? / config.layers.max(1) as u64 / rows.row_bytes().max(1) as u64;
         let slots_from = match config.experts_slots_from {
             from if from >= 1 => from,
             // every expert has a slot of its own: nothing is gained by reading any one by one

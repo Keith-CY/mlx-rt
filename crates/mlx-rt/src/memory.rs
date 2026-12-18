@@ -110,6 +110,16 @@ pub fn set_wired_limit(bytes: usize) -> Result<usize> {
 /// value [`set_wired_limit`] takes, and what an engine sets that limit to while it generates, so
 /// the weights are not paged out between one token and the next.
 pub fn recommended_working_set() -> Result<usize> {
+    device_size(c"max_recommended_working_set_size")
+}
+
+/// How many bytes of memory the machine has.
+pub fn physical() -> Result<usize> {
+    device_size(c"memory_size")
+}
+
+/// One of the sizes MLX reports of the GPU's device.
+fn device_size(name: &std::ffi::CStr) -> Result<usize> {
     /// Frees mlx-c's table of device properties on every way out.
     struct Info(sys::mlx_device_info);
     impl Drop for Info {
@@ -124,6 +134,6 @@ pub fn recommended_working_set() -> Result<usize> {
     unsafe { sys::mlx_device_free(gpu) };
     check(status)?;
     let mut bytes = 0usize;
-    check(unsafe { sys::mlx_device_info_get_size(&mut bytes, info.0, c"max_recommended_working_set_size".as_ptr()) })?;
+    check(unsafe { sys::mlx_device_info_get_size(&mut bytes, info.0, name.as_ptr()) })?;
     Ok(bytes)
 }
