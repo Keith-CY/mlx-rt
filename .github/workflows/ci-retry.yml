@@ -1,0 +1,45 @@
+# Runs the jobs of a CI run again when the run failed only because no hosted runner took some of
+# its jobs: GitHub cancels a job that waited a quarter of an hour for a macOS runner ("The job was
+# not acquired by Runner of type hosted even after multiple attempts"), and the run then counts
+# as failed although nothing in it failed.
+#
+# A run in which any job failed, or was stopped after a runner took it, is left as it is, and so
+# is one cancelled by a newer push (its conclusion is "cancelled", not "failure"). At most two
+# more attempts are made.
+name: CI retry
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions:
+  actions: write
+
+jobs:
+  rerun:
+    name: jobs no runner took, once more
+    if: ${{ github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt < 3 }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Run them again where nothing failed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: |
+          jobs="repos/$GITHUB_REPOSITORY/actions/runs/$RUN/attempts/$ATTEMPT/jobs"
+          # a job's conclusion, and "none" where no runner took it
+          conclusions="$(gh api --paginate "$jobs" --jq '.jobs[] | "\(.conclusion) \(if (.runner_name // "") == "" then "none" else "runner" end)"')"
+          echo "$conclusions" | sort | uniq -c
+          # failed, timed out, or cancelled while it ran: the run's own outcome
+          if echo "$conclusions" | grep -qx -e "failure .*" -e "timed_out .*" -e "cancelled runner"; then
+            echo "a job failed or was stopped while it ran: nothing is run again"
+            exit 0
+          fi
+          if ! echo "$conclusions" | grep -qx "cancelled none"; then
+            echo "no job was left without a runner: nothing is run again"
+            exit 0
+          fi
+          gh run rerun "$RUN" --repo "$GITHUB_REPOSITORY" --failed
