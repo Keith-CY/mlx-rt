@@ -6,7 +6,7 @@ quantized to 4 bits like the real checkpoint, is run by mlx-lm's implementation.
 the hidden states after every layer go to tests/qwen35/reference/, once with float32 parameters and once
 with bfloat16, the type the real checkpoint is in.
 
-    python -m venv ref && ref/bin/pip install mlx==0.32.5 mlx-lm==0.32.2
+    python -m venv ref && ref/bin/pip install mlx==0.33.0 mlx-lm==0.32.2
     ref/bin/python crates/mlx-rt-models/tools/qwen35/layer_reference.py
 
 The runs: a prompt of eight tokens into an empty cache, three single tokens, then five tokens at

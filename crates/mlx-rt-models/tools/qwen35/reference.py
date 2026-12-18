@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Writes what `qwen35 --check` compares against: mlx-lm's results for three short prompts.
 
-    python -m venv ref && ref/bin/pip install mlx==0.32.5 mlx-lm==0.32.2
+    python -m venv ref && ref/bin/pip install mlx==0.33.0 mlx-lm==0.32.2
     MLX_RT_QWEN35_DIR=<model directory> ref/bin/python crates/mlx-rt-models/tools/qwen35/reference.py
 
 The model directory is a local copy of mlx-community/Qwen3.5-9B-4bit. For every prompt the file
