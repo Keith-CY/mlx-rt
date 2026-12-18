@@ -102,8 +102,11 @@ impl ExpertFiles {
     /// Without a limit every expert stays in use once it was used, and the experts end up
     /// holding as much memory as their files are long. Qwen4-35B-A3B's 13.4 GiB do that in
     /// 32 GB with room for the rest; in 16 GB they leave none, and the system pages them in
-    /// and out within a pass. On that machine limits of 1.35, 4 and 6.75 GB were measured;
-    /// the 12 GB chosen here for it was not.
+    /// and out within a pass. With the 12 GiB chosen here for that machine (an Apple M2)
+    /// nothing was swapped out; against limits of 4 and 6.75 GB, the experts in slots read
+    /// prompts and took steps as fast, and the experts read one after the other took a step
+    /// in 75 to 78 ms where they took 85 to 91, and read a prompt in pieces of 512 tokens at
+    /// 50 tokens a second where they read 59.
     pub fn limit_for(experts: u64, memory: u64) -> u64 {
         match experts <= memory / 2 {
             true => u64::MAX,
