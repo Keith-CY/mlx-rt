@@ -112,19 +112,17 @@ jobs:
       - name: Core ML tests
         run: cargo test -p mlx-rt --test coreml --test external -- --test-threads=1 --nocapture
 
-      # The runner's virtual GPU now and then reports that a command buffer hung
-      # (kIOGPUCommandBufferCallbackErrorHang), which fails whatever test was computing. A run
-      # that failed with that error in its output is run once more, whole; one that failed
-      # without it has failed.
       - name: Test
         if: ${{ !cancelled() }}
-        run: |
-          set -o pipefail
-          run() { cargo test --workspace --no-fail-fast -- --skip rope_matches_python 2>&1 | tee "$RUNNER_TEMP/test.txt"; }
-          run && exit 0
-          grep -q kIOGPUCommandBufferCallbackErrorHang "$RUNNER_TEMP/test.txt" || exit 1
-          echo "::warning::the runner's GPU reported a hung command buffer: the tests are run once more"
-          run
+        run: cargo test --workspace --exclude serve --no-fail-fast -- --skip rope_matches_python
+
+      # The server's tests each start servers of their own, every one a process computing on the
+      # GPU. Run together on the runner's virtual GPU, a command buffer of one of them now and
+      # then is reported hung (kIOGPUCommandBufferCallbackErrorHang) and its request fails: they
+      # are run one at a time here.
+      - name: The server's tests, one at a time
+        if: ${{ !cancelled() }}
+        run: cargo test -p serve --no-fail-fast -- --test-threads=1
 
       # The shader library comes from the bytes inside the program (`embed-metallib`): the test
       # binary, copied alone to an empty directory, runs with the build's mlx.metallib moved away
