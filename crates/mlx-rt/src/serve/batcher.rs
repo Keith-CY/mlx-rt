@@ -2,7 +2,7 @@
 //! at each of its steps.
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
@@ -449,7 +449,18 @@ pub struct BatcherOptions {
     /// pools grow only as far as it grants, the batcher gives cached blocks back (and preempts, when
     /// asked to) when other holders or the system's memory pressure need the memory, and the pools
     /// shrink when blocks are given back.
+    ///
+    /// When the pools cannot grow under it, the batcher lets go of its own snapshots of state
+    /// before it asks the other holders, the least recently used first, those of the running
+    /// sequences included; a sequence waits only for memory that another holder said it can give
+    /// back, and one for which nobody could make the room ends with an error
+    /// ([`Error::is_no_room`]).
     pub budget: Option<MemoryBudget>,
+    /// With a budget: the order in which the batcher is asked to give memory back among the
+    /// budget's holders that can give some back at one level, the lowest first
+    /// ([`Account::with_order`]): its cached blocks and snapshots before or after another
+    /// holder's cached memory, a [`MediaCache`](super::MediaCache)'s for one. 0 by default.
+    pub reclaim_order: u8,
     /// The most bytes kept for later requests: cached blocks (of finished or preempted requests'
     /// prompts and outputs) and the snapshots of state. Beyond it the least recently used go,
     /// with their snapshots, after every step. `None` (the default): kept until the blocks are
@@ -514,8 +525,49 @@ pub struct BatcherOptions {
     /// With a budget: a step that reads prompts reads no more tokens than the memory left under
     /// the budget's limit holds, at the bytes per token of the largest prompt step measured so
     /// far ([`BatchStats::prompt_token_bytes`]); at least 16. On by default; while the budget has
-    /// room for the largest step it changes nothing.
+    /// room for the largest step it changes nothing. With [`BatcherOptions::step_reserve`] the
+    /// step's need is that option's, and the tokens are cut only when the other holders' cached
+    /// memory would not make the room either.
     pub fit_steps: bool,
+    /// With a budget: the memory a step needs while it runs is counted to the budget, where
+    /// without this only what the batcher keeps between steps is (the pools, the snapshots), and
+    /// MLX's active memory passes the limit by what a step takes. `Some(bytes)` counts it, and
+    /// `bytes` is what a step that reads prompts is taken to need before any has been measured
+    /// (0 when nothing is known of the model: the first such step is then counted as nothing).
+    ///
+    /// What a step is taken to need is what steps like it were measured to take
+    /// ([`BatchStats::step_bytes`]), by the prompt tokens they read and by the length of the
+    /// longest sequence in them, since attention over a longer context takes more. At a context
+    /// (a power of two of positions) the need is taken to change evenly with the tokens between
+    /// the measured steps of the fewest and of the most tokens, and in proportion to the tokens
+    /// beyond them; a step at a longer context than the measured one is taken to need more in
+    /// proportion, up to twice; and at a context where no step has been measured, the nearest
+    /// shorter one's stand in. So a step is counted short by what it takes beyond the steps
+    /// before it that this does not foresee: the first steps of a much longer context, and the
+    /// first with fewer tokens than any before. [`BatchStats::step_reserve_short`] is the most a
+    /// step has taken beyond its count.
+    ///
+    /// Before a step that reads prompts the batcher lets go of its own cached blocks and
+    /// snapshots as far as the budget is short of the step's need (with the blocks the step's
+    /// prompts take and the snapshots it keeps), then asks the other holders
+    /// for their cached memory, and the prompts wait while one gives it back. When that cannot
+    /// make the room, the step reads fewer prompt tokens ([`BatcherOptions::fit_steps`]; no fewer
+    /// than 16). When not even that fits, a decoding sequence that came after the prompts or is
+    /// less urgent is preempted; prompts wait for the other decoding sequences to end; and with
+    /// none, the least urgent prompt that came last ends with an error
+    /// ([`Error::is_no_room`]). A request whose blocks and smallest step could never fit,
+    /// whoever gave memory back, ends with that error before any of it is read. Steps that only
+    /// decode are counted and never held back: the batcher lets go of its own cached blocks and
+    /// snapshots for them, and asks nobody. What is counted stays while the batcher has steps to
+    /// run, follows the step being run, and is given back when it has none.
+    ///
+    /// The cost, beside the measuring that `fit_steps` has too (after each step that is not
+    /// built ahead of the one before, the batcher waits for the device to report it done):
+    /// cached prefixes and snapshots are let go of earlier, since the room they took is now the
+    /// steps'; when cached blocks are let go of for a step the pools are made smaller, which
+    /// copies what stays in them; and requests end with an error that ran over the limit before.
+    /// `None` (the default): steps are not counted.
+    pub step_reserve: Option<usize>,
     /// Speculative decoding: a proposer of next tokens for the decoding sequences of requests
     /// that ask for it ([`Request::speculate`]), each proposal checked by the model in the step
     /// that reads it. `None` (the default): every sequence reads one token a step. See
@@ -547,6 +599,7 @@ impl Default for BatcherOptions {
             exact_resume: false,
             in_turn: false,
             budget: None,
+            reclaim_order: 0,
             cache_limit: None,
             disk: None,
             spill_limit: 1 << 30,
@@ -555,6 +608,7 @@ impl Default for BatcherOptions {
             snapshot_limit: None,
             fit_mlx_cache: false,
             fit_steps: true,
+            step_reserve: None,
             speculation: None,
             speculation_clock: None,
         }
@@ -584,6 +638,8 @@ pub enum Finish {
     Stop,
     /// It produced `max_tokens`
     Length,
+    /// It was cancelled before it ended ([`Canceller::cancel`])
+    Cancelled,
 }
 
 enum Event {
@@ -595,6 +651,11 @@ enum Event {
 
 /// The tokens of one request as they come. An iterator of token ids; dropping it cancels the
 /// request.
+///
+/// The iterator waits for each token, however long the prompt takes to read. A caller that has
+/// something else to look at meanwhile (whether whoever asked is still there) waits a bounded time
+/// with [`Generation::next_within`], or hands a [`Generation::canceller`] to the thread that
+/// looks.
 pub struct Generation {
     id: u64,
     events: Receiver<Event>,
@@ -603,6 +664,45 @@ pub struct Generation {
     cached: Option<usize>,
     finish: Option<Finish>,
     done: bool,
+}
+
+/// What [`Generation::next_within`] gives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Next {
+    Token(u32),
+    /// The generation has ended, as when the iterator gives `None`: [`Generation::finish`] says
+    /// how
+    Ended,
+    /// Nothing came within the time: the request still waits, or its prompt is being read, or
+    /// its next token computed
+    Pending,
+}
+
+/// Cancels a request from any thread ([`Generation::canceller`]). `Clone`, `Send` and `Sync`.
+#[derive(Clone)]
+pub struct Canceller {
+    cancel: Arc<AtomicBool>,
+    inbox: Weak<Inbox>,
+}
+
+impl Canceller {
+    /// Cancels the request: the batcher lets go of its sequence at its next step (a step that
+    /// is running ends first, and a long prompt is read a step at a time), wherever the request
+    /// is, waiting, reading its prompt or generating. The generation then ends, after the tokens
+    /// handed out before: its iterator with `None`, and [`Generation::finish`] says
+    /// [`Finish::Cancelled`]. Does nothing to a request that has ended.
+    pub fn cancel(&self) {
+        self.cancel.store(true, Ordering::SeqCst);
+        if let Some(inbox) = self.inbox.upgrade() {
+            inbox.wake();
+        }
+    }
+
+    /// Whether the request was asked to end early: by [`Canceller::cancel`] of any clone, or by
+    /// the drop of its generation before its end.
+    pub fn is_cancelled(&self) -> bool {
+        self.cancel.load(Ordering::SeqCst)
+    }
 }
 
 impl Generation {
@@ -620,6 +720,63 @@ impl Generation {
     pub fn finish(&self) -> Option<&Finish> {
         self.finish.as_ref()
     }
+
+    /// What cancels the request from another thread than the one that reads its tokens.
+    pub fn canceller(&self) -> Canceller {
+        Canceller { cancel: self.cancel.clone(), inbox: Arc::downgrade(&self.inbox) }
+    }
+
+    /// The next token, waiting for it no longer than `within`: [`Next::Pending`] when none came
+    /// in that time, and the generation goes on. An error is the request's, as the iterator
+    /// gives it; after it, and after the end, [`Next::Ended`].
+    pub fn next_within(&mut self, within: Duration) -> Result<Next> {
+        let start = Instant::now();
+        while !self.done {
+            let event = match self.events.recv_timeout(within.saturating_sub(start.elapsed())) {
+                Ok(event) => Some(event),
+                Err(RecvTimeoutError::Timeout) => return Ok(Next::Pending),
+                Err(RecvTimeoutError::Disconnected) => None,
+            };
+            match self.take(event) {
+                Some(Some(Ok(token))) => return Ok(Next::Token(token)),
+                Some(Some(Err(error))) => return Err(error),
+                Some(None) | None => {}
+            }
+        }
+        Ok(Next::Ended)
+    }
+
+    /// Takes in what the batcher sent, or with `None` that it sends nothing more; returns what
+    /// the iterator gives for it, when it gives something.
+    fn take(&mut self, event: Option<Event>) -> Option<Option<Result<u32>>> {
+        match event {
+            Some(Event::Admitted { cached }) => {
+                self.cached = Some(cached);
+                None
+            }
+            Some(Event::Token(token)) => Some(Some(Ok(token))),
+            Some(Event::End(finish)) => {
+                self.finish = Some(finish);
+                self.done = true;
+                Some(None)
+            }
+            Some(Event::Failed(error)) => {
+                self.done = true;
+                Some(Some(Err(error)))
+            }
+            None => {
+                self.done = true;
+                if self.cancel.load(Ordering::SeqCst) {
+                    // let go of because it was cancelled
+                    self.finish = Some(Finish::Cancelled);
+                    return Some(None);
+                }
+                // the batcher's task has ended, and what it ended with follows at once
+                let error = self.inbox.stopped(Duration::from_secs(1));
+                Some(Some(Err(error.unwrap_or_else(|| Error::new("the batcher ended before the request did")))))
+            }
+        }
+    }
 }
 
 impl Iterator for Generation {
@@ -628,23 +785,9 @@ impl Iterator for Generation {
     /// The next token, waiting for it. `None` once the generation has ended.
     fn next(&mut self) -> Option<Result<u32>> {
         while !self.done {
-            match self.events.recv() {
-                Ok(Event::Admitted { cached }) => self.cached = Some(cached),
-                Ok(Event::Token(token)) => return Some(Ok(token)),
-                Ok(Event::End(finish)) => {
-                    self.finish = Some(finish);
-                    self.done = true;
-                }
-                Ok(Event::Failed(error)) => {
-                    self.done = true;
-                    return Some(Err(error));
-                }
-                Err(_) => {
-                    self.done = true;
-                    // the batcher's task has ended, and what it ended with follows at once
-                    let error = self.inbox.stopped(Duration::from_secs(1));
-                    return Some(Err(error.unwrap_or_else(|| Error::new("the batcher ended before the request did"))));
-                }
+            let event = self.events.recv().ok();
+            if let Some(item) = self.take(event) {
+                return item;
             }
         }
         None
@@ -751,6 +894,13 @@ pub struct BatchStats {
     pub cached_tokens: u64,
     /// Sequences put back in the waiting line to make room
     pub preempted: u64,
+    /// With a budget: cached blocks let go of for it, and the bytes let go of for it, those
+    /// blocks' and the snapshots': when another holder or the system's memory pressure asked,
+    /// when the budget's total was over its limit, and when the budget was short of what the
+    /// batcher's own pools or steps needed. Not what went for [`BatcherOptions::cache_limit`] or
+    /// [`BatcherOptions::snapshot_limit`], or was taken by a sequence that needed a block.
+    pub reclaimed_blocks: u64,
+    pub reclaimed_bytes: u64,
     /// Decoding steps built on the tokens of the step before while it was still running
     pub ahead: u64,
     /// Bytes of the pools
@@ -759,7 +909,8 @@ pub struct BatchStats {
     pub snapshots: usize,
     pub snapshot_bytes: usize,
     /// When the batcher measures its steps ([`BatcherOptions::fit_mlx_cache`], or
-    /// [`BatcherOptions::fit_steps`] with a budget), by MLX's peak, which it starts again at every
+    /// [`BatcherOptions::fit_steps`] or [`BatcherOptions::step_reserve`] with a budget), by MLX's
+    /// peak, which it starts again at every
     /// step ([`memory::reset_peak`]): the most memory a step took beyond what was active when it
     /// started or when it ended, whichever was more (so that a pool grown by the step, or the
     /// snapshots it keeps, do not count); that per prompt token of the step that read the most prompt
@@ -784,6 +935,10 @@ pub struct BatchStats {
     pub mlx_cache_limit: usize,
     /// Steps whose prompt tokens were cut to what the budget had left ([`BatcherOptions::fit_steps`])
     pub fitted: u64,
+    /// With [`BatcherOptions::step_reserve`]: the bytes counted to the budget for the step being
+    /// run, or run last; and the most a step has taken beyond what was counted for it
+    pub step_reserved: usize,
+    pub step_reserve_short: usize,
     /// With a disk tier ([`BatcherOptions::disk`]): blocks and snapshots sent to it; those let go
     /// of unwritten because [`BatcherOptions::spill_limit`] was reached; blocks read back from it
     /// into the pools; and the bytes on their way to it now
@@ -1144,6 +1299,16 @@ struct Engine {
     budget: Option<MemoryBudget>,
     fit_mlx_cache: bool,
     fit_steps: bool,
+    /// [`BatcherOptions::step_reserve`], with a budget
+    step_reserve: Option<usize>,
+    /// Bytes counted to the budget for the step being run, or run last
+    reserved: usize,
+    /// What steps that read prompts, and steps that only decode, were measured to take
+    prompt_needs: Needs,
+    decode_needs: Needs,
+    /// The tokens of the step being run (of its prompts, when it reads some) and the length of
+    /// its longest sequence, for its measurement
+    step_shape: (usize, usize),
     /// Prompt tokens of the step being run, for its measurement, and the most of a measured step
     prompt_tokens: usize,
     prompt_tokens_measured: usize,
@@ -1189,6 +1354,89 @@ impl Clock {
             Some(clock) => clock(),
             None => self.start.elapsed(),
         }
+    }
+}
+
+/// The fewest prompt tokens a step is cut to for the budget ([`BatcherOptions::fit_steps`]).
+const LEAST_STEP: usize = 16;
+
+/// What steps were measured to take ([`BatcherOptions::step_reserve`]), by the length of the
+/// longest sequence in them: for each power of two that length lies under, the measured step of
+/// the fewest tokens and that of the most, each with the most bytes a step of as many took.
+#[derive(Default)]
+struct Needs {
+    by_context: Vec<Option<[Measured; 2]>>,
+}
+
+/// One measured step: its tokens, the bytes it took, and the length of its longest sequence.
+#[derive(Clone, Copy)]
+struct Measured {
+    tokens: usize,
+    bytes: usize,
+    context: usize,
+}
+
+impl Measured {
+    /// What the step would have taken at a context of `context`: in proportion to the context
+    /// where that is longer, since attention over a longer context takes more, and no more than
+    /// twice what it took, since not all a step takes grows with the context.
+    fn at(&self, context: usize) -> usize {
+        let longer = context.clamp(self.context, 2 * self.context);
+        (self.bytes as u128 * longer as u128 / self.context.max(1) as u128) as usize
+    }
+}
+
+impl Needs {
+    /// The power of two `context` lies under.
+    fn place(context: usize) -> usize {
+        (usize::BITS - context.leading_zeros()) as usize
+    }
+
+    fn measured(&mut self, tokens: usize, context: usize, bytes: usize) {
+        if tokens == 0 {
+            return;
+        }
+        let place = Needs::place(context);
+        if self.by_context.len() <= place {
+            self.by_context.resize(place + 1, None);
+        }
+        let step = Measured { tokens, bytes, context };
+        match &mut self.by_context[place] {
+            Some(ends) => {
+                for (end, beyond) in ends.iter_mut().zip([std::cmp::Ordering::Less, std::cmp::Ordering::Greater]) {
+                    let order = tokens.cmp(&end.tokens);
+                    if order == beyond || (order.is_eq() && bytes >= end.bytes) {
+                        *end = step;
+                    }
+                }
+            }
+            none => *none = Some([step; 2]),
+        }
+    }
+
+    /// What a step of `tokens` whose longest sequence is `context` long is taken to need: by the
+    /// steps measured at that context, or failing them at the nearest shorter one, or failing
+    /// that at the nearest longer one; each as it would have been at this context
+    /// ([`Measured::at`]); evenly between the step of the fewest tokens and that of the most, in
+    /// proportion to the tokens beyond them. `None` when no step was measured.
+    fn expect(&self, tokens: usize, context: usize) -> Option<usize> {
+        let place = Needs::place(context).min(self.by_context.len().saturating_sub(1));
+        let shorter = self.by_context.iter().take(place + 1).rev().flatten().next();
+        let [fewest, most] = *shorter.or_else(|| self.by_context.iter().skip(place + 1).flatten().next())?;
+        let scaled = |of: Measured| (of.at(context) as u128 * tokens as u128 / of.tokens.max(1) as u128) as usize;
+        let (low, high) = (fewest.at(context), most.at(context));
+        let whole = (most.tokens - fewest.tokens) as u128;
+        Some(if tokens >= most.tokens {
+            scaled(most)
+        } else if tokens >= fewest.tokens {
+            let along = (tokens - fewest.tokens) as u128;
+            match high >= low {
+                true => low + ((high - low) as u128 * along / whole) as usize,
+                false => low - ((low - high) as u128 * along / whole) as usize,
+            }
+        } else {
+            scaled(fewest)
+        })
     }
 }
 
@@ -1262,6 +1510,8 @@ enum Growth {
     Grown,
     /// Not under the budget now: woken when memory comes back
     Refused(Wait),
+    /// Not under the budget whoever gives memory back ([`Grant::Refused`])
+    NoRoom,
     /// They are as large as they may be
     Full,
 }
@@ -1505,7 +1755,8 @@ impl Engine {
             Some(budget) => {
                 let weights = budget.account("weights");
                 weights.set(model.weight_bytes());
-                (Some(budget.account_with("kv cache", asked.clone())), Some(weights))
+                let account = budget.account_with("kv cache", asked.clone()).with_order(options.reclaim_order);
+                (Some(account), Some(weights))
             }
             None => (None, None),
         };
@@ -1579,6 +1830,11 @@ impl Engine {
             budget: options.budget.clone(),
             fit_mlx_cache: options.fit_mlx_cache,
             fit_steps: options.fit_steps,
+            step_reserve: options.step_reserve.filter(|_| options.budget.is_some()),
+            reserved: 0,
+            prompt_needs: Needs::default(),
+            decode_needs: Needs::default(),
+            step_shape: (0, 0),
             prompt_tokens: 0,
             prompt_tokens_measured: 0,
             mlx_cache_limit: 0,
@@ -1600,7 +1856,7 @@ impl Engine {
     /// A step, measured when the batcher measures its steps: what it took beyond what was active
     /// when it started, by MLX's peak, which is started again for it.
     fn step<M: BatchModel>(&mut self, model: &M, cx: &mut Cx<'_>, inbox: &Inbox) -> Result<Step<()>> {
-        let measure = self.fit_mlx_cache || (self.fit_steps && self.budget.is_some());
+        let measure = self.fit_mlx_cache || ((self.fit_steps || self.step_reserve.is_some()) && self.budget.is_some());
         if !measure {
             return self.step_inner(model, cx, inbox);
         }
@@ -1630,6 +1886,14 @@ impl Engine {
             return out;
         };
         self.stats.step_bytes = self.stats.step_bytes.max(need);
+        if self.step_reserve.is_some() {
+            let (tokens, context) = self.step_shape;
+            match kind {
+                StepKind::Prompt | StepKind::Lone => self.prompt_needs.measured(tokens, context, need),
+                StepKind::Decode | StepKind::Checked => self.decode_needs.measured(tokens, context, need),
+            }
+            self.stats.step_reserve_short = self.stats.step_reserve_short.max(need.saturating_sub(self.reserved));
+        }
         let by_kind = match kind {
             StepKind::Decode => &mut self.stats.decode_step_bytes,
             StepKind::Checked => &mut self.stats.checked_step_bytes,
@@ -1698,6 +1962,10 @@ impl Engine {
         if let Some(mut ahead) = self.ahead.take() {
             self.take_deferred(&mut ahead)?;
             let rows = Some(ahead.ids.len());
+            if self.step_reserve.is_some() {
+                let longest = self.running.iter().filter(|s| ahead.ids.contains(&s.id)).map(|s| s.cached + 1).max();
+                self.count_decode((ahead.ids.len(), longest.unwrap_or(0)), false)?;
+            }
             // the next decoding step built on the tokens of the last, before they are read
             self.fit_cache(StepKind::Decode)?;
             if let Some(next) = self.step_ahead(model, cx, &ahead)? {
@@ -1728,6 +1996,8 @@ impl Engine {
             // a step that runs no model is not measured, even when it read the tokens of one sent
             // ahead
             self.step_kind = None;
+            // and nothing is counted for it: what the last step was counted goes back
+            self.reserved = 0;
             self.publish(inbox);
             if self.running.is_empty() && self.waiting.is_empty() && self.loading.is_empty() && handles == 0 {
                 // the cached blocks leave memory with the batcher: to the disk, if there is one
@@ -1763,6 +2033,9 @@ impl Engine {
             return Ok(Step::Wait(wait));
         }
         if self.can_go_ahead(&pieces) {
+            if self.step_reserve.is_some() {
+                self.count_decode(self.shape(&pieces), true)?;
+            }
             self.fit_cache(StepKind::Decode)?;
             match self.decode_ahead(model, cx, &pieces, None) {
                 Ok(ahead) => {
@@ -1789,6 +2062,11 @@ impl Engine {
         let rows = decoding.then(|| pieces.iter().map(|p| p.tokens).sum());
         // proposed tokens after a decoding sequence's token
         let checked = pieces.iter().any(|p| p.tokens > 1 && self.running[p.sequence].decoding());
+        match (self.step_reserve, self.prompt_tokens) {
+            (None, _) => {}
+            (Some(_), 0) => self.count_decode(self.shape(&pieces), true)?,
+            (Some(unmeasured), tokens) => self.count_prompt((tokens, self.shape(&pieces).1), unmeasured),
+        }
         self.fit_cache(match (self.prompt_tokens, self.lone_step, checked) {
             (0, _, false) => StepKind::Decode,
             (0, _, true) => StepKind::Checked,
@@ -1816,6 +2094,160 @@ impl Engine {
         self.stats.steps += 1;
         self.publish(inbox);
         Ok(Step::More)
+    }
+
+    /// The tokens of a step of `pieces` and the length its longest sequence has after it.
+    fn shape(&self, pieces: &[Piece]) -> (usize, usize) {
+        let longest = pieces.iter().map(|p| self.running[p.sequence].cached + p.tokens).max();
+        (pieces.iter().map(|p| p.tokens).sum(), longest.unwrap_or(0))
+    }
+
+    /// With [`BatcherOptions::step_reserve`], counts to the budget what a step that only decodes
+    /// is taken to need, of `shape` (its tokens, its longest sequence): nobody is asked for
+    /// anything, and the step runs whatever the budget has left. With `make_room`, the batcher
+    /// first lets go of its own cached blocks and snapshots as far as that puts the budget over
+    /// its limit: not while a step is still being computed, whose blocks must stay where they
+    /// are.
+    fn count_decode(&mut self, shape: (usize, usize), make_room: bool) -> Result<()> {
+        self.step_shape = shape;
+        self.count(self.decode_needs.expect(shape.0, shape.1).unwrap_or(0));
+        let over = self.account.as_ref().map_or(0, |a| a.excess());
+        if make_room && over > 0 && self.kept_bytes() > 0 {
+            self.give(over, Level::Cached)?;
+        }
+        Ok(())
+    }
+
+    /// With [`BatcherOptions::step_reserve`], counts to the budget what the step about to read
+    /// prompts is taken to need, of `shape` (its prompt tokens, its longest sequence), when
+    /// that is more than was granted for the step as it was planned ([`Engine::reserve_step`]).
+    fn count_prompt(&mut self, shape: (usize, usize), unmeasured: usize) {
+        self.step_shape = shape;
+        let need = self.prompt_needs.expect(shape.0, shape.1).unwrap_or(unmeasured);
+        self.count(need.max(self.reserved));
+    }
+
+    /// Sets what is counted to the budget for the step being run, and tells the budget.
+    fn count(&mut self, bytes: usize) {
+        if bytes != self.reserved {
+            self.reserved = bytes;
+            if let Some(account) = &self.account {
+                account.set(self.held_bytes());
+            }
+        }
+    }
+
+    /// With [`BatcherOptions::step_reserve`], before a step that may read `tokens` prompt
+    /// tokens: has the budget count what such a step is taken to need, in place of what was
+    /// counted for the last step, with room left for the blocks the step's prompts take and the
+    /// snapshots of state it keeps. Returns
+    /// how many prompt tokens the step reads: fewer when only a smaller step fits
+    /// ([`BatcherOptions::fit_steps`]), none when the prompts wait for memory or nobody could
+    /// make the room; and the index of a running sequence that was taken out to make room
+    /// (preempted, or failed), if one was.
+    fn reserve_step(&mut self, tokens: usize) -> Result<(usize, Option<usize>)> {
+        let (Some(unmeasured), true) = (self.step_reserve, self.account.is_some()) else {
+            return Ok((tokens, None));
+        };
+        let readers = self.running.iter().filter(|s| !s.decoding()).count();
+        // the longest a prompt can be after the step
+        let reading = self.running.iter().filter(|s| !s.decoding());
+        let context = reading.map(|s| s.cached + (s.tokens.len() - s.cached).min(tokens)).max().unwrap_or(0);
+        let (size, per_block) = (self.block_size as usize, self.cache.bytes_per_block());
+        let need = |engine: &Engine, tokens: usize| engine.prompt_needs.expect(tokens, context).unwrap_or(unmeasured);
+        // the snapshots of state the step keeps, which are made without asking the budget: one at
+        // the end of each prompt's piece, and those inside the pieces
+        let per_snapshot = match self.has_state && self.most_snapshots() > 0 {
+            true => self.cache.bytes_per_slot(),
+            false => 0,
+        };
+        let every = self.snapshot_every.map(|every| every as usize * size);
+        let snapshots = move |tokens: usize| every.map_or(0, |every| tokens / every) + readers;
+        // with the blocks the pools grow by for it: a prompt's piece may end a block and start one
+        let all = |engine: &Engine, tokens: usize| {
+            let blocks = (tokens.div_ceil(size) + readers).saturating_sub(engine.cache.available());
+            need(engine, tokens) + blocks * per_block + snapshots(tokens) * per_snapshot
+        };
+        // what the budget has left, with what is counted for the last step given back
+        let left = |engine: &Engine| {
+            let account = engine.account.as_ref();
+            account.map_or(0, |a| (a.left() + engine.reserved).saturating_sub(a.excess()))
+        };
+        // and what it would have with all the other holders can give back up to a level
+        let room = |engine: &Engine, level: Level| {
+            let account = engine.account.as_ref();
+            account.map_or(0, |a| (a.room_up_to(level) + engine.reserved).saturating_sub(a.held()))
+        };
+        let mut tokens = tokens;
+        let short = all(self, tokens).saturating_sub(left(self));
+        if short > 0 {
+            // what only the batcher could give back goes first: its cached blocks and snapshots
+            self.give(short, Level::Cached)?;
+        }
+        if all(self, tokens) <= left(self) {
+            self.count(need(self, tokens));
+            return Ok((tokens, None));
+        }
+        // then the other holders' cached memory, before the step is made smaller; and for the
+        // smallest step, whatever anyone can give back
+        let mut level = Level::Disk;
+        let with_caches = room(self, level);
+        if all(self, tokens) > with_caches {
+            if self.fit_steps && tokens > LEAST_STEP {
+                let (mut fits, mut over) = (LEAST_STEP, tokens);
+                while fits + 1 < over {
+                    let middle = fits + (over - fits) / 2;
+                    match all(self, middle) <= with_caches {
+                        true => fits = middle,
+                        false => over = middle,
+                    }
+                }
+                tokens = fits;
+                self.stats.fitted += 1;
+                if all(self, tokens) <= left(self) {
+                    self.count(need(self, tokens));
+                    return Ok((tokens, None));
+                }
+            }
+            if all(self, tokens) > with_caches {
+                level = Level::Preempt;
+            }
+        }
+        if all(self, tokens) <= room(self, level) {
+            let more = all(self, tokens).saturating_sub(self.reserved);
+            match self.account.as_ref().map(|a| a.request(more, level)) {
+                None | Some(Grant::Granted) => {
+                    // the room was made between the look and the request: the blocks' part of it
+                    // is asked for again as they are taken
+                    self.reserved += more;
+                    self.count(need(self, tokens));
+                    return Ok((tokens, None));
+                }
+                Some(Grant::Wait(wait)) => {
+                    self.memory_wait = Some(wait);
+                    return Ok((0, None));
+                }
+                Some(Grant::Refused) => {}
+            }
+        }
+        // nobody could make the room. What is on its way to the disk, or held for a prefix being
+        // read from it, comes back
+        if self.spilling_bytes() > 0 || !self.loading.is_empty() {
+            return Ok((0, None));
+        }
+        // the least urgent, latest: last in the running order
+        let victim = (0..self.running.len()).max_by_key(|&i| (self.running[i].priority.line(), self.running[i].id));
+        let Some(victim) = victim else { return Ok((0, None)) };
+        if self.running[victim].decoding() {
+            self.preempt(victim);
+        } else if self.running.iter().any(|s| s.decoding()) {
+            // the prompts wait for the decoding sequences before them to end
+            return Ok((0, None));
+        } else {
+            // nothing but prompts, and not even the smallest step of one fits
+            self.fail_for_room(victim);
+        }
+        Ok((0, Some(victim)))
     }
 
     /// Takes the requests that came in; returns the number of handles alive.
@@ -2479,7 +2911,10 @@ impl Engine {
     /// Makes the pools larger for `missing` more blocks: by a quarter, in multiples of 16 (a pool
     /// about a quarter larger than the most blocks held at once at most, where doubling left it up
     /// to twice as large), or by what is missing alone when the budget has no room for a quarter;
-    /// the other holders of the budget are asked for memory up to `level`.
+    /// the other holders of the budget are asked for memory up to `level`. Asked to preempt for
+    /// it, the batcher first lets go of what only it could give back, as far as the budget is
+    /// short: the snapshots it keeps for later requests (the cached blocks, an allocation has
+    /// taken before the pools grow).
     fn grow(&mut self, missing: u32, level: Level) -> Result<Growth> {
         let capacity = self.cache.capacity();
         if capacity >= self.max_blocks {
@@ -2495,13 +2930,39 @@ impl Engine {
             }
         }
         let more = (grown - capacity) as usize * per_block;
+        if level >= Level::Preempt {
+            let short = self.account.as_ref().map_or(0, |a| a.short_of(more));
+            self.drop_snapshots(short)?;
+        }
         match self.account.as_ref().map(|a| a.request(more, level)) {
             None | Some(Grant::Granted) => {
                 self.cache.grow(grown)?;
                 Ok(Growth::Grown)
             }
             Some(Grant::Wait(wait)) => Ok(Growth::Refused(wait)),
+            Some(Grant::Refused) => Ok(Growth::NoRoom),
         }
+    }
+
+    /// Lets go of the snapshots made or used least recently, about `bytes` of them, whether their
+    /// blocks are cached or held (to the disk tier, if there is one), and tells the budget.
+    fn drop_snapshots(&mut self, bytes: usize) -> Result<()> {
+        let mut freed = 0;
+        let mut states: Vec<(BlockName, Vec<Array>)> = Vec::new();
+        while freed < bytes {
+            let Some((name, snapshot)) = self.drop_oldest_snapshot() else { break };
+            freed += bytes_of(&snapshot);
+            states.push((name, snapshot));
+        }
+        if states.is_empty() {
+            return Ok(());
+        }
+        self.stats.reclaimed_bytes += freed as u64;
+        self.spill_evicted(Vec::new(), &states)?;
+        if let Some(account) = &self.account {
+            account.set(self.held_bytes());
+        }
+        Ok(())
     }
 
     /// Puts what was read from the disk into the blocks held for it, names them, keeps the
@@ -2891,10 +3352,10 @@ impl Engine {
         let mut budget = size.saturating_sub(decoding);
         // no more prompt tokens than the memory left under the budget holds, at what prompt steps
         // have needed per token
-        if let (true, Some(memory)) = (self.fit_steps, &self.budget) {
+        if let (true, None, Some(memory)) = (self.fit_steps, self.step_reserve, &self.budget) {
             let room = memory.limit().saturating_sub(memory.held());
             if let Some(fits) = room.checked_div(self.stats.prompt_token_bytes) {
-                let fits = fits.max(16);
+                let fits = fits.max(LEAST_STEP);
                 if fits < budget && self.running.iter().any(|s| !s.decoding()) {
                     budget = fits;
                     self.stats.fitted += 1;
@@ -2903,6 +3364,21 @@ impl Engine {
         }
         if decoding == 0 {
             budget = budget.max(1);
+        }
+        // the step's own memory, counted to the budget before any prompt is read
+        let reads = |s: &Sequence| !s.decoding() && only.is_none_or(|id| id == s.id);
+        if self.step_reserve.is_some() && budget > 0 && self.running.iter().any(reads) {
+            let (tokens, gone) = self.reserve_step(budget)?;
+            budget = tokens;
+            if let Some(index) = gone {
+                pieces.retain(|p| p.sequence != index);
+                // indices after the removed one moved down
+                for piece in &mut pieces {
+                    if piece.sequence > index {
+                        piece.sequence -= 1;
+                    }
+                }
+            }
         }
         // Prompts by priority; within one, the shortest remainder first, so that a short prompt is
         // not held behind a long one of the same priority; but a prompt passed over `MAX_YIELDS`
@@ -3059,7 +3535,15 @@ impl Engine {
         let needed = (self.running[index].cached + tokens).div_ceil(size);
         // what the budget can never hold, whoever gives memory back, fails before any of it is read
         let whole = self.running[index].tokens.len().div_ceil(size).max(needed);
-        if self.account.as_ref().is_some_and(|a| whole * self.cache.bytes_per_block() > a.room()) {
+        // with the steps counted, a prompt's blocks and the smallest step that reads its end
+        let step = match (self.step_reserve, self.running[index].decoding()) {
+            (Some(unmeasured), false) => {
+                let length = self.running[index].tokens.len();
+                self.prompt_needs.expect(LEAST_STEP.min(length), length).unwrap_or(unmeasured)
+            }
+            _ => 0,
+        };
+        if self.account.as_ref().is_some_and(|a| whole * self.cache.bytes_per_block() + step > a.room()) {
             self.fail_for_room(index);
             return Ok(Reserved::Preempted(index));
         }
@@ -3069,7 +3553,7 @@ impl Engine {
                 self.running[index].table.push(block);
                 continue;
             }
-            let mut refused = false;
+            let (mut refused, mut never) = (false, false);
             let missing = (needed - self.running[index].table.len()) as u32;
             match self.grow(missing, Level::Preempt)? {
                 Growth::Grown => continue,
@@ -3077,6 +3561,7 @@ impl Engine {
                     self.memory_wait = Some(wait);
                     refused = true;
                 }
+                Growth::NoRoom => never = true,
                 Growth::Full => {}
             }
             // the least urgent, latest: last in the running order
@@ -3087,10 +3572,13 @@ impl Engine {
                     return Ok(Reserved::Preempted(victim));
                 }
                 _ => {
-                    // blocks held for a prefix being read from the disk come back when it is in;
-                    // refused by the budget, it waits for the others to give memory back
-                    if self.running.len() == 1 && self.loading.is_empty() && !refused {
-                        // alone and still too long: it can never run
+                    // blocks held for a prefix being read from the disk come back when it is in,
+                    // and what is on its way to the disk is held until it is written; refused by
+                    // the budget, it waits for the others to give memory back
+                    let coming = !self.loading.is_empty() || (never && self.spilling_bytes() > 0);
+                    if self.running.len() == 1 && !coming && !refused {
+                        // alone and still too long, or with nobody left to give memory back, the
+                        // batcher's own snapshots gone: it can never run
                         self.fail_for_room(index);
                         return Ok(Reserved::Preempted(index));
                     }
@@ -3969,6 +4457,7 @@ impl Engine {
             account.set(self.held_bytes());
             // what is on its way to the disk goes without anything more being given back
             let mut over = account.excess().saturating_sub(self.spilling_bytes());
+            let (blocks_before, states_before) = (blocks.len(), states.len());
             // only the snapshots free memory at once; the blocks stay in the pools until they shrink
             while over > 0 {
                 match self.cache.evict(1).pop() {
@@ -3989,6 +4478,10 @@ impl Engine {
                 }
             }
             self.snapshots_checked = self.cache.forgotten();
+            let (gone, dropped) = (blocks.len() - blocks_before, &states[states_before..]);
+            self.stats.reclaimed_blocks += gone as u64;
+            let given = gone * per_block + dropped.iter().map(|(_, state)| bytes_of(state)).sum::<usize>();
+            self.stats.reclaimed_bytes += given as u64;
         }
         self.spill_evicted(blocks, &states)
     }
@@ -4016,10 +4509,11 @@ impl Engine {
         self.snapshots.remove(&oldest).map(|snapshot| (oldest, snapshot))
     }
 
-    /// Bytes the batcher holds on purpose: the pools, the snapshots, and what is on its way to
-    /// the disk tier.
+    /// Bytes the batcher holds on purpose: the pools, the snapshots, what is on its way to the
+    /// disk tier, and what is counted for the step being run ([`BatcherOptions::step_reserve`]).
     fn held_bytes(&self) -> usize {
-        self.cache.bytes() + self.snapshots.values().map(|s| bytes_of(s)).sum::<usize>() + self.spilling_bytes()
+        let snapshots: usize = self.snapshots.values().map(|s| bytes_of(s)).sum();
+        self.cache.bytes() + snapshots + self.spilling_bytes() + self.reserved
     }
 
     /// Gives back what the budget asked for: cached blocks and their snapshots first, then, if
@@ -4028,6 +4522,11 @@ impl Engine {
     fn give_back(&mut self) -> Result<()> {
         let asked = self.asked.request.lock().unwrap_or_else(PoisonError::into_inner).take();
         let Some((bytes, level)) = asked else { return Ok(()) };
+        self.give(bytes, level)
+    }
+
+    /// Lets go of about `bytes`, up to `level`, as [`Engine::give_back`] does for the budget.
+    fn give(&mut self, bytes: usize, level: Level) -> Result<()> {
         let per_block = self.cache.bytes_per_block().max(1);
         let mut freed = 0;
         // what leaves memory here, for the disk tier
@@ -4068,11 +4567,23 @@ impl Engine {
                     }
                 }
             }
+            if self.running.is_empty() {
+                // no step to run: what was counted for one goes back too
+                self.reserved = 0;
+            }
         }
+        self.stats.reclaimed_blocks += blocks.len() as u64;
+        let given = blocks.len() * per_block + states.iter().map(|(_, state)| bytes_of(state)).sum::<usize>();
+        self.stats.reclaimed_bytes += given as u64;
         // gathered out of the pools before they shrink
         self.spill_evicted(blocks, &states)?;
         let floor = (self.cache.used() as u32).max(1);
-        self.compact(floor)
+        self.compact(floor)?;
+        // told also when the pools stay as they are and only snapshots went
+        if let Some(account) = &self.account {
+            account.set(self.held_bytes());
+        }
+        Ok(())
     }
 
     /// Shrinks the pools to `blocks`, rounded up to a multiple of 16, and moves the sequences'
@@ -4106,8 +4617,10 @@ impl Engine {
             let per_block = self.cache.bytes_per_block();
             let snapshots: usize = self.snapshots.values().map(|s| bytes_of(s)).sum();
             self.asked.cached.store(self.cache.cached() * per_block + snapshots, Ordering::SeqCst);
-            self.asked.running.store(self.cache.held() * per_block, Ordering::SeqCst);
+            // what is counted for a step goes back with the running work
+            self.asked.running.store(self.cache.held() * per_block + self.reserved, Ordering::SeqCst);
         }
+        self.stats.step_reserved = self.reserved;
         self.stats.running = self.running.len();
         self.stats.waiting = self.waiting.len();
         self.stats.blocks = self.cache.capacity();
@@ -4137,4 +4650,41 @@ enum Reserved {
     No,
     /// The running sequence of this index was taken out (preempted, or failed)
     Preempted(usize),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_step_is_taken_to_need_what_steps_like_it_took() {
+        let mut needs = Needs::default();
+        assert_eq!(needs.expect(64, 1000), None);
+        // at a context of 512 to 1023 positions: steps of 64 and of 256 tokens
+        needs.measured(64, 1000, 100);
+        needs.measured(256, 1000, 400);
+        needs.measured(256, 1000, 420);
+        needs.measured(256, 900, 410);
+        needs.measured(128, 800, 9999);
+        // evenly between the two, in proportion beyond them
+        assert_eq!(needs.expect(64, 1000), Some(100));
+        assert_eq!(needs.expect(256, 512), Some(420));
+        assert_eq!(needs.expect(160, 600), Some(260));
+        assert_eq!(needs.expect(512, 600), Some(840));
+        assert_eq!(needs.expect(16, 600), Some(25));
+        // a longer context with nothing measured: as at the nearest shorter one, more in
+        // proportion to the context, up to twice; a shorter one, as at the nearest longer
+        assert_eq!(needs.expect(256, 1500), Some(630));
+        assert_eq!(needs.expect(256, 5000), Some(840));
+        assert_eq!(needs.expect(256, 10), Some(420));
+        needs.measured(256, 5000, 900);
+        assert_eq!(needs.expect(256, 4096), Some(900));
+        assert_eq!(needs.expect(256, 6000), Some(1080));
+        assert_eq!(needs.expect(256, 3000), Some(840));
+        assert_eq!(needs.expect(256, 100_000), Some(1800));
+        // a smaller step that takes more than a larger one: still between the two
+        needs.measured(32, 5000, 1000);
+        assert_eq!(needs.expect(144, 5000), Some(950));
+        assert_eq!(needs.expect(16, 5000), Some(500));
+    }
 }

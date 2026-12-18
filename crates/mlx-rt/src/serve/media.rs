@@ -19,7 +19,8 @@ const ENTRIES: usize = 64;
 /// with a cache a turn costs it only for the images that are new.
 ///
 /// With [`MediaCache::with_budget`] the cache is a holder of a [`MemoryBudget`]: what it keeps is
-/// counted, and given back at [`Level::Cached`] when another holder needs the room. An
+/// counted, and given back at [`Level::Cached`] when another holder needs the room, before or
+/// after the other holders' cached memory as [`MediaCache::with_order`] says. An
 /// [`Owned`](crate::Owned) value's memory is freed on its worker, before that worker's next step.
 pub struct MediaCache<K, V> {
     shared: Arc<Shared<K, V>>,
@@ -43,6 +44,7 @@ struct Kept<K, V> {
     entries: HashMap<K, Entry<V>>,
     hits: u64,
     misses: u64,
+    reclaimed: u64,
     account: Option<Account>,
 }
 
@@ -61,6 +63,9 @@ pub struct MediaCacheStats {
     pub hits: u64,
     /// And those that did not
     pub misses: u64,
+    /// Bytes given back because the budget asked for them ([`MediaCache::with_budget`]): not
+    /// those dropped for the cache's own limits, replaced, or cleared
+    pub reclaimed_bytes: u64,
 }
 
 impl<K: Hash + Eq + Clone, V> Kept<K, V> {
@@ -96,6 +101,7 @@ impl<K: Hash + Eq + Clone, V: Clone> MediaCache<K, V> {
             entries: HashMap::new(),
             hits: 0,
             misses: 0,
+            reclaimed: 0,
             account: None,
         };
         MediaCache { shared: Arc::new(Shared { kept: Mutex::new(kept) }) }
@@ -176,7 +182,13 @@ impl<K: Hash + Eq + Clone, V: Clone> MediaCache<K, V> {
 
     pub fn stats(&self) -> MediaCacheStats {
         let kept = self.shared.lock();
-        MediaCacheStats { entries: kept.entries.len(), bytes: kept.bytes, hits: kept.hits, misses: kept.misses }
+        MediaCacheStats {
+            entries: kept.entries.len(),
+            bytes: kept.bytes,
+            hits: kept.hits,
+            misses: kept.misses,
+            reclaimed_bytes: kept.reclaimed,
+        }
     }
 }
 
@@ -188,6 +200,16 @@ impl<K: Hash + Eq + Clone + Send + 'static, V: Clone + Send + 'static> MediaCach
         let mut kept = self.shared.lock();
         account.set(kept.bytes);
         kept.account = Some(account);
+        drop(kept);
+        self
+    }
+
+    /// With a budget: the cache is asked to give memory back in the order `order` among the
+    /// budget's holders of cached memory, the lowest first ([`Account::with_order`]); 0 unless
+    /// set. After [`MediaCache::with_budget`].
+    pub fn with_order(self, order: u8) -> MediaCache<K, V> {
+        let mut kept = self.shared.lock();
+        kept.account = kept.account.take().map(|account| account.with_order(order));
         drop(kept);
         self
     }
@@ -211,7 +233,10 @@ impl<K: Hash + Eq + Clone + Send, V: Send> Reclaim for Shared<K, V> {
             let target = kept.bytes.saturating_sub(bytes);
             while kept.bytes > target {
                 match kept.take_oldest() {
-                    Some(old) => gone.push(old),
+                    Some(old) => {
+                        kept.reclaimed += old.bytes as u64;
+                        gone.push(old);
+                    }
                     None => break,
                 }
             }
@@ -227,7 +252,7 @@ mod tests {
     use crate::serve::Grant;
 
     fn stats(entries: usize, bytes: usize, hits: u64, misses: u64) -> MediaCacheStats {
-        MediaCacheStats { entries, bytes, hits, misses }
+        MediaCacheStats { entries, bytes, hits, misses, reclaimed_bytes: 0 }
     }
 
     #[test]
@@ -286,9 +311,27 @@ mod tests {
         // 300 more than fit: the two least recently used go
         assert!(matches!(other.request(700, Level::Cached), Grant::Wait(_)));
         assert_eq!((cache.stats().entries, cache.stats().bytes, budget.held()), (1, 200, 200));
+        assert_eq!(cache.stats().reclaimed_bytes, 400);
         assert_eq!(cache.get(&1), Some('a'));
         assert!(matches!(other.request(700, Level::Cached), Grant::Granted));
+        // what is dropped for the cache's own limit, or cleared, is not counted as given back
+        cache.insert(4, 'd', 500);
         cache.clear();
         assert_eq!(budget.held(), 700);
+        assert_eq!(cache.stats().reclaimed_bytes, 400);
+    }
+
+    #[test]
+    fn the_cache_gives_back_in_its_order_among_the_holders() {
+        let budget = MemoryBudget::new(1000);
+        let first = MediaCache::new(400).with_budget(&budget, "images").with_order(1);
+        let second = MediaCache::new(400).with_budget(&budget, "sounds");
+        first.insert(1, 'a', 400);
+        second.insert(1, 'b', 400);
+        let other = budget.account("other");
+        // 200 more than fit: the cache of the lower order gives them, whichever was opened first
+        assert!(matches!(other.request(400, Level::Cached), Grant::Wait(_)));
+        assert_eq!((first.stats().bytes, second.stats().bytes), (400, 0));
+        assert_eq!((first.stats().reclaimed_bytes, second.stats().reclaimed_bytes), (0, 400));
     }
 }

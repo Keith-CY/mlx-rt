@@ -53,7 +53,9 @@ pub enum Pressure {
 /// Each part holds an [`Account`] and says what it holds; a part that wants more asks with
 /// [`Account::request`], which grants it at once if the total stays under the limit, and otherwise
 /// asks the other parts to give back what they can ([`Reclaim`]), cheapest first, and tells the
-/// asker to wait. The system's memory pressure ([`MemoryBudget::watch_system_pressure`]) lowers
+/// asker to wait, or refuses when all they could give back would not make the room. Among the
+/// parts that give back at one level, those of a lower order ([`Account::with_order`]) are asked
+/// first. The system's memory pressure ([`MemoryBudget::watch_system_pressure`]) lowers
 /// what is kept: on a warning, cached memory goes down to the low-water mark; on critical, the
 /// limit itself does.
 #[derive(Clone)]
@@ -81,12 +83,34 @@ struct State {
 struct Holder {
     name: String,
     held: usize,
+    /// Asked before the holders of a higher order at one level
+    order: u8,
     reclaim: Option<Arc<dyn Reclaim>>,
 }
 
 impl State {
     fn held(&self) -> usize {
         self.accounts.values().map(|a| a.held).sum()
+    }
+
+    /// What the accounts other than `except` would still hold once they had given back all they
+    /// can up to `up_to`.
+    fn kept_by_others(&self, except: u64, up_to: Level) -> usize {
+        self.accounts
+            .iter()
+            .filter(|(&id, _)| id != except)
+            .map(|(_, holder)| {
+                let back: usize = match &holder.reclaim {
+                    Some(reclaim) => [Level::Cached, Level::Disk, Level::Preempt]
+                        .into_iter()
+                        .filter(|&level| level <= up_to)
+                        .map(|level| reclaim.reclaimable(level))
+                        .sum(),
+                    None => 0,
+                };
+                holder.held.saturating_sub(back)
+            })
+            .sum()
     }
 }
 
@@ -118,6 +142,11 @@ pub enum Grant {
     /// Not now: the other holders were asked to give memory back, and `wait` is woken when one
     /// does (or the account's own [`MemoryBudget`] limit rises)
     Wait(Wait),
+    /// Not under this limit: with all the other holders could give back, up to the level asked
+    /// for, the bytes would still not fit under the limit the budget was given. Nobody was asked
+    /// for anything, and waiting is of no use: the asker lets go of memory of its own and asks
+    /// again, or goes without.
+    Refused,
 }
 
 impl MemoryBudget {
@@ -211,7 +240,7 @@ impl MemoryBudget {
         let mut state = self.inner.lock();
         let id = state.next;
         state.next += 1;
-        state.accounts.insert(id, Holder { name: name.to_string(), held: 0, reclaim });
+        state.accounts.insert(id, Holder { name: name.to_string(), held: 0, order: 0, reclaim });
         Account { budget: self.inner.clone(), id }
     }
 
@@ -255,15 +284,18 @@ impl MemoryBudget {
 }
 
 /// Who to ask for how much at which level, to get `bytes` back: cheapest level first, then
-/// across holders. `except` is the asker's own account.
+/// across holders, those of the lowest order first and of one order in the order their accounts
+/// were opened. `except` is the asker's own account.
 fn plan(state: &State, bytes: usize, except: Option<u64>, up_to: Level) -> Vec<(Arc<dyn Reclaim>, usize, Level)> {
     let mut asks = Vec::new();
     let mut left = bytes;
+    let mut holders: Vec<(&u64, &Holder)> = state.accounts.iter().collect();
+    holders.sort_by_key(|&(&id, holder)| (holder.order, id));
     for level in [Level::Cached, Level::Disk, Level::Preempt] {
         if left == 0 || level > up_to {
             break;
         }
-        for (&id, holder) in &state.accounts {
+        for &(&id, holder) in &holders {
             if Some(id) == except || left == 0 {
                 continue;
             }
@@ -292,6 +324,17 @@ impl std::fmt::Debug for Account {
 }
 
 impl Account {
+    /// The same account, asked to give memory back in the order `order` among the holders that
+    /// can give some back at one level: the lowest first, and those of one order in the order
+    /// their accounts were opened. 0 unless set. The levels come first: every holder's cached
+    /// memory is asked for before anything dearer of any holder.
+    pub fn with_order(self, order: u8) -> Account {
+        if let Some(holder) = self.budget.lock().accounts.get_mut(&self.id) {
+            holder.order = order;
+        }
+        self
+    }
+
     /// What the account holds.
     pub fn held(&self) -> usize {
         self.budget.lock().accounts.get(&self.id).map_or(0, |a| a.held)
@@ -317,7 +360,10 @@ impl Account {
 
     /// Asks for `bytes` more. Granted at once if the total stays under the limit; otherwise the
     /// other holders are asked for what is missing, the cheapest level first up to `up_to`, and the
-    /// asker waits for one of them to give memory back.
+    /// asker waits for one of them to give memory back. Refused, with nobody asked, when what the
+    /// account holds and `bytes` more would not fit under the limit the budget was given even
+    /// with all the others can give back up to `up_to` ([`Grant::Refused`]): what the asker could
+    /// let go of itself, it lets go of before it asks.
     pub fn request(&self, bytes: usize, up_to: Level) -> Grant {
         let (asks, wait) = {
             let mut state = self.budget.lock();
@@ -327,6 +373,10 @@ impl Account {
                     holder.held += bytes;
                 }
                 return Grant::Granted;
+            }
+            let own = state.accounts.get(&self.id).map_or(0, |a| a.held);
+            if state.kept_by_others(self.id, up_to) + own + bytes > state.configured {
+                return Grant::Refused;
             }
             let missing = held + bytes - state.limit;
             let asks = plan(&state, missing, Some(self.id), up_to);
@@ -348,8 +398,21 @@ impl Account {
 
     /// Whether `bytes` more would fit under the limit now, without asking anyone.
     pub fn fits(&self, bytes: usize) -> bool {
+        self.short_of(bytes) == 0
+    }
+
+    /// How many bytes more fit under the limit now, without asking anyone: 0 at the limit and
+    /// over it.
+    pub fn left(&self) -> usize {
         let state = self.budget.lock();
-        state.held() + bytes <= state.limit
+        state.limit.saturating_sub(state.held())
+    }
+
+    /// How many bytes would have to be given back for `bytes` more to fit under the limit now: 0
+    /// when they fit.
+    pub fn short_of(&self, bytes: usize) -> usize {
+        let state = self.budget.lock();
+        (state.held() + bytes).saturating_sub(state.limit)
     }
 
     /// The budget's limit now.
@@ -368,19 +431,18 @@ impl Account {
     }
 
     /// The most the account can ever hold under the limit the budget was given: the limit less
-    /// what the other accounts hold and cannot give back at any level.
+    /// what the other accounts hold and cannot give back at any level. What they hold as cached
+    /// memory, or could write to a disk, or hold for work that can be preempted, all counts as
+    /// room.
     pub fn room(&self) -> usize {
+        self.room_up_to(Level::Preempt)
+    }
+
+    /// [`Account::room`] with what the other accounts can give back up to `up_to` only: without
+    /// their running work, say, with [`Level::Disk`].
+    pub fn room_up_to(&self, up_to: Level) -> usize {
         let state = self.budget.lock();
-        let kept: usize = state
-            .accounts
-            .iter()
-            .filter(|(&id, _)| id != self.id)
-            .map(|(_, holder)| {
-                let back = holder.reclaim.as_ref().map_or(0, |r| r.reclaimable(Level::Preempt));
-                holder.held.saturating_sub(back)
-            })
-            .sum();
-        state.configured.saturating_sub(kept)
+        state.configured.saturating_sub(state.kept_by_others(self.id, up_to))
     }
 }
 
@@ -547,25 +609,39 @@ mod tests {
         let cache =
             Arc::new(Cache { cached: AtomicUsize::new(100), running: AtomicUsize::new(250), asked: Mutex::default() });
         let kv = budget.account_with("kv", cache.clone());
-        kv.set(350);
+        kv.set(450);
         let other = budget.account("other");
-        // the weights stay, and so do the 100 of the cache's 350 it cannot give back
+        // the weights stay, and so do the 100 of the cache's 450 it cannot give back at any level
         assert_eq!(other.room(), 500);
         assert_eq!(kv.room(), 600);
         cache.running.store(100, Ordering::SeqCst);
         assert_eq!(other.room(), 350);
         // lowered: the low-water mark keeps its share, and cached memory over the limit is asked for
-        budget.set_limit(500);
-        assert_eq!((budget.limit(), budget.low_water()), (500, 300));
-        assert_eq!(*cache.asked.lock().unwrap(), vec![(100, Level::Cached)]);
-        assert_eq!(kv.room(), 100);
-        let Grant::Wait(wait) = other.request(100, Level::Cached) else { panic!("granted above the limit") };
+        budget.set_limit(800);
+        assert_eq!((budget.limit(), budget.low_water()), (800, 480));
+        assert_eq!(*cache.asked.lock().unwrap(), vec![(50, Level::Cached)]);
+        assert_eq!(kv.room(), 400);
+        let Grant::Wait(wait) = other.request(50, Level::Cached) else { panic!("no wait for what can be had") };
         assert!(!wait.is_woken());
         // raised: whoever waits is woken and can ask again
         budget.set_limit(2000);
         assert!(wait.is_woken());
         assert_eq!((budget.limit(), budget.low_water()), (2000, 1200));
         assert!(matches!(other.request(100, Level::Cached), Grant::Granted));
+    }
+
+    #[test]
+    fn what_others_hold_as_cached_memory_is_room() {
+        // a holder with cached memory only, as a cache of media is: all of it can be had
+        let budget = MemoryBudget::new(1000);
+        let cache =
+            Arc::new(Cache { cached: AtomicUsize::new(600), running: AtomicUsize::new(0), asked: Mutex::default() });
+        let media = budget.account_with("media", cache.clone());
+        media.set(600);
+        let other = budget.account("other");
+        assert_eq!(other.room(), 1000);
+        let Grant::Wait(_) = other.request(900, Level::Cached) else { panic!("refused what the cache could give") };
+        assert_eq!(*cache.asked.lock().unwrap(), vec![(500, Level::Cached)]);
     }
 
     #[test]
@@ -590,10 +666,86 @@ mod tests {
         // up to the cached level only: nobody is asked to preempt
         cache.asked.lock().unwrap().clear();
         cache.cached.store(0, Ordering::SeqCst);
-        let Grant::Wait(_) = other.request(500, Level::Cached) else { panic!() };
+        assert!(matches!(other.request(500, Level::Cached), Grant::Refused));
         assert!(cache.asked.lock().unwrap().is_empty());
         drop(kv);
         assert_eq!(budget.held(), 750);
+    }
+
+    #[test]
+    fn what_nobody_could_make_room_for_is_refused() {
+        let budget = MemoryBudget::new(1000);
+        let weights = budget.account("weights");
+        weights.set(400);
+        let cache =
+            Arc::new(Cache { cached: AtomicUsize::new(200), running: AtomicUsize::new(100), asked: Mutex::default() });
+        let kv = budget.account_with("kv", cache.clone());
+        kv.set(400);
+        let other = budget.account("other");
+        other.set(200);
+        // 100 of the cache's 400 stay whatever is asked: 300 more fit once it gave the rest back
+        assert_eq!(other.short_of(300), 300);
+        assert!(matches!(other.request(300, Level::Preempt), Grant::Wait(_)));
+        assert_eq!(*cache.asked.lock().unwrap(), vec![(200, Level::Cached), (100, Level::Preempt)]);
+        // one byte more never does, and without preempting 201 do not: nobody is asked
+        cache.asked.lock().unwrap().clear();
+        assert!(matches!(other.request(301, Level::Preempt), Grant::Refused));
+        assert!(matches!(other.request(201, Level::Cached), Grant::Refused));
+        assert!(cache.asked.lock().unwrap().is_empty());
+        // under critical pressure the limit is lower for a time: a wait, not a refusal
+        cache.cached.store(0, Ordering::SeqCst);
+        cache.running.store(0, Ordering::SeqCst);
+        kv.set(100);
+        let budget = budget.with_low_water(600);
+        budget.set_pressure(Pressure::Critical);
+        let Grant::Wait(wait) = other.request(200, Level::Preempt) else { panic!("refused what fits again later") };
+        budget.set_pressure(Pressure::Normal);
+        assert!(wait.is_woken());
+        assert!(matches!(other.request(200, Level::Preempt), Grant::Granted));
+    }
+
+    #[test]
+    fn holders_of_a_lower_order_are_asked_first_at_each_level() {
+        let cache = |cached, running| {
+            Arc::new(Cache {
+                cached: AtomicUsize::new(cached),
+                running: AtomicUsize::new(running),
+                asked: Mutex::default(),
+            })
+        };
+        let budget = MemoryBudget::new(1000);
+        let (first, second, third) = (cache(100, 300), cache(100, 0), cache(100, 0));
+        // opened in another order than they are asked in
+        let c = budget.account_with("third", third.clone()).with_order(2);
+        let a = budget.account_with("first", first.clone());
+        let b = budget.account_with("second", second.clone()).with_order(1);
+        a.set(400);
+        b.set(300);
+        c.set(300);
+        let other = budget.account("other");
+        let Grant::Wait(_) = other.request(150, Level::Preempt) else { panic!("granted above the limit") };
+        assert_eq!(*first.asked.lock().unwrap(), vec![(100, Level::Cached)]);
+        assert_eq!(*second.asked.lock().unwrap(), vec![(50, Level::Cached)]);
+        assert!(third.asked.lock().unwrap().is_empty());
+        // every holder's cached memory goes before anything dearer of the first
+        for cache in [&first, &second, &third] {
+            cache.asked.lock().unwrap().clear();
+        }
+        let Grant::Wait(_) = other.request(350, Level::Preempt) else { panic!("granted above the limit") };
+        assert_eq!(*first.asked.lock().unwrap(), vec![(100, Level::Cached), (50, Level::Preempt)]);
+        assert_eq!(*second.asked.lock().unwrap(), vec![(100, Level::Cached)]);
+        assert_eq!(*third.asked.lock().unwrap(), vec![(100, Level::Cached)]);
+        // of one order, the one opened first
+        let budget = MemoryBudget::new(1000);
+        let (first, second) = (cache(100, 0), cache(100, 0));
+        let a = budget.account_with("first", first.clone()).with_order(3);
+        let b = budget.account_with("second", second.clone()).with_order(3);
+        a.set(500);
+        b.set(500);
+        let other = budget.account("other");
+        let Grant::Wait(_) = other.request(50, Level::Cached) else { panic!("granted above the limit") };
+        assert_eq!(*first.asked.lock().unwrap(), vec![(50, Level::Cached)]);
+        assert!(second.asked.lock().unwrap().is_empty());
     }
 
     #[test]
