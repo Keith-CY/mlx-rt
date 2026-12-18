@@ -108,7 +108,10 @@ pub struct Config {
     /// computed, the neighbours in a file together ([`mlx_rt::MappedReading::read_ahead`]):
     /// on an Apple M6 the prompt a process reads first, its experts' files not in the cache,
     /// is read 1.4 to 4 times as fast as by the page faults of the computation, and one whose
-    /// experts are all there within 2 % as fast. `MappedReading::default()` leaves the experts
+    /// experts are all there within 2 % as fast. The experts of a pass that are in use already
+    /// are looked up and read with them ([`mlx_rt::MappedReading::in_use`]): under a limit
+    /// near the machine's memory the system gives up the pages of experts that stay in use.
+    /// `MappedReading::default()` leaves the experts
     /// to their page faults. The values computed are the same whatever is set. Not in
     /// `config.json`.
     pub experts_reading: mlx_rt::MappedReading,
