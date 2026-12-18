@@ -200,6 +200,8 @@ struct Shared {
     ahead_read: AtomicU64,
     ahead_used: AtomicU64,
     ahead_used_bytes: AtomicU64,
+    in_use: AtomicU64,
+    in_use_missing: AtomicU64,
 }
 
 /// Whether the pool's counts are printed now and then (`MLX_RT_MAPPED_LOG` is set).
@@ -287,6 +289,8 @@ impl MappedWatch {
             ahead_read: count(&s.ahead_read),
             ahead_used: count(&s.ahead_used),
             ahead_used_bytes: count(&s.ahead_used_bytes),
+            in_use: count(&s.in_use),
+            in_use_missing: count(&s.in_use_missing),
         }
     }
 }
@@ -579,8 +583,9 @@ impl MappedRows {
 
     /// Does for those of `rows` that are not in use what [`MappedReading`] has done for a row
     /// taken into use, for all of them at once: what [`MappedRows::row`] then does one row at
-    /// a time is done here for the rows of a pass together. Returns how many of them lacked
-    /// pages in the file cache; 0 with nothing set.
+    /// a time is done here for the rows of a pass together. With [`MappedReading::in_use`]
+    /// the rows that are in use are looked up and read with them. Returns how many of the
+    /// rows looked up lacked pages in the file cache; 0 with nothing set.
     pub fn bring(&self, rows: &[u32]) -> Result<usize> {
         Ok(self.brought(rows, false)?.missing.len())
     }
@@ -625,15 +630,26 @@ impl MappedRows {
             return Ok(bringing);
         }
         let table = &mut state.tables[self.table];
+        // the rows in use are looked up too where they are read like the others: the system
+        // may have given up the pages of a row that stays in use
+        let in_use = state.reading.reads_in_use();
         let mut asked = Vec::with_capacity(rows.len());
+        let mut held = 0u64;
         for &row in rows {
             let row = row as usize;
             if row >= table.rows {
                 return Err(Error::new(format!("row {row} of {}", table.rows)));
             }
-            if table.live[row].is_none() && !table.brought[row] {
-                table.brought[row] = true;
-                asked.push(row);
+            match table.live[row].is_some() {
+                true if in_use => {
+                    held += 1;
+                    asked.push(row);
+                }
+                false if !table.brought[row] => {
+                    table.brought[row] = true;
+                    asked.push(row);
+                }
+                _ => {}
             }
         }
         if asked.is_empty() {
@@ -643,6 +659,11 @@ impl MappedRows {
         let records = table.records_at(state.epoch);
         let (looked, begun) =
             reads::bring(reading, records, &asked, shared, &state.readers, later).map_err(not_looked)?;
+        if held > 0 {
+            let lacking = looked.rows.iter().filter(|&&row| table.live[row].is_some()).count();
+            shared.in_use.fetch_add(held, Ordering::Relaxed);
+            shared.in_use_missing.fetch_add(lacking as u64, Ordering::Relaxed);
+        }
         bringing.missing = looked.rows.iter().map(|&row| row as u32).collect();
         bringing.begun = begun;
         Ok(bringing)
@@ -869,6 +890,9 @@ impl MappedSlots {
         state.clock += 1;
         let clock = state.clock;
         let mut wanted: Vec<usize> = Vec::new();
+        // the rows found in slots, where a slot is the file's pages and such rows are read
+        // like the others: the system may have given up the pages of a row that kept its slot
+        let mut placed = (state.lying && pool.reading.reads_in_use()).then(Vec::new);
         for &row in rows {
             let row = row as usize;
             if row >= table.rows {
@@ -880,8 +904,20 @@ impl MappedSlots {
                         wanted.push(row);
                     }
                 }
-                slot => state.held[slot as usize].used = clock,
+                slot => {
+                    state.held[slot as usize].used = clock;
+                    if let Some(placed) = &mut placed {
+                        placed.push(row);
+                    }
+                }
             }
+        }
+        if let Some(placed) = placed.filter(|placed| !placed.is_empty()) {
+            let records = table.records_at(pool.epoch);
+            let (looked, _) =
+                reads::bring(&pool.reading, records, &placed, shared, &pool.readers, false).map_err(not_looked)?;
+            shared.in_use.fetch_add(placed.len() as u64, Ordering::Relaxed);
+            shared.in_use_missing.fetch_add(looked.rows.len() as u64, Ordering::Relaxed);
         }
         let needed = state.held.iter().filter(|held| held.used == clock).count() + wanted.len();
         let most = needed.max(state.keep);
