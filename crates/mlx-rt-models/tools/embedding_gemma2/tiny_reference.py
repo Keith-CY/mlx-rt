@@ -24,6 +24,9 @@ Recorded:
   tokens (the smallest size it takes; with patches of 4 by 4 pixels the image is enlarged to 108 by
   84 and gives 63), the tower's embeddings of it, the image's row and its vector; and the vector of
   a row with text around the image.
+- Pillow's bicubic resizes of the image to sizes at which it resamples the columns before the rows
+  (the height shrinks by more than twice what the width does: to 60 by 24, and to 72 by 30, whose
+  width grows) and to one at which it does not (36 by 24).
 
 The models run on the CPU, which gives the same files every time.
 """
@@ -107,6 +110,8 @@ ROWS = [
     [BOS, 105, 10, 11, 33, 44, 106, 107, 12, 13, 99, 98, 97, 201, 202, 203, 150, 151, 152, EOS],
 ]
 TRACED = 3
+# height by width
+RESIZED = [(24, 60), (30, 72), (24, 36)]
 
 
 def build(dtype, seed):
@@ -190,6 +195,9 @@ def main():
             out[f"ref.layer.{index}"] = value
         out["ref.states"] = states
         out["ref.image.file"] = mx.array(np.frombuffer(file, dtype=np.uint8))
+        for height, width in RESIZED:
+            resized = load_image(io.BytesIO(file)).resize((width, height), resample=Image.BICUBIC)
+            out[f"ref.resized.{height}x{width}"] = mx.array(np.asarray(resized))
         out["ref.image.features"] = model.get_image_features(patches, places)
         assert out["ref.image.features"].shape[0] == tokens
         out["ref.image.tokens"] = mx.array(image_row, dtype=mx.int32)

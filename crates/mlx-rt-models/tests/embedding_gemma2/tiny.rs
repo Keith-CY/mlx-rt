@@ -7,12 +7,13 @@
 //! `tools/embedding_gemma2/tiny_reference.py` wrote the weights and mlx-vlm's results: the
 //! vectors of four rows of 3 to 20 tokens, each alone and the four in one padded batch; for the
 //! longest, every layer's output; and for an image file, the tower's embeddings, the vector of
-//! the image alone and of a row with text around it.
+//! the image alone and of a row with text around it; and Pillow's resizes of the image to a few
+//! sizes.
 use std::collections::{BTreeSet, HashMap};
 
 use mlx_rt::{load_safetensors, Array, Dtype, Parameters, Result, Worker};
 use mlx_rt_models::embedding_gemma2::{Config, LayerConfig, Model, IMAGE_BUDGETS, MODEL_TYPES};
-use mlx_rt_models::gemma4::image::{decode, prepare};
+use mlx_rt_models::gemma4::image::{decode, prepare, resize};
 use mlx_rt_models::{LoadOptions, Registry};
 
 const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/embedding_gemma2/reference");
@@ -189,6 +190,23 @@ fn bfloat16_image_matches_mlx_vlm() {
     image_matches("tiny_bf16.safetensors", 0.0625, 0.02, 0.999);
 }
 
+/// The image resized as Pillow resizes it, byte for byte, at sizes where Pillow resamples the
+/// columns before the rows (the height shrinks by more than twice what the width does) and at
+/// one where it resamples the rows first.
+#[test]
+fn an_image_is_resized_in_the_order_of_pillows_passes() {
+    let recorded = load_safetensors(format!("{DIR}/tiny_f32.safetensors")).unwrap().0;
+    let image = decode(&recorded["ref.image.file"].to_vec::<u8>().unwrap()).unwrap();
+    assert_eq!((image.width, image.height), (61, 45));
+    for (height, width) in [(24usize, 60usize), (30, 72), (24, 36)] {
+        let expected = &recorded[&format!("ref.resized.{height}x{width}")];
+        assert_eq!(expected.shape(), vec![height as i32, width as i32, 3]);
+        let got = resize(&image, width, height);
+        assert_eq!((got.width, got.height), (width, height));
+        assert!(got.data == expected.to_vec::<u8>().unwrap(), "resized to {width} by {height}");
+    }
+}
+
 #[test]
 fn the_model_names_its_arrays_as_the_checkpoint_does() {
     let worker = Worker::spawn("embeddings").unwrap();
@@ -213,7 +231,10 @@ fn what_is_not_taken_is_refused() {
     worker
         .run(|| {
             let (model, recorded, _) = load("tiny_f32.safetensors")?;
-            let message = |result: Result<Array>| result.err().expect("an error").message().to_string();
+            let message = |result: Result<Array>| match result {
+                Err(error) => error.message().to_string(),
+                Ok(_) => panic!("an error"),
+            };
             assert!(message(model.embed_tokens(&[])).contains("no rows"));
             assert!(message(model.embed_tokens(&[&[2, 17, 1], &[]])).contains("without tokens"));
             assert!(message(model.embed_tokens(&[&[2, 256, 1]])).contains("vocabulary"));
