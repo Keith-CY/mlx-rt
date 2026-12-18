@@ -150,11 +150,9 @@ pub struct Config {
     /// With the experts left in files and no limit set ([`super::ExpertFiles::limit`]
     /// `u64::MAX`): the bytes of memory a limit is chosen for
     /// ([`super::ExpertFiles::limit_for`]), so that a machine the experts do not fit in half
-    /// of keeps a quarter of its memory of them in use, and one they fit in has no limit. 0,
-    /// the default, is the memory of the machine; `u64::MAX` chooses nothing and leaves the
-    /// experts without a limit. Measured on an Apple M2 with 16 GB, without a limit a step of
-    /// one token took 0.1 s with the experts read one after the other and 18 s with them in
-    /// slots; with 4 GB of them in use, 0.09 s and 0.07 s. Not in `config.json`.
+    /// of keeps at most three quarters of its memory of them in use, and one they fit in has
+    /// no limit. 0, the default, is the memory of the machine; `u64::MAX` chooses nothing and
+    /// leaves the experts without a limit. Not in `config.json`.
     pub experts_memory: u64,
 }
 

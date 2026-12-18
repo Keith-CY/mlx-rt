@@ -99,17 +99,17 @@ fn experts_without_a_limit_have_one_chosen_where_they_do_not_fit_the_memory() {
     assert_eq!(limit(Held::Whole, 0), u64::MAX);
     // half the memory at most: no limit
     assert_eq!(limit(Held::Whole, 8 * experts), u64::MAX);
-    // more than half: a quarter of the memory
-    assert_eq!(limit(Held::Whole, experts), experts / 4);
+    // more than half: three quarters of the memory
+    assert_eq!(limit(Held::Whole, experts), experts / 4 * 3);
     assert_eq!(ExpertFiles::limit_for(experts, 2 * experts), u64::MAX);
-    assert_eq!(ExpertFiles::limit_for(experts, 2 * experts - 4), (2 * experts - 4) / 4);
+    assert_eq!(ExpertFiles::limit_for(experts, 2 * experts - 4), (2 * experts - 4) / 4 * 3);
     // nothing chosen where the caller says so, or sets a limit
     assert_eq!(limit(Held::Whole, u64::MAX), u64::MAX);
     assert_eq!(limit(Held::Slots, experts), experts);
     assert_eq!(limit(Held::Rows, experts), experts);
     assert_eq!(limit(Held::FewSlots, experts), 0);
     assert_eq!(ExpertFiles::limit_for(13 << 30, 32 << 30), u64::MAX);
-    assert_eq!(ExpertFiles::limit_for(13 << 30, 16 << 30), 4 << 30);
+    assert_eq!(ExpertFiles::limit_for(13 << 30, 16 << 30), 12 << 30);
 }
 
 #[test]

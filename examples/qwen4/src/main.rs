@@ -55,7 +55,7 @@
 //! `--experts-dir <directory>` leaves the experts in files of that directory, written there if they
 //! are missing, and reads them where they lie ([`mlx_rt_models::qwen4::mapped`]), at most
 //! `--experts-gb` of them mapped at once. Without `--experts-gb` the limit is chosen for the
-//! machine: none where the experts take half its memory at most, and a quarter of its memory
+//! machine: none where the experts take half its memory at most, and three quarters of its memory
 //! where they take more (`--experts-memory-gb` chooses as for a machine of that memory, and
 //! `--experts-no-limit` chooses none). Without a limit every expert
 //! stays mapped once it was used, and the experts end up taking as much memory as they do in

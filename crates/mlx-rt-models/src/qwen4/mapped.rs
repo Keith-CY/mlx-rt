@@ -97,16 +97,17 @@ pub struct ExpertFiles {
 impl ExpertFiles {
     /// The limit chosen for `experts` bytes of experts on a machine with `memory` bytes of
     /// memory where the caller sets none: none (`u64::MAX`) where the experts take half the
-    /// memory at most, and a quarter of the memory where they take more.
+    /// memory at most, and three quarters of the memory where they take more.
     ///
     /// Without a limit every expert stays in use once it was used, and the experts end up
     /// holding as much memory as their files are long. Qwen4-35B-A3B's 13.4 GiB do that in
     /// 32 GB with room for the rest; in 16 GB they leave none, and the system pages them in
-    /// and out within a pass.
+    /// and out within a pass. On that machine limits of 1.35, 4 and 6.75 GB were measured;
+    /// the 12 GB chosen here for it was not.
     pub fn limit_for(experts: u64, memory: u64) -> u64 {
         match experts <= memory / 2 {
             true => u64::MAX,
-            false => memory / 4,
+            false => memory / 4 * 3,
         }
     }
 }
