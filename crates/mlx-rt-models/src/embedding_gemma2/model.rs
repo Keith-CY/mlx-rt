@@ -4,8 +4,8 @@
 //! Written from mlx-vlm 0.8.3 (MIT license, <https://github.com/Blaizzy/mlx-vlm>):
 //! `mlx_vlm/models/embedding_gemma2/language.py`, `embedding_gemma2.py` and `config.py`, and
 //! `mlx_vlm/models/pooling.py`, the same operations in the same order and element types. The
-//! checkpoint this is run with is `google/embeddinggemma-2` as mlx-vlm converts it, whose weight
-//! names are the ones read here.
+//! checkpoint this is run with is `google/embeddinggemma-2` as published, whose weight names are
+//! the ones read here.
 //!
 //! The text stack is Gemma 4's with these differences:
 //!
@@ -32,10 +32,10 @@
 //! frequencies), and their cosines and sines are rounded to the weights' type. The mean over the
 //! positions and the vector's length are float32, and so are the vectors.
 //!
-//! The frequencies are computed with the same MLX operations as mlx-vlm computes them with
-//! (`1 / base^(2i / dims)` in float32), so on one device they are the same numbers. They need
-//! not be: `tests/embedding_gemma2/real.rs` has what the vectors move by when every frequency is
-//! one step of float32 away.
+//! The frequencies of the rotary encoding are `1 / base^(2i / dims)` computed in float64 and
+//! rounded to float32, the same numbers on every device. mlx-vlm's are the device's: it computes
+//! them in float32 with MLX, whose power on the GPU is a step of float32 off for about half of
+//! them. The vectors do not need the same bits: `docs/embedding-gemma2.md` has what they move by.
 use std::path::Path;
 
 use mlx_rt::fast::{rms_norm, scaled_dot_product_attention, Mask};
@@ -203,8 +203,8 @@ impl Config {
     }
 }
 
-/// The rotary encoding of the layers of one head width and base: the frequencies, as mlx-vlm's
-/// `RotaryEmbedding` computes them.
+/// The rotary encoding of the layers of one head width and base: the frequencies of mlx-vlm's
+/// `RotaryEmbedding`, each the float32 nearest to its value.
 struct Rotary {
     dims: i32,
     base: f32,
@@ -214,10 +214,9 @@ struct Rotary {
 
 impl Rotary {
     fn new(dims: i32, base: f32) -> Result<Rotary> {
-        let exponents = Array::arange(0.0, dims as f64, 2.0, Dtype::Float32)?.div(&Array::scalar(dims as f32)?)?;
-        let frequencies = Array::scalar(1.0f32)?.div(&Array::scalar(base)?.power(&exponents)?)?;
-        frequencies.eval()?;
-        Ok(Rotary { dims, base, frequencies })
+        let frequencies: Vec<f32> =
+            (0..dims / 2).map(|pair| (1.0 / (base as f64).powf(2.0 * pair as f64 / dims as f64)) as f32).collect();
+        Ok(Rotary { dims, base, frequencies: Array::from_f32(&frequencies, &[dims / 2])? })
     }
 
     /// The cosines and sines for the positions `0..length`, `[1, 1, length, dims]` each: the
@@ -239,19 +238,16 @@ fn turned(x: &Array, (cos, sin): &(Array, Array)) -> Result<Array> {
     x.mul(cos)?.add(&rotated.mul(sin)?)
 }
 
-/// What the positions of a call may look at: the masks of the two kinds of layer.
+/// What the positions of a call may look at: the masks of the two kinds of layer, true where a
+/// position (the last axis but one) may look at another (the last axis).
 struct Sight {
-    /// `None` where every position sees every other
-    full: Option<Array>,
-    sliding: Option<Array>,
+    full: Array,
+    sliding: Array,
 }
 
 impl Sight {
     fn mask(&self, sliding: bool) -> Mask<'_> {
-        match if sliding { &self.sliding } else { &self.full } {
-            Some(mask) => Mask::Array(mask),
-            None => Mask::None,
-        }
+        Mask::Array(if sliding { &self.sliding } else { &self.full })
     }
 }
 
@@ -676,21 +672,16 @@ impl Model {
         Ok((embeddings, lengths))
     }
 
-    /// What the positions of rows of these lengths, padded to the longest, may look at.
+    /// What the positions of rows of these lengths, padded to the longest, may look at. Masks
+    /// are made for rows without padding too, as mlx-vlm makes them.
     fn sight(&self, lengths: &[usize]) -> Result<Sight> {
         let (rows, longest) = (lengths.len() as i32, lengths.iter().copied().max().unwrap_or(0) as i32);
-        let padded = lengths.iter().any(|&length| (length as i32) < longest);
-        let present = match padded {
-            true => {
-                let mut present = vec![false; (rows * longest) as usize];
-                for (row, &length) in lengths.iter().enumerate() {
-                    present[row * longest as usize..row * longest as usize + length].fill(true);
-                }
-                Some(Array::from_slice(&present, &[rows, longest])?)
-            }
-            false => None,
-        };
-        let full = present.as_ref().map(|present| present.reshape(&[rows, 1, 1, longest])).transpose()?;
+        let mut present = vec![false; (rows * longest) as usize];
+        for (row, &length) in lengths.iter().enumerate() {
+            present[row * longest as usize..row * longest as usize + length].fill(true);
+        }
+        let present = Array::from_slice(&present, &[rows, longest])?;
+        let full = present.reshape(&[rows, 1, 1, longest])?;
         // the positions at the window's distance are seen, as in mlx-vlm
         if longest - 1 <= self.config.window {
             return Ok(Sight { sliding: full.clone(), full });
@@ -698,17 +689,17 @@ impl Model {
         let positions = Array::arange(0.0, longest as f64, 1.0, Dtype::Int32)?;
         let apart = positions.expand_dims(1)?.sub(&positions.expand_dims(0)?)?.abs()?;
         let near = apart.le(&Array::scalar(self.config.window)?)?.reshape(&[1, 1, longest, longest])?;
-        let sliding = match (&full, &present) {
-            // A position of padding looks at every token of its row, not only at those near it:
-            // far past the end of a short row it would otherwise look at nothing. No token looks
-            // at it, and it is not in the mean, so the vectors are the same.
-            (Some(full), Some(present)) => {
+        // A position of padding looks at every token of its row, not only at those near it: far
+        // past the end of a short row it would otherwise look at nothing. No token looks at it,
+        // and it is not in the mean, so the vectors are the same.
+        let sliding = match lengths.iter().any(|&length| (length as i32) < longest) {
+            true => {
                 let padding = present.logical_not()?.reshape(&[rows, 1, longest, 1])?;
                 full.logical_and(&near.logical_or(&padding)?)?
             }
-            _ => near,
+            false => full.logical_and(&near)?,
         };
-        Ok(Sight { full, sliding: Some(sliding) })
+        Ok(Sight { full, sliding })
     }
 
     /// The projected states of the last layer, `[rows, longest, embedding_dim]`, from the

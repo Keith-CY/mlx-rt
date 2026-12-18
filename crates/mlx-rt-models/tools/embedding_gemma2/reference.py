@@ -16,9 +16,11 @@ weights cast to float32 (names ending in `32`), which tell an error from roundin
 - `vectors.batch`, `vectors32.batch`: the vectors of the texts of BATCH in one padded batch.
 - `layer.<k>`, `layer32.<k>`, `states`, `states32`: for the text TRACED, the embeddings the first
   layer reads, every layer's output, and the projected states the mean is taken over.
-- `image.file.<i>`: synthetic PNG and JPEG files of several sizes; `image.features.<i>.<budget>`,
-  `image.vector.<i>.<budget>` and their `32`: the tower's embeddings and the vector of the image
-  at each budget of soft tokens of IMAGE_BUDGETS, the image prepared by mlx-vlm's processor.
+- `image.file.<i>`: synthetic PNG and JPEG files of several sizes, and `image.pixels.<i>`, the
+  pixels Pillow reads from each; for each budget of soft tokens of IMAGE_BUDGETS,
+  `image.resized.<i>.<budget>`, the bytes of the image as mlx-vlm's processor resized it, and
+  `image.features.<i>.<budget>`, `image.vector.<i>.<budget>` and their `32`: the tower's
+  embeddings and the vector of the image so prepared.
 - `mixed.tokens`, `mixed.vector`, `mixed.vector32`: a row with text around the first image.
 
 Printed (and written to report.txt): for the reference alone, how far its float32 and bfloat16
@@ -209,7 +211,8 @@ def main():
     processor_config = json.loads((model_dir / "processor_config.json").read_text())["image_processor"]
     processor = EmbeddingGemma2ImageProcessor(**{k: v for k, v in processor_config.items() if k != "image_processor_type"})
     boi, image, eoi = tokenizer.boi_token, tokenizer.image_token, tokenizer.eoi_token
-    prepared = {}
+    patch, pool = processor.patch_size, processor.pooling_kernel_size**2
+    prepared, resized = {}, {}
     for name, budgets in IMAGE_BUDGETS.items():
         for budget in budgets:
             made = processor.preprocess([load_image(io.BytesIO(files[name]))], max_soft_tokens=budget)
@@ -217,6 +220,11 @@ def main():
             row = tokenizer(boi + image * count + eoi)["input_ids"]
             assert len(row) == count + 4
             prepared[name, budget] = (mx.array(made["pixel_values"]), mx.array(made["image_position_ids"]), row, count)
+            # the resized image the processor cut into patches, as bytes again
+            real = made["pixel_values"][0, : count * pool]
+            columns = int(made["image_position_ids"][0, : count * pool, 0].max()) + 1
+            grid = real.reshape(count * pool // columns, columns, patch, patch, 3).transpose(0, 2, 1, 3, 4)
+            resized[name, budget] = np.rint(grid.reshape(-1, columns * patch, 3) * 255).astype(np.uint8)
             report("image", name, "budget", budget, "soft tokens", count)
     first = IMAGES[0][0]
     patches, places, _, count = prepared[first, 280]
@@ -228,7 +236,10 @@ def main():
     out["mixed.tokens"] = mx.array(mixed, dtype=mx.int32)
     for index, (name, _, _, _) in enumerate(IMAGES):
         out[f"image.file.{index}"] = mx.array(np.frombuffer(files[name], dtype=np.uint8))
+        out[f"image.pixels.{index}"] = mx.array(np.asarray(load_image(io.BytesIO(files[name]))))
         out[f"image.budgets.{index}"] = mx.array(IMAGE_BUDGETS[name], dtype=mx.int32)
+        for budget in IMAGE_BUDGETS[name]:
+            out[f"image.resized.{index}.{budget}"] = mx.array(resized[name, budget])
 
     models = {}
     for suffix, dtype in (("", None), ("32", mx.float32)):
@@ -321,7 +332,7 @@ def main():
         for name, budget in ((first, 280), ("portrait.jpg", 70), ("small.png", 280)):
             patches, places, _, count = prepared[name, budget]
             with_padding = out[f"image.features{suffix}.{[n for n, _, _, _ in IMAGES].index(name)}.{budget}"]
-            real = count * 9
+            real = count * pool
             alone = model.get_image_features(patches[:, :real], places[:, :real])
             report(label, name, budget, f"{real} of {patches.shape[1]} patches", spread(with_padding, alone))
         a, b = prepared[first, 280], prepared["portrait.jpg", 280]

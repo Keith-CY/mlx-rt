@@ -12,9 +12,10 @@
 //!
 //! With the weights in float32 the two implementations compute the same function to float32's
 //! rounding, and the bars are tight. As shipped the weights are bfloat16, in which every
-//! operation rounds by a part in 256, and two implementations that order a sum differently land
-//! apart by what the reference's own bfloat16 vectors are from its float32 ones; the bars are of
-//! that size. `docs/embedding-gemma2.md` has the numbers measured.
+//! operation rounds by a part in 256: the frequencies of the rotary encoding, a step of float32
+//! from the reference's, are enough to land a long text's vector apart by what the reference's
+//! own bfloat16 vectors are from its float32 ones, and the bars are of that size.
+//! `docs/embedding-gemma2.md` has the numbers measured.
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -101,8 +102,9 @@ impl Spread {
 /// layer's output for one text, against mlx-vlm's.
 ///
 /// The bars, of vectors of length one and 768 wide (an element is 0.036 at the root of its mean
-/// square): float32 within 2e-5 and a cosine of 1 - 1e-7; bfloat16 within 0.02 and a cosine of
-/// 0.99. The layers' outputs are held, float32 only, to 1e-3 of their mean size.
+/// square): float32 within 2e-5 and a cosine of 1 - 1e-7; bfloat16 within 0.005 and a cosine of
+/// 0.9995, a few times what was measured. The layers' outputs are held, float32 only: their mean
+/// difference to 1e-3 of their mean size, their largest to 1e-3 of their largest element.
 #[test]
 #[ignore = "needs a real checkpoint and mlx-vlm's vectors: MLX_RT_EMBEDDING_GEMMA2_MODEL, MLX_RT_EMBEDDING_GEMMA2_REFERENCE"]
 fn texts_match_mlx_vlm() {
@@ -119,7 +121,7 @@ fn texts_match_mlx_vlm() {
             let batch: Vec<usize> = recorded["batch"].to_vec_i32()?.into_iter().map(|i| i as usize).collect();
             let traced = recorded["traced"].to_vec_i32()?[0] as usize;
             for (label, suffix, float32, tolerance, cosine_bar, layer_bar) in [
-                ("as shipped", "", false, 0.02f32, 0.99f64, None),
+                ("as shipped", "", false, 0.005f32, 0.9995f64, None),
                 ("float32", "32", true, 2e-5, 1.0 - 1e-7, Some(1e-3f32)),
             ] {
                 let model = model(&dir, float32)?;
@@ -157,13 +159,18 @@ fn texts_match_mlx_vlm() {
                     let count = got.len() as f64;
                     let mean = got.iter().zip(&expected).map(|(x, y)| (x - y).abs() as f64).sum::<f64>() / count;
                     let size = expected.iter().map(|y| y.abs() as f64).sum::<f64>() / count;
+                    let largest = expected.iter().fold(0f32, |largest, y| largest.max(y.abs()));
                     let off = worst(&got, &expected);
                     println!(
-                        "{label}: text {traced}, output {index}: off by {off} at most, {mean:.6} on average \
-                         (elements {size:.4} on average)"
+                        "{label}: text {traced}, output {index}: off by {off} at most, {mean:.7} on average \
+                         (elements {size:.4} on average, {largest} at most)"
                     );
                     if let Some(bar) = layer_bar {
-                        assert!(off as f64 <= bar as f64 * size, "{label}: output {index} off by {off} of {size}");
+                        assert!(
+                            mean <= bar as f64 * size,
+                            "{label}: output {index} off by {mean} on average of {size}"
+                        );
+                        assert!(off <= bar * largest, "{label}: output {index} off by {off} of at most {largest}");
                     }
                 }
             }
@@ -175,9 +182,11 @@ fn texts_match_mlx_vlm() {
 /// The vectors of the reference's image files at its budgets, from the file to the vector, and
 /// of a row with text around an image, against mlx-vlm's; and the tower's embeddings, printed.
 ///
-/// A PNG file's pixels are Pillow's; a JPEG file's are a step or two of a byte away
-/// ([`mlx_rt_models::image`]), which moves the vector by more than float32's rounding, so the
-/// float32 bar for those is the wider one.
+/// A PNG file's pixels are Pillow's. A JPEG file's are not ([`mlx_rt_models::image`]: decoders
+/// round differently), which moves the vector by more than float32's rounding: the bar for those
+/// files is the wider one. From the pixels Pillow read, every image is resized to the bytes of
+/// mlx-vlm's processor, and the vectors are held to the PNG files' bar: float32 within 1e-4 and
+/// a cosine of 1 - 1e-6, bfloat16 within 0.005 and 0.9995.
 #[test]
 #[ignore = "needs a real checkpoint and mlx-vlm's vectors: MLX_RT_EMBEDDING_GEMMA2_MODEL, MLX_RT_EMBEDDING_GEMMA2_REFERENCE"]
 fn images_match_mlx_vlm() {
@@ -190,16 +199,28 @@ fn images_match_mlx_vlm() {
             let images = recorded.keys().filter(|name| name.starts_with("image.file.")).count();
             assert!(images > 0);
             for (label, suffix, float32, png_bar, jpeg_bar) in [
-                ("as shipped", "", false, (0.02f32, 0.99f64), (0.02f32, 0.99f64)),
+                ("as shipped", "", false, (0.005f32, 0.9995f64), (0.01f32, 0.999f64)),
                 ("float32", "32", true, (1e-4, 1.0 - 1e-6), (0.01, 0.999)),
             ] {
                 let model = model(&dir, float32)?;
                 let tower = model.vision().expect("a vision tower");
-                let (mut png, mut jpeg) = (Spread::new(), Spread::new());
+                let (mut png, mut jpeg, mut pillow) = (Spread::new(), Spread::new(), Spread::new());
                 for index in 0..images {
                     let file = recorded[&format!("image.file.{index}")].to_vec::<u8>()?;
                     let is_png = file.starts_with(b"\x89PNG");
                     let source = decode(&file)?;
+                    // what Pillow read from the file
+                    let read = &recorded[&format!("image.pixels.{index}")];
+                    assert_eq!(read.shape(), vec![source.height as i32, source.width as i32, 3]);
+                    let read = Rgb { width: source.width, height: source.height, data: read.to_vec::<u8>()? };
+                    if float32 {
+                        let apart = source.data.iter().zip(&read.data).map(|(x, y)| x.abs_diff(*y));
+                        println!(
+                            "image {index}: the file's bytes within {} of Pillow's, {:.3} on average",
+                            apart.clone().max().unwrap_or(0),
+                            apart.map(|d| d as f64).sum::<f64>() / read.data.len() as f64,
+                        );
+                    }
                     for budget in recorded[&format!("image.budgets.{index}")].to_vec_i32()? {
                         let image = prepare(&source, &model.image_options(budget as usize)?)?;
                         let pixels = Array::from_f32(&image.pixels, &[3, image.height as i32, image.width as i32])?;
@@ -216,6 +237,25 @@ fn images_match_mlx_vlm() {
                         let got = floats(&model.embed_image(&image)?)?;
                         let expected = floats(&recorded[&format!("image.vector{suffix}.{index}.{budget}")])?;
                         let (off, cosine) = if is_png { &mut png } else { &mut jpeg }.add(&got, &expected);
+                        // from the pixels Pillow read: the resize against the processor's, and the
+                        // vector, which for a JPEG file leaves the decoder out
+                        let image = prepare(&read, &model.image_options(budget as usize)?)?;
+                        let resized = &recorded[&format!("image.resized.{index}.{budget}")];
+                        assert_eq!(resized.shape(), vec![image.height as i32, image.width as i32, 3]);
+                        let resized = resized.to_vec::<u8>()?;
+                        let plane = image.height * image.width;
+                        let (mut differing, mut furthest) = (0usize, 0u8);
+                        for (place, expected) in resized.iter().enumerate() {
+                            let got = (image.pixels[(place % 3) * plane + place / 3] * 255.0).round() as u8;
+                            differing += (got != *expected) as usize;
+                            furthest = furthest.max(got.abs_diff(*expected));
+                        }
+                        let (from_read, _) = pillow.add(&floats(&model.embed_image(&image)?)?, &expected);
+                        println!(
+                            "{label}: image {index} at {budget} from Pillow's pixels: {differing} of {} resized bytes \
+                             differ from the processor's, by {furthest} at most; the vector within {from_read}",
+                            resized.len(),
+                        );
                         println!(
                             "{label}: {} image {index}, {} by {} to {} by {}, {} of {budget} soft tokens: the vector \
                              within {off}, cosine {cosine:.9}; the tower's embeddings off by {tower_off} at most, \
@@ -231,6 +271,7 @@ fn images_match_mlx_vlm() {
                 }
                 png.hold(&format!("{label}: the PNG files"), png_bar.0, png_bar.1);
                 jpeg.hold(&format!("{label}: the JPEG files"), jpeg_bar.0, jpeg_bar.1);
+                pillow.hold(&format!("{label}: every file from Pillow's pixels"), png_bar.0, png_bar.1);
 
                 // text around the first image at the checkpoint's own budget
                 let source = decode(&recorded["image.file.0"].to_vec::<u8>()?)?;

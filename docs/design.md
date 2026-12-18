@@ -13,7 +13,7 @@ people writing local inference engines on Apple silicon.
 | Runtime | C++ with some Objective-C++, next to MLX and using its internal classes | Scheduling of GPU work; Neural Engine jobs through Core ML; moving data between the two |
 | C interface | C | All of mlx-c, plus the runtime's functions. This is the stable surface every binding uses |
 | Binding | Rust (`mlx-rt-sys` raw, `mlx-rt` safe) | What engine authors write against |
-| Models | Rust (`mlx-rt-models`), beside the library rather than in it | Architectures written on the binding (Qwen3.5, Gemma 4), a cargo feature each, and a registry from a checkpoint's `model_type` to a loader, which a program extends with architectures of other crates |
+| Models | Rust (`mlx-rt-models`), beside the library rather than in it | Architectures written on the binding (Qwen3.5, Gemma 4), a cargo feature each, and a registry from a checkpoint's `model_type` to a loader, which a program extends with architectures of other crates. An encoder (EmbeddingGemma 2, [embedding-gemma2.md](embedding-gemma2.md)) is a module beside them that the registry does not load: it has no cache and generates nothing, and is called in a step on a worker |
 | Chat | Rust (`mlx-rt-chat`), beside the library and independent of it | A checkpoint's tokenizer and chat template, chat requests to prompts, generated tokens to text |
 
 The runtime uses MLX's internal classes on purpose: the C API exposes streams, a memory limit and little
