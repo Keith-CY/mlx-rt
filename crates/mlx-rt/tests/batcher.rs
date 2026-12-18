@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use mlx_rt::serve::{
     Attend, Batch, BatchHandle, BatchModel, Batcher, BatcherOptions, BlockCodec, CacheView, DiskTier, Finish, Grant,
-    HookRow, LayerCache, Level, LogitsHook, MemoryBudget, Pressure, PromptShare, Request, Sampling,
+    HookRow, LayerCache, Level, LogitsHook, MediaCache, MemoryBudget, Pressure, PromptShare, Request, Sampling,
 };
 use mlx_rt::{concatenate, Array, ChunkSize, Cx, Dtype, Priority, Quantization, Result, Step, Worker};
 
@@ -506,6 +506,7 @@ fn request_until_granted(account: &mlx_rt::serve::Account, bytes: usize, level: 
     loop {
         match account.request(bytes, level) {
             Grant::Granted => return,
+            Grant::Refused => panic!("refused: {account:?}"),
             Grant::Wait(wait) => {
                 while !wait.is_woken() {
                     assert!(start.elapsed() < Duration::from_secs(10), "not granted: {:?}", account);
@@ -601,6 +602,95 @@ fn critical_pressure_preempts_and_normal_lets_it_resume() {
     std::thread::sleep(Duration::from_millis(50));
     budget.set_pressure(Pressure::Normal);
     assert_eq!(thread.join().unwrap(), expected(&tokens, count, None));
+}
+
+/// [`Summing`] with a layer of state as large as a block of `small()`, which counts the steps a
+/// sequence took part in: its snapshots weigh in a budget as the blocks do.
+struct Wide;
+
+impl BatchModel for Wide {
+    fn layers(&self) -> Vec<LayerCache> {
+        let mut layers = Summing { peaked: true }.layers();
+        layers.push(LayerCache::State { shapes: vec![vec![BLOCK_BYTES as i32 / 4]], dtype: Dtype::Float32 });
+        layers
+    }
+
+    fn fingerprint(&self) -> [u8; 16] {
+        [9; 16]
+    }
+
+    fn forward(&self, cx: &mut Cx<'_>, batch: &Batch, cache: &mut CacheView<'_>) -> Result<Array> {
+        let state = cache.state(1)?;
+        let counted = state.into_iter().map(|s| s.add_scalar(1.0)).collect::<Result<Vec<_>>>()?;
+        cache.set_state(1, counted)?;
+        Summing { peaked: true }.forward(cx, batch, cache)
+    }
+}
+
+/// What a request gives, read on a thread of its own. A request that has not ended after 20 s
+/// fails the test: the worker is left behind, since its drop would wait for the request. The
+/// worker and the handle come back in the order that drops the handle first.
+fn answered(worker: Worker, handle: BatchHandle, request: Request) -> (Worker, BatchHandle, Vec<Result<u32>>) {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let submitter = handle.clone();
+    std::thread::spawn(move || {
+        let all: Vec<Result<u32>> = submitter.submit(request).unwrap().collect();
+        let _ = sender.send(all);
+    });
+    match receiver.recv_timeout(Duration::from_secs(20)) {
+        Ok(all) => (worker, handle, all),
+        Err(_) => {
+            let stats = handle.stats();
+            std::mem::forget(worker);
+            panic!("the request has not ended: {stats:?}");
+        }
+    }
+}
+
+#[test]
+fn a_prompt_goes_on_when_only_its_own_snapshots_are_in_the_way() {
+    // a budget of 44 blocks, a prompt of 40, and a snapshot as large as a block at every block:
+    // the pools and the snapshots fill the budget together after 22 blocks, and the next block
+    // fits only once a snapshot of the prompt's own has gone
+    let budget = MemoryBudget::new(44 * BLOCK_BYTES);
+    let worker = Worker::spawn("batcher").unwrap();
+    let model = worker.own(|| Ok(Wide)).unwrap();
+    let options = BatcherOptions { budget: Some(budget.clone()), snapshot_every: Some(1), ..small() };
+    let handle = Batcher::spawn(&worker, model, options).unwrap();
+    let tokens = prompt(320, 1);
+    let (worker, handle, got) = answered(worker, handle, Request::new(tokens.clone(), 3));
+    let got: Vec<u32> = got.into_iter().map(|t| t.unwrap()).collect();
+    assert_eq!(got, expected(&tokens, 3, None));
+    assert!(budget.held() <= budget.limit(), "{budget:?}");
+    // and a request after it is served
+    let short = prompt(9, 2);
+    let (worker, handle, got) = answered(worker, handle, Request::new(short.clone(), 3));
+    let got: Vec<u32> = got.into_iter().map(|t| t.unwrap()).collect();
+    assert_eq!(got, expected(&short, 3, None));
+    drop(handle);
+    drop(worker);
+}
+
+#[test]
+fn what_another_holder_keeps_as_cached_memory_makes_room_for_a_prompt() {
+    // a cache of media holds 30 of the budget's 44 blocks, all of which it gives back when asked:
+    // a prompt of 40 blocks is not refused for them
+    let budget = MemoryBudget::new(44 * BLOCK_BYTES);
+    let media: MediaCache<u32, u8> = MediaCache::new(30 * BLOCK_BYTES).with_budget(&budget, "media");
+    for key in 0..3 {
+        media.insert(key, 0, 10 * BLOCK_BYTES);
+    }
+    assert_eq!(budget.held(), 30 * BLOCK_BYTES);
+    let options = BatcherOptions { blocks: 4, budget: Some(budget.clone()), ..small() };
+    let (worker, handle) = start(options);
+    let tokens = prompt(320, 1);
+    let (worker, handle, got) = answered(worker, handle, Request::new(tokens.clone(), 3));
+    let got: Vec<u32> = got.into_iter().map(|t| t.unwrap()).collect();
+    assert_eq!(got, expected(&tokens, 3, None));
+    assert!(media.stats().bytes <= 3 * BLOCK_BYTES, "{:?}", media.stats());
+    assert!(budget.held() <= budget.limit(), "{budget:?}");
+    drop(handle);
+    drop(worker);
 }
 
 #[test]

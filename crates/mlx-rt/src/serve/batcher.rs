@@ -449,6 +449,12 @@ pub struct BatcherOptions {
     /// pools grow only as far as it grants, the batcher gives cached blocks back (and preempts, when
     /// asked to) when other holders or the system's memory pressure need the memory, and the pools
     /// shrink when blocks are given back.
+    ///
+    /// When the pools cannot grow under it, the batcher lets go of its own snapshots of state
+    /// before it asks the other holders, the least recently used first, those of the running
+    /// sequences included; a sequence waits only for memory that another holder said it can give
+    /// back, and one for which nobody could make the room ends with an error
+    /// ([`Error::is_no_room`]).
     pub budget: Option<MemoryBudget>,
     /// The most bytes kept for later requests: cached blocks (of finished or preempted requests'
     /// prompts and outputs) and the snapshots of state. Beyond it the least recently used go,
@@ -1262,6 +1268,8 @@ enum Growth {
     Grown,
     /// Not under the budget now: woken when memory comes back
     Refused(Wait),
+    /// Not under the budget whoever gives memory back ([`Grant::Refused`])
+    NoRoom,
     /// They are as large as they may be
     Full,
 }
@@ -2479,7 +2487,10 @@ impl Engine {
     /// Makes the pools larger for `missing` more blocks: by a quarter, in multiples of 16 (a pool
     /// about a quarter larger than the most blocks held at once at most, where doubling left it up
     /// to twice as large), or by what is missing alone when the budget has no room for a quarter;
-    /// the other holders of the budget are asked for memory up to `level`.
+    /// the other holders of the budget are asked for memory up to `level`. Asked to preempt for
+    /// it, the batcher first lets go of what only it could give back, as far as the budget is
+    /// short: the snapshots it keeps for later requests (the cached blocks, an allocation has
+    /// taken before the pools grow).
     fn grow(&mut self, missing: u32, level: Level) -> Result<Growth> {
         let capacity = self.cache.capacity();
         if capacity >= self.max_blocks {
@@ -2495,13 +2506,38 @@ impl Engine {
             }
         }
         let more = (grown - capacity) as usize * per_block;
+        if level >= Level::Preempt {
+            let short = self.account.as_ref().map_or(0, |a| a.short_of(more));
+            self.drop_snapshots(short)?;
+        }
         match self.account.as_ref().map(|a| a.request(more, level)) {
             None | Some(Grant::Granted) => {
                 self.cache.grow(grown)?;
                 Ok(Growth::Grown)
             }
             Some(Grant::Wait(wait)) => Ok(Growth::Refused(wait)),
+            Some(Grant::Refused) => Ok(Growth::NoRoom),
         }
+    }
+
+    /// Lets go of the snapshots made or used least recently, about `bytes` of them, whether their
+    /// blocks are cached or held (to the disk tier, if there is one), and tells the budget.
+    fn drop_snapshots(&mut self, bytes: usize) -> Result<()> {
+        let mut freed = 0;
+        let mut states: Vec<(BlockName, Vec<Array>)> = Vec::new();
+        while freed < bytes {
+            let Some((name, snapshot)) = self.drop_oldest_snapshot() else { break };
+            freed += bytes_of(&snapshot);
+            states.push((name, snapshot));
+        }
+        if states.is_empty() {
+            return Ok(());
+        }
+        self.spill_evicted(Vec::new(), &states)?;
+        if let Some(account) = &self.account {
+            account.set(self.held_bytes());
+        }
+        Ok(())
     }
 
     /// Puts what was read from the disk into the blocks held for it, names them, keeps the
@@ -3069,7 +3105,7 @@ impl Engine {
                 self.running[index].table.push(block);
                 continue;
             }
-            let mut refused = false;
+            let (mut refused, mut never) = (false, false);
             let missing = (needed - self.running[index].table.len()) as u32;
             match self.grow(missing, Level::Preempt)? {
                 Growth::Grown => continue,
@@ -3077,6 +3113,7 @@ impl Engine {
                     self.memory_wait = Some(wait);
                     refused = true;
                 }
+                Growth::NoRoom => never = true,
                 Growth::Full => {}
             }
             // the least urgent, latest: last in the running order
@@ -3087,10 +3124,13 @@ impl Engine {
                     return Ok(Reserved::Preempted(victim));
                 }
                 _ => {
-                    // blocks held for a prefix being read from the disk come back when it is in;
-                    // refused by the budget, it waits for the others to give memory back
-                    if self.running.len() == 1 && self.loading.is_empty() && !refused {
-                        // alone and still too long: it can never run
+                    // blocks held for a prefix being read from the disk come back when it is in,
+                    // and what is on its way to the disk is held until it is written; refused by
+                    // the budget, it waits for the others to give memory back
+                    let coming = !self.loading.is_empty() || (never && self.spilling_bytes() > 0);
+                    if self.running.len() == 1 && !coming && !refused {
+                        // alone and still too long, or with nobody left to give memory back, the
+                        // batcher's own snapshots gone: it can never run
                         self.fail_for_room(index);
                         return Ok(Reserved::Preempted(index));
                     }
