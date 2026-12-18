@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use mlx_rt::serve::{
     Attend, Batch, BatchHandle, BatchModel, Batcher, BatcherOptions, BlockCodec, CacheView, DiskTier, Finish, Grant,
-    HookRow, LayerCache, Level, LogitsHook, MediaCache, MemoryBudget, Pressure, PromptShare, Request, Sampling,
+    HookRow, LayerCache, Level, LogitsHook, MediaCache, MemoryBudget, Next, Pressure, PromptShare, Request, Sampling,
 };
 use mlx_rt::{concatenate, Array, ChunkSize, Cx, Dtype, Priority, Quantization, Result, Step, Worker};
 
@@ -194,6 +194,109 @@ fn a_dropped_generation_lets_go_of_its_blocks() {
     }
     let stats = handle.stats();
     assert_eq!((stats.running, stats.held), (0, 0), "{stats:?}");
+}
+
+/// [`Summing`] whose every pass takes 5 ms: a long prompt is read for a while.
+struct Slow;
+
+impl BatchModel for Slow {
+    fn layers(&self) -> Vec<LayerCache> {
+        Summing { peaked: true }.layers()
+    }
+
+    fn fingerprint(&self) -> [u8; 16] {
+        [10; 16]
+    }
+
+    fn forward(&self, cx: &mut Cx<'_>, batch: &Batch, cache: &mut CacheView<'_>) -> Result<Array> {
+        std::thread::sleep(Duration::from_millis(5));
+        Summing { peaked: true }.forward(cx, batch, cache)
+    }
+}
+
+/// A batcher of [`Slow`] that reads 8 tokens a step: a prompt of 1600 tokens takes a second.
+fn start_slow() -> (Worker, BatchHandle) {
+    let worker = Worker::spawn("batcher").unwrap();
+    let model = worker.own(|| Ok(Slow)).unwrap();
+    let handle = Batcher::spawn(&worker, model, BatcherOptions { step: ChunkSize::Fixed(8), ..small() }).unwrap();
+    (worker, handle)
+}
+
+#[test]
+fn a_wait_for_a_token_ends_after_its_time_and_the_generation_goes_on() {
+    let (_worker, handle) = start_slow();
+    let tokens = prompt(240, 1);
+    let mut generation = handle.submit(Request::new(tokens.clone(), 4)).unwrap();
+    // 30 steps of 5 ms before the first token
+    assert_eq!(generation.next_within(Duration::from_millis(20)).unwrap(), Next::Pending);
+    assert_eq!(generation.finish(), None);
+    let began = Instant::now();
+    let (mut got, mut pending) = (Vec::new(), 0);
+    loop {
+        match generation.next_within(Duration::from_millis(10)).unwrap() {
+            Next::Token(token) => got.push(token),
+            Next::Pending => pending += 1,
+            Next::Ended => break,
+        }
+        assert!(began.elapsed() < Duration::from_secs(20), "{got:?}");
+    }
+    assert_eq!(got, expected(&tokens, 4, None));
+    assert!(pending > 0);
+    assert_eq!(generation.finish(), Some(&Finish::Length));
+    assert_eq!(generation.next_within(Duration::ZERO).unwrap(), Next::Ended);
+    // a request that fails gives its error once, then its end
+    let (_worker, handle) = start(BatcherOptions { max_blocks: 16, ..small() });
+    let mut failed = handle.submit(Request::new(prompt(200, 1), 1)).unwrap();
+    let error = loop {
+        match failed.next_within(Duration::from_secs(1)) {
+            Ok(Next::Pending) => assert!(began.elapsed() < Duration::from_secs(20)),
+            Ok(other) => panic!("{other:?}"),
+            Err(error) => break error,
+        }
+    };
+    assert!(error.is_no_room(), "{error}");
+    assert_eq!(failed.next_within(Duration::ZERO).unwrap(), Next::Ended);
+    assert_eq!(failed.finish(), None);
+}
+
+#[test]
+fn a_request_is_cancelled_from_another_thread_while_its_prompt_is_read() {
+    let (_worker, handle) = start_slow();
+    // a second to read, and the thread that reads the tokens waits for the first one
+    let mut generation = handle.submit(Request::new(prompt(1600, 1), 4)).unwrap();
+    let canceller = generation.canceller();
+    let start = Instant::now();
+    let other = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(60));
+        assert!(!canceller.is_cancelled());
+        canceller.cancel();
+        canceller
+    });
+    assert!(generation.next().is_none());
+    let took = start.elapsed();
+    assert_eq!(generation.finish(), Some(&Finish::Cancelled));
+    assert!(took >= Duration::from_millis(60) && took < Duration::from_millis(600), "{took:?}");
+    let canceller = other.join().unwrap();
+    assert!(canceller.is_cancelled());
+    // the sequence is gone with what it held, long before its prompt would have been read
+    let stats = settled(&handle);
+    assert_eq!((stats.running, stats.waiting, stats.held), (0, 0, 0), "{stats:?}");
+    assert!(stats.steps < 150, "{stats:?}");
+    // cancelling again does nothing, and the batcher serves the next request
+    canceller.cancel();
+    let short = prompt(9, 2);
+    let got: Vec<u32> = handle.submit(Request::new(short.clone(), 3)).unwrap().map(|t| t.unwrap()).collect();
+    assert_eq!(got, expected(&short, 3, None));
+    // tokens handed out before a request is cancelled come first
+    let tokens = prompt(9, 3);
+    let mut generation = handle.submit(Request::new(tokens.clone(), 100_000)).unwrap();
+    let first = generation.next().unwrap().unwrap();
+    assert_eq!(first, expected(&tokens, 1, None)[0]);
+    generation.canceller().cancel();
+    // it ends long before the tokens it asked for
+    let rest: Vec<u32> = generation.by_ref().map(|t| t.unwrap()).collect();
+    assert_eq!(rest, expected(&tokens, 1 + rest.len(), None)[1..]);
+    assert_eq!(generation.finish(), Some(&Finish::Cancelled));
 }
 
 #[test]

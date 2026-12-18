@@ -169,7 +169,10 @@
 //! `presence_penalty`, `repetition_penalty`, `stop` (strings), `ignore_eos`, `num_draft_tokens`
 //! (with speculative decoding), and for chat
 //! `chat_template_kwargs` (for Qwen3.5, `{"enable_thinking": false}`). A prompt of
-//! `/v1/completions` is a string or a list of token ids. A client that goes away ends its request.
+//! `/v1/completions` is a string or a list of token ids. A client of a streamed answer that goes
+//! away ends its request, also while its prompt is still being read: after every second without
+//! a token the stream is sent a comment line (`: waiting`), which fails once the client is gone.
+//! An answer that is not streamed is computed to its end.
 //!
 //! `response_format` holds the answer to JSON, as the OpenAI interface has it: `{"type":
 //! "json_object"}` to any JSON object, `{"type": "json_schema", "json_schema": {"schema": ...}}`
@@ -229,7 +232,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use mlx_rt::lora::AdapterRef;
 use mlx_rt::serve::{
     BatchHandle, BatchModel, Batcher, BatcherOptions, DiskTier, Finish, Media, MediaCache, MemoryBudget, ModelProposer,
-    PromptLookup, PromptShare, Proposer, Request as Generate, Sampling, Speculation,
+    Next, PromptLookup, PromptShare, Proposer, Request as Generate, Sampling, Speculation,
 };
 use mlx_rt::{memory, Array, ChunkSize, Error, Owned, Priority, Quantization, Step, Worker};
 use mlx_rt_models::{qwen4, ImageEncoder, ImageReader, ImageTokens, NamedAdapter, PreparedImage};
@@ -1292,6 +1295,10 @@ fn media(state: &State, start: usize, image: PreparedImage) -> mlx_rt::Result<Me
     Ok(Media { hash, start: start as u32, len, embeddings, bidirectional, places })
 }
 
+/// How long a streamed answer waits for a token before it writes a comment to its client, to
+/// find out whether the client is still there.
+const STREAM_PROBE: Duration = Duration::from_secs(1);
+
 fn generate(state: &State, request: Request, mut job: Job) {
     let endpoint = if job.chat { "/v1/chat/completions" } else { "/v1/completions" };
     let prompt_tokens = job.prompt.len();
@@ -1404,22 +1411,36 @@ fn generate(state: &State, request: Request, mut job: Job) {
 
     // Server-sent events, written on the connection itself in chunks (chunked transfer encoding),
     // one per event, flushed at once; a write that fails (the client went away) ends the request
-    let mut writer = request.into_writer();
+    let writer = std::cell::RefCell::new(request.into_writer());
     let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
-    if writer.write_all(head.as_bytes()).and_then(|_| writer.flush()).is_err() {
-        return;
-    }
-    let mut chunk = move |data: &[u8]| -> bool {
+    let chunk = |data: &[u8]| -> bool {
+        let mut writer = writer.borrow_mut();
         let framed = [format!("{:x}\r\n", data.len()).as_bytes(), data, b"\r\n"].concat();
         writer.write_all(&framed).and_then(|_| writer.flush()).is_ok()
     };
-    let mut send = |value: &Value| -> bool { chunk(format!("data: {value}\n\n").as_bytes()) };
+    if writer.borrow_mut().write_all(head.as_bytes()).is_err() || writer.borrow_mut().flush().is_err() {
+        return;
+    }
+    let send = |value: &Value| -> bool { chunk(format!("data: {value}\n\n").as_bytes()) };
     if job.chat && !send(&shaped(&job, &id, ("", ""), &[], None, None, true)) {
         return;
     }
     let mut failure = None;
     let mut any_calls = false;
-    for token in generation.by_ref() {
+    loop {
+        let token = match generation.next_within(STREAM_PROBE) {
+            Ok(Next::Token(token)) => Ok(token),
+            Ok(Next::Ended) => break,
+            Ok(Next::Pending) => {
+                // no token for a while (a long prompt is being read): a comment, which a client
+                // of server-sent events skips, tells whether the client is still there
+                if !chunk(b": waiting\n\n") {
+                    return; // the generation is dropped: the batcher cancels it
+                }
+                continue;
+            }
+            Err(e) => Err(e),
+        };
         match token {
             Ok(token) => {
                 if hold.as_mut().is_some_and(|hold| hold.ended_before(token)) {

@@ -2,7 +2,7 @@
 //! at each of its steps.
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
@@ -590,6 +590,8 @@ pub enum Finish {
     Stop,
     /// It produced `max_tokens`
     Length,
+    /// It was cancelled before it ended ([`Canceller::cancel`])
+    Cancelled,
 }
 
 enum Event {
@@ -601,6 +603,11 @@ enum Event {
 
 /// The tokens of one request as they come. An iterator of token ids; dropping it cancels the
 /// request.
+///
+/// The iterator waits for each token, however long the prompt takes to read. A caller that has
+/// something else to look at meanwhile (whether whoever asked is still there) waits a bounded time
+/// with [`Generation::next_within`], or hands a [`Generation::canceller`] to the thread that
+/// looks.
 pub struct Generation {
     id: u64,
     events: Receiver<Event>,
@@ -609,6 +616,45 @@ pub struct Generation {
     cached: Option<usize>,
     finish: Option<Finish>,
     done: bool,
+}
+
+/// What [`Generation::next_within`] gives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Next {
+    Token(u32),
+    /// The generation has ended, as when the iterator gives `None`: [`Generation::finish`] says
+    /// how
+    Ended,
+    /// Nothing came within the time: the request still waits, or its prompt is being read, or
+    /// its next token computed
+    Pending,
+}
+
+/// Cancels a request from any thread ([`Generation::canceller`]). `Clone`, `Send` and `Sync`.
+#[derive(Clone)]
+pub struct Canceller {
+    cancel: Arc<AtomicBool>,
+    inbox: Weak<Inbox>,
+}
+
+impl Canceller {
+    /// Cancels the request: the batcher lets go of its sequence at its next step (a step that
+    /// is running ends first, and a long prompt is read a step at a time), wherever the request
+    /// is, waiting, reading its prompt or generating. The generation then ends, after the tokens
+    /// handed out before: its iterator with `None`, and [`Generation::finish`] says
+    /// [`Finish::Cancelled`]. Does nothing to a request that has ended.
+    pub fn cancel(&self) {
+        self.cancel.store(true, Ordering::SeqCst);
+        if let Some(inbox) = self.inbox.upgrade() {
+            inbox.wake();
+        }
+    }
+
+    /// Whether the request was asked to end early: by [`Canceller::cancel`] of any clone, or by
+    /// the drop of its generation before its end.
+    pub fn is_cancelled(&self) -> bool {
+        self.cancel.load(Ordering::SeqCst)
+    }
 }
 
 impl Generation {
@@ -626,6 +672,63 @@ impl Generation {
     pub fn finish(&self) -> Option<&Finish> {
         self.finish.as_ref()
     }
+
+    /// What cancels the request from another thread than the one that reads its tokens.
+    pub fn canceller(&self) -> Canceller {
+        Canceller { cancel: self.cancel.clone(), inbox: Arc::downgrade(&self.inbox) }
+    }
+
+    /// The next token, waiting for it no longer than `within`: [`Next::Pending`] when none came
+    /// in that time, and the generation goes on. An error is the request's, as the iterator
+    /// gives it; after it, and after the end, [`Next::Ended`].
+    pub fn next_within(&mut self, within: Duration) -> Result<Next> {
+        let start = Instant::now();
+        while !self.done {
+            let event = match self.events.recv_timeout(within.saturating_sub(start.elapsed())) {
+                Ok(event) => Some(event),
+                Err(RecvTimeoutError::Timeout) => return Ok(Next::Pending),
+                Err(RecvTimeoutError::Disconnected) => None,
+            };
+            match self.take(event) {
+                Some(Some(Ok(token))) => return Ok(Next::Token(token)),
+                Some(Some(Err(error))) => return Err(error),
+                Some(None) | None => {}
+            }
+        }
+        Ok(Next::Ended)
+    }
+
+    /// Takes in what the batcher sent, or with `None` that it sends nothing more; returns what
+    /// the iterator gives for it, when it gives something.
+    fn take(&mut self, event: Option<Event>) -> Option<Option<Result<u32>>> {
+        match event {
+            Some(Event::Admitted { cached }) => {
+                self.cached = Some(cached);
+                None
+            }
+            Some(Event::Token(token)) => Some(Some(Ok(token))),
+            Some(Event::End(finish)) => {
+                self.finish = Some(finish);
+                self.done = true;
+                Some(None)
+            }
+            Some(Event::Failed(error)) => {
+                self.done = true;
+                Some(Some(Err(error)))
+            }
+            None => {
+                self.done = true;
+                if self.cancel.load(Ordering::SeqCst) {
+                    // let go of because it was cancelled
+                    self.finish = Some(Finish::Cancelled);
+                    return Some(None);
+                }
+                // the batcher's task has ended, and what it ended with follows at once
+                let error = self.inbox.stopped(Duration::from_secs(1));
+                Some(Some(Err(error.unwrap_or_else(|| Error::new("the batcher ended before the request did")))))
+            }
+        }
+    }
 }
 
 impl Iterator for Generation {
@@ -634,23 +737,9 @@ impl Iterator for Generation {
     /// The next token, waiting for it. `None` once the generation has ended.
     fn next(&mut self) -> Option<Result<u32>> {
         while !self.done {
-            match self.events.recv() {
-                Ok(Event::Admitted { cached }) => self.cached = Some(cached),
-                Ok(Event::Token(token)) => return Some(Ok(token)),
-                Ok(Event::End(finish)) => {
-                    self.finish = Some(finish);
-                    self.done = true;
-                }
-                Ok(Event::Failed(error)) => {
-                    self.done = true;
-                    return Some(Err(error));
-                }
-                Err(_) => {
-                    self.done = true;
-                    // the batcher's task has ended, and what it ended with follows at once
-                    let error = self.inbox.stopped(Duration::from_secs(1));
-                    return Some(Err(error.unwrap_or_else(|| Error::new("the batcher ended before the request did"))));
-                }
+            let event = self.events.recv().ok();
+            if let Some(item) = self.take(event) {
+                return item;
             }
         }
         None
