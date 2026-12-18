@@ -3,7 +3,7 @@
 
 Run it with the Python MLX of the version pinned in vendor/mlx:
 
-    python -m venv ref && ref/bin/pip install mlx==0.32.5 mlx-lm==0.32.2 numpy
+    python -m venv ref && ref/bin/pip install mlx==0.33.0 mlx-lm==0.32.2 numpy
     ref/bin/python tools/make_reference.py [group ...]
 
 It writes two files per group of cases (all groups, or those named) to crates/mlx-rt/tests/reference/:
@@ -42,7 +42,7 @@ import sys
 
 import mlx.core as mx
 
-PINNED = "0.32.5"
+PINNED = "0.33.0"
 OUT = pathlib.Path(__file__).resolve().parent.parent / "crates/mlx-rt/tests/reference"
 
 arrays = {}
@@ -618,7 +618,8 @@ def ops_products():
     u, v = normal((5,)), normal((7,))
     case("outer", "outer", f32, {}, a=u, b=v, output=mx.outer(u, v, stream=cpu))
     u, v = normal((2, 3)), normal((4,))
-    case("outer_flattened", "outer", f32, {}, a=u, b=v, output=mx.outer(u, v, stream=cpu))
+    # MLX 0.33 takes vectors only; the library flattens first, as it always said it does
+    case("outer_flattened", "outer", f32, {}, a=u, b=v, output=mx.outer(u.flatten(), v.flatten(), stream=cpu))
     u, v = normal((16,)), normal((16,))
     case("inner_vectors", "inner", f32, {}, a=u, b=v, output=mx.inner(u, v, stream=cpu))
     u, v = normal((3, 16)), normal((2, 4, 16))
