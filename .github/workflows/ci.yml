@@ -25,6 +25,9 @@
 #
 # The build downloads sources at configure time (MLX fetches metal-cpp, nlohmann/json and fmt), so
 # a failed download fails the job; running it again is the remedy.
+#
+# A job no hosted runner took (GitHub cancels it after a quarter of an hour of waiting) is run
+# again by ci-retry.yml.
 name: CI
 
 on:
@@ -109,9 +112,19 @@ jobs:
       - name: Core ML tests
         run: cargo test -p mlx-rt --test coreml --test external -- --test-threads=1 --nocapture
 
+      # The runner's virtual GPU now and then reports that a command buffer hung
+      # (kIOGPUCommandBufferCallbackErrorHang), which fails whatever test was computing. A run
+      # that failed with that error in its output is run once more, whole; one that failed
+      # without it has failed.
       - name: Test
         if: ${{ !cancelled() }}
-        run: cargo test --workspace --no-fail-fast -- --skip rope_matches_python
+        run: |
+          set -o pipefail
+          run() { cargo test --workspace --no-fail-fast -- --skip rope_matches_python 2>&1 | tee "$RUNNER_TEMP/test.txt"; }
+          run && exit 0
+          grep -q kIOGPUCommandBufferCallbackErrorHang "$RUNNER_TEMP/test.txt" || exit 1
+          echo "::warning::the runner's GPU reported a hung command buffer: the tests are run once more"
+          run
 
       # The shader library comes from the bytes inside the program (`embed-metallib`): the test
       # binary, copied alone to an empty directory, runs with the build's mlx.metallib moved away
