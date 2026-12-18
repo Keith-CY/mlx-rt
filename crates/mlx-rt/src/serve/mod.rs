@@ -31,6 +31,7 @@ mod blocks;
 mod budget;
 mod cache;
 mod disk;
+mod media;
 mod name;
 mod paged;
 mod sample;
@@ -47,6 +48,7 @@ pub use cache::{
     SelectedRead, Span,
 };
 pub use disk::{BlockCodec, DiskTier};
+pub use media::{MediaCache, MediaCacheStats};
 pub(crate) use name::siphash128;
 pub use name::{BlockName, NameKeys};
 pub use paged::{
