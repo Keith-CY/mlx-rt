@@ -1,0 +1,23 @@
+diff --git a/mlx/c/fast.cpp b/mlx/c/fast.cpp
+--- a/mlx/c/fast.cpp
++++ b/mlx/c/fast.cpp
+@@ -294,6 +294,8 @@
+                  : std::nullopt),
+             (mask.ctx ? std::make_optional(mlx_array_get_(mask))
+                       : std::nullopt),
++            std::nullopt, /* state_at: not in this C signature yet */
++            false, /* intermediate_states: not in this C signature yet */
+             mlx_stream_get_(s)));
+   } catch (std::exception& e) {
+     mlx_error(e.what());
+diff --git a/mlx/c/ops.cpp b/mlx/c/ops.cpp
+--- a/mlx/c/ops.cpp
++++ b/mlx/c/ops.cpp
+@@ -2991,6 +2991,7 @@
+             (bits.has_value ? std::make_optional<int>(bits.value)
+                             : std::nullopt),
+             std::string(mode),
++            std::nullopt, /* global_scale: not in this C signature yet */
+             mlx_stream_get_(s)));
+   } catch (std::exception& e) {
+     mlx_error(e.what());

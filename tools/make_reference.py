@@ -618,7 +618,8 @@ def ops_products():
     u, v = normal((5,)), normal((7,))
     case("outer", "outer", f32, {}, a=u, b=v, output=mx.outer(u, v, stream=cpu))
     u, v = normal((2, 3)), normal((4,))
-    case("outer_flattened", "outer", f32, {}, a=u, b=v, output=mx.outer(u, v, stream=cpu))
+    # MLX 0.33 takes vectors only; the library flattens first, as it always said it does
+    case("outer_flattened", "outer", f32, {}, a=u, b=v, output=mx.outer(u.flatten(), v.flatten(), stream=cpu))
     u, v = normal((16,)), normal((16,))
     case("inner_vectors", "inner", f32, {}, a=u, b=v, output=mx.inner(u, v, stream=cpu))
     u, v = normal((3, 16)), normal((2, 4, 16))

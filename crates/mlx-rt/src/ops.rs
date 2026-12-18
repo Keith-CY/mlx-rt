@@ -790,6 +790,8 @@ pub fn tensordot_axes(a: &Array, b: &Array, axes_a: &[i32], axes_b: &[i32]) -> R
 /// The outer product of two vectors: element `[i, j]` is `a[i] * b[j]`. Arrays of more dimensions
 /// are flattened first.
 pub fn outer(a: &Array, b: &Array) -> Result<Array> {
+    // MLX takes vectors only since 0.33
+    let (a, b) = (a.reshape(&[-1])?, b.reshape(&[-1])?);
     Array::build(|res, s| unsafe { sys::mlx_outer(res, a.raw, b.raw, s) })
 }
 
