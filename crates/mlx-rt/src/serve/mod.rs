@@ -39,8 +39,8 @@ mod selected;
 mod speculate;
 
 pub use batcher::{
-    BatchHandle, BatchModel, BatchStats, Batcher, BatcherOptions, DraftRow, Finish, Generation, HookRow, LogitsHook,
-    Media, MediaPlaces, Pick, PromptShare, ProposalStats, Request,
+    BatchHandle, BatchModel, BatchStats, Batcher, BatcherOptions, Canceller, DraftRow, Finish, Generation, HookRow,
+    LogitsHook, Media, MediaPlaces, Next, Pick, PromptShare, ProposalStats, Request,
 };
 pub use budget::{Account, Grant, Level, MemoryBudget, Pressure, PressureWatch, Reclaim};
 pub use cache::{

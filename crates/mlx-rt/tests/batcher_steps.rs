@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use mlx_rt::serve::{
     Ask, Attend, Batch, BatchHandle, BatchModel, BatchStats, Batcher, BatcherOptions, CacheView, HookRow, LayerCache,
-    LogitsHook, Proposer, Request, Speculation,
+    LogitsHook, MemoryBudget, Next, Proposer, Request, Speculation,
 };
 use mlx_rt::{Array, ChunkSize, Cx, Dtype, Result, Worker};
 
@@ -275,4 +275,144 @@ fn pools_made_smaller_when_idle_are_not_a_step() {
     // making them smaller copied the 16 blocks kept (32 MiB): not counted as a decoding step's,
     // which MLX's cache would keep room for
     assert!(stats.decode_step_bytes < 16 * ROOMY_BLOCK_BYTES / 2, "{stats:?}");
+}
+
+/// The batcher's counters once it has no step left to run and counts nothing for one.
+fn at_rest(handle: &BatchHandle) -> BatchStats {
+    let start = Instant::now();
+    loop {
+        let stats = handle.stats();
+        let idle = stats.running == 0 && stats.waiting == 0 && stats.steps > 0 && stats.step_reserved == 0;
+        if idle || start.elapsed() > Duration::from_secs(10) {
+            return stats;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+fn tokens_of(length: u32) -> Vec<u32> {
+    (0..length).map(|i| (i * 7 + 3) % VOCABULARY as u32).collect()
+}
+
+#[test]
+fn the_memory_of_a_step_is_counted_to_the_budget_while_steps_run() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let worker = Worker::spawn("batcher").unwrap();
+    let model = worker.own(|| Ok(Wide)).unwrap();
+    let budget = MemoryBudget::new(1 << 30);
+    // steps of 32 prompt tokens, a mebibyte each; nothing known of the model before it runs
+    let options = BatcherOptions {
+        block_size: 8,
+        blocks: 32,
+        step: ChunkSize::Fixed(32),
+        budget: Some(budget.clone()),
+        step_reserve: Some(0),
+        hook: Some(Box::new(Unchanged)),
+        ..BatcherOptions::default()
+    };
+    let handle = Batcher::spawn(&worker, model, options).unwrap();
+    let mut generation = handle.submit(Request::new(tokens_of(1920), 64)).unwrap();
+    // the most counted for a step while the prompt was read, and while tokens came
+    let (mut reading, mut decoding, mut held, mut got) = (0, 0, 0, 0);
+    let start = Instant::now();
+    loop {
+        let next = generation.next_within(Duration::from_micros(200)).unwrap();
+        let reserved = handle.stats().step_reserved;
+        held = held.max(budget.held());
+        match (next, got) {
+            (Next::Ended, _) => break,
+            (Next::Token(_), _) => got += 1,
+            (Next::Pending, 0) => reading = reading.max(reserved),
+            // the counters are those of the last step that ended: a few tokens after the prompt
+            (Next::Pending, 8..) => decoding = decoding.max(reserved),
+            (Next::Pending, _) => {}
+        }
+        assert!(start.elapsed() < Duration::from_secs(60), "{:?}", handle.stats());
+    }
+    assert_eq!(got, 64);
+    // a step of 32 tokens was measured to take 32 MiB and more, and the steps after it had that
+    // counted, or up to twice that at a context longer than any measured; a step that decodes
+    // one token a mebibyte
+    assert!((32 << 20..96 << 20).contains(&reading), "{reading}, {:?}", handle.stats());
+    assert!((1 << 20..8 << 20).contains(&decoding), "{decoding}, {:?}", handle.stats());
+    assert!(held >= 32 << 20, "{held}");
+    // the first step of each kind was counted as nothing: it is the most a step passed its count
+    let stats = at_rest(&handle);
+    assert!((32 << 20..64 << 20).contains(&stats.step_reserve_short), "{stats:?}");
+    // with no step to run, nothing is counted but what is kept
+    assert_eq!(stats.step_reserved, 0, "{stats:?}");
+    assert_eq!(budget.held(), stats.bytes, "{stats:?}");
+}
+
+#[test]
+fn a_step_is_cut_to_the_room_its_memory_has_and_a_prompt_with_none_fails_before_it_is_read() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let worker = Worker::spawn("batcher").unwrap();
+    let model = worker.own(|| Ok(Wide)).unwrap();
+    // room for the memory of a step of some 90 tokens, and steps of 128
+    let budget = MemoryBudget::new(96 << 20);
+    let options = BatcherOptions {
+        block_size: 8,
+        blocks: 32,
+        step: ChunkSize::Fixed(128),
+        budget: Some(budget.clone()),
+        step_reserve: Some(0),
+        ..BatcherOptions::default()
+    };
+    let handle = Batcher::spawn(&worker, model, options).unwrap();
+    let got: Vec<u32> = handle.submit(Request::new(tokens_of(1200), 4)).unwrap().map(|t| t.unwrap()).collect();
+    assert_eq!(got.len(), 4);
+    let stats = at_rest(&handle);
+    // the first step, of which nothing was known, read 128 tokens and took 128 MiB; every step
+    // after it was cut to what the budget had left
+    assert!(stats.fitted >= 8, "{stats:?}");
+    assert!((128 << 20..192 << 20).contains(&stats.prompt_step_bytes), "{stats:?}");
+    assert!(stats.step_reserve_short >= 128 << 20, "{stats:?}");
+    assert!(budget.held() <= budget.limit(), "{budget:?}");
+    // under a limit that the smallest step, of 16 tokens, does not fit, a prompt fails at once
+    budget.set_limit(8 << 20);
+    let steps = handle.stats().steps;
+    let failed: Vec<_> = handle.submit(Request::new(tokens_of(300), 4)).unwrap().collect();
+    assert!(matches!(failed.as_slice(), [Err(e)] if e.is_no_room()), "{failed:?}");
+    assert_eq!((handle.stats().steps, handle.stats().held), (steps, 0), "none of it was read");
+    // and runs again under one that it fits
+    budget.set_limit(96 << 20);
+    let got: Vec<u32> = handle.submit(Request::new(tokens_of(300), 4)).unwrap().map(|t| t.unwrap()).collect();
+    assert_eq!(got.len(), 4);
+}
+
+#[test]
+fn a_prompt_ends_with_an_error_when_the_room_for_its_steps_is_taken_while_it_is_read() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let worker = Worker::spawn("batcher").unwrap();
+    let model = worker.own(|| Ok(Wide)).unwrap();
+    let budget = MemoryBudget::new(96 << 20);
+    let options = BatcherOptions {
+        block_size: 8,
+        blocks: 32,
+        step: ChunkSize::Fixed(32),
+        budget: Some(budget.clone()),
+        step_reserve: Some(0),
+        ..BatcherOptions::default()
+    };
+    let handle = Batcher::spawn(&worker, model, options).unwrap();
+    // steps of 32 tokens and 32 MiB, long enough to be met on its way
+    let mut generation = handle.submit(Request::new(tokens_of(64_000), 4)).unwrap();
+    assert_eq!(generation.next_within(Duration::from_millis(50)).unwrap(), Next::Pending);
+    // another part of the program takes all but 4 MiB and cannot give it back
+    let other = budget.account("other");
+    other.set(budget.limit() - budget.held() + handle.stats().step_reserved - (4 << 20));
+    let start = Instant::now();
+    let error = loop {
+        match generation.next_within(Duration::from_millis(100)) {
+            Ok(Next::Pending) => assert!(start.elapsed() < Duration::from_secs(20), "{:?}", handle.stats()),
+            Ok(other) => panic!("{other:?}"),
+            Err(error) => break error,
+        }
+    };
+    assert!(error.is_no_room(), "{error}");
+    // and what fits is served after it
+    drop(other);
+    let got: Vec<u32> = handle.submit(Request::new(tokens_of(40), 4)).unwrap().map(|t| t.unwrap()).collect();
+    assert_eq!(got.len(), 4);
 }

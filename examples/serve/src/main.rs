@@ -5,7 +5,7 @@
 //! mlx-rt-serve --model <directory> [--host 127.0.0.1] [--port 8080] [--name <model id>]
 //!              [--api-key <key>] [--max-sequences 16] [--block-size 32]
 //!              [--memory-budget <GiB>] [--prefix-cache <GiB>] [--mlx-cache steps]
-//!              [--image-cache 0.125]
+//!              [--step-reserve off] [--image-cache 0.125]
 //!              [--snapshot-every 16] [--snapshot-cache <GiB>] [--step-ms 300]
 //!              [--step-tokens <n>] [--alone-step-ms 1000] [--alone-step-tokens <n>]
 //!              [--prompt-share even] [--together-ms 20] [--kv-bits 8|4]
@@ -50,6 +50,13 @@
 //! GiB of them for a fixed limit, `off` for MLX's own limit.
 //! `--fit-steps off` lets a step read its full share of prompt tokens even when the budget has
 //! less room left than it needs ([`BatcherOptions::fit_steps`], on by default).
+//! `--step-reserve on` counts the memory the batcher's steps need while they run to the budget
+//! as well ([`BatcherOptions::step_reserve`]; `--step-reserve <GiB>` with what a step that reads
+//! prompts is taken to need before one has been measured): cached prefixes go earlier to make
+//! room for a step, steps are cut to the room there is, and a prompt for which there is none
+//! ends with an error instead of running over the limit. Off by default. When the budget asks
+//! for cached memory, the batcher's cached prefixes go before the embeddings of images
+//! ([`BatcherOptions::reclaim_order`], [`MediaCache::with_order`]).
 //!
 //! `--kv-bits 8` keeps the keys and values packed in 8 bits, in groups of `--kv-group-size` (64)
 //! with a scale and a bias each, as mlx-lm's `--kv-bits` does: about half the bytes of the KV
@@ -169,7 +176,10 @@
 //! `presence_penalty`, `repetition_penalty`, `stop` (strings), `ignore_eos`, `num_draft_tokens`
 //! (with speculative decoding), and for chat
 //! `chat_template_kwargs` (for Qwen3.5, `{"enable_thinking": false}`). A prompt of
-//! `/v1/completions` is a string or a list of token ids. A client that goes away ends its request.
+//! `/v1/completions` is a string or a list of token ids. A client of a streamed answer that goes
+//! away ends its request, also while its prompt is still being read: after every second without
+//! a token the stream is sent a comment line (`: waiting`), which fails once the client is gone.
+//! An answer that is not streamed is computed to its end.
 //!
 //! `response_format` holds the answer to JSON, as the OpenAI interface has it: `{"type":
 //! "json_object"}` to any JSON object, `{"type": "json_schema", "json_schema": {"schema": ...}}`
@@ -207,8 +217,8 @@
 //! placeholder in the prompt becomes the image's soft tokens between the begin and end tokens,
 //! and its embeddings, made on the batcher's worker, go with the request: its blocks are named by a hash of its pixels.
 //! The embeddings of the images last shown are kept ([`MediaCache`]; `--image-cache` GiB of them, counted to the
-//! memory budget and given back when it needs the room, `off` for none), so that a conversation's next turn
-//! runs the tower only on its new images.
+//! memory budget and given back when it needs the room, after the cached prefixes, `off` for none), so that a
+//! conversation's next turn runs the tower only on its new images.
 //! Gemma 4's image tokens see each other; Qwen4's are placed by their rows and columns, and the
 //! text after an image goes on from the larger of its sides.
 //!
@@ -229,7 +239,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use mlx_rt::lora::AdapterRef;
 use mlx_rt::serve::{
     BatchHandle, BatchModel, Batcher, BatcherOptions, DiskTier, Finish, Media, MediaCache, MemoryBudget, ModelProposer,
-    PromptLookup, PromptShare, Proposer, Request as Generate, Sampling, Speculation,
+    Next, PromptLookup, PromptShare, Proposer, Request as Generate, Sampling, Speculation,
 };
 use mlx_rt::{memory, Array, ChunkSize, Error, Owned, Priority, Quantization, Step, Worker};
 use mlx_rt_models::{qwen4, ImageEncoder, ImageReader, ImageTokens, NamedAdapter, PreparedImage};
@@ -264,6 +274,9 @@ struct Options {
     mlx_cache_steps: bool,
     /// Prompt steps cut to what the budget has left
     fit_steps: bool,
+    /// The steps' own memory counted to the budget: the bytes of a prompt step before one was
+    /// measured; `None` for not counted
+    step_reserve: Option<usize>,
     /// Blocks between snapshots of the state inside a prompt; `None` for prompt ends only
     snapshot_every: Option<i32>,
     /// Bytes of snapshots of the state; `None` for no limit of their own
@@ -348,6 +361,7 @@ fn options() -> Result<Options, Failure> {
         mlx_cache: None,
         mlx_cache_steps: true,
         fit_steps: true,
+        step_reserve: None,
         snapshot_every: BatcherOptions::default().snapshot_every,
         snapshot_cache: None,
         step: ChunkSize::default(),
@@ -423,6 +437,12 @@ fn options() -> Result<Options, Failure> {
                     "on" => true,
                     "off" => false,
                     _ => return Err("--fit-steps is on or off".into()),
+                }
+            }
+            "--step-reserve" => {
+                parsed.step_reserve = match value()?.as_str() {
+                    "on" => Some(0),
+                    given => gib(&flag, given)?,
                 }
             }
             "--snapshot-cache" => {
@@ -727,7 +747,8 @@ fn run() -> Result<(), Failure> {
     let vision = vision.map(|(eyes, reader)| {
         let seen = MediaCache::new(options.image_cache.unwrap_or(0));
         let seen = match &budget {
-            Some(budget) => seen.with_budget(budget, "image embeddings"),
+            // asked for its memory after the batcher's cached prefixes: an image costs the tower
+            Some(budget) => seen.with_budget(budget, "image embeddings").with_order(1),
             None => seen,
         };
         Vision { eyes, reader, seen }
@@ -751,6 +772,7 @@ fn run() -> Result<(), Failure> {
             key_quantization: options.key_quantization,
             fit_mlx_cache: options.mlx_cache_steps,
             fit_steps: options.fit_steps,
+            step_reserve: options.step_reserve,
             together: options.together,
             disk: disk.clone(),
             speculation,
@@ -933,6 +955,11 @@ fn handle(state: &State, mut request: Request) {
                 "verified": stats.verified, "proposed_tokens": stats.proposed,
                 "accepted_tokens": stats.accepted,
             });
+            // what the budget was counted for the steps, and what was given back for it
+            counters["step_reserved_bytes"] = json!(stats.step_reserved);
+            counters["step_reserve_short_bytes"] = json!(stats.step_reserve_short);
+            counters["reclaimed_blocks"] = json!(stats.reclaimed_blocks);
+            counters["reclaimed_bytes"] = json!(stats.reclaimed_bytes);
             counters["format"] = format;
             // the checked steps by how many of their proposed tokens they took, and the time
             // spent asking for proposals
@@ -1292,6 +1319,10 @@ fn media(state: &State, start: usize, image: PreparedImage) -> mlx_rt::Result<Me
     Ok(Media { hash, start: start as u32, len, embeddings, bidirectional, places })
 }
 
+/// How long a streamed answer waits for a token before it writes a comment to its client, to
+/// find out whether the client is still there.
+const STREAM_PROBE: Duration = Duration::from_secs(1);
+
 fn generate(state: &State, request: Request, mut job: Job) {
     let endpoint = if job.chat { "/v1/chat/completions" } else { "/v1/completions" };
     let prompt_tokens = job.prompt.len();
@@ -1404,22 +1435,36 @@ fn generate(state: &State, request: Request, mut job: Job) {
 
     // Server-sent events, written on the connection itself in chunks (chunked transfer encoding),
     // one per event, flushed at once; a write that fails (the client went away) ends the request
-    let mut writer = request.into_writer();
+    let writer = std::cell::RefCell::new(request.into_writer());
     let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
-    if writer.write_all(head.as_bytes()).and_then(|_| writer.flush()).is_err() {
-        return;
-    }
-    let mut chunk = move |data: &[u8]| -> bool {
+    let chunk = |data: &[u8]| -> bool {
+        let mut writer = writer.borrow_mut();
         let framed = [format!("{:x}\r\n", data.len()).as_bytes(), data, b"\r\n"].concat();
         writer.write_all(&framed).and_then(|_| writer.flush()).is_ok()
     };
-    let mut send = |value: &Value| -> bool { chunk(format!("data: {value}\n\n").as_bytes()) };
+    if writer.borrow_mut().write_all(head.as_bytes()).is_err() || writer.borrow_mut().flush().is_err() {
+        return;
+    }
+    let send = |value: &Value| -> bool { chunk(format!("data: {value}\n\n").as_bytes()) };
     if job.chat && !send(&shaped(&job, &id, ("", ""), &[], None, None, true)) {
         return;
     }
     let mut failure = None;
     let mut any_calls = false;
-    for token in generation.by_ref() {
+    loop {
+        let token = match generation.next_within(STREAM_PROBE) {
+            Ok(Next::Token(token)) => Ok(token),
+            Ok(Next::Ended) => break,
+            Ok(Next::Pending) => {
+                // no token for a while (a long prompt is being read): a comment, which a client
+                // of server-sent events skips, tells whether the client is still there
+                if !chunk(b": waiting\n\n") {
+                    return; // the generation is dropped: the batcher cancels it
+                }
+                continue;
+            }
+            Err(e) => Err(e),
+        };
         match token {
             Ok(token) => {
                 if hold.as_mut().is_some_and(|hold| hold.ended_before(token)) {
