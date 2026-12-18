@@ -5,7 +5,7 @@
 //! mlx-rt-serve --model <directory> [--host 127.0.0.1] [--port 8080] [--name <model id>]
 //!              [--api-key <key>] [--max-sequences 16] [--block-size 32]
 //!              [--memory-budget <GiB>] [--prefix-cache <GiB>] [--mlx-cache steps]
-//!              [--image-cache 0.125]
+//!              [--step-reserve off] [--image-cache 0.125]
 //!              [--snapshot-every 16] [--snapshot-cache <GiB>] [--step-ms 300]
 //!              [--step-tokens <n>] [--alone-step-ms 1000] [--alone-step-tokens <n>]
 //!              [--prompt-share even] [--together-ms 20] [--kv-bits 8|4]
@@ -50,8 +50,13 @@
 //! GiB of them for a fixed limit, `off` for MLX's own limit.
 //! `--fit-steps off` lets a step read its full share of prompt tokens even when the budget has
 //! less room left than it needs ([`BatcherOptions::fit_steps`], on by default).
-//! When the budget asks for cached memory, the batcher's cached prefixes go before the embeddings
-//! of images ([`BatcherOptions::reclaim_order`], [`MediaCache::with_order`]).
+//! `--step-reserve on` counts the memory the batcher's steps need while they run to the budget
+//! as well ([`BatcherOptions::step_reserve`]; `--step-reserve <GiB>` with what a step that reads
+//! prompts is taken to need before one has been measured): cached prefixes go earlier to make
+//! room for a step, steps are cut to the room there is, and a prompt for which there is none
+//! ends with an error instead of running over the limit. Off by default. When the budget asks
+//! for cached memory, the batcher's cached prefixes go before the embeddings of images
+//! ([`BatcherOptions::reclaim_order`], [`MediaCache::with_order`]).
 //!
 //! `--kv-bits 8` keeps the keys and values packed in 8 bits, in groups of `--kv-group-size` (64)
 //! with a scale and a bias each, as mlx-lm's `--kv-bits` does: about half the bytes of the KV
@@ -269,6 +274,9 @@ struct Options {
     mlx_cache_steps: bool,
     /// Prompt steps cut to what the budget has left
     fit_steps: bool,
+    /// The steps' own memory counted to the budget: the bytes of a prompt step before one was
+    /// measured; `None` for not counted
+    step_reserve: Option<usize>,
     /// Blocks between snapshots of the state inside a prompt; `None` for prompt ends only
     snapshot_every: Option<i32>,
     /// Bytes of snapshots of the state; `None` for no limit of their own
@@ -353,6 +361,7 @@ fn options() -> Result<Options, Failure> {
         mlx_cache: None,
         mlx_cache_steps: true,
         fit_steps: true,
+        step_reserve: None,
         snapshot_every: BatcherOptions::default().snapshot_every,
         snapshot_cache: None,
         step: ChunkSize::default(),
@@ -428,6 +437,12 @@ fn options() -> Result<Options, Failure> {
                     "on" => true,
                     "off" => false,
                     _ => return Err("--fit-steps is on or off".into()),
+                }
+            }
+            "--step-reserve" => {
+                parsed.step_reserve = match value()?.as_str() {
+                    "on" => Some(0),
+                    given => gib(&flag, given)?,
                 }
             }
             "--snapshot-cache" => {
@@ -757,6 +772,7 @@ fn run() -> Result<(), Failure> {
             key_quantization: options.key_quantization,
             fit_mlx_cache: options.mlx_cache_steps,
             fit_steps: options.fit_steps,
+            step_reserve: options.step_reserve,
             together: options.together,
             disk: disk.clone(),
             speculation,
@@ -939,7 +955,9 @@ fn handle(state: &State, mut request: Request) {
                 "verified": stats.verified, "proposed_tokens": stats.proposed,
                 "accepted_tokens": stats.accepted,
             });
-            // what was given back for the budget
+            // what the budget was counted for the steps, and what was given back for it
+            counters["step_reserved_bytes"] = json!(stats.step_reserved);
+            counters["step_reserve_short_bytes"] = json!(stats.step_reserve_short);
             counters["reclaimed_blocks"] = json!(stats.reclaimed_blocks);
             counters["reclaimed_bytes"] = json!(stats.reclaimed_bytes);
             counters["format"] = format;
