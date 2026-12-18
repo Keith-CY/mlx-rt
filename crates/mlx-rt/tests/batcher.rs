@@ -671,9 +671,43 @@ fn another_holder_gets_cached_blocks_back() {
     assert!(after.cached < before.cached && after.cached <= 16, "{after:?}");
     assert!(after.bytes <= 16 * BLOCK_BYTES, "{after:?}");
     assert!(budget.held() <= budget.limit());
+    // what was given back is counted: the blocks, and their bytes
+    assert_eq!(before.reclaimed_blocks, 0, "{before:?}");
+    assert!(after.reclaimed_blocks >= (before.cached - after.cached) as u64, "{after:?}");
+    assert_eq!(after.reclaimed_bytes, after.reclaimed_blocks * BLOCK_BYTES as u64, "{after:?}");
     // and it still serves, within what is left
     drop(other);
     run_together(&handle, &[(prompt(100, 1), 10)]);
+}
+
+#[test]
+fn the_batcher_gives_back_before_or_after_another_cache_as_their_orders_say() {
+    for batcher_first in [true, false] {
+        let budget = MemoryBudget::new(128 * BLOCK_BYTES);
+        let (batcher, other_cache) = if batcher_first { (0, 1) } else { (1, 0) };
+        let options = BatcherOptions { budget: Some(budget.clone()), reclaim_order: batcher, ..small() };
+        let (_worker, handle) = start(options);
+        run_together(&handle, &[(prompt(100, 1), 10), (prompt(100, 2), 10), (prompt(100, 3), 10)]);
+        let before = handle.stats();
+        assert!(before.cached >= 24, "{before:?}");
+        // a cache of media with 24 entries of a block's bytes each
+        let media: MediaCache<u32, u8> =
+            MediaCache::new(24 * BLOCK_BYTES).with_budget(&budget, "media").with_order(other_cache);
+        for key in 0..24 {
+            media.insert(key, 0, BLOCK_BYTES);
+        }
+        // 16 blocks more than fit (what the batcher's pools shrink by at the least), which either
+        // could give back alone
+        let other = budget.account("other");
+        request_until_granted(&other, budget.limit() - budget.held() + 16 * BLOCK_BYTES, Level::Cached);
+        let after = handle.stats();
+        let given = (after.reclaimed_blocks, media.stats().reclaimed_bytes);
+        match batcher_first {
+            true => assert_eq!(given, (16, 0), "{after:?}"),
+            false => assert_eq!(given, (0, 16 * BLOCK_BYTES as u64), "{after:?}"),
+        }
+        assert!(budget.held() <= budget.limit(), "{budget:?}");
+    }
 }
 
 #[test]

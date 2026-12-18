@@ -50,6 +50,8 @@
 //! GiB of them for a fixed limit, `off` for MLX's own limit.
 //! `--fit-steps off` lets a step read its full share of prompt tokens even when the budget has
 //! less room left than it needs ([`BatcherOptions::fit_steps`], on by default).
+//! When the budget asks for cached memory, the batcher's cached prefixes go before the embeddings
+//! of images ([`BatcherOptions::reclaim_order`], [`MediaCache::with_order`]).
 //!
 //! `--kv-bits 8` keeps the keys and values packed in 8 bits, in groups of `--kv-group-size` (64)
 //! with a scale and a bias each, as mlx-lm's `--kv-bits` does: about half the bytes of the KV
@@ -210,8 +212,8 @@
 //! placeholder in the prompt becomes the image's soft tokens between the begin and end tokens,
 //! and its embeddings, made on the batcher's worker, go with the request: its blocks are named by a hash of its pixels.
 //! The embeddings of the images last shown are kept ([`MediaCache`]; `--image-cache` GiB of them, counted to the
-//! memory budget and given back when it needs the room, `off` for none), so that a conversation's next turn
-//! runs the tower only on its new images.
+//! memory budget and given back when it needs the room, after the cached prefixes, `off` for none), so that a
+//! conversation's next turn runs the tower only on its new images.
 //! Gemma 4's image tokens see each other; Qwen4's are placed by their rows and columns, and the
 //! text after an image goes on from the larger of its sides.
 //!
@@ -730,7 +732,8 @@ fn run() -> Result<(), Failure> {
     let vision = vision.map(|(eyes, reader)| {
         let seen = MediaCache::new(options.image_cache.unwrap_or(0));
         let seen = match &budget {
-            Some(budget) => seen.with_budget(budget, "image embeddings"),
+            // asked for its memory after the batcher's cached prefixes: an image costs the tower
+            Some(budget) => seen.with_budget(budget, "image embeddings").with_order(1),
             None => seen,
         };
         Vision { eyes, reader, seen }
@@ -936,6 +939,9 @@ fn handle(state: &State, mut request: Request) {
                 "verified": stats.verified, "proposed_tokens": stats.proposed,
                 "accepted_tokens": stats.accepted,
             });
+            // what was given back for the budget
+            counters["reclaimed_blocks"] = json!(stats.reclaimed_blocks);
+            counters["reclaimed_bytes"] = json!(stats.reclaimed_bytes);
             counters["format"] = format;
             // the checked steps by how many of their proposed tokens they took, and the time
             // spent asking for proposals

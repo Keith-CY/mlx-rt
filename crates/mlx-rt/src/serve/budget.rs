@@ -53,8 +53,9 @@ pub enum Pressure {
 /// Each part holds an [`Account`] and says what it holds; a part that wants more asks with
 /// [`Account::request`], which grants it at once if the total stays under the limit, and otherwise
 /// asks the other parts to give back what they can ([`Reclaim`]), cheapest first, and tells the
-/// asker to wait, or refuses when all they could give back would not make the room. The system's
-/// memory pressure ([`MemoryBudget::watch_system_pressure`]) lowers
+/// asker to wait, or refuses when all they could give back would not make the room. Among the
+/// parts that give back at one level, those of a lower order ([`Account::with_order`]) are asked
+/// first. The system's memory pressure ([`MemoryBudget::watch_system_pressure`]) lowers
 /// what is kept: on a warning, cached memory goes down to the low-water mark; on critical, the
 /// limit itself does.
 #[derive(Clone)]
@@ -82,6 +83,8 @@ struct State {
 struct Holder {
     name: String,
     held: usize,
+    /// Asked before the holders of a higher order at one level
+    order: u8,
     reclaim: Option<Arc<dyn Reclaim>>,
 }
 
@@ -237,7 +240,7 @@ impl MemoryBudget {
         let mut state = self.inner.lock();
         let id = state.next;
         state.next += 1;
-        state.accounts.insert(id, Holder { name: name.to_string(), held: 0, reclaim });
+        state.accounts.insert(id, Holder { name: name.to_string(), held: 0, order: 0, reclaim });
         Account { budget: self.inner.clone(), id }
     }
 
@@ -281,15 +284,18 @@ impl MemoryBudget {
 }
 
 /// Who to ask for how much at which level, to get `bytes` back: cheapest level first, then
-/// across holders. `except` is the asker's own account.
+/// across holders, those of the lowest order first and of one order in the order their accounts
+/// were opened. `except` is the asker's own account.
 fn plan(state: &State, bytes: usize, except: Option<u64>, up_to: Level) -> Vec<(Arc<dyn Reclaim>, usize, Level)> {
     let mut asks = Vec::new();
     let mut left = bytes;
+    let mut holders: Vec<(&u64, &Holder)> = state.accounts.iter().collect();
+    holders.sort_by_key(|&(&id, holder)| (holder.order, id));
     for level in [Level::Cached, Level::Disk, Level::Preempt] {
         if left == 0 || level > up_to {
             break;
         }
-        for (&id, holder) in &state.accounts {
+        for &(&id, holder) in &holders {
             if Some(id) == except || left == 0 {
                 continue;
             }
@@ -318,6 +324,17 @@ impl std::fmt::Debug for Account {
 }
 
 impl Account {
+    /// The same account, asked to give memory back in the order `order` among the holders that
+    /// can give some back at one level: the lowest first, and those of one order in the order
+    /// their accounts were opened. 0 unless set. The levels come first: every holder's cached
+    /// memory is asked for before anything dearer of any holder.
+    pub fn with_order(self, order: u8) -> Account {
+        if let Some(holder) = self.budget.lock().accounts.get_mut(&self.id) {
+            holder.order = order;
+        }
+        self
+    }
+
     /// What the account holds.
     pub fn held(&self) -> usize {
         self.budget.lock().accounts.get(&self.id).map_or(0, |a| a.held)
@@ -685,6 +702,50 @@ mod tests {
         budget.set_pressure(Pressure::Normal);
         assert!(wait.is_woken());
         assert!(matches!(other.request(200, Level::Preempt), Grant::Granted));
+    }
+
+    #[test]
+    fn holders_of_a_lower_order_are_asked_first_at_each_level() {
+        let cache = |cached, running| {
+            Arc::new(Cache {
+                cached: AtomicUsize::new(cached),
+                running: AtomicUsize::new(running),
+                asked: Mutex::default(),
+            })
+        };
+        let budget = MemoryBudget::new(1000);
+        let (first, second, third) = (cache(100, 300), cache(100, 0), cache(100, 0));
+        // opened in another order than they are asked in
+        let c = budget.account_with("third", third.clone()).with_order(2);
+        let a = budget.account_with("first", first.clone());
+        let b = budget.account_with("second", second.clone()).with_order(1);
+        a.set(400);
+        b.set(300);
+        c.set(300);
+        let other = budget.account("other");
+        let Grant::Wait(_) = other.request(150, Level::Preempt) else { panic!("granted above the limit") };
+        assert_eq!(*first.asked.lock().unwrap(), vec![(100, Level::Cached)]);
+        assert_eq!(*second.asked.lock().unwrap(), vec![(50, Level::Cached)]);
+        assert!(third.asked.lock().unwrap().is_empty());
+        // every holder's cached memory goes before anything dearer of the first
+        for cache in [&first, &second, &third] {
+            cache.asked.lock().unwrap().clear();
+        }
+        let Grant::Wait(_) = other.request(350, Level::Preempt) else { panic!("granted above the limit") };
+        assert_eq!(*first.asked.lock().unwrap(), vec![(100, Level::Cached), (50, Level::Preempt)]);
+        assert_eq!(*second.asked.lock().unwrap(), vec![(100, Level::Cached)]);
+        assert_eq!(*third.asked.lock().unwrap(), vec![(100, Level::Cached)]);
+        // of one order, the one opened first
+        let budget = MemoryBudget::new(1000);
+        let (first, second) = (cache(100, 0), cache(100, 0));
+        let a = budget.account_with("first", first.clone()).with_order(3);
+        let b = budget.account_with("second", second.clone()).with_order(3);
+        a.set(500);
+        b.set(500);
+        let other = budget.account("other");
+        let Grant::Wait(_) = other.request(50, Level::Cached) else { panic!("granted above the limit") };
+        assert_eq!(*first.asked.lock().unwrap(), vec![(50, Level::Cached)]);
+        assert!(second.asked.lock().unwrap().is_empty());
     }
 
     #[test]

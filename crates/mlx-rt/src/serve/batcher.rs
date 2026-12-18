@@ -456,6 +456,11 @@ pub struct BatcherOptions {
     /// back, and one for which nobody could make the room ends with an error
     /// ([`Error::is_no_room`]).
     pub budget: Option<MemoryBudget>,
+    /// With a budget: the order in which the batcher is asked to give memory back among the
+    /// budget's holders that can give some back at one level, the lowest first
+    /// ([`Account::with_order`]): its cached blocks and snapshots before or after another
+    /// holder's cached memory, a [`MediaCache`](super::MediaCache)'s for one. 0 by default.
+    pub reclaim_order: u8,
     /// The most bytes kept for later requests: cached blocks (of finished or preempted requests'
     /// prompts and outputs) and the snapshots of state. Beyond it the least recently used go,
     /// with their snapshots, after every step. `None` (the default): kept until the blocks are
@@ -553,6 +558,7 @@ impl Default for BatcherOptions {
             exact_resume: false,
             in_turn: false,
             budget: None,
+            reclaim_order: 0,
             cache_limit: None,
             disk: None,
             spill_limit: 1 << 30,
@@ -846,6 +852,13 @@ pub struct BatchStats {
     pub cached_tokens: u64,
     /// Sequences put back in the waiting line to make room
     pub preempted: u64,
+    /// With a budget: cached blocks let go of for it, and the bytes let go of for it, those
+    /// blocks' and the snapshots': when another holder or the system's memory pressure asked,
+    /// when the budget's total was over its limit, and when the budget was short of what the
+    /// batcher's own pools needed. Not what went for [`BatcherOptions::cache_limit`] or
+    /// [`BatcherOptions::snapshot_limit`], or was taken by a sequence that needed a block.
+    pub reclaimed_blocks: u64,
+    pub reclaimed_bytes: u64,
     /// Decoding steps built on the tokens of the step before while it was still running
     pub ahead: u64,
     /// Bytes of the pools
@@ -1602,7 +1615,8 @@ impl Engine {
             Some(budget) => {
                 let weights = budget.account("weights");
                 weights.set(model.weight_bytes());
-                (Some(budget.account_with("kv cache", asked.clone())), Some(weights))
+                let account = budget.account_with("kv cache", asked.clone()).with_order(options.reclaim_order);
+                (Some(account), Some(weights))
             }
             None => (None, None),
         };
@@ -2622,6 +2636,7 @@ impl Engine {
         if states.is_empty() {
             return Ok(());
         }
+        self.stats.reclaimed_bytes += freed as u64;
         self.spill_evicted(Vec::new(), &states)?;
         if let Some(account) = &self.account {
             account.set(self.held_bytes());
@@ -4098,6 +4113,7 @@ impl Engine {
             account.set(self.held_bytes());
             // what is on its way to the disk goes without anything more being given back
             let mut over = account.excess().saturating_sub(self.spilling_bytes());
+            let (blocks_before, states_before) = (blocks.len(), states.len());
             // only the snapshots free memory at once; the blocks stay in the pools until they shrink
             while over > 0 {
                 match self.cache.evict(1).pop() {
@@ -4118,6 +4134,10 @@ impl Engine {
                 }
             }
             self.snapshots_checked = self.cache.forgotten();
+            let (gone, dropped) = (blocks.len() - blocks_before, &states[states_before..]);
+            self.stats.reclaimed_blocks += gone as u64;
+            let given = gone * per_block + dropped.iter().map(|(_, state)| bytes_of(state)).sum::<usize>();
+            self.stats.reclaimed_bytes += given as u64;
         }
         self.spill_evicted(blocks, &states)
     }
@@ -4198,6 +4218,9 @@ impl Engine {
                 }
             }
         }
+        self.stats.reclaimed_blocks += blocks.len() as u64;
+        let given = blocks.len() * per_block + states.iter().map(|(_, state)| bytes_of(state)).sum::<usize>();
+        self.stats.reclaimed_bytes += given as u64;
         // gathered out of the pools before they shrink
         self.spill_evicted(blocks, &states)?;
         let floor = (self.cache.used() as u32).max(1);
