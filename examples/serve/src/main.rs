@@ -5,6 +5,7 @@
 //! mlx-rt-serve --model <directory> [--host 127.0.0.1] [--port 8080] [--name <model id>]
 //!              [--api-key <key>] [--max-sequences 16] [--block-size 32]
 //!              [--memory-budget <GiB>] [--prefix-cache <GiB>] [--mlx-cache steps]
+//!              [--image-cache 0.125]
 //!              [--snapshot-every 16] [--snapshot-cache <GiB>] [--step-ms 300]
 //!              [--step-tokens <n>] [--alone-step-ms 1000] [--alone-step-tokens <n>]
 //!              [--prompt-share even] [--together-ms 20] [--kv-bits 8|4]
@@ -205,6 +206,9 @@
 //! read and resized as mlx-vlm does it (the model's [`mlx_rt_models::ImageReader`]), its
 //! placeholder in the prompt becomes the image's soft tokens between the begin and end tokens,
 //! and its embeddings, made on the batcher's worker, go with the request: its blocks are named by a hash of its pixels.
+//! The embeddings of the images last shown are kept ([`MediaCache`]; `--image-cache` GiB of them, counted to the
+//! memory budget and given back when it needs the room, `off` for none), so that a conversation's next turn
+//! runs the tower only on its new images.
 //! Gemma 4's image tokens see each other; Qwen4's are placed by their rows and columns, and the
 //! text after an image goes on from the larger of its sides.
 //!
@@ -224,10 +228,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use mlx_rt::lora::AdapterRef;
 use mlx_rt::serve::{
-    BatchHandle, BatchModel, Batcher, BatcherOptions, DiskTier, Finish, Media, MemoryBudget, ModelProposer,
+    BatchHandle, BatchModel, Batcher, BatcherOptions, DiskTier, Finish, Media, MediaCache, MemoryBudget, ModelProposer,
     PromptLookup, PromptShare, Proposer, Request as Generate, Sampling, Speculation,
 };
-use mlx_rt::{memory, ChunkSize, Error, Owned, Priority, Quantization, Step, Worker};
+use mlx_rt::{memory, Array, ChunkSize, Error, Owned, Priority, Quantization, Step, Worker};
 use mlx_rt_models::{qwen4, ImageEncoder, ImageReader, ImageTokens, NamedAdapter, PreparedImage};
 use serde_json::{json, Value};
 use tiny_http::{Header, Method, Request, Response, Server};
@@ -252,6 +256,8 @@ struct Options {
     memory_budget: Option<usize>,
     /// Bytes; `None` for no limit of its own
     prefix_cache: Option<usize>,
+    /// Bytes of image embeddings kept between requests; `None` for none
+    image_cache: Option<usize>,
     /// Bytes of MLX's cache of free buffers; `None` for MLX's default (its memory limit)
     mlx_cache: Option<usize>,
     /// MLX's cache bounded by what the batcher's steps need (`--mlx-cache steps`, the default)
@@ -313,6 +319,9 @@ const PREFIX_CACHE_SHARE: usize = 32;
 const MLX_CACHE_SHARE: usize = 32;
 
 /// A size in GiB, or `off`.
+/// The default of `--image-cache`: the embeddings of some tens of images.
+const IMAGE_CACHE: usize = 128 << 20;
+
 fn gib(flag: &str, value: &str) -> Result<Option<usize>, Failure> {
     if value == "off" {
         return Ok(None);
@@ -335,6 +344,7 @@ fn options() -> Result<Options, Failure> {
         block_size: BatcherOptions::default().block_size,
         memory_budget: None,
         prefix_cache: None,
+        image_cache: Some(IMAGE_CACHE),
         mlx_cache: None,
         mlx_cache_steps: true,
         fit_steps: true,
@@ -399,6 +409,7 @@ fn options() -> Result<Options, Failure> {
             "--block-size" => parsed.block_size = value()?.parse()?,
             "--memory-budget" => budget = Some(gib(&flag, &value()?)?),
             "--prefix-cache" => prefix = Some(gib(&flag, &value()?)?),
+            "--image-cache" => parsed.image_cache = gib(&flag, &value()?)?,
             "--mlx-cache" => match value()?.as_str() {
                 // a 32nd of the budget until a step has been measured
                 "steps" => parsed.mlx_cache_steps = true,
@@ -587,6 +598,8 @@ fn options() -> Result<Options, Failure> {
 struct Vision {
     eyes: Owned<Box<dyn ImageEncoder>>,
     reader: Arc<dyn ImageReader>,
+    /// The embeddings of the images last shown, by the hash of their pixels
+    seen: MediaCache<[u8; 16], Owned<Array>>,
 }
 
 struct State {
@@ -667,7 +680,7 @@ fn run() -> Result<(), Failure> {
     let loaded = worker
         .spawn_task(Priority::Normal, move |cx| {
             let (served, vision, adapters) = models::load(&path, &adapter_dirs, &qwen4_options)?;
-            let vision = vision.map(|vision| Vision { eyes: cx.own(vision.encoder), reader: vision.reader });
+            let vision = vision.map(|vision| (cx.own(vision.encoder), vision.reader));
             let proposes = (served.proposes(), served.drafts());
             Ok(Step::Done((cx.own(served), vision, adapters, proposes)))
         })
@@ -711,6 +724,14 @@ fn run() -> Result<(), Failure> {
     let budget = options.memory_budget.map(MemoryBudget::new);
     // the budget follows the system's memory pressure for as long as the server runs
     let _pressure = budget.as_ref().map(MemoryBudget::watch_system_pressure).transpose()?;
+    let vision = vision.map(|(eyes, reader)| {
+        let seen = MediaCache::new(options.image_cache.unwrap_or(0));
+        let seen = match &budget {
+            Some(budget) => seen.with_budget(budget, "image embeddings"),
+            None => seen,
+        };
+        Vision { eyes, reader, seen }
+    });
     let constraints = Constraints::new(options.format_proposals);
     let batcher = Batcher::spawn(
         &worker,
@@ -1246,18 +1267,28 @@ fn media(state: &State, start: usize, image: PreparedImage) -> mlx_rt::Result<Me
     let hash = models::image_hash(&image);
     let len = image.soft_tokens as u32;
     let (places, bidirectional) = (image.places.clone(), vision.reader.bidirectional());
-    let eyes = vision.eyes.clone();
-    let mut image = Some(image);
-    let embeddings = state
-        .worker
-        .spawn_task(Priority::Normal, move |cx| {
-            let eyes = cx.borrow(&eyes)?;
-            let image = image.take().ok_or_else(|| Error::new("an image encoded twice"))?;
-            let embeddings = eyes.encode(&image)?;
-            drop(eyes);
-            Ok(Step::Done(cx.own(embeddings)))
-        })
-        .wait()?;
+    let embeddings = match vision.seen.get(&hash) {
+        Some(seen) => seen,
+        None => {
+            let eyes = vision.eyes.clone();
+            let mut image = Some(image);
+            let (embeddings, bytes) = state
+                .worker
+                .spawn_task(Priority::Normal, move |cx| {
+                    let eyes = cx.borrow(&eyes)?;
+                    let image = image.take().ok_or_else(|| Error::new("an image encoded twice"))?;
+                    let embeddings = eyes.encode(&image)?;
+                    drop(eyes);
+                    // computed now: what is kept is the numbers, not a graph that holds the pixels
+                    embeddings.eval()?;
+                    let bytes = embeddings.len() * embeddings.dtype().map_or(4, |dtype| dtype.size());
+                    Ok(Step::Done((cx.own(embeddings), bytes)))
+                })
+                .wait()?;
+            vision.seen.insert(hash, embeddings.clone(), bytes);
+            embeddings
+        }
+    };
     Ok(Media { hash, start: start as u32, len, embeddings, bidirectional, places })
 }
 
