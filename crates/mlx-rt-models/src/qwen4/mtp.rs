@@ -133,7 +133,8 @@ impl Mtp {
         for (i, span) in batch.spans().iter().enumerate() {
             for at in 0..span.len {
                 let last = at + 1 == span.len;
-                let sampled = span.sample && (span.every || last);
+                // the rows of a span are those of its last tokens
+                let sampled = at + batch.span_rows(i) >= span.len;
                 // after a span's last token with nothing known to follow: the token itself, of a
                 // row whose entry is written again before anything reads it
                 let next = match last {
