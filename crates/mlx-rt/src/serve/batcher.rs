@@ -1508,7 +1508,8 @@ impl Needs {
             self.by_context.resize(place + 1, None);
         }
         // a step that was not run there is forgotten once one like it was
-        self.not_run.retain(|step| Needs::place(step.context) != place || step.context > context || step.tokens > tokens);
+        self.not_run
+            .retain(|step| Needs::place(step.context) != place || step.context > context || step.tokens > tokens);
         let step = Measured { tokens, bytes, at: context, least: bytes, least_at: context };
         match &mut self.by_context[place] {
             Some(ends) => {
@@ -1586,7 +1587,8 @@ impl Needs {
     /// `None` when nothing is known.
     fn at_least(&self, tokens: usize, context: usize) -> Option<usize> {
         let place = Needs::place(context);
-        let like = |step: &&NotRun| Needs::place(step.context) == place && step.context <= context && step.tokens <= tokens;
+        let like =
+            |step: &&NotRun| Needs::place(step.context) == place && step.context <= context && step.tokens <= tokens;
         let not_run = self.not_run.iter().find(like).map(|step| step.bytes);
         self.measured_at_least(tokens, context).max(not_run)
     }
