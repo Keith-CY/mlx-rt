@@ -235,9 +235,12 @@ fn the_decoders_scores_match_mlx_audio() {
         let prompt: Vec<u32> = recorded.ints(&format!("{sound}.prompt")).into_iter().map(|t| t as u32).collect();
         let expected: Vec<u32> = recorded.ints(&format!("{sound}.tokens")).into_iter().map(|t| t as u32).collect();
         let (request, tokens) = loaded.generate(prompt, &recorded.samples(sound), expected.len() as u32);
-        let (whole, split) = (recorded.floats(&format!("{sound}.logits.0")), recorded.floats(&format!("{sound}.logits.split")));
+        let (whole, split) =
+            (recorded.floats(&format!("{sound}.logits.0")), recorded.floats(&format!("{sound}.logits.split")));
         let (own_worst, own_mean) = spread(&split, &whole);
-        println!("{sound}: the reference in two calls against itself in one: within {own_worst:.3} (mean {own_mean:.4})");
+        println!(
+            "{sound}: the reference in two calls against itself in one: within {own_worst:.3} (mean {own_mean:.4})"
+        );
         let scores = loaded.scores.lock().unwrap();
         let (mut worst_of_all, mut worst_mean) = (0f32, 0f64);
         for step in 0..tokens.len().min(expected.len()) {
@@ -250,7 +253,10 @@ fn the_decoders_scores_match_mlx_audio() {
         }
         assert_eq!(tokens, expected[..tokens.len()], "{sound}: the greedy tokens");
         assert!(tokens.len() >= expected.len() - 1, "{sound}: {} tokens of {}", tokens.len(), expected.len());
-        assert!(worst_of_all <= 1.0 && worst_mean <= 0.2, "{sound}: scores off by {worst_of_all}, {worst_mean} on average");
+        assert!(
+            worst_of_all <= 1.0 && worst_mean <= 0.2,
+            "{sound}: scores off by {worst_of_all}, {worst_mean} on average"
+        );
     }
 }
 
@@ -263,7 +269,8 @@ fn a_long_sound_is_cut_where_mlx_audio_cuts_it() {
         let sound = cut["sound"].as_str().unwrap();
         let (longest, search) = (cut["longest"].as_f64().unwrap(), cut["search"].as_f64().unwrap());
         let samples: Vec<f32> = recorded.samples(sound).iter().map(|&sample| sample as f32 / 32768.0).collect();
-        let pieces = qwen3_asr::features::cut(&samples, 16000, (longest * 16000.0) as usize, (search * 16000.0) as usize);
+        let pieces =
+            qwen3_asr::features::cut(&samples, 16000, (longest * 16000.0) as usize, (search * 16000.0) as usize);
         let ends: Vec<u32> = pieces.iter().map(|piece| piece.end as u32).collect();
         println!("{sound} in pieces of {longest} s at most: {ends:?}");
         assert_eq!(ends, ids(&cut["ends"]), "{sound} cut at {longest} s");

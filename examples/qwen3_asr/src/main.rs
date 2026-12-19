@@ -274,8 +274,7 @@ fn check(engine: &Engine, dir: &Path, repeat: usize) -> Result<bool, Failure> {
             None => split_answer(&outcome.text),
         };
         let whole = &case["generate"];
-        let same_whole = whole["text"].as_str() == Some(text.trim())
-            && whole["language"][0].as_str() == said;
+        let same_whole = whole["text"].as_str() == Some(text.trim()) && whole["language"][0].as_str() == said;
         let ok = same_prompt && same_tokens && same_text && same_whole;
         all &= ok;
 

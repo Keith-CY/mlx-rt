@@ -143,7 +143,7 @@ is the transcripts' check.
 | The decoder's scores after the prompts of 2.5 s and 10 s (48 and 145 tokens) and after each of 8 greedy tokens | within 0.78 at the worst of 151,936 scores, 0.17 on average at most; the 9 greedy tokens the same | 1.0, and 0.2 on average |
 | The reference against itself, the same prompts read in two calls | 0.69 and 0.81, 0.13 and 0.15 on average | |
 | Transcripts at temperature 0, 11 cases: English and Chinese, with and without a context, with and without the language given, and the tones | the prompt's ids (28 to 891), the generated ids (3 to 271), the text, and the language and text apart: all the reference's | equal |
-| Where a sound is cut: 67.37 s into pieces of 20 s and of 7 s at most, 13.44 s into 4 s, 30 s into 29.5 s | CUTS | equal |
+| Where a sound is cut: 67.37 s into pieces of 20 s and of 7 s at most, 13.44 s into 4 s, 30 s into 29.5 s | the 19 ends of the pieces are the reference's | equal |
 
 The decoder computes in bfloat16 with 8-bit weights on both sides, where the scores of the
 likely tokens are 35 to 47 and neighbouring numbers 0.25 apart: this implementation is as far
