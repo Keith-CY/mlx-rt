@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use mlx_rt::serve::{
-    Attend, Batch, BatchHandle, BatchModel, Batcher, BatcherOptions, CacheView, HookRow, LayerCache, LogitsHook,
-    Request, ScoreRequest,
+    Ask, Attend, Batch, BatchHandle, BatchModel, Batcher, BatcherOptions, CacheView, HookRow, LayerCache, LogitsHook,
+    ModelProposer, Proposer, Request, ScoreRequest, Speculation,
 };
 use mlx_rt::{concatenate, Array, ChunkSize, Cx, Dtype, Result, Worker};
 
@@ -36,11 +36,16 @@ enum Kind {
     /// A layer of state as well, which is what the scores are made from; with `inside`, the
     /// model keeps the state inside a piece ([`BatchModel::keeps_state_inside`])
     State { inside: bool },
+    /// The state, set back to the last accepted token of a span with proposed tokens after the
+    /// step ([`BatchModel::settle_state`])
+    Settled,
 }
 
-/// The model. It counts the tokens it reads, and its passes.
+/// The model. It counts the tokens it reads, and its passes. With `head`, it proposes the token
+/// after the one each row picks ([`BatchModel::propose`]).
 struct Sums {
     kind: Kind,
+    head: bool,
     read: Arc<AtomicUsize>,
     passes: Arc<AtomicUsize>,
 }
@@ -49,7 +54,7 @@ impl BatchModel for Sums {
     fn layers(&self) -> Vec<LayerCache> {
         let mut layers =
             vec![LayerCache::Attention { kv_heads: 1, head_dim: DIM, dtype: Dtype::Float32, window: None }];
-        if let Kind::State { .. } = self.kind {
+        if self.kind != Kind::Attention {
             layers.push(LayerCache::State { shapes: vec![vec![1]], dtype: Dtype::Float32 });
         }
         layers
@@ -61,6 +66,58 @@ impl BatchModel for Sums {
 
     fn keeps_state_inside(&self) -> bool {
         self.kind == Kind::State { inside: true }
+    }
+
+    fn settles_state(&self) -> bool {
+        self.kind == Kind::Settled
+    }
+
+    fn settle_state(&self, _cx: &mut Cx<'_>, batch: &Batch, cache: &mut CacheView<'_>, stay: &Array) -> Result<()> {
+        // the state each span started from and the running sums of the step's tokens
+        let [state, sums]: [Array; 2] = cache.aside(1).unwrap().to_vec().try_into().unwrap();
+        let starts: Vec<i32> = batch.spans().iter().map(|span| span.start as i32).collect();
+        let starts = Array::from_i32(&starts, &[starts.len() as i32])?;
+        let read = sums.take(&starts.add(stay)?, 0)?.sub(&sums.take(&starts, 0)?)?;
+        cache.set_state(1, vec![state.add(&read.reshape(&[-1, 1])?)?])
+    }
+
+    fn proposes(&self) -> bool {
+        self.head
+    }
+
+    fn propose(
+        &self,
+        _cx: &mut Cx<'_>,
+        batch: &Batch,
+        cache: &mut CacheView<'_>,
+        picked: &Array,
+        wanted: &[usize],
+    ) -> Result<Option<Array>> {
+        assert_eq!(picked.shape(), [batch.samples() as i32]);
+        assert!(wanted.iter().all(|&row| row < batch.samples()));
+        // at a row that is scored and not its span's last, the token told is the one that follows
+        if (0..batch.spans().len()).any(|span| batch.span_rows(span) > 1 && !batch.spans()[span].every) {
+            let told = picked.to_vec::<u32>()?;
+            let mut row = 0;
+            for (i, span) in batch.spans().iter().enumerate() {
+                let rows = batch.span_rows(i);
+                if !span.every {
+                    for k in 0..rows.saturating_sub(1) {
+                        let after = span.start + span.len - rows + k + 1;
+                        assert_eq!(told[row + k], batch.token_ids()[after], "the token after a scored row");
+                    }
+                }
+                row += rows;
+            }
+        }
+        if wanted.is_empty() {
+            return Ok(None);
+        }
+        let [sums]: [Array; 1] = cache.aside(0).unwrap().to_vec().try_into().unwrap();
+        // the sum once the picked token is read: the token after it
+        let after = sums.add(&picked.astype(Dtype::Float32)?)?;
+        let wanted: Vec<i32> = wanted.iter().map(|&row| row as i32).collect();
+        Ok(Some(scores(&after.take(&Array::from_i32(&wanted, &[wanted.len() as i32])?, 0)?)?))
     }
 
     fn forward(&self, _cx: &mut Cx<'_>, batch: &Batch, cache: &mut CacheView<'_>) -> Result<Array> {
@@ -79,7 +136,7 @@ impl BatchModel for Sums {
                 let positions = batch.positions()?.astype(Dtype::Float32)?.add_scalar(1.0)?;
                 mean.reshape(&[count, DIM])?.range(1, 0..1)?.reshape(&[count])?.mul(&positions)?.round(0)?
             }
-            Kind::State { .. } => {
+            Kind::State { .. } | Kind::Settled => {
                 let [state]: [Array; 1] = cache.state(1)?.try_into().unwrap();
                 let (mut all, mut ends) = (Vec::new(), Vec::new());
                 for (i, span) in batch.spans().iter().enumerate() {
@@ -95,10 +152,18 @@ impl BatchModel for Sums {
                     all.push(running);
                 }
                 cache.set_state(1, vec![concatenate(&ends.iter().collect::<Vec<_>>(), 0)?])?;
+                if self.kind == Kind::Settled && batch.spans().iter().any(|span| span.every) {
+                    let zero = Array::zeros(&[1], Dtype::Float32)?;
+                    cache.put_aside(1, vec![state, concatenate(&[&zero, &ids.cumsum(0, false, true)?], 0)?]);
+                }
                 concatenate(&all.iter().collect::<Vec<_>>(), 0)?
             }
         };
-        scores(&sums.take(batch.sample_rows()?, 0)?)
+        let rows = sums.take(batch.sample_rows()?, 0)?;
+        if self.head {
+            cache.put_aside(0, vec![rows.clone()]);
+        }
+        scores(&rows)
     }
 }
 
@@ -163,10 +228,14 @@ struct Started {
 }
 
 fn start(kind: Kind, options: BatcherOptions) -> Started {
+    start_with(kind, false, options)
+}
+
+fn start_with(kind: Kind, head: bool, options: BatcherOptions) -> Started {
     let worker = Worker::spawn("batcher").unwrap();
     let (read, passes) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
     let (counted, passed) = (read.clone(), passes.clone());
-    let model = worker.own(move || Ok(Sums { kind, read: counted, passes: passed })).unwrap();
+    let model = worker.own(move || Ok(Sums { kind, head, read: counted, passes: passed })).unwrap();
     let handle = Batcher::spawn(&worker, model, options).unwrap();
     Started { handle, _worker: worker, read, passes }
 }
@@ -175,7 +244,7 @@ fn small() -> BatcherOptions {
     BatcherOptions { block_size: 8, step: ChunkSize::Fixed(24), blocks: 32, ..BatcherOptions::default() }
 }
 
-const KINDS: [Kind; 3] = [Kind::Attention, Kind::State { inside: false }, Kind::State { inside: true }];
+const KINDS: [Kind; 4] = [Kind::Attention, Kind::State { inside: false }, Kind::State { inside: true }, Kind::Settled];
 
 fn settled(handle: &BatchHandle) -> mlx_rt::serve::BatchStats {
     let start = Instant::now();
@@ -276,9 +345,9 @@ fn scoring_and_generating_requests_in_one_batch_get_what_they_get_alone() {
         // together, with requests that generate, some after the same prompts
         let started = start(kind, small());
         let mut threads = Vec::new();
-        for i in 0..6usize {
+        for (i, scored) in prompts.iter().enumerate() {
             let handle = started.handle.clone();
-            let (prompt, continuations) = (prompts[i].clone(), continuations(i));
+            let (prompt, continuations) = (scored.clone(), continuations(i));
             threads.push(std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_millis(2 * i as u64));
                 let prompt = if i % 2 == 0 { prompt } else { tokens(9 + i * 7, 30 + i as u32) };
@@ -288,7 +357,7 @@ fn scoring_and_generating_requests_in_one_batch_get_what_they_get_alone() {
                 Vec::new()
             }));
             let handle = started.handle.clone();
-            let prompt = prompts[i].clone();
+            let prompt = scored.clone();
             threads.push(std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_millis(3 * i as u64));
                 handle.score(ScoreRequest::new(prompt, continuations)).unwrap().wait().unwrap()
@@ -376,6 +445,66 @@ fn scoring_requests_are_preempted_and_read_again_when_blocks_run_out() {
         let stats = settled(&started.handle);
         assert_eq!((stats.running, stats.waiting, stats.held), (0, 0, 0), "{stats:?}");
     }
+}
+
+/// Proposes the tokens the model will pick: each the sum so far, modulo the vocabulary.
+struct Knows;
+
+impl Proposer for Knows {
+    fn propose(&mut self, _cx: &mut Cx<'_>, asks: &[Ask<'_>]) -> Result<Vec<Vec<u32>>> {
+        Ok(asks.iter().map(|ask| generated(ask.tokens, ask.most)).collect())
+    }
+}
+
+/// Requests that generate with proposed tokens, and requests that score after the same prompts
+/// and others, submitted together: the tokens and the values each gets alone.
+fn beside_proposals(started: &Started, what: &str) {
+    let mut threads = Vec::new();
+    for i in 0..4usize {
+        let prompt = tokens(6 + i * 13, i as u32);
+        let handle = started.handle.clone();
+        let asked = prompt.clone();
+        threads.push(std::thread::spawn(move || {
+            let mut request = Request::new(asked.clone(), 40);
+            request.speculate = 4;
+            let got: Vec<u32> = handle.submit(request).unwrap().map(|t| t.unwrap()).collect();
+            assert_eq!(got, generated(&asked, 40), "generating request {i}");
+        }));
+        let handle = started.handle.clone();
+        let what = what.to_string();
+        threads.push(std::thread::spawn(move || {
+            for round in 0..3 {
+                let prompt = if round == 1 { tokens(5 + i * 9, 20 + i as u32) } else { prompt.clone() };
+                let continuations: Vec<Vec<u32>> =
+                    (0..4).map(|k| tokens(1 + (i + k + round) * 3, (i + 7 * k) as u32)).collect();
+                let got =
+                    handle.score(ScoreRequest::new(prompt.clone(), continuations.clone())).unwrap().wait().unwrap();
+                close(&got, &expected(&prompt, &continuations), &format!("{what}, request {i}, round {round}"));
+            }
+        }));
+    }
+    for thread in threads {
+        thread.join().unwrap();
+    }
+    let stats = settled(&started.handle);
+    assert!(stats.accepted > 0, "{what}: {stats:?}");
+    assert_eq!((stats.running, stats.waiting, stats.held), (0, 0, 0), "{what}: {stats:?}");
+}
+
+#[test]
+fn scoring_beside_requests_whose_proposed_tokens_are_checked() {
+    for kind in [Kind::Attention, Kind::State { inside: true }, Kind::Settled] {
+        let speculation = Speculation { adaptive: false, ..Speculation::new(Knows) };
+        let started = start(kind, BatcherOptions { speculation: Some(speculation), ..small() });
+        beside_proposals(&started, "a proposer");
+    }
+}
+
+#[test]
+fn scoring_beside_requests_the_model_proposes_for() {
+    let speculation = Speculation { adaptive: false, ..Speculation::new(ModelProposer::new()) };
+    let started = start_with(Kind::Attention, true, BatcherOptions { speculation: Some(speculation), ..small() });
+    beside_proposals(&started, "the model's head");
 }
 
 /// Records the requests whose rows it was handed, and those it was asked or told about.

@@ -1,6 +1,7 @@
 //! Continuous batching: one task on a model's worker that runs a step of every running sequence
 //! at each of its steps.
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
@@ -1431,7 +1432,7 @@ struct Score {
     /// a sequence of its own, once this one has read the prompt: their index, and their tokens
     branches: Vec<(usize, Vec<u32>)>,
     /// For a sequence that starts at the end of the prompt: what it starts from
-    fork: Option<Arc<Fork>>,
+    fork: Option<Rc<Fork>>,
 }
 
 /// The end of a scoring request's prompt, as the sequence that read it left it: what the
@@ -4997,7 +4998,7 @@ impl Engine {
         // each array of a block as `PagedCache::write_blocks` takes it
         let partial =
             partial.map(|arrays| arrays.iter().map(|a| a.at(0, 0)).collect::<Result<Vec<_>>>()).transpose()?;
-        let fork = Arc::new(Fork { at, names: names.to_vec(), partial, state });
+        let fork = Rc::new(Fork { at, names: names.to_vec(), partial, state });
         let inbox = self.inbox.upgrade().ok_or_else(|| Error::new("the batcher's handles are gone"))?;
         let s = &mut self.running[index];
         let branches = s.score.as_mut().map(|score| std::mem::take(&mut score.branches)).unwrap_or_default();
