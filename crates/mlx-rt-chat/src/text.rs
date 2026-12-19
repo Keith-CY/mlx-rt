@@ -389,7 +389,8 @@ fn tojson(value: JinjaValue, kwargs: Kwargs) -> Result<JinjaValue, JinjaError> {
 
 /// The tokenizer of a checkpoint, from the file it has.
 enum Tokens {
-    /// `tokenizer.json`
+    /// `tokenizer.json`, or `vocab.json` and `merges.txt` read as the `tokenizer.json` their
+    /// tokenizer class would write
     Json(Box<Tokenizer>),
     /// `tiktoken.model`, with the special tokens of `tokenizer_config.json`
     Tiktoken(Box<Tiktoken>),
@@ -460,6 +461,12 @@ impl Text {
     /// From a model directory: `tokenizer.json`, `tokenizer_config.json` (its `chat_template`
     /// and special tokens), `chat_template.jinja` if there is one, and the end-of-sequence ids
     /// of `generation_config.json` and `config.json`.
+    ///
+    /// Without a `tokenizer.json`, the tokenizer is that of a `tiktoken.model` if there is one,
+    /// and else that of `vocab.json` and `merges.txt`: the byte-level byte-pair tokenizer of the
+    /// class `tokenizer_config.json` names (`Qwen2Tokenizer` or `GPT2Tokenizer`), built as
+    /// Hugging Face transformers builds it, with the added tokens of `added_tokens_decoder`.
+    /// Another class is an error that names it.
     pub fn from_dir(dir: &Path) -> Result<Text, Failure> {
         let read_json = |name: &str| -> Value {
             std::fs::read_to_string(dir.join(name))
@@ -470,11 +477,13 @@ impl Text {
         let config = read_json("tokenizer_config.json");
         let path = dir.join("tokenizer.json");
         let tiktoken = dir.join("tiktoken.model");
-        let tokenizer = match !path.exists() && tiktoken.exists() {
-            false => {
-                Tokens::Json(Box::new(tokenizers::from_file(&path).map_err(|e| format!("{}: {e}", path.display()))?))
-            }
-            true => Tokens::Tiktoken(Box::new(tiktoken_of(&tiktoken, &config)?)),
+        let slow = dir.join("vocab.json").exists() && dir.join("merges.txt").exists();
+        let tokenizer = if path.exists() || !(tiktoken.exists() || slow) {
+            Tokens::Json(Box::new(tokenizers::from_file(&path).map_err(|e| format!("{}: {e}", path.display()))?))
+        } else if tiktoken.exists() {
+            Tokens::Tiktoken(Box::new(tiktoken_of(&tiktoken, &config)?))
+        } else {
+            Tokens::Json(Box::new(crate::vocab_merges::from_dir(dir, &config)?))
         };
         let qwen4 = matches!(tokenizer, Tokens::Tiktoken(_))
             && config.get("tokenizer_class").and_then(Value::as_str) == Some("Qwen4Tokenizer");

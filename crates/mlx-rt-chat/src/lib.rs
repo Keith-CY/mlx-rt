@@ -15,6 +15,9 @@
 //!   byte-pair encoding, with the special tokens `tokenizer_config.json` names. [`qwen4`] is the
 //!   chat format of Qwen4, which such a checkpoint has in place of a template: the prompt in
 //!   segments, so that no message can write a control token ([`Text::chat_tokens`]).
+//! - A checkpoint with `vocab.json` and `merges.txt` and neither of those is read as well: the
+//!   byte-level byte-pair tokenizer of the class `tokenizer_config.json` names (`Qwen2Tokenizer`,
+//!   `GPT2Tokenizer`), with its added tokens, as transformers builds it.
 //! - [`Detokenizer`]: generated ids to text as they come, holding back half a character and what
 //!   could still be the start of a stop string.
 //! - [`json`]: answers held to JSON, any object or what a JSON Schema accepts: which tokens may
@@ -53,6 +56,7 @@ pub mod qwen35;
 pub mod qwen4;
 mod text;
 mod tiktoken;
+mod vocab_merges;
 
 pub use messages::{data_url, image_parts};
 pub use text::{template_messages, Detokenizer, Failure, Json, Text};

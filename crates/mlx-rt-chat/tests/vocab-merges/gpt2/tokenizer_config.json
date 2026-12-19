@@ -1,0 +1,25 @@
+{
+ "tokenizer_class": "GPT2Tokenizer",
+ "add_prefix_space": false,
+ "eos_token": "<|endoftext|>",
+ "bos_token": "<|endoftext|>",
+ "unk_token": "<|endoftext|>",
+ "added_tokens_decoder": {
+  "416": {
+   "content": "<|endoftext|>",
+   "lstrip": false,
+   "normalized": false,
+   "rstrip": false,
+   "single_word": false,
+   "special": true
+  },
+  "417": {
+   "content": "<tool_call>",
+   "lstrip": false,
+   "normalized": false,
+   "rstrip": false,
+   "single_word": false,
+   "special": false
+  }
+ }
+}
