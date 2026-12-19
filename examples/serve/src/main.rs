@@ -959,6 +959,7 @@ fn handle(state: &State, mut request: Request) {
             counters["step_reserved_bytes"] = json!(stats.step_reserved);
             counters["step_reserve_short_bytes"] = json!(stats.step_reserve_short);
             counters["reclaimed_blocks"] = json!(stats.reclaimed_blocks);
+            counters["reclaimed_snapshots"] = json!(stats.reclaimed_snapshots);
             counters["reclaimed_bytes"] = json!(stats.reclaimed_bytes);
             counters["format"] = format;
             // the checked steps by how many of their proposed tokens they took, and the time
