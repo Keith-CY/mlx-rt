@@ -17,6 +17,7 @@ ids it makes and gives back the ids it reads.
 - A chat request in the OpenAI interface's shape to its prompt, as mlx-lm's server gives the messages
   to the template: tool calls and their arguments, `tools`, `chat_template_kwargs`, and the images of
   `image_url` parts taken out as `data:` URLs.
+- Qwen3-ASR's prompt for a sound and its answer split into language and text (`qwen3_asr`).
 - Generated ids to text as they come, holding back half a character and what could still be the start
   of a stop string.
 - Answers held to JSON (`json`): from a JSON Schema, which tokens the answer so far can go on with.

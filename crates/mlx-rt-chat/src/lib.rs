@@ -22,6 +22,8 @@
 //!   could still be the start of a stop string.
 //! - [`json`]: answers held to JSON, any object or what a JSON Schema accepts: which tokens may
 //!   come next (a request's `response_format`).
+//! - [`qwen3_asr`]: Qwen3-ASR's prompt for a sound, with its context and language, and its
+//!   answer split into the language it names and the text.
 //! - [`qwen35`]: Qwen3.5's chat format written out by hand for one user message, for programs
 //!   that measure the model without a template.
 //!
@@ -53,6 +55,7 @@
 pub mod json;
 mod messages;
 pub mod qwen35;
+pub mod qwen3_asr;
 pub mod qwen4;
 mod text;
 mod tiktoken;

@@ -1,6 +1,6 @@
 [package]
 name = "mlx-rt-models"
-description = "Language models on mlx-rt (Qwen3.5, Gemma 4 and Qwen4 with their vision towers, the EmbeddingGemma 2 encoder), one cargo feature each, and a registry by model_type that other crates add architectures to"
+description = "Language models on mlx-rt (Qwen3.5, Gemma 4 and Qwen4 with their vision towers, the EmbeddingGemma 2 encoder, Qwen3-ASR speech to text), one cargo feature each, and a registry by model_type that other crates add architectures to"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -20,7 +20,7 @@ targets = ["aarch64-apple-darwin"]
 all-features = true
 
 [features]
-default = ["qwen35", "gemma4", "qwen4", "embedding_gemma2"]
+default = ["qwen35", "gemma4", "qwen4", "embedding_gemma2", "qwen3_asr"]
 # Qwen3.5, the text model (`model_type` qwen3_5, qwen3_5_text)
 qwen35 = []
 # Qwen4, the text model (`model_type` qwen4_moe, qwen4_moe_text, qwen4_exp) and its vision tower;
@@ -32,6 +32,9 @@ gemma4 = ["dep:png", "dep:zune-jpeg"]
 # EmbeddingGemma 2, the encoder of texts and images (`model_type` embedding_gemma2); its vision
 # tower and its reading of image files are Gemma 4's
 embedding_gemma2 = ["gemma4"]
+# Qwen3-ASR, speech to text (`model_type` qwen3_asr): log-mel features, the audio tower and the
+# text decoder
+qwen3_asr = []
 
 [dependencies]
 # without its default features: the engine that uses these models picks MLX's CPU backend, Core
@@ -115,6 +118,18 @@ required-features = ["embedding_gemma2"]
 name = "embedding_gemma2_real"
 path = "tests/embedding_gemma2/real.rs"
 required-features = ["embedding_gemma2"]
+
+# Qwen3-ASR on the small model of tests/qwen3_asr/reference, and (ignored unless asked for) on a
+# real checkpoint against mlx-audio's results
+[[test]]
+name = "qwen3_asr_tiny"
+path = "tests/qwen3_asr/tiny.rs"
+required-features = ["qwen3_asr"]
+
+[[test]]
+name = "qwen3_asr_real"
+path = "tests/qwen3_asr/real.rs"
+required-features = ["qwen3_asr"]
 
 # Qwen4 on a small model the tests write themselves, and (ignored unless asked for) on a real
 # checkpoint against the reference's exported outputs
