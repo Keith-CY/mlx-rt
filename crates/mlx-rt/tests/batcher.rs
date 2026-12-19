@@ -675,6 +675,8 @@ fn another_holder_gets_cached_blocks_back() {
     assert_eq!(before.reclaimed_blocks, 0, "{before:?}");
     assert!(after.reclaimed_blocks >= (before.cached - after.cached) as u64, "{after:?}");
     assert_eq!(after.reclaimed_bytes, after.reclaimed_blocks * BLOCK_BYTES as u64, "{after:?}");
+    // this model keeps no state: no snapshot went with them
+    assert_eq!(after.reclaimed_snapshots, 0, "{after:?}");
     // and it still serves, within what is left
     drop(other);
     run_together(&handle, &[(prompt(100, 1), 10)]);
@@ -745,6 +747,9 @@ fn critical_pressure_preempts_and_normal_lets_it_resume() {
 /// sequence took part in: its snapshots weigh in a budget as the blocks do.
 struct Wide;
 
+/// A snapshot of [`Wide`]: its one layer of state.
+const WIDE_SNAPSHOT_BYTES: u64 = BLOCK_BYTES as u64;
+
 impl BatchModel for Wide {
     fn layers(&self) -> Vec<LayerCache> {
         let mut layers = Summing { peaked: true }.layers();
@@ -799,11 +804,50 @@ fn a_prompt_goes_on_when_only_its_own_snapshots_are_in_the_way() {
     let got: Vec<u32> = got.into_iter().map(|t| t.unwrap()).collect();
     assert_eq!(got, expected(&tokens, 3, None));
     assert!(budget.held() <= budget.limit(), "{budget:?}");
+    // the snapshots that went are counted, though no block went with them
+    let stats = handle.stats();
+    assert!(stats.reclaimed_snapshots > 0, "{stats:?}");
+    assert_eq!(stats.reclaimed_blocks, 0, "{stats:?}");
+    assert_eq!(stats.reclaimed_bytes, stats.reclaimed_snapshots * WIDE_SNAPSHOT_BYTES, "{stats:?}");
     // and a request after it is served
     let short = prompt(9, 2);
     let (worker, handle, got) = answered(worker, handle, Request::new(short.clone(), 3));
     let got: Vec<u32> = got.into_iter().map(|t| t.unwrap()).collect();
     assert_eq!(got, expected(&short, 3, None));
+    drop(handle);
+    drop(worker);
+}
+
+#[test]
+fn another_holder_gets_cached_blocks_and_their_snapshots_back() {
+    let budget = MemoryBudget::new(64 * BLOCK_BYTES);
+    let worker = Worker::spawn("batcher").unwrap();
+    let model = worker.own(|| Ok(Wide)).unwrap();
+    let options = BatcherOptions { budget: Some(budget.clone()), snapshot_every: Some(1), ..small() };
+    let handle = Batcher::spawn(&worker, model, options).unwrap();
+    // 12 blocks, with a snapshot as large as a block at the end of each
+    let tokens = prompt(96, 1);
+    let (worker, handle, got) = answered(worker, handle, Request::new(tokens.clone(), 3));
+    let got: Vec<u32> = got.into_iter().map(|t| t.unwrap()).collect();
+    assert_eq!(got, expected(&tokens, 3, None));
+    let before = handle.stats();
+    assert!(before.cached >= 12 && before.snapshots >= 12, "{before:?}");
+    assert_eq!((before.reclaimed_blocks, before.reclaimed_snapshots, before.reclaimed_bytes), (0, 0, 0), "{before:?}");
+    // another part of the program wants all of the budget but 8 blocks' bytes
+    let other = budget.account("other");
+    request_until_granted(&other, budget.limit() - 8 * BLOCK_BYTES, Level::Cached);
+    let after = handle.stats();
+    assert!(budget.held() <= budget.limit(), "{budget:?}");
+    // the blocks that went and the snapshots that went, each counted, and the bytes of both
+    assert!(after.reclaimed_blocks > 0, "{after:?}");
+    assert_eq!(after.reclaimed_snapshots, (before.snapshots - after.snapshots) as u64, "{after:?}");
+    assert!(after.reclaimed_snapshots > 0, "{after:?}");
+    assert_eq!(
+        after.reclaimed_bytes,
+        after.reclaimed_blocks * BLOCK_BYTES as u64 + after.reclaimed_snapshots * WIDE_SNAPSHOT_BYTES,
+        "{after:?}"
+    );
+    drop(other);
     drop(handle);
     drop(worker);
 }
