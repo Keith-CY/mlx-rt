@@ -1808,19 +1808,30 @@ fn tally(options: BatcherOptions) -> (Worker, BatchHandle) {
     (worker, handle)
 }
 
-/// One token after `tokens`, with snapshots asked for at `snapshots`: the prompt tokens found in
-/// the cache.
+/// One token after `tokens`, with snapshots asked for at `snapshots`, one request at a time: the
+/// prompt tokens found in the cache. Comes back once the counters are those of the request's last
+/// step, which are published after its end is handed out.
 fn resumed_at(handle: &BatchHandle, tokens: &[u32], snapshots: Vec<u32>) -> usize {
+    let before = handle.stats().steps;
     let request = Request { snapshots, ..Request::new(tokens.to_vec(), 1) };
     let mut generation = handle.submit(request).unwrap();
     let got: Vec<u32> = generation.by_ref().map(|t| t.unwrap()).collect();
     assert_eq!(got, expected(tokens, 1, None), "{} tokens", tokens.len());
+    let start = Instant::now();
+    loop {
+        let stats = handle.stats();
+        if stats.steps > before && stats.running == 0 {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(10), "still running: {stats:?}");
+        std::thread::sleep(Duration::from_millis(1));
+    }
     generation.cached().unwrap()
 }
 
 /// What is kept for later requests, in bytes: the cached blocks and the snapshots.
 fn kept(handle: &BatchHandle) -> usize {
-    let stats = settled(handle);
+    let stats = handle.stats();
     stats.cached * BLOCK_BYTES + stats.snapshot_bytes
 }
 
@@ -1831,8 +1842,7 @@ fn a_conversation_under_a_full_prefix_cache_keeps_resuming_at_its_newest_turn() 
     // sixth the cache is full. The snapshots of the earlier turns go, not the newest turn's end
     for exact in [true, false] {
         let limit = 8 * TALLY_BYTES;
-        let options =
-            BatcherOptions { cache_limit: Some(limit), snapshot_every: None, exact_resume: exact, ..small() };
+        let options = BatcherOptions { cache_limit: Some(limit), snapshot_every: None, exact_resume: exact, ..small() };
         let (worker, handle) = tally(options);
         let all = prompt(16 * 10 + 1, 3);
         for turn in 1..=10usize {
@@ -1844,7 +1854,7 @@ fn a_conversation_under_a_full_prefix_cache_keeps_resuming_at_its_newest_turn() 
             assert!(kept(&handle) <= limit, "exact: {exact}, turn {turn}: {:?}", handle.stats());
         }
         // 20 blocks and the 3 snapshots that fit beside them, those of the last turns
-        let stats = settled(&handle);
+        let stats = handle.stats();
         assert_eq!((stats.cached, stats.snapshots), (20, 3), "exact: {exact}: {stats:?}");
         drop(handle);
         drop(worker);
@@ -1860,8 +1870,7 @@ fn a_snapshot_other_prompts_branch_off_at_is_not_given_up_for_a_later_one() {
     // other prompts and the conversation's earlier turns
     for exact in [true, false] {
         let limit = 8 * TALLY_BYTES;
-        let options =
-            BatcherOptions { cache_limit: Some(limit), snapshot_every: None, exact_resume: exact, ..small() };
+        let options = BatcherOptions { cache_limit: Some(limit), snapshot_every: None, exact_resume: exact, ..small() };
         let (worker, handle) = tally(options);
         let head = prompt(16, 1);
         let turns = [&head[..], &prompt(16 * 6 + 1, 2)[..]].concat();
@@ -1893,7 +1902,7 @@ fn a_prompt_larger_than_the_prefix_cache_is_shortened_to_the_last_snapshot_that_
     let (worker, handle) = tally(BatcherOptions { cache_limit: Some(limit), snapshot_every: Some(4), ..small() });
     let tokens = prompt(97, 5);
     assert_eq!(resumed_at(&handle, &tokens, Vec::new()), 0);
-    let stats = settled(&handle);
+    let stats = handle.stats();
     assert_eq!((stats.cached, stats.snapshots), (8, 1), "{stats:?}");
     assert_eq!(resumed_at(&handle, &tokens, Vec::new()), 64);
     // a prompt that leaves it before the eighth block finds no snapshot to resume from
