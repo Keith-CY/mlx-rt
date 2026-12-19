@@ -2,13 +2,15 @@
 
 Language models on [mlx-rt](https://crates.io/crates/mlx-rt), for inference engines to depend on.
 Each architecture reads a checkpoint in MLX's format, quantized or plain, and runs its forward pass over
-the paged cache of mlx-rt's batcher (`mlx_rt::serve`).
+the paged cache of mlx-rt's batcher (`mlx_rt::serve`). One is an encoder, which the batcher does not run: rows of
+token ids or an image in, one normalized vector for each out.
 
 | Feature | Architecture | `model_type` |
 |---|---|---|
 | `qwen35` | Qwen3.5, the text model, with adapters (LoRA, DoRA) | `qwen3_5`, `qwen3_5_text` |
 | `gemma4` | Gemma 4, the text model with its mixture of experts and its vision tower | `gemma4`, `gemma4_text` |
 | `qwen4` | Qwen4, the text model (hyper-connections, gated delta layers, attention over selected blocks, a mixture of experts, and an n-gram table read from the checkpoint's files by row) and its vision tower | `qwen4_moe`, `qwen4_moe_text`, `qwen4_exp` |
+| `embedding_gemma2` (turns `gemma4` on) | EmbeddingGemma 2, the encoder of texts and images: `embedding_gemma2::Model::embed_tokens` and `embed_image`, not through the registry | `embedding_gemma2` |
 
 Status: early.
 

@@ -27,7 +27,11 @@ fn without_the_cache() {
 
 /// The `model_type`s of the architectures compiled in, in the registry's order.
 fn builtin_types() -> Vec<&'static str> {
-    let mut types = vec!["gemma4", "gemma4_text", "qwen3_5", "qwen3_5_text"];
+    let mut types = Vec::new();
+    if cfg!(feature = "embedding_gemma2") {
+        types.push("embedding_gemma2");
+    }
+    types.extend(["gemma4", "gemma4_text", "qwen3_5", "qwen3_5_text"]);
     if cfg!(feature = "qwen4") {
         types.extend(["qwen4_exp", "qwen4_moe", "qwen4_moe_text"]);
     }

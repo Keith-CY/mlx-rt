@@ -226,7 +226,8 @@ impl Registry {
     }
 
     /// The architectures of this crate that its features compiled in, by every `model_type` each
-    /// reads.
+    /// reads. The encoder's `model_type` ([`crate::embedding_gemma2`]) has a loader that fails,
+    /// saying that the model is not one the batcher runs.
     pub fn builtin() -> Registry {
         #[allow(unused_mut)]
         let mut registry = Registry::new();
@@ -241,6 +242,10 @@ impl Registry {
         #[cfg(feature = "gemma4")]
         for model_type in crate::gemma4::MODEL_TYPES {
             registry.register(*model_type, crate::gemma4::load);
+        }
+        #[cfg(feature = "embedding_gemma2")]
+        for model_type in crate::embedding_gemma2::MODEL_TYPES {
+            registry.register(*model_type, crate::embedding_gemma2::load);
         }
         registry
     }

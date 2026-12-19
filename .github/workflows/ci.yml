@@ -159,6 +159,7 @@ jobs:
           cargo clippy -p mlx-rt-models --no-default-features -- -D warnings
           cargo clippy -p mlx-rt-models --no-default-features --features qwen35 -- -D warnings
           cargo clippy -p mlx-rt-models --no-default-features --features gemma4 -- -D warnings
+          cargo clippy -p mlx-rt-models --no-default-features --features embedding_gemma2 -- -D warnings
 
       # The `coreai` feature needs the macOS 27 SDK, which this runner does not have: the build must
       # stop at once and say so, not link wrongly
