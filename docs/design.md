@@ -1570,7 +1570,14 @@ arguments, and writing files to memory and as `.npz`.
     finished sequence's blocks go to the list from its last block to its first, so that the
     least recently used end of a cached prefix goes first and the prefix is shortened, not cut
     off at its head. What the list and the snapshots keep can be bounded on its own
-    (`BatcherOptions::cache_limit`), the least recently used given back first.
+    (`BatcherOptions::cache_limit`), the least recently used given back first. One thing goes
+    before a cached block that ends at a snapshot: the snapshots at earlier blocks of the same
+    prompt, which that one stands in for (a request that agrees with the prompt as far as the
+    later snapshot resumes there), when they are enough to keep the block. A conversation that
+    grows turn by turn then gives up the snapshots of its earlier turns and keeps resuming at
+    its newest, where its newest snapshot used to go first. A snapshot that a request resumed
+    from while a later one was kept is where prompts part (the end of a system prompt several
+    conversations share): it is not given up this way.
   - **Memory accounting.** A `MemoryBudget` (`Send`, `Sync`) is shared by everything that holds
     memory on purpose: weights (counted once, from `held`), KV pools, state pools, the prefix
     cache. It has a limit and a low-water mark. A holder registers as a `Reclaim` with what it can
