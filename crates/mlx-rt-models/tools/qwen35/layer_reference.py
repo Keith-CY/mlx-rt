@@ -9,6 +9,9 @@ with bfloat16, the type the real checkpoint is in.
     python -m venv ref && ref/bin/pip install mlx==0.33.0 mlx-lm==0.32.2
     ref/bin/python crates/mlx-rt-models/tools/qwen35/layer_reference.py
 
+A third file, `tiny_tied_f32`, is the same model with `tie_word_embeddings`: no `lm_head` in the
+file, and the logits read off the embedding table.
+
 The runs: a prompt of eight tokens into an empty cache, three single tokens, then five tokens at
 once on top of the cache.
 """
@@ -52,9 +55,16 @@ STEPS = [23, 84, 62]
 CHUNK = [64, 33, 83, 27, 95]
 
 
-def build(dtype, seed):
+def config(tied):
+    """The configuration, with the head tied to the embedding table or not."""
+    made = json.loads(json.dumps(CONFIG))
+    made["text_config"]["tie_word_embeddings"] = tied
+    return made
+
+
+def build(dtype, seed, tied=False):
     mx.random.seed(seed)
-    model = qwen3_5.Model(qwen3_5.ModelArgs.from_dict(json.loads(json.dumps(CONFIG))))
+    model = qwen3_5.Model(qwen3_5.ModelArgs.from_dict(config(tied)))
     # Norm weights start at one and the convolution small; move them all so every weight matters.
     moved = []
     for name, value in tree_flatten(model.parameters()):
@@ -94,7 +104,8 @@ def run(model, cache, tokens, name, out):
         out[f"ref.{name}.h.{index + 1}"] = h
     h = inner.norm(h)
     out[f"ref.{name}.h.{len(inner.layers) + 1}"] = h
-    out[f"ref.{name}.logits"] = text.lm_head(h)
+    tied = text.args.tie_word_embeddings
+    out[f"ref.{name}.logits"] = inner.embed_tokens.as_linear(h) if tied else text.lm_head(h)
     mx.eval(out, [c.state for c in cache])
 
 
@@ -107,16 +118,17 @@ def check_against_the_model(model, out):
 
 
 def main():
-    for label, dtype in (("f32", mx.float32), ("bf16", mx.bfloat16)):
-        model = build(dtype, seed=7)
+    for label, dtype, tied in (("f32", mx.float32, False), ("bf16", mx.bfloat16, False), ("tied_f32", mx.float32, True)):
+        model = build(dtype, seed=7, tied=tied)
         out = dict(tree_flatten(model.parameters()))
+        assert tied == (not any("lm_head" in name for name in out)), label
         cache = model.make_cache()
         run(model, cache, PROMPT, "prefill", out)
         for index, token in enumerate(STEPS):
             run(model, cache, [token], f"step{index}", out)
         run(model, cache, CHUNK, "chunk", out)
         check_against_the_model(model, out)
-        metadata = {"config": json.dumps(CONFIG), "mlx_version": mx.__version__}
+        metadata = {"config": json.dumps(config(tied)), "mlx_version": mx.__version__}
         mx.save_safetensors(str(OUT / f"tiny_{label}.safetensors"), out, metadata=metadata)
         print(label, "logits", out["ref.prefill.logits"].dtype, "largest", mx.abs(out["ref.prefill.logits"]).max().item())
 
