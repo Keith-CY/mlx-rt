@@ -894,12 +894,14 @@ pub struct BatchStats {
     pub cached_tokens: u64,
     /// Sequences put back in the waiting line to make room
     pub preempted: u64,
-    /// With a budget: cached blocks let go of for it, and the bytes let go of for it, those
-    /// blocks' and the snapshots': when another holder or the system's memory pressure asked,
+    /// With a budget: cached blocks let go of for it, the snapshots of state let go of for it
+    /// (those of the blocks, and those that went alone, their blocks staying), and the bytes of
+    /// both: when another holder or the system's memory pressure asked,
     /// when the budget's total was over its limit, and when the budget was short of what the
     /// batcher's own pools or steps needed. Not what went for [`BatcherOptions::cache_limit`] or
     /// [`BatcherOptions::snapshot_limit`], or was taken by a sequence that needed a block.
     pub reclaimed_blocks: u64,
+    pub reclaimed_snapshots: u64,
     pub reclaimed_bytes: u64,
     /// Decoding steps built on the tokens of the step before while it was still running
     pub ahead: u64,
@@ -2957,6 +2959,7 @@ impl Engine {
         if states.is_empty() {
             return Ok(());
         }
+        self.stats.reclaimed_snapshots += states.len() as u64;
         self.stats.reclaimed_bytes += freed as u64;
         self.spill_evicted(Vec::new(), &states)?;
         if let Some(account) = &self.account {
@@ -4480,6 +4483,7 @@ impl Engine {
             self.snapshots_checked = self.cache.forgotten();
             let (gone, dropped) = (blocks.len() - blocks_before, &states[states_before..]);
             self.stats.reclaimed_blocks += gone as u64;
+            self.stats.reclaimed_snapshots += dropped.len() as u64;
             let given = gone * per_block + dropped.iter().map(|(_, state)| bytes_of(state)).sum::<usize>();
             self.stats.reclaimed_bytes += given as u64;
         }
@@ -4573,6 +4577,7 @@ impl Engine {
             }
         }
         self.stats.reclaimed_blocks += blocks.len() as u64;
+        self.stats.reclaimed_snapshots += states.len() as u64;
         let given = blocks.len() * per_block + states.iter().map(|(_, state)| bytes_of(state)).sum::<usize>();
         self.stats.reclaimed_bytes += given as u64;
         // gathered out of the pools before they shrink
