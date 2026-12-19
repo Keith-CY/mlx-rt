@@ -1,0 +1,18 @@
+[package]
+name = "qwen3_asr"
+description = "Speech to text with mlx-rt-models' Qwen3-ASR, and its check against mlx-audio on a real checkpoint"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+# without Core ML and without MLX's CPU backend, neither of which the model uses
+mlx-rt = { path = "../../crates/mlx-rt", default-features = false, features = ["embed-metallib"] }
+mlx-rt-models = { path = "../../crates/mlx-rt-models", default-features = false, features = ["qwen3_asr"] }
+# the tokenizer, the prompt and the answer
+mlx-rt-chat = { path = "../../crates/mlx-rt-chat" }
+# the reference file
+serde_json = "1"
