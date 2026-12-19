@@ -180,6 +180,57 @@ fn bfloat16_layers_match_python_one_by_one() {
     Reference::load("tiny_bf16").compare_each_layer_alone("bfloat16", BF16_TOLERANCE);
 }
 
+/// A checkpoint with `tie_word_embeddings`: no `lm_head` in the file, and the logits are the
+/// embedding table's, as mlx-lm computes them.
+#[test]
+fn a_tied_checkpoint_matches_python_stage_by_stage() {
+    let reference = Reference::load("tiny_tied_f32");
+    assert!(reference.model.config.tied_embeddings);
+    reference.compare_the_calls("float32, tied", F32_TOLERANCE);
+}
+
+/// The head of a tied checkpoint is the embedding's arrays and nothing more: the model lists the
+/// file's arrays once each, and holds the untied model's bytes less a head's.
+#[test]
+fn a_tied_checkpoint_has_one_table() {
+    let (weights, _, _) = read("tiny_tied_f32");
+    assert!(!weights.keys().any(|name| name.contains("lm_head")));
+    let table = |suffix: &str| {
+        let array = &weights[&format!("language_model.model.embed_tokens.{suffix}")];
+        array.len() * array.dtype().unwrap().size()
+    };
+    let table = table("weight") + table("scales") + table("biases");
+    let tied = Reference::load("tiny_tied_f32").model;
+    let names = tied.names();
+    assert!(!names.iter().any(|name| name.contains("lm_head")));
+    assert_eq!(names.iter().filter(|name| name.contains("embed_tokens")).count(), 3);
+    let untied = Reference::load("tiny_f32").model;
+    assert_eq!(names.len() + 3, untied.names().len());
+    tied.eval().unwrap();
+    untied.eval().unwrap();
+    // the two models differ by the head alone, which is as large as the table
+    assert_eq!(tied.bytes() + table, untied.bytes());
+}
+
+/// A head left in the file of a tied checkpoint is not read, as in mlx-lm; without the field the
+/// same file is short of a head.
+#[test]
+fn a_tied_checkpoint_leaves_a_head_in_the_file_unread() {
+    let (mut weights, config, _) = read("tiny_tied_f32");
+    let quantization = QuantizationConfig::from_config_json(&config).unwrap();
+    let untied = Config { tied_embeddings: false, ..Config::from_json(&config).unwrap() };
+    let params = Params::new(weights.clone()).with_quantization(quantization.clone());
+    assert_eq!(
+        Model::new(&untied, &params).err().unwrap().message(),
+        "the checkpoint has no array named language_model.lm_head.weight"
+    );
+    weights.insert("language_model.lm_head.weight".to_string(), Array::zeros(&[2], Dtype::Float32).unwrap());
+    let params = Params::new(weights).with_quantization(quantization);
+    let model = Model::new(&Config::from_json(&config).unwrap(), &params).unwrap();
+    params.finish().unwrap();
+    assert!(!model.names().iter().any(|name| name.contains("lm_head")));
+}
+
 /// MLX's own kernel for the recurrence sums in another order than mlx-lm's: within rounding.
 #[test]
 fn with_mlx_s_recurrence_the_calls_match_python_within_rounding() {
