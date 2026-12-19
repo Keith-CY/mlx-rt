@@ -43,8 +43,8 @@ impl LogitsHook for Record {
 
 /// The reference's arrays, read on a worker of their own and kept there.
 struct Recorded {
-    worker: Worker,
     arrays: Owned<HashMap<String, Array>>,
+    worker: Worker,
 }
 
 impl Recorded {
@@ -52,7 +52,7 @@ impl Recorded {
         let worker = Worker::spawn("recorded").unwrap();
         let path = directory("MLX_RT_QWEN3_ASR_REFERENCE").join("reference.safetensors");
         let arrays = worker.own(move || Ok(load_safetensors(&path)?.0)).unwrap();
-        Recorded { worker, arrays }
+        Recorded { arrays, worker }
     }
 
     fn floats(&self, name: &str) -> Vec<f32> {
@@ -83,13 +83,14 @@ impl Recorded {
 
 /// The checkpoint on a worker: the decoder in a batcher, the tower beside it.
 struct Loaded {
-    worker: Worker,
     batcher: BatchHandle,
     encoder: Owned<Encoder>,
     extractor: Extractor,
     config: Config,
     audio: AudioConfig,
     scores: Scores,
+    /// The last field: the batcher ends before the worker waits for its thread
+    worker: Worker,
 }
 
 impl Loaded {
@@ -108,7 +109,7 @@ impl Loaded {
         let scores: Scores = Arc::new(Mutex::new(HashMap::new()));
         let options = BatcherOptions { hook: Some(Box::new(Record(scores.clone()))), ..BatcherOptions::default() };
         let batcher = Batcher::spawn(&worker, decoder, options).unwrap();
-        Loaded { worker, batcher, encoder, extractor, config, audio, scores }
+        Loaded { batcher, encoder, extractor, config, audio, scores, worker }
     }
 
     /// The tower's rows for a sound, as float32, and their shape.
@@ -216,13 +217,16 @@ fn the_towers_rows_match_mlx_audio() {
         let (worst, mean) = spread(&got, &expected);
         let size = (expected.iter().map(|x| (*x as f64).powi(2)).sum::<f64>() / expected.len() as f64).sqrt();
         println!("{sound}: {} rows, within {worst:.2e} (mean {mean:.2e}) of elements of {size:.3}", shape[0]);
-        assert!(worst <= 2e-3 && mean <= 2e-5, "{sound}: rows off by {worst}, {mean} on average");
+        assert!(worst <= 2e-5 && mean <= 2e-7, "{sound}: rows off by {worst}, {mean} on average");
     }
 }
 
 /// The decoder's scores after two prompts and after each greedy token, through the batcher.
-/// The decoder is bfloat16 with 8-bit weights on both sides; the batcher reads the cache through
-/// its blocks and the reference a contiguous one.
+/// The decoder is bfloat16 with 8-bit weights on both sides, and its likely tokens score 35 to
+/// 47, where neighbouring bfloat16 numbers are 0.25 apart; the batcher reads the cache through
+/// its blocks and the reference a contiguous one. The reference's own scores move when it reads
+/// the same prompt in two calls (printed beside); the bar is four steps at the worst of 151,936
+/// scores and less than one on average.
 #[test]
 #[ignore = "needs a real checkpoint and its reference: MLX_RT_QWEN3_ASR_MODEL, MLX_RT_QWEN3_ASR_REFERENCE"]
 fn the_decoders_scores_match_mlx_audio() {
@@ -231,18 +235,39 @@ fn the_decoders_scores_match_mlx_audio() {
         let prompt: Vec<u32> = recorded.ints(&format!("{sound}.prompt")).into_iter().map(|t| t as u32).collect();
         let expected: Vec<u32> = recorded.ints(&format!("{sound}.tokens")).into_iter().map(|t| t as u32).collect();
         let (request, tokens) = loaded.generate(prompt, &recorded.samples(sound), expected.len() as u32);
+        let (whole, split) = (recorded.floats(&format!("{sound}.logits.0")), recorded.floats(&format!("{sound}.logits.split")));
+        let (own_worst, own_mean) = spread(&split, &whole);
+        println!("{sound}: the reference in two calls against itself in one: within {own_worst:.3} (mean {own_mean:.4})");
         let scores = loaded.scores.lock().unwrap();
-        let mut worst_of_all = 0f32;
+        let (mut worst_of_all, mut worst_mean) = (0f32, 0f64);
         for step in 0..tokens.len().min(expected.len()) {
             let reference = recorded.floats(&format!("{sound}.logits.{step}"));
             let (worst, mean) = spread(&scores[&(request, step)], &reference);
             let top = reference.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
             println!("{sound} step {step}: within {worst:.3} (mean {mean:.4}), highest score {top:.2}");
             worst_of_all = worst_of_all.max(worst);
+            worst_mean = worst_mean.max(mean);
         }
         assert_eq!(tokens, expected[..tokens.len()], "{sound}: the greedy tokens");
         assert!(tokens.len() >= expected.len() - 1, "{sound}: {} tokens of {}", tokens.len(), expected.len());
-        assert!(worst_of_all <= 0.5, "{sound}: scores off by {worst_of_all}");
+        assert!(worst_of_all <= 1.0 && worst_mean <= 0.2, "{sound}: scores off by {worst_of_all}, {worst_mean} on average");
+    }
+}
+
+/// A long sound is cut where the reference cuts it.
+#[test]
+#[ignore = "needs a real checkpoint and its reference: MLX_RT_QWEN3_ASR_MODEL, MLX_RT_QWEN3_ASR_REFERENCE"]
+fn a_long_sound_is_cut_where_mlx_audio_cuts_it() {
+    let (recorded, reference) = (Recorded::open(), reference());
+    for cut in reference["cuts"].as_array().unwrap() {
+        let sound = cut["sound"].as_str().unwrap();
+        let (longest, search) = (cut["longest"].as_f64().unwrap(), cut["search"].as_f64().unwrap());
+        let samples: Vec<f32> = recorded.samples(sound).iter().map(|&sample| sample as f32 / 32768.0).collect();
+        let pieces = qwen3_asr::features::cut(&samples, 16000, (longest * 16000.0) as usize, (search * 16000.0) as usize);
+        let ends: Vec<u32> = pieces.iter().map(|piece| piece.end as u32).collect();
+        println!("{sound} in pieces of {longest} s at most: {ends:?}");
+        assert_eq!(ends, ids(&cut["ends"]), "{sound} cut at {longest} s");
+        assert!(pieces[0].start == 0 && pieces.windows(2).all(|pair| pair[0].end == pair[1].start));
     }
 }
 

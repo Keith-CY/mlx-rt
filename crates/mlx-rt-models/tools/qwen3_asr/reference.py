@@ -12,10 +12,13 @@ tones and noise. None is a recording of a person. Into the directory go
 - `<name>.wav`: each sound, 16 kHz, one channel, 16-bit.
 - `reference.safetensors`: for each sound its samples, its features (transformers'
   WhisperFeatureExtractor on its NumPy path, as mlx-audio calls it) and the audio tower's rows;
-  for two prompts, the decoder's scores after the prompt and after each of 8 greedy tokens.
+  for two prompts, the decoder's scores after the prompt and after each of 8 greedy tokens, and
+  the scores after the prompt when the reference reads it in two calls.
 - `reference.json`: the versions, and for each case (a sound, a context, a language or none) the
   prompt's ids, the ids generated at temperature 0, the text, and what `generate` made of it; and
-  how long the reference took for each case (its second run) with its peak memory.
+  how long the reference took for each case (the best of three runs after a first) with its peak
+  memory. And where the reference cuts some of the sounds when they are longer than a piece
+  may be.
 """
 import argparse
 import importlib.metadata
@@ -55,7 +58,7 @@ SPOKEN = [
     ("en-short", "Samantha", "The quick brown fox jumps over the lazy dog.", None),
     ("en-10s", "Samantha", ENGLISH, 10.0),
     ("en-30s", "Samantha", ENGLISH, 30.0),
-    ("en-long", "Samantha", LONG, 71.37),
+    ("en-long", "Samantha", LONG, 67.37),
     ("en-names", "Samantha", NAMES, None),
     ("zh", "Tingting", CHINESE, None),
 ]
@@ -78,6 +81,10 @@ CASES = [
 # the sounds whose prompts the decoder's scores are recorded for
 SCORED = ["en-short", "en-10s"]
 STEPS = 8
+# sound, the longest piece and how far the quiet place is looked for, in seconds
+CUTS = [("en-long", 20.0, 5.0), ("en-long", 7.0, 1.0), ("zh", 4.0, 2.0), ("en-30s", 29.5, 5.0)]
+# the runs of a case after the first, whose times are not kept: the best time of each part is
+RUNS = 3
 
 
 def speak(out, name, voice, text, seconds):
@@ -161,6 +168,7 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
 
     import transformers
+    from mlx_audio.stt.models.qwen3_asr.qwen3_asr import split_audio_into_chunks
     from mlx_audio.stt.utils import load_model
 
     sounds = {"tones-1s": tones()}
@@ -194,6 +202,15 @@ def main():
             picked.append(token)
             logits = model(mx.array([[token]]), cache=cache)[0, -1]
             mx.eval(logits)
+        # the same prompt read in two calls, cut after the sound: how far the reference's own
+        # scores move with the shape of the computation
+        ids = np.array(prompt[0])
+        cut = int(np.where(ids == model.config.audio_token_id)[0][-1]) + 1
+        cache = model.make_cache()
+        model(prompt[:, :cut], input_features=feats, feature_attention_mask=mask, cache=cache)
+        arrays[f"{name}.logits.split"] = model(prompt[:, cut:], cache=cache)[0, -1].astype(mx.float32)
+        spread = mx.abs(arrays[f"{name}.logits.split"] - arrays[f"{name}.logits.0"]).max().item()
+        print(f"{name}: the prompt in two calls moves its scores by {spread:.3f}")
         arrays[f"{name}.prompt"] = mx.array(np.array(prompt[0]), dtype=mx.int32)
         arrays[f"{name}.tokens"] = mx.array(picked, dtype=mx.int32)
         print(f"{name}: scores of {STEPS + 1} steps, tokens {picked}")
@@ -206,6 +223,11 @@ def main():
         run_case(model, samples, context, language, arguments.max_tokens)
         mx.clear_cache()
         made = run_case(model, samples, context, language, arguments.max_tokens)
+        for _ in range(RUNS - 1):
+            again = run_case(model, samples, context, language, arguments.max_tokens)
+            assert again["tokens"] == made["tokens"]
+            made["seconds"] = {key: min(value, again["seconds"][key]) for key, value in made["seconds"].items()}
+            made["peak_bytes"] = max(made["peak_bytes"], again["peak_bytes"])
         whole = model.generate(
             samples, max_tokens=arguments.max_tokens, temperature=0.0, language=language, system_prompt=context or None
         )
@@ -224,6 +246,13 @@ def main():
             f"tower {seconds['tower']:.3f} s, first token {seconds['first_token']:.3f} s, all {seconds['all']:.3f} s, "
             f"peak {made['peak_bytes'] / 2**30:.2f} GiB\n    {made['text']!r}"
         )
+    # where the reference cuts a sound that is longer than a request may be: the pieces' ends
+    cuts = []
+    for sound, longest, search in CUTS:
+        pieces = split_audio_into_chunks(floats(sounds[sound]), RATE, chunk_duration=longest, search_expand_sec=search)
+        starts = [int(round(offset * RATE)) for _, offset in pieces]
+        cuts.append({"sound": sound, "longest": longest, "search": search, "ends": starts[1:] + [len(sounds[sound])]})
+        print(f"{sound} cut at {longest} s: {cuts[-1]['ends']}")
     reference = {
         "mlx": mx.__version__,
         "mlx_audio": importlib.metadata.version("mlx-audio"),
@@ -232,6 +261,7 @@ def main():
         "weights_bytes": weights,
         "max_tokens": arguments.max_tokens,
         "cases": cases,
+        "cuts": cuts,
     }
     (out / "reference.json").write_text(json.dumps(reference, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
 

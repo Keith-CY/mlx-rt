@@ -51,6 +51,7 @@ fn parts(options: &Options<'_>) -> (String, String) {
 /// A prompt as token ids, and where the sound stands in it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Prompt {
+    /// The whole prompt, the placeholders in it
     pub tokens: Vec<u32>,
     /// The index of the first placeholder in `tokens`: the `start` of the request's media
     pub audio_start: usize,

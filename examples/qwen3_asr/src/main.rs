@@ -18,8 +18,8 @@
 //! `--check` runs every case of the directory `crates/mlx-rt-models/tools/qwen3_asr/reference.py`
 //! wrote: the prompt's ids must be the reference's, and so must the ids generated and the text.
 //! It prints, beside the reference's own times, how long the features, the tower and the decoder
-//! took (the best of `--repeat` runs, 3 unless given), the time to the first token, and the peak
-//! memory.
+//! took (the best of `--repeat` runs, 4 unless given, each run a sound the batcher's cache of
+//! prompts has not seen), the time to the first token, and the peak memory.
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
@@ -75,9 +75,10 @@ fn read_wav(path: &Path) -> Result<Vec<i16>, Failure> {
     Err(wrong("no samples"))
 }
 
-/// A hash of the samples for the batcher's cache of prompts (FNV-1a, twice).
-fn hash(samples: &[i16]) -> [u8; 16] {
-    let (mut a, mut b) = (0xcbf2_9ce4_8422_2325u64, 0x8422_2325_cbf2_9ce4u64 ^ samples.len() as u64);
+/// A hash of the samples for the batcher's cache of prompts (FNV-1a, twice). `salt` makes the
+/// same sound another one to the cache: the check measures each run as the first of its sound.
+fn hash(samples: &[i16], salt: u64) -> [u8; 16] {
+    let (mut a, mut b) = (0xcbf2_9ce4_8422_2325u64 ^ salt, 0x8422_2325_cbf2_9ce4u64 ^ samples.len() as u64);
     for &sample in samples {
         for byte in sample.to_le_bytes() {
             a = (a ^ byte as u64).wrapping_mul(0x0000_0100_0000_01b3);
@@ -92,13 +93,14 @@ fn hash(samples: &[i16]) -> [u8; 16] {
 
 /// The checkpoint on a worker: the decoder in a batcher, the tower beside it.
 struct Engine {
-    worker: Worker,
     batcher: BatchHandle,
     encoder: Owned<Encoder>,
     extractor: Extractor,
     config: Config,
     audio: AudioConfig,
     text: Text,
+    /// The last field: the batcher ends before the worker waits for its thread
+    worker: Worker,
 }
 
 /// One request's result and how long its parts took, in seconds.
@@ -127,11 +129,11 @@ impl Engine {
             })
             .wait()?;
         let batcher = Batcher::spawn(&worker, decoder, BatcherOptions::default())?;
-        Ok(Engine { worker, batcher, encoder, extractor, config, audio, text })
+        Ok(Engine { batcher, encoder, extractor, config, audio, text, worker })
     }
 
     /// One sound as one request.
-    fn request(&self, samples: &[i16], options: &Options<'_>, max_tokens: u32) -> Result<Outcome, Failure> {
+    fn request(&self, samples: &[i16], options: &Options<'_>, max_tokens: u32, salt: u64) -> Result<Outcome, Failure> {
         let start = Instant::now();
         let features = self.extractor.log_mel_pcm16(samples)?;
         let made = start.elapsed().as_secs_f64();
@@ -155,7 +157,7 @@ impl Engine {
         let mut request = Request::new(prompt.tokens.clone(), max_tokens);
         request.stop = self.text.stop_ids.iter().map(|&id| vec![id]).collect();
         request.media = vec![Media {
-            hash: hash(samples),
+            hash: hash(samples, salt),
             start: prompt.audio_start as u32,
             len: prompt.placeholders as u32,
             embeddings,
@@ -191,7 +193,7 @@ impl Engine {
             // a piece shorter than a second is run as a second, the rest silence
             let mut piece = samples[range].to_vec();
             piece.resize(piece.len().max(RATE), 0);
-            let outcome = self.request(&piece, options, max_tokens)?;
+            let outcome = self.request(&piece, options, max_tokens, 0)?;
             let (language, text) = match options.language {
                 Some(given) => (Some(given.to_string()), outcome.text.clone()),
                 None => {
@@ -233,7 +235,7 @@ fn check(engine: &Engine, dir: &Path, repeat: usize) -> Result<bool, Failure> {
         reference["weights_bytes"].as_f64().unwrap_or(0.0) / 2f64.powi(30)
     );
     let mut all = true;
-    for case in reference["cases"].as_array().ok_or("reference.json has no cases")? {
+    for (number, case) in reference["cases"].as_array().ok_or("reference.json has no cases")?.iter().enumerate() {
         let name = case["name"].as_str().unwrap_or("?");
         let samples = read_wav(&dir.join(format!("{}.wav", case["sound"].as_str().unwrap_or("?"))))?;
         let seconds = samples.len() as f64 / RATE as f64;
@@ -243,8 +245,11 @@ fn check(engine: &Engine, dir: &Path, repeat: usize) -> Result<bool, Failure> {
         memory::clear_cache()?;
         memory::reset_peak()?;
         let mut best: Option<Outcome> = None;
-        for _ in 0..repeat.max(1) {
-            let outcome = engine.request(&samples, &options, max_tokens)?;
+        for run in 0..repeat.max(1) {
+            // every run reads the sound's rows again: no run finds in the cache the one before,
+            // or another case's of the same sound
+            let salt = (1 + number as u64) << 32 | run as u64;
+            let outcome = engine.request(&samples, &options, max_tokens, salt)?;
             best = Some(match best {
                 Some(mut best) => {
                     best.features = best.features.min(outcome.features);
@@ -257,7 +262,7 @@ fn check(engine: &Engine, dir: &Path, repeat: usize) -> Result<bool, Failure> {
             });
         }
         let outcome = best.expect("at least one run");
-        let peak = memory::peak()?;
+        let (peak, held) = (memory::peak()?, memory::active()?);
 
         let same_prompt = outcome.prompt == ids(&case["prompt"]);
         let expected = ids(&case["tokens"]);
@@ -270,7 +275,7 @@ fn check(engine: &Engine, dir: &Path, repeat: usize) -> Result<bool, Failure> {
         };
         let whole = &case["generate"];
         let same_whole = whole["text"].as_str() == Some(text.trim())
-            && whole["language"].as_str().filter(|language| !language.is_empty()) == said;
+            && whole["language"][0].as_str() == said;
         let ok = same_prompt && same_tokens && same_text && same_whole;
         all &= ok;
 
@@ -306,7 +311,7 @@ fn check(engine: &Engine, dir: &Path, repeat: usize) -> Result<bool, Failure> {
             their("all"),
         );
         println!(
-            "  {:.1} times real time (tower alone {:.0}, decoder alone {:.1}); reference {:.1}; first token after {:.1} ms from the samples (reference {:.1}); peak {:.2} GiB (reference {:.2})",
+            "  {:.1} times real time (tower alone {:.0}, decoder alone {:.1}); reference {:.1}; first token after {:.1} ms from the samples (reference {:.1}); peak {:.2} GiB (reference {:.2}), {:.2} GiB held after",
             seconds / total,
             seconds / outcome.tower,
             seconds / outcome.decoder,
@@ -315,6 +320,7 @@ fn check(engine: &Engine, dir: &Path, repeat: usize) -> Result<bool, Failure> {
             their("first_token") * 1e3,
             peak as f64 / 2f64.powi(30),
             case["peak_bytes"].as_f64().unwrap_or(0.0) / 2f64.powi(30),
+            held as f64 / 2f64.powi(30),
         );
     }
     Ok(all)
@@ -337,7 +343,7 @@ fn arguments() -> Result<Arguments, Failure> {
         context: String::new(),
         language: None,
         max_tokens: 512,
-        repeat: 3,
+        repeat: 4,
         files: Vec::new(),
     };
     let mut args = std::env::args().skip(1);

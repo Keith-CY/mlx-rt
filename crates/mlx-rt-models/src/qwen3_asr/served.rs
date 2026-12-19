@@ -9,6 +9,7 @@ use super::model::Model;
 
 /// The decoder as the batcher takes it.
 pub struct Served {
+    /// The decoder
     pub model: Model,
     dtype: Dtype,
     fingerprint: [u8; 16],

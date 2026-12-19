@@ -15,13 +15,21 @@ use serde_json::Value;
 /// The numbers of `config.json` the decoder depends on (`thinker_config.text_config`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Config {
+    /// The width of the layers, and of a row of the audio tower
     pub hidden_size: i32,
+    /// The layers
     pub layers: i32,
+    /// The rows of the embedding table
     pub vocab_size: i32,
+    /// What the RMS norms add under the root
     pub norm_eps: f32,
+    /// The heads of a layer's queries
     pub heads: i32,
+    /// The heads of its keys and values
     pub kv_heads: i32,
+    /// The width of a head
     pub head_dim: i32,
+    /// The width inside a layer's MLP
     pub intermediate_size: i32,
     /// The base of the rotary encoding
     pub rope_theta: f32,
@@ -207,8 +215,10 @@ impl Parameters for Layer {
 
 /// The text decoder of a checkpoint.
 pub struct Model {
+    /// What the checkpoint's `config.json` says of the decoder
     pub config: Config,
     embedding: Embedding,
+    /// The layers, first to last
     pub layers: Vec<Layer>,
     norm: Array,
     /// `None` when the head is the embedding table

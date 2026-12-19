@@ -36,10 +36,13 @@ const NORM_EPS: f32 = 1e-5;
 /// The numbers of `config.json` the audio tower depends on (`thinker_config.audio_config`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct AudioConfig {
+    /// The mel filters of the features the tower reads
     pub mel_bins: i32,
     /// The width of the transformer layers
     pub hidden_size: i32,
+    /// The transformer layers
     pub layers: i32,
+    /// The heads of their attention
     pub heads: i32,
     /// The channels of the three convolutions
     pub conv_channels: i32,
@@ -191,6 +194,7 @@ impl Parameters for Layer {
 
 /// The audio tower of a checkpoint.
 pub struct Encoder {
+    /// What the checkpoint's `config.json` says of the tower
     pub config: AudioConfig,
     /// The three convolutions: weight `[channels, 3, 3, inputs]` and bias
     convolutions: [(Array, Array); 3],

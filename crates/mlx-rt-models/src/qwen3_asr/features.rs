@@ -53,9 +53,11 @@ impl FeatureOptions {
 /// The log-mel features of one sound: `values[bin * frames + frame]`, a row per mel filter.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Features {
+    /// The mel filters: the rows
     pub mel_bins: usize,
     /// One for every `hop_length` samples of the sound
     pub frames: usize,
+    /// `mel_bins * frames` numbers, a filter's frames together
     pub values: Vec<f32>,
 }
 
@@ -337,7 +339,7 @@ pub fn cut(samples: &[f32], sampling_rate: usize, longest: usize, search: usize)
             // the energy of every `window` samples in a row, each summed on its own: silence
             // sums to exactly nothing wherever it is
             let energy =
-                |i: usize| -> f64 { samples[from + i..from + i + window].iter().map(|&s| s as f64 * s as f64).sum() };
+                |i: usize| -> f64 { samples[from + i..from + i + window].iter().map(|&s| (s * s) as f64).sum() };
             let (mut least, mut least_at) = (energy(0), 0);
             for i in 1..=(to - from - window) {
                 let sum = energy(i);
