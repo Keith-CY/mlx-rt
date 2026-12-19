@@ -422,6 +422,19 @@ pub struct BatcherOptions {
     /// between two points, or a fixed one. Not promised: that a prompt read in a step with
     /// others gives the bits it gives alone.
     ///
+    /// Under a budget with the steps' memory counted ([`BatcherOptions::step_reserve`]), a piece
+    /// is never cut to the room there is: where a piece starts and ends depends on the prompt,
+    /// its points and the step, never on the memory. A cut made for the memory left at one
+    /// moment would be a piece that the same prompt is not read in at another, and the tokens
+    /// could differ between the two. So a step reads fewer prompts' pieces when not all of them
+    /// fit, a piece waits for the memory that others can give back, and a request with a piece
+    /// that could not fit whoever gave memory back ends with an error
+    /// ([`Error::is_no_room`]) in place of being read over the limit or in other pieces. What
+    /// is promised under a limit is therefore the tokens of a request that is answered, not
+    /// that it is answered: the same request can be answered under one limit and refused
+    /// under a lower one. To read long prompts under a low limit, give the batcher a smaller
+    /// fixed step: every prompt is then read in the smaller pieces, whatever the memory.
+    ///
     /// The cost is the passes, one per point, and the answers read again. Off by default.
     pub exact_resume: bool,
     /// One sequence a step, in turn, instead of all of them in one batch: each forward pass has
@@ -548,7 +561,9 @@ pub struct BatcherOptions {
     /// far ([`BatchStats::prompt_token_bytes`]); at least 16. On by default; while the budget has
     /// room for the largest step it changes nothing. With [`BatcherOptions::step_reserve`] the
     /// step's need is that option's, and the tokens are cut only when the other holders' cached
-    /// memory would not make the room either.
+    /// memory would not make the room either. A prompt read in whole pieces
+    /// ([`BatcherOptions::exact_resume`]) is not cut: without `step_reserve` its pieces are read
+    /// whatever the budget has left, and with it a piece that does not fit is not read.
     pub fit_steps: bool,
     /// With a budget: the memory a step needs while it runs is counted to the budget, where
     /// without this only what the batcher keeps between steps is (the pools, the snapshots), and
@@ -589,6 +604,11 @@ pub struct BatcherOptions {
     /// decode are counted and never held back: the batcher lets go of its own cached blocks and
     /// snapshots for them, and asks nobody. What is counted stays while the batcher has steps to
     /// run, follows the step being run, and is given back when it has none.
+    ///
+    /// A prompt read in whole pieces ([`BatcherOptions::exact_resume`], for a model with state)
+    /// is not cut to fewer tokens: a step that has no room for all its prompts' pieces reads
+    /// fewer of them, no fewer than the smallest, and a piece that does not fit is not read
+    /// over the limit: its request ends with the error when nobody could make the room.
     ///
     /// The cost, beside the measuring that `fit_steps` has too (after each step that is not
     /// built ahead of the one before, the batcher waits for the device to report it done):
@@ -2194,11 +2214,12 @@ impl Engine {
     /// tokens: has the budget count what such a step is taken to need, in place of what was
     /// counted for the last step, with room left for the blocks the step's prompts take and the
     /// snapshots of state it keeps. Returns
-    /// how many prompt tokens the step reads: fewer when only a smaller step fits
-    /// ([`BatcherOptions::fit_steps`]), none when the prompts wait for memory or nobody could
+    /// how many prompt tokens the step reads: fewer when only a smaller step fits, no fewer than
+    /// `least` ([`BatcherOptions::fit_steps`]; with whole pieces, where the step then reads fewer
+    /// of them, the smallest piece), none when the prompts wait for memory or nobody could
     /// make the room; and the index of a running sequence that was taken out to make room
     /// (preempted, or failed), if one was.
-    fn reserve_step(&mut self, tokens: usize) -> Result<(usize, Option<usize>)> {
+    fn reserve_step(&mut self, tokens: usize, least: usize) -> Result<(usize, Option<usize>)> {
         let (Some(unmeasured), true) = (self.step_reserve, self.account.is_some()) else {
             return Ok((tokens, None));
         };
@@ -2232,10 +2253,19 @@ impl Engine {
             account.map_or(0, |a| (a.room_up_to(level) + engine.reserved).saturating_sub(a.held()))
         };
         let mut tokens = tokens;
-        let short = all(self, tokens).saturating_sub(left(self));
-        if short > 0 {
-            // what only the batcher could give back goes first: its cached blocks and snapshots
+        // what only the batcher could give back goes first: its cached blocks and snapshots, as
+        // far as the step is short of room. Pools made smaller for it lose their free blocks
+        // too, which the step then counts again, and they are sized in blocks of 16: one pass
+        // can leave the step short still, so it gives until the step fits or nothing is left
+        loop {
+            let (short, kept) = (all(self, tokens).saturating_sub(left(self)), self.kept_bytes());
+            if short == 0 || kept == 0 {
+                break;
+            }
             self.give(short, Level::Cached)?;
+            if self.kept_bytes() >= kept {
+                break;
+            }
         }
         if all(self, tokens) <= left(self) {
             self.count(need(self, tokens));
@@ -2246,8 +2276,8 @@ impl Engine {
         let mut level = Level::Disk;
         let with_caches = room(self, level);
         if all(self, tokens) > with_caches {
-            if self.fit_steps && tokens > LEAST_STEP {
-                let (mut fits, mut over) = (LEAST_STEP, tokens);
+            if (self.fit_steps || self.whole_pieces()) && tokens > least {
+                let (mut fits, mut over) = (least, tokens);
                 while fits + 1 < over {
                     let middle = fits + (over - fits) / 2;
                     match all(self, middle) <= with_caches {
@@ -3427,13 +3457,31 @@ impl Engine {
         }
         // the step's own memory, counted to the budget before any prompt is read
         let reads = |s: &Sequence| !s.decoding() && only.is_none_or(|id| id == s.id);
+        // with whole pieces, the tokens the step's memory was counted for: a piece is read whole
+        // or not in this step, never cut to them
+        let mut counted = usize::MAX;
         if self.step_reserve.is_some() && budget > 0 && self.running.iter().any(reads) {
-            // no more than the prompts have left to read
-            let rest: usize = self.running.iter().filter(|s| reads(s)).map(|s| s.tokens.len() - s.cached).sum();
-            let asked = budget.min(rest.max(1));
-            let (tokens, gone) = match self.reserve_step(asked)? {
-                (tokens, gone) if tokens == asked => (budget, gone),
-                cut => cut,
+            let (tokens, gone) = match self.whole_pieces() {
+                false => {
+                    // no more than the prompts have left to read
+                    let rest: usize = self.running.iter().filter(|s| reads(s)).map(|s| s.tokens.len() - s.cached).sum();
+                    let asked = budget.min(rest.max(1));
+                    match self.reserve_step(asked, LEAST_STEP)? {
+                        (tokens, gone) if tokens == asked => (budget, gone),
+                        cut => cut,
+                    }
+                }
+                true => {
+                    // the step reads the first prompt's piece, however large, and after it those
+                    // the step has tokens left for: no more than the largest of them or its own
+                    // tokens, or than all of them, and no less than the smallest
+                    let wholes = self.running.iter().filter(|s| reads(s)).map(|s| self.whole_piece(s, size));
+                    let (least, most, all) =
+                        wholes.fold((usize::MAX, 0, 0), |(least, most, all), n| (least.min(n), most.max(n), all + n));
+                    let granted = self.reserve_step(budget.max(most).min(all), least)?;
+                    counted = granted.0;
+                    (budget.min(granted.0), granted.1)
+                }
             };
             budget = tokens;
             if let Some(index) = gone {
@@ -3465,7 +3513,7 @@ impl Engine {
         let whole = budget;
         let mut paced: Vec<(u64, usize)> = Vec::new();
         let mut k = 0;
-        while k < order.len() && budget > 0 {
+        while k < order.len() && budget > 0 && counted > 0 {
             let Some(i) = self.running.iter().position(|s| s.id == order[k].1) else {
                 k += 1;
                 continue;
@@ -3524,9 +3572,10 @@ impl Engine {
                 if self.exact_resume {
                     // as far as the next point, or the prompt's end, and no further than a whole
                     // step's tokens, whatever the step has left: the pieces of a prompt are the
-                    // same whenever it is read. A step reads one prompt's piece at the least
-                    let whole = points.first().map_or(rest, |&at| at - sequence.cached).min(size.max(1));
-                    if whole > budget && !served.is_empty() {
+                    // same whenever it is read. A step reads one prompt's piece at the least,
+                    // but none that its counted memory has no room for
+                    let whole = self.whole_piece(sequence, size);
+                    if (whole > budget && !served.is_empty()) || whole > counted {
                         k += 1;
                         continue;
                     }
@@ -3547,6 +3596,9 @@ impl Engine {
                     self.running[i].keep_at = keep_at;
                     pieces.push(Piece { sequence: i, tokens: n });
                     budget = budget.saturating_sub(n);
+                    if counted != usize::MAX {
+                        counted = counted.saturating_sub(n);
+                    }
                     served.push(order[k]);
                     k += 1;
                 }
@@ -3570,6 +3622,20 @@ impl Engine {
             s.passed_over = if overtaken { s.passed_over + 1 } else { 0 };
         }
         Ok(pieces)
+    }
+
+    /// Whether prompts are read in whole pieces, the same whenever they are read
+    /// ([`BatcherOptions::exact_resume`], for a model with state whose snapshots are kept).
+    fn whole_pieces(&self) -> bool {
+        self.exact_resume && self.has_state && self.most_snapshots() > 0
+    }
+
+    /// With whole pieces, the next piece of the sequence's prompt in steps of `size` tokens: as
+    /// far as the next snapshot point or the prompt's end, and no further than a step's tokens.
+    fn whole_piece(&self, sequence: &Sequence, size: usize) -> usize {
+        let rest = sequence.tokens.len() - sequence.cached;
+        let next = self.snapshot_points(sequence).first().map_or(rest, |&at| at - sequence.cached);
+        next.min(size.max(1))
     }
 
     /// The positions of the sequence's prompt after its cached ones at which a snapshot of its
