@@ -261,7 +261,7 @@ pub struct Span {
     pub position: i32,
     /// Its row in the state pools
     pub slot: u32,
-    /// Whether it has a row in [`Batch::sample_rows`]
+    /// Whether it has a row in [`Batch::sample_rows`], or several ([`Batch::span_rows`])
     pub sample: bool,
     /// Where the state of its sequence is kept inside the span, for a snapshot: after this many of
     /// its tokens, in order, each between 1 and `len - 1` ([`Batch::keep_state`]). The model
@@ -300,6 +300,8 @@ pub struct Batch {
     history: Vec<Vec<u32>>,
     /// The token after each span's last, where it is known
     next: Vec<Option<u32>>,
+    /// How many of each span's last tokens have a row in the logits ([`Batch::span_rows`])
+    rows: Vec<usize>,
     /// The token ids as an array not yet evaluated, in place of `tokens`
     token_array: Option<Array>,
     arrays: OnceCell<BatchArrays>,
@@ -329,6 +331,7 @@ impl Batch {
             embeddings: Vec::new(),
             history: Vec::new(),
             next: Vec::new(),
+            rows: Vec::new(),
             token_array: None,
             arrays: OnceCell::new(),
         }
@@ -371,6 +374,7 @@ impl Batch {
         self.placements.push(Vec::new());
         self.history.push(Vec::new());
         self.next.push(None);
+        self.rows.push(sample as usize);
         Ok(())
     }
 
@@ -444,10 +448,41 @@ impl Batch {
         match self.spans.get_mut(span) {
             Some(s) if s.sample => {
                 s.every = true;
+                self.rows[span] = s.len;
                 Ok(())
             }
             _ => Err(Error::new(format!("span {span} of a batch of {} does not sample", self.spans.len()))),
         }
+    }
+
+    /// Gives each of the last `count` tokens of span `span` a row in [`Batch::sample_rows`], in
+    /// place of the one row of a span that samples and of none of one that does not: a piece of
+    /// a text whose tokens from some place on are scored against the tokens that follow them
+    /// ([`BatchHandle::score`](super::BatchHandle::score)). The span is read as a piece of a
+    /// prompt is, not as a span that samples at every token ([`Batch::sample_every`]): nothing of
+    /// it is taken back. With a `count` of zero the span has no row. An error for more tokens
+    /// than the span has, a span that samples at every token, or a batch whose arrays were made
+    /// already.
+    pub fn sample_last(&mut self, span: usize, count: usize) -> Result<()> {
+        if self.arrays.get().is_some() {
+            return Err(Error::new("a span changed in a batch whose arrays were made already"));
+        }
+        match self.spans.get_mut(span) {
+            Some(s) if !s.every && count <= s.len => {
+                s.sample = count > 0;
+                self.rows[span] = count;
+                Ok(())
+            }
+            _ => Err(Error::new(format!("rows for the last {count} tokens of span {span}"))),
+        }
+    }
+
+    /// How many rows span `span` has in [`Batch::sample_rows`], those of its last tokens: one
+    /// for a span that samples, one per token for a span that samples at each
+    /// ([`Batch::sample_every`]), what [`Batch::sample_last`] gave it, and none for a span that
+    /// does not sample or is not in the batch.
+    pub fn span_rows(&self, span: usize) -> usize {
+        self.rows.get(span).copied().unwrap_or(0)
     }
 
     /// Says which adapter span `span`'s sequence runs with: [`AdapterRef::id`] of an adapter of
@@ -604,17 +639,18 @@ impl Batch {
         Ok(self.arrays()?.place_axes.as_ref())
     }
 
-    /// The index in [`Batch::tokens`] of the last token of every span that samples, and of every
-    /// token of a span that samples at each ([`Span::every`]), int32 `[rows]` in the order of the
-    /// tokens: the rows of the hidden states to make logits of.
+    /// The index in [`Batch::tokens`] of the last token of every span that samples, of every
+    /// token of a span that samples at each ([`Span::every`]), and of the last tokens of a span
+    /// given a row for several of them ([`Batch::sample_last`]), int32 `[rows]` in the order of
+    /// the tokens: the rows of the hidden states to make logits of.
     pub fn sample_rows(&self) -> Result<&Array> {
         Ok(&self.arrays()?.sample_rows)
     }
 
-    /// How many rows [`Batch::sample_rows`] has: one per span that samples, and one per token of
-    /// a span that samples at each.
+    /// How many rows [`Batch::sample_rows`] has: one per span that samples, one per token of a
+    /// span that samples at each, and those [`Batch::sample_last`] gave.
     pub fn samples(&self) -> usize {
-        self.spans.iter().filter(|span| span.sample).map(|span| if span.every { span.len } else { 1 }).sum()
+        self.rows.iter().sum()
     }
 
     fn arrays(&self) -> Result<&BatchArrays> {
@@ -625,10 +661,10 @@ impl Batch {
         let rows: Vec<i32> = self
             .spans
             .iter()
-            .filter(|span| span.sample)
-            .flat_map(|span| {
-                let first = if span.every { span.start } else { span.start + span.len - 1 };
-                (first..span.start + span.len).map(|row| row as i32)
+            .zip(&self.rows)
+            .flat_map(|(span, &rows)| {
+                let end = span.start + span.len;
+                (end - rows..end).map(|row| row as i32)
             })
             .collect();
         let tokens = match &self.token_array {
