@@ -32,6 +32,9 @@ fn builtin_types() -> Vec<&'static str> {
         types.push("embedding_gemma2");
     }
     types.extend(["gemma4", "gemma4_text", "qwen3_5", "qwen3_5_text"]);
+    if cfg!(feature = "qwen3_asr") {
+        types.push("qwen3_asr");
+    }
     if cfg!(feature = "qwen4") {
         types.extend(["qwen4_exp", "qwen4_moe", "qwen4_moe_text"]);
     }
