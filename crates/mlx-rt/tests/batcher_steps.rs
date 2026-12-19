@@ -2,7 +2,7 @@
 //! and MLX's cache sized by them ([`BatcherOptions::fit_mlx_cache`]). In a process of their own:
 //! MLX's peak is the process's, and another batcher's steps beside these would be counted in
 //! theirs.
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use mlx_rt::serve::{
@@ -109,6 +109,54 @@ impl BatchModel for Roomy {
 
     fn forward(&self, _cx: &mut Cx<'_>, batch: &Batch, cache: &mut CacheView<'_>) -> Result<Array> {
         summing(batch, cache, None)
+    }
+}
+
+/// That model with a state of one number per sequence, which it leaves as it is, and a buffer
+/// made and read in every step: `fixed` bytes, `per_token` bytes for each token of the step, and
+/// `per_position` bytes for each token and each position of the longest sequence in it. With
+/// `roomy`, it has [`Roomy`]'s second layer of keys and values: blocks of 2 MiB. Notes the pieces
+/// of prompts it reads: the sequence's row of the state, where the piece starts, and its tokens.
+#[derive(Default)]
+struct Shaped {
+    fixed: usize,
+    per_token: usize,
+    per_position: usize,
+    roomy: bool,
+    pieces: Arc<Mutex<Vec<(u32, i32, usize)>>>,
+}
+
+impl BatchModel for Shaped {
+    fn layers(&self) -> Vec<LayerCache> {
+        let mut layers = vec![attention(), LayerCache::State { shapes: vec![vec![1]], dtype: Dtype::Float32 }];
+        if self.roomy {
+            layers.push(LayerCache::Attention {
+                kv_heads: 1,
+                head_dim: ROOMY_HEAD,
+                dtype: Dtype::Float32,
+                window: None,
+            });
+        }
+        layers
+    }
+
+    fn fingerprint(&self) -> [u8; 16] {
+        [14; 16]
+    }
+
+    fn forward(&self, _cx: &mut Cx<'_>, batch: &Batch, cache: &mut CacheView<'_>) -> Result<Array> {
+        let spans = batch.spans();
+        let context = spans.iter().map(|span| span.position as usize + span.len).max().unwrap_or(0);
+        let bytes = self.fixed + batch.len() * (self.per_token + context * self.per_position);
+        let zero = Array::arange(0.0, (bytes / 4) as f64, 1.0, Dtype::Float32)?.sum(None, false)?.mul_scalar(0.0)?;
+        if batch.has_prompt() {
+            let read = spans.iter().filter(|span| span.len > 1).map(|span| (span.slot, span.position, span.len));
+            self.pieces.lock().unwrap_or_else(|e| e.into_inner()).extend(read);
+        }
+        let logits = summing(batch, cache, Some(&zero))?;
+        let state = cache.state(1)?;
+        cache.set_state(1, state)?;
+        Ok(logits)
     }
 }
 
@@ -331,8 +379,8 @@ fn the_memory_of_a_step_is_counted_to_the_budget_while_steps_run() {
     }
     assert_eq!(got, 64);
     // a step of 32 tokens was measured to take 32 MiB and more, and the steps after it had that
-    // counted, or up to twice that at a context longer than any measured; a step that decodes
-    // one token a mebibyte
+    // counted, also at a context longer than any measured; a step that decodes one token a
+    // mebibyte
     assert!((32 << 20..96 << 20).contains(&reading), "{reading}, {:?}", handle.stats());
     assert!((1 << 20..8 << 20).contains(&decoding), "{decoding}, {:?}", handle.stats());
     assert!(held >= 32 << 20, "{held}");
@@ -415,4 +463,309 @@ fn a_prompt_ends_with_an_error_when_the_room_for_its_steps_is_taken_while_it_is_
     drop(other);
     let got: Vec<u32> = handle.submit(Request::new(tokens_of(40), 4)).unwrap().map(|t| t.unwrap()).collect();
     assert_eq!(got.len(), 4);
+}
+
+/// A [`Shaped`] model on a worker of its own, in a batcher that reads prompts in whole pieces of
+/// 64 tokens, in blocks of 8 with a snapshot point every 8 blocks, and counts its steps of `step`
+/// tokens to `budget`.
+fn whole_pieces(model: Shaped, step: usize, budget: &MemoryBudget) -> (Worker, BatchHandle) {
+    let worker = Worker::spawn("batcher").unwrap();
+    let model = worker.own(move || Ok(model)).unwrap();
+    let options = BatcherOptions {
+        block_size: 8,
+        blocks: 32,
+        step: ChunkSize::Fixed(step),
+        snapshot_every: Some(8),
+        exact_resume: true,
+        budget: Some(budget.clone()),
+        step_reserve: Some(0),
+        ..BatcherOptions::default()
+    };
+    let handle = Batcher::spawn(&worker, model, options).unwrap();
+    (worker, handle)
+}
+
+/// The pieces noted since the last call, by sequence: where each starts and its tokens.
+fn pieces_read(pieces: &Mutex<Vec<(u32, i32, usize)>>) -> Vec<Vec<(i32, usize)>> {
+    let read = std::mem::take(&mut *pieces.lock().unwrap_or_else(|e| e.into_inner()));
+    let mut slots: Vec<u32> = read.iter().map(|&(slot, ..)| slot).collect();
+    slots.sort_unstable();
+    slots.dedup();
+    let of = |slot: u32| read.iter().filter(|&&(s, ..)| s == slot).map(|&(_, at, len)| (at, len)).collect();
+    slots.into_iter().map(of).collect()
+}
+
+/// How many tokens the request was answered with.
+fn answer(generation: mlx_rt::serve::Generation) -> usize {
+    generation.map(|t| t.unwrap()).collect::<Vec<u32>>().len()
+}
+
+#[test]
+fn a_long_step_after_one_short_prompt_is_not_counted_many_times_over() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    // 64 MiB whatever the step reads and an eighth of a mebibyte for each token: a prompt of 16
+    // tokens takes 66 MiB, a step of 128 tokens 80 MiB
+    let model = Shaped { fixed: 64 << 20, per_token: 1 << 17, ..Shaped::default() };
+    let worker = Worker::spawn("batcher").unwrap();
+    let model = worker.own(move || Ok(model)).unwrap();
+    let budget = MemoryBudget::new(512 << 20);
+    let options = BatcherOptions {
+        block_size: 8,
+        blocks: 32,
+        step: ChunkSize::Fixed(128),
+        budget: Some(budget.clone()),
+        step_reserve: Some(0),
+        ..BatcherOptions::default()
+    };
+    let handle = Batcher::spawn(&worker, model, options).unwrap();
+    let got: Vec<u32> = handle.submit(Request::new(tokens_of(16), 1)).unwrap().map(|t| t.unwrap()).collect();
+    assert_eq!(got.len(), 1);
+    let short = at_rest(&handle);
+    assert!((64 << 20..128 << 20).contains(&short.prompt_step_bytes), "{short:?}");
+    // a second prompt of 16 tokens is counted as the first was measured, not as a step of 128
+    let other: Vec<u32> = tokens_of(16).into_iter().map(|t| (t + 1) % VOCABULARY as u32).collect();
+    let got: Vec<u32> = handle.submit(Request::new(other, 1)).unwrap().map(|t| t.unwrap()).collect();
+    assert_eq!(got.len(), 1);
+    // then steps of 128 tokens, eight times the tokens of the only steps measured: the first of
+    // them is counted as no more than twice those, where eight times would not fit the budget
+    // and the step would be cut
+    let mut generation = handle.submit(Request::new(tokens_of(1200).into_iter().rev().collect(), 1)).unwrap();
+    let mut most = 0;
+    let start = Instant::now();
+    loop {
+        let next = generation.next_within(Duration::from_micros(200)).unwrap();
+        most = most.max(handle.stats().step_reserved);
+        if next == Next::Ended {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(60), "{:?}", handle.stats());
+    }
+    let stats = at_rest(&handle);
+    assert_eq!(stats.fitted, 0, "{stats:?}");
+    // and nothing cached was let go of for it
+    assert_eq!((stats.reclaimed_blocks, stats.reclaimed_snapshots), (0, 0), "{stats:?}");
+    assert!(most < 2 * short.prompt_step_bytes + (16 << 20), "{most}, {stats:?}");
+    assert!(budget.held() <= budget.limit(), "{budget:?}");
+}
+
+#[test]
+fn with_exact_resume_a_piece_that_does_not_fit_is_not_read_and_none_is_cut() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    // a mebibyte for each token of a step: a piece of 64 tokens takes 64 MiB
+    let pieces = Arc::new(Mutex::new(Vec::new()));
+    let model = Shaped { per_token: 1 << 20, pieces: pieces.clone(), ..Shaped::default() };
+    let budget = MemoryBudget::new(1 << 30);
+    let (_worker, handle) = whole_pieces(model, 128, &budget);
+    let ask = |tokens: Vec<u32>| handle.submit(Request::new(tokens, 2)).unwrap();
+    // 300 tokens: pieces of 64 as far as the last full block, at 296, and the rest
+    let whole = vec![(0, 64), (64, 64), (128, 64), (192, 64), (256, 40), (296, 4)];
+    assert_eq!(answer(ask(tokens_of(300))), 2);
+    assert_eq!(pieces_read(&pieces), vec![whole.clone()]);
+    let measured = at_rest(&handle).prompt_step_bytes;
+    assert!((64 << 20..96 << 20).contains(&measured), "{measured}");
+    // room for one piece's step and not for two: two prompts, whose pieces a step of 128 tokens
+    // would read two of, are read a piece a step, in the same pieces
+    budget.set_limit(budget.held() + measured + measured / 2);
+    let (fitted, steps) = (handle.stats().fitted, handle.stats().steps);
+    let first = ask(tokens_of(300).into_iter().rev().collect());
+    let second = ask(tokens_of(300).into_iter().map(|t| (t + 1) % VOCABULARY as u32).collect());
+    assert_eq!(answer(first), 2);
+    assert_eq!(answer(second), 2);
+    assert_eq!(pieces_read(&pieces), vec![whole.clone(), whole.clone()]);
+    let stats = at_rest(&handle);
+    assert!(stats.fitted > fitted, "{stats:?}");
+    // eight steps for the pieces of 64, and at most two more for each prompt
+    assert!(stats.steps - steps >= 9, "{stats:?}");
+    assert!(budget.held() <= budget.limit(), "{budget:?}");
+    // room for three quarters of a piece's step: a prompt ends with an error before any of it is
+    // read, where a step cut to the room would have read 48 tokens of it
+    budget.set_limit(budget.held() + measured * 3 / 4);
+    let steps = handle.stats().steps;
+    let other: Vec<u32> = tokens_of(300).into_iter().map(|t| (t + 2) % VOCABULARY as u32).collect();
+    let failed: Vec<_> = ask(other.clone()).collect();
+    assert!(matches!(failed.as_slice(), [Err(e)] if e.is_no_room()), "{failed:?}");
+    assert_eq!(handle.stats().steps, steps, "none of it was read");
+    assert_eq!(pieces_read(&pieces), Vec::<Vec<(i32, usize)>>::new());
+    // and under a limit it fits, it is read in the pieces every prompt is read in
+    budget.set_limit(1 << 30);
+    assert_eq!(answer(ask(other)), 2);
+    assert_eq!(pieces_read(&pieces), vec![whole]);
+}
+
+#[test]
+fn cached_blocks_go_until_a_piece_fits_before_its_prompt_is_refused() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    // blocks of 2 MiB, and 16 MiB for a step that reads a piece of 64 tokens, beside what the
+    // pools made larger for its blocks take while they are copied
+    let model = Shaped { per_token: 1 << 18, roomy: true, ..Shaped::default() };
+    let budget = MemoryBudget::new(1 << 30);
+    let (_worker, handle) = whole_pieces(model, 64, &budget);
+    let ask = |tokens: Vec<u32>| handle.submit(Request::new(tokens, 2)).unwrap();
+    // 600 tokens: 75 blocks, which stay cached
+    assert_eq!(answer(ask(tokens_of(600))), 2);
+    let stats = at_rest(&handle);
+    assert!(stats.cached >= 75 && stats.prompt_step_bytes >= 16 << 20, "{stats:?}");
+    // room for a step and a half beside what is held: another prompt as long is read with the
+    // blocks the cached ones give up, a few for each step. Pools made smaller in blocks of 16
+    // leave a step short of what one pass gave back; the cached blocks go on going until the
+    // piece fits, and the prompt is not refused while there are any
+    budget.set_limit(budget.held() + stats.prompt_step_bytes * 3 / 2);
+    for turn in 1..4 {
+        let other: Vec<u32> = tokens_of(600).into_iter().map(|t| (t + turn) % VOCABULARY as u32).collect();
+        assert_eq!(answer(ask(other)), 2, "prompt {turn}");
+        let stats = at_rest(&handle);
+        assert!(budget.held() <= budget.limit(), "prompt {turn}: {budget:?}, {stats:?}");
+    }
+}
+
+#[test]
+fn free_blocks_of_the_pools_go_before_a_piece_is_refused() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    // pools of 512 blocks of 2 MiB to start with, a gibibyte, of which a prompt of 300 tokens
+    // takes 38; and 16 MiB for a step that reads a piece of 64 tokens
+    let model = Shaped { per_token: 1 << 18, roomy: true, ..Shaped::default() };
+    let worker = Worker::spawn("batcher").unwrap();
+    let model = worker.own(move || Ok(model)).unwrap();
+    let budget = MemoryBudget::new(2 << 30);
+    let options = BatcherOptions {
+        block_size: 8,
+        blocks: 512,
+        step: ChunkSize::Fixed(64),
+        snapshot_every: None,
+        exact_resume: true,
+        budget: Some(budget.clone()),
+        step_reserve: Some(0),
+        ..BatcherOptions::default()
+    };
+    let handle = Batcher::spawn(&worker, model, options).unwrap();
+    // the pools are made on the worker
+    let start = Instant::now();
+    while budget.held() < 512 * ROOMY_BLOCK_BYTES {
+        assert!(start.elapsed() < Duration::from_secs(10), "{budget:?}");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    // room for half a step beside the pools as they are: the step's room is in the pools' free
+    // blocks, which are given back before the prompt's second piece (the first is counted as
+    // nothing) would be refused. Nothing is cached, and no snapshot is kept before the prompt's
+    // last full block: the free blocks are all there is to give
+    budget.set_limit(budget.held() + (8 << 20));
+    let mut generation = handle.submit(Request::new(tokens_of(300), 2)).unwrap();
+    let (mut most, mut got) = (0, 0);
+    let start = Instant::now();
+    loop {
+        match generation.next_within(Duration::from_micros(200)).unwrap() {
+            Next::Ended => break,
+            Next::Token(_) => got += 1,
+            Next::Pending => most = most.max(budget.held()),
+        }
+        assert!(start.elapsed() < Duration::from_secs(60), "{:?}", handle.stats());
+    }
+    assert_eq!(got, 2);
+    // and what the budget was counted never passed its limit
+    assert!(most <= budget.limit(), "{most}, {budget:?}");
+    let stats = at_rest(&handle);
+    assert!(stats.blocks < 512 && budget.held() <= budget.limit(), "{stats:?}, {budget:?}");
+}
+
+#[test]
+fn a_prompt_whose_later_pieces_cannot_fit_is_refused_before_it_is_read() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    // 8 MiB for a step of 64 tokens and 16 KiB more for each position of its context: 40 MiB at
+    // 2048 positions, 136 MiB at 8192
+    let pieces = Arc::new(Mutex::new(Vec::new()));
+    let model = Shaped { per_token: 1 << 17, per_position: 256, pieces: pieces.clone(), ..Shaped::default() };
+    let budget = MemoryBudget::new(1 << 30);
+    let (_worker, handle) = whole_pieces(model, 64, &budget);
+    let ask = |tokens: Vec<u32>| handle.submit(Request::new(tokens, 2)).unwrap();
+    // a prompt of 2048 tokens is read: the steps at its contexts are measured
+    assert_eq!(answer(ask(tokens_of(2048))), 2);
+    let measured = at_rest(&handle).prompt_step_bytes;
+    assert!((32 << 20..72 << 20).contains(&measured), "{measured}");
+    pieces_read(&pieces);
+    // under a limit with room for half as much again as the largest of them, a prompt of 1800
+    // tokens is read
+    budget.set_limit(budget.held() + measured + measured / 2);
+    let shorter: Vec<u32> = tokens_of(1800).into_iter().rev().collect();
+    assert_eq!(answer(ask(shorter)), 2);
+    assert_eq!(pieces_read(&pieces).concat().len(), 1800 / 64 + 1);
+    at_rest(&handle);
+    // one of 2048 tokens and one of 8192 are refused before any of them is read: their pieces
+    // up to 2048 positions need what the steps there were measured to take, and no step of 16
+    // tokens stands in for them
+    budget.set_limit(budget.held() + measured * 7 / 8);
+    for length in [2048, 8192] {
+        let steps = handle.stats().steps;
+        let longer: Vec<u32> = tokens_of(length).into_iter().map(|t| (t + 3) % VOCABULARY as u32).collect();
+        let failed: Vec<_> = ask(longer).collect();
+        assert!(matches!(failed.as_slice(), [Err(e)] if e.is_no_room()), "{length}: {failed:?}");
+        assert_eq!(handle.stats().steps, steps, "{length}: none of it was read");
+        assert_eq!(pieces_read(&pieces), Vec::<Vec<(i32, usize)>>::new(), "{length}");
+    }
+    // a prompt of 512 tokens, whose pieces take 16 MiB at the most, is read under that limit
+    let short: Vec<u32> = tokens_of(512).into_iter().map(|t| (t + 4) % VOCABULARY as u32).collect();
+    assert_eq!(answer(ask(short)), 2);
+    assert!(budget.held() <= budget.limit(), "{budget:?}");
+    pieces_read(&pieces);
+    at_rest(&handle);
+    // with room for half as much again as the steps at 2048 positions took, a prompt of 8192
+    // tokens is not refused by what steps at shorter contexts took: its pieces beyond them
+    // might take no more. They take more with every position, and the request ends where the
+    // steps measured on its way say that the next piece does not fit
+    budget.set_limit(budget.held() + measured + measured / 2);
+    let long: Vec<u32> = tokens_of(8192).into_iter().map(|t| (t + 5) % VOCABULARY as u32).collect();
+    let failed: Vec<_> = ask(long).collect();
+    assert!(matches!(failed.as_slice(), [Err(e)] if e.is_no_room()), "{failed:?}");
+    let read = pieces_read(&pieces).concat().len();
+    assert!((2048 / 64..8192 / 64).contains(&read), "{read}");
+    assert!(budget.held() <= budget.limit(), "{budget:?}");
+    // and the next one as long is refused before any of it is read
+    let steps = at_rest(&handle).steps;
+    let next: Vec<u32> = tokens_of(8192).into_iter().map(|t| (t + 6) % VOCABULARY as u32).collect();
+    let failed: Vec<_> = ask(next).collect();
+    assert!(matches!(failed.as_slice(), [Err(e)] if e.is_no_room()), "{failed:?}");
+    assert_eq!(handle.stats().steps, steps, "none of it was read");
+    assert_eq!(pieces_read(&pieces), Vec::<Vec<(i32, usize)>>::new());
+}
+
+#[test]
+fn a_piece_not_read_for_want_of_room_refuses_the_next_request_before_it_is_read() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    // 8 MiB for a step of 64 tokens and 128 KiB more for each position of its context: 8 MiB
+    // more with every step, so the steps measured so far say less than the next one takes
+    let pieces = Arc::new(Mutex::new(Vec::new()));
+    let model = Shaped { per_token: 1 << 17, per_position: 2048, pieces: pieces.clone(), ..Shaped::default() };
+    let budget = MemoryBudget::new(1 << 30);
+    let (_worker, handle) = whole_pieces(model, 64, &budget);
+    let ask = |tokens: Vec<u32>| handle.submit(Request::new(tokens, 2)).unwrap();
+    assert_eq!(answer(ask(tokens_of(512))), 2);
+    let measured = at_rest(&handle).prompt_step_bytes;
+    assert!((64 << 20..112 << 20).contains(&measured), "{measured}");
+    pieces_read(&pieces);
+    let rest = budget.held();
+    // under limits a few MiB apart, so that the piece that does not fit is short of room by
+    // less than a step's growth under one of them at the least
+    for (nth, more) in [0usize, 3 << 20, 6 << 20].into_iter().enumerate() {
+        budget.set_limit(rest + measured * 3 / 2 + more);
+        // a prompt of 2048 tokens ends where the next piece does not fit, after steps of as many
+        // tokens were measured at contexts near it
+        let shift = 10 + 2 * nth as u32;
+        let long: Vec<u32> = tokens_of(2048).into_iter().map(|t| (t + shift) % VOCABULARY as u32).collect();
+        let failed: Vec<_> = ask(long).collect();
+        assert!(matches!(failed.as_slice(), [Err(e)] if e.is_no_room()), "{more}: {failed:?}");
+        let read = pieces_read(&pieces).concat().len();
+        assert!(read < 2048 / 64 && (nth > 0 || read > 512 / 64), "{more}: {read}");
+        assert!(budget.held() <= budget.limit(), "{more}: {budget:?}");
+        // and the next one as long is refused before any of it is read
+        let steps = at_rest(&handle).steps;
+        let next: Vec<u32> = tokens_of(2048).into_iter().map(|t| (t + shift + 1) % VOCABULARY as u32).collect();
+        let failed: Vec<_> = ask(next).collect();
+        assert!(matches!(failed.as_slice(), [Err(e)] if e.is_no_room()), "{more}: {failed:?}");
+        assert_eq!(handle.stats().steps, steps, "{more}: none of it was read");
+        assert_eq!(pieces_read(&pieces), Vec::<Vec<(i32, usize)>>::new(), "{more}");
+        at_rest(&handle);
+    }
+    // a prompt that ends before that piece is read under the last of them
+    let shorter: Vec<u32> = tokens_of(576).into_iter().map(|t| (t + 20) % VOCABULARY as u32).collect();
+    assert_eq!(answer(ask(shorter)), 2);
+    assert!(budget.held() <= budget.limit(), "{budget:?}");
 }
