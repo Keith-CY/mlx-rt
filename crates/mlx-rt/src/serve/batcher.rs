@@ -573,8 +573,12 @@ pub struct BatcherOptions {
     ///
     /// What a step is taken to need is what steps like it were measured to take
     /// ([`BatchStats::step_bytes`]), by the prompt tokens they read and by the length of the
-    /// longest sequence in them, since attention over a longer context takes more. At a context
-    /// (a power of two of positions) the need is taken to change evenly with the tokens between
+    /// longest sequence in them, since attention over a longer context takes more. The steps
+    /// are kept by the power of two their context lies under; of those of one size there, the
+    /// one that took the most and the one that took the fewest bytes with their contexts, and
+    /// a step between the two contexts is taken evenly between them (beyond them, as the
+    /// nearer one). At a context
+    /// the need is taken to change evenly with the tokens between
     /// the measured steps of the fewest and of the most tokens. Beyond them it follows the line
     /// through the two, a part that does not grow with the tokens and a part for each token,
     /// when the one has at least twice the tokens of the other, and is never further from the
@@ -584,8 +588,8 @@ pub struct BatcherOptions {
     /// tokens from what does not. At a context where no step has been measured, or none of as
     /// many tokens, the steps of the nearest shorter context where one of as many was measured
     /// stand in (failing that, those of the context where a step read the most), as they were
-    /// measured: nothing is added for the longer context. So a step is counted short by what it takes beyond the steps before it that this does
-    /// not foresee: the first steps of a longer context, by what the need grew since the
+    /// measured: nothing is added for the longer context. So a step is counted short by what
+    /// it takes beyond the steps before it that this does not foresee: the first steps of a longer context, by what the need grew since the
     /// longest one measured; the first step of many more tokens than any before, which is
     /// counted as twice the largest; and the first with fewer tokens than any before.
     /// [`BatchStats::step_reserve_short`] is the most a step has taken beyond its count. A step
@@ -613,12 +617,15 @@ pub struct BatcherOptions {
     /// step at the prompt's end, each piece of its prompt with the blocks as far as that piece,
     /// at the context it is read at: a request one of whose pieces could never fit ends with
     /// the error before any of it is read. That check refuses by what is known only: for a
-    /// piece at a context where steps of as many tokens were measured, what they took; for one
-    /// at a context not read yet, the least that such steps took at any shorter context, since
-    /// a step's need can fall as well as rise with the context. So the first long prompt a
-    /// batcher reads under a limit it cannot be read under is refused when its reading has
-    /// come to the piece that does not fit, which can be late; what that piece was taken to
-    /// need is kept, and the next such request is refused before it is read.
+    /// piece at a context where steps of as many tokens were measured, what they say of it; for
+    /// one at a context not read yet, the least that such steps took at any shorter context,
+    /// since a step's need can fall as well as rise with the context. So the first long prompt
+    /// a batcher reads under a limit it cannot be read under is refused when its reading has
+    /// come to the piece that does not fit, which can be late, and the step before that piece
+    /// may have passed the limit by what its need grew. The room there was for the piece is
+    /// kept (when the prompt was the only sequence), and a later request with a piece of as
+    /// many tokens at that context or beyond it, under the same power of two, is refused
+    /// before it is read, until a step like it is measured there.
     ///
     /// The cost, beside the measuring that `fit_steps` has too (after each step that is not
     /// built ahead of the one before, the batcher waits for the device to report it done):
