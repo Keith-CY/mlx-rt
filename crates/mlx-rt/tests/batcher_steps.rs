@@ -726,3 +726,46 @@ fn a_prompt_whose_later_pieces_cannot_fit_is_refused_before_it_is_read() {
     assert_eq!(handle.stats().steps, steps, "none of it was read");
     assert_eq!(pieces_read(&pieces), Vec::<Vec<(i32, usize)>>::new());
 }
+
+#[test]
+fn a_piece_not_read_for_want_of_room_refuses_the_next_request_before_it_is_read() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    // 8 MiB for a step of 64 tokens and 128 KiB more for each position of its context: 8 MiB
+    // more with every step, so the steps measured so far say less than the next one takes
+    let pieces = Arc::new(Mutex::new(Vec::new()));
+    let model = Shaped { per_token: 1 << 17, per_position: 2048, pieces: pieces.clone(), ..Shaped::default() };
+    let budget = MemoryBudget::new(1 << 30);
+    let (_worker, handle) = whole_pieces(model, 64, &budget);
+    let ask = |tokens: Vec<u32>| handle.submit(Request::new(tokens, 2)).unwrap();
+    assert_eq!(answer(ask(tokens_of(512))), 2);
+    let measured = at_rest(&handle).prompt_step_bytes;
+    assert!((64 << 20..112 << 20).contains(&measured), "{measured}");
+    pieces_read(&pieces);
+    let rest = budget.held();
+    // under limits a few MiB apart, so that the piece that does not fit is short of room by
+    // less than a step's growth under one of them at the least
+    for (nth, more) in [0usize, 3 << 20, 6 << 20].into_iter().enumerate() {
+        budget.set_limit(rest + measured * 3 / 2 + more);
+        // a prompt of 2048 tokens ends where the next piece does not fit, after steps of as many
+        // tokens were measured at contexts near it
+        let shift = 10 + 2 * nth as u32;
+        let long: Vec<u32> = tokens_of(2048).into_iter().map(|t| (t + shift) % VOCABULARY as u32).collect();
+        let failed: Vec<_> = ask(long).collect();
+        assert!(matches!(failed.as_slice(), [Err(e)] if e.is_no_room()), "{more}: {failed:?}");
+        let read = pieces_read(&pieces).concat().len();
+        assert!(read < 2048 / 64 && (nth > 0 || read > 512 / 64), "{more}: {read}");
+        assert!(budget.held() <= budget.limit(), "{more}: {budget:?}");
+        // and the next one as long is refused before any of it is read
+        let steps = at_rest(&handle).steps;
+        let next: Vec<u32> = tokens_of(2048).into_iter().map(|t| (t + shift + 1) % VOCABULARY as u32).collect();
+        let failed: Vec<_> = ask(next).collect();
+        assert!(matches!(failed.as_slice(), [Err(e)] if e.is_no_room()), "{more}: {failed:?}");
+        assert_eq!(handle.stats().steps, steps, "{more}: none of it was read");
+        assert_eq!(pieces_read(&pieces), Vec::<Vec<(i32, usize)>>::new(), "{more}");
+        at_rest(&handle);
+    }
+    // a prompt that ends before that piece is read under the last of them
+    let shorter: Vec<u32> = tokens_of(576).into_iter().map(|t| (t + 20) % VOCABULARY as u32).collect();
+    assert_eq!(answer(ask(shorter)), 2);
+    assert!(budget.held() <= budget.limit(), "{budget:?}");
+}
