@@ -825,17 +825,19 @@ fn another_holder_gets_cached_blocks_and_their_snapshots_back() {
     let model = worker.own(|| Ok(Wide)).unwrap();
     let options = BatcherOptions { budget: Some(budget.clone()), snapshot_every: Some(1), ..small() };
     let handle = Batcher::spawn(&worker, model, options).unwrap();
-    // 12 blocks, with a snapshot as large as a block at the end of each
+    // 12 blocks, with a snapshot as large as a block at the end of each but the last, which the
+    // prompt's last token is in
     let tokens = prompt(96, 1);
     let (worker, handle, got) = answered(worker, handle, Request::new(tokens.clone(), 3));
     let got: Vec<u32> = got.into_iter().map(|t| t.unwrap()).collect();
     assert_eq!(got, expected(&tokens, 3, None));
     let before = handle.stats();
-    assert!(before.cached >= 12 && before.snapshots >= 12, "{before:?}");
+    assert!(before.cached >= 12 && before.snapshots >= 11, "{before:?}");
     assert_eq!((before.reclaimed_blocks, before.reclaimed_snapshots, before.reclaimed_bytes), (0, 0, 0), "{before:?}");
-    // another part of the program wants all of the budget but 8 blocks' bytes
+    // another part of the program wants all of the budget but 16 blocks' bytes, what the pools
+    // shrink to at the least: the snapshots have to go
     let other = budget.account("other");
-    request_until_granted(&other, budget.limit() - 8 * BLOCK_BYTES, Level::Cached);
+    request_until_granted(&other, budget.limit() - 16 * BLOCK_BYTES, Level::Cached);
     let after = handle.stats();
     assert!(budget.held() <= budget.limit(), "{budget:?}");
     // the blocks that went and the snapshots that went, each counted, and the bytes of both
