@@ -1,0 +1,82 @@
+{
+ "tokenizer_class": "Qwen2Tokenizer",
+ "add_prefix_space": false,
+ "eos_token": "<|im_end|>",
+ "pad_token": "<|endoftext|>",
+ "bos_token": null,
+ "unk_token": null,
+ "added_tokens_decoder": {
+  "416": {
+   "content": "<|endoftext|>",
+   "lstrip": false,
+   "normalized": false,
+   "rstrip": false,
+   "single_word": false,
+   "special": true
+  },
+  "417": {
+   "content": "<|im_start|>",
+   "lstrip": false,
+   "normalized": false,
+   "rstrip": false,
+   "single_word": false,
+   "special": true
+  },
+  "418": {
+   "content": "<|im_end|>",
+   "lstrip": false,
+   "normalized": false,
+   "rstrip": false,
+   "single_word": false,
+   "special": true
+  },
+  "419": {
+   "content": "<tool_call>",
+   "lstrip": false,
+   "normalized": false,
+   "rstrip": false,
+   "single_word": false,
+   "special": false
+  },
+  "420": {
+   "content": "</tool_call>",
+   "lstrip": false,
+   "normalized": false,
+   "rstrip": false,
+   "single_word": false,
+   "special": false
+  },
+  "421": {
+   "content": "<left>",
+   "lstrip": true,
+   "normalized": false,
+   "rstrip": false,
+   "single_word": false,
+   "special": true
+  },
+  "422": {
+   "content": "<right>",
+   "lstrip": false,
+   "normalized": false,
+   "rstrip": true,
+   "single_word": false,
+   "special": true
+  },
+  "423": {
+   "content": "<word>",
+   "lstrip": false,
+   "normalized": false,
+   "rstrip": false,
+   "single_word": true,
+   "special": false
+  },
+  "424": {
+   "content": "<café>",
+   "lstrip": false,
+   "normalized": true,
+   "rstrip": false,
+   "single_word": false,
+   "special": false
+  }
+ }
+}
