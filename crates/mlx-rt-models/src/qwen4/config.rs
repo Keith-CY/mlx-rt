@@ -167,7 +167,7 @@ impl Config {
         let or = |key: &str, default: i64| model[key].as_i64().unwrap_or(default);
         let wrong = |what: String| Error::new(format!("config.json: {what}"));
         if model["tie_word_embeddings"].as_bool().unwrap_or(false) {
-            return Err(wrong("tied input and output embeddings are not written here".into()));
+            return Err(wrong("tie_word_embeddings: tied input and output embeddings are not written here".into()));
         }
         if model["hidden_act"].as_str().unwrap_or("silu") != "silu" {
             return Err(wrong(format!("hidden_act {}", model["hidden_act"])));
@@ -367,6 +367,20 @@ impl Config {
         match self.table_layers.is_empty() {
             true => 0,
             false => self.ngram_size as usize - 1,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Config;
+
+    /// The head of this family is not read off the embedding table: the refusal names the field.
+    #[test]
+    fn tied_embeddings_are_refused_by_the_name_of_the_field() {
+        for text in [r#"{"tie_word_embeddings": true}"#, r#"{"text_config": {"tie_word_embeddings": true}}"#] {
+            let error = Config::from_json(text).err().unwrap();
+            assert!(error.message().contains("tie_word_embeddings"), "{}", error.message());
         }
     }
 }
