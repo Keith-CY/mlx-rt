@@ -666,3 +666,43 @@ fn free_blocks_of_the_pools_go_before_a_piece_is_refused() {
     let stats = at_rest(&handle);
     assert!(stats.blocks < 512 && budget.held() <= budget.limit(), "{stats:?}, {budget:?}");
 }
+
+#[test]
+fn a_prompt_whose_later_pieces_cannot_fit_is_refused_before_it_is_read() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    // 8 MiB for a step of 64 tokens and 16 KiB more for each position of its context: 40 MiB at
+    // 2048 positions, 136 MiB at 8192
+    let pieces = Arc::new(Mutex::new(Vec::new()));
+    let model = Shaped { per_token: 1 << 17, per_position: 256, pieces: pieces.clone(), ..Shaped::default() };
+    let budget = MemoryBudget::new(1 << 30);
+    let (_worker, handle) = whole_pieces(model, 64, &budget);
+    let ask = |tokens: Vec<u32>| handle.submit(Request::new(tokens, 2)).unwrap();
+    // a prompt of 2048 tokens is read: the steps at its contexts are measured
+    assert_eq!(answer(ask(tokens_of(2048))), 2);
+    let measured = at_rest(&handle).prompt_step_bytes;
+    assert!((32 << 20..72 << 20).contains(&measured), "{measured}");
+    pieces_read(&pieces);
+    // under a limit with room for half as much again as the largest of them, a prompt of 1800
+    // tokens is read
+    budget.set_limit(budget.held() + measured + measured / 2);
+    let shorter: Vec<u32> = tokens_of(1800).into_iter().rev().collect();
+    assert_eq!(answer(ask(shorter)), 2);
+    assert_eq!(pieces_read(&pieces).concat().len(), 1800 / 64 + 1);
+    at_rest(&handle);
+    // one of 2048 tokens and one of 8192 are refused before any of them is read: their last
+    // pieces are taken to need what the steps at 2048 positions took (the longer one's need far
+    // more), and no step of 16 tokens stands in for them
+    budget.set_limit(budget.held() + measured * 7 / 8);
+    for length in [2048, 8192] {
+        let steps = handle.stats().steps;
+        let longer: Vec<u32> = tokens_of(length).into_iter().map(|t| (t + 3) % VOCABULARY as u32).collect();
+        let failed: Vec<_> = ask(longer).collect();
+        assert!(matches!(failed.as_slice(), [Err(e)] if e.is_no_room()), "{length}: {failed:?}");
+        assert_eq!(handle.stats().steps, steps, "{length}: none of it was read");
+        assert_eq!(pieces_read(&pieces), Vec::<Vec<(i32, usize)>>::new(), "{length}");
+    }
+    // a prompt of 512 tokens, whose pieces take 16 MiB at the most, is read under that limit
+    let short: Vec<u32> = tokens_of(512).into_iter().map(|t| (t + 4) % VOCABULARY as u32).collect();
+    assert_eq!(answer(ask(short)), 2);
+    assert!(budget.held() <= budget.limit(), "{budget:?}");
+}

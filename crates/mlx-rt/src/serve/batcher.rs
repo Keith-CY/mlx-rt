@@ -609,7 +609,14 @@ pub struct BatcherOptions {
     /// A prompt read in whole pieces ([`BatcherOptions::exact_resume`], for a model with state)
     /// is not cut to fewer tokens: a step that has no room for all its prompts' pieces reads
     /// fewer of them, no fewer than the smallest, and a piece that does not fit is not read
-    /// over the limit: its request ends with the error when nobody could make the room.
+    /// over the limit. The check before a request is read counts, in place of the smallest
+    /// step at the prompt's end, each piece of its prompt with the blocks as far as that piece,
+    /// at the context it is read at: a request one of whose pieces could never fit ends with
+    /// the error before any of it is read. Both go by the steps measured so far. A piece at a context longer than any yet
+    /// read is taken to need what the longest measured did, so a prompt whose later pieces
+    /// need more than that is refused only when the reading has come to where the steps
+    /// measured say so, which can be late in a long prompt; once steps at that context have
+    /// been measured, such a request is refused before it is read.
     ///
     /// The cost, beside the measuring that `fit_steps` has too (after each step that is not
     /// built ahead of the one before, the batcher waits for the device to report it done):
@@ -3645,6 +3652,31 @@ impl Engine {
         next.min(size.max(1))
     }
 
+    /// With whole pieces and the steps counted ([`BatcherOptions::step_reserve`]), the most
+    /// room that reading the rest of the sequence's prompt takes at once: over the pieces it is
+    /// read in, the blocks of the prompt as far as the piece's end, what a step that reads the
+    /// piece there is taken to need by the steps measured so far (`unmeasured` when none was),
+    /// and the snapshot it keeps.
+    fn most_room(&self, sequence: &Sequence, unmeasured: usize) -> usize {
+        let size = match (&self.alone, self.lone_step) {
+            (Some(alone), true) => alone.size(),
+            _ => self.chunker.size(),
+        }
+        .max(1);
+        let (block, per_block) = (self.block_size as usize, self.cache.bytes_per_block());
+        let length = sequence.tokens.len();
+        let (mut at, mut most) = (sequence.cached, 0);
+        for point in self.snapshot_points(sequence).into_iter().chain([length]) {
+            while at < point {
+                let piece = (point - at).min(size);
+                at += piece;
+                let step = self.prompt_needs.expect(piece, at).unwrap_or(unmeasured);
+                most = most.max(at.div_ceil(block) * per_block + step);
+            }
+        }
+        most + self.cache.bytes_per_slot()
+    }
+
     /// The positions of the sequence's prompt after its cached ones at which a snapshot of its
     /// state is kept, in order: every `snapshot_every` blocks, those the request asked for
     /// ([`Request::snapshots`]), and the end of the prompt's last full block.
@@ -3674,15 +3706,20 @@ impl Engine {
         let needed = (self.running[index].cached + tokens).div_ceil(size);
         // what the budget can never hold, whoever gives memory back, fails before any of it is read
         let whole = self.running[index].tokens.len().div_ceil(size).max(needed);
-        // with the steps counted, a prompt's blocks and the smallest step that reads its end
-        let step = match (self.step_reserve, self.running[index].decoding()) {
+        let blocks = whole * self.cache.bytes_per_block();
+        // with the steps counted, a prompt's blocks and the smallest step that reads its end; or,
+        // read in whole pieces, the piece whose step and the blocks as far as it take the most
+        let most = match (self.step_reserve, self.running[index].decoding()) {
+            (Some(unmeasured), false) if self.whole_pieces() => {
+                blocks.max(self.most_room(&self.running[index], unmeasured))
+            }
             (Some(unmeasured), false) => {
                 let length = self.running[index].tokens.len();
-                self.prompt_needs.expect(LEAST_STEP.min(length), length).unwrap_or(unmeasured)
+                blocks + self.prompt_needs.expect(LEAST_STEP.min(length), length).unwrap_or(unmeasured)
             }
-            _ => 0,
+            _ => blocks,
         };
-        if self.account.as_ref().is_some_and(|a| whole * self.cache.bytes_per_block() + step > a.room()) {
+        if self.account.as_ref().is_some_and(|a| most > a.room()) {
             self.fail_for_room(index);
             return Ok(Reserved::Preempted(index));
         }
