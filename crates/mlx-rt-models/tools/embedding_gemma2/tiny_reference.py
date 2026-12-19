@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Writes what tests/embedding_gemma2/tiny.rs compares against.
 
-    python -m venv ref && ref/bin/pip install mlx==0.32.5 mlx-vlm==0.8.3 pillow==13.0.0
+    python -m venv ref && ref/bin/pip install mlx==0.33.0 mlx-vlm==0.8.3 pillow==13.0.0
     ref/bin/python crates/mlx-rt-models/tools/embedding_gemma2/tiny_reference.py
 
 A small EmbeddingGemma 2 model, run by mlx-vlm: six layers of width 64, four that see a window of

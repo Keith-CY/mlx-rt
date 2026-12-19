@@ -2,7 +2,7 @@
 """Writes what tests/embedding_gemma2/real.rs compares a real checkpoint against, and prints what
 docs/embedding-gemma2.md reports about the reference itself.
 
-    python -m venv ref && ref/bin/pip install mlx==0.32.5 mlx-vlm==0.8.3 pillow==13.0.0
+    python -m venv ref && ref/bin/pip install mlx==0.33.0 mlx-vlm==0.8.3 pillow==13.0.0
     ref/bin/python crates/mlx-rt-models/tools/embedding_gemma2/reference.py <model directory> <output directory>
 
 The model directory is a local copy of google/embeddinggemma-2. To the output directory goes

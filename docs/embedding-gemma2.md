@@ -6,7 +6,7 @@ measured against the reference, and what is left. The measurements are from an A
 256 GB with the library built from source for macOS 26.2, on the GPU, with the checkpoint as
 published (bfloat16, 0.82 GiB of text and vision weights).
 
-What is computed follows mlx-vlm 0.8.3 (`mlx_vlm/models/embedding_gemma2`), run with mlx 0.32.5,
+What is computed follows mlx-vlm 0.8.3 (`mlx_vlm/models/embedding_gemma2`), run with mlx 0.33.0,
 the release of the MLX this library vendors. `crates/mlx-rt-models/tools/embedding_gemma2`
 has the two scripts that wrote what the tests compare against.
 
@@ -60,7 +60,8 @@ Tokenizing is the caller's, as for the other models.
 
 ## 4. What had to be found out
 
-**Which reference.** mlx-vlm 0.8.3 with mlx 0.32.5. transformers 5.27.1's own
+**Which reference.** mlx-vlm 0.8.3 with mlx 0.33.0 (with mlx 0.32.5 the comparisons of section 5
+came out the same in every digit; the small model's results differ in their last bits). transformers 5.27.1's own
 `EmbeddingGemma2Model` (torch 2.16.0, float32, CPU) gives the same vectors as mlx-vlm in float32:
 within 2.5e-7 with a cosine of 1.0 on the eight texts and five images of the reference set.
 
@@ -74,16 +75,15 @@ and in bfloat16 by one step of rounding (0.0156 at most, 2e-5 to 3e-5 on average
 **Rotary frequencies.** They do not have to be the reference's bits, and cannot be computed to
 be. The reference computes `1 / base^(2i / dims)` in float32 with MLX on the GPU, whose power
 differs from the same expression on the CPU at 32 of 128 frequencies (and at 78 of 256 for the
-wide heads), from the value rounded from float64 at 61 and 122, and from the same expression in
-this library's build of MLX on the same GPU at 80 and 181; no host formula tried gives the
-GPU's bits. Here each frequency is the float32 nearest to its value, the same on every device.
+wide heads) and from the value rounded from float64 at 61 and 122; no host formula tried gives
+the GPU's bits. Here each frequency is the float32 nearest to its value, the same on every device.
 What that costs:
 
 | | float32 weights | bfloat16 weights |
 |---|---|---|
 | The reference with every frequency one step of float32 up, against itself | 3.1e-7 at most | 13 tokens: identical. 215 to 1,024 tokens: 0.0019 at most, cosine 0.99988 at least |
 | This implementation against the reference | 2.1e-7 at most | 11 to 28 tokens: identical. 215 to 1,024 tokens: 0.0019 at most, cosine 0.99987 at least |
-| This implementation given the reference's frequencies (a one-off run) | | every text and the batch identical, bit for bit |
+| This implementation given the reference's frequencies (a one-off run, with MLX 0.32.5) | | every text and the batch identical, bit for bit |
 
 A short text's angles are small enough that the cosines and sines round to the same bfloat16;
 a long text's do not, and the difference then grows through 24 layers of bfloat16 to what the
@@ -137,27 +137,27 @@ As published, best of five calls after two. Memory is MLX's peak during the call
 
 | Tokens in a row | Rows | Texts a second | A call | Peak over the weights |
 |---|---|---|---|---|
-| 16 | 1 | 133 | 7.5 ms | 0.01 GiB |
-| 16 | 8 | 785 | 10.2 ms | 0.08 GiB |
-| 16 | 32 | 1,542 | 20.7 ms | 0.32 GiB |
-| 128 | 1 | 99 | 10.1 ms | 0.08 GiB |
-| 128 | 8 | 229 | 34.9 ms | 0.51 GiB |
-| 128 | 32 | 302 | 106 ms | 0.97 GiB |
-| 512 | 1 | 44 | 22.7 ms | 0.34 GiB |
-| 512 | 8 | 67 | 120 ms | 1.02 GiB |
-| 512 | 32 | 76 | 423 ms | 1.04 GiB |
-| 2,048 | 1 | 10.9 | 91.5 ms | 0.70 GiB |
-| 2,048 | 8 | 13.0 | 614 ms | 1.22 GiB |
-| 2,048 | 32 | 13.0 | 2.45 s | 4.25 GiB |
+| 16 | 1 | 124 | 8.0 ms | 0.01 GiB |
+| 16 | 8 | 745 | 10.7 ms | 0.08 GiB |
+| 16 | 32 | 1,533 | 20.9 ms | 0.28 GiB |
+| 128 | 1 | 93 | 10.8 ms | 0.08 GiB |
+| 128 | 8 | 238 | 33.6 ms | 0.51 GiB |
+| 128 | 32 | 300 | 107 ms | 0.98 GiB |
+| 512 | 1 | 41 | 24.5 ms | 0.36 GiB |
+| 512 | 8 | 66 | 122 ms | 0.88 GiB |
+| 512 | 32 | 73 | 439 ms | 1.13 GiB |
+| 2,048 | 1 | 10.1 | 98.9 ms | 0.70 GiB |
+| 2,048 | 8 | 11.6 | 687 ms | 1.47 GiB |
+| 2,048 | 32 | 11.8 | 2.71 s | 5.69 GiB |
 
 | Image | A call (tower and encoder) | Peak over the weights |
 |---|---|---|
-| 63 soft tokens (budget 70) | 31 ms | 0.44 GiB |
-| 266 soft tokens (budget 280) | 95 ms | 0.77 GiB |
-| 1,064 soft tokens (budget 1,120) | 531 ms | 0.78 GiB |
+| 63 soft tokens (budget 70) | 31 ms | 0.45 GiB |
+| 266 soft tokens (budget 280) | 97 ms | 0.79 GiB |
+| 1,064 soft tokens (budget 1,120) | 534 ms | 0.83 GiB |
 
-mlx-vlm on the same machine, the same rows: 93 texts a second at 16 tokens alone and 1,413 in
-rows of 32; 83 and 284 at 128 tokens; 36 and 74 at 512; 10.5 and 13.0 at 2,048.
+mlx-vlm on the same machine, the same rows: 116 texts a second at 16 tokens alone and 1,467 in
+rows of 32; 87 and 298 at 128 tokens; 39 and 73 at 512; 10.0 and 11.8 at 2,048.
 
 ## 7. Not done
 
