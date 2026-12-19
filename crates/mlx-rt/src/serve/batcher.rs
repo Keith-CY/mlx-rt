@@ -560,13 +560,21 @@ pub struct BatcherOptions {
     /// ([`BatchStats::step_bytes`]), by the prompt tokens they read and by the length of the
     /// longest sequence in them, since attention over a longer context takes more. At a context
     /// (a power of two of positions) the need is taken to change evenly with the tokens between
-    /// the measured steps of the fewest and of the most tokens, and in proportion to the tokens
-    /// beyond them; a step at a longer context than the measured one is taken to need more in
-    /// proportion, up to twice; and at a context where no step has been measured, the nearest
-    /// shorter one's stand in. So a step is counted short by what it takes beyond the steps
-    /// before it that this does not foresee: the first steps of a much longer context, and the
-    /// first with fewer tokens than any before. [`BatchStats::step_reserve_short`] is the most a
-    /// step has taken beyond its count.
+    /// the measured steps of the fewest and of the most tokens. Beyond them it follows the line
+    /// through the two, a part that does not grow with the tokens and a part for each token,
+    /// when the one has at least twice the tokens of the other, and is never further from the
+    /// nearer of them than in proportion to the tokens; with one size measured, or two close
+    /// together, it is in proportion to the tokens, and for a step of more tokens no more than
+    /// twice what the largest measured took, since one size does not tell what grows with the
+    /// tokens from what does not. At a context where no step has been measured, or none of as
+    /// many tokens, the steps of the nearest shorter context where one of as many was measured
+    /// stand in (failing that, those of the context where a step read the most), as they were
+    /// measured: nothing is added for the longer context. So a step is counted short by what it takes beyond the steps before it that this does
+    /// not foresee: the first steps of a longer context, by what the need grew since the
+    /// longest one measured; the first step of many more tokens than any before, which is
+    /// counted as twice the largest; and the first with fewer tokens than any before.
+    /// [`BatchStats::step_reserve_short`] is the most a step has taken beyond its count. A step
+    /// is counted for the prompt tokens it can read: no more than its prompts have left.
     ///
     /// Before a step that reads prompts the batcher lets go of its own cached blocks and
     /// snapshots as far as the budget is short of the step's need (with the blocks the step's
@@ -1399,22 +1407,11 @@ struct Needs {
     by_context: Vec<Option<[Measured; 2]>>,
 }
 
-/// One measured step: its tokens, the bytes it took, and the length of its longest sequence.
+/// One measured step: its tokens and the bytes it took.
 #[derive(Clone, Copy)]
 struct Measured {
     tokens: usize,
     bytes: usize,
-    context: usize,
-}
-
-impl Measured {
-    /// What the step would have taken at a context of `context`: in proportion to the context
-    /// where that is longer, since attention over a longer context takes more, and no more than
-    /// twice what it took, since not all a step takes grows with the context.
-    fn at(&self, context: usize) -> usize {
-        let longer = context.clamp(self.context, 2 * self.context);
-        (self.bytes as u128 * longer as u128 / self.context.max(1) as u128) as usize
-    }
 }
 
 impl Needs {
@@ -1431,7 +1428,7 @@ impl Needs {
         if self.by_context.len() <= place {
             self.by_context.resize(place + 1, None);
         }
-        let step = Measured { tokens, bytes, context };
+        let step = Measured { tokens, bytes };
         match &mut self.by_context[place] {
             Some(ends) => {
                 for (end, beyond) in ends.iter_mut().zip([std::cmp::Ordering::Less, std::cmp::Ordering::Greater]) {
@@ -1446,19 +1443,37 @@ impl Needs {
     }
 
     /// What a step of `tokens` whose longest sequence is `context` long is taken to need: by the
-    /// steps measured at that context, or failing them at the nearest shorter one, or failing
-    /// that at the nearest longer one; each as it would have been at this context
-    /// ([`Measured::at`]); evenly between the step of the fewest tokens and that of the most, in
-    /// proportion to the tokens beyond them. `None` when no step was measured.
+    /// steps measured at that context or, where none of them read as many tokens, at the
+    /// nearest shorter one where one did (the short end of a prompt says little of a full step
+    /// at its context); failing that, by those at the context no longer than this where a step
+    /// read the most tokens, or with none at the nearest longer one. As they were measured:
+    /// nothing is added for a longer context, since how a step's need grows with it is not
+    /// known before it is measured (it may stay level over a wide range of contexts and grow
+    /// beyond it). By the tokens: evenly
+    /// between the step of the fewest tokens and that of the most. Beyond them, along the line
+    /// through the two (a part that does not grow with the tokens and a part for each token)
+    /// when the one has at least twice the tokens of the other and took less, and no further
+    /// from the nearer of them than in proportion to the tokens; without such two, in
+    /// proportion to the tokens, and for more tokens no more than twice what the step of the
+    /// most took: one size does not tell what grows with the tokens from what does not. `None`
+    /// when no step was measured.
     fn expect(&self, tokens: usize, context: usize) -> Option<usize> {
         let place = Needs::place(context).min(self.by_context.len().saturating_sub(1));
-        let shorter = self.by_context.iter().take(place + 1).rev().flatten().next();
+        let within = self.by_context.iter().take(place + 1).rev().flatten();
+        let largest = || within.clone().reduce(|most, ends| if ends[1].tokens > most[1].tokens { ends } else { most });
+        let shorter = within.clone().find(|ends| ends[1].tokens >= tokens).or_else(largest);
         let [fewest, most] = *shorter.or_else(|| self.by_context.iter().skip(place + 1).flatten().next())?;
-        let scaled = |of: Measured| (of.at(context) as u128 * tokens as u128 / of.tokens.max(1) as u128) as usize;
-        let (low, high) = (fewest.at(context), most.at(context));
+        let (low, high) = (fewest.bytes, most.bytes);
         let whole = (most.tokens - fewest.tokens) as u128;
+        let scaled = |bytes: usize, of: Measured| (bytes as u128 * tokens as u128 / of.tokens.max(1) as u128) as usize;
+        // the part for each token, where two sizes far enough apart tell it from the rest
+        let line = (most.tokens >= 2 * fewest.tokens && high > low).then(|| (high - low) as u128);
         Some(if tokens >= most.tokens {
-            scaled(most)
+            let beyond = (tokens - most.tokens) as u128;
+            match line {
+                Some(rise) => high.saturating_add((rise * beyond / whole) as usize).min(scaled(high, most)),
+                None => scaled(high, most).min(2 * high),
+            }
         } else if tokens >= fewest.tokens {
             let along = (tokens - fewest.tokens) as u128;
             match high >= low {
@@ -1466,7 +1481,11 @@ impl Needs {
                 false => low - ((low - high) as u128 * along / whole) as usize,
             }
         } else {
-            scaled(fewest)
+            let short = (fewest.tokens - tokens) as u128;
+            match line {
+                Some(rise) => low.saturating_sub((rise * short / whole) as usize).max(scaled(low, fewest)),
+                None => scaled(low, fewest),
+            }
         })
     }
 }
@@ -3409,7 +3428,13 @@ impl Engine {
         // the step's own memory, counted to the budget before any prompt is read
         let reads = |s: &Sequence| !s.decoding() && only.is_none_or(|id| id == s.id);
         if self.step_reserve.is_some() && budget > 0 && self.running.iter().any(reads) {
-            let (tokens, gone) = self.reserve_step(budget)?;
+            // no more than the prompts have left to read
+            let rest: usize = self.running.iter().filter(|s| reads(s)).map(|s| s.tokens.len() - s.cached).sum();
+            let asked = budget.min(rest.max(1));
+            let (tokens, gone) = match self.reserve_step(asked)? {
+                (tokens, gone) if tokens == asked => (budget, gone),
+                cut => cut,
+            };
             budget = tokens;
             if let Some(index) = gone {
                 pieces.retain(|p| p.sequence != index);
@@ -4795,25 +4820,55 @@ mod tests {
         needs.measured(256, 1000, 420);
         needs.measured(256, 900, 410);
         needs.measured(128, 800, 9999);
-        // evenly between the two, in proportion beyond them
+        // evenly between the two; beyond them along the line through them, 320 for 192 tokens
         assert_eq!(needs.expect(64, 1000), Some(100));
         assert_eq!(needs.expect(256, 512), Some(420));
         assert_eq!(needs.expect(160, 600), Some(260));
         assert_eq!(needs.expect(512, 600), Some(840));
+        assert_eq!(needs.expect(448, 600), Some(735));
         assert_eq!(needs.expect(16, 600), Some(25));
-        // a longer context with nothing measured: as at the nearest shorter one, more in
-        // proportion to the context, up to twice; a shorter one, as at the nearest longer
-        assert_eq!(needs.expect(256, 1500), Some(630));
-        assert_eq!(needs.expect(256, 5000), Some(840));
+        assert_eq!(needs.expect(48, 600), Some(75));
+        // a longer context with nothing measured: as at the nearest shorter one; a shorter one,
+        // as at the nearest longer
+        assert_eq!(needs.expect(256, 1500), Some(420));
+        assert_eq!(needs.expect(256, 5000), Some(420));
         assert_eq!(needs.expect(256, 10), Some(420));
         needs.measured(256, 5000, 900);
         assert_eq!(needs.expect(256, 4096), Some(900));
-        assert_eq!(needs.expect(256, 6000), Some(1080));
-        assert_eq!(needs.expect(256, 3000), Some(840));
-        assert_eq!(needs.expect(256, 100_000), Some(1800));
-        // a smaller step that takes more than a larger one: still between the two
+        assert_eq!(needs.expect(256, 6000), Some(900));
+        assert_eq!(needs.expect(256, 3000), Some(420));
+        assert_eq!(needs.expect(256, 100_000), Some(900));
+        // a smaller step that takes more than a larger one: still between the two, and in
+        // proportion beyond them
         needs.measured(32, 5000, 1000);
         assert_eq!(needs.expect(144, 5000), Some(950));
         assert_eq!(needs.expect(16, 5000), Some(500));
+        assert_eq!(needs.expect(512, 5000), Some(1800));
+    }
+
+    #[test]
+    fn one_measured_size_is_not_many_times_over_for_a_step_of_many_more_tokens() {
+        // one short prompt: a step of 129 tokens, most of whose bytes do not grow with the tokens
+        let mut needs = Needs::default();
+        needs.measured(129, 129, 400);
+        // a step of 2048 tokens, sixteen times as many: no more than twice what was measured,
+        // also at a longer context
+        assert_eq!(needs.expect(2048, 129), Some(800));
+        assert_eq!(needs.expect(2048, 2048), Some(800));
+        assert_eq!(needs.expect(200, 200), Some(620));
+        // fewer tokens: in proportion
+        assert_eq!(needs.expect(43, 43), Some(133));
+        // with the long step measured, steps at its context are taken by it; and at the short
+        // one, a step of as many tokens along the line through the two sizes there
+        needs.measured(2048, 2048, 1400);
+        assert_eq!(needs.expect(2048, 4096), Some(1400));
+        needs.measured(1, 130, 300);
+        assert_eq!(needs.expect(2048, 129), Some(400 + 100 * (2048 - 129) / 128));
+        // the short end of a prompt, alone at its context: a full step there is taken by the
+        // full steps of the nearest shorter context, a short one by the short one
+        needs.measured(8, 4100, 320);
+        assert_eq!(needs.expect(2048, 4200), Some(1400));
+        assert_eq!(needs.expect(8, 4200), Some(320));
+        assert_eq!(needs.expect(4096, 4200), Some(2800));
     }
 }

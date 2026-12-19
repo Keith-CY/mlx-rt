@@ -112,6 +112,37 @@ impl BatchModel for Roomy {
     }
 }
 
+/// That model with a state of one number per sequence, which it leaves as it is, and a buffer
+/// made and read in every step: `fixed` bytes, `per_token` bytes for each token of the step, and
+/// `per_position` bytes for each token and each position of the longest sequence in it.
+#[derive(Default)]
+struct Shaped {
+    fixed: usize,
+    per_token: usize,
+    per_position: usize,
+}
+
+impl BatchModel for Shaped {
+    fn layers(&self) -> Vec<LayerCache> {
+        vec![attention(), LayerCache::State { shapes: vec![vec![1]], dtype: Dtype::Float32 }]
+    }
+
+    fn fingerprint(&self) -> [u8; 16] {
+        [14; 16]
+    }
+
+    fn forward(&self, _cx: &mut Cx<'_>, batch: &Batch, cache: &mut CacheView<'_>) -> Result<Array> {
+        let spans = batch.spans();
+        let context = spans.iter().map(|span| span.position as usize + span.len).max().unwrap_or(0);
+        let bytes = self.fixed + batch.len() * (self.per_token + context * self.per_position);
+        let zero = Array::arange(0.0, (bytes / 4) as f64, 1.0, Dtype::Float32)?.sum(None, false)?.mul_scalar(0.0)?;
+        let logits = summing(batch, cache, Some(&zero))?;
+        let state = cache.state(1)?;
+        cache.set_state(1, state)?;
+        Ok(logits)
+    }
+}
+
 /// A hook that changes nothing: with it, no step is sent ahead of its tokens.
 struct Unchanged;
 
@@ -331,8 +362,8 @@ fn the_memory_of_a_step_is_counted_to_the_budget_while_steps_run() {
     }
     assert_eq!(got, 64);
     // a step of 32 tokens was measured to take 32 MiB and more, and the steps after it had that
-    // counted, or up to twice that at a context longer than any measured; a step that decodes
-    // one token a mebibyte
+    // counted, also at a context longer than any measured; a step that decodes one token a
+    // mebibyte
     assert!((32 << 20..96 << 20).contains(&reading), "{reading}, {:?}", handle.stats());
     assert!((1 << 20..8 << 20).contains(&decoding), "{decoding}, {:?}", handle.stats());
     assert!(held >= 32 << 20, "{held}");
@@ -415,4 +446,52 @@ fn a_prompt_ends_with_an_error_when_the_room_for_its_steps_is_taken_while_it_is_
     drop(other);
     let got: Vec<u32> = handle.submit(Request::new(tokens_of(40), 4)).unwrap().map(|t| t.unwrap()).collect();
     assert_eq!(got.len(), 4);
+}
+
+#[test]
+fn a_long_step_after_one_short_prompt_is_not_counted_many_times_over() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    // 64 MiB whatever the step reads and an eighth of a mebibyte for each token: a prompt of 16
+    // tokens takes 66 MiB, a step of 128 tokens 80 MiB
+    let model = Shaped { fixed: 64 << 20, per_token: 1 << 17, ..Shaped::default() };
+    let worker = Worker::spawn("batcher").unwrap();
+    let model = worker.own(move || Ok(model)).unwrap();
+    let budget = MemoryBudget::new(512 << 20);
+    let options = BatcherOptions {
+        block_size: 8,
+        blocks: 32,
+        step: ChunkSize::Fixed(128),
+        budget: Some(budget.clone()),
+        step_reserve: Some(0),
+        ..BatcherOptions::default()
+    };
+    let handle = Batcher::spawn(&worker, model, options).unwrap();
+    let got: Vec<u32> = handle.submit(Request::new(tokens_of(16), 1)).unwrap().map(|t| t.unwrap()).collect();
+    assert_eq!(got.len(), 1);
+    let short = at_rest(&handle);
+    assert!((64 << 20..128 << 20).contains(&short.prompt_step_bytes), "{short:?}");
+    // a second prompt of 16 tokens is counted as the first was measured, not as a step of 128
+    let other: Vec<u32> = tokens_of(16).into_iter().map(|t| (t + 1) % VOCABULARY as u32).collect();
+    let got: Vec<u32> = handle.submit(Request::new(other, 1)).unwrap().map(|t| t.unwrap()).collect();
+    assert_eq!(got.len(), 1);
+    // then steps of 128 tokens, eight times the tokens of the only steps measured: the first of
+    // them is counted as no more than twice those, where eight times would not fit the budget
+    // and the step would be cut
+    let mut generation = handle.submit(Request::new(tokens_of(1200).into_iter().rev().collect(), 1)).unwrap();
+    let mut most = 0;
+    let start = Instant::now();
+    loop {
+        let next = generation.next_within(Duration::from_micros(200)).unwrap();
+        most = most.max(handle.stats().step_reserved);
+        if next == Next::Ended {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(60), "{:?}", handle.stats());
+    }
+    let stats = at_rest(&handle);
+    assert_eq!(stats.fitted, 0, "{stats:?}");
+    // and nothing cached was let go of for it
+    assert_eq!((stats.reclaimed_blocks, stats.reclaimed_snapshots), (0, 0), "{stats:?}");
+    assert!(most < 2 * short.prompt_step_bytes + (16 << 20), "{most}, {stats:?}");
+    assert!(budget.held() <= budget.limit(), "{budget:?}");
 }
