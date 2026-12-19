@@ -617,3 +617,52 @@ fn cached_blocks_go_until_a_piece_fits_before_its_prompt_is_refused() {
         assert!(budget.held() <= budget.limit(), "prompt {turn}: {budget:?}, {stats:?}");
     }
 }
+
+#[test]
+fn free_blocks_of_the_pools_go_before_a_piece_is_refused() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    // pools of 512 blocks of 2 MiB to start with, a gibibyte, of which a prompt of 300 tokens
+    // takes 38; and 16 MiB for a step that reads a piece of 64 tokens
+    let model = Shaped { per_token: 1 << 18, roomy: true, ..Shaped::default() };
+    let worker = Worker::spawn("batcher").unwrap();
+    let model = worker.own(move || Ok(model)).unwrap();
+    let budget = MemoryBudget::new(2 << 30);
+    let options = BatcherOptions {
+        block_size: 8,
+        blocks: 512,
+        step: ChunkSize::Fixed(64),
+        snapshot_every: None,
+        exact_resume: true,
+        budget: Some(budget.clone()),
+        step_reserve: Some(0),
+        ..BatcherOptions::default()
+    };
+    let handle = Batcher::spawn(&worker, model, options).unwrap();
+    // the pools are made on the worker
+    let start = Instant::now();
+    while budget.held() < 512 * ROOMY_BLOCK_BYTES {
+        assert!(start.elapsed() < Duration::from_secs(10), "{budget:?}");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    // room for half a step beside the pools as they are: the step's room is in the pools' free
+    // blocks, which are given back before the prompt's second piece (the first is counted as
+    // nothing) would be refused. Nothing is cached, and no snapshot is kept before the prompt's
+    // last full block: the free blocks are all there is to give
+    budget.set_limit(budget.held() + (8 << 20));
+    let mut generation = handle.submit(Request::new(tokens_of(300), 2)).unwrap();
+    let (mut most, mut got) = (0, 0);
+    let start = Instant::now();
+    loop {
+        match generation.next_within(Duration::from_micros(200)).unwrap() {
+            Next::Ended => break,
+            Next::Token(_) => got += 1,
+            Next::Pending => most = most.max(budget.held()),
+        }
+        assert!(start.elapsed() < Duration::from_secs(60), "{:?}", handle.stats());
+    }
+    assert_eq!(got, 2);
+    // and what the budget was counted never passed its limit
+    assert!(most <= budget.limit(), "{most}, {budget:?}");
+    let stats = at_rest(&handle);
+    assert!(stats.blocks < 512 && budget.held() <= budget.limit(), "{stats:?}, {budget:?}");
+}

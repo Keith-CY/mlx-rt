@@ -593,7 +593,8 @@ pub struct BatcherOptions {
     ///
     /// Before a step that reads prompts the batcher lets go of its own cached blocks and
     /// snapshots as far as the budget is short of the step's need (with the blocks the step's
-    /// prompts take and the snapshots it keeps), then asks the other holders
+    /// prompts take and the snapshots it keeps), and then of the free blocks its pools have
+    /// beyond the step's, then asks the other holders
     /// for their cached memory, and the prompts wait while one gives it back. When that cannot
     /// make the room, the step reads fewer prompt tokens ([`BatcherOptions::fit_steps`]; no fewer
     /// than 16). When not even that fits, a decoding sequence that came after the prompts or is
@@ -2266,6 +2267,12 @@ impl Engine {
             if self.kept_bytes() >= kept {
                 break;
             }
+        }
+        // and the free blocks of the pools beyond those the step takes: the pools grow by a
+        // quarter while the budget has room for it, room that a later step may need
+        if all(self, tokens) > left(self) {
+            let taken = tokens.div_ceil(size) + readers;
+            self.compact((self.cache.used() + taken) as u32)?;
         }
         if all(self, tokens) <= left(self) {
             self.count(need(self, tokens));
