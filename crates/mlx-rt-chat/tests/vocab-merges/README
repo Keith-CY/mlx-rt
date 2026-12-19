@@ -1,0 +1,16 @@
+Small checkpoints that have vocab.json and merges.txt and no tokenizer.json: a byte-level
+vocabulary of the 256 bytes and 160 merges, once per tokenizer class read (qwen2: Qwen2Tokenizer;
+gpt2 and gpt2-prefix-space: GPT2Tokenizer without and with add_prefix_space), each with added
+tokens in tokenizer_config.json and a reference.json: texts with the ids Hugging Face
+transformers' AutoTokenizer gives them and what it decodes those to.
+
+qwen3-asr.json is the same reference for the tokenizer files of mlx-community/Qwen3-ASR-1.7B-8bit,
+which are not kept here.
+
+crates/mlx-rt-chat/tools/make_reference.py writes all of it:
+
+  python crates/mlx-rt-chat/tools/make_reference.py make crates/mlx-rt-chat/tests/vocab-merges
+  python crates/mlx-rt-chat/tools/make_reference.py real <model directory> \
+      crates/mlx-rt-chat/tests/vocab-merges/qwen3-asr.json
+
+The tests of crates/mlx-rt-chat/tests/vocab_merges.rs compare.

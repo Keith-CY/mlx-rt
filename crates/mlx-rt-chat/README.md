@@ -6,6 +6,9 @@ ids it makes and gives back the ids it reads.
 
 - A checkpoint with a `tiktoken.model` in place of a `tokenizer.json` (Qwen4), and Qwen4's chat format, which is
   built in segments and not by a template (`qwen4`).
+- A checkpoint with `vocab.json` and `merges.txt` and no `tokenizer.json` (the files of the tokenizer
+  classes `Qwen2Tokenizer` and `GPT2Tokenizer`, with the added tokens of `tokenizer_config.json`), read as
+  transformers builds the tokenizer from them.
 - A checkpoint's `tokenizer.json`, its chat template (`chat_template.jinja` or `tokenizer_config.json`)
   and the ids that end a generation.
 - The chat template rendered as Hugging Face transformers renders it, with

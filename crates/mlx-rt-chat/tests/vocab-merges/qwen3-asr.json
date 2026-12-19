@@ -1,0 +1,332 @@
+{
+ "transformers": "5.27.1",
+ "tokenizers": "0.23.3",
+ "tokenizer_class": "Qwen2Tokenizer",
+ "cases": [
+  {
+   "text": "Hello, world!",
+   "ids": [
+    9707,
+    11,
+    1879,
+    0
+   ],
+   "decoded": "Hello, world!"
+  },
+  {
+   "text": "The quick brown fox doesn't jump; it's 12345 o'clock.",
+   "ids": [
+    785,
+    3974,
+    13876,
+    38835,
+    3171,
+    944,
+    7784,
+    26,
+    432,
+    594,
+    220,
+    16,
+    17,
+    18,
+    19,
+    20,
+    297,
+    62410,
+    13
+   ],
+   "decoded": "The quick brown fox doesn't jump; it's 12345 o'clock."
+  },
+  {
+   "text": "  leading and   runs of   spaces  ",
+   "ids": [
+    220,
+    6388,
+    323,
+    256,
+    8473,
+    315,
+    256,
+    12621,
+    256
+   ],
+   "decoded": "  leading and   runs of   spaces  "
+  },
+  {
+   "text": "line one\nline two\r\n\r\nline three\n\n\n",
+   "ids": [
+    1056,
+    825,
+    198,
+    1056,
+    1378,
+    871,
+    1056,
+    2326,
+    1406
+   ],
+   "decoded": "line one\nline two\r\n\r\nline three\n\n\n"
+  },
+  {
+   "text": "\ttabs\tand \t mixes \n ",
+   "ids": [
+    3244,
+    3435,
+    52477,
+    7018,
+    62426,
+    715,
+    220
+   ],
+   "decoded": "\ttabs\tand \t mixes \n "
+  },
+  {
+   "text": "你好，世界。今天天气怎么样？",
+   "ids": [
+    108386,
+    3837,
+    99489,
+    1773,
+    100644,
+    104307,
+    104472,
+    11319
+   ],
+   "decoded": "你好，世界。今天天气怎么样？"
+  },
+  {
+   "text": "日本語のテキストと한국어 텍스트",
+   "ids": [
+    101059,
+    102819,
+    15767,
+    56833,
+    61803,
+    70534,
+    19182,
+    23573,
+    124785,
+    31079,
+    10764,
+    44104,
+    53189
+   ],
+   "decoded": "日本語のテキストと한국어 텍스트"
+  },
+  {
+   "text": "emoji 😀👍🏽 👨‍👩‍👧‍👦 🇯🇵 done",
+   "ids": [
+    37523,
+    90316,
+    144349,
+    145375,
+    61804,
+    101,
+    378,
+    235,
+    145233,
+    378,
+    235,
+    145665,
+    378,
+    235,
+    145988,
+    11162,
+    229,
+    107,
+    145516,
+    2814
+   ],
+   "decoded": "emoji 😀👍🏽 👨‍👩‍👧‍👦 🇯🇵 done"
+  },
+  {
+   "text": "café and café, the same once normalized",
+   "ids": [
+    924,
+    58858,
+    323,
+    51950,
+    11,
+    279,
+    1852,
+    3055,
+    29410
+   ],
+   "decoded": "café and café, the same once normalized"
+  },
+  {
+   "text": "Ａ fullwidth ｡ and a ﬁ ligature",
+   "ids": [
+    133054,
+    2480,
+    3098,
+    220,
+    139513,
+    323,
+    264,
+    32495,
+    70731,
+    28313,
+    1568
+   ],
+   "decoded": "Ａ fullwidth ｡ and a ﬁ ligature"
+  },
+  {
+   "text": "مرحبا بالعالم Привет мир",
+   "ids": [
+    124122,
+    29825,
+    124671,
+    124476,
+    129634,
+    79484,
+    26991,
+    8178,
+    137144
+   ],
+   "decoded": "مرحبا بالعالم Привет мир"
+  },
+  {
+   "text": "x=1+2*3/4 && y!=z || !q; // comment",
+   "ids": [
+    87,
+    28,
+    16,
+    10,
+    17,
+    9,
+    18,
+    14,
+    19,
+    1009,
+    379,
+    5824,
+    89,
+    1369,
+    753,
+    80,
+    26,
+    442,
+    3980
+   ],
+   "decoded": "x=1+2*3/4 && y!=z || !q; // comment"
+  },
+  {
+   "text": "<|im_start|>user\nhi<|im_end|>\n<|im_start|>assistant\n",
+   "ids": [
+    151644,
+    872,
+    198,
+    6023,
+    151645,
+    198,
+    151644,
+    77091,
+    198
+   ],
+   "decoded": "user\nhi\nassistant\n"
+  },
+  {
+   "text": "a<tool_call>{\"x\": 1}</tool_call>b",
+   "ids": [
+    64,
+    151657,
+    4913,
+    87,
+    788,
+    220,
+    16,
+    92,
+    151658,
+    65
+   ],
+   "decoded": "a<tool_call>{\"x\": 1}</tool_call>b"
+  },
+  {
+   "text": "x <left> y <right> z",
+   "ids": [
+    87,
+    366,
+    2359,
+    29,
+    379,
+    366,
+    1291,
+    29,
+    1147
+   ],
+   "decoded": "x <left> y <right> z"
+  },
+  {
+   "text": "pre<word>post and <word> alone",
+   "ids": [
+    1726,
+    27,
+    1158,
+    29,
+    2203,
+    323,
+    366,
+    1158,
+    29,
+    7484
+   ],
+   "decoded": "pre<word>post and <word> alone"
+  },
+  {
+   "text": "half a token <|im_end and <|endoftext|><|endoftext|>",
+   "ids": [
+    37006,
+    264,
+    3950,
+    82639,
+    318,
+    6213,
+    323,
+    220,
+    151643,
+    151643
+   ],
+   "decoded": "half a token <|im_end and "
+  },
+  {
+   "text": "<café> written whole and <café> in two parts",
+   "ids": [
+    27,
+    924,
+    58858,
+    29,
+    5326,
+    4361,
+    323,
+    366,
+    924,
+    58858,
+    29,
+    304,
+    1378,
+    5479
+   ]
+  },
+  {
+   "text": "",
+   "ids": [],
+   "decoded": ""
+  },
+  {
+   "text": " ",
+   "ids": [
+    220
+   ],
+   "decoded": " "
+  },
+  {
+   "text": "\n",
+   "ids": [
+    198
+   ],
+   "decoded": "\n"
+  }
+ ]
+}
