@@ -463,7 +463,28 @@ pub struct BatcherOptions {
     pub reclaim_order: u8,
     /// The most bytes kept for later requests: cached blocks (of finished or preempted requests'
     /// prompts and outputs) and the snapshots of state. Beyond it the least recently used go,
-    /// with their snapshots, after every step. `None` (the default): kept until the blocks are
+    /// with their snapshots, after every step.
+    ///
+    /// For a model with state, one thing goes before a cached block that ends at a snapshot: the
+    /// snapshots that one stands in for, their blocks staying. A request that agrees with a
+    /// prompt as far as a later snapshot resumes there and has no use for an earlier one, so the
+    /// earlier snapshots of the same prompt (every block between them still in memory) are stood
+    /// in for, but for those where prompts are known to part: a snapshot that a request resumed
+    /// from while a later one of a prompt through it was kept. That request left the prompt
+    /// after it, or could not resume at the later one ([`BatcherOptions::exact_resume`]), and
+    /// the next such request needs the snapshot again: it is kept until it goes with its block.
+    /// So a conversation that grows turn by turn keeps resuming at its newest turn and gives up
+    /// the snapshots of its earlier turns, the least recently used first, while the snapshot at
+    /// the end of a system prompt that several conversations resume from stays.
+    ///
+    /// The stood-in snapshots go only when they are enough to keep the block; when they are
+    /// not, the block and its snapshot go as before, and the same is asked at the next block
+    /// that ends at a snapshot, so that a prompt larger than the limit is shortened to the last
+    /// snapshot that fits. What this costs: the first request that leaves a prompt at a snapshot
+    /// given up this way, nothing having resumed there before, resumes at an earlier snapshot or
+    /// reads the prompt from its start.
+    ///
+    /// `None` (the default): kept until the blocks are
     /// needed or the budget asks for them back. With a budget, what is kept is also given back
     /// whenever the budget's total is over its limit (snapshots are made without asking it).
     pub cache_limit: Option<usize>,
@@ -1269,6 +1290,14 @@ struct Engine {
     snapshots: HashMap<BlockName, Vec<Array>>,
     /// When each snapshot was last made or used, in `ticks`
     snapshot_used: HashMap<BlockName, u64>,
+    /// The snapshots a request resumed from while a later snapshot of a prompt through them was
+    /// kept: where prompts part, which no later snapshot stands in for ([`Engine::stood_in_for`])
+    branched: HashSet<BlockName>,
+    /// The block before each named block of a prompt but its first: what tells which snapshots
+    /// are on one prompt
+    parents: HashMap<BlockName, BlockName>,
+    /// The cache's [`PagedCache::forgotten`] when `parents` was last matched to its names
+    parents_checked: u64,
     ticks: u64,
     snapshot_limit: Option<usize>,
     /// The cache's [`PagedCache::forgotten`] when the snapshots were last matched to its names
@@ -1809,6 +1838,9 @@ impl Engine {
             free_slots: (0..slots).rev().collect(),
             snapshots: HashMap::new(),
             snapshot_used: HashMap::new(),
+            branched: HashSet::new(),
+            parents: HashMap::new(),
+            parents_checked: 0,
             ticks: 0,
             snapshot_limit: options.snapshot_limit,
             snapshots_checked: 0,
@@ -2755,6 +2787,9 @@ impl Engine {
                     let (Some(slot), snapshot) = (sequence.slot, snapshot.clone()) else { return };
                     self.ticks += 1;
                     self.snapshot_used.insert(name, self.ticks);
+                    if self.has_later_snapshot(&name) {
+                        self.branched.insert(name);
+                    }
                     if self.cache.write_state(slot, &snapshot).is_err() {
                         self.let_go_blocks(sequence);
                         return;
@@ -3032,6 +3067,9 @@ impl Engine {
             // false when a request read the same tokens meanwhile: its block has the name, and
             // this one is free again once let go of
             self.cache.set_name(loading.table[at], loading.names[at]);
+            if at > 0 {
+                self.parents.insert(loading.names[at], loading.names[at - 1]);
+            }
         }
         self.stats.restored_blocks += numbers.len() as u64;
         if let (false, Some(last)) = (snapshot.is_empty(), loading.names.last()) {
@@ -4276,9 +4314,12 @@ impl Engine {
                     break;
                 }
                 let Some(name) = self.block_name(s, named) else { break };
-                let block = s.table[named];
+                let (block, parent) = (s.table[named], s.names.last().copied());
                 if self.cache.name(block).is_none() {
                     self.cache.set_name(block, name);
+                }
+                if let Some(parent) = parent {
+                    self.parents.insert(name, parent);
                 }
                 self.running[index].names.push(name);
             }
@@ -4371,6 +4412,15 @@ impl Engine {
     /// allocation loses its name, and its snapshot is of no use from then on.
     fn prune_snapshots(&mut self) {
         let forgotten = self.cache.forgotten();
+        if !self.branched.is_empty() {
+            let snapshots = &self.snapshots;
+            self.branched.retain(|name| snapshots.contains_key(name));
+        }
+        if forgotten != self.parents_checked {
+            let cache = &self.cache;
+            self.parents.retain(|name, _| cache.contains(name));
+            self.parents_checked = forgotten;
+        }
         if forgotten != self.snapshots_checked {
             let cache = &self.cache;
             self.snapshots.retain(|name, _| cache.contains(name));
@@ -4435,6 +4485,19 @@ impl Engine {
         if let Some(limit) = self.cache_limit {
             let mut kept = self.kept_bytes() + incoming;
             while kept > limit {
+                // before a cached block that ends at a snapshot, the snapshots that one stands
+                // in for, when they are enough
+                let stood_in_for = self.stood_in_for(kept - limit);
+                if !stood_in_for.is_empty() {
+                    for name in stood_in_for {
+                        self.snapshot_used.remove(&name);
+                        if let Some(snapshot) = self.snapshots.remove(&name) {
+                            kept = kept.saturating_sub(bytes_of(&snapshot));
+                            states.push((name, snapshot));
+                        }
+                    }
+                    continue;
+                }
                 // cached blocks first, with their snapshots; then the snapshots of blocks that
                 // running sequences hold, which are kept for later requests too
                 match self.cache.evict(1).pop() {
@@ -4502,6 +4565,67 @@ impl Engine {
         }
         blocks.reverse();
         self.spill(&blocks, states, self.spill_room())
+    }
+
+    /// Whether a snapshot is kept at a later block of a prompt that goes through block `name`,
+    /// every block between the two in memory.
+    fn has_later_snapshot(&self, name: &BlockName) -> bool {
+        // the blocks walked from the other snapshots already, none of which led to `name`
+        let mut walked: HashSet<BlockName> = HashSet::new();
+        for later in self.snapshots.keys().filter(|later| *later != name) {
+            let mut block = *later;
+            while let Some(parent) = self.parents.get(&block) {
+                if parent == name {
+                    return true;
+                }
+                if !self.cache.contains(parent) || !walked.insert(*parent) {
+                    break;
+                }
+                block = *parent;
+            }
+        }
+        false
+    }
+
+    /// When the cached block that would be let go of next ends at a snapshot: the snapshots that
+    /// one stands in for, the least recently used first, as many as make up `bytes`; none when
+    /// all of them together do not. They are the snapshots at earlier blocks of the same prompt,
+    /// every block between still in memory, but for those a request resumed from while a later
+    /// one was kept ([`BatcherOptions::cache_limit`]).
+    fn stood_in_for(&self, bytes: usize) -> Vec<BlockName> {
+        if self.snapshots.len() < 2 {
+            return Vec::new();
+        }
+        let Some((_, last)) = self.cache.oldest_cached(1).pop() else { return Vec::new() };
+        if !self.snapshots.contains_key(&last) {
+            return Vec::new();
+        }
+        let mut earlier: Vec<(u64, BlockName, usize)> = Vec::new();
+        let mut block = last;
+        while let Some(parent) = self.parents.get(&block) {
+            if !self.cache.contains(parent) {
+                break;
+            }
+            if let (Some(snapshot), false) = (self.snapshots.get(parent), self.branched.contains(parent)) {
+                let used = self.snapshot_used.get(parent).copied().unwrap_or(0);
+                earlier.push((used, *parent, bytes_of(snapshot)));
+            }
+            block = *parent;
+        }
+        earlier.sort_by_key(|&(used, _, _)| used);
+        let mut given = 0;
+        let mut names = Vec::new();
+        for (_, name, size) in earlier {
+            if given >= bytes {
+                break;
+            }
+            given += size;
+            names.push(name);
+        }
+        match given >= bytes {
+            true => names,
+            false => Vec::new(),
+        }
     }
 
     /// Lets go of the snapshot made or used least recently, whether its block is cached or held;
