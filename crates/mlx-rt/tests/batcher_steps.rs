@@ -689,9 +689,9 @@ fn a_prompt_whose_later_pieces_cannot_fit_is_refused_before_it_is_read() {
     assert_eq!(answer(ask(shorter)), 2);
     assert_eq!(pieces_read(&pieces).concat().len(), 1800 / 64 + 1);
     at_rest(&handle);
-    // one of 2048 tokens and one of 8192 are refused before any of them is read: their last
-    // pieces are taken to need what the steps at 2048 positions took (the longer one's need far
-    // more), and no step of 16 tokens stands in for them
+    // one of 2048 tokens and one of 8192 are refused before any of them is read: their pieces
+    // up to 2048 positions need what the steps there were measured to take, and no step of 16
+    // tokens stands in for them
     budget.set_limit(budget.held() + measured * 7 / 8);
     for length in [2048, 8192] {
         let steps = handle.stats().steps;
@@ -705,4 +705,24 @@ fn a_prompt_whose_later_pieces_cannot_fit_is_refused_before_it_is_read() {
     let short: Vec<u32> = tokens_of(512).into_iter().map(|t| (t + 4) % VOCABULARY as u32).collect();
     assert_eq!(answer(ask(short)), 2);
     assert!(budget.held() <= budget.limit(), "{budget:?}");
+    pieces_read(&pieces);
+    at_rest(&handle);
+    // with room for half as much again as the steps at 2048 positions took, a prompt of 8192
+    // tokens is not refused by what steps at shorter contexts took: its pieces beyond them
+    // might take no more. They take more with every position, and the request ends where the
+    // steps measured on its way say that the next piece does not fit
+    budget.set_limit(budget.held() + measured + measured / 2);
+    let long: Vec<u32> = tokens_of(8192).into_iter().map(|t| (t + 5) % VOCABULARY as u32).collect();
+    let failed: Vec<_> = ask(long).collect();
+    assert!(matches!(failed.as_slice(), [Err(e)] if e.is_no_room()), "{failed:?}");
+    let read = pieces_read(&pieces).concat().len();
+    assert!((2048 / 64..8192 / 64).contains(&read), "{read}");
+    assert!(budget.held() <= budget.limit(), "{budget:?}");
+    // and the next one as long is refused before any of it is read
+    let steps = at_rest(&handle).steps;
+    let next: Vec<u32> = tokens_of(8192).into_iter().map(|t| (t + 6) % VOCABULARY as u32).collect();
+    let failed: Vec<_> = ask(next).collect();
+    assert!(matches!(failed.as_slice(), [Err(e)] if e.is_no_room()), "{failed:?}");
+    assert_eq!(handle.stats().steps, steps, "none of it was read");
+    assert_eq!(pieces_read(&pieces), Vec::<Vec<(i32, usize)>>::new());
 }
