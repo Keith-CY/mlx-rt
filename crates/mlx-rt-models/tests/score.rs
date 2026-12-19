@@ -18,7 +18,14 @@
 //!
 //! - `MLX_RT_SCORE_MODEL`: the checkpoint's directory;
 //! - `MLX_RT_SCORE_REFERENCE`: the file `tools/score_reference.py <model directory> <file>` wrote;
-//! - `MLX_RT_SCORE_TOLERANCE`: how far a value may be from the reference's (0.25).
+//! - `MLX_RT_SCORE_TOLERANCE`: how far a value may be from the reference's (0.25);
+//! - `MLX_RT_SCORE_PRINT`: set, to print every value beside the reference's.
+//!
+//! The reference also says how far mlx-lm's own values move when it reads the same tokens in
+//! other pieces, which the test prints: a checkpoint in bfloat16 cannot be held closer than that.
+//! Measured on an M3 Ultra 256 GB: Qwen3.5-0.8B (4-bit) within 0.10 where mlx-lm moves by 0.08,
+//! Qwen3.5-9B (4-bit) within 0.17 (0.05), Gemma 4 26B A4B (8-bit) within 4.2 (2.3; it needs a
+//! tolerance of its own).
 //!
 //! ```text
 //! cargo test --release -p mlx-rt-models --test score -- --ignored --nocapture
@@ -62,10 +69,13 @@ fn compare(path: PathBuf, model: &Value, step: ChunkSize) -> (f64, f64, usize) {
         let waiting: Vec<_> =
             continuations.iter().map(|c| handle.score(request(vec![c.clone()], 2 * case as u8 + 1)).unwrap()).collect();
         let apart: Vec<Vec<f32>> = waiting.into_iter().map(|scores| scores.wait().unwrap().remove(0)).collect();
-        for got in [together, apart] {
+        for (way, got) in [("together", together), ("apart", apart)] {
             assert_eq!(got.len(), expected.len());
             for (got, expected) in got.iter().zip(&expected) {
                 assert_eq!(got.len(), expected.len());
+                if std::env::var_os("MLX_RT_SCORE_PRINT").is_some() {
+                    println!("case {case} {way}: {got:?} against {expected:?}");
+                }
                 for (&g, &e) in got.iter().zip(expected) {
                     off = off.max((g as f64 - e).abs());
                     largest = largest.max(e.abs());
