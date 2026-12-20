@@ -80,13 +80,16 @@ fn main() {
         }
     }
 
+    // mlx-c's headers, which the bindings are made of, where they come from. Nothing under
+    // `$OUT_DIR` is named to Cargo: this script writes its copies there on every run, so Cargo
+    // would find them newer than the run that made them and run the script again every time.
+    println!("cargo:rerun-if-changed={}", mlx_c.join("mlx/c").display());
     // mlx-c is built from a patched copy, so the submodule's working tree stays clean
     let out = PathBuf::from(env::var("OUT_DIR").unwrap());
     let mlx_c = patched_copy(&mlx_c, &patches.join("mlx-c"), &out.join("mlx-c"));
     // and MLX too: the shader library from memory (patches/mlx)
     let mlx = patched_copy(&mlx, &patches.join("mlx"), &out.join("mlx"));
     with_runtime(&runtime, &mlx_c);
-    println!("cargo:rerun-if-changed={}", mlx_c.join("mlx/c").display());
     println!("cargo:rerun-if-env-changed=MLX_RS_METAL_JIT");
 
     let deployment = deployment_target();
@@ -202,9 +205,41 @@ fn bindings(mlx_c: &Path, defines: &[&str]) -> bindgen::Bindings {
         .allowlist_type("mlx_.*")
         .allowlist_var("MLX_.*")
         .default_enum_style(bindgen::EnumVariation::Rust { non_exhaustive: false })
-        .parse_callbacks(Box::new(bindgen::CargoCallbacks::new()))
+        .parse_callbacks(Box::new(Watched { out: PathBuf::from(env::var("OUT_DIR").unwrap()) }))
         .generate()
         .expect("bindgen over mlx/rt/rt.h")
+}
+
+/// Tells Cargo to run this script again when a header the bindings were made of changes, or a
+/// variable bindgen read: what `bindgen::CargoCallbacks` does, but for the headers under
+/// `$OUT_DIR`. Those are this script's own copies, written anew on every run and so always newer
+/// than the run; what they are copied from (`vendor/mlx-c/mlx/c`, `runtime`, `patches`) is named
+/// to Cargo in `main`.
+#[derive(Debug)]
+struct Watched {
+    out: PathBuf,
+}
+
+impl Watched {
+    fn watch(&self, file: &str) {
+        if !Path::new(file).starts_with(&self.out) {
+            println!("cargo:rerun-if-changed={file}");
+        }
+    }
+}
+
+impl bindgen::callbacks::ParseCallbacks for Watched {
+    fn header_file(&self, filename: &str) {
+        self.watch(filename);
+    }
+
+    fn include_file(&self, filename: &str) {
+        self.watch(filename);
+    }
+
+    fn read_env_var(&self, key: &str) {
+        println!("cargo:rerun-if-env-changed={key}");
+    }
 }
 
 /// The build on docs.rs, which documents this crate and the crates on it on Linux, without the
