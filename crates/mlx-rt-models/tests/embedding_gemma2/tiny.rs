@@ -13,7 +13,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use mlx_rt::{load_safetensors, Array, Dtype, Parameters, Result, Worker};
 use mlx_rt_models::embedding_gemma2::{Config, LayerConfig, Model, IMAGE_BUDGETS, MODEL_TYPES};
-use mlx_rt_models::gemma4::image::{decode, prepare, resize};
+use mlx_rt_models::gemma4::image::{decode, prepare, resize, Rgb};
 use mlx_rt_models::{LoadOptions, Registry};
 
 const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/embedding_gemma2/reference");
@@ -205,6 +205,41 @@ fn an_image_is_resized_in_the_order_of_pillows_passes() {
         assert_eq!((got.width, got.height), (width, height));
         assert!(got.data == expected.to_vec::<u8>().unwrap(), "resized to {width} by {height}");
     }
+}
+
+/// Images of different sizes in one call: each row of the batch is the image alone.
+#[test]
+fn images_in_a_batch_are_the_images_alone() {
+    let worker = Worker::spawn("embeddings").unwrap();
+    let off = worker
+        .run(|| {
+            let (model, recorded, _) = load("tiny_f32.safetensors")?;
+            let options = model.image_options(70)?;
+            let first = prepare(&decode(&recorded["ref.image.file"].to_vec::<u8>()?)?, &options)?;
+            // a second image of made-up pixels, of the first shape among these that gives another
+            // number of soft tokens than the first image's
+            let second = [(60usize, 60usize), (48, 64), (90, 40)]
+                .into_iter()
+                .filter_map(|(width, height)| {
+                    let data = (0..width * height * 3).map(|i| ((i * 37 + i / 7) % 251) as u8).collect();
+                    prepare(&Rgb { width, height, data }, &options).ok()
+                })
+                .find(|image| image.soft_tokens != first.soft_tokens)
+                .expect("an image of another number of soft tokens");
+            let images = [&first, &second, &first];
+            let together = model.embed_images(&images)?;
+            assert_eq!(together.shape(), vec![3, model.config.embedding_dim]);
+            assert_eq!(together.dtype(), Some(Dtype::Float32));
+            let mut off = 0f32;
+            for (row, image) in images.iter().enumerate() {
+                off = off.max(worst(&floats(&together.at(0, row as i32)?)?, &floats(&model.embed_image(image)?)?));
+            }
+            assert!(model.embed_images(&[]).is_err());
+            Ok(off)
+        })
+        .unwrap();
+    println!("images in a batch within {off} of the images alone");
+    assert!(off <= 1e-5, "images in a batch off by {off}");
 }
 
 #[test]

@@ -29,8 +29,8 @@ qwen4 = ["qwen35", "dep:png", "dep:zune-jpeg"]
 # Gemma 4, the text model and its vision tower (`model_type` gemma4, gemma4_text); PNG and JPEG
 # files for the tower
 gemma4 = ["dep:png", "dep:zune-jpeg"]
-# EmbeddingGemma 2, the encoder of texts and images (`model_type` embedding_gemma2); its vision
-# tower and its reading of image files are Gemma 4's
+# EmbeddingGemma 2, the encoder of texts, images and sounds (`model_type` embedding_gemma2); its
+# vision tower and its reading of image files are Gemma 4's
 embedding_gemma2 = ["gemma4"]
 # Qwen3-ASR, speech to text (`model_type` qwen3_asr): log-mel features, the audio tower and the
 # text decoder
@@ -112,6 +112,16 @@ required-features = ["gemma4"]
 [[test]]
 name = "embedding_gemma2_tiny"
 path = "tests/embedding_gemma2/tiny.rs"
+required-features = ["embedding_gemma2"]
+
+[[test]]
+name = "embedding_gemma2_tiny_audio"
+path = "tests/embedding_gemma2/tiny_audio.rs"
+required-features = ["embedding_gemma2"]
+
+[[test]]
+name = "embedding_gemma2_real_audio"
+path = "tests/embedding_gemma2/real_audio.rs"
 required-features = ["embedding_gemma2"]
 
 [[test]]
