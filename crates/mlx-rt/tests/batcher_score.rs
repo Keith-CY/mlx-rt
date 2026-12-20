@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use mlx_rt::serve::{
     Ask, Attend, Batch, BatchHandle, BatchModel, Batcher, BatcherOptions, CacheView, HookRow, LayerCache, LogitsHook,
-    ModelProposer, Proposer, Request, ScoreRequest, Speculation,
+    MemoryBudget, ModelProposer, Proposer, Request, ScoreRequest, Speculation,
 };
 use mlx_rt::{concatenate, Array, ChunkSize, Cx, Dtype, Result, Worker};
 
@@ -314,6 +314,44 @@ fn continuations_of_one_token_take_no_pass_of_their_own() {
     // one pass over the prompt, whose last row serves them all, and no token read twice
     assert_eq!(started.passes.load(Ordering::SeqCst), 1);
     assert_eq!(started.read.load(Ordering::SeqCst), 20);
+}
+
+#[test]
+fn with_exact_resume_continuations_start_from_the_prompts_end() {
+    // a prompt read in whole pieces, as far as each snapshot point: the piece that reads the
+    // prompt's end still ends there, also with the steps counted to a budget
+    for kind in [Kind::State { inside: false }, Kind::State { inside: true }, Kind::Settled] {
+        for counted in [false, true] {
+            let budget = MemoryBudget::new(1 << 30);
+            let options = BatcherOptions {
+                exact_resume: true,
+                snapshot_every: Some(1),
+                budget: counted.then(|| budget.clone()),
+                step_reserve: counted.then_some(0),
+                ..small()
+            };
+            let started = start(kind, options);
+            for prompt_length in [3, 16, 21, 44, 70] {
+                let prompt = tokens(prompt_length, prompt_length as u32);
+                let continuations: Vec<Vec<u32>> = (0..5).map(|k| tokens([1, 4, 11, 2, 30][k], k as u32)).collect();
+                let before = started.read.load(Ordering::SeqCst);
+                let got = started
+                    .handle
+                    .score(ScoreRequest::new(prompt.clone(), continuations.clone()))
+                    .unwrap()
+                    .wait()
+                    .unwrap();
+                let what = format!("a prompt of {prompt_length}, steps counted: {counted}");
+                close(&got, &expected(&prompt, &continuations), &what);
+                // the prompt once, and of every continuation all but its last token
+                let rest: usize = continuations.iter().map(|c| c.len() - 1).sum();
+                assert_eq!(started.read.load(Ordering::SeqCst) - before, prompt.len() + rest, "{what}");
+            }
+            let stats = settled(&started.handle);
+            assert_eq!((stats.running, stats.waiting, stats.held), (0, 0, 0));
+            assert!(budget.held() <= budget.limit(), "{budget:?}");
+        }
+    }
 }
 
 #[test]
