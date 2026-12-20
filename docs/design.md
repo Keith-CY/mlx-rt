@@ -309,11 +309,14 @@ Issues other projects hit, and what is done about each here:
      next steps need MLX's classes (below). `mlx_rt::coreml` is the safe side.
    - The C functions. `mlx_rt_array_new_external` wraps memory MLX does not own and says whether
      MLX copied it; `mlx_rt_page_size`. `mlx_rt_coreml_available_devices`, `_compile`,
-     `_model_load` / `_free` / `_inputs` / `_outputs` / `_input` / `_output`, `_prepare_input`,
+     `_model_load` / `_load_function` / `_free` / `_inputs` / `_outputs` / `_input` / `_output`, `_prepare_input`,
      `_prediction_new` / `_free` / `_set_input` / `_set_backing` / `_run` / `_start` / `_done` /
      `_output`; two functions for tests that give the addresses Core ML was given.
    - In Rust: `coreml::Model::load` (a `.mlmodelc`, or a `.mlpackage` compiled first; fixed shapes;
-     Float16, Float32, Float64 and Int32), `Model::predict_now` (in a step, blocking the worker),
+     Float16, Float32, Float64 and Int32), `Model::load_function` (one function, by name, of a
+     model that has several: its inputs and outputs are that function's; macOS 15, an error before
+     it; each function is a model of its own, as it is to Core ML), `Model::predict_now` (in a
+     step, blocking the worker),
      `Model::predict` returning a `Prediction` whose `wait` the step returns as `Step::Wait` and
      whose `finish` reads the outputs in the next step, `Outputs` with a `Report` that says for
      every input and output what was copied and why (`Copied`), `coreml::devices`,
@@ -372,7 +375,9 @@ Issues other projects hit, and what is done about each here:
      a CPU and a GPU ("Apple Paravirtual device") and no Neural Engine:
      with a small model made in a CI step by `tools/make_coreml_model.py` (coremltools 8.3.0,
      MIL builder; Float16 and Float32 inputs and outputs) rather than kept in the repository as a
-     binary. Inputs are read at the array's address and outputs are the memory Core ML was given,
+     binary, and a second one with two functions, each loaded by name: each has its own inputs and
+     outputs and computes its own values, `load` gives the default one, and a name the model does
+     not have is an error. Inputs are read at the array's address and outputs are the memory Core ML was given,
      page-aligned and taken by MLX at that address; a Float32 input is reported converted, a
      broadcast reported made contiguous, an output left to Core ML reported copied, memory off a
      page boundary reported copied (`Refused`); values within Float16 tolerance of a reference computed from
