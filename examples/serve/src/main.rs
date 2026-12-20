@@ -5,7 +5,7 @@
 //! mlx-rt-serve --model <directory> [--host 127.0.0.1] [--port 8080] [--name <model id>]
 //!              [--api-key <key>] [--max-sequences 16] [--block-size 32]
 //!              [--memory-budget <GiB>] [--prefix-cache <GiB>] [--mlx-cache steps]
-//!              [--step-reserve off] [--image-cache 0.125]
+//!              [--step-reserve off] [--exact-resume off] [--image-cache 0.125]
 //!              [--snapshot-every 16] [--snapshot-cache <GiB>] [--step-ms 300]
 //!              [--step-tokens <n>] [--alone-step-ms 1000] [--alone-step-tokens <n>]
 //!              [--prompt-share even] [--together-ms 20] [--kv-bits 8|4]
@@ -54,7 +54,12 @@
 //! as well ([`BatcherOptions::step_reserve`]; `--step-reserve <GiB>` with what a step that reads
 //! prompts is taken to need before one has been measured): cached prefixes go earlier to make
 //! room for a step, steps are cut to the room there is, and a prompt for which there is none
-//! ends with an error instead of running over the limit. Off by default. When the budget asks
+//! ends with an error instead of running over the limit. Off by default.
+//! `--exact-resume on` reads a prompt in the same pieces whenever it is read, from its start or
+//! from a snapshot of an earlier request, so that an answer is the same with a prefix in the
+//! cache as without ([`BatcherOptions::exact_resume`]); `--step-tokens` and `--alone-step-tokens`
+//! of one number keep the pieces the same between requests. Off by default.
+//! When the budget asks
 //! for cached memory, the batcher's cached prefixes go before the embeddings of images
 //! ([`BatcherOptions::reclaim_order`], [`MediaCache::with_order`]).
 //!
@@ -277,6 +282,8 @@ struct Options {
     /// The steps' own memory counted to the budget: the bytes of a prompt step before one was
     /// measured; `None` for not counted
     step_reserve: Option<usize>,
+    /// A prompt read in the same pieces whenever it is read
+    exact_resume: bool,
     /// Blocks between snapshots of the state inside a prompt; `None` for prompt ends only
     snapshot_every: Option<i32>,
     /// Bytes of snapshots of the state; `None` for no limit of their own
@@ -362,6 +369,7 @@ fn options() -> Result<Options, Failure> {
         mlx_cache_steps: true,
         fit_steps: true,
         step_reserve: None,
+        exact_resume: false,
         snapshot_every: BatcherOptions::default().snapshot_every,
         snapshot_cache: None,
         step: ChunkSize::default(),
@@ -443,6 +451,13 @@ fn options() -> Result<Options, Failure> {
                 parsed.step_reserve = match value()?.as_str() {
                     "on" => Some(0),
                     given => gib(&flag, given)?,
+                }
+            }
+            "--exact-resume" => {
+                parsed.exact_resume = match value()?.as_str() {
+                    "on" => true,
+                    "off" => false,
+                    _ => return Err("--exact-resume is on or off".into()),
                 }
             }
             "--snapshot-cache" => {
@@ -773,6 +788,7 @@ fn run() -> Result<(), Failure> {
             fit_mlx_cache: options.mlx_cache_steps,
             fit_steps: options.fit_steps,
             step_reserve: options.step_reserve,
+            exact_resume: options.exact_resume,
             together: options.together,
             disk: disk.clone(),
             speculation,
