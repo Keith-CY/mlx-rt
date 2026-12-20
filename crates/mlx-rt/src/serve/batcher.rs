@@ -275,7 +275,9 @@ impl Request {
 }
 
 /// What [`BatchHandle::score`] takes: a prompt and texts that may follow it, each to be given the
-/// log probability of every one of its tokens.
+/// log probability of every one of its tokens. Made with [`ScoreRequest::new`] and its fields
+/// set after: fields may be added.
+#[non_exhaustive]
 pub struct ScoreRequest {
     /// The prompt, at least one token
     pub prompt: Vec<u32>,
