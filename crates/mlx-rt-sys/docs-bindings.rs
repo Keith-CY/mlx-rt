@@ -5304,6 +5304,15 @@ unsafe extern "C" {
     ) -> ::std::os::raw::c_int;
 }
 unsafe extern "C" {
+    #[doc = " Loads one function of a model that has several (`MLModelConfiguration.functionName`), as\n mlx_rt_coreml_model_load loads the default one. The inputs and outputs listed are that\n function's. `function` NULL is the default function, on any macOS; a name needs macOS 15 and is\n an error before it. A name the model does not have is an error of Core ML's.\n\n Each function is a model of its own to Core ML: it is specialized and cached apart, and loading\n two functions of one path gives two models."]
+    pub fn mlx_rt_coreml_model_load_function(
+        res: *mut mlx_rt_coreml_model,
+        path: *const ::std::os::raw::c_char,
+        units: mlx_rt_coreml_units,
+        function: *const ::std::os::raw::c_char,
+    ) -> ::std::os::raw::c_int;
+}
+unsafe extern "C" {
     #[doc = " Lets go of a model. Predictions still running keep what they need."]
     pub fn mlx_rt_coreml_model_free(model: mlx_rt_coreml_model);
 }

@@ -452,7 +452,13 @@ macro_rules! function {
 }
 
 /// One prediction of a model with one input and one output, both read as Float32.
-fn one_to_one(model: Model, input: &'static str, output: &'static str, values: Vec<f32>, shape: &'static [i32]) -> Vec<f32> {
+fn one_to_one(
+    model: Model,
+    input: &'static str,
+    output: &'static str,
+    values: Vec<f32>,
+    shape: &'static [i32],
+) -> Vec<f32> {
     on_worker(move |cx| {
         let dtype = model.inputs()[0].dtype;
         let array = Array::from_f32(&values, shape)?.astype(dtype)?;
