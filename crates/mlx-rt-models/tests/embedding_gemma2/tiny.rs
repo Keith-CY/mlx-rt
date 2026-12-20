@@ -217,7 +217,7 @@ fn images_in_a_batch_are_the_images_alone() {
             let options = model.image_options(70)?;
             let first = prepare(&decode(&recorded["ref.image.file"].to_vec::<u8>()?)?, &options)?;
             // a second image, taller than wide, of made-up pixels
-            let (width, height) = (40usize, 96usize);
+            let (width, height) = (50usize, 70usize);
             let data = (0..width * height * 3).map(|i| ((i * 37 + i / 7) % 251) as u8).collect();
             let second = prepare(&Rgb { width, height, data }, &options)?;
             assert_ne!(first.soft_tokens, second.soft_tokens);
