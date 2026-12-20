@@ -80,10 +80,12 @@ fn main() {
         }
     }
 
-    // mlx-c's headers, which the bindings are made of, where they come from. Nothing under
-    // `$OUT_DIR` is named to Cargo: this script writes its copies there on every run, so Cargo
-    // would find them newer than the run that made them and run the script again every time.
-    println!("cargo:rerun-if-changed={}", mlx_c.join("mlx/c").display());
+    // MLX and mlx-c where they come from: what is built, and mlx-c's headers, which the bindings
+    // are made of. Nothing under `$OUT_DIR` is named to Cargo: this script writes its copies
+    // there on every run, so Cargo would find them newer than the run that made them and run the
+    // script again every time.
+    println!("cargo:rerun-if-changed={}", mlx.display());
+    println!("cargo:rerun-if-changed={}", mlx_c.display());
     // mlx-c is built from a patched copy, so the submodule's working tree stays clean
     let out = PathBuf::from(env::var("OUT_DIR").unwrap());
     let mlx_c = patched_copy(&mlx_c, &patches.join("mlx-c"), &out.join("mlx-c"));
@@ -213,8 +215,8 @@ fn bindings(mlx_c: &Path, defines: &[&str]) -> bindgen::Bindings {
 /// Tells Cargo to run this script again when a header the bindings were made of changes, or a
 /// variable bindgen read: what `bindgen::CargoCallbacks` does, but for the headers under
 /// `$OUT_DIR`. Those are this script's own copies, written anew on every run and so always newer
-/// than the run; what they are copied from (`vendor/mlx-c/mlx/c`, `runtime`, `patches`) is named
-/// to Cargo in `main`.
+/// than the run; what they are copied from (`vendor/mlx-c`, `runtime`, `patches`) is named to
+/// Cargo in `main`.
 #[derive(Debug)]
 struct Watched {
     out: PathBuf,
