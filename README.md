@@ -156,7 +156,8 @@ Without them the library's only dependency is `serde_json`.
 ## Core ML and the Neural Engine
 
 `mlx_rt::coreml` loads a Core ML model (`.mlmodelc`, or a `.mlpackage` compiled on load) for the CPU, or
-for the CPU and the Neural Engine, and runs it from a worker's step on MLX arrays. An input is read by
+for the CPU and the Neural Engine, and runs it from a worker's step on MLX arrays; a model with several
+functions is loaded one function at a time, by name (`Model::load_function`, macOS 15). An input is read by
 Core ML in the array's own memory when the array has the input's element type and is contiguous; an
 output is written by Core ML into page-aligned memory that MLX then takes as the array's memory. Where
 that does not hold, one copy is made, and every prediction reports which input or output was copied and

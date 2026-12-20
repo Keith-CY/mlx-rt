@@ -103,6 +103,21 @@ int mlx_rt_coreml_compile(const char* source, const char* destination);
  */
 int mlx_rt_coreml_model_load(mlx_rt_coreml_model* res, const char* path, mlx_rt_coreml_units units);
 
+/**
+ * Loads one function of a model that has several (`MLModelConfiguration.functionName`), as
+ * mlx_rt_coreml_model_load loads the default one. The inputs and outputs listed are that
+ * function's. `function` NULL is the default function, on any macOS; a name needs macOS 15 and is
+ * an error before it. A name the model does not have is an error of Core ML's.
+ *
+ * Each function is a model of its own to Core ML: it is specialized and cached apart, and loading
+ * two functions of one path gives two models.
+ */
+int mlx_rt_coreml_model_load_function(
+    mlx_rt_coreml_model* res,
+    const char* path,
+    mlx_rt_coreml_units units,
+    const char* function);
+
 /** Lets go of a model. Predictions still running keep what they need. */
 void mlx_rt_coreml_model_free(mlx_rt_coreml_model model);
 

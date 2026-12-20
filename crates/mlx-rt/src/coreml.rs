@@ -351,10 +351,27 @@ impl Model {
     /// Float32, Float64 or Int32. Core ML specializes a model for the device the first time it is
     /// loaded with a configuration and caches that by path: such a first load can take seconds.
     pub fn load(path: impl AsRef<Path>, units: ComputeUnits) -> Result<Model> {
+        Model::load_raw(path.as_ref(), None, units)
+    }
+
+    /// Loads one function of a model that has several, as [`Model::load`] loads the default one:
+    /// [`inputs`](Model::inputs) and [`outputs`](Model::outputs) are that function's, and so is
+    /// every prediction. A name the model does not have is an error. Needs macOS 15; before it
+    /// this is an error.
+    ///
+    /// Each function is a model of its own to Core ML, specialized and cached apart: loading two
+    /// functions of one path gives two models, which share nothing here.
+    pub fn load_function(path: impl AsRef<Path>, function: &str, units: ComputeUnits) -> Result<Model> {
+        Model::load_raw(path.as_ref(), Some(function), units)
+    }
+
+    fn load_raw(path: &Path, function: Option<&str>, units: ComputeUnits) -> Result<Model> {
         install_handler();
-        let path = path_text(path.as_ref())?;
+        let path = path_text(path)?;
+        let function = function.map(c_string).transpose()?;
+        let name = function.as_ref().map_or(ptr::null(), |name| name.as_ptr());
         let mut raw = sys::mlx_rt_coreml_model { ctx: ptr::null_mut() };
-        check(unsafe { sys::mlx_rt_coreml_model_load(&mut raw, path.as_ptr(), units.raw()) })?;
+        check(unsafe { sys::mlx_rt_coreml_model_load_function(&mut raw, path.as_ptr(), units.raw(), name) })?;
         let raw = Arc::new(RawModel(raw));
         let model = raw.0;
         let inputs = (0..unsafe { sys::mlx_rt_coreml_model_inputs(model) })

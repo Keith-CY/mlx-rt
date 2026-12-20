@@ -441,8 +441,25 @@ extern "C" int mlx_rt_coreml_compile(const char* source, const char* destination
 }
 
 extern "C" int mlx_rt_coreml_model_load(mlx_rt_coreml_model* res, const char* path, mlx_rt_coreml_units units) {
+  return mlx_rt_coreml_model_load_function(res, path, units, nullptr);
+}
+
+extern "C" int mlx_rt_coreml_model_load_function(
+    mlx_rt_coreml_model* res,
+    const char* path,
+    mlx_rt_coreml_units units,
+    const char* function) {
   return guarded([&] {
     MLModelConfiguration* configuration = [[MLModelConfiguration alloc] init];
+    if (function) {
+      if (@available(macOS 15.0, *)) {
+        configuration.functionName = @(function);
+      } else {
+        throw Failure(
+            "loading function " + std::string(function) + " of " + std::string(path) +
+            ": a model's functions need macOS 15");
+      }
+    }
     switch (units) {
       case MLX_RT_COREML_CPU_ONLY:
         configuration.computeUnits = MLComputeUnitsCPUOnly;
@@ -470,7 +487,8 @@ extern "C" int mlx_rt_coreml_model_load(mlx_rt_coreml_model* res, const char* pa
     NSError* error = nil;
     model->model = [MLModel modelWithContentsOfURL:compiled configuration:configuration error:&error];
     if (!model->model) {
-      throw Failure("loading " + std::string(path) + ": " + describe(error));
+      const std::string what = function ? "function " + std::string(function) + " of " : "";
+      throw Failure("loading " + what + std::string(path) + ": " + describe(error));
     }
     MLModelDescription* description = model->model.modelDescription;
     model->inputs = features(description.inputDescriptionsByName, "input");

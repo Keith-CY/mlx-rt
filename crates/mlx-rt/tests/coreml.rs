@@ -2,7 +2,8 @@
 //!
 //! The model is tools/make_coreml_model.py's tiny.mlpackage, whose path is in
 //! MLX_RT_COREML_TEST_MODEL (CI makes it in a step before the tests). Without that variable the
-//! tests that need it print that they were skipped and pass.
+//! tests that need it print that they were skipped and pass. The tests of loading a function by
+//! name take functions.mlpackage, which the same tool writes beside it.
 //!
 //! These run on any Mac: with `ComputeUnits::CpuAndNeuralEngine` and no Neural Engine, Core ML runs
 //! on the CPU. What the Neural Engine itself does is in the tests whose names start with `ane_`,
@@ -422,6 +423,106 @@ fn a_finish_before_the_end_is_an_error_or_the_outputs() {
         (false, None, Some(error)) => assert!(error.contains("not ended"), "{error}"),
         (ended, _, error) => panic!("ended {ended}, error {error:?}"),
     }
+}
+
+/// tools/make_coreml_model.py's functions.mlpackage, which it writes beside the test model.
+fn functions_path() -> Option<PathBuf> {
+    let path = model_path()?.with_file_name("functions.mlpackage");
+    assert!(path.exists(), "{} does not exist: make the test models again", path.display());
+    Some(path)
+}
+
+/// Function `$name` of the model with two functions, or a skip of the test: without the test
+/// models, and before macOS 15, where a model's functions cannot be loaded by name.
+macro_rules! function {
+    ($name:expr) => {
+        match functions_path().map(|path| Model::load_function(&path, $name, ComputeUnits::CpuOnly)) {
+            Some(Ok(model)) => model,
+            Some(Err(error)) if error.message().contains("need macOS 15") => {
+                eprintln!("skipped: {error}");
+                return;
+            }
+            Some(Err(error)) => panic!("{error}"),
+            None => {
+                eprintln!("skipped: MLX_RT_COREML_TEST_MODEL is not set");
+                return;
+            }
+        }
+    };
+}
+
+/// One prediction of a model with one input and one output, both read as Float32.
+fn one_to_one(
+    model: Model,
+    input: &'static str,
+    output: &'static str,
+    values: Vec<f32>,
+    shape: &'static [i32],
+) -> Vec<f32> {
+    on_worker(move |cx| {
+        let dtype = model.inputs()[0].dtype;
+        let array = Array::from_f32(&values, shape)?.astype(dtype)?;
+        let mut outputs = model.predict_now(cx, &[(input, &array)])?;
+        let got = outputs.take(output)?;
+        assert_eq!(got.dtype(), Some(dtype));
+        assert_eq!(got.shape(), shape);
+        got.astype(Dtype::Float32)?.to_vec_f32()
+    })
+}
+
+#[test]
+fn each_function_of_a_model_has_its_own_inputs_and_outputs() {
+    let scale = function!("scale");
+    let shift = function!("shift");
+    assert_eq!(scale.inputs(), [coreml::Feature { name: "x".into(), dtype: Dtype::Float16, shape: vec![1, 4, 64] }]);
+    assert_eq!(scale.outputs(), [coreml::Feature { name: "y".into(), dtype: Dtype::Float16, shape: vec![1, 4, 64] }]);
+    assert_eq!(shift.inputs(), [coreml::Feature { name: "a".into(), dtype: Dtype::Float32, shape: vec![1, 8] }]);
+    assert_eq!(shift.outputs(), [coreml::Feature { name: "b".into(), dtype: Dtype::Float32, shape: vec![1, 8] }]);
+
+    // both stay loaded and each computes its own function, whichever was loaded last
+    let x = x_values();
+    let a: Vec<f32> = (0..8).map(|k| k as f32 - 3.5).collect();
+    let doubled: Vec<f32> = x.iter().map(|v| 2.0 * v).collect();
+    let shifted: Vec<f32> = a.iter().map(|v| v + 1.0).collect();
+    assert_eq!(one_to_one(shift.clone(), "a", "b", a.clone(), &[1, 8]), shifted);
+    assert_eq!(one_to_one(scale.clone(), "x", "y", x.clone(), &[1, 4, 64]), doubled);
+    assert_eq!(one_to_one(shift, "a", "b", a, &[1, 8]), shifted);
+
+    // an input of the other function is not one of this function's
+    let error = on_worker(move |cx| {
+        let a = Array::zeros(&[1, 8], Dtype::Float32)?;
+        Ok(scale.predict_now(cx, &[("a", &a)]).map(|_| ()).unwrap_err().to_string())
+    });
+    assert!(error.contains('a'), "{error}");
+}
+
+#[test]
+fn load_gives_the_default_function_of_a_model_with_several() {
+    let by_name = function!("scale");
+    let default = Model::load(functions_path().unwrap(), ComputeUnits::CpuOnly).unwrap();
+    assert_eq!(default.inputs(), by_name.inputs());
+    assert_eq!(default.outputs(), by_name.outputs());
+    let x = x_values();
+    let doubled: Vec<f32> = x.iter().map(|v| 2.0 * v).collect();
+    assert_eq!(one_to_one(default, "x", "y", x, &[1, 4, 64]), doubled);
+}
+
+#[test]
+fn a_function_the_model_does_not_have_is_an_error() {
+    let Some(path) = functions_path() else {
+        eprintln!("skipped: MLX_RT_COREML_TEST_MODEL is not set");
+        return;
+    };
+    for units in [ComputeUnits::CpuOnly, ComputeUnits::CpuAndNeuralEngine] {
+        let error = Model::load_function(&path, "absent", units).map(|_| ()).unwrap_err().to_string();
+        assert!(error.contains("function absent of"), "{error}");
+    }
+    // a name with a zero byte never reaches Core ML
+    let error = Model::load_function(&path, "sca\0le", ComputeUnits::CpuOnly).map(|_| ()).unwrap_err().to_string();
+    assert!(error.contains("zero byte"), "{error}");
+    // and a model with one function has no function of another name
+    let error = Model::load_function(model_path().unwrap(), "scale", ComputeUnits::CpuOnly).map(|_| ()).unwrap_err();
+    assert!(error.message().contains("function scale of"), "{error}");
 }
 
 #[test]
