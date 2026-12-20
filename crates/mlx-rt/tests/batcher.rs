@@ -716,7 +716,11 @@ fn the_batcher_gives_back_before_or_after_another_cache_as_their_orders_say() {
 fn critical_pressure_preempts_and_normal_lets_it_resume() {
     let budget = MemoryBudget::new(64 * BLOCK_BYTES).with_low_water(4 * BLOCK_BYTES);
     let options = BatcherOptions { budget: Some(budget.clone()), ..small() };
-    let (_worker, handle) = start(options);
+    // every pass takes 5 ms: the 300 tokens take a second and a half, so that the request is
+    // still running when the pressure is set, however late this thread gets to it
+    let worker = Worker::spawn("batcher").unwrap();
+    let model = worker.own(|| Ok(Slow)).unwrap();
+    let handle = Batcher::spawn(&worker, model, options).unwrap();
     let tokens = prompt(120, 4);
     let count = 300;
     let thread = {
@@ -728,19 +732,26 @@ fn critical_pressure_preempts_and_normal_lets_it_resume() {
         })
     };
     // under way
+    let start = Instant::now();
     while handle.stats().running == 0 {
+        assert!(start.elapsed() < Duration::from_secs(10), "not started: {:?}", handle.stats());
         std::thread::sleep(Duration::from_millis(2));
     }
     std::thread::sleep(Duration::from_millis(20));
     budget.set_pressure(Pressure::Critical);
     let start = Instant::now();
     while handle.stats().preempted == 0 {
+        // a request that is over has nothing left to preempt: the test came too late, which is
+        // not what it is about
+        assert!(!thread.is_finished(), "the request ended before the pressure reached it: {:?}", handle.stats());
         assert!(start.elapsed() < Duration::from_secs(10), "not preempted: {:?}", handle.stats());
         std::thread::sleep(Duration::from_millis(2));
     }
     std::thread::sleep(Duration::from_millis(50));
     budget.set_pressure(Pressure::Normal);
     assert_eq!(thread.join().unwrap(), expected(&tokens, count, None));
+    drop(handle);
+    drop(worker);
 }
 
 /// [`Summing`] with a layer of state as large as a block of `small()`, which counts the steps a
@@ -831,7 +842,9 @@ fn another_holder_gets_cached_blocks_and_their_snapshots_back() {
     let (worker, handle, got) = answered(worker, handle, Request::new(tokens.clone(), 3));
     let got: Vec<u32> = got.into_iter().map(|t| t.unwrap()).collect();
     assert_eq!(got, expected(&tokens, 3, None));
-    let before = handle.stats();
+    // the request has its last token before the batcher has let its sequence go and kept its
+    // blocks: the counters to start from are those of the batcher at rest
+    let before = settled(&handle);
     assert!(before.cached >= 12 && before.snapshots >= 11, "{before:?}");
     assert_eq!((before.reclaimed_blocks, before.reclaimed_snapshots, before.reclaimed_bytes), (0, 0, 0), "{before:?}");
     // another part of the program wants all of the budget but 16 blocks' bytes, what the pools
@@ -1223,7 +1236,9 @@ fn recorded(options: BatcherOptions) -> (Worker, BatchHandle, Seen) {
 fn a_short_prompt_goes_before_a_long_one_of_the_same_priority() {
     let options = BatcherOptions { step: ChunkSize::Fixed(16), max_blocks: 1024, ..small() };
     let (_worker, handle, seen) = recorded(options);
-    let long_tokens = prompt(400, 1);
+    // 250 steps: still being read when the short one comes, however late this thread sees the
+    // third step
+    let long_tokens = prompt(4000, 1);
     let long = handle.submit(Request::new(long_tokens.clone(), 3)).unwrap();
     // the long prompt under way
     while handle.stats().steps < 3 {

@@ -189,13 +189,18 @@ fn mlx_cache_follows_the_kind_of_step() {
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let worker = Worker::spawn("batcher").unwrap();
     let model = worker.own(|| Ok(Wide)).unwrap();
-    // steps of 8 tokens, of 64 for a prompt with nothing beside it
+    // steps of 8 tokens, of 64 for a prompt with nothing beside it. With a hook no step is sent
+    // ahead of its tokens, so every decoding step is measured with the one before it complete: a
+    // step sent ahead whose predecessor has already given its buffer back measures nothing, and
+    // while no decoding step has measured anything MLX keeps what the largest step took. When
+    // that happens depends on how the two threads are scheduled.
     let options = BatcherOptions {
         block_size: 8,
         blocks: 32,
         step: ChunkSize::Fixed(8),
         alone: Some(ChunkSize::Fixed(64)),
         fit_mlx_cache: true,
+        hook: Some(Box::new(Unchanged)),
         ..BatcherOptions::default()
     };
     let handle = Batcher::spawn(&worker, model, options).unwrap();
