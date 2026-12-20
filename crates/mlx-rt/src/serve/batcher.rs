@@ -459,6 +459,19 @@ pub struct BatcherOptions {
     /// between two points, or a fixed one. Not promised: that a prompt read in a step with
     /// others gives the bits it gives alone.
     ///
+    /// Under a budget with the steps' memory counted ([`BatcherOptions::step_reserve`]), a piece
+    /// is never cut to the room there is: where a piece starts and ends depends on the prompt,
+    /// its points and the step, never on the memory. A cut made for the memory left at one
+    /// moment would be a piece that the same prompt is not read in at another, and the tokens
+    /// could differ between the two. So a step reads fewer prompts' pieces when not all of them
+    /// fit, a piece waits for the memory that others can give back, and a request with a piece
+    /// that could not fit whoever gave memory back ends with an error
+    /// ([`Error::is_no_room`]) in place of being read over the limit or in other pieces. What
+    /// is promised under a limit is therefore the tokens of a request that is answered, not
+    /// that it is answered: the same request can be answered under one limit and refused
+    /// under a lower one. To read long prompts under a low limit, give the batcher a smaller
+    /// fixed step: every prompt is then read in the smaller pieces, whatever the memory.
+    ///
     /// The cost is the passes, one per point, and the answers read again. Off by default.
     pub exact_resume: bool,
     /// One sequence a step, in turn, instead of all of them in one batch: each forward pass has
@@ -585,7 +598,9 @@ pub struct BatcherOptions {
     /// far ([`BatchStats::prompt_token_bytes`]); at least 16. On by default; while the budget has
     /// room for the largest step it changes nothing. With [`BatcherOptions::step_reserve`] the
     /// step's need is that option's, and the tokens are cut only when the other holders' cached
-    /// memory would not make the room either.
+    /// memory would not make the room either. A prompt read in whole pieces
+    /// ([`BatcherOptions::exact_resume`]) is not cut: without `step_reserve` its pieces are read
+    /// whatever the budget has left, and with it a piece that does not fit is not read.
     pub fit_steps: bool,
     /// With a budget: the memory a step needs while it runs is counted to the budget, where
     /// without this only what the batcher keeps between steps is (the pools, the snapshots), and
@@ -595,19 +610,32 @@ pub struct BatcherOptions {
     ///
     /// What a step is taken to need is what steps like it were measured to take
     /// ([`BatchStats::step_bytes`]), by the prompt tokens they read and by the length of the
-    /// longest sequence in them, since attention over a longer context takes more. At a context
-    /// (a power of two of positions) the need is taken to change evenly with the tokens between
-    /// the measured steps of the fewest and of the most tokens, and in proportion to the tokens
-    /// beyond them; a step at a longer context than the measured one is taken to need more in
-    /// proportion, up to twice; and at a context where no step has been measured, the nearest
-    /// shorter one's stand in. So a step is counted short by what it takes beyond the steps
-    /// before it that this does not foresee: the first steps of a much longer context, and the
-    /// first with fewer tokens than any before. [`BatchStats::step_reserve_short`] is the most a
-    /// step has taken beyond its count.
+    /// longest sequence in them, since attention over a longer context takes more. The steps
+    /// are kept by the power of two their context lies under; of those of one size there, the
+    /// one that took the most and the one that took the fewest bytes with their contexts, and
+    /// a step between the two contexts is taken evenly between them (beyond them, as the
+    /// nearer one). At a context the need is taken to change evenly with the tokens between the
+    /// measured steps of the fewest and of the most tokens. Beyond them it follows the line
+    /// through the two, a part that does not grow with the tokens and a part for each token,
+    /// when the one has at least twice the tokens of the other, and is never further from the
+    /// nearer of them than in proportion to the tokens; with one size measured, or two close
+    /// together, it is in proportion to the tokens, and for a step of more tokens no more than
+    /// twice what the largest measured took, since one size does not tell what grows with the
+    /// tokens from what does not. At a context where no step has been measured, or none of as
+    /// many tokens, the steps of the nearest shorter context where one of as many was measured
+    /// stand in (failing that, those of the context where a step read the most), as they were
+    /// measured: nothing is added for the longer context. So a step is counted short by what
+    /// it takes beyond the steps before it that this does not foresee: the first steps of a
+    /// longer context, by what the need grew since the longest one measured; the first step of
+    /// many more tokens than any before, which is
+    /// counted as twice the largest; and the first with fewer tokens than any before.
+    /// [`BatchStats::step_reserve_short`] is the most a step has taken beyond its count. A step
+    /// is counted for the prompt tokens it can read: no more than its prompts have left.
     ///
     /// Before a step that reads prompts the batcher lets go of its own cached blocks and
     /// snapshots as far as the budget is short of the step's need (with the blocks the step's
-    /// prompts take and the snapshots it keeps), then asks the other holders
+    /// prompts take and the snapshots it keeps), and then of the free blocks its pools have
+    /// beyond the step's, then asks the other holders
     /// for their cached memory, and the prompts wait while one gives it back. When that cannot
     /// make the room, the step reads fewer prompt tokens ([`BatcherOptions::fit_steps`]; no fewer
     /// than 16). When not even that fits, a decoding sequence that came after the prompts or is
@@ -618,6 +646,23 @@ pub struct BatcherOptions {
     /// decode are counted and never held back: the batcher lets go of its own cached blocks and
     /// snapshots for them, and asks nobody. What is counted stays while the batcher has steps to
     /// run, follows the step being run, and is given back when it has none.
+    ///
+    /// A prompt read in whole pieces ([`BatcherOptions::exact_resume`], for a model with state)
+    /// is not cut to fewer tokens: a step that has no room for all its prompts' pieces reads
+    /// fewer of them, no fewer than the smallest, and a piece that does not fit is not read
+    /// over the limit. The check before a request is read counts, in place of the smallest
+    /// step at the prompt's end, each piece of its prompt with the blocks as far as that piece,
+    /// at the context it is read at: a request one of whose pieces could never fit ends with
+    /// the error before any of it is read. That check refuses by what is known only: for a
+    /// piece at a context where steps of as many tokens were measured, what they say of it; for
+    /// one at a context not read yet, the least that such steps took at any shorter context,
+    /// since a step's need can fall as well as rise with the context. So the first long prompt
+    /// a batcher reads under a limit it cannot be read under is refused when its reading has
+    /// come to the piece that does not fit, which can be late, and the step before that piece
+    /// may have passed the limit by what its need grew. The room there was for the piece is
+    /// kept (when the prompt was the only sequence), and a later request with a piece of as
+    /// many tokens at that context or beyond it, under the same power of two, is refused
+    /// before it is read, until a step like it is measured there.
     ///
     /// The cost, beside the measuring that `fit_steps` has too (after each step that is not
     /// built ahead of the one before, the batcher waits for the device to report it done):
@@ -1705,29 +1750,60 @@ impl Clock {
 const LEAST_STEP: usize = 16;
 
 /// What steps were measured to take ([`BatcherOptions::step_reserve`]), by the length of the
-/// longest sequence in them: for each power of two that length lies under, the measured step of
-/// the fewest tokens and that of the most, each with the most bytes a step of as many took.
+/// longest sequence in them: for each power of two that length lies under, the measured steps of
+/// the fewest tokens and those of the most, each with the most and the fewest bytes that a step
+/// of as many took and the contexts of the two.
 #[derive(Default)]
 struct Needs {
     by_context: Vec<Option<[Measured; 2]>>,
+    /// Steps that were not run for want of room ([`Needs::not_run`]): one for each power of two
+    /// of the context at the most.
+    not_run: Vec<NotRun>,
 }
 
-/// One measured step: its tokens, the bytes it took, and the length of its longest sequence.
+/// The measured steps of one size: their tokens, the most bytes that one of them took and the
+/// context it had (`at`), and the fewest with its context.
 #[derive(Clone, Copy)]
 struct Measured {
     tokens: usize,
     bytes: usize,
-    context: usize,
+    at: usize,
+    least: usize,
+    least_at: usize,
 }
 
 impl Measured {
-    /// What the step would have taken at a context of `context`: in proportion to the context
-    /// where that is longer, since attention over a longer context takes more, and no more than
-    /// twice what it took, since not all a step takes grows with the context.
-    fn at(&self, context: usize) -> usize {
-        let longer = context.clamp(self.context, 2 * self.context);
-        (self.bytes as u128 * longer as u128 / self.context.max(1) as u128) as usize
+    /// What a step of this size is taken to need at `context`: between the context of the step
+    /// that took the fewest bytes and that of the one that took the most, evenly between the
+    /// two; beyond them, what the nearer one took; and the most when both had one context.
+    fn at_context(self, context: usize) -> Measured {
+        let (near, far) = match self.least_at <= self.at {
+            true => ((self.least_at, self.least), (self.at, self.bytes)),
+            false => ((self.at, self.bytes), (self.least_at, self.least)),
+        };
+        let bytes = if context >= far.0 || near.0 == far.0 {
+            // also of steps at one context that took more and less: the most
+            far.1.max(if near.0 == far.0 { near.1 } else { 0 })
+        } else if context <= near.0 {
+            near.1
+        } else {
+            let along = |span: usize| (span as u128 * (context - near.0) as u128 / (far.0 - near.0) as u128) as usize;
+            match far.1 >= near.1 {
+                true => near.1 + along(far.1 - near.1),
+                false => near.1 - along(near.1 - far.1),
+            }
+        };
+        Measured { bytes, ..self }
     }
+}
+
+/// A step that was not run for want of room: its tokens, the length of its sequence after it,
+/// and one byte more than the room there was for it.
+#[derive(Clone, Copy)]
+struct NotRun {
+    tokens: usize,
+    context: usize,
+    bytes: usize,
 }
 
 impl Needs {
@@ -1744,13 +1820,24 @@ impl Needs {
         if self.by_context.len() <= place {
             self.by_context.resize(place + 1, None);
         }
-        let step = Measured { tokens, bytes, context };
+        // a step that was not run there is forgotten once one like it was
+        self.not_run
+            .retain(|step| Needs::place(step.context) != place || step.context > context || step.tokens > tokens);
+        let step = Measured { tokens, bytes, at: context, least: bytes, least_at: context };
         match &mut self.by_context[place] {
             Some(ends) => {
                 for (end, beyond) in ends.iter_mut().zip([std::cmp::Ordering::Less, std::cmp::Ordering::Greater]) {
-                    let order = tokens.cmp(&end.tokens);
-                    if order == beyond || (order.is_eq() && bytes >= end.bytes) {
-                        *end = step;
+                    match tokens.cmp(&end.tokens) {
+                        order if order == beyond => *end = step,
+                        std::cmp::Ordering::Equal => {
+                            if bytes > end.bytes {
+                                (end.bytes, end.at) = (bytes, context);
+                            }
+                            if bytes < end.least {
+                                (end.least, end.least_at) = (bytes, context);
+                            }
+                        }
+                        _ => {}
                     }
                 }
             }
@@ -1758,20 +1845,95 @@ impl Needs {
         }
     }
 
+    /// Notes that a step of `tokens` that would have made its sequence `context` long was not
+    /// run with room for `room` bytes: the next request with such a step is then refused by it
+    /// before it is read ([`Needs::at_least`]), not when its reading has come as far. A step of
+    /// as many tokens measured at that context or beyond it, under the same power of two,
+    /// takes it away: the steps measured before it said that it fits, and a step's need may
+    /// grow between two of them.
+    fn not_run(&mut self, tokens: usize, context: usize, room: usize) {
+        let step = NotRun { tokens, context, bytes: room.saturating_add(1) };
+        let place = Needs::place(context);
+        match self.not_run.iter_mut().find(|step| Needs::place(step.context) == place) {
+            Some(known) => *known = step,
+            None => self.not_run.push(step),
+        }
+    }
+
     /// What a step of `tokens` whose longest sequence is `context` long is taken to need: by the
-    /// steps measured at that context, or failing them at the nearest shorter one, or failing
-    /// that at the nearest longer one; each as it would have been at this context
-    /// ([`Measured::at`]); evenly between the step of the fewest tokens and that of the most, in
-    /// proportion to the tokens beyond them. `None` when no step was measured.
+    /// steps measured at that context or, where none of them read as many tokens, at the
+    /// nearest shorter one where one did (the short end of a prompt says little of a full step
+    /// at its context); failing that, by those at the context no longer than this where a step
+    /// read the most tokens, or with none at the nearest longer one. Of the steps of one size
+    /// under one power of two of the context, the one that took the most and the one that took
+    /// the fewest bytes are kept with their contexts, and a step between the two contexts is
+    /// taken evenly between them ([`Measured::at_context`]): a prompt that ends early in a
+    /// range is not counted by the far end of a longer one. Beyond them as they were measured:
+    /// nothing is added for a longer context, since how a step's need grows with it is not
+    /// known before it is measured (it may stay level over a wide range of contexts and grow
+    /// beyond it). By the tokens: evenly between the step of the fewest tokens and that of the
+    /// most. Beyond them, along the line
+    /// through the two (a part that does not grow with the tokens and a part for each token)
+    /// when the one has at least twice the tokens of the other and took less, and no further
+    /// from the nearer of them than in proportion to the tokens; without such two, in
+    /// proportion to the tokens, and for more tokens no more than twice what the step of the
+    /// most took: one size does not tell what grows with the tokens from what does not. `None`
+    /// when no step was measured.
     fn expect(&self, tokens: usize, context: usize) -> Option<usize> {
         let place = Needs::place(context).min(self.by_context.len().saturating_sub(1));
-        let shorter = self.by_context.iter().take(place + 1).rev().flatten().next();
-        let [fewest, most] = *shorter.or_else(|| self.by_context.iter().skip(place + 1).flatten().next())?;
-        let scaled = |of: Measured| (of.at(context) as u128 * tokens as u128 / of.tokens.max(1) as u128) as usize;
-        let (low, high) = (fewest.at(context), most.at(context));
+        let within = self.by_context.iter().take(place + 1).rev().flatten();
+        let largest = || within.clone().reduce(|most, ends| if ends[1].tokens > most[1].tokens { ends } else { most });
+        let shorter = within.clone().find(|ends| ends[1].tokens >= tokens).or_else(largest);
+        let ends = shorter.or_else(|| self.by_context.iter().skip(place + 1).flatten().next())?;
+        Some(Needs::by_tokens(&ends.map(|end| end.at_context(context)), tokens))
+    }
+
+    /// What a step of `tokens` at `context` needs at the least, by what is known: more than the
+    /// room that a step of no more tokens was not run with at a context no longer, under the
+    /// same power of two ([`Needs::not_run`]); what the steps at that context are taken to say
+    /// of it when one of them read as many tokens; and otherwise the least that the steps at
+    /// any context no longer say of it, those that read as many tokens before the others.
+    /// Where [`Needs::expect`] takes the nearest context to stand in, which a step is counted by,
+    /// this is what a request is refused by before it is read: a step's need may fall as well
+    /// as rise with the context, and the nearest one says too much as often as too little.
+    /// `None` when nothing is known.
+    fn at_least(&self, tokens: usize, context: usize) -> Option<usize> {
+        let place = Needs::place(context);
+        let like =
+            |step: &&NotRun| Needs::place(step.context) == place && step.context <= context && step.tokens <= tokens;
+        let not_run = self.not_run.iter().find(like).map(|step| step.bytes);
+        self.measured_at_least(tokens, context).max(not_run)
+    }
+
+    fn measured_at_least(&self, tokens: usize, context: usize) -> Option<usize> {
+        let place = Needs::place(context);
+        let within = || self.by_context.iter().take(place + 1).flatten();
+        let there = self.by_context.get(place).and_then(Option::as_ref);
+        let taken = |ends: &[Measured; 2]| Needs::by_tokens(&ends.map(|end| end.at_context(context)), tokens);
+        if let Some(ends) = there.filter(|ends| ends[1].tokens >= tokens) {
+            return Some(taken(ends));
+        }
+        let least = |as_many: bool| {
+            let read = within().filter(|ends| !as_many || ends[1].tokens >= tokens);
+            read.map(taken).min()
+        };
+        least(true).or_else(|| least(false)).or_else(|| self.expect(tokens, context))
+    }
+
+    /// What a step of `tokens` is taken to need by the measured steps of the fewest and of the
+    /// most tokens at one context ([`Needs::expect`]).
+    fn by_tokens(&[fewest, most]: &[Measured; 2], tokens: usize) -> usize {
+        let (low, high) = (fewest.bytes, most.bytes);
         let whole = (most.tokens - fewest.tokens) as u128;
-        Some(if tokens >= most.tokens {
-            scaled(most)
+        let scaled = |bytes: usize, of: Measured| (bytes as u128 * tokens as u128 / of.tokens.max(1) as u128) as usize;
+        // the part for each token, where two sizes far enough apart tell it from the rest
+        let line = (most.tokens >= 2 * fewest.tokens && high > low).then(|| (high - low) as u128);
+        if tokens >= most.tokens {
+            let beyond = (tokens - most.tokens) as u128;
+            match line {
+                Some(rise) => high.saturating_add((rise * beyond / whole) as usize).min(scaled(high, most)),
+                None => scaled(high, most).min(2 * high),
+            }
         } else if tokens >= fewest.tokens {
             let along = (tokens - fewest.tokens) as u128;
             match high >= low {
@@ -1779,8 +1941,12 @@ impl Needs {
                 false => low - ((low - high) as u128 * along / whole) as usize,
             }
         } else {
-            scaled(fewest)
-        })
+            let short = (fewest.tokens - tokens) as u128;
+            match line {
+                Some(rise) => low.saturating_sub((rise * short / whole) as usize).max(scaled(low, fewest)),
+                None => scaled(low, fewest),
+            }
+        }
     }
 }
 
@@ -2586,11 +2752,12 @@ impl Engine {
     /// tokens: has the budget count what such a step is taken to need, in place of what was
     /// counted for the last step, with room left for the blocks the step's prompts take and the
     /// snapshots of state it keeps. Returns
-    /// how many prompt tokens the step reads: fewer when only a smaller step fits
-    /// ([`BatcherOptions::fit_steps`]), none when the prompts wait for memory or nobody could
+    /// how many prompt tokens the step reads: fewer when only a smaller step fits, no fewer than
+    /// `least` ([`BatcherOptions::fit_steps`]; with whole pieces, where the step then reads fewer
+    /// of them, the smallest piece), none when the prompts wait for memory or nobody could
     /// make the room; and the index of a running sequence that was taken out to make room
     /// (preempted, or failed), if one was.
-    fn reserve_step(&mut self, tokens: usize) -> Result<(usize, Option<usize>)> {
+    fn reserve_step(&mut self, tokens: usize, least: usize) -> Result<(usize, Option<usize>)> {
         let (Some(unmeasured), true) = (self.step_reserve, self.account.is_some()) else {
             return Ok((tokens, None));
         };
@@ -2624,10 +2791,25 @@ impl Engine {
             account.map_or(0, |a| (a.room_up_to(level) + engine.reserved).saturating_sub(a.held()))
         };
         let mut tokens = tokens;
-        let short = all(self, tokens).saturating_sub(left(self));
-        if short > 0 {
-            // what only the batcher could give back goes first: its cached blocks and snapshots
+        // what only the batcher could give back goes first: its cached blocks and snapshots, as
+        // far as the step is short of room. Pools made smaller for it lose their free blocks
+        // too, which the step then counts again, and they are sized in blocks of 16: one pass
+        // can leave the step short still, so it gives until the step fits or nothing is left
+        loop {
+            let (short, kept) = (all(self, tokens).saturating_sub(left(self)), self.kept_bytes());
+            if short == 0 || kept == 0 {
+                break;
+            }
             self.give(short, Level::Cached)?;
+            if self.kept_bytes() >= kept {
+                break;
+            }
+        }
+        // and the free blocks of the pools beyond those the step takes: the pools grow by a
+        // quarter while the budget has room for it, room that a later step may need
+        if all(self, tokens) > left(self) {
+            let taken = tokens.div_ceil(size) + readers;
+            self.compact((self.cache.used() + taken) as u32)?;
         }
         if all(self, tokens) <= left(self) {
             self.count(need(self, tokens));
@@ -2638,8 +2820,8 @@ impl Engine {
         let mut level = Level::Disk;
         let with_caches = room(self, level);
         if all(self, tokens) > with_caches {
-            if self.fit_steps && tokens > LEAST_STEP {
-                let (mut fits, mut over) = (LEAST_STEP, tokens);
+            if (self.fit_steps || self.whole_pieces()) && tokens > least {
+                let (mut fits, mut over) = (least, tokens);
                 while fits + 1 < over {
                     let middle = fits + (over - fits) / 2;
                     match all(self, middle) <= with_caches {
@@ -2689,7 +2871,16 @@ impl Engine {
             // the prompts wait for the decoding sequences before them to end
             return Ok((0, None));
         } else {
-            // nothing but prompts, and not even the smallest step of one fits
+            // nothing but prompts, and not even the smallest step of one fits. Read in whole
+            // pieces and alone, the next request like it is refused by this before it is read:
+            // by the room there was for the step beside the prompt's blocks and its snapshot
+            if self.whole_pieces() && self.running.len() == 1 {
+                let prompt = &self.running[0];
+                let context = prompt.cached + (prompt.tokens.len() - prompt.cached).min(tokens);
+                let beside = self.blocks_as_far_as(context) + self.cache.bytes_per_slot();
+                let room = self.account.as_ref().map_or(0, |a| a.room()).saturating_sub(beside);
+                self.prompt_needs.not_run(tokens, context, room);
+            }
             self.fail_for_room(victim);
         }
         Ok((0, Some(victim)))
@@ -3896,8 +4087,32 @@ impl Engine {
         }
         // the step's own memory, counted to the budget before any prompt is read
         let reads = |s: &Sequence| !s.decoding() && only.is_none_or(|id| id == s.id);
+        // with whole pieces, the tokens the step's memory was counted for: a piece is read whole
+        // or not in this step, never cut to them
+        let mut counted = usize::MAX;
         if self.step_reserve.is_some() && budget > 0 && self.running.iter().any(reads) {
-            let (tokens, gone) = self.reserve_step(budget)?;
+            let (tokens, gone) = match self.whole_pieces() {
+                false => {
+                    // no more than the prompts have left to read
+                    let rest: usize = self.running.iter().filter(|s| reads(s)).map(|s| s.tokens.len() - s.cached).sum();
+                    let asked = budget.min(rest.max(1));
+                    match self.reserve_step(asked, LEAST_STEP)? {
+                        (tokens, gone) if tokens == asked => (budget, gone),
+                        cut => cut,
+                    }
+                }
+                true => {
+                    // the step reads the first prompt's piece, however large, and after it those
+                    // the step has tokens left for: no more than the largest of them or its own
+                    // tokens, or than all of them, and no less than the smallest
+                    let wholes = self.running.iter().filter(|s| reads(s)).map(|s| self.whole_piece(s, size));
+                    let (least, most, all) =
+                        wholes.fold((usize::MAX, 0, 0), |(least, most, all), n| (least.min(n), most.max(n), all + n));
+                    let granted = self.reserve_step(budget.max(most).min(all), least)?;
+                    counted = granted.0;
+                    (budget.min(granted.0), granted.1)
+                }
+            };
             budget = tokens;
             if let Some(index) = gone {
                 pieces.retain(|p| p.sequence != index);
@@ -3928,7 +4143,7 @@ impl Engine {
         let whole = budget;
         let mut paced: Vec<(u64, usize)> = Vec::new();
         let mut k = 0;
-        while k < order.len() && budget > 0 {
+        while k < order.len() && budget > 0 && counted > 0 {
             let Some(i) = self.running.iter().position(|s| s.id == order[k].1) else {
                 k += 1;
                 continue;
@@ -3993,10 +4208,10 @@ impl Engine {
                 if self.exact_resume {
                     // as far as the next point, or the prompt's end, and no further than a whole
                     // step's tokens, whatever the step has left: the pieces of a prompt are the
-                    // same whenever it is read. A step reads one prompt's piece at the least
-                    let whole = points.first().map_or(rest, |&at| at - sequence.cached).min(size.max(1));
-                    let whole = fork_at.map_or(whole, |at| whole.min(at - sequence.cached));
-                    if whole > budget && !served.is_empty() {
+                    // same whenever it is read. A step reads one prompt's piece at the least,
+                    // but none that its counted memory has no room for
+                    let whole = self.whole_piece(sequence, size);
+                    if (whole > budget && !served.is_empty()) || whole > counted {
                         k += 1;
                         continue;
                     }
@@ -4017,6 +4232,9 @@ impl Engine {
                     self.running[i].keep_at = keep_at;
                     pieces.push(Piece { sequence: i, tokens: n });
                     budget = budget.saturating_sub(n);
+                    if counted != usize::MAX {
+                        counted = counted.saturating_sub(n);
+                    }
                     served.push(order[k]);
                     k += 1;
                 }
@@ -4040,6 +4258,59 @@ impl Engine {
             s.passed_over = if overtaken { s.passed_over + 1 } else { 0 };
         }
         Ok(pieces)
+    }
+
+    /// Whether prompts are read in whole pieces, the same whenever they are read
+    /// ([`BatcherOptions::exact_resume`], for a model with state whose snapshots are kept).
+    fn whole_pieces(&self) -> bool {
+        self.exact_resume && self.has_state && self.most_snapshots() > 0
+    }
+
+    /// With whole pieces, the next piece of the sequence's prompt in steps of `size` tokens: as
+    /// far as the next snapshot point, the end of a scoring request's prompt that other sequences
+    /// start from, or the prompt's end, and no further than a step's tokens.
+    fn whole_piece(&self, sequence: &Sequence, size: usize) -> usize {
+        let rest = sequence.tokens.len() - sequence.cached;
+        let next = self.snapshot_points(sequence).first().map_or(rest, |&at| at - sequence.cached);
+        // the piece that reads the end of a scoring request's prompt ends there
+        let next = sequence.fork_at().map_or(next, |at| next.min(at - sequence.cached));
+        next.min(size.max(1))
+    }
+
+    /// With whole pieces and the steps counted ([`BatcherOptions::step_reserve`]), the most
+    /// room that reading the rest of the sequence's prompt takes at once, at the least: over
+    /// the pieces it is read in, the blocks of the prompt as far as the piece's end (in pools
+    /// of a multiple of 16 blocks), what a step that reads the piece there needs at the least
+    /// by the steps measured so far ([`Needs::at_least`]; `unmeasured` when none was), and the
+    /// snapshot it keeps.
+    fn most_room(&self, sequence: &Sequence, unmeasured: usize) -> usize {
+        let size = match (&self.alone, self.lone_step) {
+            (Some(alone), true) => alone.size(),
+            _ => self.chunker.size(),
+        }
+        .max(1);
+        let length = sequence.tokens.len();
+        let (mut at, mut most) = (sequence.cached, 0);
+        let mut points = self.snapshot_points(sequence);
+        points.extend(sequence.fork_at());
+        points.push(length);
+        points.sort_unstable();
+        for point in points {
+            while at < point {
+                let piece = (point - at).min(size);
+                at += piece;
+                let step = self.prompt_needs.at_least(piece, at).unwrap_or(unmeasured);
+                most = most.max(self.blocks_as_far_as(at) + step);
+            }
+        }
+        most + self.cache.bytes_per_slot()
+    }
+
+    /// The bytes of the blocks that a prompt read as far as `position` takes, at the least: in
+    /// pools of a multiple of 16 blocks, with the block its next piece starts.
+    fn blocks_as_far_as(&self, position: usize) -> usize {
+        let blocks = position.div_ceil(self.block_size as usize) + 1;
+        blocks.div_ceil(16) * 16 * self.cache.bytes_per_block()
     }
 
     /// The positions of the sequence's prompt after its cached ones at which a snapshot of its
@@ -4072,15 +4343,20 @@ impl Engine {
         let needed = (self.running[index].cached + tokens).div_ceil(size);
         // what the budget can never hold, whoever gives memory back, fails before any of it is read
         let whole = self.running[index].tokens.len().div_ceil(size).max(needed);
-        // with the steps counted, a prompt's blocks and the smallest step that reads its end
-        let step = match (self.step_reserve, self.running[index].decoding()) {
+        let blocks = whole * self.cache.bytes_per_block();
+        // with the steps counted, a prompt's blocks and the smallest step that reads its end; or,
+        // read in whole pieces, the piece whose step and the blocks as far as it take the most
+        let most = match (self.step_reserve, self.running[index].decoding()) {
+            (Some(unmeasured), false) if self.whole_pieces() => {
+                blocks.max(self.most_room(&self.running[index], unmeasured))
+            }
             (Some(unmeasured), false) => {
                 let length = self.running[index].tokens.len();
-                self.prompt_needs.expect(LEAST_STEP.min(length), length).unwrap_or(unmeasured)
+                blocks + self.prompt_needs.expect(LEAST_STEP.min(length), length).unwrap_or(unmeasured)
             }
-            _ => 0,
+            _ => blocks,
         };
-        if self.account.as_ref().is_some_and(|a| whole * self.cache.bytes_per_block() + step > a.room()) {
+        if self.account.as_ref().is_some_and(|a| most > a.room()) {
             self.fail_for_room(index);
             return Ok(Reserved::Preempted(index));
         }
@@ -5427,25 +5703,93 @@ mod tests {
         needs.measured(256, 1000, 420);
         needs.measured(256, 900, 410);
         needs.measured(128, 800, 9999);
-        // evenly between the two, in proportion beyond them
+        // evenly between the two; beyond them along the line through them, 320 for 192 tokens
         assert_eq!(needs.expect(64, 1000), Some(100));
         assert_eq!(needs.expect(256, 512), Some(420));
         assert_eq!(needs.expect(160, 600), Some(260));
         assert_eq!(needs.expect(512, 600), Some(840));
+        assert_eq!(needs.expect(448, 600), Some(735));
         assert_eq!(needs.expect(16, 600), Some(25));
-        // a longer context with nothing measured: as at the nearest shorter one, more in
-        // proportion to the context, up to twice; a shorter one, as at the nearest longer
-        assert_eq!(needs.expect(256, 1500), Some(630));
-        assert_eq!(needs.expect(256, 5000), Some(840));
+        assert_eq!(needs.expect(48, 600), Some(75));
+        // a longer context with nothing measured: as at the nearest shorter one; a shorter one,
+        // as at the nearest longer
+        assert_eq!(needs.expect(256, 1500), Some(420));
+        assert_eq!(needs.expect(256, 5000), Some(420));
         assert_eq!(needs.expect(256, 10), Some(420));
         needs.measured(256, 5000, 900);
         assert_eq!(needs.expect(256, 4096), Some(900));
-        assert_eq!(needs.expect(256, 6000), Some(1080));
-        assert_eq!(needs.expect(256, 3000), Some(840));
-        assert_eq!(needs.expect(256, 100_000), Some(1800));
-        // a smaller step that takes more than a larger one: still between the two
+        assert_eq!(needs.expect(256, 6000), Some(900));
+        assert_eq!(needs.expect(256, 3000), Some(420));
+        assert_eq!(needs.expect(256, 100_000), Some(900));
+        // a smaller step that takes more than a larger one: still between the two, and in
+        // proportion beyond them
         needs.measured(32, 5000, 1000);
         assert_eq!(needs.expect(144, 5000), Some(950));
         assert_eq!(needs.expect(16, 5000), Some(500));
+        assert_eq!(needs.expect(512, 5000), Some(1800));
+    }
+
+    #[test]
+    fn one_measured_size_is_not_many_times_over_for_a_step_of_many_more_tokens() {
+        // one short prompt: a step of 129 tokens, most of whose bytes do not grow with the tokens
+        let mut needs = Needs::default();
+        needs.measured(129, 129, 400);
+        // a step of 2048 tokens, sixteen times as many: no more than twice what was measured,
+        // also at a longer context
+        assert_eq!(needs.expect(2048, 129), Some(800));
+        assert_eq!(needs.expect(2048, 2048), Some(800));
+        assert_eq!(needs.expect(200, 200), Some(620));
+        // fewer tokens: in proportion
+        assert_eq!(needs.expect(43, 43), Some(133));
+        // with the long step measured, steps at its context are taken by it; and at the short
+        // one, a step of as many tokens along the line through the two sizes there
+        needs.measured(2048, 2048, 1400);
+        assert_eq!(needs.expect(2048, 4096), Some(1400));
+        needs.measured(1, 130, 300);
+        assert_eq!(needs.expect(2048, 129), Some(400 + 100 * (2048 - 129) / 128));
+        // the short end of a prompt, alone at its context: a full step there is taken by the
+        // full steps of the nearest shorter context, a short one by the short one
+        needs.measured(8, 4100, 320);
+        assert_eq!(needs.expect(2048, 4200), Some(1400));
+        assert_eq!(needs.expect(8, 4200), Some(320));
+        assert_eq!(needs.expect(4096, 4200), Some(2800));
+    }
+
+    #[test]
+    fn a_request_is_refused_by_what_is_known_of_a_step() {
+        // steps of 2048 tokens: 1100 at 2048 positions, 1500 at 6144, 1160 at 8192
+        let mut needs = Needs::default();
+        assert_eq!(needs.at_least(2048, 2048), None);
+        needs.measured(2048, 2048, 1100);
+        needs.measured(2048, 4096, 1160);
+        needs.measured(2048, 6144, 1500);
+        // at a context not read yet a step is counted as at the nearest one, and known to need
+        // the least that steps of as many tokens took at any
+        assert_eq!((needs.expect(2048, 10_000), needs.at_least(2048, 10_000)), (Some(1500), Some(1100)));
+        // between the contexts of two steps of a size, evenly between what they took
+        assert_eq!((needs.expect(2048, 5120), needs.at_least(2048, 5120)), (Some(1330), Some(1330)));
+        assert_eq!((needs.expect(2048, 4096), needs.at_least(2048, 7000)), (Some(1160), Some(1500)));
+        needs.measured(2048, 8192, 1160);
+        assert_eq!((needs.expect(2048, 10_000), needs.at_least(2048, 10_000)), (Some(1160), Some(1160)));
+        // the short end of a prompt says nothing of a full step
+        needs.measured(24, 19_128, 50);
+        assert_eq!(needs.at_least(2048, 20_000), Some(1100));
+        assert_eq!(needs.at_least(24, 20_000), Some(50));
+        // a step not run for want of room: a step like it at that context, or at a longer one
+        // under the same power of two, is known to need more than the room there was. A step
+        // is counted as before
+        needs.not_run(2048, 70_000, 1800);
+        assert_eq!((needs.expect(2048, 70_000), needs.at_least(2048, 80_000)), (Some(1160), Some(1801)));
+        assert_eq!(needs.at_least(4096, 70_000), Some(1801));
+        assert_eq!(needs.at_least(1024, 80_000), Some(550));
+        assert_eq!(needs.at_least(2048, 68_000), Some(1100));
+        assert_eq!(needs.at_least(2048, 40_000), Some(1100));
+        assert_eq!(needs.at_least(2048, 140_000), Some(1100));
+        // also where steps of as many tokens were measured before it, which said less
+        needs.measured(2048, 66_000, 1650);
+        assert_eq!((needs.at_least(2048, 68_000), needs.at_least(2048, 80_000)), (Some(1650), Some(1801)));
+        // until one like it is measured there
+        needs.measured(2048, 72_000, 1700);
+        assert_eq!((needs.expect(2048, 80_000), needs.at_least(2048, 80_000)), (Some(1700), Some(1700)));
     }
 }
