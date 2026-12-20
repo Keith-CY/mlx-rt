@@ -216,11 +216,16 @@ fn images_in_a_batch_are_the_images_alone() {
             let (model, recorded, _) = load("tiny_f32.safetensors")?;
             let options = model.image_options(70)?;
             let first = prepare(&decode(&recorded["ref.image.file"].to_vec::<u8>()?)?, &options)?;
-            // a second image, taller than wide, of made-up pixels
-            let (width, height) = (50usize, 70usize);
-            let data = (0..width * height * 3).map(|i| ((i * 37 + i / 7) % 251) as u8).collect();
-            let second = prepare(&Rgb { width, height, data }, &options)?;
-            assert_ne!(first.soft_tokens, second.soft_tokens);
+            // a second image of made-up pixels, of the first shape among these that gives another
+            // number of soft tokens than the first image's
+            let second = [(60usize, 60usize), (48, 64), (90, 40)]
+                .into_iter()
+                .filter_map(|(width, height)| {
+                    let data = (0..width * height * 3).map(|i| ((i * 37 + i / 7) % 251) as u8).collect();
+                    prepare(&Rgb { width, height, data }, &options).ok()
+                })
+                .find(|image| image.soft_tokens != first.soft_tokens)
+                .expect("an image of another number of soft tokens");
             let images = [&first, &second, &first];
             let together = model.embed_images(&images)?;
             assert_eq!(together.shape(), vec![3, model.config.embedding_dim]);
