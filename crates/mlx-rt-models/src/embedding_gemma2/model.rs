@@ -1,5 +1,5 @@
-//! The EmbeddingGemma 2 encoder: rows of token ids, or an image, in; one vector of length one
-//! for each out.
+//! The EmbeddingGemma 2 encoder: rows of token ids, an image or a sound in; one vector of length
+//! one for each out.
 //!
 //! Written from mlx-vlm 0.8.3 (MIT license, <https://github.com/Blaizzy/mlx-vlm>):
 //! `mlx_vlm/models/embedding_gemma2/language.py`, `embedding_gemma2.py` and `config.py`, and
@@ -23,7 +23,8 @@
 //! An image is a row of its own: the first token, the token that begins an image, one
 //! placeholder for each soft token of the image, the token that ends it, the last token. The
 //! placeholders' embeddings are the vision tower's ([`crate::gemma4::vision`], Gemma 4's tower),
-//! the others' the token table's.
+//! the others' the token table's. A sound is a row of the same kind, between the tokens that
+//! begin and end a sound, with the audio tower's embeddings ([`super::audio`]).
 //!
 //! # Element types
 //!
@@ -42,9 +43,36 @@ use mlx_rt::fast::{rms_norm, scaled_dot_product_attention, Mask};
 use mlx_rt::{concatenate, nn, where_, Array, Dtype, Embedding, Error, Linear, Parameters, Params, Result};
 use serde_json::Value;
 
+use super::audio::{Audio, AudioConfig};
+use super::features::{FeatureOptions, Features};
 use crate::gemma4::image::{ImageOptions, Prepared};
 use crate::gemma4::vision::{Vision, VisionConfig};
 use crate::Checkpoint;
+
+/// Which towers of a checkpoint are built beside the text encoder, for
+/// [`Model::open_with`] and [`Model::from_checkpoint_with`]. A tower that is not built leaves
+/// its weights in the files; one the checkpoint does not have is not built whatever this says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Towers {
+    /// The vision tower, for images
+    pub vision: bool,
+    /// The audio tower, for sounds
+    pub audio: bool,
+}
+
+impl Towers {
+    /// The text encoder alone.
+    pub const NONE: Towers = Towers { vision: false, audio: false };
+    /// Every tower the checkpoint has.
+    pub const ALL: Towers = Towers { vision: true, audio: true };
+}
+
+impl Default for Towers {
+    /// What [`Model::open`] builds: the vision tower, not the audio tower.
+    fn default() -> Self {
+        Towers { vision: true, audio: false }
+    }
+}
 
 /// The most soft tokens of one image the checkpoint's processor can be asked for: the sizes an
 /// image is resized for ([`Model::image_options`]).
@@ -428,8 +456,8 @@ impl Parameters for PerLayerInputs {
     }
 }
 
-/// The encoder, with the vision tower when the checkpoint has one. It stays on the thread that
-/// built it.
+/// The encoder, with the vision tower when the checkpoint has one and the audio tower when it
+/// was asked for. It stays on the thread that built it.
 pub struct Model {
     pub config: Config,
     embedding: Embedding,
@@ -441,6 +469,8 @@ pub struct Model {
     rotaries: Vec<Rotary>,
     vision: Option<Vision>,
     image_options: Option<ImageOptions>,
+    audio: Option<Audio>,
+    feature_options: FeatureOptions,
     dtype: Dtype,
 }
 
@@ -455,6 +485,9 @@ impl Parameters for Model {
         self.projection.parameters_under("language_model.embedding_projection", visit);
         if let Some(vision) = &self.vision {
             vision.parameters(visit);
+        }
+        if let Some(audio) = &self.audio {
+            audio.parameters(visit);
         }
     }
 }
@@ -509,24 +542,57 @@ impl Model {
             rotaries,
             vision,
             image_options,
+            audio: None,
+            feature_options: FeatureOptions::default(),
             dtype,
         })
     }
 
+    /// The model with the audio tower of the checkpoint, its arrays (`audio_tower.*`,
+    /// `embed_audio.*`) taken out of `params`.
+    pub fn with_audio(mut self, audio: &AudioConfig, params: &Params) -> Result<Model> {
+        if audio.text_hidden_size != self.config.hidden_size {
+            return Err(Error::new("config.json: the audio tower's projection is not of the encoder's width"));
+        }
+        self.audio = Some(Audio::new(audio, params)?);
+        Ok(self)
+    }
+
     /// The encoder of a checkpoint opened already, evaluated: with the vision tower if the
     /// configuration has one, images prepared as the checkpoint's `processor_config.json` says
-    /// when there is one. The audio tower's weights are left in the files.
+    /// when there is one. The audio tower's weights are left in the files:
+    /// [`Model::from_checkpoint_with`] builds it.
     pub fn from_checkpoint(checkpoint: Checkpoint) -> Result<Model> {
+        Model::from_checkpoint_with(checkpoint, Towers::default())
+    }
+
+    /// The encoder of a checkpoint opened already, evaluated, with those of `towers` the
+    /// configuration has. Images and sounds are prepared as the checkpoint's
+    /// `processor_config.json` says when there is one.
+    pub fn from_checkpoint_with(checkpoint: Checkpoint, towers: Towers) -> Result<Model> {
         let Checkpoint { path, config, params, .. } = checkpoint;
-        let vision = VisionConfig::from_json(&config)?;
+        let vision = if towers.vision { VisionConfig::from_json(&config)? } else { None };
+        let audio = if towers.audio { AudioConfig::from_json(&config)? } else { None };
         let mut model = Model::new(&Config::from_json(&config)?, vision.as_ref(), &params)?;
+        if let Some(audio) = &audio {
+            model = model.with_audio(audio, &params)?;
+        }
         if let Ok(text) = std::fs::read_to_string(path.join("processor_config.json")) {
             if let Some(options) = model.image_options.take() {
                 model.image_options = Some(options.with_processor_config(&text)?);
             }
+            if model.audio.is_some() {
+                model.feature_options = FeatureOptions::from_json(&text)?;
+            }
         }
-        params.ignore("audio_tower");
-        params.ignore("embed_audio");
+        if vision.is_none() {
+            params.ignore("vision_tower");
+            params.ignore("embed_vision");
+        }
+        if audio.is_none() {
+            params.ignore("audio_tower");
+            params.ignore("embed_audio");
+        }
         params.finish()?;
         model.eval()?;
         Ok(model)
@@ -534,14 +600,102 @@ impl Model {
 
     /// The encoder of a checkpoint directory (`config.json` and the `.safetensors` files), or of
     /// one `.safetensors` file with its configuration in its metadata ([`Checkpoint::open`]).
-    /// Called on the thread that is to hold the model's arrays.
+    /// Called on the thread that is to hold the model's arrays. With the vision tower and
+    /// without the audio tower: [`Model::open_with`] chooses.
     pub fn open(path: impl AsRef<Path>) -> Result<Model> {
         Model::from_checkpoint(Checkpoint::open(path)?)
+    }
+
+    /// [`Model::open`] with those of `towers` the checkpoint has.
+    pub fn open_with(path: impl AsRef<Path>, towers: Towers) -> Result<Model> {
+        Model::from_checkpoint_with(Checkpoint::open(path)?, towers)
     }
 
     /// The vision tower, if the checkpoint has one.
     pub fn vision(&self) -> Option<&Vision> {
         self.vision.as_ref()
+    }
+
+    /// The audio tower, if it was built.
+    pub fn audio(&self) -> Option<&Audio> {
+        self.audio.as_ref()
+    }
+
+    /// How to make the features of a sound for [`Model::embed_audio`], with
+    /// [`Extractor`](super::features::Extractor), on any thread: the checkpoint's own, or the
+    /// published checkpoint's when it does not say.
+    pub fn feature_options(&self) -> Result<FeatureOptions> {
+        match &self.audio {
+            Some(_) => Ok(self.feature_options.clone()),
+            None => Err(Error::new("the model has no audio tower")),
+        }
+    }
+
+    /// The row that stands for a sound of `soft_tokens` soft tokens alone: the first token, the
+    /// begin of a sound, the placeholders, the end of a sound, the last token.
+    pub fn audio_row(&self, soft_tokens: usize) -> Result<Vec<u32>> {
+        let audio = self.audio.as_ref().ok_or_else(|| Error::new("the model has no audio tower"))?;
+        let tokens = &audio.config;
+        let mut row = vec![self.config.bos_token, tokens.begin_audio_token];
+        row.resize(2 + soft_tokens, tokens.audio_token);
+        row.extend([tokens.end_audio_token, self.config.eos_token]);
+        Ok(row)
+    }
+
+    /// The vector of one sound, float32 `[embedding_dim]`, of length one: the sound's row
+    /// ([`Model::audio_row`]) with the tower's embeddings in place of the placeholders. The
+    /// features are made with [`Model::feature_options`].
+    pub fn embed_audio(&self, sound: &Features) -> Result<Array> {
+        self.embed_with_audio(&self.audio_row(sound.soft_tokens())?, &[sound])
+    }
+
+    /// The vector of one row with sounds in it, float32 `[embedding_dim]`: `tokens` has, for
+    /// each sound in turn, as many audio placeholders as the sound has soft tokens (between the
+    /// tokens that begin and end a sound, as [`Model::audio_row`] writes them).
+    pub fn embed_with_audio(&self, tokens: &[u32], sounds: &[&Features]) -> Result<Array> {
+        let audio = self.audio.as_ref().ok_or_else(|| Error::new("the model has no audio tower"))?;
+        let held: Vec<bool> = tokens.iter().map(|&token| token == audio.config.audio_token).collect();
+        let wanted: usize = sounds.iter().map(|sound| sound.soft_tokens()).sum();
+        let places = held.iter().filter(|&&held| held).count();
+        if places != wanted || sounds.is_empty() {
+            return Err(Error::new(format!(
+                "{places} audio placeholders in the row for {} sounds of {wanted} soft tokens",
+                sounds.len()
+            )));
+        }
+        let mut features = Vec::with_capacity(sounds.len());
+        for sound in sounds {
+            let encoded = audio.encode(sound)?;
+            if encoded.shape()[0] as usize != sound.soft_tokens() {
+                return Err(Error::new("a sound whose soft tokens are not what its frames give"));
+            }
+            features.push(encoded);
+        }
+        self.embed_with_features(tokens, &held, &features)
+    }
+
+    /// The vector of one row in which the positions `held` take, in order, the rows of
+    /// `features` (`[rows, hidden]` each), float32 `[embedding_dim]`.
+    fn embed_with_features(&self, tokens: &[u32], held: &[bool], features: &[Array]) -> Result<Array> {
+        let features = concatenate(&features.iter().collect::<Vec<_>>(), 0)?.astype(self.dtype)?;
+        // as mlx-vlm: the padding token's embedding under each placeholder, then the tower's
+        // embeddings, unscaled, in their place
+        let text: Vec<u32> =
+            tokens.iter().zip(held).map(|(&token, &held)| if held { self.config.pad_token } else { token }).collect();
+        let (embeddings, lengths) = self.token_embeddings(&[&text])?;
+        let mut seen = 0i32;
+        let from: Vec<i32> = held
+            .iter()
+            .map(|&held| {
+                seen += held as i32;
+                (seen - 1).max(0)
+            })
+            .collect();
+        let length = tokens.len() as i32;
+        let aligned = features.take(&Array::from_i32(&from, &[length])?, 0)?.expand_dims(0)?;
+        let held = Array::from_slice(held, &[1, length, 1])?;
+        let embeddings = where_(&held, &aligned, &embeddings)?;
+        self.pooled(&self.states(&embeddings, &lengths, None)?, &lengths)?.reshape(&[self.config.embedding_dim])
     }
 
     /// How to prepare an image of at most `soft_tokens` soft tokens for [`Model::embed_image`],
@@ -609,26 +763,7 @@ impl Model {
             }
             features.push(encoded);
         }
-        let features = concatenate(&features.iter().collect::<Vec<_>>(), 0)?.astype(self.dtype)?;
-
-        // as mlx-vlm: the padding token's embedding under each placeholder, then the image's
-        // embeddings, unscaled, in their place
-        let text: Vec<u32> =
-            tokens.iter().zip(&held).map(|(&token, &held)| if held { self.config.pad_token } else { token }).collect();
-        let (embeddings, lengths) = self.token_embeddings(&[&text])?;
-        let mut seen = 0i32;
-        let from: Vec<i32> = held
-            .iter()
-            .map(|&held| {
-                seen += held as i32;
-                (seen - 1).max(0)
-            })
-            .collect();
-        let length = tokens.len() as i32;
-        let aligned = features.take(&Array::from_i32(&from, &[length])?, 0)?.expand_dims(0)?;
-        let held = Array::from_slice(&held, &[1, length, 1])?;
-        let embeddings = where_(&held, &aligned, &embeddings)?;
-        self.pooled(&self.states(&embeddings, &lengths, None)?, &lengths)?.reshape(&[self.config.embedding_dim])
+        self.embed_with_features(tokens, &held, &features)
     }
 
     /// What the layers make of one row of token ids, for checks against another implementation:
@@ -661,7 +796,8 @@ impl Model {
                 }
                 if config.other_media_tokens.contains(&token) {
                     return Err(Error::new(
-                        "a video or audio placeholder in a row: only text and images are written here",
+                        "a video or audio placeholder in a row of text: embed_with_audio takes a sound, and video \
+                         is not written here",
                     ));
                 }
                 ids[row * longest + place] = token as i32;

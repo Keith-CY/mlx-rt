@@ -77,6 +77,8 @@
 //! ```
 #[cfg(feature = "embedding_gemma2")]
 pub mod embedding_gemma2;
+#[cfg(any(feature = "embedding_gemma2", feature = "qwen3_asr"))]
+mod fourier;
 #[cfg(feature = "gemma4")]
 pub mod gemma4;
 #[cfg(any(feature = "gemma4", feature = "qwen4"))]
