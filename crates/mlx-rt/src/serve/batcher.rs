@@ -577,9 +577,8 @@ pub struct BatcherOptions {
     /// are kept by the power of two their context lies under; of those of one size there, the
     /// one that took the most and the one that took the fewest bytes with their contexts, and
     /// a step between the two contexts is taken evenly between them (beyond them, as the
-    /// nearer one). At a context
-    /// the need is taken to change evenly with the tokens between
-    /// the measured steps of the fewest and of the most tokens. Beyond them it follows the line
+    /// nearer one). At a context the need is taken to change evenly with the tokens between the
+    /// measured steps of the fewest and of the most tokens. Beyond them it follows the line
     /// through the two, a part that does not grow with the tokens and a part for each token,
     /// when the one has at least twice the tokens of the other, and is never further from the
     /// nearer of them than in proportion to the tokens; with one size measured, or two close
@@ -589,8 +588,9 @@ pub struct BatcherOptions {
     /// many tokens, the steps of the nearest shorter context where one of as many was measured
     /// stand in (failing that, those of the context where a step read the most), as they were
     /// measured: nothing is added for the longer context. So a step is counted short by what
-    /// it takes beyond the steps before it that this does not foresee: the first steps of a longer context, by what the need grew since the
-    /// longest one measured; the first step of many more tokens than any before, which is
+    /// it takes beyond the steps before it that this does not foresee: the first steps of a
+    /// longer context, by what the need grew since the longest one measured; the first step of
+    /// many more tokens than any before, which is
     /// counted as twice the largest; and the first with fewer tokens than any before.
     /// [`BatchStats::step_reserve_short`] is the most a step has taken beyond its count. A step
     /// is counted for the prompt tokens it can read: no more than its prompts have left.
@@ -1558,8 +1558,8 @@ impl Needs {
     /// range is not counted by the far end of a longer one. Beyond them as they were measured:
     /// nothing is added for a longer context, since how a step's need grows with it is not
     /// known before it is measured (it may stay level over a wide range of contexts and grow
-    /// beyond it). By the tokens: evenly
-    /// between the step of the fewest tokens and that of the most. Beyond them, along the line
+    /// beyond it). By the tokens: evenly between the step of the fewest tokens and that of the
+    /// most. Beyond them, along the line
     /// through the two (a part that does not grow with the tokens and a part for each token)
     /// when the one has at least twice the tokens of the other and took less, and no further
     /// from the nearer of them than in proportion to the tokens; without such two, in
@@ -1577,11 +1577,10 @@ impl Needs {
 
     /// What a step of `tokens` at `context` needs at the least, by what is known: more than the
     /// room that a step of no more tokens was not run with at a context no longer, under the
-    /// same power of two ([`Needs::not_run`]); what the steps at that context are taken
-    /// to say of it when one of them read as many tokens; and otherwise the least
-    /// that the steps at any context no longer say of it, those that read as many tokens
-    /// before the others. Where
-    /// [`Needs::expect`] takes the nearest context to stand in, which a step is counted by,
+    /// same power of two ([`Needs::not_run`]); what the steps at that context are taken to say
+    /// of it when one of them read as many tokens; and otherwise the least that the steps at
+    /// any context no longer say of it, those that read as many tokens before the others.
+    /// Where [`Needs::expect`] takes the nearest context to stand in, which a step is counted by,
     /// this is what a request is refused by before it is read: a step's need may fall as well
     /// as rise with the context, and the nearest one says too much as often as too little.
     /// `None` when nothing is known.
