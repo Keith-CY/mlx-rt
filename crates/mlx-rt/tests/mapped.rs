@@ -406,6 +406,75 @@ fn rows_not_in_the_file_cache_are_read_before_they_are_used() {
     assert_eq!(pool.reads().requests, before.requests);
 }
 
+/// With `in_use`, the rows of a pass that are in use already, or in slots, are looked up with
+/// the others and read where the system gave up their pages; without it they are left to
+/// their page faults. What is computed from them is what it was either way.
+#[test]
+fn rows_in_use_that_lost_their_pages_are_read_before_they_are_used() {
+    let (_scratch, arrays, file) = packed_whole_pages("in-use", 12);
+    let asked = [1u32, 2, 3, 6];
+    // longer than a row found in the file cache is trusted to be there
+    let trusted = std::time::Duration::from_millis(1100);
+    for in_use in [false, true] {
+        let pool = MappedPool::new(u64::MAX);
+        let rows = pool.open(&file).unwrap();
+        pool.set_reading(MappedReading { ahead: true, in_use, ..Default::default() });
+        rows.bring(&asked).unwrap();
+        // taken into use, and kept
+        let held: Vec<_> = asked.iter().map(|&row| rows.row(row as usize).unwrap()).collect();
+        assert_eq!(pool.reads().in_use, 0, "none was in use when it was first asked for");
+        std::thread::sleep(trusted);
+        given_up(&file);
+        let lacking = (asked.len() - rows.cached(&asked).unwrap()) as u64;
+        let before = pool.reads();
+        let missing = rows.bring(&asked).unwrap() as u64;
+        let after = pool.reads();
+        match in_use {
+            true => {
+                assert_eq!(missing, lacking);
+                assert_eq!((after.in_use, after.in_use_missing), (4, lacking), "{after:?}");
+                assert_eq!(after.checked - before.checked, 4);
+                assert_eq!(after.requests > before.requests, lacking > 0, "read where pages were lacking");
+                assert_eq!(rows.cached(&asked).unwrap(), 4, "read before anything is computed from them");
+                // found there a moment ago: counted, and not looked up again
+                rows.bring(&asked).unwrap();
+                let again = pool.reads();
+                assert_eq!((again.in_use, again.checked), (8, after.checked), "{again:?}");
+                assert_eq!(again.recent - after.recent, 4);
+            }
+            false => {
+                assert_eq!(missing, 0);
+                assert_eq!(after, before, "rows in use are not looked up unless asked");
+            }
+        }
+        for (pieces, &row) in held.iter().zip(&asked) {
+            same(&pieces[0], &arrays["a.weight"].at(0, row as i32).unwrap(), "a row in use");
+            same(&pieces[1], &arrays["a.scales"].at(0, row as i32).unwrap(), "a row in use");
+        }
+        assert_eq!(pool.used().opened, 4, "nothing was taken into use twice");
+
+        // rows that kept their slots
+        let slots = rows.slots(4, false).unwrap();
+        assert!(slots.lying());
+        slots_hold(&slots, &arrays, &[10, 11, 4], "rows placed");
+        std::thread::sleep(trusted);
+        given_up(&file);
+        let lacking = (3 - rows.cached(&[10, 11, 4]).unwrap()) as u64;
+        let before = pool.reads();
+        slots.place(&[10, 11, 4]).unwrap();
+        let after = pool.reads();
+        match in_use {
+            true => {
+                assert_eq!((after.in_use - before.in_use, after.in_use_missing - before.in_use_missing), (3, lacking));
+                assert_eq!(after.checked - before.checked, 3);
+                assert_eq!(rows.cached(&[10, 11, 4]).unwrap(), 3, "read before anything is computed from them");
+            }
+            false => assert_eq!(after, before, "rows in slots are not looked up unless asked"),
+        }
+        slots_hold(&slots, &arrays, &[10, 11, 4], "rows that kept their slots");
+    }
+}
+
 /// Rows asked for ahead of their use come into the file cache without being taken into use,
 /// those no thread got to in time are dropped, and the rows computed after are the rows.
 #[test]

@@ -7,7 +7,7 @@
 //!       [--profile [--detail] | --prefix | --shared] [--restore] [--sorted-from 8]
 //!       [--table-cache-rows 2097152] [--table-records <file>] [--write-table-records <file>]
 //!       [--read-ahead] [--experts-dir <directory> [--experts-gb <GB> | --experts-memory-gb <GB> | --experts-no-limit] [--experts-slots | --experts-slots-copied]
-//!       [--experts-slots-from <tokens>] [--experts-count] [--experts-read-none | --experts-read-ahead]
+//!       [--experts-slots-from <tokens>] [--experts-count] [--experts-read-none | --experts-read-ahead] [--experts-read-taken]
 //!       [--experts-read-threads <n> [--experts-read-unmerged]] [--experts-read-with read|advise|willneed]
 //!       [--experts-read-bench <layers>] [--experts-slots-cached <share>] [--experts-overlap]
 //!       [--experts-apart]
@@ -72,7 +72,9 @@
 //! read into the file cache before they are computed, the experts that follow each other in a
 //! file together, by `fcntl(F_RDADVISE)`; `--experts-read-none` leaves them to the page faults of
 //! the computation, and `--experts-read-ahead` has them read a request an expert, into memory
-//! that is dropped. `--experts-read-threads n` has them read by
+//! that is dropped. The experts of a pass that are in use already are looked up and read with
+//! those being taken into use, as the system may have given up their pages;
+//! `--experts-read-taken` leaves those to their page faults. `--experts-read-threads n` has them read by
 //! requests that take the experts that follow each other in a file together, on `n` threads
 //! (`--experts-read-unmerged`: a request an expert all the same), and
 //! `--experts-read-with read|advise|willneed` says how the pages are asked for. With
@@ -575,6 +577,11 @@ fn main() -> Result<()> {
     }
     if args.iter().any(|arg| arg == "--experts-read-ahead") {
         config.experts_reading = mlx_rt::MappedReading { ahead: true, ..Default::default() };
+    }
+    // `--experts-read-taken`: the experts in use already are not looked up and read with those
+    // being taken into use
+    if args.iter().any(|arg| arg == "--experts-read-taken") {
+        config.experts_reading.in_use = false;
     }
     // `--experts-count`: the experts taken into use are looked up in the file cache and counted
     config.experts_reading.count = args.iter().any(|arg| arg == "--experts-count");
