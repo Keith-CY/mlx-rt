@@ -74,15 +74,36 @@ pub struct MappedReading {
     pub threads: usize,
     /// With [`MappedReading::ahead`]: how the pages are asked into the file cache.
     pub with: MappedReadWith,
+    /// With [`MappedReading::ahead`]: whether the rows asked for together that are in use
+    /// already ([`super::MappedRows::bring`], [`super::MappedRows::begin`], and the rows a
+    /// call of [`super::MappedSlots::place`] finds in slots over the file's pages) are looked
+    /// up and read as those being taken into use are. A row stays in use until the pool's
+    /// limit lets it go, and the system may give up its pages before that: under a limit near
+    /// the memory of the machine most rows asked for are in use and many lack pages, which
+    /// without this come back by the page faults of the computation.
+    pub in_use: bool,
 }
 
 impl MappedReading {
     /// Rows that lack pages in the file cache read into it before they are computed, the
     /// neighbours together, by `fcntl(F_RDADVISE)` on the thread that asks: on an Apple M6 the
     /// fastest way measured of bringing rows in from the disk, a thread as fast as four, and
-    /// within 2 % of doing nothing where every row is in the cache already.
+    /// within 2 % of doing nothing where every row is in the cache already. The rows in use
+    /// are looked up with those being taken into use ([`MappedReading::in_use`]).
     pub const fn read_ahead() -> MappedReading {
-        MappedReading { count: false, ahead: true, merged: true, threads: 0, with: MappedReadWith::Advise }
+        MappedReading {
+            count: false,
+            ahead: true,
+            merged: true,
+            threads: 0,
+            with: MappedReadWith::Advise,
+            in_use: true,
+        }
+    }
+
+    /// Whether the rows in use are looked up and read with the others.
+    pub(super) fn reads_in_use(&self) -> bool {
+        self.ahead && self.in_use
     }
 
     /// Whether rows are looked up in the file cache at all.
@@ -115,8 +136,8 @@ pub struct MappedReads {
     pub ahead: u64,
     pub ahead_bytes: u64,
     pub late: u64,
-    /// The rows taken into use that were not looked up, having been found in the file cache
-    /// or read into it within the second before
+    /// The rows asked for that were not looked up, having been found in the file cache or
+    /// read into it within the second before
     pub recent: u64,
     /// Of the rows asked for ahead, those that lacked pages and had them read; of those, the
     /// rows taken into use since, and the bytes that had been read for them. The rest of
@@ -126,6 +147,12 @@ pub struct MappedReads {
     pub ahead_read: u64,
     pub ahead_used: u64,
     pub ahead_used_bytes: u64,
+    /// The rows that were in use when they were asked for with others
+    /// ([`MappedReading::in_use`]), and those of them that lacked pages in the file cache.
+    /// They are among the rows of the counts above: looked up ([`MappedReads::checked`]) or
+    /// trusted ([`MappedReads::recent`]), and read where they lacked pages.
+    pub in_use: u64,
+    pub in_use_missing: u64,
 }
 
 /// Bytes of a file, from a page boundary on, mapped for questions about the file cache and
