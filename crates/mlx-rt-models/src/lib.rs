@@ -1,6 +1,8 @@
 //! Language models written against [`mlx_rt`], to depend on rather than copy: each architecture
 //! with its weights read from a checkpoint in MLX's format, its forward pass over the batcher's
 //! paged cache ([`mlx_rt::serve`]), and checks against mlx-lm and mlx-vlm in this crate's tests.
+//! One of them is an encoder, which the batcher does not run: texts and images in, vectors out.
+//! One hears: sound in, text out.
 //!
 //! The architectures, one cargo feature each, all on by default:
 //!
@@ -10,6 +12,13 @@
 //! - [`qwen4`] (feature `qwen4`, which turns `qwen35` on for its gated delta layers): Qwen4, the
 //!   text model, with its n-gram table read from the checkpoint's files by row, and its vision
 //!   tower.
+//! - [`embedding_gemma2`] (feature `embedding_gemma2`, which turns `gemma4` on for its vision
+//!   tower): EmbeddingGemma 2, the encoder of texts and images. Not a model of the registry
+//!   below, which answers its `model_type` with an error that says so.
+//!
+//! - [`qwen3_asr`] (feature `qwen3_asr`): Qwen3-ASR, speech to text: log-mel features, an audio
+//!   tower whose rows are a request's media, and a Qwen3 text decoder that the batcher runs. The
+//!   registry loads the decoder; [`qwen3_asr::open`] gives the tower with it.
 //!
 //! An engine that ships some of them compiles only those:
 //!
@@ -23,7 +32,8 @@
 //! `model_type` to a [`Loader`], a function that builds the model of a [`Checkpoint`]: what the
 //! batcher runs ([`AnyModel`]), the vision tower if there is one ([`Vision`]), and the adapters
 //! asked for in the [`LoadOptions`]. [`Registry::builtin`] has the architectures compiled in, by
-//! every `model_type` each reads ([`qwen35::MODEL_TYPES`], [`gemma4::MODEL_TYPES`], [`qwen4::MODEL_TYPES`]);
+//! every `model_type` each reads ([`qwen35::MODEL_TYPES`], [`gemma4::MODEL_TYPES`], [`qwen4::MODEL_TYPES`],
+//! [`qwen3_asr::MODEL_TYPES`]);
 //! [`Registry::load`] opens a checkpoint and calls the loader of its `model_type`. Loading
 //! happens on the thread that is to hold the model's arrays, the batcher's [`mlx_rt::Worker`].
 //!
@@ -65,6 +75,8 @@
 //! let loaded = registry.load("model-directory", &LoadOptions::default())?;
 //! # Ok::<(), mlx_rt::Error>(())
 //! ```
+#[cfg(feature = "embedding_gemma2")]
+pub mod embedding_gemma2;
 #[cfg(feature = "gemma4")]
 pub mod gemma4;
 #[cfg(any(feature = "gemma4", feature = "qwen4"))]
@@ -72,6 +84,8 @@ pub mod image;
 pub mod profile;
 #[cfg(feature = "qwen35")]
 pub mod qwen35;
+#[cfg(feature = "qwen3_asr")]
+pub mod qwen3_asr;
 #[cfg(feature = "qwen4")]
 pub mod qwen4;
 mod registry;

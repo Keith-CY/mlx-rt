@@ -5,8 +5,9 @@
 //!
 //! mlx-vlm reads a file with Pillow, turns it as its EXIF orientation says and converts it to RGB
 //! (an alpha channel is dropped, grey and palette colours expanded). The resize here is Pillow's
-//! (`libImaging/Resample.c`): separable, horizontal pass first, coefficients in fixed point with
-//! 22 fractional bits, so that its bytes are Pillow's bytes.
+//! (`libImaging/Resample.c` of Pillow 13.0.0): separable, the horizontal pass first unless the
+//! height shrinks by more than twice what the width does, coefficients in fixed point with 22
+//! fractional bits, so that its bytes are Pillow's bytes.
 //!
 //! PNG files decode to the same bytes as with Pillow. JPEG decoders differ in their rounding:
 //! a JPEG file's pixels can be a step or two away from Pillow's (libjpeg-turbo's).
@@ -196,55 +197,82 @@ fn clip8(sum: i32) -> u8 {
     (sum >> PRECISION_BITS).clamp(0, 255) as u8
 }
 
-/// The image resized with Pillow's bicubic filter (`Image.resize(size, Image.BICUBIC)`).
-pub fn resize(image: &Rgb, width: usize, height: usize) -> Rgb {
-    let horizontal = width != image.width;
-    let vertical = height != image.height;
-    let rows = coefficients(image.height, height);
-    // the horizontal pass, over the input rows the vertical pass reads
-    let (first, last) = match vertical {
-        true => (rows[0].0, rows[height - 1].0 + rows[height - 1].1.len()),
-        false => (0, image.height),
-    };
+/// The rows `first..last` of the image resampled along their length to `width` pixels.
+fn horizontal_pass(image: &Rgb, width: usize, first: usize, last: usize) -> Rgb {
     let half = 1i32 << (PRECISION_BITS - 1);
-    let (across, across_width) = match horizontal {
-        false => (image.data[first * image.width * 3..last * image.width * 3].to_vec(), image.width),
-        true => {
-            let columns = coefficients(image.width, width);
-            let mut out = Vec::with_capacity((last - first) * width * 3);
-            for y in first..last {
-                let row = &image.data[y * image.width * 3..(y + 1) * image.width * 3];
-                for (min, weights) in &columns {
-                    let mut sums = [half; 3];
-                    for (i, &k) in weights.iter().enumerate() {
-                        let pixel = &row[(min + i) * 3..(min + i) * 3 + 3];
-                        for c in 0..3 {
-                            sums[c] += pixel[c] as i32 * k;
-                        }
-                    }
-                    out.extend(sums.map(clip8));
-                }
-            }
-            (out, width)
-        }
-    };
-    if !vertical {
-        return Rgb { width: across_width, height: last - first, data: across };
-    }
-    let mut out = Vec::with_capacity(height * width * 3);
-    for (min, weights) in &rows {
-        for x in 0..across_width {
+    let columns = coefficients(image.width, width);
+    let mut out = Vec::with_capacity((last - first) * width * 3);
+    for y in first..last {
+        let row = &image.data[y * image.width * 3..(y + 1) * image.width * 3];
+        for (min, weights) in &columns {
             let mut sums = [half; 3];
             for (i, &k) in weights.iter().enumerate() {
-                let at = ((min - first + i) * across_width + x) * 3;
-                for c in 0..3 {
-                    sums[c] += across[at + c] as i32 * k;
+                let pixel = &row[(min + i) * 3..(min + i) * 3 + 3];
+                for (sum, &value) in sums.iter_mut().zip(pixel) {
+                    *sum += value as i32 * k;
                 }
             }
             out.extend(sums.map(clip8));
         }
     }
-    Rgb { width: across_width, height, data: out }
+    Rgb { width, height: last - first, data: out }
+}
+
+/// The image resampled along its columns by `rows`, the coefficients of each output row. The
+/// image's first row is row `first` of the one the coefficients count in.
+fn vertical_pass(image: &Rgb, rows: &[(usize, Vec<i32>)], first: usize) -> Rgb {
+    let half = 1i32 << (PRECISION_BITS - 1);
+    let mut out = Vec::with_capacity(rows.len() * image.width * 3);
+    for (min, weights) in rows {
+        for x in 0..image.width {
+            let mut sums = [half; 3];
+            for (i, &k) in weights.iter().enumerate() {
+                let at = ((min - first + i) * image.width + x) * 3;
+                for (sum, &value) in sums.iter_mut().zip(&image.data[at..at + 3]) {
+                    *sum += value as i32 * k;
+                }
+            }
+            out.extend(sums.map(clip8));
+        }
+    }
+    Rgb { width: image.width, height: rows.len(), data: out }
+}
+
+/// The image resized with Pillow's bicubic filter (`Image.resize(size, Image.BICUBIC)`), in two
+/// passes whose result between them is rounded to bytes, in Pillow's order: along the rows, then
+/// along the columns, but for an image whose height shrinks by more than twice what its width
+/// does, which Pillow resamples along the columns first.
+pub fn resize(image: &Rgb, width: usize, height: usize) -> Rgb {
+    let horizontal = width != image.width;
+    let vertical = height != image.height;
+    let rows = coefficients(image.height, height);
+    let shrinks = |from: usize, to: usize| from as i64 - to as i64;
+    let vertical_first =
+        shrinks(image.height, height) > 0 && shrinks(image.height, height) > 2 * shrinks(image.width, width);
+    if vertical_first {
+        let down = vertical_pass(image, &rows, 0);
+        return match horizontal {
+            true => horizontal_pass(&down, width, 0, height),
+            false => down,
+        };
+    }
+    // the horizontal pass, over the input rows the vertical pass reads
+    let (first, last) = match vertical {
+        true => (rows[0].0, rows[height - 1].0 + rows[height - 1].1.len()),
+        false => (0, image.height),
+    };
+    let across = match horizontal {
+        true => horizontal_pass(image, width, first, last),
+        false => Rgb {
+            width: image.width,
+            height: last - first,
+            data: image.data[first * image.width * 3..last * image.width * 3].to_vec(),
+        },
+    };
+    match vertical {
+        true => vertical_pass(&across, &rows, first),
+        false => across,
+    }
 }
 
 #[cfg(test)]

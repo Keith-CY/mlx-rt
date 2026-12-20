@@ -675,6 +675,8 @@ fn another_holder_gets_cached_blocks_back() {
     assert_eq!(before.reclaimed_blocks, 0, "{before:?}");
     assert!(after.reclaimed_blocks >= (before.cached - after.cached) as u64, "{after:?}");
     assert_eq!(after.reclaimed_bytes, after.reclaimed_blocks * BLOCK_BYTES as u64, "{after:?}");
+    // this model keeps no state: no snapshot went with them
+    assert_eq!(after.reclaimed_snapshots, 0, "{after:?}");
     // and it still serves, within what is left
     drop(other);
     run_together(&handle, &[(prompt(100, 1), 10)]);
@@ -745,6 +747,9 @@ fn critical_pressure_preempts_and_normal_lets_it_resume() {
 /// sequence took part in: its snapshots weigh in a budget as the blocks do.
 struct Wide;
 
+/// A snapshot of [`Wide`]: its one layer of state.
+const WIDE_SNAPSHOT_BYTES: u64 = BLOCK_BYTES as u64;
+
 impl BatchModel for Wide {
     fn layers(&self) -> Vec<LayerCache> {
         let mut layers = Summing { peaked: true }.layers();
@@ -799,11 +804,52 @@ fn a_prompt_goes_on_when_only_its_own_snapshots_are_in_the_way() {
     let got: Vec<u32> = got.into_iter().map(|t| t.unwrap()).collect();
     assert_eq!(got, expected(&tokens, 3, None));
     assert!(budget.held() <= budget.limit(), "{budget:?}");
+    // the snapshots that went are counted, though no block went with them
+    let stats = handle.stats();
+    assert!(stats.reclaimed_snapshots > 0, "{stats:?}");
+    assert_eq!(stats.reclaimed_blocks, 0, "{stats:?}");
+    assert_eq!(stats.reclaimed_bytes, stats.reclaimed_snapshots * WIDE_SNAPSHOT_BYTES, "{stats:?}");
     // and a request after it is served
     let short = prompt(9, 2);
     let (worker, handle, got) = answered(worker, handle, Request::new(short.clone(), 3));
     let got: Vec<u32> = got.into_iter().map(|t| t.unwrap()).collect();
     assert_eq!(got, expected(&short, 3, None));
+    drop(handle);
+    drop(worker);
+}
+
+#[test]
+fn another_holder_gets_cached_blocks_and_their_snapshots_back() {
+    let budget = MemoryBudget::new(64 * BLOCK_BYTES);
+    let worker = Worker::spawn("batcher").unwrap();
+    let model = worker.own(|| Ok(Wide)).unwrap();
+    let options = BatcherOptions { budget: Some(budget.clone()), snapshot_every: Some(1), ..small() };
+    let handle = Batcher::spawn(&worker, model, options).unwrap();
+    // 12 blocks, with a snapshot as large as a block at the end of each but the last, which the
+    // prompt's last token is in
+    let tokens = prompt(96, 1);
+    let (worker, handle, got) = answered(worker, handle, Request::new(tokens.clone(), 3));
+    let got: Vec<u32> = got.into_iter().map(|t| t.unwrap()).collect();
+    assert_eq!(got, expected(&tokens, 3, None));
+    let before = handle.stats();
+    assert!(before.cached >= 12 && before.snapshots >= 11, "{before:?}");
+    assert_eq!((before.reclaimed_blocks, before.reclaimed_snapshots, before.reclaimed_bytes), (0, 0, 0), "{before:?}");
+    // another part of the program wants all of the budget but 16 blocks' bytes, what the pools
+    // shrink to at the least: the snapshots have to go
+    let other = budget.account("other");
+    request_until_granted(&other, budget.limit() - 16 * BLOCK_BYTES, Level::Cached);
+    let after = handle.stats();
+    assert!(budget.held() <= budget.limit(), "{budget:?}");
+    // the blocks that went and the snapshots that went, each counted, and the bytes of both
+    assert!(after.reclaimed_blocks > 0, "{after:?}");
+    assert_eq!(after.reclaimed_snapshots, (before.snapshots - after.snapshots) as u64, "{after:?}");
+    assert!(after.reclaimed_snapshots > 0, "{after:?}");
+    assert_eq!(
+        after.reclaimed_bytes,
+        after.reclaimed_blocks * BLOCK_BYTES as u64 + after.reclaimed_snapshots * WIDE_SNAPSHOT_BYTES,
+        "{after:?}"
+    );
+    drop(other);
     drop(handle);
     drop(worker);
 }
@@ -1699,4 +1745,169 @@ fn a_batcher_that_stopped_says_why() {
         }
     }
     said(handle.submit(Request::new(prompt(5, 9), 4)).err().unwrap());
+}
+
+/// [`Running`] with a state as wide as four blocks of `small()`, every element the sum of the
+/// sequence's tokens so far: its snapshots weigh in the prefix cache's limit, and one kept at
+/// another position than its own gives other tokens.
+struct Tally;
+
+/// A snapshot of [`Tally`]
+const TALLY_BYTES: usize = 4 * BLOCK_BYTES;
+
+impl BatchModel for Tally {
+    fn layers(&self) -> Vec<LayerCache> {
+        let mut layers = Summing { peaked: true }.layers();
+        layers.push(LayerCache::State { shapes: vec![vec![TALLY_BYTES as i32 / 4]], dtype: Dtype::Float32 });
+        layers
+    }
+
+    fn fingerprint(&self) -> [u8; 16] {
+        [12; 16]
+    }
+
+    fn keeps_state_inside(&self) -> bool {
+        true
+    }
+
+    fn forward(&self, cx: &mut Cx<'_>, batch: &Batch, cache: &mut CacheView<'_>) -> Result<Array> {
+        Summing { peaked: true }.forward(cx, batch, cache)?;
+        let [state]: [Array; 1] = cache.state(1)?.try_into().unwrap();
+        let ids = batch.tokens()?.astype(Dtype::Float32)?;
+        let (mut sums, mut samples) = (Vec::new(), Vec::new());
+        for (i, span) in batch.spans().iter().enumerate() {
+            let row = state.range(0, i as i32..i as i32 + 1)?;
+            let start = span.start as i32;
+            let sum = |n: usize| -> Result<Array> {
+                ids.range(0, start..start + n as i32)?.sum(None, false)?.reshape(&[1, 1])
+            };
+            for &after in &span.keep {
+                cache.keep_state(1, i, after, vec![row.add(&sum(after)?)?])?;
+            }
+            sums.push(row.add(&sum(span.len)?)?);
+            if span.sample {
+                samples.push(i as i32);
+            }
+        }
+        let sums = concatenate(&sums.iter().collect::<Vec<_>>(), 0)?;
+        cache.set_state(1, vec![sums.clone()])?;
+        let next = sums.range(1, 0..1)?.take(&Array::from_i32(&samples, &[samples.len() as i32])?, 0)?;
+        let next = next.sub(&next.div(&Array::scalar(VOCABULARY as f32)?)?.floor()?.mul_scalar(VOCABULARY as f32)?)?;
+        let ids = Array::arange(0.0, VOCABULARY as f64, 1.0, Dtype::Float32)?.reshape(&[1, VOCABULARY])?;
+        ids.eq(&next)?.astype(Dtype::Float32)?.mul_scalar(30.0)
+    }
+}
+
+/// A batcher on [`Tally`] with pieces of up to 64 tokens and no snapshots but those asked for and
+/// at a prompt's last full block.
+fn tally(options: BatcherOptions) -> (Worker, BatchHandle) {
+    let worker = Worker::spawn("batcher").unwrap();
+    let model = worker.own(|| Ok(Tally)).unwrap();
+    let options = BatcherOptions { step: ChunkSize::Fixed(64), ..options };
+    let handle = Batcher::spawn(&worker, model, options).unwrap();
+    (worker, handle)
+}
+
+/// One token after `tokens`, with snapshots asked for at `snapshots`, one request at a time: the
+/// prompt tokens found in the cache. Comes back once the counters are those of the request's last
+/// step, which are published after its end is handed out.
+fn resumed_at(handle: &BatchHandle, tokens: &[u32], snapshots: Vec<u32>) -> usize {
+    let before = handle.stats().steps;
+    let request = Request { snapshots, ..Request::new(tokens.to_vec(), 1) };
+    let mut generation = handle.submit(request).unwrap();
+    let got: Vec<u32> = generation.by_ref().map(|t| t.unwrap()).collect();
+    assert_eq!(got, expected(tokens, 1, None), "{} tokens", tokens.len());
+    let start = Instant::now();
+    loop {
+        let stats = handle.stats();
+        if stats.steps > before && stats.running == 0 {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(10), "still running: {stats:?}");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    generation.cached().unwrap()
+}
+
+/// What is kept for later requests, in bytes: the cached blocks and the snapshots.
+fn kept(handle: &BatchHandle) -> usize {
+    let stats = handle.stats();
+    stats.cached * BLOCK_BYTES + stats.snapshot_bytes
+}
+
+#[test]
+fn a_conversation_under_a_full_prefix_cache_keeps_resuming_at_its_newest_turn() {
+    // a prefix cache of 8 snapshots' bytes, and a tool loop of 10 requests, each the one before
+    // and 16 tokens more (2 blocks), with a snapshot at the end of every turn's prompt: by the
+    // sixth the cache is full. The snapshots of the earlier turns go, not the newest turn's end
+    for exact in [true, false] {
+        let limit = 8 * TALLY_BYTES;
+        let options = BatcherOptions { cache_limit: Some(limit), snapshot_every: None, exact_resume: exact, ..small() };
+        let (worker, handle) = tally(options);
+        let all = prompt(16 * 10 + 1, 3);
+        for turn in 1..=10usize {
+            let tokens = &all[..16 * turn + 1];
+            // the ends of the turns before, where this request may resume
+            let points = (1..turn as u32).map(|before| 16 * before).collect();
+            let cached = resumed_at(&handle, tokens, points);
+            assert_eq!(cached, 16 * (turn - 1), "exact: {exact}, turn {turn}");
+            assert!(kept(&handle) <= limit, "exact: {exact}, turn {turn}: {:?}", handle.stats());
+        }
+        // 20 blocks and the 3 snapshots that fit beside them, those of the last turns
+        let stats = handle.stats();
+        assert_eq!((stats.cached, stats.snapshots), (20, 3), "exact: {exact}: {stats:?}");
+        drop(handle);
+        drop(worker);
+    }
+}
+
+#[test]
+fn a_snapshot_other_prompts_branch_off_at_is_not_given_up_for_a_later_one() {
+    // a head of 16 tokens that every prompt starts with, a snapshot at its end; a conversation
+    // that grows by 16 tokens a turn, and between its turns other prompts of 33 tokens that
+    // share the head alone. The head's snapshot is where they part from the conversation: it
+    // stays, the conversation still resumes at its newest turn, and what goes is the ends of the
+    // other prompts and the conversation's earlier turns
+    for exact in [true, false] {
+        let limit = 8 * TALLY_BYTES;
+        let options = BatcherOptions { cache_limit: Some(limit), snapshot_every: None, exact_resume: exact, ..small() };
+        let (worker, handle) = tally(options);
+        let head = prompt(16, 1);
+        let turns = [&head[..], &prompt(16 * 6 + 1, 2)[..]].concat();
+        assert_eq!(resumed_at(&handle, &turns[..33], vec![16]), 0, "exact: {exact}");
+        for turn in 2..=6usize {
+            let other = [&head[..], &prompt(17, 10 + turn as u32)[..]].concat();
+            assert_eq!(resumed_at(&handle, &other, vec![16]), 16, "exact: {exact}, beside turn {turn}");
+            assert!(kept(&handle) <= limit, "exact: {exact}, beside turn {turn}: {:?}", handle.stats());
+            let points = (1..=turn as u32).map(|before| 16 * before).collect();
+            let cached = resumed_at(&handle, &turns[..16 + 16 * turn + 1], points);
+            assert_eq!(cached, 16 * turn, "exact: {exact}, turn {turn}");
+            assert!(kept(&handle) <= limit, "exact: {exact}, turn {turn}: {:?}", handle.stats());
+        }
+        // and one more prompt on the head still resumes there
+        let other = [&head[..], &prompt(17, 30)[..]].concat();
+        assert_eq!(resumed_at(&handle, &other, vec![16]), 16, "exact: {exact}");
+        drop(handle);
+        drop(worker);
+    }
+}
+
+#[test]
+fn a_prompt_larger_than_the_prefix_cache_is_shortened_to_the_last_snapshot_that_fits() {
+    // 12 blocks with a snapshot every 4, each as large as 4 blocks: 24 blocks' bytes, under a
+    // limit of 14. The two earlier snapshots are not enough to keep the last block, so the prompt
+    // is shortened from its end as far as the eighth block, where the snapshot at the fourth is
+    // enough: 8 blocks and the snapshot at the eighth stay
+    let limit = 14 * BLOCK_BYTES;
+    let (worker, handle) = tally(BatcherOptions { cache_limit: Some(limit), snapshot_every: Some(4), ..small() });
+    let tokens = prompt(97, 5);
+    assert_eq!(resumed_at(&handle, &tokens, Vec::new()), 0);
+    let stats = handle.stats();
+    assert_eq!((stats.cached, stats.snapshots), (8, 1), "{stats:?}");
+    assert_eq!(resumed_at(&handle, &tokens, Vec::new()), 64);
+    // a prompt that leaves it before the eighth block finds no snapshot to resume from
+    let other = [&tokens[..40], &prompt(9, 6)[..]].concat();
+    assert_eq!(resumed_at(&handle, &other, Vec::new()), 0);
+    drop(handle);
+    drop(worker);
 }

@@ -13,7 +13,7 @@ people writing local inference engines on Apple silicon.
 | Runtime | C++ with some Objective-C++, next to MLX and using its internal classes | Scheduling of GPU work; Neural Engine jobs through Core ML; moving data between the two |
 | C interface | C | All of mlx-c, plus the runtime's functions. This is the stable surface every binding uses |
 | Binding | Rust (`mlx-rt-sys` raw, `mlx-rt` safe) | What engine authors write against |
-| Models | Rust (`mlx-rt-models`), beside the library rather than in it | Architectures written on the binding (Qwen3.5, Gemma 4), a cargo feature each, and a registry from a checkpoint's `model_type` to a loader, which a program extends with architectures of other crates |
+| Models | Rust (`mlx-rt-models`), beside the library rather than in it | Architectures written on the binding (Qwen3.5, Gemma 4), a cargo feature each, and a registry from a checkpoint's `model_type` to a loader, which a program extends with architectures of other crates. An encoder (EmbeddingGemma 2, [embedding-gemma2.md](embedding-gemma2.md)) is a module beside them that the registry does not load: it has no cache and generates nothing, and is called in a step on a worker. A model that hears (Qwen3-ASR, [qwen3-asr.md](qwen3-asr.md)) is its text decoder to the registry and the batcher; its audio tower is called in a step, and its rows are a request's media, as an image's are |
 | Chat | Rust (`mlx-rt-chat`), beside the library and independent of it | A checkpoint's tokenizer and chat template, chat requests to prompts, generated tokens to text |
 
 The runtime uses MLX's internal classes on purpose: the C API exposes streams, a memory limit and little
@@ -1570,7 +1570,14 @@ arguments, and writing files to memory and as `.npz`.
     finished sequence's blocks go to the list from its last block to its first, so that the
     least recently used end of a cached prefix goes first and the prefix is shortened, not cut
     off at its head. What the list and the snapshots keep can be bounded on its own
-    (`BatcherOptions::cache_limit`), the least recently used given back first.
+    (`BatcherOptions::cache_limit`), the least recently used given back first. One thing goes
+    before a cached block that ends at a snapshot: the snapshots at earlier blocks of the same
+    prompt, which that one stands in for (a request that agrees with the prompt as far as the
+    later snapshot resumes there), when they are enough to keep the block. A conversation that
+    grows turn by turn then gives up the snapshots of its earlier turns and keeps resuming at
+    its newest, where its newest snapshot used to go first. A snapshot that a request resumed
+    from while a later one was kept is where prompts part (the end of a system prompt several
+    conversations share): it is not given up this way.
   - **Memory accounting.** A `MemoryBudget` (`Send`, `Sync`) is shared by everything that holds
     memory on purpose: weights (counted once, from `held`), KV pools, state pools, the prefix
     cache. It has a limit and a low-water mark. A holder registers as a `Reclaim` with what it can
