@@ -674,28 +674,89 @@ impl Model {
         self.embed_with_features(tokens, &held, &features)
     }
 
+    /// The vectors of several sounds, float32 `[sounds, embedding_dim]`, each of length one:
+    /// each sound goes through the tower on its own, and the sounds' rows through the encoder
+    /// as one padded batch, as rows of text do in [`Model::embed_tokens`].
+    pub fn embed_sounds(&self, sounds: &[&Features]) -> Result<Array> {
+        let audio = self.audio.as_ref().ok_or_else(|| Error::new("the model has no audio tower"))?;
+        let (mut rows, mut features) = (Vec::with_capacity(sounds.len()), Vec::with_capacity(sounds.len()));
+        for sound in sounds {
+            let encoded = audio.encode(sound)?;
+            rows.push(self.audio_row(encoded.shape()[0] as usize)?);
+            features.push(encoded);
+        }
+        self.embed_rows_with_features(&rows, audio.config.audio_token, &features)
+    }
+
+    /// The vectors of several images, float32 `[images, embedding_dim]`, each of length one:
+    /// each image goes through the tower on its own, and the images' rows through the encoder
+    /// as one padded batch, as rows of text do in [`Model::embed_tokens`]. The images may be of
+    /// different sizes.
+    pub fn embed_images(&self, images: &[&Prepared]) -> Result<Array> {
+        let vision = self.vision.as_ref().ok_or_else(|| Error::new("the checkpoint has no vision tower"))?;
+        let (mut rows, mut features) = (Vec::with_capacity(images.len()), Vec::with_capacity(images.len()));
+        for image in images {
+            let pixels = Array::from_f32(&image.pixels, &[3, image.height as i32, image.width as i32])?;
+            let encoded = vision.encode(&pixels)?;
+            if encoded.shape()[0] as usize != image.soft_tokens {
+                return Err(Error::new("an image whose soft tokens are not what its size gives"));
+            }
+            rows.push(self.image_row(image.soft_tokens)?);
+            features.push(encoded);
+        }
+        self.embed_rows_with_features(&rows, vision.config.image_token, &features)
+    }
+
     /// The vector of one row in which the positions `held` take, in order, the rows of
     /// `features` (`[rows, hidden]` each), float32 `[embedding_dim]`.
     fn embed_with_features(&self, tokens: &[u32], held: &[bool], features: &[Array]) -> Result<Array> {
+        self.embed_held(&[tokens], &[held], features)?.reshape(&[self.config.embedding_dim])
+    }
+
+    /// The vectors of rows in which the tokens `placeholder` take, in order, the rows of
+    /// `features`, float32 `[rows, embedding_dim]`.
+    fn embed_rows_with_features(&self, rows: &[Vec<u32>], placeholder: u32, features: &[Array]) -> Result<Array> {
+        let held: Vec<Vec<bool>> =
+            rows.iter().map(|row| row.iter().map(|&token| token == placeholder).collect()).collect();
+        let rows: Vec<&[u32]> = rows.iter().map(Vec::as_slice).collect();
+        self.embed_held(&rows, &held.iter().map(Vec::as_slice).collect::<Vec<_>>(), features)
+    }
+
+    /// The vectors of rows, padded to the longest, in which the positions `held` take, in the
+    /// order of the rows, the rows of `features` (`[rows, hidden]` each): float32
+    /// `[rows, embedding_dim]`.
+    fn embed_held(&self, rows: &[&[u32]], held: &[&[bool]], features: &[Array]) -> Result<Array> {
+        if rows.is_empty() {
+            return Err(Error::new("no rows to embed"));
+        }
         let features = concatenate(&features.iter().collect::<Vec<_>>(), 0)?.astype(self.dtype)?;
         // as mlx-vlm: the padding token's embedding under each placeholder, then the tower's
         // embeddings, unscaled, in their place
-        let text: Vec<u32> =
-            tokens.iter().zip(held).map(|(&token, &held)| if held { self.config.pad_token } else { token }).collect();
-        let (embeddings, lengths) = self.token_embeddings(&[&text])?;
-        let mut seen = 0i32;
-        let from: Vec<i32> = held
+        let text: Vec<Vec<u32>> = rows
             .iter()
-            .map(|&held| {
-                seen += held as i32;
-                (seen - 1).max(0)
+            .zip(held)
+            .map(|(row, held)| {
+                row.iter().zip(*held).map(|(&token, &held)| if held { self.config.pad_token } else { token }).collect()
             })
             .collect();
-        let length = tokens.len() as i32;
-        let aligned = features.take(&Array::from_i32(&from, &[length])?, 0)?.expand_dims(0)?;
-        let held = Array::from_slice(held, &[1, length, 1])?;
-        let embeddings = where_(&held, &aligned, &embeddings)?;
-        self.pooled(&self.states(&embeddings, &lengths, None)?, &lengths)?.reshape(&[self.config.embedding_dim])
+        let (embeddings, lengths) = self.token_embeddings(&text.iter().map(Vec::as_slice).collect::<Vec<_>>())?;
+        let longest = lengths.iter().copied().max().unwrap_or(0);
+        let mut seen = 0i32;
+        let mut from = vec![0i32; rows.len() * longest];
+        let mut taken = vec![false; rows.len() * longest];
+        for (row, held) in held.iter().enumerate() {
+            for (place, &held) in held.iter().enumerate() {
+                seen += held as i32;
+                from[row * longest + place] = (seen - 1).max(0);
+                taken[row * longest + place] = held;
+            }
+        }
+        let (count, longest) = (rows.len() as i32, longest as i32);
+        let from = Array::from_i32(&from, &[count * longest])?;
+        let aligned = features.take(&from, 0)?.reshape(&[count, longest, self.config.hidden_size])?;
+        let taken = Array::from_slice(&taken, &[count, longest, 1])?;
+        let embeddings = where_(&taken, &aligned, &embeddings)?;
+        self.pooled(&self.states(&embeddings, &lengths, None)?, &lengths)
     }
 
     /// How to prepare an image of at most `soft_tokens` soft tokens for [`Model::embed_image`],

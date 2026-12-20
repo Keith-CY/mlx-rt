@@ -168,14 +168,11 @@ struct Filter {
 /// `mel_filter_bank` with no `norm` and the `htk` scale).
 fn mel_filters(options: &FeatureOptions) -> Vec<Filter> {
     let bins = options.fft_length / 2 + 1;
-    let centers: Vec<f64> = linspace(
-        hertz_to_mel(options.min_frequency),
-        hertz_to_mel(options.max_frequency),
-        options.mel_bins + 2,
-    )
-    .into_iter()
-    .map(mel_to_hertz)
-    .collect();
+    let centers: Vec<f64> =
+        linspace(hertz_to_mel(options.min_frequency), hertz_to_mel(options.max_frequency), options.mel_bins + 2)
+            .into_iter()
+            .map(mel_to_hertz)
+            .collect();
     let frequencies = linspace(0.0, (options.sampling_rate / 2) as f64, bins);
     (0..options.mel_bins)
         .map(|mel| {
@@ -354,7 +351,8 @@ mod tests {
         // the loudest filter of a frame in the middle holds 1,000 Hz
         let frame = &features.values[20 * 128..21 * 128];
         let loudest = (0..128).max_by(|&a, &b| frame[a].total_cmp(&frame[b])).unwrap();
-        let centers: Vec<f64> = linspace(hertz_to_mel(0.0), hertz_to_mel(8000.0), 130).into_iter().map(mel_to_hertz).collect();
+        let centers: Vec<f64> =
+            linspace(hertz_to_mel(0.0), hertz_to_mel(8000.0), 130).into_iter().map(mel_to_hertz).collect();
         assert!(centers[loudest] < 1000.0 && 1000.0 < centers[loudest + 2], "filter {loudest}");
         // silence is the logarithm of the floor
         let silence = extractor.log_mel(&[0.0; 4000]).unwrap();
@@ -368,7 +366,8 @@ mod tests {
         assert!(extractor.log_mel(&[f32::NAN; 400]).is_err());
         assert!(FeatureOptions::from_json(r#"{"dither": 0.1}"#).is_err());
         assert!(FeatureOptions::from_json(r#"{"per_bin_mean": [0.0]}"#).is_err());
-        let read = FeatureOptions::from_json(r#"{"feature_extractor": {"feature_size": 64, "frame_length": 400}}"#).unwrap();
+        let read =
+            FeatureOptions::from_json(r#"{"feature_extractor": {"feature_size": 64, "frame_length": 400}}"#).unwrap();
         assert_eq!((read.mel_bins, read.frame_length, read.fft_length), (64, 400, 512));
     }
 }

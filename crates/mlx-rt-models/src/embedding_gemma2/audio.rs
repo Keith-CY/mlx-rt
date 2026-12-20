@@ -31,7 +31,9 @@
 //! in the reference: the projection of the distances' encoding, and the scale of each feature
 //! of the queries; both are float32 from there on.
 use mlx_rt::fast::{layer_norm, rms_norm};
-use mlx_rt::{concatenate, conv1d, conv2d, einsum, nn, where_, Array, Dtype, Error, Linear, Parameters, Params, Result};
+use mlx_rt::{
+    concatenate, conv1d, conv2d, einsum, nn, where_, Array, Dtype, Error, Linear, Parameters, Params, Result,
+};
 use serde_json::Value;
 
 use super::features::Features;
@@ -352,14 +354,12 @@ impl Attention {
         let dtype = per_dim_scale.dtype().ok_or_else(|| Error::new("per_dim_scale has no element type"))?;
         // the reference scales the queries by `head_dim^-0.5 / ln 2` times the softplus of the
         // learned scale, and the keys by `ln(1 + e) / ln 2`
-        let query_scale = nn::softplus(&per_dim_scale)?
-            .mul_scalar(((head_dim as f64).powf(-0.5) / std::f64::consts::LN_2) as f32)?;
+        let query_scale =
+            nn::softplus(&per_dim_scale)?.mul_scalar(((head_dim as f64).powf(-0.5) / std::f64::consts::LN_2) as f32)?;
         // the projection of the distances' encoding, in the weights' type, then float32
         let keys = relative_k_proj.forward(&chunks.distances.astype(dtype)?)?;
-        let distance_keys = keys
-            .reshape(&[config.span(), heads, head_dim])?
-            .astype(Dtype::Float32)?
-            .transpose_axes(&[1, 2, 0])?;
+        let distance_keys =
+            keys.reshape(&[config.span(), heads, head_dim])?.astype(Dtype::Float32)?.transpose_axes(&[1, 2, 0])?;
         mlx_rt::eval_all(&[&query_scale, &distance_keys])?;
         Ok(Attention {
             q_proj: ClippedLinear::load(&params.sub("q_proj"), config.clipped)?,
@@ -465,8 +465,7 @@ impl LightConvolution {
         let started = self.start.forward(&rms_norm(x, Some(&self.pre_norm), config.norm_eps)?)?;
         let halves = started.split(2, -1)?;
         let gated = halves[0].mul(&halves[1].sigmoid()?)?;
-        let convolved =
-            conv1d(&padded_rows(&gated, config.kernel - 1, 0)?, &self.kernel, 1, 0, 1, config.hidden_size)?;
+        let convolved = conv1d(&padded_rows(&gated, config.kernel - 1, 0)?, &self.kernel, 1, 0, 1, config.hidden_size)?;
         let normed = rms_norm(&held(&convolved, config.clipping)?, Some(&self.norm), config.norm_eps)?;
         self.end.forward(&nn::silu(&normed)?)?.add(x)
     }

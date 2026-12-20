@@ -1,14 +1,15 @@
 # EmbeddingGemma 2 in mlx-rt-models: design and measurements
 
-The encoder of texts and images of `google/embeddinggemma-2` (`model_type` `embedding_gemma2`) in
-`mlx-rt-models`, feature `embedding_gemma2`: what is computed, how it is called, what was
-measured against the reference, and what is left. The measurements are from an Apple M3 Ultra
-256 GB with the library built from source for macOS 26.2, on the GPU, with the checkpoint as
-published (bfloat16, 0.82 GiB of text and vision weights).
+The encoder of texts, images and sounds of `google/embeddinggemma-2` (`model_type`
+`embedding_gemma2`) in `mlx-rt-models`, feature `embedding_gemma2`: what is computed, how it is
+called, what was measured against the reference, and what is left. The measurements are from an
+Apple M3 Ultra 256 GB with the library built from source for macOS 26.2, on the GPU, with the
+checkpoint as published (bfloat16, 0.82 GiB of text and vision weights).
 
-What is computed follows mlx-vlm 0.8.3 (`mlx_vlm/models/embedding_gemma2`), run with mlx 0.33.0,
-the release of the MLX this library vendors. `crates/mlx-rt-models/tools/embedding_gemma2`
-has the two scripts that wrote what the tests compare against.
+What is computed follows mlx-vlm 0.8.3 (`mlx_vlm/models/embedding_gemma2`, and for sounds
+`mlx_vlm/models/gemma4/audio.py` and `audio_feature_extractor.py`), run with mlx 0.33.0, the
+release of the MLX this library vendors. `crates/mlx-rt-models/tools/embedding_gemma2` has the
+scripts that wrote what the tests compare against. Sounds are section 8.
 
 ## 1. The model
 
@@ -19,7 +20,7 @@ has the two scripts that wrote what the tests compare against.
 | Per-layer input | the embeddings the first layer reads, times `512^-0.5`, through one projection to 24 parts of 512, each normalized; a layer adds its part to its stream after the MLP, through a gated block |
 | Tail | final norm, projection to 768, the mean over the positions that are not padding, division by the vector's length |
 | Image | Gemma 4's vision tower (16 layers of width 768) and its projection; the image's soft tokens stand in the row `first, begin-image, soft tokens, end-image, last` |
-| Audio | the checkpoint has an audio tower; it is not written here and its weights are not read |
+| Sound | the checkpoint's audio tower (12 conformer blocks of width 1,024 over log-mel features) and its projection; the sound's soft tokens, one for every 40 ms, stand in the row `first, begin-audio, soft tokens, end-audio, last`. Built only when asked for (section 8) |
 
 The head sizes of a layer come from the configuration's `per_layer_config`, the per-layer width
 from `hidden_size_per_layer_input`. The last layer sees the whole row whatever its type says, as
@@ -38,7 +39,12 @@ let vectors = cx.with(&model, |model| model.embed_tokens(&[&first[..], &second[.
   on the right and the padding is masked: no token sees it and it is not in the mean.
 - `Model::embed_image(&Prepared)`: one image prepared by `gemma4::image::prepare` with
   `Model::image_options(budget)`, the budget one of 70, 140, 280, 560, 1,120 soft tokens.
-  `Model::embed_with_images` takes a row that has text around images.
+  `Model::embed_with_images` takes a row that has text around images. `Model::embed_images`
+  takes several images, of any sizes: each goes through the tower on its own, and their rows
+  through the encoder as one padded batch, so a row of its result is the image alone as a row
+  of a batch of texts is the text alone (below, "A batch").
+- `Model::embed_audio(&Features)`, `Model::embed_with_audio` and `Model::embed_sounds`: the same
+  three for sounds, on a model opened with its audio tower (section 8).
 - `Model::layer_outputs` gives the embeddings and every layer's output for one row, for
   comparing with a reference.
 
@@ -57,6 +63,7 @@ Tokenizing is the caller's, as for the other models.
 | Rotary encoding | frequencies and angles (positions times frequencies) in float32; cosines and sines rounded to the weights' type |
 | Mean over positions, length of the vector, the vectors | float32 |
 | Vision tower | as in Gemma 4: the weights' type |
+| Audio tower | float32, with the weights' values; its embeddings are rounded to the weights' type where they enter the row (section 8) |
 
 ## 4. What had to be found out
 
@@ -161,8 +168,102 @@ rows of 32; 87 and 298 at 128 tokens; 39 and 73 at 512; 10.0 and 11.8 at 2,048.
 
 ## 7. Not done
 
-- Audio, and video frames.
-- Several images in one call of the tower: each image is a call.
+- Video frames.
+- Several images, or several sounds, in one call of a tower: each is a call of its tower
+  (`embed_images` and `embed_sounds` batch the encoder after it).
+- Reading sound files and resampling: the caller gives 16 kHz samples of one channel.
 - Quantized conversions and checkpoints whose names carry a `model.` prefix: only the published
   checkpoint's names and bfloat16 or float32 weights were run.
 - Tokenizing and the prompts the model card prefixes to queries and documents: the caller's.
+
+## 8. Sounds
+
+```rust
+use mlx_rt_models::embedding_gemma2::features::Extractor;
+use mlx_rt_models::embedding_gemma2::{Model, Towers};
+
+let model = worker.own(|| Model::open_with("model-directory", Towers::ALL))?;
+// on any thread: 16 kHz, one channel, samples in -1 to 1
+let extractor = Extractor::new(&worker.run_with(&model, |model| model.feature_options())?)?;
+let features = extractor.log_mel(&samples)?;
+// [768], float32, of length one
+let vector = cx.with(&model, |model| model.embed_audio(&features))?;
+```
+
+**What is built.** `Model::open` is as it was: the vision tower, and the audio tower's weights
+left in the files. `Model::open_with(path, Towers { vision, audio })` chooses; a tower that is
+not built costs no memory. The text encoder with the audio tower alone is 1.15 GB of MLX's
+memory as published.
+
+**Features** (`embedding_gemma2::features`, on the host). Frames of 320 samples every 160, the
+first centred on the sound's first sample, under a periodic Hann window; the sizes of the 257
+frequencies of a transform of 512; 128 triangular filters on the HTK mel scale from 0 to
+8,000 Hz; the natural logarithm of each filter's sum plus 0.001. A sound of `n` samples has
+`(n - 161) / 160 + 1` frames (rounded down) and a quarter of that, rounded up twice, soft
+tokens: 25 a second. What is past 480,000 samples (30 seconds) is not read, as in the
+reference's extractor; `Extractor::soft_tokens(samples)` says how many placeholders a row
+needs. The reference pads a sound to a multiple of 128 samples and masks the frames that reach
+into the padding; a frame that is valid reads none of it, so only those are computed here.
+
+**The tower** (`embedding_gemma2::audio`). Two 3 by 3 convolutions of stride 2, each with a norm
+over its channels and a ReLU, leave a quarter of the frames; a projection takes them to width
+1,024. Each of the 12 blocks: a feed-forward part, attention, a convolution of each feature over
+the row and the 4 before it, a second feed-forward part, a norm. The attention looks back only:
+the rows are cut into chunks of 12, and a row attends to itself and the 11 rows before it,
+by the products of queries and keys plus the products of the queries and a projection of the
+sinusoidal encoding of each distance, squashed by `tanh` to 50. Every linear layer holds its
+input and output within bounds the checkpoint stores. A projection to 1,536, a norm without
+weights and a projection to 512 give the rows that take the placeholders' places.
+
+One sound is run at a time, every frame valid. In the reference itself, two sounds of different
+lengths in one padded batch against each alone differ by 2.9e-5 at most (cosine 0.9999998 at
+least) as published and 1.3e-5 in float32: padding changes nothing but rounding.
+
+**Element types.** The features are float32, and with float32 features MLX computes the whole
+tower in float32, whatever type the weights are stored in. Two things are computed in the
+weights' type, in the reference and here: the projection of the distances' encoding, and the
+scale of each feature of the queries. They matter: the reference's embeddings from the weights
+as published are up to 0.60 from those from the weights cast to float32 (elements of 1.08 on
+average; a row's cosine 0.9939 at least) for a sound of 30 seconds, and the vectors 0.0025
+(cosine 0.99975 at least).
+
+**Against the reference.** Six made-up sounds (tones that glide, pulses, noise) of 0.25, 1, 3.3
+(not a multiple of 128 samples), 11, 30 and 34 seconds (cut to 30), which are 6 to 750 soft
+tokens, and a row with text around two of them; one run of each, by
+`tests/embedding_gemma2/real_audio.rs`, which holds them to the bars in its comments.
+
+| | float32 weights | as published (bfloat16) |
+|---|---|---|
+| Features made here against the reference's extractor (logarithms, from -6.9 to about 4) | 6.2e-5 at most | the same features |
+| The tower's embeddings, from the reference's features | identical, bit for bit | identical, bit for bit |
+| Vectors, from the reference's features: largest difference, smallest cosine | 3.0e-7, 1.0 | 0.0027, 0.99993 (the 0.25 s sound identical) |
+| Vectors, from the samples | 4.5e-7, 1.0 | 0.0041, 0.99991 |
+| Text around two sounds | 9.7e-8, 1.0 | 0.00076, 0.99998 |
+
+The features differ in their last bits because the transform here is computed in double
+precision and rounded, where the reference's is single precision. As published the vectors are
+apart by what the text encoder's bfloat16 rounding makes of a difference in its input (section
+4, the rotary frequencies), which is the size of the reference's own bfloat16 vectors from its
+float32 ones.
+
+`tests/embedding_gemma2/tiny_audio.rs` runs in CI without a checkpoint: a text encoder of three
+layers and a tower of two blocks whose bounds cut, written and run on the CPU by the reference
+(`tools/embedding_gemma2/tiny_audio_reference.py`), in float32 and bfloat16, for four sounds of
+400 to 16,128 samples. Measured against it on the GPU: features within 5.2e-6; the tower's
+embeddings within 2.6e-6 of their mean size; vectors within 5.7e-7 in float32 and 0.00081
+(cosine 0.9999986) in bfloat16.
+
+**Speed.** As published, the best of three calls after one; the features are one host thread.
+
+| Sound | Soft tokens | Features | A call (tower and encoder) |
+|---|---|---|---|
+| 0.25 s | 6 | 0.2 ms | 16 ms |
+| 1 s | 25 | 1.0 ms | 21 ms |
+| 3.3 s | 83 | 3.4 ms | 29 ms |
+| 11 s | 275 | 11 ms | 44 ms |
+| 30 s | 750 | 33 ms | 86 ms |
+
+**Not the reference's.** The checkpoint's `processor_config.json` names an `audio_seq_length` of
+280 soft tokens (11.2 seconds); the reference's processor does not cut a sound there, and
+neither does this: a sound gives as many soft tokens as its frames do, up to the 750 of 30
+seconds. A caller that wants a shorter limit cuts the samples.
