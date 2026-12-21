@@ -14,11 +14,19 @@ categories = ["text-processing"]
 # stay in the repository
 include = ["/Cargo.toml", "/README.md", "/LICENSE-APACHE", "/LICENSE-MIT", "/src/**"]
 
-# nothing here needs Apple's platform or mlx-rt: docs.rs builds it for its default target, Linux
+# without the `batcher` feature nothing here needs Apple's platform or mlx-rt; the documentation
+# has the feature's module too, so docs.rs builds it for the target mlx-rt has
 [package.metadata.docs.rs]
+targets = ["aarch64-apple-darwin"]
 all-features = true
 
+[features]
+# `held`: the logits hook that holds the requests of mlx-rt's batcher to their `response_format`.
+# The only part of the crate that depends on mlx-rt (and so on MLX)
+batcher = ["dep:mlx-rt"]
+
 [dependencies]
+mlx-rt = { path = "../mlx-rt", version = "0.3.0", default-features = false, optional = true }
 serde_json = "1"
 # the request's objects with their keys in the order given, for the chat template
 serde = "1"

@@ -508,7 +508,7 @@ fn a_response_format_holds_the_answer_to_json() {
         assert!(answer["error"]["message"].as_str().unwrap().contains(word), "{answer}");
     }
     // the tokens proposed to a held request change nothing of its answer: the proposer's, and
-    // the hook's own once two answers agreed on what stands between their values. The same
+    // the hook's own once an answer wrote what stands between its values. The same
     // requests, of a server that proposes nothing to a held request
     let unproposed = start(&["--format-proposals", "off"]);
     let asked = [
