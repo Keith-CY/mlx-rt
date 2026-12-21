@@ -87,10 +87,7 @@ fn gaps_overlaps_and_short_files_are_refused() {
 #[test]
 fn broken_headers_are_refused() {
     let dir = Scratch::new("broken");
-    assert_eq!(
-        fault(&dir.write("long.safetensors", TWO, 16, b"", Some(1 << 40))),
-        LayoutFault::HeaderLength(1 << 40)
-    );
+    assert_eq!(fault(&dir.write("long.safetensors", TWO, 16, b"", Some(1 << 40))), LayoutFault::HeaderLength(1 << 40));
     assert_eq!(fault(&dir.write("notjson.safetensors", "not json", 0, b"", None)), LayoutFault::NotJson);
     assert_eq!(fault(&dir.write("list.safetensors", "[]", 0, b"", None)), LayoutFault::NotJson);
     let offsets = [
