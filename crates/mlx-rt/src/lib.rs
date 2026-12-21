@@ -117,6 +117,7 @@ mod gate;
 mod io;
 mod kernel;
 mod layers;
+mod layout;
 pub mod linalg;
 pub mod lora;
 mod mapped;
@@ -153,6 +154,9 @@ pub use io::{
     save_safetensors_bytes, version, weights_fingerprint,
 };
 pub use layers::{Embedding, Linear};
+pub use layout::{
+    safetensors_dir_bytes, safetensors_dir_layout, safetensors_layout, LayoutError, LayoutFault, SafetensorsEntry,
+};
 pub use mapped::{
     MappedBringing, MappedPool, MappedReadWith, MappedReading, MappedReads, MappedRows, MappedSlots, MappedUse,
     MappedWatch, Placed,

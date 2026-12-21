@@ -25,6 +25,8 @@
 //! - [`Speculation`]: tokens proposed for a decoding sequence by a [`Proposer`] (looked up in
 //!   the sequence itself, [`PromptLookup`], or made by a smaller model), read
 //!   with its last token in one step and accepted as far as they are the tokens the model picks.
+//! - [`FrequencyPenalty`]: a penalty on a token for each time it stands among the last tokens of
+//!   its sequence, as a [`LogitsHook`] or a part of one.
 //! - [`BatchHandle::score`]: the log probabilities of given tokens after a prompt
 //!   ([`ScoreRequest`]), without generating: the texts that may follow one prompt are read in the
 //!   steps of the other requests, each from the prompt's end.
@@ -37,6 +39,7 @@ mod disk;
 mod media;
 mod name;
 mod paged;
+mod penalty;
 mod sample;
 mod selected;
 mod speculate;
@@ -58,6 +61,7 @@ pub use paged::{
     paged_attention, paged_attention_kv, supports as paged_supports, supports_packed as paged_supports_packed,
     supports_packed_bits as paged_supports_packed_bits, PagedKv, PagedOptions,
 };
+pub use penalty::FrequencyPenalty;
 pub use sample::Sampling;
 pub use selected::{
     layout as selected_group_layout, matrices_available as selected_matrices_available,
