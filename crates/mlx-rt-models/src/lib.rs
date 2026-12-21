@@ -20,6 +20,9 @@
 //!   tower whose rows are a request's media, and a Qwen3 text decoder that the batcher runs. The
 //!   registry loads the decoder; [`qwen3_asr::open`] gives the tower with it.
 //!
+//! [`wav`], with every feature set: a WAV file's bytes to samples of one channel at the rate an
+//! audio model hears at, which is what their feature extractors take.
+//!
 //! An engine that ships some of them compiles only those:
 //!
 //! ```toml
@@ -91,6 +94,7 @@ pub mod qwen3_asr;
 #[cfg(feature = "qwen4")]
 pub mod qwen4;
 mod registry;
+pub mod wav;
 
 pub use registry::{
     AnyModel, Checkpoint, ImageEncoder, ImageReader, ImageTokens, LoadOptions, Loaded, Loader, NamedAdapter,
