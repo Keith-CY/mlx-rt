@@ -43,7 +43,7 @@ use std::time::Instant;
 use mlx_rt::serve::{BatchHandle, Generation, HookRow, LogitsHook, Request};
 use mlx_rt::{stack, where_, Array, Result};
 
-use crate::compact::{is_blank, JsonText as Text, ANY, NONE, SPACE};
+use crate::compact::{is_blank, JsonText as Text, ANY, SPACE};
 use crate::json::{Grammar, State, Vocabulary};
 
 /// The most states a mask is kept for, over all formats (a boolean per token of the vocabulary
