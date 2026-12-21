@@ -14,7 +14,8 @@ categories = ["text-processing"]
 # stay in the repository
 include = ["/Cargo.toml", "/README.md", "/LICENSE-APACHE", "/LICENSE-MIT", "/src/**"]
 
-# nothing here needs Apple's platform or mlx-rt: docs.rs builds it for its default target, Linux
+# without the `batcher` feature nothing here needs Apple's platform or mlx-rt; the documentation
+# has the feature's module too, so docs.rs builds it for the target mlx-rt has
 [package.metadata.docs.rs]
 targets = ["aarch64-apple-darwin"]
 all-features = true

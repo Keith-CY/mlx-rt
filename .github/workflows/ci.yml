@@ -533,7 +533,7 @@ jobs:
       # Each package on its own, the others taken from their packages too (not from crates.io,
       # where this version is not yet), for the target docs.rs builds it for: the first of its
       # `[package.metadata.docs.rs] targets`, docs.rs's default (Linux) for a package that names
-      # none (mlx-rt-chat, which is not tied to Apple's platform)
+      # none
       - name: Documentation from the packages, as docs.rs builds it
         env:
           DOCS_RS: "1"
