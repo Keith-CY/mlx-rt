@@ -1718,6 +1718,40 @@ arguments, and writing files to memory and as `.npz`.
   are run by the engine, as tasks of their own on the same worker or on the Neural Engine
   (milestones 6 and 7), and their outputs enter a request as `Media`.
 
+  A request can also ask what the model gives tokens it is handed, without generating
+  (`BatchHandle::score`): a prompt and the token sequences that may follow it, answered with the
+  log probability of every one of those tokens given the prompt and the tokens before it.
+
+  ```rust
+  impl BatchHandle {
+      pub fn score(&self, r: ScoreRequest) -> Result<Scores>;  // Send; wait() for the values; drop to cancel
+  }
+  pub struct ScoreRequest {
+      pub prompt: Vec<u32>, pub continuations: Vec<Vec<u32>>,
+      pub priority: Priority, pub cache_salt: Option<[u8; 16]>, pub media: Vec<Media>,
+      pub adapter: Option<AdapterRef>, pub snapshots: Vec<u32>,
+  }
+  ```
+
+  The prompt is read once, as a generating request reads it (found in the prefix cache as far as
+  it is there, its full blocks kept for later requests). The row after its last token gives the
+  first token of every continuation, so continuations of one token cost no pass of their own. A
+  longer continuation is read as one piece with a row of scores per token, where a generating
+  request would take a step per token; the first of them goes on in the prompt's sequence, and
+  each other one in a sequence of its own that starts from the prompt's end: it shares the
+  prompt's full blocks, gets a copy of the partial last block, and for layers with a state per
+  sequence a copy of the state after the prompt's last token. Nothing of the prompt is read
+  again. The continuations' blocks are not named: nothing after the prompt is kept in the prefix
+  cache. The sequences of a scoring request are scheduled, preempted and counted against
+  `max_sequences` like any other, in the same steps as requests that generate; a `LogitsHook`
+  is not asked about them. The values are the scores as the model computes them (before any
+  hook or sampling setting), cast to float32, each less the logarithm of the summed exponentials
+  of its row.
+
+  They are what a generating request forced along the same tokens would see, to the rounding of
+  the scores: a piece of several tokens and a step of one token round a model's products in
+  other orders, as two batches of other sizes do. They are not promised to be the same bits.
+
 - Promised, in the documentation of `Batcher`: a sequence's tokens are those it would get alone
   with the same sampling and seed, up to the rounding of products whose kernel depends on the
   number of rows (milestone 5 described when); joins, leaves, preemption and prefix hits do not

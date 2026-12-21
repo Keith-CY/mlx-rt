@@ -5903,6 +5903,87 @@ end of its run), `run.sh`, `future.py`, and `summarize.py`, which prints the tab
 `bench.py`, `prefix_share.py` and `siliconbench.py` now record the server's reads and writes of the
 disk (`ri_diskio_bytesread`, `ri_diskio_byteswritten`, `ri_logical_writes`), the disk tier's
 counters around every workload, and the time from SIGTERM to the process's end.
+## Scoring given tokens against forcing them through a hook
+
+`BatchHandle::score` gives the log probabilities of token sequences that may follow a prompt.
+Before it, a program got them with one generating request per candidate and a `LogitsHook` that
+leaves each request only its candidate's next token and records that token's log probability: a
+step per token, and the prompt's last tokens read once per candidate.
+`examples/qwen35/src/bin/score_bench.rs` runs both on the batcher, with the candidates submitted
+together, and a scoring request per candidate as well:
+
+```text
+cargo run --release -p qwen35 --bin score_bench -- <model directory>
+```
+
+Qwen3.5-0.8B (4-bit, bfloat16), Apple M3 Ultra 256 GB, at the batcher's defaults; milliseconds from
+the first submission to the last result, the median of 5 rounds after two untimed, each round with
+a prompt and candidates of its own (token ids spread over the vocabulary). "Read before": the same
+prompt was read once before, so that its full blocks (of 32 tokens) are in the prefix cache. One
+run of the program: a rough look, not a measurement with a spread.
+
+| prompt | read before | candidates | tokens each | hook, a request each | one scoring request | a scoring request each | hook against scoring | same bits | largest difference |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 16 | no | 4 | 1 | 12.1 | 7.2 | 11.9 | 1.7 × | 0 of 20 | 0.0826 |
+| 16 | no | 4 | 4 | 26.1 | 17.6 | 14.4 | 1.5 × | 0 of 80 | 0.1275 |
+| 16 | no | 4 | 16 | 89.8 | 30.0 | 21.4 | 3.0 × | 0 of 320 | 0.1017 |
+| 16 | no | 16 | 1 | 33.0 | 11.0 | 41.6 | 3.0 × | 0 of 80 | 0.0887 |
+| 16 | no | 16 | 4 | 60.8 | 30.0 | 45.9 | 2.0 × | 0 of 320 | 0.1517 |
+| 16 | no | 16 | 16 | 162.6 | 67.5 | 77.0 | 2.4 × | 0 of 1280 | 0.1353 |
+| 16 | yes | 4 | 1 | 14.0 | 7.8 | 13.2 | 1.8 × | 0 of 20 | 0.0564 |
+| 16 | yes | 4 | 4 | 29.5 | 20.0 | 14.9 | 1.5 × | 0 of 80 | 0.1575 |
+| 16 | yes | 4 | 16 | 94.7 | 29.7 | 20.3 | 3.2 × | 0 of 320 | 0.1091 |
+| 16 | yes | 16 | 1 | 43.2 | 8.5 | 41.5 | 5.1 × | 0 of 80 | 0.0973 |
+| 16 | yes | 16 | 4 | 65.7 | 29.6 | 44.4 | 2.2 × | 0 of 320 | 0.1655 |
+| 16 | yes | 16 | 16 | 168.4 | 67.9 | 84.8 | 2.5 × | 0 of 1280 | 0.1326 |
+| 256 | no | 4 | 1 | 97.7 | 40.2 | 101.9 | 2.4 × | 0 of 20 | 0.0564 |
+| 256 | no | 4 | 4 | 130.5 | 45.2 | 118.9 | 2.9 × | 0 of 80 | 0.1092 |
+| 256 | no | 4 | 16 | 195.2 | 50.0 | 123.5 | 3.9 × | 0 of 320 | 0.1131 |
+| 256 | no | 16 | 1 | 365.4 | 48.6 | 375.6 | 7.5 × | 0 of 80 | 0.0716 |
+| 256 | no | 16 | 4 | 410.4 | 55.0 | 397.2 | 7.5 × | 0 of 320 | 0.1182 |
+| 256 | no | 16 | 16 | 516.5 | 84.4 | 403.1 | 6.1 × | 0 of 1280 | 0.1273 |
+| 256 | yes | 4 | 1 | 22.5 | 14.0 | 18.9 | 1.6 × | 0 of 20 | 0.0552 |
+| 256 | yes | 4 | 4 | 43.9 | 29.6 | 22.4 | 1.5 × | 0 of 80 | 0.0619 |
+| 256 | yes | 4 | 16 | 105.5 | 33.7 | 25.9 | 3.1 × | 0 of 320 | 0.1020 |
+| 256 | yes | 16 | 1 | 53.8 | 14.0 | 72.4 | 3.8 × | 0 of 80 | 0.0757 |
+| 256 | yes | 16 | 4 | 83.7 | 38.4 | 71.7 | 2.2 × | 0 of 320 | 0.0843 |
+| 256 | yes | 16 | 16 | 192.8 | 77.7 | 96.9 | 2.5 × | 0 of 1280 | 0.1120 |
+
+One scoring request took 1.5 to 7.5 times less than the hook way in every row. Most where the
+prompt is new and the candidates many (the prompt's end is read once and not per candidate) and
+where the candidates are long (a piece per candidate and not a step per token). A scoring request
+per candidate reads the end of the prompt per candidate as the hook way does, and is level with
+it for candidates of one token; with few candidates of several tokens it was faster than one
+request (14 against 18 ms for 4 candidates of 4 tokens after 16), which spends a step on the
+prompt's end before the candidates start from it.
+
+No value was the same bits both ways, and the largest difference was 0.17: the weights are
+bfloat16, where a score of this size moves in steps of 0.06, and a candidate's tokens read as one
+piece are rounded otherwise than the same tokens read a step each. mlx-lm's own values for this
+checkpoint move by 0.08 between reading a text in one pass and through a cache
+(`crates/mlx-rt-models/tools/score_reference.py`). With the same layout of the step, a candidate
+that starts from a copy of the prompt's last block and state gave the bits of one that read the
+prompt itself (every value of 24 settings, at the cache's level, before the batcher had the
+feature).
+
+Against mlx-lm's log probabilities of the same tokens from one pass over prompt and continuation
+without a cache (mlx 0.32.5, mlx-lm 0.32.2; `crates/mlx-rt-models/tests/score.rs`, two prompts of 5
+and 232 tokens with 4 and 5 continuations of 1 to 9 tokens, 58 values compared twice, in one
+request and in a request each):
+
+| checkpoint | largest value | off by at most | mlx-lm in other pieces |
+|---|---:|---:|---:|
+| Qwen3.5-0.8B 4-bit | 7.2 | 0.10 | 0.08 |
+| Qwen3.5-9B 4-bit | 8.1 | 0.17 | 0.05 |
+| Gemma 4 26B A4B 8-bit | 20.1 | 4.2 | 2.3 |
+
+The last column is how far mlx-lm's own values move when it reads the prompt through a cache and
+the continuation from a copy of it. For this Gemma 4 checkpoint that is 2.3, and the comparison
+says little: values computed in the same layout as the reference's agree to 1e-6 (the
+continuations of one token in one request), and the others differ as mlx-lm's own do. The small
+models in float32 hold the computation itself: within 1.4e-6 of mlx-lm for Qwen3.5 and 1.5e-5 for
+Gemma 4.
+
 ## Open questions
 
 - The size of a lone step by machine: the M3 Ultra reads fastest in pieces of 2048 tokens, the M6

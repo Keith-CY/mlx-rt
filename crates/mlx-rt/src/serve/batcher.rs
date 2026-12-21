@@ -1,6 +1,7 @@
 //! Continuous batching: one task on a model's worker that runs a step of every running sequence
 //! at each of its steps.
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
@@ -273,6 +274,41 @@ impl Request {
     }
 }
 
+/// What [`BatchHandle::score`] takes: a prompt and texts that may follow it, each to be given the
+/// log probability of every one of its tokens. Made with [`ScoreRequest::new`] and its fields
+/// set after: fields may be added.
+#[non_exhaustive]
+pub struct ScoreRequest {
+    /// The prompt, at least one token
+    pub prompt: Vec<u32>,
+    /// The texts scored after the prompt, each of at least one token
+    pub continuations: Vec<Vec<u32>>,
+    pub priority: Priority,
+    /// As [`Request::cache_salt`]
+    pub cache_salt: Option<[u8; 16]>,
+    /// As [`Request::media`]: media of the prompt
+    pub media: Vec<Media>,
+    /// As [`Request::adapter`]
+    pub adapter: Option<AdapterRef>,
+    /// As [`Request::snapshots`]: positions of the prompt
+    pub snapshots: Vec<u32>,
+}
+
+impl ScoreRequest {
+    /// At [`Priority::Normal`], no salt, no media, no adapter, no snapshots of its own.
+    pub fn new(prompt: Vec<u32>, continuations: Vec<Vec<u32>>) -> ScoreRequest {
+        ScoreRequest {
+            prompt,
+            continuations,
+            priority: Priority::Normal,
+            cache_salt: None,
+            media: Vec::new(),
+            adapter: None,
+            snapshots: Vec::new(),
+        }
+    }
+}
+
 /// One row of the logits handed to a [`LogitsHook`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HookRow {
@@ -298,7 +334,8 @@ pub struct HookRow {
 /// token it follows. The request gets the tokens it would get were none proposed.
 ///
 /// The rows of a request the hook does not want are handed to it too, those of its proposed
-/// tokens included.
+/// tokens included. Not those of a request that scores given tokens ([`BatchHandle::score`]),
+/// which picks none: the hook is asked nothing about such a request and is not told of its end.
 pub trait LogitsHook: Send + 'static {
     /// `logits` is `[rows, vocabulary]`, a row per entry of `rows`; the result has that shape.
     fn logits(&mut self, rows: &[HookRow], logits: Array) -> Result<Array>;
@@ -709,10 +746,18 @@ pub enum Finish {
 }
 
 enum Event {
-    Admitted { cached: usize },
+    Admitted {
+        cached: usize,
+    },
     Token(u32),
     End(Finish),
     Failed(Error),
+    /// Log probabilities of the tokens of continuation `continuation` from its `first`th on
+    Scored {
+        continuation: usize,
+        first: usize,
+        values: Vec<f32>,
+    },
 }
 
 /// The tokens of one request as they come. An iterator of token ids; dropping it cancels the
@@ -821,6 +866,8 @@ impl Generation {
                 None
             }
             Some(Event::Token(token)) => Some(Some(Ok(token))),
+            // of scoring requests only
+            Some(Event::Scored { .. }) => None,
             Some(Event::End(finish)) => {
                 self.finish = Some(finish);
                 self.done = true;
@@ -861,6 +908,109 @@ impl Iterator for Generation {
 }
 
 impl Drop for Generation {
+    fn drop(&mut self) {
+        if !self.done {
+            self.cancel.store(true, Ordering::SeqCst);
+            self.inbox.wake();
+        }
+    }
+}
+
+/// The log probabilities of the tokens of a scoring request's continuations, once they are
+/// computed ([`BatchHandle::score`]). Dropping it cancels the request.
+pub struct Scores {
+    id: u64,
+    events: Receiver<Event>,
+    cancel: Arc<AtomicBool>,
+    inbox: Arc<Inbox>,
+    cached: Option<usize>,
+    /// A value per token of each continuation, whether it has come, and how many are still to
+    values: Vec<Vec<f32>>,
+    known: Vec<Vec<bool>>,
+    missing: usize,
+    done: bool,
+}
+
+impl Scores {
+    /// A number for the request, unique in its batcher among those of [`Generation::id`] too.
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    /// How many tokens of the prompt were found in the cache, once the request has been admitted.
+    pub fn cached(&self) -> Option<usize> {
+        self.cached
+    }
+
+    /// What cancels the request from another thread than the one that waits for it: the wait
+    /// then ends with an error.
+    pub fn canceller(&self) -> Canceller {
+        Canceller { cancel: self.cancel.clone(), inbox: Arc::downgrade(&self.inbox) }
+    }
+
+    /// Waits for the request: for each continuation, in the order they were given, the log
+    /// probability of each of its tokens. An error is the request's: a step that failed, no room
+    /// for it, a cancellation, a batcher that stopped.
+    pub fn wait(mut self) -> Result<Vec<Vec<f32>>> {
+        loop {
+            if let Some(values) = self.wait_within(Duration::from_secs(3600))? {
+                return Ok(values);
+            }
+        }
+    }
+
+    /// [`Scores::wait`] for no longer than `within`: `None` when the request is not done in that
+    /// time, and it goes on. Once it has given the values or an error, an error.
+    pub fn wait_within(&mut self, within: Duration) -> Result<Option<Vec<Vec<f32>>>> {
+        if self.done {
+            return Err(Error::new("the scores were given already"));
+        }
+        let start = Instant::now();
+        while self.missing > 0 {
+            let error = match self.events.recv_timeout(within.saturating_sub(start.elapsed())) {
+                Ok(Event::Admitted { cached }) => {
+                    self.cached = Some(cached);
+                    continue;
+                }
+                Ok(Event::Scored { continuation, first, values }) => {
+                    let range = first..first + values.len();
+                    let places = self.values.get_mut(continuation).and_then(|all| all.get_mut(range.clone()));
+                    let known = self.known.get_mut(continuation).and_then(|all| all.get_mut(range));
+                    match (places, known) {
+                        (Some(places), Some(known)) => {
+                            // a sequence put back in the waiting line reads its tokens again
+                            places.copy_from_slice(&values);
+                            self.missing -= known.iter().filter(|known| !**known).count();
+                            known.fill(true);
+                            continue;
+                        }
+                        _ => Error::new("scores for tokens the request does not have"),
+                    }
+                }
+                Ok(Event::Failed(error)) => error,
+                Ok(Event::Token(_) | Event::End(_)) => continue,
+                Err(RecvTimeoutError::Timeout) => return Ok(None),
+                Err(RecvTimeoutError::Disconnected) if self.cancel.load(Ordering::SeqCst) => {
+                    Error::cancelled("the scoring request was cancelled")
+                }
+                // the batcher's task has ended, and what it ended with follows at once
+                Err(RecvTimeoutError::Disconnected) => {
+                    let error = self.inbox.stopped(Duration::from_secs(1));
+                    error.unwrap_or_else(|| Error::new("the batcher ended before the request did"))
+                }
+            };
+            // what is still running of the request is let go of
+            self.done = true;
+            self.cancel.store(true, Ordering::SeqCst);
+            self.inbox.wake();
+            return Err(error);
+        }
+        self.done = true;
+        Ok(Some(std::mem::take(&mut self.values)))
+    }
+}
+
+impl Drop for Scores {
     fn drop(&mut self) {
         if !self.done {
             self.cancel.store(true, Ordering::SeqCst);
@@ -915,9 +1065,15 @@ impl Drop for Closes {
 struct Incoming {
     id: u64,
     submitted: Instant,
-    request: Request,
+    work: Work,
     events: Sender<Event>,
     cancel: Arc<AtomicBool>,
+}
+
+/// What a request asks for.
+enum Work {
+    Generate(Request),
+    Score(ScoreRequest),
 }
 
 impl Inbox {
@@ -1071,6 +1227,73 @@ impl BatchHandle {
         if request.tokens.is_empty() || request.max_tokens == 0 {
             return Err(Error::new("a request of no tokens, or for no tokens"));
         }
+        let (id, received, cancel) = self.queue(Work::Generate(request))?;
+        Ok(Generation {
+            id,
+            events: received,
+            cancel,
+            inbox: self.inbox.clone(),
+            cached: None,
+            finish: None,
+            done: false,
+        })
+    }
+
+    /// Queues a request that generates nothing: the model reads the prompt and each of the
+    /// continuations after it, and the request gets the log probability of every token of every
+    /// continuation, given the prompt and the continuation's tokens before it: the logarithm of
+    /// the softmax over the vocabulary of the model's scores at the position before the token,
+    /// computed in float32 (`score[token] - logsumexp(scores)`).
+    ///
+    /// The prompt is read once, as a request's prompt is, in pieces of the batcher's size, with
+    /// what the prefix cache has of it found and its blocks kept by name for later requests,
+    /// scoring or generating (and the snapshots of [`ScoreRequest::snapshots`]). Its last
+    /// token's scores serve every continuation's first token. A continuation of several tokens is
+    /// read after it, all but its last token, in one pass with a row of scores per token where
+    /// the step has room for it: one continuation in the pass that reads the end of the prompt,
+    /// each of the others as a sequence of its own that starts from a copy of the state at the
+    /// end of the prompt and of the prompt's last block, without the prompt being read again.
+    /// Those sequences count among the batcher's running ones ([`BatcherOptions::max_sequences`])
+    /// and wait for a place like requests do. What a continuation writes to the cache is not
+    /// kept for later requests.
+    ///
+    /// Promised: the values are those of the model's scores for the tokens as given, up to what
+    /// the batcher promises of a sequence's scores (see [`Batcher`]): the same whatever runs
+    /// beside the request, up to the rounding of the pieces the text is read in. They are not
+    /// the bits a request that generates the same tokens one at a time would see: a token read
+    /// in a piece with those before it is rounded as a prompt's is, not as a decoding step's.
+    /// The logits hook is not asked ([`LogitsHook`]). [`Scores::cached`] says how many of the
+    /// prompt's tokens were found in the cache.
+    ///
+    /// An error for a prompt of no tokens, no continuation, or a continuation of no tokens, and
+    /// once the batcher has stopped, as [`BatchHandle::submit`].
+    pub fn score(&self, request: ScoreRequest) -> Result<Scores> {
+        if request.prompt.is_empty() || request.continuations.is_empty() {
+            return Err(Error::new("a scoring request of no prompt tokens, or with nothing to score"));
+        }
+        if request.continuations.iter().any(Vec::is_empty) {
+            return Err(Error::new("a continuation of no tokens"));
+        }
+        let values: Vec<Vec<f32>> = request.continuations.iter().map(|c| vec![0.0; c.len()]).collect();
+        let known: Vec<Vec<bool>> = values.iter().map(|v| vec![false; v.len()]).collect();
+        let missing = values.iter().map(Vec::len).sum();
+        let (id, received, cancel) = self.queue(Work::Score(request))?;
+        Ok(Scores {
+            id,
+            events: received,
+            cancel,
+            inbox: self.inbox.clone(),
+            cached: None,
+            values,
+            known,
+            missing,
+            done: false,
+        })
+    }
+
+    /// Hands a request to the batcher's task: its number, where its events come, and its
+    /// cancel flag.
+    fn queue(&self, work: Work) -> Result<(u64, Receiver<Event>, Arc<AtomicBool>)> {
         let id = self.inbox.next_id.fetch_add(1, Ordering::Relaxed);
         let (events, received) = channel();
         let cancel = Arc::new(AtomicBool::new(false));
@@ -1081,18 +1304,10 @@ impl BatchHandle {
                 let error = self.inbox.stopped(Duration::from_secs(1));
                 return Err(error.unwrap_or_else(|| Error::new("the batcher has ended")));
             }
-            state.incoming.push(Incoming { id, submitted: Instant::now(), request, events, cancel: cancel.clone() });
+            state.incoming.push(Incoming { id, submitted: Instant::now(), work, events, cancel: cancel.clone() });
         }
         self.inbox.wake();
-        Ok(Generation {
-            id,
-            events: received,
-            cancel,
-            inbox: self.inbox.clone(),
-            cached: None,
-            finish: None,
-            done: false,
-        })
+        Ok((id, received, cancel))
     }
 
     /// The batcher's counters as of its last step.
@@ -1196,10 +1411,13 @@ struct Sequence {
     stop: Vec<Vec<u32>>,
     sampling: Sampling,
     salt: Option<[u8; 16]>,
-    media: Vec<Media>,
+    media: Arc<Vec<Media>>,
     /// The media with places ([`Media::places`]), in the order of the prompt
     placements: Vec<Placement>,
     adapter: Option<AdapterRef>,
+    /// What it scores, for a sequence of a scoring request ([`BatchHandle::score`]): it picks
+    /// no token
+    score: Option<Score>,
     events: Sender<Event>,
     cancel: Arc<AtomicBool>,
     /// Its blocks, position `p` in block `table[p / block_size]`
@@ -1246,9 +1464,104 @@ struct Sequence {
     held: Option<u32>,
 }
 
+/// What a sequence of a scoring request scores: its tokens are the request's prompt and all but
+/// the last token of one of its continuations.
+struct Score {
+    /// The length of the prompt
+    prompt: usize,
+    /// The first position whose scores are read: every position from it on has a row of logits
+    from: usize,
+    /// For each of those positions, the tokens scored there: the continuation each is of, its
+    /// index in it, and the token. The prompt's last position has the first token of every
+    /// continuation; a later one the token that follows it in the sequence's own.
+    targets: Vec<Vec<(usize, usize, u32)>>,
+    /// The continuations of several tokens still to be read from the end of the prompt, each by
+    /// a sequence of its own, once this one has read the prompt: their index, and their tokens
+    branches: Vec<(usize, Vec<u32>)>,
+    /// For a sequence that starts at the end of the prompt: what it starts from
+    fork: Option<Rc<Fork>>,
+}
+
+/// The end of a scoring request's prompt, as the sequence that read it left it: what the
+/// sequences of the request's other continuations start from.
+struct Fork {
+    /// The length of the prompt
+    at: usize,
+    /// The names of the prompt's full blocks
+    names: Vec<BlockName>,
+    /// The prompt's last block, when it is not full: what [`PagedCache::read_blocks`] gave
+    partial: Option<Vec<Array>>,
+    /// The state after the prompt's last token, for a model with state
+    state: Vec<Array>,
+}
+
 impl Sequence {
+    /// A sequence as it waits to be admitted for the first time.
+    fn new(id: u64, tokens: Vec<u32>, events: Sender<Event>, cancel: Arc<AtomicBool>, submitted: Instant) -> Sequence {
+        Sequence {
+            id,
+            priority: Priority::Normal,
+            tokens,
+            generated: 0,
+            max_tokens: 0,
+            stop: Vec::new(),
+            sampling: Sampling::greedy(),
+            salt: None,
+            media: Arc::new(Vec::new()),
+            placements: Vec::new(),
+            adapter: None,
+            score: None,
+            events,
+            cancel,
+            table: Vec::new(),
+            names: Vec::new(),
+            cached: 0,
+            slot: None,
+            fresh: false,
+            admitted: false,
+            snapshot_at: None,
+            keep_at: Vec::new(),
+            read: false,
+            passed_over: 0,
+            tried_disk: false,
+            submitted,
+            generated_snapshot: None,
+            speculate: 0,
+            snapshots: Vec::new(),
+            proposal: Vec::new(),
+            own: 0,
+            hooked: false,
+            checks: false,
+            held: None,
+            record: Record::default(),
+        }
+    }
+
+    /// Whether it reads its last token to pick the next: never a sequence that scores, which
+    /// reads every piece as a piece of a prompt.
     fn decoding(&self) -> bool {
-        self.tokens.len() - self.cached == 1
+        self.score.is_none() && self.tokens.len() - self.cached == 1
+    }
+
+    /// How many of its first tokens are a prompt whose blocks later requests may find by name
+    /// and whose state is kept at its snapshot points: all it has, or of a sequence that scores
+    /// the request's prompt.
+    fn prompt_end(&self) -> usize {
+        self.score.as_ref().map_or(self.tokens.len(), |score| score.prompt)
+    }
+
+    /// For a sequence that scores, where the piece it reads next must end at the latest: the
+    /// end of the prompt, while other sequences are to start from the state there.
+    fn fork_at(&self) -> Option<usize> {
+        let score = self.score.as_ref()?;
+        (!score.branches.is_empty() && self.cached < score.prompt).then_some(score.prompt)
+    }
+
+    /// How many of the last tokens of a piece of positions `range` have a row of logits to
+    /// score, for a sequence that scores.
+    fn scored_rows(&self, range: &std::ops::Range<usize>) -> Option<usize> {
+        let score = self.score.as_ref()?;
+        Some(range.end.saturating_sub(range.start.max(score.from)))
     }
 
     /// Whether tokens may be proposed for it: not for a request the logits hook wants, unless
@@ -1888,11 +2201,7 @@ fn staying(batch: &Batch, tokens: &Array, proposals: &[&[u32]]) -> Result<Array>
     let mut first: Vec<i32> = Vec::new();
     let (mut starts, mut ends, mut every, mut lengths) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for (i, span) in spans.iter().enumerate() {
-        let rows = match (span.sample, span.every) {
-            (false, _) => 0,
-            (true, false) => 1,
-            (true, true) => span.len,
-        };
+        let rows = batch.span_rows(i);
         let start = expected.len() as i32;
         let proposed = proposals.get(i).copied().unwrap_or(&[]);
         for row in 0..rows {
@@ -1925,6 +2234,108 @@ fn staying(batch: &Batch, tokens: &Array, proposals: &[&[u32]]) -> Result<Array>
     let every: Vec<i32> = every.iter().map(|&e| e as i32).collect();
     let every = Array::from_i32(&every, &[count])?.ne(&Array::scalar(0i32)?)?;
     where_(&every, &accepted.add(&Array::scalar(1i32)?)?, &Array::from_i32(&lengths, &[count])?)
+}
+
+/// One token scored at a row of a step's logits: the running sequence it is of, the place of the
+/// row among the scored rows and of the token among those scored at that row, the continuation
+/// the token is of, and its index in it.
+#[derive(Clone)]
+struct Scored {
+    sequence: usize,
+    row: usize,
+    place: usize,
+    continuation: usize,
+    index: usize,
+}
+
+/// The rows of a step's logits that scoring sequences score, apart from those tokens are picked
+/// from.
+struct Apart {
+    /// The rows tokens are picked from, and those that are scored, among all the rows
+    picking: Vec<i32>,
+    scoring: Vec<i32>,
+    /// The tokens scored, by scored row: as many places per row as the row of the most has,
+    /// token 0 where a row has fewer
+    given: Vec<i32>,
+    places: usize,
+    scored: Vec<Scored>,
+    /// For each scored row, the token known to follow it in its sequence
+    known: Vec<u32>,
+}
+
+impl Apart {
+    /// For the batch of `group`, when a sequence of it scores at this step.
+    fn of(group: &[Piece], running: &[Sequence], batch: &Batch) -> Option<Apart> {
+        let mut apart = Apart {
+            picking: Vec::new(),
+            scoring: Vec::new(),
+            given: Vec::new(),
+            places: 0,
+            scored: Vec::new(),
+            known: Vec::new(),
+        };
+        let mut row = 0;
+        let mut targets: Vec<&[(usize, usize, u32)]> = Vec::new();
+        for (span, piece) in group.iter().enumerate() {
+            let s = &running[piece.sequence];
+            let rows = batch.span_rows(span);
+            match &s.score {
+                Some(score) => {
+                    let end = s.cached + piece.tokens;
+                    for position in end - rows..end {
+                        let at = &score.targets[position - score.from];
+                        for (place, &(continuation, index, _)) in at.iter().enumerate() {
+                            let row = apart.scoring.len();
+                            apart.scored.push(Scored { sequence: piece.sequence, row, place, continuation, index });
+                        }
+                        // the token after it in the sequence; after the last, the one it scores
+                        apart.known.push(s.tokens.get(position + 1).copied().unwrap_or(at[0].2));
+                        apart.scoring.push((row + position + rows - end) as i32);
+                        apart.places = apart.places.max(at.len());
+                        targets.push(at);
+                    }
+                }
+                None => apart.picking.extend((row..row + rows).map(|row| row as i32)),
+            }
+            row += rows;
+        }
+        if apart.scoring.is_empty() {
+            return None;
+        }
+        for at in targets {
+            apart.given.extend((0..apart.places).map(|place| at.get(place).map_or(0, |target| target.2 as i32)));
+        }
+        Some(apart)
+    }
+
+    /// `logits`, a row per row of the batch, as the rows tokens are picked from, and the log
+    /// probabilities of the tokens scored, float32 `[scored rows, places]`: the token's score
+    /// less the logarithm of the summed exponentials of its row's, in float32.
+    fn split(&self, logits: &Array) -> Result<(Array, Array)> {
+        let index = |rows: &[i32]| Array::from_i32(rows, &[rows.len() as i32]);
+        let scored = match self.picking.is_empty() {
+            true => logits.clone(),
+            false => logits.take(&index(&self.scoring)?, 0)?,
+        };
+        let scored = scored.astype(Dtype::Float32)?;
+        let given = Array::from_i32(&self.given, &[self.scoring.len() as i32, self.places as i32])?;
+        let values = scored.take_along_axis(&given, 1)?.sub(&scored.logsumexp(Some(-1), true)?)?;
+        Ok((logits.take(&index(&self.picking)?, 0)?, values))
+    }
+
+    /// A token for every row of the batch: `picked` at the rows tokens are picked from, in
+    /// their order, and at a scored row the token known to follow it. Uint32 `[rows]`.
+    fn with_known(&self, picked: &Array) -> Result<Array> {
+        let known: Vec<i32> = self.known.iter().map(|&token| token as i32).collect();
+        let known = Array::from_i32(&known, &[known.len() as i32])?.astype(Dtype::Uint32)?;
+        // where each row of the batch is in `picked` followed by `known`
+        let mut from = vec![0; self.picking.len() + self.scoring.len()];
+        for (at, &row) in self.picking.iter().chain(&self.scoring).enumerate() {
+            from[row as usize] = at as i32;
+        }
+        let from = Array::from_i32(&from, &[from.len() as i32])?;
+        concatenate(&[&picked.astype(Dtype::Uint32)?, &known], 0)?.take(&from, 0)
+    }
 }
 
 /// One sequence's part of a step.
@@ -2481,19 +2892,60 @@ impl Engine {
             let mut state = inbox.lock();
             (std::mem::take(&mut state.incoming), state.handles)
         };
-        for Incoming { id, submitted, request, events, cancel } in incoming {
-            let Request {
-                tokens,
-                max_tokens,
-                stop,
-                sampling,
-                priority,
-                cache_salt,
-                media,
-                adapter,
-                speculate,
-                snapshots,
-            } = request;
+        for Incoming { id, submitted, work, events, cancel } in incoming {
+            let mut sequence = Sequence::new(id, Vec::new(), events, cancel, submitted);
+            let media = match work {
+                Work::Generate(request) => {
+                    let Request {
+                        tokens,
+                        max_tokens,
+                        stop,
+                        sampling,
+                        priority,
+                        cache_salt,
+                        media,
+                        adapter,
+                        speculate,
+                        snapshots,
+                    } = request;
+                    sequence.tokens = tokens;
+                    sequence.max_tokens = max_tokens;
+                    sequence.stop = stop;
+                    sequence.sampling = sampling;
+                    sequence.priority = priority;
+                    sequence.salt = cache_salt;
+                    sequence.adapter = adapter;
+                    sequence.speculate = speculate;
+                    sequence.snapshots = snapshots;
+                    media
+                }
+                Work::Score(request) => {
+                    let ScoreRequest { prompt, continuations, priority, cache_salt, media, adapter, snapshots } =
+                        request;
+                    // the sequence that reads the prompt goes on with the first continuation of
+                    // several tokens; the others of several tokens start from the prompt's end
+                    let own = continuations.iter().position(|c| c.len() > 1);
+                    let mut targets = vec![continuations.iter().enumerate().map(|(k, c)| (k, 0, c[0])).collect()];
+                    let mut branches = Vec::new();
+                    sequence.tokens = prompt;
+                    let length = sequence.tokens.len();
+                    for (k, continuation) in continuations.into_iter().enumerate() {
+                        if Some(k) == own {
+                            targets.extend((1..continuation.len()).map(|i| vec![(k, i, continuation[i])]));
+                            sequence.tokens.extend(&continuation[..continuation.len() - 1]);
+                        } else if continuation.len() > 1 {
+                            branches.push((k, continuation));
+                        }
+                    }
+                    sequence.score = Some(Score { prompt: length, from: length - 1, targets, branches, fork: None });
+                    sequence.priority = priority;
+                    sequence.salt = cache_salt;
+                    sequence.adapter = adapter;
+                    sequence.snapshots = snapshots;
+                    media
+                }
+            };
+            let tokens = &sequence.tokens[..sequence.prompt_end()];
             let bad_media = media.iter().any(|m| {
                 m.start as usize + m.len as usize > tokens.len()
                     || m.places.as_ref().is_some_and(|places| places.offsets.len() != m.len as usize)
@@ -2510,44 +2962,10 @@ impl Engine {
                 })
                 .collect();
             placements.sort_by_key(|run| run.start);
-            let sequence = Sequence {
-                id,
-                priority,
-                tokens,
-                generated: 0,
-                max_tokens,
-                stop,
-                sampling,
-                salt: cache_salt,
-                media,
-                placements,
-                adapter,
-                events,
-                cancel,
-                table: Vec::new(),
-                names: Vec::new(),
-                cached: 0,
-                slot: None,
-                fresh: false,
-                admitted: false,
-                snapshot_at: None,
-                keep_at: Vec::new(),
-                read: false,
-                passed_over: 0,
-                tried_disk: false,
-                submitted,
-                generated_snapshot: None,
-                speculate,
-                snapshots,
-                proposal: Vec::new(),
-                own: 0,
-                hooked: false,
-                checks: false,
-                held: None,
-                record: Record::default(),
-            };
+            sequence.placements = placements;
+            sequence.media = Arc::new(media);
             if bad_media {
-                self.tell_ended(sequence.id);
+                self.tell_ended(&sequence);
                 sequence.send(Event::Failed(Error::new(
                     "media beyond the end of the prompt, or with places for another number of tokens",
                 )));
@@ -2564,7 +2982,7 @@ impl Engine {
             if self.running[i].cancel.load(Ordering::SeqCst) {
                 let sequence = self.running.remove(i);
                 let sequence = self.let_go(sequence);
-                self.tell_ended(sequence.id);
+                self.tell_ended(&sequence);
             } else {
                 i += 1;
             }
@@ -2573,7 +2991,7 @@ impl Engine {
         while i < self.waiting.len() {
             if self.waiting[i].cancel.load(Ordering::SeqCst) {
                 let sequence = self.waiting.remove(i);
-                self.tell_ended(sequence.id);
+                self.tell_ended(&sequence);
             } else {
                 i += 1;
             }
@@ -2586,7 +3004,7 @@ impl Engine {
                 for &block in loading.table.iter().rev() {
                     self.cache.release(block);
                 }
-                self.tell_ended(loading.sequence.id);
+                self.tell_ended(&loading.sequence);
             } else {
                 i += 1;
             }
@@ -2594,9 +3012,10 @@ impl Engine {
     }
 
     /// Tells the logits hook, if there is one, that a request is gone ([`LogitsHook::ended`]).
-    fn tell_ended(&mut self, id: u64) {
-        if let Some(hook) = self.hook.as_mut() {
-            hook.ended(id);
+    fn tell_ended(&mut self, sequence: &Sequence) {
+        // the hook is asked nothing about a request that scores
+        if let (Some(hook), None) = (self.hook.as_mut(), &sequence.score) {
+            hook.ended(sequence.id);
         }
     }
 
@@ -2644,7 +3063,7 @@ impl Engine {
         self.hooked = false;
         let Some(hook) = self.hook.as_ref() else { return };
         for s in &mut self.running {
-            s.hooked = hook.wants(s.id);
+            s.hooked = s.score.is_none() && hook.wants(s.id);
             s.checks = s.hooked && hook.checks_proposed(s.id);
             self.hooked |= s.hooked;
         }
@@ -2924,6 +3343,7 @@ impl Engine {
     fn admit<M: BatchModel>(&mut self, model: &M) {
         // stable: requests of one priority in the order they came
         self.waiting.sort_by_key(|s| s.priority.line());
+        let mut copies: Vec<(u32, Vec<Array>)> = Vec::new();
         while self.running.len() < self.max_sequences && !self.waiting.is_empty() {
             let Some(slot) = self.free_slots.pop() else { break };
             let mut sequence = self.waiting.remove(0);
@@ -2938,15 +3358,83 @@ impl Engine {
             }
             sequence.slot = Some(slot);
             sequence.fresh = true;
-            self.find_prefix(&mut sequence);
+            // a sequence that starts from the end of a scoring request's prompt takes what the
+            // sequence that read it left; and reads the prompt as any request does when that is
+            // gone
+            let forked = self.start_from_fork(&mut sequence, &mut copies);
+            if !forked {
+                self.find_prefix(&mut sequence);
+            }
             if !sequence.admitted {
                 sequence.admitted = true;
-                self.stats.cached_tokens += sequence.cached as u64;
-                sequence.send(Event::Admitted { cached: sequence.cached });
+                if sequence.score.as_ref().is_none_or(|score| score.fork.is_none()) {
+                    // once a request: the sequence that reads its prompt
+                    self.stats.cached_tokens += sequence.cached as u64;
+                    sequence.send(Event::Admitted { cached: sequence.cached });
+                }
                 model.admitted(&sequence.tokens, sequence.cached);
             }
             self.running.push(sequence);
         }
+        // the copies of the prompts' last blocks, in one write per pool
+        if !copies.is_empty() {
+            let (blocks, arrays): (Vec<u32>, Vec<Vec<Array>>) = copies.into_iter().unzip();
+            if let Err(error) = self.cache.write_blocks(&blocks, &arrays) {
+                // nothing was written: the sequences that would have read the copies end
+                let mut i = 0;
+                while i < self.running.len() {
+                    if self.running[i].table.iter().any(|block| blocks.contains(block)) {
+                        let sequence = self.running.remove(i);
+                        let sequence = self.let_go(sequence);
+                        sequence.send(Event::Failed(error.clone()));
+                    } else {
+                        i += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    /// For a sequence of a scoring request that starts at the end of the request's prompt
+    /// ([`Fork`]): takes the prompt's full blocks by their names, a block of its own for a copy
+    /// of the prompt's last one (added to `copies`, written by the caller), and the state at
+    /// the end of the prompt. False, with nothing taken, for any other sequence and when a
+    /// block is gone or there is none for the copy.
+    fn start_from_fork(&mut self, sequence: &mut Sequence, copies: &mut Vec<(u32, Vec<Array>)>) -> bool {
+        let Some(fork) = sequence.score.as_ref().and_then(|score| score.fork.clone()) else { return false };
+        let Some(slot) = sequence.slot else { return false };
+        for name in &fork.names {
+            match self.cache.lookup(name) {
+                Some(block) => sequence.table.push(block),
+                None => {
+                    self.let_go_blocks(sequence);
+                    return false;
+                }
+            }
+        }
+        if let Some(partial) = &fork.partial {
+            match self.block_for_restore(1) {
+                Some(block) => {
+                    sequence.table.push(block);
+                    copies.push((block, partial.clone()));
+                }
+                None => {
+                    self.let_go_blocks(sequence);
+                    return false;
+                }
+            }
+        }
+        if self.has_state && self.cache.write_state(slot, &fork.state).is_err() {
+            if fork.partial.is_some() {
+                copies.pop();
+            }
+            self.let_go_blocks(sequence);
+            return false;
+        }
+        sequence.fresh = false;
+        sequence.cached = fork.at;
+        sequence.names = fork.names.clone();
+        true
     }
 
     /// Takes the blocks of the longest named prefix of the sequence's tokens that the cache has,
@@ -3001,7 +3489,7 @@ impl Engine {
     /// inside a media span (it would split the span).
     fn chain(&self, sequence: &Sequence) -> Vec<BlockName> {
         let size = self.block_size as usize;
-        let most = (sequence.tokens.len() - 1) / size;
+        let most = (sequence.prompt_end() - 1) / size;
         let mut names = Vec::new();
         let mut parent = None;
         for i in 0..most {
@@ -3040,7 +3528,7 @@ impl Engine {
             return true;
         }
         let size = self.block_size as usize;
-        blocks == (sequence.tokens.len() - 1) / size
+        blocks == (sequence.prompt_end() - 1) / size
             || self.snapshot_every.is_some_and(|every| blocks % every as usize == 0)
             || sequence.snapshots.iter().any(|&at| at as usize / size == blocks)
     }
@@ -3707,6 +4195,12 @@ impl Engine {
             if let Some(span_end) = sequence.media_end(end) {
                 n = span_end - sequence.cached;
             }
+            // the piece that reads the end of a scoring request's prompt ends there, while other
+            // sequences are to start from the state it leaves
+            let fork_at = sequence.fork_at();
+            if let Some(at) = fork_at {
+                n = n.min(at - sequence.cached);
+            }
             let (mut snapshot_at, mut keep_at) = (None, Vec::new());
             // no snapshots under a limit smaller than one
             if self.has_state && self.most_snapshots() > 0 {
@@ -3773,10 +4267,13 @@ impl Engine {
     }
 
     /// With whole pieces, the next piece of the sequence's prompt in steps of `size` tokens: as
-    /// far as the next snapshot point or the prompt's end, and no further than a step's tokens.
+    /// far as the next snapshot point, the end of a scoring request's prompt that other sequences
+    /// start from, or the prompt's end, and no further than a step's tokens.
     fn whole_piece(&self, sequence: &Sequence, size: usize) -> usize {
         let rest = sequence.tokens.len() - sequence.cached;
         let next = self.snapshot_points(sequence).first().map_or(rest, |&at| at - sequence.cached);
+        // the piece that reads the end of a scoring request's prompt ends there
+        let next = sequence.fork_at().map_or(next, |at| next.min(at - sequence.cached));
         next.min(size.max(1))
     }
 
@@ -3794,7 +4291,11 @@ impl Engine {
         .max(1);
         let length = sequence.tokens.len();
         let (mut at, mut most) = (sequence.cached, 0);
-        for point in self.snapshot_points(sequence).into_iter().chain([length]) {
+        let mut points = self.snapshot_points(sequence);
+        points.extend(sequence.fork_at());
+        points.push(length);
+        points.sort_unstable();
+        for point in points {
             while at < point {
                 let piece = (point - at).min(size);
                 at += piece;
@@ -3814,10 +4315,11 @@ impl Engine {
 
     /// The positions of the sequence's prompt after its cached ones at which a snapshot of its
     /// state is kept, in order: every `snapshot_every` blocks, those the request asked for
-    /// ([`Request::snapshots`]), and the end of the prompt's last full block.
+    /// ([`Request::snapshots`]), and the end of the prompt's last full block. Of a sequence that
+    /// scores, the prompt is the request's: none in what it reads after it.
     fn snapshot_points(&self, sequence: &Sequence) -> Vec<usize> {
         let size = self.block_size as usize;
-        let last = (sequence.tokens.len() - 1) / size * size;
+        let last = (sequence.prompt_end() - 1) / size * size;
         let mut points = Vec::new();
         if let Some(every) = self.snapshot_every {
             let every = every as usize * size;
@@ -3905,7 +4407,7 @@ impl Engine {
     fn fail_for_room(&mut self, index: usize) {
         let sequence = self.running.remove(index);
         let sequence = self.let_go(sequence);
-        self.tell_ended(sequence.id);
+        self.tell_ended(&sequence);
         sequence.send(Event::Failed(Error::no_room(format!(
             "a sequence of {} tokens does not fit in {} blocks of {} or in the memory budget",
             sequence.tokens.len(),
@@ -3972,7 +4474,9 @@ impl Engine {
             let mut samples = Vec::new();
             for piece in group {
                 let s = &running[piece.sequence];
-                if s.decoding() && piece.tokens > 1 {
+                if s.score.is_some() {
+                    // its rows are scored, not picked from
+                } else if s.decoding() && piece.tokens > 1 {
                     samples.extend((0..piece.tokens).map(|after| (piece.sequence, after)));
                 } else if s.cached + piece.tokens == s.tokens.len() {
                     samples.push((piece.sequence, 0));
@@ -4000,6 +4504,9 @@ impl Engine {
         };
         let mut proposed_rows: Vec<usize> = Vec::new();
         let mut proposed_tokens: Vec<Array> = Vec::new();
+        // the log probabilities of the tokens that scoring sequences score, a group's in one
+        // array, and whose they are
+        let mut scores: Vec<(Array, Vec<Scored>)> = Vec::new();
         for group in groups {
             let batch = self.batch(cx, group)?;
             let mut view = self.cache.view(&batch)?;
@@ -4012,6 +4519,16 @@ impl Engine {
                 )));
             }
             let rows = rows_of(group, &self.running);
+            // the rows of scoring sequences leave the logits here: no token is picked from them
+            let apart = Apart::of(group, &self.running, &batch);
+            let out = match &apart {
+                Some(apart) => {
+                    let (picking, scored) = apart.split(&out)?;
+                    scores.push((scored, apart.scored.clone()));
+                    picking
+                }
+                None => out,
+            };
             let settle = settles && batch.spans().iter().any(|span| span.every);
             if settle || following {
                 // the tokens of this group now: the model's head reads them, and the state goes
@@ -4021,10 +4538,22 @@ impl Engine {
                     true => Array::zeros(&[0], Dtype::Uint32)?,
                     false => pick(self.hook.as_mut().filter(|_| hooked), &self.running, out, &rows)?,
                 };
+                // a token for every row of the batch, as the model is told them: at a scored
+                // row the token known to follow it
+                let (told, row_of) = match &apart {
+                    Some(apart) => (Some(apart.with_known(&tokens)?), Some(&apart.picking)),
+                    None => (None, None),
+                };
+                let told = told.as_ref().unwrap_or(&tokens);
                 if following {
                     let wanted: Vec<usize> =
                         (0..rows.len()).filter(|&row| wanting.get(rows[row].0).copied().unwrap_or(false)).collect();
-                    if let Some(scores) = model.propose(cx, &batch, &mut view, &tokens, &wanted)? {
+                    // among all the rows of the batch
+                    let asked: Vec<usize> = match row_of {
+                        Some(row_of) => wanted.iter().map(|&row| row_of[row] as usize).collect(),
+                        None => wanted.clone(),
+                    };
+                    if let Some(scores) = model.propose(cx, &batch, &mut view, told, &asked)? {
                         if scores.shape().first() != Some(&(wanted.len() as i32)) {
                             return Err(Error::new(format!(
                                 "the model gave scores of shape {:?} for {} proposals",
@@ -4053,7 +4582,7 @@ impl Engine {
                 }
                 if settle {
                     let proposals: Vec<&[u32]> = group.iter().map(|p| &self.running[p.sequence].proposal[..]).collect();
-                    let stay = staying(&batch, &tokens, &proposals)?;
+                    let stay = staying(&batch, told, &proposals)?;
                     model.settle_state(cx, &batch, &mut view, &stay)?;
                     drop(view);
                     // the state at the end of a span that ends a block, kept if every token stays
@@ -4127,9 +4656,13 @@ impl Engine {
         let mut arrays = self.cache.arrays();
         arrays.extend(sampled.iter());
         arrays.extend(proposed_tokens.iter());
+        arrays.extend(scores.iter().map(|(values, _)| values));
         arrays.extend(snapshots.iter().flat_map(|(_, _, state)| state.iter()));
         arrays.extend(provisional.iter().flat_map(|(_, _, state)| state.iter()));
         eval_all(&arrays)?;
+        for (values, scored) in &scores {
+            self.hand_scores(values, scored)?;
+        }
         self.proposed_next = vec![None; samples.len()];
         let mut rows = proposed_rows.iter();
         for tokens in &proposed_tokens {
@@ -4149,6 +4682,32 @@ impl Engine {
             Some(tokens) => Ok((tokens.to_vec::<u32>()?, kept)),
             None => Ok((Vec::new(), kept)),
         }
+    }
+
+    /// Sends the scoring sequences of a step the log probabilities it computed for them:
+    /// `values` as [`Apart::split`] gave them, evaluated, and `scored` says whose they are. The
+    /// values of one continuation that follow one another go in one event.
+    fn hand_scores(&self, values: &Array, scored: &[Scored]) -> Result<()> {
+        let places = values.shape().get(1).copied().unwrap_or(0) as usize;
+        let values = values.to_vec_f32()?;
+        let mut at = 0;
+        while at < scored.len() {
+            let first = &scored[at];
+            let mut run = vec![values[first.row * places + first.place]];
+            while let Some(next) = scored.get(at + run.len()) {
+                let follows = next.sequence == first.sequence
+                    && next.continuation == first.continuation
+                    && next.index == first.index + run.len();
+                if !follows {
+                    break;
+                }
+                run.push(values[next.row * places + next.place]);
+            }
+            at += run.len();
+            let event = Event::Scored { continuation: first.continuation, first: first.index, values: run };
+            self.running[first.sequence].send(event);
+        }
+        Ok(())
     }
 
     /// Keeps a snapshot of running sequence `index`'s state at `at`, the end of a block, under
@@ -4209,7 +4768,7 @@ impl Engine {
             let range = s.cached..s.cached + piece.tokens;
             let mut bidirectional = Vec::new();
             let mut embeddings = Vec::new();
-            for media in &s.media {
+            for media in s.media.iter() {
                 let (start, end) = (media.start as usize, media.start as usize + media.len as usize);
                 if start >= range.end || end <= range.start {
                     continue;
@@ -4233,15 +4792,20 @@ impl Engine {
                 }
                 false => &s.tokens[range.clone()],
             };
+            let scored = s.scored_rows(&range);
             batch.push(BatchSequence {
                 tokens,
                 position: s.cached as i32,
                 table: &s.table,
                 slot: s.slot.ok_or_else(|| Error::new("a running sequence without a slot"))?,
                 fresh: s.fresh,
-                sample: proposed || range.end == s.tokens.len(),
+                sample: scored.is_none() && (proposed || range.end == s.tokens.len()),
                 bidirectional: &bidirectional,
             })?;
+            if let Some(rows) = scored {
+                // a row for each of its positions whose scores are read
+                batch.sample_last(batch.spans().len() - 1, rows)?;
+            }
             batch.set_adapter(batch.spans().len() - 1, s.adapter.as_ref().map(AdapterRef::id))?;
             if !s.placements.is_empty() {
                 batch.set_placements(batch.spans().len() - 1, &s.placements)?;
@@ -4515,7 +5079,7 @@ impl Engine {
                 true => piece.tokens - 1,
                 false => 0,
             };
-            let samples = proposed > 0 || s.cached + piece.tokens == s.tokens.len();
+            let samples = s.score.is_none() && (proposed > 0 || s.cached + piece.tokens == s.tokens.len());
             // what the sequence gets
             let mut out: Vec<u32> = Vec::new();
             let mut held = None;
@@ -4583,6 +5147,11 @@ impl Engine {
                 if self.exact_resume && (named + 1) * size > s.tokens.len() - s.generated {
                     break;
                 }
+                // of a sequence that scores, the blocks of the prompt: what it reads after it
+                // is not kept for later requests
+                if s.score.is_some() && (named + 1) * size > s.prompt_end() {
+                    break;
+                }
                 let Some(name) = self.block_name(s, named) else { break };
                 let (block, parent) = (s.table[named], s.names.last().copied());
                 if self.cache.name(block).is_none() {
@@ -4595,6 +5164,15 @@ impl Engine {
             }
             if let Some(finish) = &finish {
                 ended.push((index, Ok(finish.clone())));
+            }
+            if self.running[index].score.is_some() {
+                // at the end of the prompt, the request's other continuations start from here
+                if let Err(error) = self.branch(index) {
+                    ended.push((index, Err(error)));
+                } else if self.running[index].cached == self.running[index].tokens.len() {
+                    // it has read all it scores: its values were sent with the step
+                    ended.push((index, Ok(Finish::Length)));
+                }
             }
             if proposed == 0 || !self.has_state {
                 continue;
@@ -4659,21 +5237,81 @@ impl Engine {
         for (index, finish) in ended {
             let sequence = self.running.remove(index);
             let sequence = self.let_go(sequence);
-            self.tell_ended(sequence.id);
-            sequence.send(match finish {
-                Ok(finish) => Event::End(finish),
-                Err(error) => Event::Failed(error),
-            });
+            self.tell_ended(&sequence);
+            match finish {
+                // a scoring request ends with the last of its values
+                Ok(_) if sequence.score.is_some() => {}
+                Ok(finish) => sequence.send(Event::End(finish)),
+                Err(error) => sequence.send(Event::Failed(error)),
+            }
         }
         self.prune_snapshots();
         self.trim()
+    }
+
+    /// For running sequence `index` of a scoring request that has just read the end of the
+    /// prompt, with continuations still to be read from there ([`Score::branches`]): a sequence
+    /// for each joins the waiting line, to start from what this one leaves at the end of the
+    /// prompt ([`Fork`]): the names of its full blocks, a copy of its last block when that is
+    /// not full, and of its state. The copies are buffers of their own, computed here.
+    fn branch(&mut self, index: usize) -> Result<()> {
+        let size = self.block_size as usize;
+        let s = &self.running[index];
+        let Some(score) = s.score.as_ref().filter(|score| !score.branches.is_empty() && s.cached == score.prompt)
+        else {
+            return Ok(());
+        };
+        let at = score.prompt;
+        let slot = s.slot.ok_or_else(|| Error::new("a running sequence without a slot"))?;
+        let names = s.names.get(..at / size).ok_or_else(|| Error::new("a prompt's blocks without their names"))?;
+        let partial = match at % size {
+            0 => None,
+            _ => Some(self.cache.read_blocks(&[s.table[at / size]])?),
+        };
+        let state = match self.has_state {
+            true => self.cache.read_state(slot)?,
+            false => Vec::new(),
+        };
+        eval_all(&partial.iter().flatten().chain(&state).collect::<Vec<_>>())?;
+        // each array of a block as `PagedCache::write_blocks` takes it
+        let partial =
+            partial.map(|arrays| arrays.iter().map(|a| a.at(0, 0)).collect::<Result<Vec<_>>>()).transpose()?;
+        let fork = Rc::new(Fork { at, names: names.to_vec(), partial, state });
+        let inbox = self.inbox.upgrade().ok_or_else(|| Error::new("the batcher's handles are gone"))?;
+        let s = &mut self.running[index];
+        let branches = s.score.as_mut().map(|score| std::mem::take(&mut score.branches)).unwrap_or_default();
+        let s = &self.running[index];
+        let mut waiting = Vec::new();
+        for (continuation, tokens) in branches {
+            let id = inbox.next_id.fetch_add(1, Ordering::Relaxed);
+            let read = [&s.tokens[..at], &tokens[..tokens.len() - 1]].concat();
+            let mut sequence = Sequence::new(id, read, s.events.clone(), s.cancel.clone(), s.submitted);
+            sequence.priority = s.priority;
+            sequence.salt = s.salt;
+            sequence.media = s.media.clone();
+            sequence.placements = s.placements.clone();
+            sequence.adapter = s.adapter.clone();
+            sequence.snapshots = s.snapshots.clone();
+            // what it starts from is in memory, or it reads the prompt as a request does
+            sequence.tried_disk = true;
+            sequence.score = Some(Score {
+                prompt: at,
+                from: at,
+                targets: (1..tokens.len()).map(|i| vec![(continuation, i, tokens[i])]).collect(),
+                branches: Vec::new(),
+                fork: Some(fork.clone()),
+            });
+            waiting.push(sequence);
+        }
+        self.waiting.extend(waiting);
+        Ok(())
     }
 
     /// Ends every running sequence with the error of a failed step.
     fn fail_running(&mut self, error: &Error) {
         for sequence in std::mem::take(&mut self.running) {
             let sequence = self.let_go(sequence);
-            self.tell_ended(sequence.id);
+            self.tell_ended(&sequence);
             sequence.send(Event::Failed(error.clone()));
         }
     }

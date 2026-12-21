@@ -25,6 +25,9 @@
 //! - [`Speculation`]: tokens proposed for a decoding sequence by a [`Proposer`] (looked up in
 //!   the sequence itself, [`PromptLookup`], or made by a smaller model), read
 //!   with its last token in one step and accepted as far as they are the tokens the model picks.
+//! - [`BatchHandle::score`]: the log probabilities of given tokens after a prompt
+//!   ([`ScoreRequest`]), without generating: the texts that may follow one prompt are read in the
+//!   steps of the other requests, each from the prompt's end.
 mod adapt;
 mod batcher;
 mod blocks;
@@ -40,7 +43,7 @@ mod speculate;
 
 pub use batcher::{
     BatchHandle, BatchModel, BatchStats, Batcher, BatcherOptions, Canceller, DraftRow, Finish, Generation, HookRow,
-    LogitsHook, Media, MediaPlaces, Next, Pick, PromptShare, ProposalStats, Request,
+    LogitsHook, Media, MediaPlaces, Next, Pick, PromptShare, ProposalStats, Request, ScoreRequest, Scores,
 };
 pub use budget::{Account, Grant, Level, MemoryBudget, Pressure, PressureWatch, Reclaim};
 pub use cache::{

@@ -107,6 +107,13 @@ name = "gemma4_vision"
 path = "tests/gemma4/vision.rs"
 required-features = ["gemma4"]
 
+# The log probabilities of given tokens against mlx-lm's, on the small models and (ignored unless
+# asked for) on a real checkpoint
+[[test]]
+name = "score"
+path = "tests/score.rs"
+required-features = ["qwen35", "gemma4"]
+
 # EmbeddingGemma 2 on the small model of tests/embedding_gemma2/reference, and (ignored unless
 # asked for) on a real checkpoint against mlx-vlm's vectors
 [[test]]
