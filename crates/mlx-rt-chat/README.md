@@ -32,7 +32,7 @@ Status: early.
 ## Use
 
 ```toml
-mlx-rt-chat = "0.2"
+mlx-rt-chat = "0.3"
 ```
 
 ```rust
