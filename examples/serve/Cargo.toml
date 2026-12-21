@@ -23,7 +23,7 @@ mlx-rt = { path = "../../crates/mlx-rt", default-features = false, features = ["
 # the architectures it serves
 mlx-rt-models = { path = "../../crates/mlx-rt-models", default-features = false, features = ["qwen35", "gemma4", "qwen4"] }
 # the tokenizer, the chat template, requests to prompts and tokens to text
-mlx-rt-chat = { path = "../../crates/mlx-rt-chat" }
+mlx-rt-chat = { path = "../../crates/mlx-rt-chat", features = ["batcher"] }
 serde_json = "1"
 # HTTP/1.1, one thread per connection
 tiny_http = "0.12"

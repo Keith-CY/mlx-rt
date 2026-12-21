@@ -1,18 +1,14 @@
 //! The server's `response_format` hook on a real checkpoint, with lengths of strings and bounds
-//! of integers: the hook of `src/constrain.rs` on the library's batcher, the model in float32.
-#[allow(dead_code)]
-#[path = "../src/constrain.rs"]
-mod constrain;
-
+//! of integers: the hook of `mlx_rt_chat::held` on the library's batcher, the model in float32.
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
-use constrain::{Constraints, Format};
 use mlx_rt::serve::{BatchHandle, BatchStats, Batcher, BatcherOptions, ModelProposer, Request, Speculation};
 use mlx_rt::{
     load_safetensors, weights_fingerprint, ChunkSize, Dtype, Params, QuantizationConfig, Result, StoredArrays, Worker,
 };
+use mlx_rt_chat::held::{Constraints, Format};
 use mlx_rt_chat::json::Grammar;
 use mlx_rt_chat::{Json, Text};
 use mlx_rt_models::qwen4::config::Config;
@@ -127,7 +123,7 @@ fn float32_answers_within_lengths_and_bounds_are_those_with_nothing_proposed() {
     };
     // each prompt twice: the second answer finds what the first wrote between its values
     let run = |head: bool, proposals: bool| -> Vec<Vec<u32>> {
-        let constraints = Constraints::new(proposals);
+        let constraints = Constraints::new(proposals, usize::MAX);
         let (worker, handle) = serve(&dir, head, &constraints);
         let mut answers = Vec::new();
         let start = std::time::Instant::now();
@@ -137,6 +133,8 @@ fn float32_answers_within_lengths_and_bounds_are_those_with_nothing_proposed() {
                 schema: constraints.schema("triage", grammar).unwrap(),
                 after: text.closes_reasoning().filter(|_| text.is_qwen4() && text.opens_reasoning(tokens)),
                 stops: text.stop_ids.clone(),
+                compact: false,
+                task: constraints.task("triage"),
             };
             let mut request = Request::new(tokens.clone(), 400);
             request.stop = text.stop_ids.iter().map(|&id| vec![id]).collect();

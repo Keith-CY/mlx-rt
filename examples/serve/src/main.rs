@@ -197,8 +197,8 @@
 //! not held; tools are not called by a request that is. Proposed tokens are checked for a held
 //! request as for any other, each against the grammar advanced through those before it, and the
 //! answer is the one it gets with nothing proposed; where the grammar tells what comes (the
-//! one token it leaves; the keys and the punctuation between an answer's values, once two
-//! answers to the same format agreed on them) those tokens are read in one step with the token
+//! one token it leaves; the keys and the punctuation between an answer's values, as an answer
+//! to the same format wrote them before) those tokens are read in one step with the token
 //! before them, with or without speculative decoding. While a held request runs no step is sent
 //! ahead of its tokens; the requests beside it are proposed tokens as without it. `GET
 //! /v1/stats` has the hook's counters in `format`. `--format-proposals off` proposes nothing to
@@ -231,7 +231,6 @@
 //! [`mlx_rt::lora::AdapterSet`]); the tool calls of models other than Qwen4 read into `tool_calls` of the
 //! response, `tool_choice` and structured output (`tools` and earlier calls are only shown to the model);
 //! `n` > 1; log probabilities; images by `http` URL or file path; audio and video.
-mod constrain;
 mod models;
 
 use std::io::Write;
@@ -255,7 +254,7 @@ use mlx_rt_chat::json::Grammar;
 use mlx_rt_chat::qwen4::{Reasoning, ToolCall, ToolCalls};
 use mlx_rt_chat::{data_url, Detokenizer, Failure, Json, Text};
 
-use constrain::{Constraints, Format};
+use mlx_rt_chat::held::{Constraints, Format};
 
 struct Options {
     model: PathBuf,
@@ -768,7 +767,8 @@ fn run() -> Result<(), Failure> {
         };
         Vision { eyes, reader, seen }
     });
-    let constraints = Constraints::new(options.format_proposals);
+    // the hook's own tokens: as many as a step reads
+    let constraints = Constraints::new(options.format_proposals, usize::MAX);
     let batcher = Batcher::spawn(
         &worker,
         model,
@@ -1193,20 +1193,27 @@ fn prepare(state: &State, body: &Value, text: &str, chat: bool) -> Result<Job, F
         None | Some(Value::Null) => None,
         Some(format) => match format.get("type").and_then(Value::as_str) {
             Some("text") => None,
-            Some("json_object") => Some(state.constraints.schema("object", || Ok::<_, String>(Grammar::object()))?),
+            Some("json_object") => {
+                Some(("object".to_string(), state.constraints.schema("object", || Ok::<_, String>(Grammar::object()))?))
+            }
             Some("json_schema") => {
                 let schema =
                     format.pointer("/json_schema/schema").ok_or("`response_format.json_schema.schema` is missing")?;
                 let build = || Grammar::from_schema(schema).map_err(|e| format!("`response_format`: {e}"));
-                Some(state.constraints.schema(&format!("schema {schema}"), build)?)
+                let key = format!("schema {schema}");
+                let built = state.constraints.schema(&key, build)?;
+                Some((key, built))
             }
             _ => return Err("`response_format.type` is `text`, `json_object` or `json_schema`".into()),
         },
     };
-    let format = schema.map(|schema| Format {
+    let format = schema.map(|(key, schema)| Format {
         schema,
         after: state.text.closes_reasoning().filter(|_| reasoning == Some(true)),
         stops: stop_ids.clone(),
+        compact: false,
+        // the answers to one format tell the next what stands between its values
+        task: state.constraints.task(&key),
     });
     Ok(Job {
         chat,

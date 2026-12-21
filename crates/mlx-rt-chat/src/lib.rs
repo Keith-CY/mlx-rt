@@ -21,7 +21,14 @@
 //! - [`Detokenizer`]: generated ids to text as they come, holding back half a character and what
 //!   could still be the start of a stop string.
 //! - [`json`]: answers held to JSON, any object or what a JSON Schema accepts: which tokens may
-//!   come next (a request's `response_format`).
+//!   come next (a request's `response_format`). With the cargo feature `batcher`, which is the
+//!   one thing here that depends on mlx-rt, `held` is the hook that holds the requests of
+//!   mlx-rt's batcher to their formats. [`Squeeze`] takes the white space outside the strings out
+//!   of an answer written on one line.
+//! - [`trim`]: which of a conversation's oldest turns to leave out when it is longer than the
+//!   context, with a cut that holds still from request to request.
+//! - [`markers`]: a tokenizer's control markers, and text from outside made unable to write
+//!   them; the text of each token of a sequence.
 //! - [`qwen3_asr`]: Qwen3-ASR's prompt for a sound, with its context and language, and its
 //!   answer split into the language it names and the text.
 //! - [`qwen35`]: Qwen3.5's chat format written out by hand for one user message, for programs
@@ -52,14 +59,20 @@
 //! # Ok(())
 //! # }
 //! ```
+mod compact;
+#[cfg(feature = "batcher")]
+pub mod held;
 pub mod json;
+pub mod markers;
 mod messages;
 pub mod qwen35;
 pub mod qwen3_asr;
 pub mod qwen4;
 mod text;
 mod tiktoken;
+pub mod trim;
 mod vocab_merges;
 
+pub use compact::{JsonText, Squeeze};
 pub use messages::{data_url, image_parts};
 pub use text::{template_messages, Detokenizer, Failure, Json, Text};
