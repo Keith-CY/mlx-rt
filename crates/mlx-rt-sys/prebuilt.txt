@@ -12,5 +12,5 @@
 # Lines of an earlier core, whose names this source no longer asks for, are not used: delete them.
 mlx e3bfb83227c593f289824ee011d1e13e1f44ceb7
 mlx-c a26f2d584a14ec619ae8db9a09be03becd47598a
-ecd6d77d9fce7a489665a4043fb96b2d342346682acc80ced0fb947950cb45c6  mlx-rt-core-ee30804b3103-coreml-macos14.0-arm64.tar.gz  https://github.com/Keith-CY/mlx-rt/releases/download/core-ee30804b3103/mlx-rt-core-ee30804b3103-coreml-macos14.0-arm64.tar.gz
-cfe9c4db6c65bb2b876bbbd2796fb58d3649dd11ec8d899c6ea075cc1cacfa6c  mlx-rt-core-ee30804b3103-nocoreml-macos14.0-arm64.tar.gz  https://github.com/Keith-CY/mlx-rt/releases/download/core-ee30804b3103/mlx-rt-core-ee30804b3103-nocoreml-macos14.0-arm64.tar.gz
+70f0b5149c5075e12d2b9b13493ae3d983a45a8320a036a9cb8aeaf87c6ece1b  mlx-rt-core-f858ae2f49e0-coreml-macos14.0-arm64.tar.gz  https://github.com/Keith-CY/mlx-rt/releases/download/core-f858ae2f49e0/mlx-rt-core-f858ae2f49e0-coreml-macos14.0-arm64.tar.gz
+2eb1b2a18b9d3839062c4cfb716ecb59fd322e9c4596ada843f5333c9af6a43a  mlx-rt-core-f858ae2f49e0-nocoreml-macos14.0-arm64.tar.gz  https://github.com/Keith-CY/mlx-rt/releases/download/core-f858ae2f49e0/mlx-rt-core-f858ae2f49e0-nocoreml-macos14.0-arm64.tar.gz
