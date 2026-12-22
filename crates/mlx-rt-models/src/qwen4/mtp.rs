@@ -2,6 +2,9 @@
 //! the hyper state of the model's last layer at a position and the token that follows, guesses
 //! the token after that one. The batcher proposes the guess to the sequence's next step, which
 //! checks it ([`mlx_rt::serve::ModelProposer`]): a step whose proposal holds gives two tokens.
+//! For a request that asks for more, the head goes on from its own output
+//! ([`Mtp::forward_further`]): its hyper state at a position in place of the model's at the next,
+//! and the token it guessed, give the token after, as the reference's `draft_block` chains them.
 //!
 //! After `Qwen4ExpMTPDraftModel` of the reference implementation (mlx-vlm,
 //! `mlx_vlm/speculative/drafters/qwen4_exp_mtp/qwen4_exp_mtp.py` and
@@ -175,6 +178,20 @@ impl Mtp {
         cache: &mut CacheView<'_>,
         wanted: &[usize],
     ) -> Result<Option<Array>> {
+        Ok(self.forward_rows(h, embedded, batch, cache, wanted)?.map(|(stream, _)| stream))
+    }
+
+    /// [`Mtp::forward_batch`] that also returns the head's own hyper state at the wanted rows,
+    /// `[wanted.len(), streams * hidden]`, as its layer leaves it: what [`Mtp::forward_further`]
+    /// reads in place of the model's.
+    pub fn forward_rows(
+        &self,
+        h: &Array,
+        embedded: &Array,
+        batch: &Batch,
+        cache: &mut CacheView<'_>,
+        wanted: &[usize],
+    ) -> Result<Option<(Array, Array)>> {
         let input = self.fuse(h, embedded)?;
         let (x, back) = self.before_attention.mix(&input)?;
         let back = back.ok_or_else(|| Error::new("the head's hyper-connection adds its branch back"))?;
@@ -190,15 +207,46 @@ impl Mtp {
             true => Ok(array.clone()),
             false => array.take(&rows, 0),
         };
-        let (h, normed) =
-            self.before_attention.add(&row(&input)?, &row(&mixed)?, &row(&back)?, Some(&self.before_experts))?;
+        Ok(Some(self.after_attention(&row(&input)?, &row(&mixed)?, &row(&back)?)?))
+    }
+
+    /// The layer from its attention's output on: the experts, and the mix of the streams the
+    /// model's output head reads. Returns that stream and the hyper state the layer leaves.
+    fn after_attention(&self, input: &Array, mixed: &Array, back: &Array) -> Result<(Array, Array)> {
+        let (h, normed) = self.before_attention.add(input, mixed, back, Some(&self.before_experts))?;
         let normed = normed.ok_or_else(|| Error::new("a hyper-connection's add gave no norm"))?;
         let (x, back) = self.before_experts.mix_normed(&normed)?;
         let back = back.ok_or_else(|| Error::new("the head's hyper-connection adds its branch back"))?;
         let branch = self.experts.forward(&x)?;
-        let (_, normed) = self.before_experts.add(&h, &branch, &back, Some(&self.mixer))?;
+        let (state, normed) = self.before_experts.add(&h, &branch, &back, Some(&self.mixer))?;
         let normed = normed.ok_or_else(|| Error::new("a hyper-connection's add gave no norm"))?;
-        Ok(Some(self.mixer.mix_normed(&normed)?.0))
+        Ok((self.mixer.mix_normed(&normed)?.0, state))
+    }
+
+    /// The head from its own output, one position further for every sequence of `batch`, which
+    /// has one token each: `state` is the head's hyper state at the position before, `[sequences,
+    /// streams * hidden]` ([`Mtp::forward_rows`], or this function's own), in place of the
+    /// model's there, and `embedded` the embedding of the token the head proposed from it. The
+    /// positions are `depth` beyond those the model has read. Returns the stream the model's
+    /// output head reads, whose scores are those of the token after, and the hyper state for the
+    /// next position.
+    ///
+    /// The head's keys and values are written at the batch's positions, for the positions after
+    /// them to read; the model's own pass over those positions writes them again, from its own
+    /// hyper state. The block keys and the scorer's state are left as they are.
+    pub fn forward_further(
+        &self,
+        state: &Array,
+        embedded: &Array,
+        batch: &Batch,
+        cache: &mut CacheView<'_>,
+        depth: usize,
+    ) -> Result<(Array, Array)> {
+        let input = self.fuse(state, embedded)?;
+        let (x, back) = self.before_attention.mix(&input)?;
+        let back = back.ok_or_else(|| Error::new("the head's hyper-connection adds its branch back"))?;
+        let mixed = self.attention.forward_further(&x, batch, cache, &self.cache, depth as i32)?;
+        self.after_attention(&input, &mixed, &back)
     }
 
     /// The entries of the batch's cache the head writes.

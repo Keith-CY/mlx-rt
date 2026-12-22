@@ -13,7 +13,8 @@
 //!              [--disk-cache-limit 16] [--lora-modules <name>=<directory> ...]
 //!              [--prompt-lookup on] [--num-draft-tokens 10] [--prompt-lookup-max 3]
 //!              [--prompt-lookup-min 3] [--draft-step-tokens 32]
-//!              [--speculation adaptive|always] [--mtp on|off] [--format-proposals on|off]
+//!              [--speculation adaptive|always] [--mtp on|off] [--mtp-floor 0]
+//!              [--format-proposals on|off]
 //!              [--draft-model <directory>] [--drafter mtp|dflash2|both] [--draft-floor 0.15]
 //!              [--draft-rest 0.7] [--draft-bits 8|4|0]
 //!              [--table-records <file>] [--table-cache-rows 2097152] [--table-file-cache off]
@@ -106,7 +107,11 @@
 //! for every step of a request ([`ModelProposer`]): a step whose proposal holds gives two
 //! tokens. With `--prompt-lookup on` as well, a request reads the lookup's tokens where it finds
 //! at least two, and the head's otherwise. `--num-draft-tokens` is 1 by default with the head
-//! alone. `--mtp off` leaves the head in the files; a checkpoint without one, and a model of
+//! alone. With more, the head goes on from its own token to the one after, and so on up to that
+//! many, in one evaluation of the head between two steps: every further token holds less often
+//! than the one before it, and is a row of the next step whether it holds or not. `--mtp-floor
+//! <0..1>` (0, for none) ends the head's tokens where its own chance that they all hold falls
+//! below it. `--mtp off` leaves the head in the files; a checkpoint without one, and a model of
 //! another architecture, is served as with `off`.
 //!
 //! `--draft-model <directory>` (Qwen4) is a DFlash2 draft model made for the checkpoint: a small
@@ -312,6 +317,8 @@ struct Options {
     mtp: bool,
     /// `--mtp` was given
     mtp_given: bool,
+    /// The chance its tokens all hold below which the head's proposal ends; 0 for no floor
+    mtp_floor: f32,
     /// Whether tokens are proposed to the requests held to a `response_format`
     format_proposals: bool,
     /// The directory of a DFlash2 draft model, where one proposes
@@ -385,6 +392,7 @@ fn options() -> Result<Options, Failure> {
         adaptive: None,
         mtp: true,
         mtp_given: false,
+        mtp_floor: 0.0,
         format_proposals: true,
         draft_model: None,
         draft_floor: 0.15,
@@ -551,6 +559,12 @@ fn options() -> Result<Options, Failure> {
                 "off" => (parsed.mtp, parsed.mtp_given) = (false, true),
                 _ => return Err("--mtp is on or off".into()),
             },
+            "--mtp-floor" => {
+                parsed.mtp_floor = value()?.parse()?;
+                if !(0.0..=1.0).contains(&parsed.mtp_floor) {
+                    return Err("--mtp-floor is between 0 and 1".into());
+                }
+            }
             "--format-proposals" => match value()?.as_str() {
                 "on" => parsed.format_proposals = true,
                 "off" => parsed.format_proposals = false,
@@ -733,8 +747,8 @@ fn run() -> Result<(), Failure> {
         (false, false) => {}
     }
     let proposer: Option<Box<dyn Proposer>> = match (options.prompt_lookup.clone(), proposes || drafts) {
-        (Some(lookup), true) => Some(Box::new(ModelProposer::with(lookup))),
-        (None, true) => Some(Box::new(ModelProposer::new())),
+        (Some(lookup), true) => Some(Box::new(ModelProposer::with(lookup).with_floor(options.mtp_floor))),
+        (None, true) => Some(Box::new(ModelProposer::new().with_floor(options.mtp_floor))),
         (Some(lookup), false) => Some(Box::new(lookup)),
         (None, false) => None,
     };

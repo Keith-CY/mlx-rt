@@ -140,6 +140,49 @@ pub trait BatchModel: 'static {
         Ok(None)
     }
 
+    /// Whether a model that [`proposes`](BatchModel::proposes) can go on from the token it
+    /// proposed to the tokens after it ([`BatchModel::propose_further`]): a head that reads its
+    /// own output again. Asked once, when the batcher starts. False by default.
+    fn proposes_further(&self) -> bool {
+        false
+    }
+
+    /// For a model that [goes on from its proposals](BatchModel::proposes_further): called
+    /// after a [`BatchModel::propose`] that gave scores, on the same view. What the head goes on
+    /// from after each of the rows that call was asked for, `[wanted.len(), ...]`, not computed
+    /// yet: the batcher has it computed with the step and gives the row of the token a sequence
+    /// got last to [`BatchModel::propose_further`]. Nothing by default.
+    fn proposal_state(&self, _cache: &CacheView<'_>) -> Option<Array> {
+        None
+    }
+
+    /// For a model that [goes on from its proposals](BatchModel::proposes_further): called
+    /// before a step is planned, once the step before has been read, for the sequences whose
+    /// requests ask for more than one proposed token. `batch` has one span of one token per
+    /// sequence: the token proposed last, at the position it would be read at, which is beyond
+    /// the positions its sequence has read (`depth` positions beyond: 0 in the first call for
+    /// a step, 1 in the next). The token is in [`Batch::tokens`] alone, not computed yet;
+    /// [`Batch::token_ids`] does not have it. `state` has a row per span: of what
+    /// [`BatchModel::proposal_state`] gave in the first call, of what the call before returned
+    /// in the others.
+    ///
+    /// Returns the scores of the token after, `[spans, vocabulary]`, from which the batcher
+    /// picks with the request's sampling as it does from [`BatchModel::propose`]'s, and the
+    /// state for the next call, a row per span. The model may write, at the batch's positions,
+    /// the entries of the cache that only its head reads: a step that reads those positions
+    /// writes them again. It writes no state and nothing that the model's layers read. `None`
+    /// ends the proposals where they are. Nothing by default.
+    fn propose_further(
+        &self,
+        _cx: &mut Cx<'_>,
+        _batch: &Batch,
+        _cache: &mut CacheView<'_>,
+        _state: &Array,
+        _depth: usize,
+    ) -> Result<Option<(Array, Array)>> {
+        Ok(None)
+    }
+
     /// Whether the model guesses several tokens of a sequence at once itself
     /// ([`BatchModel::draft`]): a model with a draft model of its own that reads what the model
     /// computed (its hidden states), which no [`Proposer`](super::Proposer) outside it could.
@@ -1462,6 +1505,12 @@ struct Sequence {
     /// The token the model proposed, in the last step, to follow the token that step gave it
     /// ([`BatchModel::propose`])
     held: Option<u32>,
+    /// What the model's head goes on from after that token, as a row of an array
+    /// ([`BatchModel::proposal_state`]), where the request asks for more than one token
+    held_state: Option<(Array, i32)>,
+    /// The chance the head gave that token, where a floor is set
+    /// ([`Proposer::model_floor`](super::Proposer::model_floor))
+    held_chance: Option<f32>,
 }
 
 /// What a sequence of a scoring request scores: its tokens are the request's prompt and all but
@@ -1533,6 +1582,8 @@ impl Sequence {
             hooked: false,
             checks: false,
             held: None,
+            held_state: None,
+            held_chance: None,
             record: Record::default(),
         }
     }
@@ -1562,6 +1613,16 @@ impl Sequence {
     fn scored_rows(&self, range: &std::ops::Range<usize>) -> Option<usize> {
         let score = self.score.as_ref()?;
         Some(range.end.saturating_sub(range.start.max(score.from)))
+    }
+
+    /// Whether the model's head may go on from the token it proposed for it
+    /// ([`BatchModel::propose_further`]): there is such a token and what the head goes on from,
+    /// and the request picks its tokens from the scores alone. Not under a hook or with
+    /// penalties, which read the tokens before the one being picked: those are not computed
+    /// yet when the head goes on.
+    fn goes_further(&self) -> bool {
+        let penalties = self.sampling.repetition_penalty.is_some() || self.sampling.presence_penalty.is_some();
+        self.held.is_some() && self.held_state.is_some() && !self.hooked && !penalties && self.slot.is_some()
     }
 
     /// Whether tokens may be proposed for it: not for a request the logits hook wants, unless
@@ -1723,8 +1784,16 @@ struct Engine {
     model_proposes: bool,
     /// The model drafts tokens itself and the proposer takes them ([`BatchModel::drafts`])
     model_drafts: bool,
+    /// The model goes on from its proposals ([`BatchModel::proposes_further`])
+    model_chains: bool,
+    /// The chance of all its tokens below which a model's proposal ends
+    /// ([`Proposer::model_floor`](super::Proposer::model_floor)); 0 for none
+    model_floor: f32,
     /// The tokens the model proposed in the step being finished, one per sampling row
     proposed_next: Vec<Option<u32>>,
+    /// What the model's head goes on from after each of them, and the chance it gave each
+    proposed_state_next: Vec<Option<(Array, i32)>>,
+    proposed_chance_next: Vec<Option<f32>>,
     /// The step being finished made proposals and checked none: longer than a plain step, and
     /// not timed as one
     proposed_only: bool,
@@ -2082,6 +2151,14 @@ fn bytes_of(arrays: &[Array]) -> usize {
 /// first for one step.
 const MAX_YIELDS: u32 = 8;
 
+/// The tokens a model's head proposed after its first for a sequence
+/// ([`BatchModel::propose_further`]), and the chance it gave each where a floor is set.
+#[derive(Clone, Debug, Default)]
+struct Further {
+    tokens: Vec<u32>,
+    chances: Vec<f32>,
+}
+
 /// A state the model kept inside a span: the slot, the position after the tokens it has seen,
 /// and the arrays ([`PagedCache::take_kept`]).
 type Kept = (u32, usize, Vec<Array>);
@@ -2187,6 +2264,14 @@ fn pick_after(running: &[Sequence], scores: Array, rows: &[(usize, usize)]) -> R
         })
         .collect();
     sample(&scores, &rows)
+}
+
+/// The chance `scores`, `[rows, vocabulary]`, give each of `tokens`, `[rows]`: float32 `[rows]`,
+/// of the scores as the model gave them, whatever the request's sampling makes of them.
+fn chance_of(scores: &Array, tokens: &Array) -> Result<Array> {
+    let rows = tokens.shape().first().copied().unwrap_or(0);
+    let chances = scores.astype(Dtype::Float32)?.softmax_precise(-1)?;
+    chances.take_along_axis(&tokens.astype(Dtype::Int32)?.reshape(&[rows, 1])?, -1)?.reshape(&[rows])
 }
 
 /// How many of the tokens of each span of `batch` stay, computed from `tokens`, the tokens picked
@@ -2387,6 +2472,8 @@ impl Engine {
         }
         let model_proposes = model.proposes() && options.speculation.as_ref().is_some_and(|s| s.proposer.with_model());
         let model_drafts = model.drafts() && options.speculation.as_ref().is_some_and(|s| s.proposer.with_model());
+        let model_chains = model_proposes && model.proposes_further();
+        let model_floor = options.speculation.as_ref().map_or(0.0, |s| s.proposer.model_floor());
         Ok(Engine {
             cache,
             block_size: options.block_size,
@@ -2459,7 +2546,11 @@ impl Engine {
             proposing: 0.0,
             model_proposes,
             model_drafts,
+            model_chains,
+            model_floor,
             proposed_next: Vec::new(),
+            proposed_state_next: Vec::new(),
+            proposed_chance_next: Vec::new(),
             proposed_only: false,
         })
     }
@@ -3035,6 +3126,8 @@ impl Engine {
         sequence.proposal.clear();
         sequence.own = 0;
         sequence.held = None;
+        sequence.held_state = None;
+        sequence.held_chance = None;
         if self.speculation.is_some() && sequence.speculate > 0 {
             self.gone.push(sequence.id);
         }
@@ -3150,7 +3243,7 @@ impl Engine {
         }
         let from_model = self.model_proposes;
         let drafts = self.model_drafts;
-        let Engine { speculation, running, costs, clock, proposing, proposals: counted, .. } = self;
+        let Engine { speculation, running, clock, .. } = self;
         let Some(speculation) = speculation.as_mut() else { return Ok(()) };
         if asking.is_empty() {
             return Ok(());
@@ -3178,6 +3271,7 @@ impl Engine {
             asking[start..start + run].rotate_left(steps % run);
             start += run;
         }
+        let start = clock.now();
         let proposals = {
             let asks: Vec<Ask<'_>> = asking
                 .iter()
@@ -3186,7 +3280,6 @@ impl Engine {
                     Ask { request: s.id, tokens: &s.tokens, prompt: s.tokens.len() - s.generated, most }
                 })
                 .collect();
-            let start = clock.now();
             let mut proposals = speculation.proposer.propose(cx, &asks);
             if let (true, Ok(proposals)) = (drafts, proposals.as_mut()) {
                 // the model's draft where the proposer gave fewer tokens than it prefers
@@ -3220,24 +3313,68 @@ impl Engine {
                     _ => {}
                 }
             }
-            let ms = clock.now().saturating_sub(start).as_secs_f64() * 1e3;
-            *proposing += ms;
-            counted.proposing_micros += (ms * 1e3) as u64;
-            match proposals {
-                Ok(proposals) => {
-                    costs.proposed(ms, proposals.iter().map(Vec::len).max().unwrap_or(0), asks.len());
-                    proposals
-                }
-                Err(error) if error.is_cancelled() => return Err(error),
-                // a step without proposed tokens
-                Err(_) => return Ok(()),
-            }
+            proposals
         };
-        for (&(i, most), mut proposal) in asking.iter().zip(proposals) {
+        // the tokens after the model's own, where its head goes on from it: for the sequences
+        // that read the model's proposal and may read more than one token
+        let mut further: Vec<Further> = vec![Further::default(); asking.len()];
+        if let (true, true, Ok(proposals)) = (from_model, self.model_chains, proposals.as_ref()) {
+            let wanted: Vec<(usize, usize, usize)> = (0..asking.len())
+                .filter(|&k| {
+                    let (i, most) = asking[k];
+                    most > 1 && proposals[k].len() < prefer && self.running[i].goes_further()
+                })
+                .map(|k| (k, asking[k].0, asking[k].1 - 1))
+                .collect();
+            if !wanted.is_empty() {
+                let asked: Vec<(usize, usize)> = wanted.iter().map(|&(_, i, more)| (i, more)).collect();
+                match self.propose_further(model, cx, &asked) {
+                    Ok(made) => {
+                        for (&(k, _, _), made) in wanted.iter().zip(made) {
+                            further[k] = made;
+                        }
+                    }
+                    Err(error) if error.is_cancelled() => return Err(error),
+                    // the model's one token
+                    Err(_) => {}
+                }
+            }
+        }
+        let ms = self.clock.now().saturating_sub(start).as_secs_f64() * 1e3;
+        self.proposing += ms;
+        self.proposals.proposing_micros += (ms * 1e3) as u64;
+        let proposals = match proposals {
+            Ok(proposals) => {
+                let longest = proposals.iter().map(Vec::len).max().unwrap_or(0);
+                // the head's own time, where it went on: per token after its first
+                let went = further.iter().filter(|f| !f.tokens.is_empty()).map(|f| 1 + f.tokens.len());
+                let longest = longest.max(went.max().unwrap_or(0));
+                self.costs.proposed(ms, longest, asking.len());
+                proposals
+            }
+            Err(error) if error.is_cancelled() => return Err(error),
+            // a step without proposed tokens
+            Err(_) => return Ok(()),
+        };
+        let floor = self.model_floor;
+        let Engine { speculation, running, .. } = self;
+        let Some(speculation) = speculation.as_mut() else { return Ok(()) };
+        for ((&(i, most), mut proposal), further) in asking.iter().zip(proposals).zip(further) {
             // the model's own proposal, made in the step before, unless the proposer has more
             if let (true, Some(token)) = (from_model, running[i].held) {
                 if proposal.len() < prefer {
                     proposal = vec![token];
+                    proposal.extend(further.tokens);
+                    if floor > 0.0 {
+                        // as many as the head gives that chance of holding together
+                        let chances = running[i].held_chance.into_iter().chain(further.chances);
+                        let mut all = 1.0;
+                        let likely = chances.take_while(|&chance| {
+                            all *= chance;
+                            all >= floor
+                        });
+                        proposal.truncate(likely.count());
+                    }
                 }
             }
             proposal.truncate(most.min(left));
@@ -3251,6 +3388,144 @@ impl Engine {
             running[i].proposal = proposal;
         }
         Ok(())
+    }
+
+    /// Has the model's head go on from the token it proposed for each of `asked` (a running
+    /// sequence, and how many more tokens it may read): the token after, from that the one
+    /// after it, and so on, each picked with the request's sampling at the index it would have.
+    /// All of it is one evaluation, of the head alone; with a floor
+    /// ([`Proposer::model_floor`](super::Proposer::model_floor)) one evaluation per token, so
+    /// that a sequence whose tokens together fall below the floor stops there and the head is
+    /// not run for it again. A sequence gets as many as it has blocks for, without anyone being
+    /// preempted: the head's entries of those positions are written, and written again by the
+    /// step that reads them.
+    fn propose_further<M: BatchModel>(
+        &mut self,
+        model: &M,
+        cx: &mut Cx<'_>,
+        asked: &[(usize, usize)],
+    ) -> Result<Vec<Further>> {
+        let size = self.block_size as usize;
+        let mut more = Vec::with_capacity(asked.len());
+        for &(i, count) in asked {
+            self.reserve_proposed(i, count.saturating_sub(1))?;
+            let s = &self.running[i];
+            more.push(count.min((s.table.len() * size).saturating_sub(s.cached)));
+        }
+        let floor = self.model_floor;
+        // the chance of each sequence's tokens so far: of the model's own token at first
+        let mut likely: Vec<f32> = asked.iter().map(|&(i, _)| self.running[i].held_chance.unwrap_or(1.0)).collect();
+        let mut out = vec![Further::default(); asked.len()];
+        let mut members: Vec<usize> =
+            (0..asked.len()).filter(|&k| more[k] > 0 && (floor <= 0.0 || likely[k] >= floor)).collect();
+        if members.is_empty() {
+            return Ok(out);
+        }
+        let mut rows = Vec::with_capacity(members.len());
+        let mut first = Vec::with_capacity(members.len());
+        for &k in &members {
+            let s = &self.running[asked[k].0];
+            let (Some(token), Some((state, row))) = (s.held, s.held_state.as_ref()) else {
+                return Err(Error::new("a sequence without a proposal to go on from"));
+            };
+            rows.push(state.range(0, *row..*row + 1)?);
+            first.push(token as i32);
+        }
+        let mut state = match rows.len() {
+            1 => rows.remove(0),
+            _ => concatenate(&rows.iter().collect::<Vec<_>>(), 0)?,
+        };
+        let mut tokens = Array::from_i32(&first, &[first.len() as i32])?;
+        // per call, without a floor: the sequences it was for and their tokens
+        let mut made: Vec<(Vec<usize>, Array)> = Vec::new();
+        let deepest = more.iter().copied().max().unwrap_or(0);
+        for depth in 0..deepest {
+            // those that read no more leave
+            let staying: Vec<i32> =
+                (0..members.len()).filter(|&j| more[members[j]] > depth).map(|j| j as i32).collect();
+            if staying.is_empty() {
+                break;
+            }
+            if staying.len() < members.len() {
+                let at = Array::from_i32(&staying, &[staying.len() as i32])?;
+                (state, tokens) = (state.take(&at, 0)?, tokens.take(&at, 0)?);
+                members = staying.iter().map(|&j| members[j as usize]).collect();
+            }
+            let mut batch = Batch::new(self.block_size);
+            for &k in &members {
+                let s = &self.running[asked[k].0];
+                batch.push(BatchSequence {
+                    // its token is in the array below
+                    tokens: &[0],
+                    position: (s.cached + depth) as i32,
+                    table: &s.table,
+                    slot: s.slot.ok_or_else(|| Error::new("a running sequence without a slot"))?,
+                    fresh: false,
+                    sample: true,
+                    bidirectional: &[],
+                })?;
+                batch.set_adapter(batch.spans().len() - 1, s.adapter.as_ref().map(AdapterRef::id))?;
+                if !s.placements.is_empty() {
+                    batch.set_placements(batch.spans().len() - 1, &s.placements)?;
+                }
+            }
+            batch.set_token_array(tokens.clone());
+            let gave = {
+                let mut view = self.cache.view(&batch)?;
+                model.propose_further(cx, &batch, &mut view, &state, depth)?
+            };
+            let Some((scores, next)) = gave else { break };
+            let count = members.len() as i32;
+            if scores.shape().first() != Some(&count) || next.shape().first() != Some(&count) {
+                return Err(Error::new(format!(
+                    "the model gave scores of shape {:?} and a state of shape {:?} for {count} proposals",
+                    scores.shape(),
+                    next.shape()
+                )));
+            }
+            // the token after `depth + 1` proposed ones: that many indices further
+            let rows: Vec<Row<'_>> = members
+                .iter()
+                .map(|&k| {
+                    let s = &self.running[asked[k].0];
+                    Row { sampling: &s.sampling, index: (s.tokens.len() + depth + 1) as u64, seen: &s.tokens }
+                })
+                .collect();
+            let picked = sample(&scores, &rows)?;
+            if floor > 0.0 {
+                // read now: a sequence whose tokens together fall below the floor stops here
+                let chances = chance_of(&scores, &picked)?;
+                let mut arrays = self.cache.arrays();
+                arrays.extend([&picked, &chances, &next]);
+                eval_all(&arrays)?;
+                let (read, chances) = (picked.to_vec::<u32>()?, chances.to_vec::<f32>()?);
+                for (j, &k) in members.iter().enumerate() {
+                    let (Some(&token), Some(&chance)) = (read.get(j), chances.get(j)) else { continue };
+                    likely[k] *= chance;
+                    match likely[k] >= floor {
+                        true => {
+                            out[k].tokens.push(token);
+                            out[k].chances.push(chance);
+                        }
+                        false => more[k] = 0,
+                    }
+                }
+            } else {
+                made.push((members.clone(), picked.clone()));
+            }
+            (state, tokens) = (next, picked.astype(Dtype::Int32)?);
+        }
+        if !made.is_empty() {
+            let mut arrays = self.cache.arrays();
+            arrays.extend(made.iter().map(|(_, picked)| picked));
+            eval_all(&arrays)?;
+            for (members, picked) in &made {
+                for (&k, token) in members.iter().zip(picked.to_vec::<u32>()?) {
+                    out[k].tokens.push(token);
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// With a model that proposes: per running sequence, whether its next step is expected to
@@ -4507,6 +4782,10 @@ impl Engine {
         };
         let mut proposed_rows: Vec<usize> = Vec::new();
         let mut proposed_tokens: Vec<Array> = Vec::new();
+        // what the head goes on from after them, and the chance it gave them: where asked for
+        let mut proposed_states: Vec<Option<Array>> = Vec::new();
+        let mut proposed_chances: Vec<Option<Array>> = Vec::new();
+        let floor = self.model_floor;
         // the log probabilities of the tokens that scoring sequences score, a group's in one
         // array, and whose they are
         let mut scores: Vec<(Array, Vec<Scored>)> = Vec::new();
@@ -4579,7 +4858,18 @@ impl Engine {
                             }
                             false => scores,
                         };
-                        proposed_tokens.push(pick_after(&self.running, scores, &after)?);
+                        // a request that asks for more than one token has the head go on
+                        let further = self.model_chains && after.iter().any(|&(i, _)| self.running[i].speculate > 1);
+                        proposed_states.push(match further {
+                            true => model.proposal_state(&view),
+                            false => None,
+                        });
+                        let tokens = pick_after(&self.running, scores.clone(), &after)?;
+                        proposed_chances.push(match floor > 0.0 {
+                            true => Some(chance_of(&scores, &tokens)?),
+                            false => None,
+                        });
+                        proposed_tokens.push(tokens);
                         proposed_rows.extend(wanted.iter().map(|&row| samples.len() + row));
                     }
                 }
@@ -4659,6 +4949,8 @@ impl Engine {
         let mut arrays = self.cache.arrays();
         arrays.extend(sampled.iter());
         arrays.extend(proposed_tokens.iter());
+        arrays.extend(proposed_states.iter().flatten());
+        arrays.extend(proposed_chances.iter().flatten());
         arrays.extend(scores.iter().map(|(values, _)| values));
         arrays.extend(snapshots.iter().flat_map(|(_, _, state)| state.iter()));
         arrays.extend(provisional.iter().flat_map(|(_, _, state)| state.iter()));
@@ -4667,11 +4959,19 @@ impl Engine {
             self.hand_scores(values, scored)?;
         }
         self.proposed_next = vec![None; samples.len()];
+        self.proposed_state_next = vec![None; samples.len()];
+        self.proposed_chance_next = vec![None; samples.len()];
         let mut rows = proposed_rows.iter();
-        for tokens in &proposed_tokens {
-            for token in tokens.to_vec::<u32>()? {
+        for ((tokens, state), chances) in proposed_tokens.iter().zip(&proposed_states).zip(&proposed_chances) {
+            let chances = match chances {
+                Some(chances) => Some(chances.to_vec::<f32>()?),
+                None => None,
+            };
+            for (at, token) in tokens.to_vec::<u32>()?.into_iter().enumerate() {
                 if let Some(&row) = rows.next() {
                     self.proposed_next[row] = Some(token);
+                    self.proposed_state_next[row] = state.as_ref().map(|state| (state.clone(), at as i32));
+                    self.proposed_chance_next[row] = chances.as_ref().and_then(|chances| chances.get(at).copied());
                 }
             }
         }
@@ -5068,6 +5368,8 @@ impl Engine {
         let size = self.block_size as usize;
         let mut tokens = tokens.iter();
         let proposed_next = std::mem::take(&mut self.proposed_next);
+        let mut proposed_state_next = std::mem::take(&mut self.proposed_state_next);
+        let proposed_chance_next = std::mem::take(&mut self.proposed_chance_next);
         let mut row = 0;
         let mut ended: Vec<(usize, std::result::Result<Finish, Error>)> = Vec::new();
         // snapshots at block ends among accepted positions, and whether a state was put back
@@ -5085,7 +5387,7 @@ impl Engine {
             let samples = s.score.is_none() && (proposed > 0 || s.cached + piece.tokens == s.tokens.len());
             // what the sequence gets
             let mut out: Vec<u32> = Vec::new();
-            let mut held = None;
+            let (mut held, mut held_state, mut held_chance) = (None, None, None);
             if samples {
                 let picked: Vec<u32> = tokens.by_ref().take(1 + proposed).copied().collect();
                 if picked.len() != 1 + proposed {
@@ -5095,6 +5397,8 @@ impl Engine {
                 out.extend(&picked[..=accepted]);
                 // what the model proposed to follow the last token the sequence gets
                 held = proposed_next.get(row + accepted).copied().flatten();
+                held_state = proposed_state_next.get_mut(row + accepted).and_then(Option::take);
+                held_chance = proposed_chance_next.get(row + accepted).copied().flatten();
                 row += 1 + proposed;
                 if proposed > 0 {
                     self.stats.verified += 1;
@@ -5138,6 +5442,8 @@ impl Engine {
             s.proposal.clear();
             s.own = 0;
             s.held = held;
+            s.held_state = held_state;
+            s.held_chance = held_chance;
             // name the blocks that are full now
             loop {
                 let s = &self.running[index];

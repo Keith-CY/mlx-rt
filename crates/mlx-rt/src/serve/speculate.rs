@@ -57,6 +57,14 @@ pub trait Proposer: Send + 'static {
     fn prefers_own(&self) -> usize {
         2
     }
+
+    /// With [`Proposer::with_model`]: the chance below which the model's own proposal ends.
+    /// The proposal is as many of its tokens, from the first, as the model's head gives that
+    /// chance of all holding: the product of the chances it gave each. 0, the default, for no
+    /// floor: every token the head proposes is checked.
+    fn model_floor(&self) -> f32 {
+        0.0
+    }
 }
 
 /// Proposals made by the model that is served, with a head of its own for it (a multi-token
@@ -67,6 +75,14 @@ pub trait Proposer: Send + 'static {
 /// any proposal ([`Speculation`]). A model that proposes nothing is served as without
 /// speculation.
 ///
+/// A request that asks for more than one proposed token gets more where the model's head can go
+/// on from its own token ([`BatchModel::proposes_further`](super::BatchModel::proposes_further)):
+/// once a step is read, the head guesses the token after the one it proposed, then the one
+/// after that, up to what the request and the batcher allow, in one evaluation of the head
+/// alone before the next step. Each guess is made from the one before it and not from the
+/// model's own pass, so it holds less often the further it is; [`ModelProposer::floor`] ends a
+/// proposal where the head itself gives it little chance.
+///
 /// With another proposer beside it ([`ModelProposer::with`]: [`PromptLookup`], say), a sequence
 /// reads that proposer's tokens when it gives at least `prefer` of them, where text is being
 /// copied, and the model's one token otherwise.
@@ -74,17 +90,26 @@ pub struct ModelProposer {
     other: Option<Box<dyn Proposer>>,
     /// From how many tokens on the other proposer's proposal is taken: 2 by default
     pub prefer: usize,
+    /// The chance of all its tokens holding, as the model's head gives it, below which the
+    /// model's proposal ends ([`Proposer::model_floor`]): 0 by default, for no floor
+    pub floor: f32,
 }
 
 impl ModelProposer {
     /// The model's proposals alone.
     pub fn new() -> ModelProposer {
-        ModelProposer { other: None, prefer: 2 }
+        ModelProposer { other: None, prefer: 2, floor: 0.0 }
     }
 
     /// The model's proposals, and `other`'s where it gives at least two tokens.
     pub fn with(other: impl Proposer) -> ModelProposer {
-        ModelProposer { other: Some(Box::new(other)), prefer: 2 }
+        ModelProposer { other: Some(Box::new(other)), prefer: 2, floor: 0.0 }
+    }
+
+    /// With this [floor](ModelProposer::floor) under the model's proposals.
+    pub fn with_floor(mut self, floor: f32) -> ModelProposer {
+        self.floor = floor;
+        self
     }
 }
 
@@ -114,6 +139,10 @@ impl Proposer for ModelProposer {
 
     fn prefers_own(&self) -> usize {
         self.prefer.max(1)
+    }
+
+    fn model_floor(&self) -> f32 {
+        self.floor
     }
 }
 

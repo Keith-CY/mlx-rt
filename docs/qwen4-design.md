@@ -54,6 +54,7 @@ All additive; models that do not use them behave as before.
 | A model reads token ids on the host, and is given the tokens before a span | `BatchModel::reads_token_ids`, `BatchModel::history`, `Batch::history` |
 | A model is told when a request is admitted | `BatchModel::admitted` (Qwen4 has the prompt's table rows read ahead) |
 | A model proposes tokens itself, sampled with the request's own sampler | `BatchModel::proposes`, `BatchModel::propose`, `ModelProposer` |
+| A model's head goes on from its own proposal to the tokens after it, down to a floor of its own chance | `BatchModel::proposes_further`, `BatchModel::proposal_state`, `BatchModel::propose_further`, `ModelProposer::floor` |
 | Attention over selected groups of positions, read in place from the paged pools | `CacheView::attend_groups`, `SelectedGroups`, `GroupRead` |
 | Table rows: a row cache, rows read ahead, unpacking on the host, a file with one record per row, reads past the file cache | `RowTable::with_cache`, `prefetch`, `take_on_host`, the records file |
 
@@ -177,7 +178,8 @@ More detail: `docs/bench/qwen4-kernels` (hyper-connections, attention read in pl
   tokens/s on the chat prompts, and 37.8 and 45.7 after the long document.
 - **One proposed token a step.** A second row costs 4.7 ms and the head 3.5 ms; a third row and
   a second pass of the head, for a token taken less often than the first, does not pay by these
-  costs (an estimate; not built).
+  costs. Built since and measured on another machine (section 8, the head going on): a second
+  token gives 3 % to one request and nothing to four, a third costs more than it gives.
 - **Projections are not merged.** One row through a merged projection was slower, and merged
   products round differently once several rows are multiplied.
 
@@ -222,6 +224,10 @@ the worse.
 - A decoding step is 4 ms above its products: the gated delta layers and the hyper-connections'
   arithmetic are what the profile shows there.
 - Penalties with proposals were not measured.
+- The head going on (section 8) is held back by what a row of a step costs, 2 to 2.7 ms beside
+  15.7 ms for a step of one row, and by its own pass being an evaluation apart, after
+  the step is read: the step that checks could be built on the head's tokens before they are
+  computed, which was not done.
 - Open after the measurements of section 8: the first token is later on the second start of a
   server than on the first, for every configuration (cause not found); how many of a draft's
   tokens are taken was not recorded in those runs; with a temperature above 0 only speed was
@@ -240,6 +246,7 @@ section 4's token-id prompts.
 | Server options | Who proposes | Tokens a step |
 |---|---|---|
 | none | the head, where the checkpoint has one | 1 |
+| `--num-draft-tokens <n>` | the head, going on from its own token to the ones after; `--mtp-floor` (none) ends them at a chance | up to n |
 | `--mtp off` | nobody (answers held to a format still get the format's own tokens, below) | |
 | `--draft-model <dir>` | the head and the draft model: `--draft-floor 0.15`, `--draft-bits 8`, `--draft-rest 0.7` | up to 7 |
 | `--draft-model <dir> --drafter dflash2` | the draft model alone, no rest; the head is not loaded | up to 7 |
@@ -292,6 +299,52 @@ What the numbers decided:
   `--drafter dflash2` is for one stream of chat or structured output.
 - **Adaptive asking is off with a draft model**: 61.9 and 78.0 tokens/s on the chat prompts
   against always.
+
+### The head going on
+
+With `--num-draft-tokens` above 1 the head reads its own output again: its hyper state at a
+position, in place of the model's at the next, and the token it guessed there give the token
+after, and so on (`Mtp::forward_further`, after the reference's `draft_block`). This runs once a
+step has been read, for the row the request went on from, as one evaluation of the head alone;
+the head's keys and values at those positions are written again by the step that reads them,
+and its block keys and scorer state are not touched. A request under a logits hook or with
+penalties keeps the head's one token.
+
+Apple M3 Ultra 256 GB, the same checkpoint, 14 chat prompts through the chat interface at
+temperature 0, up to 256 tokens each, after two that are not counted; decode time from the
+first token to the last; two starts of the server per row, which agree within 1 %. "Four at
+once" is 12 of the prompts four at a time, all tokens over the wall time, both starts.
+
+| `--num-draft-tokens` | Tokens a step | A step | Tokens/s | Steps that took at least 1 / 2 / 3 / 4 | The head going on, a step | Four at once, tokens/s |
+|---|---|---|---|---|---|---|
+| `--mtp off` | 0.99 | 15.7 ms | 62.7 | | | 102, 102 |
+| 1 (the default) | 1.75 | 19.4 ms | 90.2 | 82 % | | 126, 131 |
+| 2 | 2.18 | 23.4 ms | 93.2 | 82 / 47 % | 1.30 ms | 126, 119 |
+| 3 | 2.29 | 26.4 ms | 87.0 | 82 / 45 / 15 % | 2.34 ms | 121, 112 |
+| 4 | 2.33 | 29.8 ms | 78.2 | 82 / 46 / 15 / 3 % | 3.37 ms | 108, 107 |
+| 2, `--mtp-floor 0.4` | 2.00 | 22.1 ms | 90.7 | 83 / 38 % | 1.24 ms | 124, 122 |
+| 3, `--mtp-floor 0.4` | 2.05 | 23.0 ms | 89.0 | 83 / 38 / 5 % | 1.95 ms | 123, 120 |
+| 4, `--mtp-floor 0.4` | 2.05 | 23.2 ms | 88.5 | 83 / 38 / 5 / 0 % | 2.10 ms | 120, 120 |
+| 4, `--mtp-floor 0.2` | 2.22 | 25.1 ms | 88.8 | 80 / 42 / 11 / 1 % | 2.77 ms | 120, 121 |
+
+A token the head goes on to holds, the one before it having held, 57 % of the time for the
+second, 33 % for the third and 19 % for the fourth, against 82 % for the first. Each costs a
+pass of the head (1.0 to 1.3 ms) and a row of the next step (2.0 to 2.7 ms), whether it holds or
+not, where a step gives a token for 11 ms: the second pays a little, the third does not. A
+floor saves rows and passes of the head and loses as many tokens as it saves time.
+
+In float32, on 5 prompts of 44 to 3,102 tokens and 96 tokens out, the tokens with three
+proposed a step are those without the head (480 of 480). As shipped, the answers with 2, 3 and
+4 proposed tokens are those with 1 on all 14 prompts; with or without a floor they are those of
+`--mtp off` on 2 or 3 of the 14, as with 1: a step of several rows rounds differently from a
+step of one (section 6).
+
+What the numbers decided:
+
+- **One token stays the default.** Two give one request 3 % more and four requests at once
+  nothing or less; three and four are slower than one for both.
+- **No floor by default.** The head's own chance tells which tokens to leave out, but the tokens
+  left out are paid for by then in the head's pass, and no floor measured beat none at 2.
 
 ### Answers held to a format
 

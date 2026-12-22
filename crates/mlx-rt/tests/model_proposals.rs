@@ -30,7 +30,16 @@ enum Head {
     Mixed,
     /// No head: the model drafts the four tokens it would give next, were nothing in their way
     Drafts,
+    /// The token after the picked one, and from it the tokens after
+    Further,
+    /// As `Further`, with another token where the sum so far is a multiple of three
+    FurtherMixed,
+    /// As `Further`, giving each of its tokens a chance of 0.7
+    Unsure,
 }
+
+/// The score of the one token `Head::Unsure` proposes, beside 60 others at 0: a chance of 0.7.
+const UNSURE: f32 = 4.94;
 
 /// What the head was called with, for the tests to look at.
 #[derive(Default)]
@@ -43,6 +52,9 @@ struct Seen {
     next: Mutex<Vec<(i32, Option<u32>)>>,
     /// The most rows a call wanted
     most: AtomicUsize,
+    /// Calls that went on from a proposal, and the most positions one was beyond its sequence
+    further: AtomicUsize,
+    deepest: AtomicUsize,
 }
 
 struct Toy {
@@ -57,6 +69,24 @@ impl Toy {
         let next = next.sub(&next.div(&Array::scalar(VOCABULARY as f32)?)?.floor()?.mul_scalar(VOCABULARY as f32)?)?;
         let ids = Array::arange(0.0, VOCABULARY as f64, 1.0, Dtype::Float32)?.reshape(&[1, VOCABULARY])?;
         ids.eq(&next)?.astype(Dtype::Float32)?.mul_scalar(30.0)
+    }
+
+    /// The head's scores: the model's, or lower ones for a head that is not sure.
+    fn head_scores(&self, sums: &Array) -> Result<Array> {
+        match self.head {
+            Head::Unsure => self.scores(sums)?.mul_scalar(UNSURE / 30.0),
+            _ => self.scores(sums),
+        }
+    }
+
+    /// One for the rows whose sum the head is wrong at, zero for the others.
+    fn off(&self, sums: &Array) -> Result<Array> {
+        let third = sums.sub(&sums.div(&Array::scalar(3.0f32)?)?.floor()?.mul_scalar(3.0)?)?;
+        match self.head {
+            Head::Wrong => sums.mul_scalar(0.0)?.add_scalar(1.0),
+            Head::Mixed | Head::FurtherMixed => third.eq(&Array::scalar(0.0f32)?)?.astype(Dtype::Float32),
+            _ => sums.mul_scalar(0.0),
+        }
     }
 }
 
@@ -125,13 +155,34 @@ impl BatchModel for Toy {
         let after = sums.add(&picked.astype(Dtype::Float32)?)?;
         let wanted: Vec<i32> = wanted.iter().map(|&row| row as i32).collect();
         let after = after.take(&Array::from_i32(&wanted, &[wanted.len() as i32])?, 0)?;
-        let third = after.sub(&after.div(&Array::scalar(3.0f32)?)?.floor()?.mul_scalar(3.0)?)?;
-        let off = match self.head {
-            Head::Right | Head::None | Head::Drafts => after.mul_scalar(0.0)?,
-            Head::Wrong => after.mul_scalar(0.0)?.add_scalar(1.0)?,
-            Head::Mixed => third.eq(&Array::scalar(0.0f32)?)?.astype(Dtype::Float32)?,
-        };
-        Ok(Some(self.scores(&after.add(&off)?)?))
+        // what the head goes on from: the sum with the picked token
+        cache.put_aside(0, vec![sums, after.reshape(&[-1, 1])?]);
+        Ok(Some(self.head_scores(&after.add(&self.off(&after)?)?)?))
+    }
+
+    fn proposes_further(&self) -> bool {
+        matches!(self.head, Head::Further | Head::FurtherMixed | Head::Unsure)
+    }
+
+    fn proposal_state(&self, cache: &CacheView<'_>) -> Option<Array> {
+        cache.aside(0)?.get(1).cloned()
+    }
+
+    fn propose_further(
+        &self,
+        _cx: &mut Cx<'_>,
+        batch: &Batch,
+        _cache: &mut CacheView<'_>,
+        state: &Array,
+        depth: usize,
+    ) -> Result<Option<(Array, Array)>> {
+        assert!(batch.spans().iter().all(|span| span.len == 1 && span.sample));
+        assert_eq!(state.shape(), [batch.len() as i32, 1]);
+        self.seen.further.fetch_add(1, Ordering::SeqCst);
+        self.seen.deepest.fetch_max(depth, Ordering::SeqCst);
+        // the sum once the proposed token is read: the token after it
+        let sums = state.reshape(&[-1])?.add(&batch.tokens()?.astype(Dtype::Float32)?)?;
+        Ok(Some((self.head_scores(&sums.add(&self.off(&sums)?)?)?, sums.reshape(&[-1, 1])?)))
     }
 }
 
@@ -524,4 +575,132 @@ fn adaptive_speculation_takes_the_models_proposals_too() {
     let stats = rig.settled();
     // plain steps are measured first, then the proposals, all right, are asked for
     assert!(stats.accepted == stats.proposed && stats.proposed > 0, "{stats:?}");
+}
+
+/// A head that goes on from its own token ([`BatchModel::propose_further`]) gives a request as
+/// many tokens a step as it asks for, and the request's tokens are those without proposals.
+#[test]
+fn a_head_that_goes_on_proposes_as_many_tokens_as_asked() {
+    let rig = rig(Head::Further, always(ModelProposer::new()));
+    let tokens = prompt(13, 2);
+    assert_eq!(rig.run(&tokens, 81, 4), expected(&tokens, 81));
+    let stats = rig.settled();
+    assert_eq!((stats.running, stats.waiting, stats.held), (0, 0, 0), "{stats:?}");
+    // after the first token, five tokens a step: one and four proposed, all right
+    assert_eq!(stats.accepted, stats.proposed, "{stats:?}");
+    assert!(stats.verified <= 18 && stats.proposed + 4 >= 4 * stats.verified, "{stats:?}");
+    assert!(rig.handle.proposal_stats().accepted_by[4] >= 14);
+    // three tokens after the head's first: up to two positions beyond the first
+    assert_eq!(rig.seen.deepest.load(Ordering::SeqCst), 2);
+    // a request that asks for one token is given the head's one, and the head does not go on
+    let calls = rig.seen.further.load(Ordering::SeqCst);
+    let tokens = prompt(61, 3);
+    assert_eq!(rig.run(&tokens, 30, 1), expected(&tokens, 30));
+    let after = rig.settled();
+    assert_eq!(after.proposed - stats.proposed, after.verified - stats.verified, "{after:?}");
+    assert_eq!(rig.seen.further.load(Ordering::SeqCst), calls);
+}
+
+#[test]
+fn the_tokens_a_head_goes_on_to_change_no_token() {
+    let rig = rig(Head::FurtherMixed, always(ModelProposer::new()));
+    for (i, speculate) in [2u32, 3, 7].into_iter().enumerate() {
+        for length in [5 + 9 * i, 61] {
+            let tokens = prompt(length, 3 + i as u32);
+            let count = 41 + 3 * i;
+            assert_eq!(rig.run(&tokens, count, speculate), expected(&tokens, count), "{speculate}");
+        }
+    }
+    let stats = rig.settled();
+    assert_eq!((stats.running, stats.waiting, stats.held), (0, 0, 0), "{stats:?}");
+    assert!(stats.accepted > 0 && stats.accepted < stats.proposed, "{stats:?}");
+    assert!(stats.proposed > 2 * stats.verified, "{stats:?}");
+    // drawn at a temperature: the tokens drawn without proposals
+    let drawn = |speculate: u32| {
+        let mut request = Request::new(prompt(10, 9), 48);
+        request.sampling = Sampling { temperature: 1.0, seed: 11, ..Sampling::greedy() };
+        request.speculate = speculate;
+        rig.handle.submit(request).unwrap().map(|t| t.unwrap()).collect::<Vec<u32>>()
+    };
+    assert_eq!(drawn(4), drawn(0));
+}
+
+/// Requests that ask for different numbers of tokens, decoding together: each gets its own.
+#[test]
+fn a_head_goes_on_for_each_request_as_far_as_it_asks() {
+    for head in [Head::Further, Head::FurtherMixed] {
+        let rig = rig(head, always(ModelProposer::new()));
+        let asked = [(prompt(12, 3), 60, 2u32), (prompt(14, 4), 45, 5), (prompt(9, 5), 52, 1), (prompt(20, 6), 33, 0)];
+        let streams: Vec<_> = asked
+            .iter()
+            .map(|(tokens, count, speculate)| {
+                let mut request = Request::new(tokens.clone(), *count);
+                request.speculate = *speculate;
+                rig.handle.submit(request).unwrap()
+            })
+            .collect();
+        for (stream, (tokens, count, speculate)) in streams.into_iter().zip(&asked) {
+            let got: Vec<u32> = stream.map(|t| t.unwrap()).collect();
+            assert_eq!(got, expected(tokens, *count as usize), "{head:?}: a request that asks for {speculate}");
+        }
+        let stats = rig.settled();
+        assert_eq!((stats.running, stats.waiting, stats.held), (0, 0, 0), "{head:?}: {stats:?}");
+        assert!(stats.proposed > stats.verified, "{head:?}: {stats:?}");
+        if head == Head::Further {
+            assert_eq!(stats.accepted, stats.proposed, "{stats:?}");
+        }
+    }
+}
+
+/// With a floor ([`ModelProposer::floor`]) the model's proposal ends where the chance the head
+/// gives its tokens of all holding falls below it: of tokens at 0.7 each, two above 0.4, three
+/// above 0.3 and none above 0.8.
+#[test]
+fn a_floor_ends_the_models_proposal() {
+    let tokens = prompt(13, 2);
+    for (floor, most) in [(0.0f32, 4u64), (0.4, 2), (0.3, 3), (0.8, 0)] {
+        let rig = rig(Head::Unsure, always(ModelProposer::new().with_floor(floor)));
+        assert_eq!(rig.run(&tokens, 81, 4), expected(&tokens, 81), "a floor of {floor}");
+        let stats = rig.settled();
+        assert_eq!(stats.accepted, stats.proposed, "a floor of {floor}: {stats:?}");
+        assert!(stats.proposed <= most * stats.verified, "a floor of {floor}: {stats:?}");
+        match most {
+            0 => assert_eq!((stats.proposed, stats.verified), (0, 0), "a floor of {floor}: {stats:?}"),
+            // but for a request's last steps
+            _ => assert!(stats.proposed + most >= most * stats.verified, "a floor of {floor}: {stats:?}"),
+        }
+    }
+    // one token asked for: the floor is that token's
+    for (floor, proposes) in [(0.6f32, true), (0.8, false)] {
+        let rig = rig(Head::Unsure, always(ModelProposer::new().with_floor(floor)));
+        assert_eq!(rig.run(&tokens, 30, 1), expected(&tokens, 30), "a floor of {floor}");
+        let stats = rig.settled();
+        assert_eq!(stats.proposed > 10, proposes, "a floor of {floor}: {stats:?}");
+        assert_eq!(rig.seen.further.load(Ordering::SeqCst), 0);
+    }
+}
+
+/// Under a hook, and with penalties, a request is given the head's one token: the head does not
+/// go on from it.
+#[test]
+fn a_head_does_not_go_on_where_the_tokens_before_are_read() {
+    let hook = Ruled { all: true, checks: true, expects: false };
+    let hooked = rig_hooked(Head::Further, always(ModelProposer::new()), Some(Box::new(hook)));
+    let tokens = prompt(12, 2);
+    assert_eq!(hooked.run(&tokens, 40, 4), ruled(&tokens, 40));
+    let stats = hooked.settled();
+    assert!(stats.proposed >= 19 && stats.proposed == stats.verified, "{stats:?}");
+    assert_eq!(hooked.seen.further.load(Ordering::SeqCst), 0);
+    let run = |speculation: Option<Speculation>, speculate: u32| {
+        let rig = rig(Head::Further, speculation);
+        let mut request = Request::new(prompt(10, 9), 48);
+        request.sampling = Sampling { repetition_penalty: Some(1.3), ..Sampling::greedy() };
+        request.speculate = speculate;
+        let out: Vec<u32> = rig.handle.submit(request).unwrap().map(|t| t.unwrap()).collect();
+        (out, rig.settled(), rig.seen.further.load(Ordering::SeqCst))
+    };
+    let (plain, _, _) = run(None, 0);
+    let (with, stats, further) = run(always(ModelProposer::new()), 4);
+    assert_eq!(plain, with);
+    assert_eq!((stats.proposed, further), (stats.verified, 0), "{stats:?}");
 }
