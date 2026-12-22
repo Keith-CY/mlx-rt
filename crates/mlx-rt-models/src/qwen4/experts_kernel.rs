@@ -342,6 +342,21 @@ inline T qwen4_experts_weighted(T y, T w) {
     #pragma METAL fp contract(off)
     return y * w;
 }
+
+// sigmoid(g) * d
+template <typename T>
+inline T qwen4_experts_gated(T g, T d) {
+    #pragma METAL fp contract(off)
+    auto e = 1 / (1 + metal::precise::exp(metal::abs(g)));
+    const T gate = (g < 0) ? e : 1 - e;
+    return gate * d;
+}
+
+template <typename T>
+inline T qwen4_experts_added(T p, T s) {
+    #pragma METAL fp contract(off)
+    return p + s;
+}
 "#;
 
     /// A threadgroup is two groups of 32 threads, each computing 4 outputs of the gate and of
@@ -462,9 +477,48 @@ inline T qwen4_experts_weighted(T y, T w) {
     }
 "#;
 
+    /// A threadgroup is two groups of 32 threads, each computing 4 outputs of the one down
+    /// matrix for a token, times the sigmoid of the token's gate, and added to `p` with `ADD`.
+    const GATED_HEAD: &str = r#"
+    constexpr int VALUES = ((BITS == 3 || BITS == 5) ? 8 : (BITS == 6 ? 4 : 32 / BITS)) * 2;
+    constexpr int BLOCK = VALUES * 32;
+    const uint lane = thread_index_in_simdgroup;
+    const int token = threadgroup_position_in_grid.x;
+    const int first = threadgroup_position_in_grid.y * 8 + simdgroup_index_in_threadgroup * 4;
+    const int row_bytes = K * BITS / 8;
+    const int row_groups = K / GS;
+    const device uint8_t* ws = (const device uint8_t*)dw + size_t(first) * row_bytes + lane * (VALUES * BITS / 8);
+    const device T* scales = ds + first * row_groups + lane / (GS / VALUES);
+    const device T* biases = db + first * row_groups + lane / (GS / VALUES);
+    const device T* xs = x + size_t(token) * K + lane * VALUES;
+    float x_thread[VALUES];
+    float result[4] = {0};
+    for (int k = 0; k < K; k += BLOCK) {
+        float sum = 0;
+"#;
+
+    const GATED_TAIL: &str = r#"
+            result[r] += scale * accum + sum * bias;
+        }
+        ws += BLOCK * BITS / 8;
+        scales += BLOCK / GS;
+        biases += BLOCK / GS;
+        xs += BLOCK;
+    }
+    for (int r = 0; r < 4; r++) {
+        result[r] = simd_sum(result[r]);
+        if (lane == 0) {
+            const size_t at = size_t(token) * N + first + r;
+            const T shared = qwen4_experts_gated(g[token], static_cast<T>(result[r]));
+            out[at] = ADD ? qwen4_experts_added(p[at], shared) : shared;
+        }
+    }
+"#;
+
     struct Kernels {
         gate_up: MetalKernel,
         down: MetalKernel,
+        gated: MetalKernel,
     }
 
     fn kernels() -> Result<&'static Kernels> {
@@ -491,6 +545,15 @@ inline T qwen4_experts_weighted(T y, T w) {
                         &down,
                     )
                 })?,
+                gated: MetalKernel::new(&KernelSource {
+                    header: HELPERS,
+                    ..KernelSource::new(
+                        "qwen4_experts_down_gated",
+                        &["x", "g", "p", "dw", "ds", "db"],
+                        &["out"],
+                        &[GATED_HEAD, LOAD_X, ROW, DOT, GATED_TAIL].concat(),
+                    )
+                })?,
             })
         });
         made.as_ref().map_err(Clone::clone)
@@ -499,7 +562,9 @@ inline T qwen4_experts_weighted(T y, T w) {
     /// How many forms of the two kernels were asked for so far
     /// ([`MetalKernel::compilations`]).
     pub fn compilations() -> usize {
-        kernels().map_or(0, |kernels| kernels.gate_up.compilations() + kernels.down.compilations())
+        kernels().map_or(0, |kernels| {
+            kernels.gate_up.compilations() + kernels.down.compilations() + kernels.gated.compilations()
+        })
     }
 
     /// The first expert of a stack of packed matrices, as the kernels are given it: the weight,
@@ -599,6 +664,16 @@ inline T qwen4_experts_weighted(T y, T w) {
             && (gate.experts, gate.outputs, gate.inputs) == (up.experts, up.outputs, up.inputs)
             && gate.dtype() == Some(dtype)
             && up.dtype() == Some(dtype)
+    }
+
+    /// Whether [`gate_up_single`] and [`down_gated`] compute the three matrices of one gated
+    /// MLP for inputs of `dtype`: each a stack of one ([`Stack::single`]), the gate and up
+    /// matrices alike, the down matrix from their outputs back to their inputs.
+    pub fn fit_single(gate: &Stack, up: &Stack, down: &Stack, dtype: Dtype) -> bool {
+        fit_pair(gate, up, dtype)
+            && [gate, up, down].iter().all(|stack| stack.only.is_some())
+            && (down.outputs, down.inputs) == (gate.inputs, gate.outputs)
+            && down.dtype() == Some(dtype)
     }
 
     /// `picks` as the kernels read them: uint32, one for each (token, expert) pair.
@@ -732,5 +807,53 @@ inline T qwen4_experts_weighted(T y, T w) {
         let mut out =
             kernels()?.down.call(&[x, &picks, &weights, &down.weight, &down.scales, &down.biases], &launch)?;
         out.pop().ok_or_else(|| Error::new("experts down: no output"))
+    }
+
+    /// `sigmoid(gate) * (x @ down^T)` for the one matrix `down` ([`Stack::single`]), and with
+    /// `added` that array added to it: `x` is `[tokens, inputs]`, `gate` `[tokens, 1]`, `added`
+    /// and the result `[tokens, outputs]`, all of one element type. A layer's shared expert
+    /// after [`gate_up_single`], through its gate and added to the picked experts' sum. For one
+    /// token the values of the plain product, the gate and the addition bit for bit; every
+    /// token of several is computed as one alone is.
+    pub fn down_gated(x: &Array, gate: &Array, added: Option<&Array>, down: &Stack) -> Result<Array> {
+        let dtype = x.dtype().ok_or_else(|| Error::new("experts shared down: no element type"))?;
+        let Quantization::Affine { group_size, bits } = down.scheme else {
+            return Err(Error::new("experts shared down: not packed with scales and biases"));
+        };
+        let tokens = x.shape().first().copied().unwrap_or(0);
+        let fitting = down.only.is_some()
+            && tokens > 0
+            && x.shape() == [tokens, down.inputs]
+            && gate.shape() == [tokens, 1]
+            && gate.dtype() == Some(dtype)
+            && down.dtype() == Some(dtype)
+            && added.is_none_or(|added| added.shape() == [tokens, down.outputs] && added.dtype() == Some(dtype));
+        if !fitting {
+            return Err(Error::new(format!(
+                "experts shared down: inputs {:?} of {dtype:?}, a gate {:?}, a matrix of {} by {}",
+                x.shape(),
+                gate.shape(),
+                down.outputs,
+                down.inputs
+            )));
+        }
+        let launch = Launch {
+            grid: [32 * tokens, 2 * (down.outputs / 8), 1],
+            threadgroup: [32, 2, 1],
+            outputs: &[(&[tokens, down.outputs], dtype)],
+            template: &[
+                ("T", TemplateArg::Dtype(dtype)),
+                ("GS", TemplateArg::Int(group_size)),
+                ("BITS", TemplateArg::Int(bits)),
+                ("K", TemplateArg::Int(down.inputs)),
+                ("N", TemplateArg::Int(down.outputs)),
+                ("ADD", TemplateArg::Bool(added.is_some())),
+            ],
+            init_value: None,
+        };
+        // without an array to add, the kernel reads none
+        let inputs = [x, gate, added.unwrap_or(gate), &down.weight, &down.scales, &down.biases];
+        let mut out = kernels()?.gated.call(&inputs, &launch)?;
+        out.pop().ok_or_else(|| Error::new("experts shared down: no output"))
     }
 }
