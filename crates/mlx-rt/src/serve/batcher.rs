@@ -598,6 +598,10 @@ pub struct BatcherOptions {
     /// is read than there is room for. The snapshots before it stay in their files: a later
     /// request that shares less of the prompt reads the one it resumes from then. Blocks and
     /// snapshots still on their way to the files count as in them: the read waits for their writes.
+    /// While its prefix is read a request has one of the [`BatcherOptions::max_sequences`]
+    /// places, and it runs as soon as the read is in, before the other waiting requests: no
+    /// more prefixes are read at once than there are places, and none for a request that then
+    /// waits for a sequence to end while what was read for it leaves memory again.
     pub disk: Option<DiskTier>,
     /// With a disk tier: the most bytes on their way to it at once, the gathered blocks and the
     /// snapshots whose files are not written yet. What a step lets go of beyond that is dropped
@@ -1483,6 +1487,9 @@ struct Sequence {
     passed_over: u32,
     /// Its prefix was looked for on the disk once already
     tried_disk: bool,
+    /// Back from [`Engine::loading`] and not running yet: what was read for it is in memory, and
+    /// the place kept for it while it was read is still its own
+    loaded: bool,
     /// When its request was submitted
     submitted: Instant,
     /// The block its last snapshot of generated tokens ends, replaced by the next
@@ -1573,6 +1580,7 @@ impl Sequence {
             read: false,
             passed_over: 0,
             tried_disk: false,
+            loaded: false,
             submitted,
             generated_snapshot: None,
             speculate: 0,
@@ -3615,11 +3623,19 @@ impl Engine {
     }
 
     /// Moves waiting requests into the running set, most urgent first, as far as there are slots.
+    ///
+    /// A request whose prefix is being read from the disk tier keeps its place among the running
+    /// ones meanwhile, and takes it as soon as the read is in, before any other waiting request.
+    /// What is read back is cached memory like any other, and the snapshot with it the most
+    /// recent of the snapshots: left waiting for a sequence to end, the request would find its
+    /// blocks taken by the running prompts, or its snapshot gone for
+    /// [`BatcherOptions::snapshot_limit`], and read its whole prompt after the files were read
+    /// for it. So no more prefixes are read at once than there are places, either.
     fn admit<M: BatchModel>(&mut self, model: &M) {
-        // stable: requests of one priority in the order they came
-        self.waiting.sort_by_key(|s| s.priority.line());
+        // those back from the disk first; stable: requests of one priority in the order they came
+        self.waiting.sort_by_key(|s| (!s.loaded, s.priority.line()));
         let mut copies: Vec<(u32, Vec<Array>)> = Vec::new();
-        while self.running.len() < self.max_sequences && !self.waiting.is_empty() {
+        while self.running.len() + self.loading.len() < self.max_sequences && !self.waiting.is_empty() {
             let Some(slot) = self.free_slots.pop() else { break };
             let mut sequence = self.waiting.remove(0);
             if let Some(names) = self.disk_prefix(&mut sequence) {
@@ -3633,6 +3649,7 @@ impl Engine {
             }
             sequence.slot = Some(slot);
             sequence.fresh = true;
+            sequence.loaded = false;
             // a sequence that starts from the end of a scoring request's prompt takes what the
             // sequence that read it left; and reads the prompt as any request does when that is
             // gone
@@ -3962,7 +3979,8 @@ impl Engine {
 
     /// Puts what was read from the disk into the blocks held for it, names them, keeps the
     /// snapshot, and lets go of the prefix's blocks, which are cached from then on; the requests
-    /// that waited go back to the head of the waiting line, where the prefix lookup finds them.
+    /// that waited go back to the head of the waiting line, where the prefix lookup finds them
+    /// in this step ([`Engine::admit`]).
     fn install_loaded(&mut self) -> Result<()> {
         let mut i = 0;
         while i < self.loading.len() {
@@ -3978,7 +3996,9 @@ impl Engine {
             for &block in loading.table.iter().rev() {
                 self.cache.release(block);
             }
-            self.waiting.insert(0, loading.sequence);
+            let mut sequence = loading.sequence;
+            sequence.loaded = true;
+            self.waiting.insert(0, sequence);
         }
         Ok(())
     }

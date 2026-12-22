@@ -1659,7 +1659,12 @@ arguments, and writing files to memory and as `.npz`.
     request that shares less of the prompt finds the blocks in memory and reads the one snapshot
     it resumes from. The store's thread reads into page-aligned memory, and the worker wraps it
     with `Array::from_external` (no copy, milestone 6) and scatters it into the pool in one write
-    per layer; the request waits as a `Step::Wait` meanwhile, and other sequences step. A file
+    per layer; the request waits as a `Step::Wait` meanwhile, and other sequences step. It has
+    one of the `max_sequences` places while its prefix is read, and runs as soon as the read is
+    in, before the other waiting requests: what is read back is cached memory like any other,
+    and a request left waiting for a sequence to end would find its blocks taken by the running
+    prompts, or its snapshot gone for the snapshot limit, and read its whole prompt after the
+    files were read for it. So no more prefixes are read at once than there are places. A file
     that fails its checksum or fingerprint, or that another version of the format wrote, is a
     miss (the first version's files are removed when the directory is opened). A request that
     comes while its prefix is still on its way to the files does not find it. The directory has
