@@ -232,7 +232,27 @@ impl Qsa {
         gap: Option<&mut Vec<Array>>,
     ) -> Result<Option<Array>> {
         let s = &batch.spans()[span];
-        let (len, end) = (s.len as i32, s.position + s.len as i32);
+        let end = s.position + s.len as i32;
+        self.select_among(queries, positions, places, batch, span, cache, at, end, gap)
+    }
+
+    /// [`Qsa::select`] among the blocks complete within the sequence's first `end` positions,
+    /// whose keys the cache has: every block the span's tokens may read, but for tokens at
+    /// positions whose blocks are not written ([`Qsa::forward_further`]).
+    #[allow(clippy::too_many_arguments)]
+    fn select_among(
+        &self,
+        queries: &Array,
+        positions: &Array,
+        places: (&Array, Option<&Array>),
+        batch: &Batch,
+        span: usize,
+        cache: &CacheView<'_>,
+        at: &QsaCache,
+        end: i32,
+        gap: Option<&mut Vec<Array>>,
+    ) -> Result<Option<Array>> {
+        let len = batch.spans()[span].len as i32;
         let own = positions.reshape(&[len, 1])?;
         let none = Array::scalar(-1i32)?;
         if end <= self.width() {
@@ -360,6 +380,91 @@ impl Qsa {
             }
         };
         mark("attention: read", &mixed)?;
+        self.o_proj.forward(&fused(&self.gated, &[&mixed.reshape(&[tokens, -1])?, &gate])?)
+    }
+
+    /// The layer for sequences read `depth` positions beyond what their steps have read, one
+    /// token each, as a head does that goes on from its own output: `x` is `[sequences,
+    /// hidden]`. The keys and values go to the batch's cache at `at`, at the batch's positions,
+    /// where the calls for the positions after them read them; the block keys and the scorer's
+    /// state are not written, so that the step that reads these positions finds them as the
+    /// step before left them.
+    ///
+    /// A query picks its blocks among those the cache has keys for, the blocks complete before
+    /// the first of the positions beyond, and reads every block completed since as well: at most
+    /// `depth / ratio + 1` of them, none of which a step has scored.
+    pub fn forward_further(
+        &self,
+        x: &Array,
+        batch: &Batch,
+        cache: &mut CacheView<'_>,
+        at: &QsaCache,
+        depth: i32,
+    ) -> Result<Array> {
+        let tokens = x.shape()[0];
+        let spans = batch.spans();
+        if spans.len() as i32 != tokens || spans.iter().any(|span| span.len != 1 || span.position < depth) {
+            return Err(Error::new("a head goes on one token at a time, from a position its sequence has read"));
+        }
+        let halves = self.q_proj.forward(x)?.reshape(&[tokens, self.heads, -1])?.split(2, -1)?;
+        let [queries, gate]: [Array; 2] =
+            halves.try_into().map_err(|_| Error::new("the query projection did not split in two"))?;
+        let gate = gate.reshape(&[tokens, -1])?;
+        let queries = self.q_norm.forward(&queries)?;
+        let keys = self.k_norm.forward(&self.k_proj.forward(x)?.reshape(&[tokens, self.kv_heads, -1])?)?;
+        let values = self.v_proj.forward(x)?.reshape(&[tokens, self.kv_heads, -1])?;
+        let (places, axes) = (batch.places()?, batch.place_axes()?);
+        let queries = self.rotary.turn(&queries, places, axes, 1.0)?;
+        let keys = self.rotary.turn(&keys, places, axes, 1.0)?;
+        let options = Attend::new(self.scale);
+        let selecting = spans.iter().any(|span| span.position + 1 > self.width());
+        let mixed = match selecting {
+            false => cache.attend(at.attention, &queries, &keys, &values, &options)?,
+            true => {
+                let scorer = self.index_proj.forward(x)?.reshape(&[tokens, self.scorer_heads + 1, self.scorer_dim])?;
+                let scorer_queries = scorer.range(1, ..self.scorer_heads)?;
+                let positions = batch.positions()?;
+                // the blocks completed since the last the cache has a key for, by span
+                let since: Vec<Vec<i32>> = spans
+                    .iter()
+                    .map(|span| ((span.position - depth) / self.ratio..(span.position + 1) / self.ratio).collect())
+                    .collect();
+                let most = since.iter().map(Vec::len).max().unwrap_or(0);
+                let mut rows = Vec::with_capacity(spans.len());
+                let mut every = Vec::with_capacity(spans.len());
+                for (i, span) in spans.iter().enumerate() {
+                    let range = i as i32..i as i32 + 1;
+                    let (q, p, place) = (
+                        scorer_queries.range(0, range.clone())?,
+                        positions.range(0, range.clone())?,
+                        places.range(0, range.clone())?,
+                    );
+                    let axis = axes.map(|axes| axes.range(0, range)).transpose()?;
+                    let known = span.position - depth;
+                    let picked =
+                        self.select_among(&q, &p, (&place, axis.as_ref()), batch, i, cache, at, known, None)?;
+                    every.push(picked.is_none());
+                    let picked = match picked {
+                        Some(picked) => picked,
+                        None => Array::full(&[1, self.top], -1i32)?,
+                    };
+                    rows.push(match most {
+                        0 => picked,
+                        _ => {
+                            let mut more = since[i].clone();
+                            more.resize(most, -1);
+                            concatenate(&[&picked, &Array::from_i32(&more, &[1, most as i32])?], 1)?
+                        }
+                    });
+                }
+                let listed = match rows.len() {
+                    1 => rows.remove(0),
+                    _ => concatenate(&rows.iter().collect::<Vec<_>>(), 0)?,
+                };
+                let selected = SelectedGroups { groups: &listed, size: self.ratio, every: &every, read: self.read };
+                cache.attend_groups(at.attention, &queries, &keys, &values, &options, &selected)?
+            }
+        };
         self.o_proj.forward(&fused(&self.gated, &[&mixed.reshape(&[tokens, -1])?, &gate])?)
     }
 }

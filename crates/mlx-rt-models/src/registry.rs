@@ -146,6 +146,25 @@ impl BatchModel for AnyModel {
         self.0.propose(cx, batch, cache, picked, wanted)
     }
 
+    fn proposes_further(&self) -> bool {
+        self.0.proposes_further()
+    }
+
+    fn proposal_state(&self, cache: &CacheView<'_>) -> Option<Array> {
+        self.0.proposal_state(cache)
+    }
+
+    fn propose_further(
+        &self,
+        cx: &mut Cx<'_>,
+        batch: &Batch,
+        cache: &mut CacheView<'_>,
+        state: &Array,
+        depth: usize,
+    ) -> Result<Option<(Array, Array)>> {
+        self.0.propose_further(cx, batch, cache, state, depth)
+    }
+
     fn drafts(&self) -> bool {
         self.0.drafts()
     }
