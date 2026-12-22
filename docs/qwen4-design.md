@@ -196,15 +196,17 @@ Measured as above, the baseline being the table's last column on the same day:
 | A step of 2 rows | 15.6 ms | 13.1 ms | 12.7 ms |
 | A step of 3 rows | 16.8 ms | 14.1 ms | 13.7 ms |
 | A step of 4 rows | 18.7 ms | 15.9 ms | 15.4 ms |
-| Served without the head | 75.9 tokens/s | | 95.7 tokens/s |
-| Served with the head | 107.0 tokens/s | | 132.5 tokens/s |
+| Served without the head | 75.5 tokens/s | | 96.5 tokens/s |
+| Served with the head, one proposed token | 105.9 tokens/s | | 133.3 tokens/s |
+| Served with the head, two proposed tokens | 114.2 tokens/s | | 136.0 tokens/s |
 | Peak memory of the example | 17.6 GB | 17.6 GB | 17.6 GB |
 | The experts in files, 1 row | 22.7 ms, 10.9 GB | | 22.8 ms, 10.9 GB |
 | The experts in files, 2 rows | 30.0 ms, 11.7 GB | | 30.1 ms, 11.7 GB |
 
 A step of one row is unchanged in every bit, and a piece of a prompt is read by the operations
 it was read by before: the 14 served answers are the same text as before without the head, and
-with it. A step of several rows may differ from before in its last bits
+with it at one and at two proposed tokens. A step of several rows may differ from before in its
+last bits
 (`Config::step_fused_upto` of 1 keeps the kernels to steps of one row).
 
 A step of one row now starts about 1,130 kernels behind 740 barriers. What was tried and left
