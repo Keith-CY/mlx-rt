@@ -161,7 +161,7 @@ impl Layer {
         let (x, back) = self.before_experts.mix_normed(&normed)?;
         let back = back.ok_or_else(|| Error::new("a layer's hyper-connection adds its branch back"))?;
         mark("mix before experts", &x)?;
-        let branch = self.experts.forward(&x)?;
+        let branch = self.experts.forward_in(&x, !batch.has_prompt())?;
         mark("experts", &branch)?;
         let (h, normed) = self.before_experts.add(&h, &branch, &back, next)?;
         mark("add after experts", &h)?;
@@ -541,10 +541,22 @@ impl Model {
         // every stream starts as the token's embedding
         let mut h = embedded.tile(&[1, self.config.streams])?;
         let mut normed = None;
+        // a decoding step is sent to the device every few layers, while the next are built; the
+        // experts in files send their own reads and what waits for them
+        let every = match batch.has_prompt() || self.experts_pool.is_some() {
+            true => 0,
+            false => self.config.step_sent_every.max(0) as usize,
+        };
         for (index, layer) in self.layers.iter().enumerate() {
             let next = self.layers.get(index + 1).and_then(Layer::reads_first);
             let tap = taps.as_deref_mut().filter(|_| tapped.contains(&index));
             (h, normed) = layer.forward_tapped(&h, normed.take(), next, positions, batch, cache, None, tap)?;
+            if every > 0 && (index + 1) % every == 0 && index + 1 < self.layers.len() {
+                // what the layers wrote to the cache beside the state is left to the step's end
+                let mut built: Vec<&Array> = normed.iter().collect();
+                built.push(&h);
+                mlx_rt::async_eval(&built)?;
+            }
             if let Some(boundary) = boundary.as_mut() {
                 let mut built: Vec<&Array> =
                     layer.entries().into_iter().flat_map(|entry| cache.layer_arrays(entry)).collect();

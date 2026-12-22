@@ -161,6 +161,60 @@ differs in its last bits from before, and with the head answers part where two t
 close, as they already part from the answers without it: 12 of the 14 differ from before, and 11
 differ from those without the head where 12 did.
 
+### A decoding step sent as it is built
+
+MLX runs the kernels of a command buffer side by side until one reads what another of them
+wrote; there it places a barrier, and the device finishes all it has before it goes on. So a
+step's time is the work of its kernels plus what its chain of dependent kernels costs: with the
+kernels above a step of one row started about 1,330 kernels behind 860 barriers, and the same
+kernels in an order that takes 150 barriers more took 0.8 ms more, about 5 µs a barrier.
+Kernels that run side by side cost little by their number. Two changes follow.
+
+- **A decoding step is sent to the device layer by layer** (`Config::step_sent_every`, 1; 0
+  sends the step whole). A step of one evaluation is built on the host for 2 ms and encoded for
+  3.4 ms before the device has anything to do; sent as each layer is built, the device works
+  through the first layers while the host builds the rest. The values are the same. A pass
+  with a piece of a prompt in it is sent as before.
+- **A layer's experts are four kernels in a decoding step** (`Config::step_fused_upto`, 8
+  positions; 0 for the kernels above alone): the router's scores with the shared expert's gate
+  and its first two products; the softmax with the picks; the picked experts' first products;
+  their down products with the shared expert's and the sum. That is 5 kernels and 3 barriers
+  a layer fewer. For one position each gives the bits of the operations it replaces: the
+  router's product as MLX's kernel for one row of a plain matrix computes it, the softmax as
+  MLX's kernel for one row. Every position of a step of several is computed as one alone is.
+
+The experts in files (`--experts-dir`) keep the kernels and the order they had: their steps
+already send each layer's reads ahead, and with the two changes a step of one row measured the
+same and a step of two rows 1 ms more.
+
+Measured as above, the baseline being the table's last column on the same day:
+
+| | Before | Sent layer by layer | And the experts in four kernels |
+|---|---|---|---|
+| A step of 1 row | 13.3 ms | 11.1 ms | 10.6 ms |
+| A step of 2 rows | 15.6 ms | 13.1 ms | 12.7 ms |
+| A step of 3 rows | 16.8 ms | 14.1 ms | 13.7 ms |
+| A step of 4 rows | 18.7 ms | 15.9 ms | 15.4 ms |
+| Served without the head | 75.9 tokens/s | | 95.7 tokens/s |
+| Served with the head | 107.0 tokens/s | | 132.5 tokens/s |
+| Peak memory of the example | 17.6 GB | 17.6 GB | 17.6 GB |
+| The experts in files, 1 row | 22.7 ms, 10.9 GB | | 22.8 ms, 10.9 GB |
+| The experts in files, 2 rows | 30.0 ms, 11.7 GB | | 30.1 ms, 11.7 GB |
+
+A step of one row is unchanged in every bit, and a piece of a prompt is read by the operations
+it was read by before: the 14 served answers are the same text as before without the head, and
+with it. A step of several rows may differ from before in its last bits
+(`Config::step_fused_upto` of 1 keeps the kernels to steps of one row).
+
+A step of one row now starts about 1,130 kernels behind 740 barriers. What was tried and left
+out, because the step did not get shorter: the gated delta layers' four input products in one
+kernel, their convolution with the norms and gates in one, and their output's norm and gate
+inside the output product (three barriers a layer fewer, but each kernel's own threads then
+compute more one after the other, and the step took 0.2 ms more); a packed product of several
+rows that reads its matrix once for all of them (the products are bound by what a thread
+computes, not by what it reads: 3 rows took 2.7 ms more); and larger command buffers
+(`MLX_MAX_OPS_PER_BUFFER`, `MLX_MAX_MB_PER_BUFFER`: no change).
+
 More detail: `docs/bench/qwen4-kernels` (hyper-connections, attention read in place) and
 `docs/bench/qwen4-rows` (table rows).
 

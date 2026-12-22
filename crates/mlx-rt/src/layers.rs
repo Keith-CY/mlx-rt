@@ -227,6 +227,15 @@ impl Linear {
         self.matrix.scheme()
     }
 
+    /// The matrix of a layer that is not packed and has no bias vector, `[outputs, inputs]`,
+    /// for a kernel that reads it itself. `None` for any other layer.
+    pub fn plain(&self) -> Option<&Array> {
+        match (&self.matrix.packing, &self.bias) {
+            (None, None) => Some(&self.matrix.weight),
+            _ => None,
+        }
+    }
+
     /// `x @ W^T`, without the bias.
     pub(crate) fn product(&self, x: &Array) -> Result<Array> {
         self.matrix.apply(x)

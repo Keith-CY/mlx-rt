@@ -344,3 +344,137 @@ fn the_single_kernels_are_the_plain_operations_for_one_token() {
         }
     }
 }
+
+/// A layer's experts in four kernels (`stacked::first`, `moe_kernel::route_scores`,
+/// `stacked::gate_up`, `stacked::down_all`) against the operations they replace: the router's
+/// product, the cast and MLX's softmax before `moe_kernel::route`; the shared expert's gate; the
+/// shared expert and the picked experts' sum by the kernels of each. The same picks and the same
+/// values bit for bit for one token, and every token of several as it is alone; the matrices
+/// packed each its own way.
+#[test]
+fn the_fused_experts_are_the_kernels_they_replace_bit_for_bit() {
+    use mlx_rt::Linear;
+    use mlx_rt_models::qwen4::experts_kernel::stacked::{
+        down_all, down_gated, down_sum, first, fit_first, gate_up, gate_up_single, Stack,
+    };
+    use mlx_rt_models::qwen4::moe_kernel;
+
+    let (hidden, inner, experts, per) = (1024, 512, 256, 8);
+    // the packing of the shared expert, the router, the shared expert's gate, the experts
+    let cases = [
+        ((8, 64), (8, 64), (8, 64), (3, 64), Dtype::Bfloat16),
+        ((5, 64), (8, 32), (6, 64), (3, 64), Dtype::Bfloat16),
+        ((6, 64), (5, 64), (8, 128), (4, 64), Dtype::Float16),
+        ((8, 128), (4, 32), (5, 64), (3, 32), Dtype::Float32),
+        ((4, 64), (6, 64), (4, 64), (8, 64), Dtype::Bfloat16),
+        // a router that is not packed
+        ((8, 128), (0, 0), (8, 64), (3, 64), Dtype::Bfloat16),
+        ((8, 128), (0, 0), (8, 64), (3, 64), Dtype::Float16),
+        ((5, 64), (0, 0), (6, 64), (4, 64), Dtype::Float32),
+    ];
+    for (case, (shared, routing, opening, picked, dtype)) in cases.into_iter().enumerate() {
+        let at = format!("case {case}, {dtype:?}");
+        let scheme = |(bits, group_size): (i32, i32)| Quantization::Affine { group_size, bits };
+        let seed = 7000 + 20 * case as u64;
+        let packed = |outputs: i32, inputs: i32, of: (i32, i32), scale: f32, seed: u64| {
+            let plain = normal(&[outputs, inputs], seed).mul_scalar(scale).unwrap();
+            let (weight, scales, biases) = quantize(&plain, scheme(of)).unwrap();
+            let (scales, biases) = (scales.astype(dtype).unwrap(), biases.unwrap().astype(dtype).unwrap());
+            mlx_rt::eval_all(&[&weight, &scales, &biases]).unwrap();
+            (weight, scales, biases)
+        };
+        let linear = |(w, s, b): &(Array, Array, Array), of: (i32, i32)| {
+            Linear::quantized(w.clone(), s.clone(), Some(b.clone()), None, scheme(of)).unwrap()
+        };
+        let shared_arrays = [
+            packed(inner, hidden, shared, 0.05, seed),
+            packed(inner, hidden, shared, 0.05, seed + 1),
+            packed(hidden, inner, shared, 0.05, seed + 2),
+        ];
+        let opened_arrays = packed(1, hidden, opening, 0.05, seed + 4);
+        let single = |(w, s, b): &(Array, Array, Array)| Stack::single(w, s, b, scheme(shared)).unwrap().unwrap();
+        let [gate, up, down] = [single(&shared_arrays[0]), single(&shared_arrays[1]), single(&shared_arrays[2])];
+        let rows =
+            |(w, s, b): &(Array, Array, Array), of: (i32, i32)| Stack::rows(w, s, b, scheme(of)).unwrap().unwrap();
+        let (router, router_linear) = match routing.0 {
+            0 => {
+                let weight = normal(&[experts, hidden], seed + 3).mul_scalar(0.2).unwrap().astype(dtype).unwrap();
+                weight.eval().unwrap();
+                (Stack::plain(&weight).expect("a router the kernel takes"), Linear::new(weight, None))
+            }
+            _ => {
+                let arrays = packed(experts, hidden, routing, 0.2, seed + 3);
+                (rows(&arrays, routing), linear(&arrays, routing))
+            }
+        };
+        let opened = rows(&opened_arrays, opening);
+        assert!(fit_first(&router, &opened, &gate, &up, dtype), "{at}");
+        assert!(!fit_first(&opened, &opened, &gate, &up, dtype), "{at}: a router of one output");
+        assert!(!fit_first(&router, &router, &gate, &up, dtype), "{at}: a gate of many outputs");
+        let opened_linear = linear(&opened_arrays, opening);
+        // the picked experts' stacks
+        let stack = |outputs: i32, inputs: i32, seed: u64| {
+            let (w, s, b) = packed(ROWS * outputs, inputs, picked, 0.05, seed);
+            let stacked = |array: &Array| {
+                let array = array.reshape(&[ROWS, outputs, array.shape()[1]]).unwrap();
+                array.eval().unwrap();
+                array
+            };
+            Stack::of(&stacked(&w), &stacked(&s), &stacked(&b), scheme(picked)).unwrap().unwrap()
+        };
+        let (expert_gate, expert_up, expert_down) =
+            (stack(inner, hidden, seed + 5), stack(inner, hidden, seed + 6), stack(hidden, inner, seed + 7));
+
+        for tokens in [1, 2, 4, 8] {
+            let x = normal(&[tokens, hidden], seed + 8 + tokens as u64).astype(dtype).unwrap();
+            let (ours_inner, scores, ours_opened) = first(&x, &router, &opened, &gate, &up).unwrap();
+            assert_eq!((scores.shape(), scores.dtype()), (vec![tokens, experts], Some(Dtype::Float32)), "{at}");
+            assert_eq!((ours_opened.shape(), ours_opened.dtype()), (vec![tokens, 1], Some(dtype)), "{at}");
+            assert_eq!((ours_inner.shape(), ours_inner.dtype()), (vec![tokens, inner], Some(dtype)), "{at}");
+            let (picks, weights) = moe_kernel::route_scores(&scores, per, true, dtype).unwrap();
+            assert_eq!((picks.shape(), picks.dtype()), (vec![tokens, per], Some(Dtype::Uint32)), "{at}");
+            // the picks are of 256 experts; the stacks here have fewer
+            let few = picks.remainder(&Array::scalar(ROWS as u32).unwrap()).unwrap().astype(Dtype::Uint32).unwrap();
+            let expert_inner = gate_up(&x, &few, &expert_gate, &expert_up).unwrap();
+            let ours = down_all(&expert_inner, &few, &weights, &expert_down, &ours_inner, &ours_opened, &down).unwrap();
+            assert_eq!((ours.shape(), ours.dtype()), (vec![tokens, hidden], Some(dtype)), "{at}");
+            for token in 0..tokens {
+                let row = |a: &Array| a.slice_axis(0, token, token + 1, 1).unwrap();
+                let here = format!("{at}: token {token} of {tokens}");
+                let logits = router_linear.forward(&row(&x)).unwrap().astype(Dtype::Float32).unwrap();
+                assert_eq!(bits(&row(&scores)), bits(&logits), "{here}: the router's scores");
+                let probabilities = logits.softmax_precise(-1).unwrap();
+                let (plain_picks, plain_weights) = moe_kernel::route(&probabilities, per, true, dtype).unwrap();
+                let ids = |a: &Array| -> Vec<u32> { a.reshape(&[-1]).unwrap().to_vec().unwrap() };
+                assert_eq!(ids(&row(&picks)), ids(&plain_picks), "{here}: the picks");
+                assert_eq!(bits(&row(&weights)), bits(&plain_weights), "{here}: the weights");
+                let plain_opened = opened_linear.forward(&row(&x)).unwrap();
+                assert_eq!(bits(&row(&ours_opened)), bits(&plain_opened), "{here}: the shared expert's gate");
+                let plain_inner = gate_up_single(&row(&x), &gate, &up).unwrap();
+                assert_eq!(bits(&row(&ours_inner)), bits(&plain_inner), "{here}: the shared expert's gate and up");
+                let few = row(&few);
+                let alone = gate_up(&row(&x), &few, &expert_gate, &expert_up).unwrap();
+                let summed = down_sum(&alone, &few, &plain_weights, &expert_down).unwrap();
+                let plain = down_gated(&plain_inner, &plain_opened, Some(&summed), &down).unwrap();
+                assert_eq!(bits(&row(&ours)), bits(&plain), "{here}: the layer's output");
+            }
+        }
+    }
+    // scores with many equal values: ties go to the lower index, as in the softmax's probabilities
+    for tokens in [1i32, 3] {
+        let tied: Vec<f32> =
+            (0..tokens * 256).map(|i| ((i as u64 * 2654435761 + 12345) >> 7 & 15) as f32 * 0.25 - 2.0).collect();
+        let tied = Array::from_f32(&tied, &[tokens, 256]).unwrap();
+        for (k, normalize) in [(8, true), (8, false), (1, true)] {
+            let (picks, weights) = moe_kernel::route_scores(&tied, k, normalize, Dtype::Bfloat16).unwrap();
+            let probabilities = tied.softmax_precise(-1).unwrap();
+            let (plain_picks, plain_weights) =
+                moe_kernel::route(&probabilities, k, normalize, Dtype::Bfloat16).unwrap();
+            let ids = |a: &Array| -> Vec<u32> { a.reshape(&[-1]).unwrap().to_vec().unwrap() };
+            assert_eq!(ids(&picks), ids(&plain_picks), "tied scores of {tokens} tokens, {k} experts");
+            assert_eq!(bits(&weights), bits(&plain_weights), "tied scores of {tokens} tokens, {k} experts");
+        }
+    }
+    assert!(moe_kernel::routes_scores(256, 8));
+    assert!(!moe_kernel::routes_scores(96, 8));
+}
