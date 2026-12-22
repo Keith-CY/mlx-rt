@@ -151,3 +151,196 @@ fn what_the_kernel_does_not_compute_is_refused() {
     assert!(products(&x, &rows, &[[0, 0, 0]], 512, 8, scheme, true).is_err());
     assert!(products(&x, &rows, &[[0, 4096, 8192]], 512, 8, scheme, false).is_ok());
 }
+
+/// The kernels for stacks in memory (`experts_kernel::stacked`) against the plain operations of
+/// a layer's picked experts: gathered products, the activation as one compiled function, and a
+/// product and a sum over the experts. The same values bit for bit, for one token and several,
+/// with picks that repeat between tokens.
+#[test]
+fn the_stacked_kernels_are_the_plain_operations_bit_for_bit() {
+    use mlx_rt::moe::SwitchLinear;
+    use mlx_rt::Compiled;
+    use mlx_rt_models::qwen4::experts_kernel::stacked::{down_sum, fit, gate_up, Stack};
+
+    let swiglu =
+        Compiled::shapeless(|inputs| Ok(vec![inputs[0].mul(&inputs[0].sigmoid()?)?.mul(&inputs[1])?])).unwrap();
+    let cases = [
+        (3, 64, Dtype::Bfloat16, 8),
+        (3, 64, Dtype::Float32, 8),
+        (4, 64, Dtype::Bfloat16, 8),
+        (4, 32, Dtype::Float16, 4),
+        (5, 64, Dtype::Bfloat16, 8),
+        (6, 64, Dtype::Bfloat16, 2),
+        (8, 64, Dtype::Bfloat16, 8),
+        (8, 32, Dtype::Float16, 8),
+    ];
+    let (hidden, inner) = (1024, 512);
+    for (case, (bit_count, group_size, dtype, per)) in cases.into_iter().enumerate() {
+        let scheme = Quantization::Affine { group_size, bits: bit_count };
+        let at = format!("{bit_count} bits in groups of {group_size}, {dtype:?}, {per} experts a token");
+        let packed = |outputs: i32, inputs: i32, seed: u64| {
+            let plain = normal(&[ROWS * outputs, inputs], seed).mul_scalar(0.05).unwrap();
+            let (weight, scales, biases) = quantize(&plain, scheme).unwrap();
+            let stacked = |array: &Array, dtype: Option<Dtype>| {
+                let array = array.reshape(&[ROWS, outputs, array.shape()[1]]).unwrap();
+                let array = dtype.map_or(array.clone(), |dtype| array.astype(dtype).unwrap());
+                array.eval().unwrap();
+                array
+            };
+            (stacked(&weight, None), stacked(&scales, Some(dtype)), stacked(&biases.unwrap(), Some(dtype)))
+        };
+        let arrays = [
+            packed(inner, hidden, 1000 + 10 * case as u64),
+            packed(inner, hidden, 1001 + 10 * case as u64),
+            packed(hidden, inner, 1002 + 10 * case as u64),
+        ];
+        let layers: Vec<SwitchLinear> = arrays
+            .iter()
+            .map(|(w, s, b)| SwitchLinear::quantized(w.clone(), s.clone(), Some(b.clone()), None, scheme).unwrap())
+            .collect();
+        let views: Vec<Stack> = arrays
+            .iter()
+            .map(|(w, s, b)| Stack::of(w, s, b, scheme).unwrap().expect("a stack the kernels take"))
+            .collect();
+        assert!(fit(&views[0], &views[1], &views[2], per, dtype), "{at}");
+        assert!(!fit(&views[0], &views[2], &views[2], per, dtype), "{at}: a down matrix in place of the up one");
+
+        for tokens in [1, 2, 5] {
+            let x = normal(&[tokens, hidden], 2000 + case as u64 + tokens as u64).astype(dtype).unwrap();
+            // picks in no order, some shared between the tokens, the last expert among them
+            let picks: Vec<i32> = (0..tokens * per).map(|pair| (pair * 7 + pair / per * 3 + 11) % ROWS).collect();
+            let picks = Array::from_i32(&picks, &[tokens, per]).unwrap().astype(Dtype::Uint32).unwrap();
+            let weights = normal(&[tokens, per], 3000 + case as u64).abs().unwrap().astype(dtype).unwrap();
+
+            let wide = x.expand_dims(-2).unwrap().expand_dims(-3).unwrap();
+            let gated = layers[0].forward(&wide, &picks, false).unwrap();
+            let raised = layers[1].forward(&wide, &picks, false).unwrap();
+            let plain_inner = swiglu.call(&[&gated, &raised]).unwrap().pop().unwrap();
+            let outputs = layers[2].forward(&plain_inner, &picks, false).unwrap();
+            let plain = outputs
+                .squeeze_axes(&[-2])
+                .unwrap()
+                .mul(&weights.expand_dims(-1).unwrap())
+                .unwrap()
+                .sum(Some(-2), false)
+                .unwrap();
+
+            let ours_inner = gate_up(&x, &picks, &views[0], &views[1]).unwrap();
+            assert_eq!((ours_inner.shape(), ours_inner.dtype()), (vec![tokens * per, inner], Some(dtype)), "{at}");
+            assert_eq!(bits(&ours_inner), bits(&plain_inner), "{at}: gate and up of {tokens} tokens");
+            let ours = down_sum(&ours_inner, &picks, &weights, &views[2]).unwrap();
+            assert_eq!((ours.shape(), ours.dtype()), (vec![tokens, hidden], Some(dtype)), "{at}");
+            assert_eq!(bits(&ours), bits(&plain), "{at}: down and sum of {tokens} tokens");
+        }
+    }
+    // what the kernels do not compute: plain shapes, another packing, another element type
+    let scheme = Quantization::Affine { group_size: 64, bits: 3 };
+    let weight = Array::zeros(&[4, 8, 1024 * 3 / 32], Dtype::Uint32).unwrap();
+    let groups = Array::zeros(&[4, 8, 16], Dtype::Bfloat16).unwrap();
+    assert!(Stack::of(&weight, &groups, &groups, scheme).unwrap().is_some());
+    assert!(Stack::of(&weight, &groups, &groups, Quantization::Affine { group_size: 64, bits: 2 }).unwrap().is_none());
+    assert!(Stack::of(&weight, &groups.astype(Dtype::Int32).unwrap(), &groups, scheme).unwrap().is_none());
+    assert!(Stack::of(&weight.reshape(&[32, 96]).unwrap(), &groups, &groups, scheme).unwrap().is_none());
+}
+
+/// The kernel that picks the experts (`moe_kernel::route`) against the plain operations
+/// (`moe::route`, then the weights cast): the same experts in the same order and the same
+/// weights bit for bit, for scores with many equal values and for scores without.
+#[test]
+fn the_route_kernel_is_the_plain_route_bit_for_bit() {
+    use mlx_rt_models::qwen4::moe::route;
+    use mlx_rt_models::qwen4::moe_kernel;
+
+    for (case, tokens) in [1i32, 3, 64, 500].into_iter().enumerate() {
+        let tied: Vec<f32> =
+            (0..tokens * 256).map(|i| ((i as u64 * 2654435761 + 12345) >> 7 & 15) as f32 * 0.25 - 2.0).collect();
+        let tied = Array::from_f32(&tied, &[tokens, 256]).unwrap();
+        let spread = normal(&[tokens, 256], 4000 + case as u64).mul_scalar(3.0).unwrap();
+        for (scores, name) in [(&tied, "tied"), (&spread, "spread")] {
+            for dtype in [Dtype::Bfloat16, Dtype::Float16, Dtype::Float32] {
+                for (k, normalize) in [(8, true), (8, false), (2, true), (1, true)] {
+                    let at =
+                        format!("{name} scores of {tokens} tokens, {k} experts, {dtype:?}, normalized {normalize}");
+                    let logits = scores.astype(Dtype::Bfloat16).unwrap();
+                    let plain = route(&logits, k, normalize).unwrap();
+                    let probabilities = logits.astype(Dtype::Float32).unwrap().softmax_precise(-1).unwrap();
+                    assert!(moe_kernel::routes(256, k));
+                    let (experts, weights) = moe_kernel::route(&probabilities, k, normalize, dtype).unwrap();
+                    assert_eq!((experts.shape(), experts.dtype()), (vec![tokens, k], Some(Dtype::Uint32)), "{at}");
+                    assert_eq!(weights.dtype(), Some(dtype), "{at}");
+                    let ours: Vec<u32> = experts.reshape(&[-1]).unwrap().to_vec().unwrap();
+                    let theirs: Vec<u32> =
+                        plain.experts.astype(Dtype::Uint32).unwrap().reshape(&[-1]).unwrap().to_vec().unwrap();
+                    assert_eq!(ours, theirs, "{at}: the experts");
+                    assert_eq!(bits(&weights), bits(&plain.weights.astype(dtype).unwrap()), "{at}: the weights");
+                }
+            }
+        }
+    }
+    assert!(!moe_kernel::routes(2048, 8));
+    assert!(!moe_kernel::routes(4, 8));
+}
+
+/// The shared expert in two kernels (`stacked::gate_up_single`, `stacked::down_gated`) against
+/// three packed products, the compiled activation and gate, and the addition to the picked
+/// experts' sum: for one token the same values bit for bit, and every token of several as it is
+/// alone.
+#[test]
+fn the_single_kernels_are_the_plain_operations_for_one_token() {
+    use mlx_rt::{Compiled, Linear};
+    use mlx_rt_models::qwen4::experts_kernel::stacked::{down_gated, fit_single, gate_up_single, Stack};
+
+    let swiglu =
+        Compiled::shapeless(|inputs| Ok(vec![inputs[0].mul(&inputs[0].sigmoid()?)?.mul(&inputs[1])?])).unwrap();
+    let gated = Compiled::shapeless(|inputs| Ok(vec![inputs[0].sigmoid()?.mul(&inputs[1])?])).unwrap();
+    let (hidden, inner) = (1024, 512);
+    for (case, (bit_count, group_size, dtype)) in
+        [(8, 128, Dtype::Bfloat16), (8, 64, Dtype::Float16), (5, 64, Dtype::Bfloat16), (6, 64, Dtype::Float32)]
+            .into_iter()
+            .enumerate()
+    {
+        let scheme = Quantization::Affine { group_size, bits: bit_count };
+        let at = format!("{bit_count} bits in groups of {group_size}, {dtype:?}");
+        let packed = |outputs: i32, inputs: i32, seed: u64| {
+            let plain = normal(&[outputs, inputs], seed).mul_scalar(0.05).unwrap();
+            let (weight, scales, biases) = quantize(&plain, scheme).unwrap();
+            (weight, scales.astype(dtype).unwrap(), biases.unwrap().astype(dtype).unwrap())
+        };
+        let seed = 5000 + 10 * case as u64;
+        let arrays = [packed(inner, hidden, seed), packed(inner, hidden, seed + 1), packed(hidden, inner, seed + 2)];
+        let linear = |(w, s, b): &(Array, Array, Array)| {
+            Linear::quantized(w.clone(), s.clone(), Some(b.clone()), None, scheme).unwrap()
+        };
+        let view = |(w, s, b): &(Array, Array, Array)| {
+            Stack::single(w, s, b, scheme).unwrap().expect("a matrix the kernels take")
+        };
+        let [gate_linear, up_linear, down_linear] = [linear(&arrays[0]), linear(&arrays[1]), linear(&arrays[2])];
+        let [gate, up, down] = [view(&arrays[0]), view(&arrays[1]), view(&arrays[2])];
+        assert!(fit_single(&gate, &up, &down, dtype), "{at}");
+        assert!(!fit_single(&gate, &up, &up, dtype), "{at}: an up matrix in place of the down one");
+        for tokens in [1, 4] {
+            let x = normal(&[tokens, hidden], seed + 3 + tokens as u64).astype(dtype).unwrap();
+            let gates = normal(&[tokens, 1], seed + 4).astype(dtype).unwrap();
+            let picked = normal(&[tokens, hidden], seed + 5).astype(dtype).unwrap();
+            let ours = gate_up_single(&x, &gate, &up).unwrap();
+            assert_eq!((ours.shape(), ours.dtype()), (vec![tokens, inner], Some(dtype)), "{at}");
+            let alone = down_gated(&ours, &gates, None, &down).unwrap();
+            let added = down_gated(&ours, &gates, Some(&picked), &down).unwrap();
+            assert_eq!((added.shape(), added.dtype()), (vec![tokens, hidden], Some(dtype)), "{at}");
+            for token in 0..tokens {
+                let row = |a: &Array| a.slice_axis(0, token, token + 1, 1).unwrap();
+                let plain_inner = swiglu
+                    .call(&[&gate_linear.forward(&row(&x)).unwrap(), &up_linear.forward(&row(&x)).unwrap()])
+                    .unwrap()
+                    .pop()
+                    .unwrap();
+                assert_eq!(bits(&row(&ours)), bits(&plain_inner), "{at}: gate and up, token {token} of {tokens}");
+                let plain_shared =
+                    gated.call(&[&row(&gates), &down_linear.forward(&plain_inner).unwrap()]).unwrap().pop().unwrap();
+                assert_eq!(bits(&row(&alone)), bits(&plain_shared), "{at}: down, token {token} of {tokens}");
+                let plain_added = row(&picked).add(&plain_shared).unwrap();
+                assert_eq!(bits(&row(&added)), bits(&plain_added), "{at}: added, token {token} of {tokens}");
+            }
+        }
+    }
+}

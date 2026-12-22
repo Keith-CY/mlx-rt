@@ -33,10 +33,10 @@ nothing else of the model, take 19.9 ms (dense 15.6 ms, of which the head 2.9 ms
 | Part | Where | Notes |
 |---|---|---|
 | Loader, two key layouts | `qwen4/load.rs`, `config.rs` | the head (`mtp.*`) is loaded only when asked for; the vision tower is not loaded |
-| Hyper-connections | `qwen4/hyper.rs`, `hyper_kernel.rs` | three Metal kernels: grouped norm; add-back fused with the next norm; mix. Bit for bit what the plain operations give |
+| Hyper-connections | `qwen4/hyper.rs`, `hyper_kernel.rs` | three Metal kernels: grouped norm; add-back fused with the next norm; mix. Bit for bit what the plain operations give. In a pass of a few positions two more compute the packed projections with their activations and the mix (`hyper_kernel::projected`) |
 | Gated delta layers | `qwen35` (shared) | Qwen3.5's layer and kernels with a sigmoid output gate; over a piece of a prompt the convolution and its activation are one kernel that writes queries, keys and values apart (`conv_span_parts`), bit for bit what the concatenation, MLX's convolution and the activation give |
 | Attention over selected blocks | `qwen4/qsa.rs` | block keys kept as rows beside the keys and values; the scorer's unfinished block is the layer's state; scores in float32; the listed blocks are read by `CacheView::attend_groups` |
-| Experts | `qwen4/moe.rs`, `moe_kernel.rs` | the library's gathered quantized products; tokens sorted by expert from 3 rows up; the picked experts' outputs summed by one kernel in prompt chunks; ties go to the lower index |
+| Experts | `qwen4/moe.rs`, `moe_kernel.rs`, `experts_kernel.rs` | the library's gathered quantized products; tokens sorted by expert from 3 rows up; the picked experts' outputs summed by one kernel in prompt chunks; ties go to the lower index. In a pass of a few tokens the picks are one kernel, the picked experts two and the shared expert two (`moe_kernel::route`, `experts_kernel::stacked`) |
 | N-gram layer | `qwen4/ple.rs`, `hash.rs` | the table stays in the files and is read by row through `RowTable` |
 | Head and proposals | `qwen4/mtp.rs` | the model proposes the token after the one a step picks |
 | Draft model | `qwen4/dflash.rs` | a small model that guesses several tokens a step from the states of five layers (section 8) |
@@ -117,6 +117,51 @@ the third chunk of token ids that do not repeat (1.66 s a chunk from 1.25); with
 ahead as the server reads them (`--read-ahead`) the 16,384 tokens take 11.1 s, their chunks
 growing from 1.17 to 1.52 s with the attention's selection and read.
 
+### A decoding step in fewer pieces of work
+
+On an Apple M3 Ultra 256 GB a decoding step is bound by how many kernels it starts, not by what
+they read: the 40 layers start about 1,850, a layer's experts 23 and each of its two
+hyper-connections 7, and no part stands out by the time a kernel takes. A gathered product also
+binds its whole stack of experts, which ends MLX's command buffer at every one of them. So in a
+pass of up to 8 positions (`Config::experts_stacked_upto`, `Config::step_kernels_upto`; 0 turns
+either off) the model's own kernels compute:
+
+- the picks and their weights from the router's probabilities, in one kernel;
+- the gate and up products of the picked experts with their activation in one, and the down
+  products with the weighted sum in another, each reading an expert where it lies in its stack
+  behind a view of one expert;
+- the shared expert in two, the second with its gate and the addition to the picked experts' sum;
+- a hyper-connection's down and inject products in one, and its up product, sigmoids and mix in
+  another.
+
+The experts in files (`--experts-dir`) keep their own kernels; they take those of the
+hyper-connections and the shared expert.
+
+Measured with the `qwen4` example after a prompt of 512 tokens, 128 steps, median step, and
+served by `examples/serve` on 14 chat prompts at temperature 0 (1,222 tokens out):
+
+| | Before | Experts and picks | All of the above |
+|---|---|---|---|
+| A step of 1 row | 16.1 ms | 14.9 ms | 13.8 ms |
+| A step of 2 rows | 18.9 ms | 17.5 ms | 15.9 ms |
+| A step of 4 rows | 23.5 ms | 21.7 ms | 19.2 ms |
+| Served without the head | 57.5 tokens/s | | 74.5 tokens/s |
+| Served with the head | 87.9 tokens/s | | 107.3 tokens/s |
+| Peak memory of the example | 17.6 GB | 17.6 GB | 17.6 GB |
+
+By what each part adds to a step evaluated at once, the experts went from 4.3 to 2.4 ms and the
+hyper-connections from 5.0 to 3.4 ms; the gated delta layers stay at 3.3 ms and are now the
+largest part.
+
+The kernels of the picks and of the picked experts give the bits of the operations they replace
+at any number of tokens. Those of the hyper-connections and the shared expert give them for one
+position, and compute every position of several as one alone is computed, where MLX's packed
+product of several rows adds in another order. So a step of one row is unchanged in every bit:
+without the head the 14 served answers are the same text as before. A step of several rows
+differs in its last bits from before, and with the head answers part where two tokens are
+close, as they already part from the answers without it: 12 of the 14 differ from before, and 11
+differ from those without the head where 12 did.
+
 More detail: `docs/bench/qwen4-kernels` (hyper-connections, attention read in place) and
 `docs/bench/qwen4-rows` (table rows).
 
@@ -146,7 +191,7 @@ The reference's outputs were exported with every weight in float32 and as shippe
 
 | Check | Result |
 |---|---|
-| Kernels against the plain operations they replace | bit for bit; the whole small model with and without them differs in no bit |
+| Kernels against the plain operations they replace | bit for bit (those of a step's dense products for one position, and for every position of several against that position alone); the whole small model with and without them differs in no bit |
 | Table rows from the files against the unpacked table | 9,608 rows, none differs |
 | Rows read for sequences with end-of-sequence tokens | 9,600 rows over 25 sequences, all the reference's |
 | Float32, prompts up to 471 tokens | every layer within 1.0e-5 of the reference's largest value; 24 of 24 greedy tokens |

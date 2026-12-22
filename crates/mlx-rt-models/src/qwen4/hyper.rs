@@ -166,6 +166,10 @@ pub struct Hyper {
     /// The norm's `eps` and `1 / hidden` as float32 arrays of one value, for the kernels; none
     /// where the kernels do not take the model's shape or were turned off
     kernel: Option<(Array, Array)>,
+    /// The projections as the kernels for a step of a few positions read them
+    /// ([`hyper_kernel::projected`]), where they compute them, and up to how many positions
+    /// they do ([`Config::step_kernels_upto`])
+    projected: Option<(hyper_kernel::projected::Projections, i32)>,
 }
 
 /// The arrays of a linear layer without a bias, as the checkpoint has them.
@@ -233,21 +237,30 @@ impl Hyper {
             }
             _ => return Err(wrong("input_mix_weight_down", down.rows())),
         };
+        let (down, up) = (down.linear()?, Linear::load(&params.sub("input_mix_weight_up"))?);
+        let kernels = config.hyper_kernels && hyper_kernel::fits(hidden, streams);
+        let projected = match (&inject, kernels, config.step_kernels_upto) {
+            (Inject::Separate(inject), true, upto) if upto > 0 => {
+                hyper_kernel::projected::Projections::of(&down, inject, &up, streams, hidden).map(|of| (of, upto))
+            }
+            _ => None,
+        };
         Ok(Hyper {
             norm,
-            down: down.linear()?,
-            up: Linear::load(&params.sub("input_mix_weight_up"))?,
+            down,
+            up,
             inject,
             streams,
             hidden,
             low_rank,
             fused: fused.clone(),
-            kernel: match config.hyper_kernels && hyper_kernel::fits(hidden, streams) {
+            kernel: match kernels {
                 true => {
                     Some((Array::from_f32(&[config.norm_eps], &[1])?, Array::from_f32(&[1.0 / hidden as f32], &[1])?))
                 }
                 false => None,
             },
+            projected,
         })
     }
 
@@ -281,6 +294,13 @@ impl Hyper {
     /// [`Hyper::mix`] for the state already normalized ([`Hyper::norm`], or the second result of
     /// the [`Hyper::add`] before this connection).
     pub fn mix_normed(&self, normed: &Array) -> Result<(Array, Option<Array>)> {
+        if let Some((of, upto)) = &self.projected {
+            let few = normed.ndim() == 2 && (1..=*upto).contains(&normed.shape()[0]);
+            if few && normed.dtype() == Some(of.dtype()) {
+                let (low, back) = hyper_kernel::projected::project(normed, of)?;
+                return Ok((hyper_kernel::projected::gates_mix(&low, normed, of)?, Some(back)));
+            }
+        }
         let projected = self.down.forward(normed)?;
         let (low, back) = match &self.inject {
             Inject::None => (projected, None),
