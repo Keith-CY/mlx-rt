@@ -89,6 +89,21 @@ pub struct Config {
     /// work for the device a layer in place of seven. Taken where the kernels compute the
     /// experts' packing and sizes; 0 for never. Not in `config.json`.
     pub experts_stacked_upto: i32,
+    /// Up to how many positions of a decoding step (a pass with no piece of a prompt in it) a
+    /// layer's experts are four kernels: the router's scores, the shared expert's gate and its
+    /// first two products in one; the softmax with the picks; the picked experts' first
+    /// products; their down products with the shared expert's and the sum. For one position
+    /// the same values bit for bit; every position of several (a step with proposed tokens) is
+    /// computed as one alone is, which differs in the last bits from MLX's products of several
+    /// rows. Taken where [`Config::step_kernels_upto`] and [`Config::experts_stacked_upto`]
+    /// are, with the experts in memory; 0 for the kernels of those alone, 1 for steps of one
+    /// position only. Not in `config.json`.
+    pub step_fused_upto: i32,
+    /// Every how many layers a pass without a piece of a prompt in it (a decoding step) is sent
+    /// to the device while the layers after them are still being built: the same values, begun
+    /// sooner. 0 for the whole step sent at once, as it is with the experts in files, which
+    /// send their own reads. Not in `config.json`.
+    pub step_sent_every: i32,
     /// Whether the states a step with proposed tokens may be read on from are computed apart
     /// from the step's pass, each when it is asked for, in place of one after the other inside
     /// it: the states are the same bit for bit, and a step whose tokens all hold, or none, asks
@@ -304,6 +319,8 @@ impl Config {
             experts_kernel: true,
             experts_sorted_from: 3,
             experts_stacked_upto: 8,
+            step_fused_upto: 8,
+            step_sent_every: 1,
             states_kept_apart: true,
             span_conv: true,
             experts_slots: false,

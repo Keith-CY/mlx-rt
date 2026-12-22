@@ -76,6 +76,29 @@ fn shared_views(shared: &Mlp, dtype: Dtype) -> Result<Option<[stacked::Stack; 3]
     Ok(stacked::fit_single(&gate, &up, &down, dtype).then_some([gate, up, down]))
 }
 
+/// The router and the shared expert's gate as [`stacked::first`] reads them, if they are packed
+/// in a way it computes.
+fn first_views(router: &Linear, shared_gate: &Linear) -> Result<Option<[stacked::Stack; 2]>> {
+    let view = |linear: &Linear| match (linear.packed(), linear.quantization()) {
+        (Some((weight, scales, Some(biases))), Some(scheme)) => stacked::Stack::rows(weight, scales, biases, scheme),
+        _ => Ok(None),
+    };
+    let router = match router.plain() {
+        Some(weight) => stacked::Stack::plain(weight),
+        None => view(router)?,
+    };
+    Ok(router.zip(view(shared_gate)?).map(|(router, opened)| [router, opened]))
+}
+
+/// What [`stacked::first`] computed of a layer's experts.
+struct Started {
+    routing: Routing,
+    /// The shared expert's gate, `[tokens, 1]`
+    opened: Array,
+    /// The shared expert's first two products through their activation, `[tokens, inner]`
+    inner: Array,
+}
+
 /// A gated MLP: `down(silu(gate(x)) * up(x))`.
 struct Mlp {
     gate: Linear,
@@ -94,6 +117,10 @@ pub struct Experts {
     /// read them, where they compute them, and up to how many tokens they do
     /// ([`Config::step_kernels_upto`])
     shared_stacked: Option<([stacked::Stack; 3], i32)>,
+    /// The router and the shared expert's gate as [`stacked::first`] reads them, where it
+    /// computes them with the shared expert's first products, and up to how many tokens it
+    /// does ([`Config::step_fused_upto`])
+    first: Option<([stacked::Stack; 2], i32)>,
     /// The experts read where they lie in a file, when they are not
     mapped: Option<MappedStacks>,
     shared: Mlp,
@@ -146,20 +173,38 @@ impl Experts {
             }
             _ => None,
         };
+        let router = Linear::load(&params.sub("gate"))?;
+        let shared_gate = Linear::load(&params.sub("shared_expert_gate"))?;
+        let route_kernel = config.experts_kernel && moe_kernel::routes(config.experts, config.experts_per_token);
+        // the experts in files keep the kernels and the order their reads were measured with
+        let first = match (&shared_stacked, config.step_fused_upto) {
+            (Some(([gate, up, _], shared_upto)), upto)
+                if upto > 0
+                    && mapped.is_none()
+                    && route_kernel
+                    && moe_kernel::routes_scores(config.experts, config.experts_per_token) =>
+            {
+                first_views(&router, &shared_gate)?
+                    .filter(|[router, opened]| stacked::fit_first(router, opened, gate, up, dtype))
+                    .map(|views| (views, upto.min(*shared_upto)))
+            }
+            _ => None,
+        };
         let experts = Experts {
-            router: Linear::load(&params.sub("gate"))?,
+            router,
             stacks: in_memory,
             stacked,
+            first,
             mapped,
             shared: shared_mlp,
             shared_stacked,
-            shared_gate: Linear::load(&params.sub("shared_expert_gate"))?,
+            shared_gate,
             per_token: config.experts_per_token,
             normalize: config.normalize_experts,
             dtype,
             fused: fused.clone(),
             kernel: config.experts_kernel && moe_kernel::fits(config.hidden_size, config.experts_per_token),
-            route_kernel: config.experts_kernel && moe_kernel::routes(config.experts, config.experts_per_token),
+            route_kernel,
             sorted_from: config.experts_sorted_from.max(1),
         };
         for (name, stack) in NAMES.iter().zip(experts.stacks.iter().flatten()) {
@@ -204,9 +249,38 @@ impl Experts {
         last.sub(&next)?.reshape(&[-1])
     }
 
+    /// The picks and the shared expert's first products by [`stacked::first`] and
+    /// [`moe_kernel::route_scores`], for a decoding step of the few tokens they are taken for.
+    fn start(&self, x: &Array, step: bool) -> Result<Option<Started>> {
+        let (Some(([router, opened], upto)), Some(([gate, up, _], _))) = (&self.first, &self.shared_stacked) else {
+            return Ok(None);
+        };
+        if !step || x.ndim() != 2 || !(1..=*upto).contains(&x.shape()[0]) || x.dtype() != Some(self.dtype) {
+            return Ok(None);
+        }
+        let (inner, scores, opened) = stacked::first(x, router, opened, gate, up)?;
+        let (experts, weights) = moe_kernel::route_scores(&scores, self.per_token, self.normalize, self.dtype)?;
+        Ok(Some(Started { routing: Routing { experts, weights }, opened, inner }))
+    }
+
     /// `x` is `[tokens, hidden]`, and so is the result.
     pub fn forward(&self, x: &Array) -> Result<Array> {
-        let Routing { experts, weights } = self.route(x)?;
+        self.forward_in(x, false)
+    }
+
+    /// [`Experts::forward`]; `step` says the pass is a decoding step, with no piece of a prompt
+    /// in it: its experts are then computed in fewer kernels ([`Config::step_fused_upto`]). A
+    /// piece of a prompt of as few tokens is left to the operations it was always read by, whose
+    /// products of several rows differ from the kernels' in the last bits.
+    pub fn forward_in(&self, x: &Array, step: bool) -> Result<Array> {
+        let started = self.start(x, step)?;
+        let Routing { experts, weights } = match &started {
+            Some(started) => {
+                Routing { experts: started.routing.experts.clone(), weights: started.routing.weights.clone() }
+            }
+            None => self.route(x)?,
+        };
+        let started = started.as_ref();
         mark("experts: router", &weights)?;
         let wide = x.expand_dims(-2)?.expand_dims(-3)?; // [tokens, 1, 1, hidden]
         let swiglu = |gate: &Array, up: &Array| fused(&self.fused.swiglu, &[gate, up]);
@@ -219,9 +293,15 @@ impl Experts {
             if x.ndim() == 2 && x.shape()[0] <= *upto && x.dtype() == Some(self.dtype) && self.kernel {
                 let inner = stacked::gate_up(x, &experts, gate, up)?;
                 mark("experts: gate and up", &inner)?;
+                if let (Some(started), Some(([_, _, shared], _))) = (started, &self.shared_stacked) {
+                    let out =
+                        stacked::down_all(&inner, &experts, &weights, down, &started.inner, &started.opened, shared)?;
+                    mark("experts: shared expert", &out)?;
+                    return Ok(out);
+                }
                 let picked = stacked::down_sum(&inner, &experts, &weights, down)?;
                 mark("experts: weighted sum", &picked)?;
-                return self.shared_added(x, Some(&picked));
+                return self.shared_added(x, Some(&picked), started);
             }
         }
         // experts in slots are picked by their slots from the stacks of the slots, and from
@@ -239,7 +319,7 @@ impl Experts {
                     // the device has nothing to do meanwhile. So the shared expert, which needs
                     // no picks, is sent behind them, and the layer's sum is sent as soon as it
                     // is built, in place of with the next layer's picks: the same values, sooner.
-                    let shared = self.shared_expert(x)?;
+                    let shared = self.shared_added(x, None, started)?;
                     let picked =
                         mapped.forward(x, &experts, &weights, &self.fused, self.kernel, self.dtype, &shared)?;
                     mark("experts: weighted sum", &picked)?;
@@ -291,18 +371,19 @@ impl Experts {
         if let (None, Some(mapped)) = (&self.stacks, &self.mapped) {
             mapped.read_by(&picked)?;
         }
-        self.shared_added(x, Some(&picked))
+        self.shared_added(x, Some(&picked), started)
     }
 
-    /// The shared expert's output through its gate.
-    fn shared_expert(&self, x: &Array) -> Result<Array> {
-        self.shared_added(x, None)
-    }
-
-    /// [`Experts::shared_expert`], added to `picked` if there is one.
-    fn shared_added(&self, x: &Array, picked: Option<&Array>) -> Result<Array> {
+    /// The shared expert's output through its gate, added to `picked` if there is one; from
+    /// its first products in `started` where they were computed.
+    fn shared_added(&self, x: &Array, picked: Option<&Array>, started: Option<&Started>) -> Result<Array> {
         if let Some(([gate, up, down], upto)) = &self.shared_stacked {
             let same = picked.is_none_or(|picked| picked.dtype() == Some(self.dtype));
+            if let (Some(started), true) = (started, same) {
+                let out = stacked::down_gated(&started.inner, &started.opened, picked, down)?;
+                mark("experts: shared expert", &out)?;
+                return Ok(out);
+            }
             if x.ndim() == 2 && (1..=*upto).contains(&x.shape()[0]) && x.dtype() == Some(self.dtype) && same {
                 let inner = stacked::gate_up_single(x, gate, up)?;
                 let out = stacked::down_gated(&inner, &self.shared_gate.forward(x)?, picked, down)?;
