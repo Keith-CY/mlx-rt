@@ -497,10 +497,48 @@ impl Model {
         };
         let following = Mtp::following(batch, picked)?;
         let embedded = self.embedding.rows(&following)?;
-        match mtp.forward_batch(&h, &embedded, batch, cache, wanted)? {
-            Some(stream) => Ok(Some(self.head.forward(&stream)?)),
+        match mtp.forward_rows(&h, &embedded, batch, cache, wanted)? {
+            Some((stream, state)) => {
+                // what the head goes on from (`Model::proposal_state`)
+                cache.put_aside(mtp.cache.blocks, vec![state]);
+                Ok(Some(self.head.forward(&stream)?))
+            }
             None => Ok(None),
         }
+    }
+
+    /// After a [`Model::propose`] that gave scores, on the same view: the head's own hyper state
+    /// at each of the rows it was asked for, `[wanted.len(), streams * hidden]`, from which
+    /// [`Model::propose_further`] goes on: what
+    /// [`BatchModel::proposal_state`](mlx_rt::serve::BatchModel::proposal_state) asks for.
+    pub fn proposal_state(&self, cache: &CacheView<'_>) -> Option<Array> {
+        let mtp = self.mtp.as_ref()?;
+        match cache.aside(mtp.cache.blocks) {
+            Some([state]) => Some(state.clone()),
+            _ => None,
+        }
+    }
+
+    /// The head once more, from its own output: `batch` has one token per sequence, the token
+    /// proposed last, at the position after the last the head has read or been taken through,
+    /// `depth` positions beyond those the sequence has read; `state` is the head's hyper state
+    /// after the position before, a row per sequence ([`Model::proposal_state`], or what the
+    /// call before this one returned). Gives the scores of the token after, `[sequences,
+    /// vocabulary]`, and the head's hyper state for the next call: what
+    /// [`BatchModel::propose_further`](mlx_rt::serve::BatchModel::propose_further) asks for.
+    /// Writes the head's keys and values at the batch's positions and nothing else. Nothing
+    /// without a head.
+    pub fn propose_further(
+        &self,
+        batch: &Batch,
+        cache: &mut CacheView<'_>,
+        state: &Array,
+        depth: usize,
+    ) -> Result<Option<(Array, Array)>> {
+        let Some(mtp) = &self.mtp else { return Ok(None) };
+        let embedded = self.embedding.rows(batch.tokens()?)?;
+        let (stream, state) = mtp.forward_further(state, &embedded, batch, cache, depth)?;
+        Ok(Some((self.head.forward(&stream)?, state)))
     }
 
     /// The hyper state of every token of the batch as the last layer leaves it, `[tokens, streams

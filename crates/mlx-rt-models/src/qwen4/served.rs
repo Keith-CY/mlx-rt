@@ -109,6 +109,26 @@ impl BatchModel for Served {
         self.model.propose(batch, cache, picked, wanted)
     }
 
+    /// The head reads its own output again ([`Model::propose_further`]).
+    fn proposes_further(&self) -> bool {
+        self.model.mtp.is_some()
+    }
+
+    fn proposal_state(&self, cache: &CacheView<'_>) -> Option<Array> {
+        self.model.proposal_state(cache)
+    }
+
+    fn propose_further(
+        &self,
+        _cx: &mut Cx<'_>,
+        batch: &Batch,
+        cache: &mut CacheView<'_>,
+        state: &Array,
+        depth: usize,
+    ) -> Result<Option<(Array, Array)>> {
+        self.model.propose_further(batch, cache, state, depth)
+    }
+
     /// With a draft model ([`Model::set_draft`]).
     fn drafts(&self) -> bool {
         self.model.dflash.is_some()

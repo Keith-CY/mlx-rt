@@ -171,6 +171,8 @@ struct Driven {
     cache: PagedCache,
     table: Vec<u32>,
     tokens: Vec<u32>,
+    /// What the head goes on from after the last piece that sampled
+    state: Option<Array>,
 }
 
 impl Driven {
@@ -179,16 +181,60 @@ impl Driven {
             cache: PagedCache::new(model.served_layers(), common::BLOCK, 64, 1).unwrap(),
             table: Vec::new(),
             tokens: Vec::new(),
+            state: None,
         }
+    }
+
+    /// Blocks for the sequence's first `positions` positions.
+    fn reserve(&mut self, positions: usize) {
+        while self.table.len() * (common::BLOCK as usize) < positions {
+            self.table.push(self.cache.allocate().expect("a free block"));
+        }
+    }
+
+    /// One token at the position after the last read, `depth` beyond it, in a batch of its own.
+    fn one(&mut self, token: u32, depth: usize) -> Result<Batch> {
+        let position = self.tokens.len() + depth;
+        self.reserve(position + 1);
+        let mut batch = Batch::new(common::BLOCK);
+        batch.push(BatchSequence {
+            tokens: &[token],
+            position: position as i32,
+            table: &self.table,
+            slot: 0,
+            fresh: false,
+            sample: true,
+            bidirectional: &[],
+        })?;
+        Ok(batch)
+    }
+
+    /// Has the head go on from the state the last piece left, `proposed` being the tokens it is
+    /// taken to have proposed, one after another: the scores of the token after each.
+    fn go_on(&mut self, model: &Model, proposed: &[u32]) -> Result<Vec<Vec<f32>>> {
+        let mut state = self.state.clone().expect("a piece that sampled");
+        let mut out = Vec::new();
+        for (depth, &token) in proposed.iter().enumerate() {
+            let batch = self.one(token, depth)?;
+            let (scores, next) = {
+                let mut view = self.cache.view(&batch)?;
+                model.propose_further(&batch, &mut view, &state, depth)?.expect("a head")
+            };
+            let mut arrays = self.cache.arrays();
+            arrays.extend([&scores, &next]);
+            eval_all(&arrays)?;
+            assert_eq!(next.shape(), state.shape());
+            out.push(scores.astype(Dtype::Float32)?.to_vec_f32()?);
+            state = next;
+        }
+        Ok(out)
     }
 
     /// Reads `tokens`; `next` is the prompt's token after them, or `None` at its end, where the
     /// piece samples and the head is asked with `picked`.
     fn read(&mut self, model: &Model, tokens: &[u32], next: Option<u32>, picked: u32) -> Result<Option<Vec<f32>>> {
         let position = self.tokens.len();
-        while self.table.len() * (common::BLOCK as usize) < position + tokens.len() {
-            self.table.push(self.cache.allocate().expect("a free block"));
-        }
+        self.reserve(position + tokens.len());
         let mut batch = Batch::new(common::BLOCK);
         batch.push(BatchSequence {
             tokens,
@@ -212,11 +258,14 @@ impl Driven {
                 Some(_) => (Array::zeros(&[0], Dtype::Int32)?, &[]),
                 None => (Array::from_i32(&[picked as i32], &[1])?, &[0]),
             };
-            model.propose(&batch, &mut view, &picked, wanted)?
+            let scores = model.propose(&batch, &mut view, &picked, wanted)?;
+            self.state = scores.as_ref().and_then(|_| model.proposal_state(&view));
+            scores
         };
         let mut arrays = self.cache.arrays();
         arrays.extend(self.cache.state_arrays());
         arrays.extend(scores.iter());
+        arrays.extend(self.state.iter());
         eval_all(&arrays)?;
         self.tokens.extend_from_slice(tokens);
         scores.map(|scores| scores.astype(Dtype::Float32)?.to_vec_f32()).transpose()
@@ -252,6 +301,121 @@ fn the_heads_scores_do_not_depend_on_the_pieces_a_prompt_is_read_in() {
         // the scores depend on the picked token, and on the prompt
         let other = Driven::after(&model, &prompt, length, 8).unwrap();
         assert!(common::worst(&whole, &other) > 1e-3);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The head going on from its own tokens writes its keys and values at positions the sequence
+/// has not read, and nothing else: the step that reads those positions gives what it gives
+/// without, bit for bit. Prompts within the positions every query reads whole, across their
+/// end, across the end of a block of the scorer, and beyond.
+#[test]
+fn going_on_leaves_the_heads_cache_as_it_was() {
+    let dir = common::write_with("mtp-further-cache", Dtype::Float32, Names::Vlm { separate: true }, true);
+    let model = common::load_with_head(&dir).unwrap();
+    for length in [13usize, 17, 22, 41] {
+        let prompt = common::prompt(length, 31);
+        // the head's scores after the prompt and the token 7, the head having gone on from the
+        // prompt's end over `further` tokens before it read the 7
+        let run = |further: usize| {
+            let mut driven = Driven::new(&model);
+            driven.read(&model, &prompt, None, 7).unwrap();
+            let went = driven.go_on(&model, &[11, 12, 13, 14, 15, 16, 17][..further]).unwrap();
+            let after = driven.read(&model, &[7, 21], None, 9).unwrap().unwrap();
+            (went, after)
+        };
+        let (_, plain) = run(0);
+        let (went, after) = run(7);
+        assert_eq!(plain, after, "{length} tokens");
+        assert_eq!(went.len(), 7);
+        for (depth, scores) in went.iter().enumerate() {
+            assert_eq!(scores.len(), common::VOCAB as usize);
+            assert!(scores.iter().all(|score| score.is_finite()), "{length} tokens, {depth} beyond");
+        }
+        // what it gives depends on where it is, and is the same every time
+        assert!(common::worst(&went[0], &went[1]) > 1e-3);
+        assert_eq!(run(7).0, went, "{length} tokens");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Going on from the model's own hyper state at a position, with the token after it, is the
+/// head's step at that position: the same input, and the same positions read.
+#[test]
+fn going_on_from_the_models_own_state_is_the_heads_step() {
+    let dir = common::write_with("mtp-further-step", Dtype::Float32, Names::Vlm { separate: true }, true);
+    let model = common::load_with_head(&dir).unwrap();
+    // not where the token read completes a block of the scorer: going on reads every block
+    // completed since the last a step wrote, a step the best of them all
+    for length in [13usize, 21, 41] {
+        let prompt = common::prompt(length, 31);
+        let mut driven = Driven::new(&model);
+        driven.read(&model, &prompt, None, 7).unwrap();
+        let step = driven.read(&model, &[7], None, 9).unwrap().unwrap();
+        let mut driven = Driven::new(&model);
+        driven.read(&model, &prompt, None, 7).unwrap();
+        // the model's pass over the 7, then the head from what it leaves there and the 9
+        let mut batch = driven.one(7, 0).unwrap();
+        batch.set_history(0, &driven.tokens[length.saturating_sub(model.config.context())..]).unwrap();
+        let hidden = {
+            let mut view = driven.cache.view(&batch).unwrap();
+            model.hidden_batch(&batch, &mut view).unwrap()
+        };
+        let batch = driven.one(9, 0).unwrap();
+        let scores = {
+            let mut view = driven.cache.view(&batch).unwrap();
+            model.propose_further(&batch, &mut view, &hidden, 0).unwrap().unwrap().0
+        };
+        let went = scores.astype(Dtype::Float32).unwrap().to_vec_f32().unwrap();
+        let worst = common::worst(&step, &went);
+        assert!(worst < 2e-3, "{length} tokens: scores off by {worst}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// With the head going on from its own token, for requests that ask for several: every request
+/// gets the tokens the model without the head gives it read alone.
+#[test]
+fn the_tokens_the_head_goes_on_to_change_no_token() {
+    let dir = common::write_with("mtp-further-tokens", Dtype::Float32, Names::Vlm { separate: true }, true);
+    for step in [512, 16] {
+        let (worker, handle) = serve(&dir, ModelProposer::new(), step);
+        let requests = requests();
+        let expected = expected(&worker, &dir, &requests);
+        for (i, ((tokens, count), expected)) in requests.iter().zip(&expected).enumerate() {
+            let mut request = Request::new(tokens.clone(), *count as u32);
+            request.speculate = 2 + 2 * (i as u32 % 3);
+            let got: Vec<u32> = handle.submit(request).unwrap().map(|t| t.unwrap()).collect();
+            assert_eq!(&got, expected, "a prompt of {} tokens, steps of {step}", tokens.len());
+        }
+        let stats = settled(&handle);
+        // more than one token proposed a step
+        assert!(stats.verified > 20 && stats.proposed > 2 * stats.verified, "{stats:?}");
+        // drawn at a temperature, with a seed: the tokens of the same request without proposals
+        let sampled = |speculate: u32| {
+            let mut request = Request::new(requests[2].0.clone(), 16);
+            request.sampling = Sampling::temperature(0.8, 5);
+            request.speculate = speculate;
+            handle.submit(request).unwrap().map(|t| t.unwrap()).collect::<Vec<u32>>()
+        };
+        assert_eq!(sampled(4), sampled(0));
+        // two at once, which ask for different numbers: each gets its own tokens
+        let threads: Vec<_> = [(3usize, 3u32), (5, 5)]
+            .into_iter()
+            .map(|(i, speculate)| {
+                let (handle, (tokens, count)) = (handle.clone(), requests[i].clone());
+                std::thread::spawn(move || {
+                    let mut request = Request::new(tokens, count as u32);
+                    request.speculate = speculate;
+                    handle.submit(request).unwrap().map(|t| t.unwrap()).collect::<Vec<u32>>()
+                })
+            })
+            .collect();
+        for (thread, i) in threads.into_iter().zip([3usize, 5]) {
+            assert_eq!(thread.join().unwrap(), expected[i], "request {i} beside another, steps of {step}");
+        }
+        drop(handle);
+        drop(worker);
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -512,6 +676,59 @@ fn float32_tokens_with_the_real_head_are_those_without() {
     }
     assert!(stats.accepted * 2 > stats.proposed, "the head's guesses hold less than half the time: {stats:?}");
     assert_eq!(plain, with_head);
+}
+
+/// In float32, on the real checkpoint: greedy tokens with the head going on from its own token,
+/// to three proposed tokens a step, are those without the head, token for token. Prints how
+/// many checked steps took none, one, two and all three. Prompts: the token lists of
+/// `MLX_RT_QWEN4_REFERENCE`'s `meta.json`.
+#[test]
+#[ignore = "needs a real checkpoint with a head and prompts: MLX_RT_QWEN4_MODEL, MLX_RT_QWEN4_REFERENCE"]
+fn float32_tokens_with_the_real_head_going_on_are_those_without() {
+    let dir = PathBuf::from(std::env::var("MLX_RT_QWEN4_MODEL").expect("set MLX_RT_QWEN4_MODEL"));
+    let reference = PathBuf::from(std::env::var("MLX_RT_QWEN4_REFERENCE").expect("set MLX_RT_QWEN4_REFERENCE"));
+    let meta: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(reference.join("meta.json")).unwrap()).unwrap();
+    let prompts: Vec<Vec<u32>> = meta["prompts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["tokens"].as_array().unwrap().iter().map(|t| t.as_u64().unwrap() as u32).collect())
+        .collect();
+    let count = 96u32;
+    let run = |speculate: u32| {
+        let (worker, handle) = serve_real(&dir, speculate > 0);
+        let out: Vec<Vec<u32>> = prompts
+            .iter()
+            .map(|tokens| {
+                let mut request = Request::new(tokens.clone(), count);
+                request.speculate = speculate;
+                handle.submit(request).unwrap().map(|t| t.unwrap()).collect()
+            })
+            .collect();
+        let stats = settled(&handle);
+        let taken = handle.proposal_stats().accepted_by;
+        drop(handle);
+        drop(worker);
+        (out, stats, taken)
+    };
+    let (plain, _, _) = run(0);
+    let (further, stats, taken) = run(3);
+    println!(
+        "proposed {}, accepted {} ({:.1} %), over {} checked steps; steps that took 0, 1, 2 and 3: {:?}",
+        stats.proposed,
+        stats.accepted,
+        100.0 * stats.accepted as f64 / stats.proposed.max(1) as f64,
+        stats.verified,
+        &taken[..4]
+    );
+    for (i, (a, b)) in plain.iter().zip(&further).enumerate() {
+        let same = a.iter().zip(b).take_while(|(x, y)| x == y).count();
+        println!("prompt {i} ({} tokens): {same} of {} tokens the same", prompts[i].len(), a.len());
+    }
+    assert!(stats.proposed > 2 * stats.verified, "fewer than three tokens proposed a step: {stats:?}");
+    assert!(taken[2] + taken[3] > 0, "no step took a token the head went on to: {taken:?}");
+    assert_eq!(plain, further);
 }
 
 /// The checkpoint as shipped, served by a batcher in blocks of 32, with its head proposing at
