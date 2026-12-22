@@ -3346,7 +3346,9 @@ impl Engine {
         let proposals = match proposals {
             Ok(proposals) => {
                 let longest = proposals.iter().map(Vec::len).max().unwrap_or(0);
-                let longest = longest.max(further.iter().map(|f| 1 + f.tokens.len()).max().unwrap_or(0));
+                // the head's own time, where it went on: per token after its first
+                let went = further.iter().filter(|f| !f.tokens.is_empty()).map(|f| 1 + f.tokens.len());
+                let longest = longest.max(went.max().unwrap_or(0));
                 self.costs.proposed(ms, longest, asking.len());
                 proposals
             }
@@ -3391,9 +3393,12 @@ impl Engine {
     /// Has the model's head go on from the token it proposed for each of `asked` (a running
     /// sequence, and how many more tokens it may read): the token after, from that the one
     /// after it, and so on, each picked with the request's sampling at the index it would have.
-    /// All of it is one evaluation, of the head alone. A sequence gets as many as it has blocks
-    /// for, without anyone being preempted: the head's entries of those positions are written,
-    /// and written again by the step that reads them.
+    /// All of it is one evaluation, of the head alone; with a floor
+    /// ([`Proposer::model_floor`](super::Proposer::model_floor)) one evaluation per token, so
+    /// that a sequence whose tokens together fall below the floor stops there and the head is
+    /// not run for it again. A sequence gets as many as it has blocks for, without anyone being
+    /// preempted: the head's entries of those positions are written, and written again by the
+    /// step that reads them.
     fn propose_further<M: BatchModel>(
         &mut self,
         model: &M,
@@ -3407,8 +3412,12 @@ impl Engine {
             let s = &self.running[i];
             more.push(count.min((s.table.len() * size).saturating_sub(s.cached)));
         }
+        let floor = self.model_floor;
+        // the chance of each sequence's tokens so far: of the model's own token at first
+        let mut likely: Vec<f32> = asked.iter().map(|&(i, _)| self.running[i].held_chance.unwrap_or(1.0)).collect();
         let mut out = vec![Further::default(); asked.len()];
-        let mut members: Vec<usize> = (0..asked.len()).filter(|&k| more[k] > 0).collect();
+        let mut members: Vec<usize> =
+            (0..asked.len()).filter(|&k| more[k] > 0 && (floor <= 0.0 || likely[k] >= floor)).collect();
         if members.is_empty() {
             return Ok(out);
         }
@@ -3427,14 +3436,16 @@ impl Engine {
             _ => concatenate(&rows.iter().collect::<Vec<_>>(), 0)?,
         };
         let mut tokens = Array::from_i32(&first, &[first.len() as i32])?;
-        let floor = self.model_floor;
-        // per call: the sequences it was for, their tokens and the chances of those
-        let mut made: Vec<(Vec<usize>, Array, Option<Array>)> = Vec::new();
+        // per call, without a floor: the sequences it was for and their tokens
+        let mut made: Vec<(Vec<usize>, Array)> = Vec::new();
         let deepest = more.iter().copied().max().unwrap_or(0);
         for depth in 0..deepest {
             // those that read no more leave
             let staying: Vec<i32> =
                 (0..members.len()).filter(|&j| more[members[j]] > depth).map(|j| j as i32).collect();
+            if staying.is_empty() {
+                break;
+            }
             if staying.len() < members.len() {
                 let at = Array::from_i32(&staying, &[staying.len() as i32])?;
                 (state, tokens) = (state.take(&at, 0)?, tokens.take(&at, 0)?);
@@ -3481,25 +3492,37 @@ impl Engine {
                 })
                 .collect();
             let picked = sample(&scores, &rows)?;
-            let chances = match floor > 0.0 {
-                true => Some(chance_of(&scores, &picked)?),
-                false => None,
-            };
+            if floor > 0.0 {
+                // read now: a sequence whose tokens together fall below the floor stops here
+                let chances = chance_of(&scores, &picked)?;
+                let mut arrays = self.cache.arrays();
+                arrays.extend([&picked, &chances, &next]);
+                eval_all(&arrays)?;
+                let (read, chances) = (picked.to_vec::<u32>()?, chances.to_vec::<f32>()?);
+                for (j, &k) in members.iter().enumerate() {
+                    let (Some(&token), Some(&chance)) = (read.get(j), chances.get(j)) else { continue };
+                    likely[k] *= chance;
+                    match likely[k] >= floor {
+                        true => {
+                            out[k].tokens.push(token);
+                            out[k].chances.push(chance);
+                        }
+                        false => more[k] = 0,
+                    }
+                }
+            } else {
+                made.push((members.clone(), picked.clone()));
+            }
             (state, tokens) = (next, picked.astype(Dtype::Int32)?);
-            made.push((members.clone(), picked, chances));
         }
-        let mut arrays = self.cache.arrays();
-        arrays.extend(made.iter().flat_map(|(_, picked, chances)| std::iter::once(picked).chain(chances.iter())));
-        eval_all(&arrays)?;
-        for (members, picked, chances) in &made {
-            let picked = picked.to_vec::<u32>()?;
-            let chances = match chances {
-                Some(chances) => Some(chances.to_vec::<f32>()?),
-                None => None,
-            };
-            for (j, &k) in members.iter().enumerate() {
-                out[k].tokens.extend(picked.get(j));
-                out[k].chances.extend(chances.as_ref().and_then(|chances| chances.get(j)));
+        if !made.is_empty() {
+            let mut arrays = self.cache.arrays();
+            arrays.extend(made.iter().map(|(_, picked)| picked));
+            eval_all(&arrays)?;
+            for (members, picked) in &made {
+                for (&k, token) in members.iter().zip(picked.to_vec::<u32>()?) {
+                    out[k].tokens.push(token);
+                }
             }
         }
         Ok(out)

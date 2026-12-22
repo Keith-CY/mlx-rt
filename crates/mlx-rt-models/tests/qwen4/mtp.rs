@@ -678,6 +678,59 @@ fn float32_tokens_with_the_real_head_are_those_without() {
     assert_eq!(plain, with_head);
 }
 
+/// In float32, on the real checkpoint: greedy tokens with the head going on from its own token,
+/// to three proposed tokens a step, are those without the head, token for token. Prints how
+/// many checked steps took none, one, two and all three. Prompts: the token lists of
+/// `MLX_RT_QWEN4_REFERENCE`'s `meta.json`.
+#[test]
+#[ignore = "needs a real checkpoint with a head and prompts: MLX_RT_QWEN4_MODEL, MLX_RT_QWEN4_REFERENCE"]
+fn float32_tokens_with_the_real_head_going_on_are_those_without() {
+    let dir = PathBuf::from(std::env::var("MLX_RT_QWEN4_MODEL").expect("set MLX_RT_QWEN4_MODEL"));
+    let reference = PathBuf::from(std::env::var("MLX_RT_QWEN4_REFERENCE").expect("set MLX_RT_QWEN4_REFERENCE"));
+    let meta: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(reference.join("meta.json")).unwrap()).unwrap();
+    let prompts: Vec<Vec<u32>> = meta["prompts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["tokens"].as_array().unwrap().iter().map(|t| t.as_u64().unwrap() as u32).collect())
+        .collect();
+    let count = 96u32;
+    let run = |speculate: u32| {
+        let (worker, handle) = serve_real(&dir, speculate > 0);
+        let out: Vec<Vec<u32>> = prompts
+            .iter()
+            .map(|tokens| {
+                let mut request = Request::new(tokens.clone(), count);
+                request.speculate = speculate;
+                handle.submit(request).unwrap().map(|t| t.unwrap()).collect()
+            })
+            .collect();
+        let stats = settled(&handle);
+        let taken = handle.proposal_stats().accepted_by;
+        drop(handle);
+        drop(worker);
+        (out, stats, taken)
+    };
+    let (plain, _, _) = run(0);
+    let (further, stats, taken) = run(3);
+    println!(
+        "proposed {}, accepted {} ({:.1} %), over {} checked steps; steps that took 0, 1, 2 and 3: {:?}",
+        stats.proposed,
+        stats.accepted,
+        100.0 * stats.accepted as f64 / stats.proposed.max(1) as f64,
+        stats.verified,
+        &taken[..4]
+    );
+    for (i, (a, b)) in plain.iter().zip(&further).enumerate() {
+        let same = a.iter().zip(b).take_while(|(x, y)| x == y).count();
+        println!("prompt {i} ({} tokens): {same} of {} tokens the same", prompts[i].len(), a.len());
+    }
+    assert!(stats.proposed > 2 * stats.verified, "fewer than three tokens proposed a step: {stats:?}");
+    assert!(taken[2] + taken[3] > 0, "no step took a token the head went on to: {taken:?}");
+    assert_eq!(plain, further);
+}
+
 /// The checkpoint as shipped, served by a batcher in blocks of 32, with its head proposing at
 /// every step or without the head.
 fn serve_shipped(dir: &std::path::Path, head: bool) -> (Worker, BatchHandle) {

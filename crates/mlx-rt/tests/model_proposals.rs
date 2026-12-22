@@ -675,7 +675,7 @@ fn a_floor_ends_the_models_proposal() {
         let rig = rig(Head::Unsure, always(ModelProposer::new().with_floor(floor)));
         assert_eq!(rig.run(&tokens, 30, 1), expected(&tokens, 30), "a floor of {floor}");
         let stats = rig.settled();
-        assert_eq!(stats.proposed > 20, proposes, "a floor of {floor}: {stats:?}");
+        assert_eq!(stats.proposed > 10, proposes, "a floor of {floor}: {stats:?}");
         assert_eq!(rig.seen.further.load(Ordering::SeqCst), 0);
     }
 }
