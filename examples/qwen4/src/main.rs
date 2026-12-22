@@ -4,7 +4,7 @@
 //! ```text
 //! qwen4 --model <directory> [--ids <JSON list of token ids>] [--tokens 2048] [--chunk 2048]
 //!       [--steps 64] [--rows 1] [--same] [--mtp] [--draft <directory> [--guesses 7] [--draft-bits 8]]
-//!       [--profile [--detail] | --prefix | --shared] [--restore] [--sorted-from 8] [--stacked-upto 8] [--step-kernels-upto 8]| --prefix | --shared] [--restore] [--sorted-from 8]
+//!       [--profile [--detail] | --prefix | --shared] [--restore] [--sorted-from 8] [--stacked-upto 8] [--step-kernels-upto 8]
 //!       [--table-cache-rows 2097152] [--table-records <file>] [--write-table-records <file>]
 //!       [--read-ahead] [--experts-dir <directory> [--experts-gb <GB> | --experts-memory-gb <GB> | --experts-no-limit] [--experts-slots | --experts-slots-copied]
 //!       [--experts-slots-from <tokens>] [--experts-count] [--experts-read-none | --experts-read-ahead] [--experts-read-taken]

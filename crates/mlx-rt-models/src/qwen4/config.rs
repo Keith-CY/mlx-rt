@@ -66,9 +66,10 @@ pub struct Config {
     /// Up to how many positions of a pass the model's own kernels compute the dense products
     /// of a step with what follows them: a hyper-connection's projections, their activations
     /// and its mix in two kernels ([`super::hyper_kernel::projected`]) in place of three packed
-    /// products and three more operations, and the shared expert's gate and up products with
-    /// their activation in one ([`super::experts_kernel::stacked::gate_up_single`]) in place of
-    /// three. For one position the same values bit for bit; every position of several is
+    /// products and three more operations, and the shared expert in two
+    /// ([`super::experts_kernel::stacked::gate_up_single`] and
+    /// [`super::experts_kernel::stacked::down_gated`], which also adds it to the picked experts'
+    /// sum) in place of six. For one position the same values bit for bit; every position of several is
     /// computed as one alone is, where the plain products of several rows add in another
     /// order. Taken with [`Config::hyper_kernels`] and [`Config::experts_kernel`] where the
     /// kernels compute the matrices' packing and sizes; 0 for never. Not in `config.json`.
