@@ -3653,6 +3653,9 @@ impl Engine {
         match self.account.as_ref().map(|a| a.request(more, level)) {
             None | Some(Grant::Granted) => {
                 self.cache.grow(grown)?;
+                // the pools that were copied from are free buffers now: back to the system, as
+                // after a shrink, rather than held next to the new pools until the step ends
+                memory::clear_cache()?;
                 Ok(Growth::Grown)
             }
             Some(Grant::Wait(wait)) => Ok(Growth::Refused(wait)),
