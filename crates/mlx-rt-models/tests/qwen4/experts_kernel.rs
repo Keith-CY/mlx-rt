@@ -277,3 +277,51 @@ fn the_route_kernel_is_the_plain_route_bit_for_bit() {
     assert!(!moe_kernel::routes(2048, 8));
     assert!(!moe_kernel::routes(4, 8));
 }
+
+/// The shared expert's gate and up products with their activation in one kernel
+/// (`stacked::gate_up_single`) against two packed products and the compiled activation: for one
+/// token the same values bit for bit, and every token of several as it is alone.
+#[test]
+fn the_single_kernel_is_the_plain_operations_for_one_token() {
+    use mlx_rt::{Compiled, Linear};
+    use mlx_rt_models::qwen4::experts_kernel::stacked::{fit_pair, gate_up_single, Stack};
+
+    let swiglu =
+        Compiled::shapeless(|inputs| Ok(vec![inputs[0].mul(&inputs[0].sigmoid()?)?.mul(&inputs[1])?])).unwrap();
+    let (hidden, inner) = (1024, 512);
+    for (case, (bit_count, group_size, dtype)) in
+        [(8, 128, Dtype::Bfloat16), (8, 64, Dtype::Float16), (5, 64, Dtype::Bfloat16), (6, 64, Dtype::Float32)]
+            .into_iter()
+            .enumerate()
+    {
+        let scheme = Quantization::Affine { group_size, bits: bit_count };
+        let at = format!("{bit_count} bits in groups of {group_size}, {dtype:?}");
+        let packed = |seed: u64| {
+            let plain = normal(&[inner, hidden], seed).mul_scalar(0.05).unwrap();
+            let (weight, scales, biases) = quantize(&plain, scheme).unwrap();
+            (weight, scales.astype(dtype).unwrap(), biases.unwrap().astype(dtype).unwrap())
+        };
+        let (gate, up) = (packed(5000 + case as u64), packed(5100 + case as u64));
+        let linear = |(w, s, b): &(Array, Array, Array)| {
+            Linear::quantized(w.clone(), s.clone(), Some(b.clone()), None, scheme).unwrap()
+        };
+        let (gate_linear, up_linear) = (linear(&gate), linear(&up));
+        let view = |(w, s, b): &(Array, Array, Array)| Stack::single(w, s, b, scheme).unwrap().expect("a matrix the kernel takes");
+        let (gate, up) = (view(&gate), view(&up));
+        assert!(fit_pair(&gate, &up, dtype), "{at}");
+        for tokens in [1, 4] {
+            let x = normal(&[tokens, hidden], 5200 + case as u64 + tokens as u64).astype(dtype).unwrap();
+            let ours = gate_up_single(&x, &gate, &up).unwrap();
+            assert_eq!((ours.shape(), ours.dtype()), (vec![tokens, inner], Some(dtype)), "{at}");
+            for token in 0..tokens {
+                let row = x.slice_axis(0, token, token + 1, 1).unwrap();
+                let plain = swiglu
+                    .call(&[&gate_linear.forward(&row).unwrap(), &up_linear.forward(&row).unwrap()])
+                    .unwrap()
+                    .pop()
+                    .unwrap();
+                assert_eq!(bits(&ours.at(0, token).unwrap()), bits(&plain), "{at}: token {token} of {tokens}");
+            }
+        }
+    }
+}

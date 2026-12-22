@@ -215,6 +215,13 @@ impl Linear {
         }
     }
 
+    /// The arrays of a packed matrix as the checkpoint has them: the weight, the scales of its
+    /// groups and their biases (the affine scheme has them), for a kernel that reads them
+    /// itself. `None` for a plain one.
+    pub fn packed(&self) -> Option<(&Array, &Array, Option<&Array>)> {
+        self.matrix.packing.as_ref().map(|p| (&self.matrix.weight, &p.scales, p.biases.as_ref()))
+    }
+
     /// How the matrix is packed; `None` for a plain one.
     pub fn quantization(&self) -> Option<Quantization> {
         self.matrix.scheme()

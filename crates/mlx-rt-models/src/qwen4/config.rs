@@ -63,6 +63,16 @@ pub struct Config {
     /// Whether the hyper-connections run their own Metal kernels where the shape allows, or
     /// plain operations: the same values either way. Not in `config.json`.
     pub hyper_kernels: bool,
+    /// Up to how many positions of a pass the model's own kernels compute the dense products
+    /// of a step with what follows them: a hyper-connection's projections, their activations
+    /// and its mix in two kernels ([`super::hyper_kernel::projected`]) in place of three packed
+    /// products and three more operations, and the shared expert's gate and up products with
+    /// their activation in one ([`super::experts_kernel::stacked::gate_up_single`]) in place of
+    /// three. For one position the same values bit for bit; every position of several is
+    /// computed as one alone is, where the plain products of several rows add in another
+    /// order. Taken with [`Config::hyper_kernels`] and [`Config::experts_kernel`] where the
+    /// kernels compute the matrices' packing and sizes; 0 for never. Not in `config.json`.
+    pub step_kernels_upto: i32,
     /// Whether the picked experts' outputs are summed by a Metal kernel where the shape allows,
     /// or by plain operations: the same values either way. Not in `config.json`.
     pub experts_kernel: bool,
@@ -289,6 +299,7 @@ impl Config {
             eos_token,
             recurrence: Recurrence::default(),
             hyper_kernels: true,
+            step_kernels_upto: 8,
             experts_kernel: true,
             experts_sorted_from: 3,
             experts_stacked_upto: 8,

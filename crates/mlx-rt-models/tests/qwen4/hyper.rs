@@ -185,3 +185,89 @@ fn the_experts_sum_is_the_plain_operations() {
         assert!(!moe_kernel::fits(width, k), "{k} experts of {width}");
     }
 }
+
+/// The kernels for a hyper-connection's projections (`hyper_kernel::projected`) against the
+/// plain operations: three packed products, the two activations as compiled functions, and the
+/// mix. For one position the same values bit for bit; every position of several is computed as
+/// it is alone.
+#[test]
+fn the_projection_kernels_are_the_plain_operations_for_one_position() {
+    use mlx_rt::{quantize, Compiled, Linear, Quantization};
+    use mlx_rt_models::qwen4::hyper_kernel::projected::{gates_mix, project, Projections};
+
+    let (streams, width, rank) = (4, 512, 256);
+    let wide = streams * width;
+    let cases = [
+        (5, 64, 5, 64, Dtype::Bfloat16),
+        (6, 64, 6, 64, Dtype::Bfloat16),
+        (5, 64, 6, 64, Dtype::Bfloat16),
+        (6, 64, 5, 64, Dtype::Float16),
+        (8, 64, 8, 64, Dtype::Float32),
+        (4, 64, 4, 32, Dtype::Bfloat16),
+        (3, 64, 3, 64, Dtype::Bfloat16),
+        (8, 128, 4, 64, Dtype::Bfloat16),
+    ];
+    for (case, (bits, group_size, up_bits, up_group, dtype)) in cases.into_iter().enumerate() {
+        let at = format!("down in {bits} bits by {group_size}, up in {up_bits} by {up_group}, {dtype:?}");
+        let seed = 7000 + 10 * case as u64;
+        let packed = |outputs: i32, inputs: i32, bits: i32, group_size: i32, seed: u64| {
+            let scheme = Quantization::Affine { group_size, bits };
+            let plain = normal(&[outputs, inputs], Dtype::Float32, 0.05, seed).unwrap();
+            let (weight, scales, biases) = quantize(&plain, scheme).unwrap();
+            let biases = biases.unwrap().astype(dtype).unwrap();
+            Linear::quantized(weight, scales.astype(dtype).unwrap(), Some(biases), None, scheme).unwrap()
+        };
+        let down = packed(rank, wide, bits, group_size, seed);
+        let inject = packed(streams, wide, bits, group_size, seed + 1);
+        let up = packed(wide, rank, up_bits, up_group, seed + 2);
+        let of = Projections::of(&down, &inject, &up, streams, width).expect("projections the kernels take");
+        assert_eq!(of.dtype(), dtype, "{at}");
+
+        let constant = move |value: f32| Array::scalar(value)?.astype(dtype);
+        let low = Compiled::shapeless(move |inputs| {
+            let x = inputs[0].div(&constant(streams as f32)?)?;
+            Ok(vec![x.mul(&x.sigmoid()?)?])
+        })
+        .unwrap();
+        let back = Compiled::shapeless(move |inputs| {
+            Ok(vec![inputs[0].div(&constant(streams as f32)?)?.sigmoid()?.mul(&constant(2.0)?)?])
+        })
+        .unwrap();
+        let plain = |normed: &Array| -> (Array, Array, Array) {
+            let lowered = low.call(&[&down.forward(normed).unwrap()]).unwrap().pop().unwrap();
+            let weights = back.call(&[&inject.forward(normed).unwrap()]).unwrap().pop().unwrap();
+            let mixed = plain_mix(&up.forward(&lowered).unwrap(), normed, streams, width).unwrap();
+            (lowered, weights, mixed)
+        };
+        for tokens in [1, 3] {
+            let normed = normal(&[tokens, wide], dtype, 1.0, seed + 3 + tokens as u64).unwrap();
+            let (lowered, weights) = project(&normed, &of).unwrap();
+            let mixed = gates_mix(&lowered, &normed, &of).unwrap();
+            assert_eq!(lowered.shape(), [tokens, rank], "{at}");
+            assert_eq!(weights.shape(), [tokens, streams], "{at}");
+            assert_eq!(mixed.shape(), [tokens, width], "{at}");
+            for token in 0..tokens {
+                let row = |a: &Array| a.slice_axis(0, token, token + 1, 1).unwrap();
+                let (plain_low, plain_back, plain_mixed) = plain(&row(&normed));
+                assert_eq!(differing(&row(&lowered), &plain_low), 0, "{at}: the low rank, token {token} of {tokens}");
+                assert_eq!(differing(&row(&weights), &plain_back), 0, "{at}: the weights, token {token} of {tokens}");
+                assert_eq!(differing(&row(&mixed), &plain_mixed), 0, "{at}: the mix, token {token} of {tokens}");
+            }
+        }
+    }
+    // what the kernels do not compute: inject projections packed otherwise, plain matrices,
+    // another number of streams
+    let scheme = |bits: i32| Quantization::Affine { group_size: 64, bits };
+    let packed = |outputs: i32, inputs: i32, bits: i32| {
+        let plain = normal(&[outputs, inputs], Dtype::Float32, 0.05, 1).unwrap();
+        let (weight, scales, biases) = quantize(&plain, scheme(bits)).unwrap();
+        Linear::quantized(weight, scales, biases, None, scheme(bits)).unwrap()
+    };
+    let (down, inject, up) = (packed(rank, wide, 5), packed(streams, wide, 5), packed(wide, rank, 5));
+    assert!(Projections::of(&down, &inject, &up, streams, width).is_some());
+    assert!(Projections::of(&down, &packed(streams, wide, 6), &up, streams, width).is_none());
+    let plain = Linear::new(normal(&[streams, wide], Dtype::Float32, 0.05, 2).unwrap(), None);
+    assert!(Projections::of(&down, &plain, &up, streams, width).is_none());
+    assert!(Projections::of(&packed(rank, 2 * width, 5), &packed(2, 2 * width, 5), &packed(2 * width, rank, 5), 2, width)
+        .is_none());
+}

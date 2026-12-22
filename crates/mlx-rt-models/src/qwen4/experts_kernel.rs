@@ -44,7 +44,7 @@ const HEAD: &str = r#"
 
 /// A thread's `VALUES` inputs of a block read into `x_thread`, each divided by the place of its
 /// weight in the packed bytes, and their sum in `sum`: `load_vector` of MLX.
-const LOAD_X: &str = r#"
+pub(crate) const LOAD_X: &str = r#"
         if (BITS == 3) {
             for (int i = 0; i < VALUES; i += 8) {
                 sum += float(xs[i]) + float(xs[i + 1]) + float(xs[i + 2]) + float(xs[i + 3]) + float(xs[i + 4]) +
@@ -95,7 +95,7 @@ const LOAD_X: &str = r#"
         }
 "#;
 
-const ROW: &str = r#"
+pub(crate) const ROW: &str = r#"
         for (int r = 0; r < 4; r++) {
             const device uint8_t* w = ws + r * row_bytes;
             const float scale = scales[r * row_groups];
@@ -104,7 +104,7 @@ const ROW: &str = r#"
 "#;
 
 /// The packed weights at `w` times `x_thread`, in `accum`: `qdot` of MLX.
-const DOT: &str = r#"
+pub(crate) const DOT: &str = r#"
             if (BITS == 3) {
                 for (int i = 0; i < VALUES / 8; i++) {
                     const thread float* xt = x_thread + 8 * i;
@@ -515,7 +515,12 @@ inline T qwen4_experts_weighted(T y, T w) {
         outputs: i32,
         inputs: i32,
         scheme: Quantization,
+        /// For a stack of one matrix: the pick of every token, zeros
+        only: Option<Array>,
     }
+
+    /// How many tokens [`gate_up_single`] takes at most.
+    pub const SINGLE_TOKENS: i32 = 64;
 
     impl Stack {
         /// The view of the stack `weight`, `scales` and `biases`, `[experts, outputs, ...]` as
@@ -549,7 +554,25 @@ inline T qwen4_experts_weighted(T y, T w) {
                 outputs,
                 inputs,
                 scheme,
+                only: None,
             }))
+        }
+
+        /// [`Stack::of`] for one matrix, `[outputs, ...]`: a stack of one expert, which
+        /// [`gate_up_single`] computes for every token.
+        pub fn single(weight: &Array, scales: &Array, biases: &Array, scheme: Quantization) -> Result<Option<Stack>> {
+            let stacked = |array: &Array| -> Result<Array> {
+                let mut shape = vec![1];
+                shape.extend(array.shape());
+                array.reshape(&shape)
+            };
+            if weight.ndim() != 2 || scales.ndim() != 2 || biases.ndim() != 2 {
+                return Ok(None);
+            }
+            let Some(stack) = Stack::of(&stacked(weight)?, &stacked(scales)?, &stacked(biases)?, scheme)? else {
+                return Ok(None);
+            };
+            Ok(Some(Stack { only: Some(Array::zeros(&[SINGLE_TOKENS], Dtype::Uint32)?), ..stack }))
         }
 
         fn dtype(&self) -> Option<Dtype> {
@@ -569,6 +592,15 @@ inline T qwen4_experts_weighted(T y, T w) {
             && super::super::moe_kernel::fits(down.outputs, per)
     }
 
+    /// Whether [`gate_up`] and [`gate_up_single`] compute `gate` and `up` for inputs of `dtype`:
+    /// packed alike, of one size and of that element type.
+    pub fn fit_pair(gate: &Stack, up: &Stack, dtype: Dtype) -> bool {
+        gate.scheme == up.scheme
+            && (gate.experts, gate.outputs, gate.inputs) == (up.experts, up.outputs, up.inputs)
+            && gate.dtype() == Some(dtype)
+            && up.dtype() == Some(dtype)
+    }
+
     /// `picks` as the kernels read them: uint32, one for each (token, expert) pair.
     fn pairs(picks: &Array, tokens: i32, per: i32) -> Result<Array> {
         let flat = picks.reshape(&[tokens * per])?;
@@ -583,17 +615,27 @@ inline T qwen4_experts_weighted(T y, T w) {
     /// experts, and the result `[tokens * per, outputs]` in `x`'s element type. For stacks and
     /// an element type that [`fit`].
     pub fn gate_up(x: &Array, picks: &Array, gate: &Stack, up: &Stack) -> Result<Array> {
+        let (&[tokens, _], &[picking, per]) = (&x.shape()[..], &picks.shape()[..]) else {
+            return Err(Error::new("experts gate and up: inputs of [tokens, inputs] and picks of [tokens, per]"));
+        };
+        if picking != tokens || tokens <= 0 || per <= 0 {
+            return Err(Error::new(format!("experts gate and up: inputs {:?}, picks {:?}", x.shape(), picks.shape())));
+        }
+        gate_up_pairs(x, &pairs(picks, tokens, per)?, tokens, per, gate, up)
+    }
+
+    /// [`gate_up`] with the picks of the `tokens * per` pairs as the kernel reads them, uint32,
+    /// in an array of at least as many values.
+    fn gate_up_pairs(x: &Array, picks: &Array, tokens: i32, per: i32, gate: &Stack, up: &Stack) -> Result<Array> {
         let dtype = x.dtype().ok_or_else(|| Error::new("experts gate and up: no element type"))?;
         let Quantization::Affine { group_size, bits } = gate.scheme else {
             return Err(Error::new("experts gate and up: not packed with scales and biases"));
         };
-        let (&[tokens, inputs], &[_, per]) = (&x.shape()[..], &picks.shape()[..]) else {
-            return Err(Error::new("experts gate and up: inputs of [tokens, inputs] and picks of [tokens, per]"));
-        };
         let fitting = tokens > 0
             && per > 0
-            && picks.shape()[0] == tokens
-            && inputs == gate.inputs
+            && x.shape() == [tokens, gate.inputs]
+            && picks.dtype() == Some(Dtype::Uint32)
+            && picks.len() >= (tokens * per) as usize
             && gate.scheme == up.scheme
             && (gate.experts, gate.outputs, gate.inputs) == (up.experts, up.outputs, up.inputs)
             && gate.dtype() == Some(dtype)
@@ -622,11 +664,25 @@ inline T qwen4_experts_weighted(T y, T w) {
             ],
             init_value: None,
         };
-        let picks = pairs(picks, tokens, per)?;
         let inputs_of =
-            [x, &picks, &gate.weight, &gate.scales, &gate.biases, &up.weight, &up.scales, &up.biases];
+            [x, picks, &gate.weight, &gate.scales, &gate.biases, &up.weight, &up.scales, &up.biases];
         let mut out = kernels()?.gate_up.call(&inputs_of, &launch)?;
         out.pop().ok_or_else(|| Error::new("experts gate and up: no output"))
+    }
+
+    /// [`gate_up`] for two matrices that every token takes ([`Stack::single`]), a layer's shared
+    /// expert: `silu(x @ gate^T) * (x @ up^T)`, `[tokens, outputs]`, for at most
+    /// [`SINGLE_TOKENS`] tokens. For one token the values of the plain products and the
+    /// activation bit for bit; every token of several is computed as one alone is, where MLX
+    /// takes another kernel for several rows.
+    pub fn gate_up_single(x: &Array, gate: &Stack, up: &Stack) -> Result<Array> {
+        let tokens = x.shape().first().copied().unwrap_or(0);
+        match &gate.only {
+            Some(zeros) if x.ndim() == 2 && tokens <= SINGLE_TOKENS && up.only.is_some() => {
+                gate_up_pairs(x, zeros, tokens, 1, gate, up)
+            }
+            _ => Err(Error::new(format!("experts gate and up: inputs {:?} for one matrix", x.shape()))),
+        }
     }
 
     /// `sum over the experts e of a token of (x[pair] @ down[e]^T) * weights[pair]`: `x` is
