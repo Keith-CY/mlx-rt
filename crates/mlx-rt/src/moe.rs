@@ -278,6 +278,13 @@ impl SwitchLinear {
         }
     }
 
+    /// The arrays of packed matrices as the checkpoint has them: the weight, the scales of its
+    /// groups and their biases (the affine scheme has them), `[experts, outputs, ...]` each, for
+    /// a kernel that reads them itself. `None` for plain ones.
+    pub fn packed(&self) -> Option<(&Array, &Array, Option<&Array>)> {
+        self.matrix.packing.as_ref().map(|p| (&self.matrix.weight, &p.scales, p.biases.as_ref()))
+    }
+
     /// How the matrices are packed; `None` for plain ones.
     pub fn quantization(&self) -> Option<Quantization> {
         self.matrix.scheme()

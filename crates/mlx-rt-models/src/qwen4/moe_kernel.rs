@@ -95,3 +95,87 @@ pub fn weighted_sum(y: &Array, w: &Array, place: Option<&Array>, width: i32) -> 
     let mut out = kernel()?.call(&[y, w, place], &launch)?;
     out.pop().ok_or_else(|| Error::new("experts sum: no output"))
 }
+
+/// One threadgroup per token, one thread per expert: a thread counts the experts that come
+/// before its own (a higher probability, or the same and a lower index), and those of the first
+/// `K` places write their index and probability there. The first `K` threads then divide each
+/// probability by the sum of the `K`, added from the first on.
+const ROUTE: &str = r#"
+    threadgroup float top[K];
+    const uint mine = thread_position_in_threadgroup.x;
+    const size_t token = threadgroup_position_in_grid.y;
+    const device float* row = p + token * COUNT;
+    const float probability = row[mine];
+    int before = 0;
+    for (uint other = 0; other < COUNT; other++) {
+        const float theirs = row[other];
+        before += (theirs > probability || (theirs == probability && other < mine)) ? 1 : 0;
+    }
+    if (before < K) {
+        top[before] = probability;
+        picks[token * K + before] = mine;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (mine < K) {
+        float weight = top[mine];
+        if (NORMALIZE) {
+            float total = 0;
+            for (int k = 0; k < K; k++) {
+                total = top[k] + total;
+            }
+            weight = weight / total;
+        }
+        weights[token * K + mine] = static_cast<T>(weight);
+    }
+"#;
+
+fn route_kernel() -> Result<&'static MetalKernel> {
+    static KERNEL: OnceLock<std::result::Result<MetalKernel, Error>> = OnceLock::new();
+    let made = KERNEL
+        .get_or_init(|| MetalKernel::new(&KernelSource::new("qwen4_experts_route", &["p"], &["picks", "weights"], ROUTE)));
+    made.as_ref().map_err(Clone::clone)
+}
+
+/// Whether [`route`] picks `k` of `count` experts: a threadgroup has a thread an expert.
+pub fn routes(count: i32, k: i32) -> bool {
+    (1..=64).contains(&k) && k <= count && count <= 1024
+}
+
+/// The `k` most probable experts of each token and their weights, from the float32
+/// `probabilities`, `[tokens, count]`: the experts in the order of their probabilities, the
+/// higher first and of two equal ones the one of lower index, uint32 `[tokens, k]`; and their
+/// probabilities, divided by their sum if `normalize`, `[tokens, k]` in `dtype`.
+///
+/// What a stable partition of the negated probabilities, a gather, a sum over the picked, a
+/// division and a cast compute, bit for bit: the sum adds from the first pick on, in float32
+/// (`thread_reduce` in `reduce_row.h` of MLX, MIT license, Copyright Apple Inc.). Probabilities
+/// that are not numbers leave picks unwritten.
+pub fn route(probabilities: &Array, k: i32, normalize: bool, dtype: Dtype) -> Result<(Array, Array)> {
+    let [tokens, count] = probabilities.shape()[..] else {
+        return Err(Error::new("experts route: the probabilities are [tokens, experts]"));
+    };
+    if !routes(count, k) || tokens == 0 || probabilities.dtype() != Some(Dtype::Float32) {
+        return Err(Error::new(format!(
+            "experts route: {k} of probabilities {:?} of {:?}",
+            probabilities.shape(),
+            probabilities.dtype()
+        )));
+    }
+    let launch = Launch {
+        grid: [count, tokens, 1],
+        threadgroup: [count, 1, 1],
+        outputs: &[(&[tokens, k], Dtype::Uint32), (&[tokens, k], dtype)],
+        template: &[
+            ("T", TemplateArg::Dtype(dtype)),
+            ("COUNT", TemplateArg::Int(count)),
+            ("K", TemplateArg::Int(k)),
+            ("NORMALIZE", TemplateArg::Bool(normalize)),
+        ],
+        init_value: None,
+    };
+    let mut out = route_kernel()?.call(&[probabilities], &launch)?.into_iter();
+    match (out.next(), out.next()) {
+        (Some(picks), Some(weights)) => Ok((picks, weights)),
+        _ => Err(Error::new("experts route: fewer than two outputs")),
+    }
+}

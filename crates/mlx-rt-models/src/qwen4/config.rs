@@ -71,6 +71,13 @@ pub struct Config {
     /// are read once: 3, where on an Apple M6 it begins to pay (a step of 4 tokens takes 34.7 ms
     /// for 35.7, one of 6 41.4 for 43.3; one of 2 the same either way). Not in `config.json`.
     pub experts_sorted_from: i32,
+    /// Up to how many tokens of a pass the picked experts of stacks in memory are computed by
+    /// two kernels that read each expert where it lies in its stack
+    /// ([`super::experts_kernel::stacked`]), in place of three gathered products, an activation,
+    /// and a product and a sum over the experts: the same values bit for bit, in two pieces of
+    /// work for the device a layer in place of seven. Taken where the kernels compute the
+    /// experts' packing and sizes; 0 for never. Not in `config.json`.
+    pub experts_stacked_upto: i32,
     /// Whether the states a step with proposed tokens may be read on from are computed apart
     /// from the step's pass, each when it is asked for, in place of one after the other inside
     /// it: the states are the same bit for bit, and a step whose tokens all hold, or none, asks
@@ -284,6 +291,7 @@ impl Config {
             hyper_kernels: true,
             experts_kernel: true,
             experts_sorted_from: 3,
+            experts_stacked_upto: 8,
             states_kept_apart: true,
             span_conv: true,
             experts_slots: false,
