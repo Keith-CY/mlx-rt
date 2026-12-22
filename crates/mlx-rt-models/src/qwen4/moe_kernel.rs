@@ -131,8 +131,9 @@ const ROUTE: &str = r#"
 
 fn route_kernel() -> Result<&'static MetalKernel> {
     static KERNEL: OnceLock<std::result::Result<MetalKernel, Error>> = OnceLock::new();
-    let made = KERNEL
-        .get_or_init(|| MetalKernel::new(&KernelSource::new("qwen4_experts_route", &["p"], &["picks", "weights"], ROUTE)));
+    let made = KERNEL.get_or_init(|| {
+        MetalKernel::new(&KernelSource::new("qwen4_experts_route", &["p"], &["picks", "weights"], ROUTE))
+    });
     made.as_ref().map_err(Clone::clone)
 }
 

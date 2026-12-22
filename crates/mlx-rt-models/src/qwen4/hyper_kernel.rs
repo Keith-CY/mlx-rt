@@ -452,7 +452,8 @@ inline T qwen4_hc_gated(T u, T n) {
             let (weight, scales, Some(biases)) = linear.packed()? else { return None };
             let Some(Quantization::Affine { group_size, bits }) = linear.quantization() else { return None };
             let [outputs, words] = weight.shape()[..] else { return None };
-            let dtype = scales.dtype().filter(|dtype| matches!(dtype, Dtype::Float16 | Dtype::Bfloat16 | Dtype::Float32))?;
+            let dtype =
+                scales.dtype().filter(|dtype| matches!(dtype, Dtype::Float16 | Dtype::Bfloat16 | Dtype::Float32))?;
             if !matches!(bits, 3 | 4 | 5 | 6 | 8) || group_size <= 0 || outputs <= 0 {
                 return None;
             }
@@ -562,8 +563,7 @@ inline T qwen4_hc_gated(T u, T n) {
             init_value: None,
         };
         let (down, inject) = (&of.down, &of.inject);
-        let inputs =
-            [normed, &down.weight, &down.scales, &down.biases, &inject.weight, &inject.scales, &inject.biases];
+        let inputs = [normed, &down.weight, &down.scales, &down.biases, &inject.weight, &inject.scales, &inject.biases];
         let mut out = kernels()?.project.call(&inputs, &launch)?.into_iter();
         match (out.next(), out.next()) {
             (Some(low), Some(back)) => Ok((low, back)),

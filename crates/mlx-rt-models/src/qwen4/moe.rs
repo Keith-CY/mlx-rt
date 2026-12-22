@@ -11,8 +11,8 @@ use mlx_rt::{Array, Dtype, Error, Linear, Parameters, Params, Result};
 use super::mapped::{MappedSource, MappedStacks};
 
 use super::config::Config;
-use super::hyper::{fused, Fused};
 use super::experts_kernel::stacked;
+use super::hyper::{fused, Fused};
 use super::moe_kernel;
 use crate::profile::mark;
 
@@ -130,7 +130,9 @@ impl Experts {
             }
         };
         let stacked = match (&in_memory, config.experts_stacked_upto) {
-            (Some(stacks), upto) if upto > 0 => stacked_views(stacks, config.experts_per_token, dtype)?.map(|views| (views, upto)),
+            (Some(stacks), upto) if upto > 0 => {
+                stacked_views(stacks, config.experts_per_token, dtype)?.map(|views| (views, upto))
+            }
             _ => None,
         };
         let shared_mlp = Mlp {
@@ -139,7 +141,9 @@ impl Experts {
             down: Linear::load(&shared.sub("down_proj"))?,
         };
         let shared_stacked = match (config.experts_kernel, config.step_kernels_upto) {
-            (true, upto) if upto > 0 => shared_views(&shared_mlp, dtype)?.map(|views| (views, upto.min(stacked::SINGLE_TOKENS))),
+            (true, upto) if upto > 0 => {
+                shared_views(&shared_mlp, dtype)?.map(|views| (views, upto.min(stacked::SINGLE_TOKENS)))
+            }
             _ => None,
         };
         let experts = Experts {

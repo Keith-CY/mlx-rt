@@ -198,8 +198,10 @@ fn the_stacked_kernels_are_the_plain_operations_bit_for_bit() {
             .iter()
             .map(|(w, s, b)| SwitchLinear::quantized(w.clone(), s.clone(), Some(b.clone()), None, scheme).unwrap())
             .collect();
-        let views: Vec<Stack> =
-            arrays.iter().map(|(w, s, b)| Stack::of(w, s, b, scheme).unwrap().expect("a stack the kernels take")).collect();
+        let views: Vec<Stack> = arrays
+            .iter()
+            .map(|(w, s, b)| Stack::of(w, s, b, scheme).unwrap().expect("a stack the kernels take"))
+            .collect();
         assert!(fit(&views[0], &views[1], &views[2], per, dtype), "{at}");
         assert!(!fit(&views[0], &views[2], &views[2], per, dtype), "{at}: a down matrix in place of the up one");
 
@@ -257,7 +259,8 @@ fn the_route_kernel_is_the_plain_route_bit_for_bit() {
         for (scores, name) in [(&tied, "tied"), (&spread, "spread")] {
             for dtype in [Dtype::Bfloat16, Dtype::Float16, Dtype::Float32] {
                 for (k, normalize) in [(8, true), (8, false), (2, true), (1, true)] {
-                    let at = format!("{name} scores of {tokens} tokens, {k} experts, {dtype:?}, normalized {normalize}");
+                    let at =
+                        format!("{name} scores of {tokens} tokens, {k} experts, {dtype:?}, normalized {normalize}");
                     let logits = scores.astype(Dtype::Bfloat16).unwrap();
                     let plain = route(&logits, k, normalize).unwrap();
                     let probabilities = logits.astype(Dtype::Float32).unwrap().softmax_precise(-1).unwrap();
@@ -332,11 +335,8 @@ fn the_single_kernels_are_the_plain_operations_for_one_token() {
                     .pop()
                     .unwrap();
                 assert_eq!(bits(&row(&ours)), bits(&plain_inner), "{at}: gate and up, token {token} of {tokens}");
-                let plain_shared = gated
-                    .call(&[&row(&gates), &down_linear.forward(&plain_inner).unwrap()])
-                    .unwrap()
-                    .pop()
-                    .unwrap();
+                let plain_shared =
+                    gated.call(&[&row(&gates), &down_linear.forward(&plain_inner).unwrap()]).unwrap().pop().unwrap();
                 assert_eq!(bits(&row(&alone)), bits(&plain_shared), "{at}: down, token {token} of {tokens}");
                 let plain_added = row(&picked).add(&plain_shared).unwrap();
                 assert_eq!(bits(&row(&added)), bits(&plain_added), "{at}: added, token {token} of {tokens}");

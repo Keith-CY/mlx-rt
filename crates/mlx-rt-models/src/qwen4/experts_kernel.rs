@@ -739,8 +739,7 @@ inline T qwen4_experts_added(T p, T s) {
             ],
             init_value: None,
         };
-        let inputs_of =
-            [x, picks, &gate.weight, &gate.scales, &gate.biases, &up.weight, &up.scales, &up.biases];
+        let inputs_of = [x, picks, &gate.weight, &gate.scales, &gate.biases, &up.weight, &up.scales, &up.biases];
         let mut out = kernels()?.gate_up.call(&inputs_of, &launch)?;
         out.pop().ok_or_else(|| Error::new("experts gate and up: no output"))
     }

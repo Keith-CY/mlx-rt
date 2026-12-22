@@ -268,6 +268,12 @@ fn the_projection_kernels_are_the_plain_operations_for_one_position() {
     assert!(Projections::of(&down, &packed(streams, wide, 6), &up, streams, width).is_none());
     let plain = Linear::new(normal(&[streams, wide], Dtype::Float32, 0.05, 2).unwrap(), None);
     assert!(Projections::of(&down, &plain, &up, streams, width).is_none());
-    assert!(Projections::of(&packed(rank, 2 * width, 5), &packed(2, 2 * width, 5), &packed(2 * width, rank, 5), 2, width)
-        .is_none());
+    assert!(Projections::of(
+        &packed(rank, 2 * width, 5),
+        &packed(2, 2 * width, 5),
+        &packed(2 * width, rank, 5),
+        2,
+        width
+    )
+    .is_none());
 }
