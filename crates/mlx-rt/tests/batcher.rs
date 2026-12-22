@@ -1107,6 +1107,42 @@ fn a_restore_reads_the_one_snapshot_it_resumes_from() {
 }
 
 #[test]
+fn a_prefix_read_from_the_disk_is_resumed_by_a_request_that_waited_for_a_place() {
+    let dir = Scratch::new("places");
+    // two prompts of 12 full blocks of 8, each with its one snapshot at the end of the twelfth
+    let (first, second) = (prompt(100, 3), prompt(100, 5));
+    let options = || BatcherOptions { snapshot_every: None, max_blocks: 64, ..small() };
+    {
+        let disk = DiskTier::open(&dir.0, 1 << 24).unwrap();
+        let (worker, handle) = start_running(BatcherOptions { disk: Some(disk), ..options() });
+        assert_eq!(ask(&handle, &first, 3), 0);
+        assert_eq!(ask(&handle, &second, 3), 0);
+        drop(handle);
+        drop(worker);
+    }
+    // another batcher with one place, which keeps 4 blocks for later requests: what is read back
+    // for a request and not held by it is gone after the next step of another
+    let disk = DiskTier::open(&dir.0, 1 << 24).unwrap();
+    let limits = BatcherOptions { max_sequences: 1, cache_limit: Some(4 * BLOCK_BYTES), ..options() };
+    let (_worker, handle) = start_running(BatcherOptions { disk: Some(disk.clone()), ..limits });
+    // one request runs; two that go on from the prompts in the files wait for its place together
+    let busy = prompt(30, 9);
+    let longer = [[&first[..], &prompt(10, 4)[..]].concat(), [&second[..], &prompt(10, 6)[..]].concat()];
+    let mut running = handle.submit(Request::new(busy.clone(), 40)).unwrap();
+    let mut waiting: Vec<_> =
+        longer.iter().map(|tokens| handle.submit(Request::new(tokens.clone(), 6)).unwrap()).collect();
+    assert_eq!(running.by_ref().map(|t| t.unwrap()).collect::<Vec<_>>(), expected(&busy, 40, None));
+    assert_eq!(running.cached(), Some(0));
+    for (generation, tokens) in waiting.iter_mut().zip(&longer) {
+        assert_eq!(generation.by_ref().map(|t| t.unwrap()).collect::<Vec<_>>(), expected(tokens, 6, None));
+        // each resumed after its 12 blocks: the second was not read back while the first ran
+        assert_eq!(generation.cached(), Some(96));
+    }
+    let stats = settled(&handle);
+    assert_eq!(stats.restored_blocks, 24, "{stats:?}");
+}
+
+#[test]
 fn blocks_given_back_for_the_cache_limit_come_back_from_the_disk() {
     let dir = Scratch::new("trim");
     let disk = DiskTier::open(&dir.0, 1 << 24).unwrap();
