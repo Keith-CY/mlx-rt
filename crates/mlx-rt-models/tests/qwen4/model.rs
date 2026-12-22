@@ -296,6 +296,39 @@ fn the_kernels_change_no_bit() {
     }
 }
 
+/// A decoding step sent to the device every few layers changes no bit of it: the hyper state and
+/// the scores of steps of one token, and the scores and the kept states of steps with proposed
+/// tokens, against the step sent whole.
+#[test]
+fn a_step_sent_in_parts_changes_no_bit() {
+    let dir = common::write("sent-in-parts", Dtype::Bfloat16, Names::Vlm { separate: true });
+    let whole = common::load_with(&dir, |config| config.step_sent_every = 0).unwrap();
+    let bits = |x: &Array| floats(x).iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+    let text = common::prompt(40, 33);
+    for every in [1, 3] {
+        let parts = common::load_with(&dir, |config| config.step_sent_every = every).unwrap();
+        let (mut a, mut b) = (Alone::new(&parts), Alone::new(&whole));
+        a.read(&parts, &text[..17]).unwrap();
+        b.read(&whole, &text[..17]).unwrap();
+        for token in &text[17..29] {
+            let (logits, hidden) = a.read(&parts, std::slice::from_ref(token)).unwrap();
+            let (whole_logits, whole_hidden) = b.read(&whole, std::slice::from_ref(token)).unwrap();
+            assert_eq!(bits(&hidden), bits(&whole_hidden), "every {every}: the hyper state");
+            assert_eq!(bits(&logits), bits(&whole_logits), "every {every}: the scores");
+        }
+        for tokens in text[29..].chunks(3) {
+            let (logits, kept) = a.read_checked(&parts, tokens).unwrap();
+            let (whole_logits, whole_kept) = b.read_checked(&whole, tokens).unwrap();
+            assert_eq!(bits(&logits), bits(&whole_logits), "every {every}: the scores of a step of several tokens");
+            assert_eq!(kept.len(), whole_kept.len());
+            for (state, whole_state) in kept.iter().flatten().zip(whole_kept.iter().flatten()) {
+                assert_eq!(bits(state), bits(whole_state), "every {every}: a state kept inside a step");
+            }
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// The gated delta layers' convolution over a piece of a prompt as one kernel changes no bit: the
 /// hyper state of every position and the scores, read at once and in pieces of every length up to
 /// the filter's and beyond (each piece goes on from the inputs the one before kept), against the

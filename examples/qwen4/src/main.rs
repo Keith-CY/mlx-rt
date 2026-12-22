@@ -5,6 +5,7 @@
 //! qwen4 --model <directory> [--ids <JSON list of token ids>] [--tokens 2048] [--chunk 2048]
 //!       [--steps 64] [--rows 1] [--same] [--mtp] [--draft <directory> [--guesses 7] [--draft-bits 8]]
 //!       [--profile [--detail] | --prefix | --shared] [--restore] [--sorted-from 8] [--stacked-upto 8] [--step-kernels-upto 8]
+//!       [--step-fused-upto 8] [--sent-every 1]
 //!       [--table-cache-rows 2097152] [--table-records <file>] [--write-table-records <file>]
 //!       [--read-ahead] [--experts-dir <directory> [--experts-gb <GB> | --experts-memory-gb <GB> | --experts-no-limit] [--experts-slots | --experts-slots-copied]
 //!       [--experts-slots-from <tokens>] [--experts-count] [--experts-read-none | --experts-read-ahead] [--experts-read-taken]
@@ -42,7 +43,10 @@
 //! hold does. `--sorted-from n` sets from how many tokens the
 //! experts' pairs are computed in the order of their experts. `--stacked-upto n` sets up to how many tokens
 //! the experts in memory are computed by two kernels a layer (0: never). `--step-kernels-upto n` sets up to how many
-//! tokens the hyper-connections and the shared expert compute their products by the model's own kernels (0: never). `--mtp` loads the checkpoint's multi-token-prediction head, which then
+//! tokens the hyper-connections and the shared expert compute their products by the model's own kernels (0: never).
+//! `--step-fused-upto n` sets up to how many tokens a layer's experts are four kernels (0: the kernels above
+//! alone). `--sent-every n` sends a decode step to the device every `n` layers while the next are built (0: the
+//! whole step at once). `--mtp` loads the checkpoint's multi-token-prediction head, which then
 //! keeps its cache over the prompt and proposes a token at every row of a decode step. `--draft`
 //! loads a DFlash2 draft model, which then guesses `--guesses` tokens after every decode step: the
 //! time of a guess is printed apart from the step's, and with `--profile` the time of the draft's
@@ -564,6 +568,8 @@ fn main() -> Result<()> {
     config.experts_sorted_from = number("--sorted-from", config.experts_sorted_from as usize) as i32;
     config.experts_stacked_upto = number("--stacked-upto", config.experts_stacked_upto as usize) as i32;
     config.step_kernels_upto = number("--step-kernels-upto", config.step_kernels_upto as usize) as i32;
+    config.step_fused_upto = number("--step-fused-upto", config.step_fused_upto as usize) as i32;
+    config.step_sent_every = number("--sent-every", config.step_sent_every as usize) as i32;
     // with `--experts-dir`: the picked experts in the slots of stacks, as the file's pages
     // (`--experts-slots`) or as copies of them (`--experts-slots-copied`)
     config.experts_slots_copied = args.iter().any(|arg| arg == "--experts-slots-copied");

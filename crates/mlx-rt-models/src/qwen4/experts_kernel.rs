@@ -15,6 +15,9 @@ use std::sync::OnceLock;
 use mlx_rt::fast::{KernelSource, Launch, MetalKernel, TemplateArg};
 use mlx_rt::{Array, Dtype, Error, Quantization, Result};
 
+use crate::packed_rows::rows_helpers;
+pub(crate) use crate::packed_rows::{DOT, LOAD_X};
+
 /// How many experts a call takes: the kernel names the row of each.
 pub const EXPERTS: usize = 8;
 
@@ -42,126 +45,12 @@ const HEAD: &str = r#"
         float sum = 0;
 "#;
 
-/// A thread's `VALUES` inputs of a block read into `x_thread`, each divided by the place of its
-/// weight in the packed bytes, and their sum in `sum`: `load_vector` of MLX.
-pub(crate) const LOAD_X: &str = r#"
-        if (BITS == 3) {
-            for (int i = 0; i < VALUES; i += 8) {
-                sum += float(xs[i]) + float(xs[i + 1]) + float(xs[i + 2]) + float(xs[i + 3]) + float(xs[i + 4]) +
-                    float(xs[i + 5]) + float(xs[i + 6]) + float(xs[i + 7]);
-                x_thread[i] = xs[i];
-                x_thread[i + 1] = xs[i + 1] / 8.0f;
-                x_thread[i + 2] = xs[i + 2] / 64.0f;
-                x_thread[i + 3] = xs[i + 3] / 2.0f;
-                x_thread[i + 4] = xs[i + 4] / 16.0f;
-                x_thread[i + 5] = xs[i + 5] / 128.0f;
-                x_thread[i + 6] = xs[i + 6] / 4.0f;
-                x_thread[i + 7] = xs[i + 7] / 32.0f;
-            }
-        } else if (BITS == 4) {
-            for (int i = 0; i < VALUES; i += 4) {
-                sum += float(xs[i]) + float(xs[i + 1]) + float(xs[i + 2]) + float(xs[i + 3]);
-                x_thread[i] = xs[i];
-                x_thread[i + 1] = xs[i + 1] / 16.0f;
-                x_thread[i + 2] = xs[i + 2] / 256.0f;
-                x_thread[i + 3] = xs[i + 3] / 4096.0f;
-            }
-        } else if (BITS == 5) {
-            for (int i = 0; i < VALUES; i += 8) {
-                sum += float(xs[i]) + float(xs[i + 1]) + float(xs[i + 2]) + float(xs[i + 3]) + float(xs[i + 4]) +
-                    float(xs[i + 5]) + float(xs[i + 6]) + float(xs[i + 7]);
-                x_thread[i] = xs[i];
-                x_thread[i + 1] = xs[i + 1] / 32.0f;
-                x_thread[i + 2] = xs[i + 2] / 4.0f;
-                x_thread[i + 3] = xs[i + 3] / 128.0f;
-                x_thread[i + 4] = xs[i + 4] / 16.0f;
-                x_thread[i + 5] = xs[i + 5] / 2.0f;
-                x_thread[i + 6] = xs[i + 6] / 64.0f;
-                x_thread[i + 7] = xs[i + 7] / 8.0f;
-            }
-        } else if (BITS == 6) {
-            for (int i = 0; i < VALUES; i += 4) {
-                sum += float(xs[i]) + float(xs[i + 1]) + float(xs[i + 2]) + float(xs[i + 3]);
-                x_thread[i] = xs[i];
-                x_thread[i + 1] = xs[i + 1] / 64.0f;
-                x_thread[i + 2] = xs[i + 2] / 16.0f;
-                x_thread[i + 3] = xs[i + 3] / 4.0f;
-            }
-        } else {
-            for (int i = 0; i < VALUES; i++) {
-                sum += xs[i];
-                x_thread[i] = xs[i];
-            }
-        }
-"#;
-
 pub(crate) const ROW: &str = r#"
         for (int r = 0; r < 4; r++) {
             const device uint8_t* w = ws + r * row_bytes;
             const float scale = scales[r * row_groups];
             const float bias = biases[r * row_groups];
             float accum = 0;
-"#;
-
-/// The packed weights at `w` times `x_thread`, in `accum`: `qdot` of MLX.
-pub(crate) const DOT: &str = r#"
-            if (BITS == 3) {
-                for (int i = 0; i < VALUES / 8; i++) {
-                    const thread float* xt = x_thread + 8 * i;
-                    const device uint8_t* wb = w + 3 * i;
-                    accum += (wb[0] & 0x07) * xt[0];
-                    accum += (wb[0] & 0x38) * xt[1];
-                    accum += (wb[0] & 0xc0) * xt[2];
-                    accum += (wb[1] & 0x01) * (xt[2] * 256.0f);
-                    accum += (wb[1] & 0x0e) * xt[3];
-                    accum += (wb[1] & 0x70) * xt[4];
-                    accum += (wb[1] & 0x80) * xt[5];
-                    accum += (wb[2] & 0x03) * (xt[5] * 256.0f);
-                    accum += (wb[2] & 0x1c) * xt[6];
-                    accum += (wb[2] & 0xe0) * xt[7];
-                }
-            } else if (BITS == 4) {
-                const device uint16_t* wh = (const device uint16_t*)w;
-                for (int i = 0; i < VALUES / 4; i++) {
-                    accum +=
-                        (x_thread[4 * i] * (wh[i] & 0x000f) +
-                         x_thread[4 * i + 1] * (wh[i] & 0x00f0) +
-                         x_thread[4 * i + 2] * (wh[i] & 0x0f00) +
-                         x_thread[4 * i + 3] * (wh[i] & 0xf000));
-                }
-            } else if (BITS == 5) {
-                for (int i = 0; i < VALUES / 8; i++) {
-                    const thread float* xt = x_thread + 8 * i;
-                    const device uint8_t* wb = w + 5 * i;
-                    accum += (wb[0] & 0x1f) * xt[0];
-                    accum += (wb[0] & 0xe0) * xt[1];
-                    accum += (wb[1] & 0x3) * (xt[1] * 256.0f);
-                    accum += (wb[1] & 0x7c) * xt[2];
-                    accum += (wb[1] & 0x80) * xt[3];
-                    accum += (wb[2] & 0xf) * (xt[3] * 256.0f);
-                    accum += (wb[2] & 0xf0) * xt[4];
-                    accum += (wb[3] & 0x1) * (xt[4] * 256.0f);
-                    accum += (wb[3] & 0x3e) * xt[5];
-                    accum += (wb[3] & 0xc0) * xt[6];
-                    accum += (wb[4] & 0x7) * (xt[6] * 256.0f);
-                    accum += (wb[4] & 0xf8) * xt[7];
-                }
-            } else if (BITS == 6) {
-                for (int i = 0; i < VALUES / 4; i++) {
-                    const thread float* xt = x_thread + 4 * i;
-                    const device uint8_t* wb = w + 3 * i;
-                    accum += (wb[0] & 0x3f) * xt[0];
-                    accum += (wb[0] & 0xc0) * xt[1];
-                    accum += (wb[1] & 0x0f) * (xt[1] * 256.0f);
-                    accum += (wb[1] & 0xf0) * xt[2];
-                    accum += (wb[2] & 0x03) * (xt[2] * 256.0f);
-                    accum += (wb[2] & 0xfc) * xt[3];
-                }
-            } else {
-                for (int i = 0; i < VALUES; i++) {
-                    accum += x_thread[i] * w[i];
-                }
-            }
 "#;
 
 const TAIL: &str = r#"
@@ -211,6 +100,12 @@ fn values(bits: i32) -> i32 {
 /// products for which MLX takes the kernel this one follows, with nothing left over at the end
 /// of a row of inputs or of the outputs.
 pub fn fits(inputs: i32, outputs: i32, scheme: Quantization) -> bool {
+    fits_inputs(inputs, scheme) && outputs > 0 && outputs % 8 == 0
+}
+
+/// [`fits`] for any number of outputs: a row of `inputs` values packed as `scheme` is one whose
+/// product MLX computes block by block as the kernels here do.
+pub fn fits_inputs(inputs: i32, scheme: Quantization) -> bool {
     let Quantization::Affine { group_size, bits } = scheme else { return false };
     let values = values(bits);
     matches!(bits, 3 | 4 | 5 | 6 | 8)
@@ -222,8 +117,6 @@ pub fn fits(inputs: i32, outputs: i32, scheme: Quantization) -> bool {
         // MLX takes other kernels for rows this short
         && inputs != 128
         && inputs != 64
-        && outputs > 0
-        && outputs % 8 == 0
 }
 
 /// Where the weight, the scales and the biases of one packed matrix start in the bytes of a row.
@@ -515,10 +408,110 @@ inline T qwen4_experts_added(T p, T s) {
     }
 "#;
 
+    /// What a layer's experts compute from their input before any expert is picked, in one
+    /// kernel: the router's scores in float32, the shared expert's gate, and the shared
+    /// expert's gate and up products with their activation. A threadgroup is two groups of 32
+    /// threads; the first `NS / 8` threadgroups compute 4 outputs a group of the shared
+    /// expert, the next `NR / 8` those of the router (`RBITS` 0 for a router that is not
+    /// packed), and the first group of the last one the one output of the shared expert's
+    /// gate.
+    const FIRST: &str = r#"
+    const uint lane = thread_index_in_simdgroup;
+    const uint side = simdgroup_index_in_threadgroup;
+    const int token = threadgroup_position_in_grid.x;
+    const int group = threadgroup_position_in_grid.y;
+    const device T* row = x + size_t(token) * K;
+    if (group < NS / 8) {
+        const size_t first = group * 8 + side * 4;
+        float gate[4] = {0};
+        float up[4] = {0};
+        packed_rows<T, SBITS, SGS>(gw, gs, gb, row, K, first, 3, lane, gate);
+        packed_rows<T, SBITS, SGS>(uw, us, ub, row, K, first, 3, lane, up);
+        for (int r = 0; r < 4; r++) {
+            gate[r] = simd_sum(gate[r]);
+            up[r] = simd_sum(up[r]);
+            if (lane == 0) {
+                inner[size_t(token) * NS + first + r] =
+                    qwen4_experts_swiglu(static_cast<T>(gate[r]), static_cast<T>(up[r]));
+            }
+        }
+    } else if (group < NS / 8 + NR / 8) {
+        const size_t first = (group - NS / 8) * 8 + side * 4;
+        float result[4] = {0};
+        if (RBITS == 0) {
+            dense_rows<T>((const device T*)rw + first * K, row, K, lane, result);
+        } else {
+            packed_rows<T, RBITS == 0 ? 8 : RBITS, RGS>((const device uint32_t*)rw, rs, rb, row, K, first, 3, lane, result);
+        }
+        for (int r = 0; r < 4; r++) {
+            if (RBITS != 0) {
+                result[r] = simd_sum(result[r]);
+            }
+            if (lane == 0) {
+                scores[size_t(token) * NR + first + r] = static_cast<float>(static_cast<T>(result[r]));
+            }
+        }
+    } else if (side == 0) {
+        float result[4] = {0};
+        packed_rows<T, OBITS, OGS>(ow, os, ob, row, K, 0, 0, lane, result);
+        result[0] = simd_sum(result[0]);
+        if (lane == 0) {
+            opened[token] = static_cast<T>(result[0]);
+        }
+    }
+"#;
+
+    /// [`DOWN_HEAD`]'s kernel with one more group of 32 threads in a threadgroup, which
+    /// computes 4 outputs of the shared expert's down matrix times the sigmoid of the token's
+    /// gate; the first group adds them to the picked experts' sum.
+    const DOWN_ALL: &str = r#"
+    threadgroup float terms[(PER + 1) * 4];
+    const uint lane = thread_index_in_simdgroup;
+    const uint slot = simdgroup_index_in_threadgroup;
+    const int token = threadgroup_position_in_grid.x;
+    const int first = threadgroup_position_in_grid.y * 4;
+    float result[4] = {0};
+    if (slot < PER) {
+        const int pair = token * PER + slot;
+        packed_rows<T, BITS, GS>(dw, ds, db, x + size_t(pair) * K, K, size_t(picks[pair]) * N + first, 3, lane, result);
+        for (int r = 0; r < 4; r++) {
+            result[r] = simd_sum(result[r]);
+            if (lane == 0) {
+                terms[slot * 4 + r] =
+                    static_cast<float>(qwen4_experts_weighted(static_cast<T>(result[r]), weights[pair]));
+            }
+        }
+    } else {
+        packed_rows<T, SBITS, SGS>(sw, ss, sb, sx + size_t(token) * SK, SK, size_t(first), 3, lane, result);
+        for (int r = 0; r < 4; r++) {
+            result[r] = simd_sum(result[r]);
+            if (lane == 0) {
+                terms[PER * 4 + r] =
+                    static_cast<float>(qwen4_experts_gated(opened[token], static_cast<T>(result[r])));
+            }
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (slot == 0 && lane == 0) {
+        const T zero = static_cast<T>(0);
+        for (int r = 0; r < 4; r++) {
+            T total = zero;
+            for (int e = 0; e < PER; e++) {
+                // a product of -0 counts as +0: each expert's output is first added to a zero
+                const T term = static_cast<T>(terms[e * 4 + r]) + zero;
+                total = e == 0 ? term : term + total;
+            }
+            out[size_t(token) * N + first + r] = qwen4_experts_added(total, static_cast<T>(terms[PER * 4 + r]));
+        }
+    }
+"#;
+
     struct Kernels {
         gate_up: MetalKernel,
         down: MetalKernel,
         gated: MetalKernel,
+        first: MetalKernel,
+        down_all: MetalKernel,
     }
 
     fn kernels() -> Result<&'static Kernels> {
@@ -526,6 +519,7 @@ inline T qwen4_experts_added(T p, T s) {
         let made = KERNELS.get_or_init(|| {
             let gate_up = [GATE_UP_HEAD, LOAD_X, GATE_ROW, DOT, UP_ROW, DOT, GATE_UP_TAIL].concat();
             let down = [DOWN_HEAD, LOAD_X, ROW, DOT, DOWN_TAIL].concat();
+            let with_rows = [HELPERS, &rows_helpers()].concat();
             Ok(Kernels {
                 gate_up: MetalKernel::new(&KernelSource {
                     header: HELPERS,
@@ -554,6 +548,24 @@ inline T qwen4_experts_added(T p, T s) {
                         &[GATED_HEAD, LOAD_X, ROW, DOT, GATED_TAIL].concat(),
                     )
                 })?,
+                first: MetalKernel::new(&KernelSource {
+                    header: &with_rows,
+                    ..KernelSource::new(
+                        "qwen4_experts_first",
+                        &["x", "gw", "gs", "gb", "uw", "us", "ub", "rw", "rs", "rb", "ow", "os", "ob"],
+                        &["inner", "scores", "opened"],
+                        FIRST,
+                    )
+                })?,
+                down_all: MetalKernel::new(&KernelSource {
+                    header: &with_rows,
+                    ..KernelSource::new(
+                        "qwen4_experts_down_all",
+                        &["x", "picks", "weights", "dw", "ds", "db", "sx", "opened", "sw", "ss", "sb"],
+                        &["out"],
+                        DOWN_ALL,
+                    )
+                })?,
             })
         });
         made.as_ref().map_err(Clone::clone)
@@ -563,7 +575,11 @@ inline T qwen4_experts_added(T p, T s) {
     /// ([`MetalKernel::compilations`]).
     pub fn compilations() -> usize {
         kernels().map_or(0, |kernels| {
-            kernels.gate_up.compilations() + kernels.down.compilations() + kernels.gated.compilations()
+            kernels.gate_up.compilations()
+                + kernels.down.compilations()
+                + kernels.gated.compilations()
+                + kernels.first.compilations()
+                + kernels.down_all.compilations()
         })
     }
 
@@ -582,6 +598,9 @@ inline T qwen4_experts_added(T p, T s) {
         scheme: Quantization,
         /// For a stack of one matrix: the pick of every token, zeros
         only: Option<Array>,
+        /// A matrix that is not packed ([`Stack::plain`]): `weight` holds its values, and the
+        /// scales and biases are not read
+        plain: bool,
     }
 
     /// How many tokens [`gate_up_single`] takes at most.
@@ -620,6 +639,7 @@ inline T qwen4_experts_added(T p, T s) {
                 inputs,
                 scheme,
                 only: None,
+                plain: false,
             }))
         }
 
@@ -640,9 +660,229 @@ inline T qwen4_experts_added(T p, T s) {
             Ok(Some(Stack { only: Some(Array::zeros(&[SINGLE_TOKENS], Dtype::Uint32)?), ..stack }))
         }
 
+        /// [`Stack::single`] for a matrix of any number of rows, `[outputs, ...]`: what
+        /// [`first`] reads a router and a gate of one output as.
+        pub fn rows(weight: &Array, scales: &Array, biases: &Array, scheme: Quantization) -> Result<Option<Stack>> {
+            let Quantization::Affine { group_size, bits } = scheme else { return Ok(None) };
+            let [outputs, words] = weight.shape()[..] else { return Ok(None) };
+            if bits <= 0 || group_size <= 0 {
+                return Ok(None);
+            }
+            let inputs = words * 32 / bits;
+            let groups = [outputs, inputs / group_size];
+            let fitting = weight.dtype() == Some(Dtype::Uint32)
+                && inputs * bits == words * 32
+                && super::fits_inputs(inputs, scheme)
+                && outputs > 0
+                && scales.shape() == groups
+                && biases.shape() == groups
+                && scales.dtype() == biases.dtype()
+                && matches!(scales.dtype(), Some(Dtype::Float16 | Dtype::Bfloat16 | Dtype::Float32));
+            Ok(fitting.then(|| Stack {
+                weight: weight.clone(),
+                scales: scales.clone(),
+                biases: biases.clone(),
+                experts: 1,
+                outputs,
+                inputs,
+                scheme,
+                only: None,
+                plain: false,
+            }))
+        }
+
+        /// A matrix that is not packed, `[outputs, inputs]` of a floating-point type, as
+        /// [`first`] reads a router: one whose product with one row MLX computes 4 columns a
+        /// thread and 4 rows a group of threads, with nothing left over.
+        pub fn plain(weight: &Array) -> Option<Stack> {
+            let [outputs, inputs] = weight.shape()[..] else { return None };
+            let fitting = matches!(weight.dtype(), Some(Dtype::Float16 | Dtype::Bfloat16 | Dtype::Float32))
+                && outputs >= 4
+                && outputs % 4 == 0
+                && inputs > 64
+                && inputs % 128 == 0
+                && inputs < 16 * outputs;
+            fitting.then(|| Stack {
+                weight: weight.clone(),
+                scales: weight.clone(),
+                biases: weight.clone(),
+                experts: 1,
+                outputs,
+                inputs,
+                // no bits: the group size is not read
+                scheme: Quantization::Affine { group_size: 64, bits: 0 },
+                only: None,
+                plain: true,
+            })
+        }
+
         fn dtype(&self) -> Option<Dtype> {
             self.scales.dtype()
         }
+
+        /// The bits and the group size of the packing; zeros for a matrix that is not packed.
+        fn packing(&self) -> Result<(i32, i32)> {
+            match self.scheme {
+                Quantization::Affine { group_size, bits } => Ok((bits, group_size)),
+                _ => Err(Error::new("experts: not packed with scales and biases")),
+            }
+        }
+    }
+
+    /// Whether [`first`] computes the `router` ([`Stack::rows`] or [`Stack::plain`]), the shared
+    /// expert's gate `opened` ([`Stack::rows`]) and the shared expert's `gate` and `up`
+    /// ([`Stack::single`]) for inputs
+    /// of `dtype`: all of that element type and of the same inputs, the router's outputs by 8,
+    /// the gate of one output.
+    pub fn fit_first(router: &Stack, opened: &Stack, gate: &Stack, up: &Stack, dtype: Dtype) -> bool {
+        fit_pair(gate, up, dtype)
+            && gate.only.is_some()
+            && up.only.is_some()
+            && router.dtype() == Some(dtype)
+            && opened.dtype() == Some(dtype)
+            && router.inputs == gate.inputs
+            && opened.inputs == gate.inputs
+            && router.outputs % 8 == 0
+            && opened.outputs == 1
+            && !opened.plain
+    }
+
+    /// From the input `x` of a layer's experts, `[tokens, inputs]`, in one kernel: the shared
+    /// expert's `silu(x @ gate^T) * (x @ up^T)`, `[tokens, inner]`; the router's scores `x @
+    /// router^T` in float32, `[tokens, experts]`; and the shared expert's gate `x @ opened^T`,
+    /// `[tokens, 1]`. For matrices and an element type that [`fit_first`], and at most
+    /// [`SINGLE_TOKENS`] tokens. For one token the values of the plain products, the
+    /// activation and the cast bit for bit; every token of several is computed as one alone
+    /// is.
+    pub fn first(x: &Array, router: &Stack, opened: &Stack, gate: &Stack, up: &Stack) -> Result<(Array, Array, Array)> {
+        let dtype = x.dtype().ok_or_else(|| Error::new("experts first: no element type"))?;
+        let tokens = x.shape().first().copied().unwrap_or(0);
+        let fitting = fit_first(router, opened, gate, up, dtype)
+            && x.shape() == [tokens, gate.inputs]
+            && (1..=SINGLE_TOKENS).contains(&tokens);
+        if !fitting {
+            return Err(Error::new(format!("experts first: inputs {:?} of {dtype:?}", x.shape())));
+        }
+        let ((sbits, sgs), (rbits, rgs), (obits, ogs)) = (gate.packing()?, router.packing()?, opened.packing()?);
+        let launch = Launch {
+            grid: [32 * tokens, 2 * (gate.outputs / 8 + router.outputs / 8 + 1), 1],
+            threadgroup: [32, 2, 1],
+            outputs: &[
+                (&[tokens, gate.outputs], dtype),
+                (&[tokens, router.outputs], Dtype::Float32),
+                (&[tokens, 1], dtype),
+            ],
+            template: &[
+                ("T", TemplateArg::Dtype(dtype)),
+                ("K", TemplateArg::Int(gate.inputs)),
+                ("NS", TemplateArg::Int(gate.outputs)),
+                ("NR", TemplateArg::Int(router.outputs)),
+                ("SBITS", TemplateArg::Int(sbits)),
+                ("SGS", TemplateArg::Int(sgs)),
+                ("RBITS", TemplateArg::Int(rbits)),
+                ("RGS", TemplateArg::Int(rgs)),
+                ("OBITS", TemplateArg::Int(obits)),
+                ("OGS", TemplateArg::Int(ogs)),
+            ],
+            init_value: None,
+        };
+        let inputs = [
+            x,
+            &gate.weight,
+            &gate.scales,
+            &gate.biases,
+            &up.weight,
+            &up.scales,
+            &up.biases,
+            &router.weight,
+            &router.scales,
+            &router.biases,
+            &opened.weight,
+            &opened.scales,
+            &opened.biases,
+        ];
+        let mut out = kernels()?.first.call(&inputs, &launch)?.into_iter();
+        match (out.next(), out.next(), out.next()) {
+            (Some(inner), Some(scores), Some(opened)) => Ok((inner, scores, opened)),
+            _ => Err(Error::new("experts first: fewer than three outputs")),
+        }
+    }
+
+    /// [`down_sum`] and [`down_gated`] in one kernel: the picked experts' weighted sum, and
+    /// added to it the shared expert's `sigmoid(opened) * (inner @ shared^T)`, for `inner`
+    /// `[tokens, shared inputs]` and `opened` `[tokens, 1]` as [`first`] gives them. The values
+    /// of the two kernels one after the other, bit for bit.
+    pub fn down_all(
+        x: &Array,
+        picks: &Array,
+        weights: &Array,
+        down: &Stack,
+        inner: &Array,
+        opened: &Array,
+        shared: &Stack,
+    ) -> Result<Array> {
+        let dtype = x.dtype().ok_or_else(|| Error::new("experts down: no element type"))?;
+        let &[tokens, per] = &picks.shape()[..] else {
+            return Err(Error::new("experts down: picks of [tokens, per]"));
+        };
+        let fitting = tokens > 0
+            && super::super::moe_kernel::fits(down.outputs, per)
+            && x.shape() == [tokens * per, down.inputs]
+            && weights.shape() == [tokens, per]
+            && weights.dtype() == Some(dtype)
+            && down.dtype() == Some(dtype)
+            && shared.only.is_some()
+            && shared.dtype() == Some(dtype)
+            && shared.outputs == down.outputs
+            && inner.shape() == [tokens, shared.inputs]
+            && inner.dtype() == Some(dtype)
+            && opened.shape() == [tokens, 1]
+            && opened.dtype() == Some(dtype);
+        if !fitting {
+            return Err(Error::new(format!(
+                "experts down: inputs {:?} of {dtype:?}, picks {:?}, weights {:?}, the shared expert's {:?} and {:?}",
+                x.shape(),
+                picks.shape(),
+                weights.shape(),
+                inner.shape(),
+                opened.shape()
+            )));
+        }
+        let ((bits, group_size), (sbits, sgs)) = (down.packing()?, shared.packing()?);
+        let launch = Launch {
+            grid: [32 * tokens, (per + 1) * (down.outputs / 4), 1],
+            threadgroup: [32, per + 1, 1],
+            outputs: &[(&[tokens, down.outputs], dtype)],
+            template: &[
+                ("T", TemplateArg::Dtype(dtype)),
+                ("GS", TemplateArg::Int(group_size)),
+                ("BITS", TemplateArg::Int(bits)),
+                ("K", TemplateArg::Int(down.inputs)),
+                ("N", TemplateArg::Int(down.outputs)),
+                ("PER", TemplateArg::Int(per)),
+                ("SGS", TemplateArg::Int(sgs)),
+                ("SBITS", TemplateArg::Int(sbits)),
+                ("SK", TemplateArg::Int(shared.inputs)),
+            ],
+            init_value: None,
+        };
+        let picks = pairs(picks, tokens, per)?;
+        let weights = weights.reshape(&[tokens * per])?;
+        let inputs = [
+            x,
+            &picks,
+            &weights,
+            &down.weight,
+            &down.scales,
+            &down.biases,
+            inner,
+            opened,
+            &shared.weight,
+            &shared.scales,
+            &shared.biases,
+        ];
+        let mut out = kernels()?.down_all.call(&inputs, &launch)?;
+        out.pop().ok_or_else(|| Error::new("experts down: no output"))
     }
 
     /// Whether the kernels compute the experts `gate`, `up` and `down` of a layer for inputs of
