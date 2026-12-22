@@ -86,7 +86,7 @@ mod fourier;
 pub mod gemma4;
 #[cfg(any(feature = "gemma4", feature = "qwen4"))]
 pub mod image;
-#[cfg(feature = "qwen35")]
+#[cfg(feature = "qwen4")]
 mod packed_rows;
 pub mod profile;
 #[cfg(feature = "qwen35")]
