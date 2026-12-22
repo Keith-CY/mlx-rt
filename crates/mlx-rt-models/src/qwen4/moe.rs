@@ -11,6 +11,7 @@ use mlx_rt::{Array, Dtype, Error, Linear, Parameters, Params, Result};
 use super::mapped::{MappedSource, MappedStacks};
 
 use super::config::Config;
+use super::experts_kernel::stacked;
 use super::hyper::{fused, Fused};
 use super::moe_kernel;
 use crate::profile::mark;
@@ -41,6 +42,40 @@ pub fn route(logits: &Array, k: i32, normalize: bool) -> Result<Routing> {
     Ok(Routing { experts, weights })
 }
 
+/// The stacks `gate_proj`, `up_proj` and `down_proj` as [`stacked`]'s kernels read them, if they
+/// compute them for `per` experts a token and the element type `dtype`.
+fn stacked_views(stacks: &[SwitchLinear; 3], per: i32, dtype: Dtype) -> Result<Option<[stacked::Stack; 3]>> {
+    let mut views = Vec::with_capacity(3);
+    for stack in stacks {
+        let (Some((weight, scales, Some(biases))), Some(scheme)) = (stack.packed(), stack.quantization()) else {
+            return Ok(None);
+        };
+        match stacked::Stack::of(weight, scales, biases, scheme)? {
+            Some(view) => views.push(view),
+            None => return Ok(None),
+        }
+    }
+    let Ok([gate, up, down]) = <[stacked::Stack; 3]>::try_from(views) else { return Ok(None) };
+    Ok(stacked::fit(&gate, &up, &down, per, dtype).then_some([gate, up, down]))
+}
+
+/// The matrices of the shared expert as [`stacked::gate_up_single`] and [`stacked::down_gated`]
+/// read them, if they compute them for the element type `dtype`.
+fn shared_views(shared: &Mlp, dtype: Dtype) -> Result<Option<[stacked::Stack; 3]>> {
+    let mut views = Vec::with_capacity(3);
+    for linear in [&shared.gate, &shared.up, &shared.down] {
+        let (Some((weight, scales, Some(biases))), Some(scheme)) = (linear.packed(), linear.quantization()) else {
+            return Ok(None);
+        };
+        match stacked::Stack::single(weight, scales, biases, scheme)? {
+            Some(view) => views.push(view),
+            None => return Ok(None),
+        }
+    }
+    let Ok([gate, up, down]) = <[stacked::Stack; 3]>::try_from(views) else { return Ok(None) };
+    Ok(stacked::fit_single(&gate, &up, &down, dtype).then_some([gate, up, down]))
+}
+
 /// A gated MLP: `down(silu(gate(x)) * up(x))`.
 struct Mlp {
     gate: Linear,
@@ -52,6 +87,13 @@ pub struct Experts {
     router: Linear,
     /// The experts' three stacks, `gate_proj`, `up_proj` and `down_proj`, when they are in memory
     stacks: Option<[SwitchLinear; 3]>,
+    /// The stacks as the kernels for a step of a few tokens read them, where they compute them,
+    /// and up to how many tokens they do ([`Config::experts_stacked_upto`])
+    stacked: Option<([stacked::Stack; 3], i32)>,
+    /// The shared expert's matrices as [`stacked::gate_up_single`] and [`stacked::down_gated`]
+    /// read them, where they compute them, and up to how many tokens they do
+    /// ([`Config::step_kernels_upto`])
+    shared_stacked: Option<([stacked::Stack; 3], i32)>,
     /// The experts read where they lie in a file, when they are not
     mapped: Option<MappedStacks>,
     shared: Mlp,
@@ -62,6 +104,8 @@ pub struct Experts {
     fused: Fused,
     /// Whether the picked experts' outputs are summed by [`moe_kernel::weighted_sum`]
     kernel: bool,
+    /// Whether the experts are picked by [`moe_kernel::route`]
+    route_kernel: bool,
     /// From this many tokens on, the (token, expert) pairs are computed in the order of their
     /// experts ([`Config::experts_sorted_from`])
     sorted_from: i32,
@@ -85,21 +129,37 @@ impl Experts {
                 (Some([gate?, up?, down?]), None)
             }
         };
+        let stacked = match (&in_memory, config.experts_stacked_upto) {
+            (Some(stacks), upto) if upto > 0 => {
+                stacked_views(stacks, config.experts_per_token, dtype)?.map(|views| (views, upto))
+            }
+            _ => None,
+        };
+        let shared_mlp = Mlp {
+            gate: Linear::load(&shared.sub("gate_proj"))?,
+            up: Linear::load(&shared.sub("up_proj"))?,
+            down: Linear::load(&shared.sub("down_proj"))?,
+        };
+        let shared_stacked = match (config.experts_kernel, config.step_kernels_upto) {
+            (true, upto) if upto > 0 => {
+                shared_views(&shared_mlp, dtype)?.map(|views| (views, upto.min(stacked::SINGLE_TOKENS)))
+            }
+            _ => None,
+        };
         let experts = Experts {
             router: Linear::load(&params.sub("gate"))?,
             stacks: in_memory,
+            stacked,
             mapped,
-            shared: Mlp {
-                gate: Linear::load(&shared.sub("gate_proj"))?,
-                up: Linear::load(&shared.sub("up_proj"))?,
-                down: Linear::load(&shared.sub("down_proj"))?,
-            },
+            shared: shared_mlp,
+            shared_stacked,
             shared_gate: Linear::load(&params.sub("shared_expert_gate"))?,
             per_token: config.experts_per_token,
             normalize: config.normalize_experts,
             dtype,
             fused: fused.clone(),
             kernel: config.experts_kernel && moe_kernel::fits(config.hidden_size, config.experts_per_token),
+            route_kernel: config.experts_kernel && moe_kernel::routes(config.experts, config.experts_per_token),
             sorted_from: config.experts_sorted_from.max(1),
         };
         for (name, stack) in NAMES.iter().zip(experts.stacks.iter().flatten()) {
@@ -117,7 +177,19 @@ impl Experts {
 
     /// The experts and weights of every token of `x`, `[tokens, hidden]`.
     pub fn route(&self, x: &Array) -> Result<Routing> {
-        route(&self.router.forward(x)?, self.per_token, self.normalize)
+        let logits = self.router.forward(x)?;
+        if self.route_kernel && logits.ndim() == 2 && logits.shape()[0] > 0 {
+            // the same picks and weights from one kernel after the softmax, the weights already
+            // in the element type the experts' outputs are weighted in
+            let wide = match logits.dtype() {
+                Some(Dtype::Float32) => logits,
+                _ => logits.astype(Dtype::Float32)?,
+            };
+            let probabilities = wide.softmax_precise(-1)?;
+            let (experts, weights) = moe_kernel::route(&probabilities, self.per_token, self.normalize, self.dtype)?;
+            return Ok(Routing { experts, weights });
+        }
+        route(&logits, self.per_token, self.normalize)
     }
 
     /// How far each token of `x` is from another pick: the probability of its last picked expert
@@ -143,6 +215,15 @@ impl Experts {
             false => weights.astype(self.dtype)?,
         };
         let hidden = *x.shape().last().ok_or_else(|| Error::new("experts of a scalar"))?;
+        if let Some(([gate, up, down], upto)) = &self.stacked {
+            if x.ndim() == 2 && x.shape()[0] <= *upto && x.dtype() == Some(self.dtype) && self.kernel {
+                let inner = stacked::gate_up(x, &experts, gate, up)?;
+                mark("experts: gate and up", &inner)?;
+                let picked = stacked::down_sum(&inner, &experts, &weights, down)?;
+                mark("experts: weighted sum", &picked)?;
+                return self.shared_added(x, Some(&picked));
+            }
+        }
         // experts in slots are picked by their slots from the stacks of the slots, and from
         // there on computed as those in memory
         let placed;
@@ -210,15 +291,32 @@ impl Experts {
         if let (None, Some(mapped)) = (&self.stacks, &self.mapped) {
             mapped.read_by(&picked)?;
         }
-        picked.add(&self.shared_expert(x)?)
+        self.shared_added(x, Some(&picked))
     }
 
     /// The shared expert's output through its gate.
     fn shared_expert(&self, x: &Array) -> Result<Array> {
+        self.shared_added(x, None)
+    }
+
+    /// [`Experts::shared_expert`], added to `picked` if there is one.
+    fn shared_added(&self, x: &Array, picked: Option<&Array>) -> Result<Array> {
+        if let Some(([gate, up, down], upto)) = &self.shared_stacked {
+            let same = picked.is_none_or(|picked| picked.dtype() == Some(self.dtype));
+            if x.ndim() == 2 && (1..=*upto).contains(&x.shape()[0]) && x.dtype() == Some(self.dtype) && same {
+                let inner = stacked::gate_up_single(x, gate, up)?;
+                let out = stacked::down_gated(&inner, &self.shared_gate.forward(x)?, picked, down)?;
+                mark("experts: shared expert", &out)?;
+                return Ok(out);
+            }
+        }
         let inner = fused(&self.fused.swiglu, &[&self.shared.gate.forward(x)?, &self.shared.up.forward(x)?])?;
         let shared = fused(&self.fused.gate, &[&self.shared_gate.forward(x)?, &self.shared.down.forward(&inner)?])?;
         mark("experts: shared expert", &shared)?;
-        Ok(shared)
+        match picked {
+            Some(picked) => picked.add(&shared),
+            None => Ok(shared),
+        }
     }
 }
 
