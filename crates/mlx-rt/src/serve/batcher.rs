@@ -4048,11 +4048,13 @@ impl Engine {
             return Ok(false);
         }
         let capacity = self.cache.capacity();
-        if capacity >= self.max_blocks || self.kept_bytes() + self.cache.bytes_per_block() > limit {
+        // only for blocks that all stay under the limit: at the limit the least recently used
+        // cached blocks are taken, and the pools are not made larger a few blocks at a time
+        let room = limit.saturating_sub(self.kept_bytes()) / self.cache.bytes_per_block().max(1);
+        if capacity >= self.max_blocks || room < missing as usize {
             return Ok(false);
         }
-        // no further than the limit lets the cached blocks stay
-        let room = (limit - self.kept_bytes()) / self.cache.bytes_per_block().max(1);
+        // by a quarter, and no further than the limit lets the cached blocks stay
         let grown = (capacity + (capacity / 4).max(missing).min(room as u32)).div_ceil(16) * 16;
         let grown = grown.min(self.max_blocks);
         let more = (grown - capacity) as usize * self.cache.bytes_per_block();

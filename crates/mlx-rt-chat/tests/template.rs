@@ -61,3 +61,33 @@ fn a_model_without_a_template() {
     let missing = std::env::temp_dir().join(format!("mlx-rt-chat-nothing-{}", std::process::id()));
     assert!(failure(Text::from_dir(&missing)).starts_with(&missing.join("tokenizer.json").display().to_string()));
 }
+
+#[test]
+fn the_turns_of_a_conversation_name_the_same_points() {
+    let text = Text::from_dir(Path::new(TOOLS)).unwrap();
+    let points = |body: &str| {
+        let request = Json::parse(body).unwrap();
+        let (prompt, _) = text.request_prompt(&request).unwrap();
+        let points = text.turn_points(&request, &prompt);
+        (prompt, points)
+    };
+    let start = r#"{"role": "system", "content": "Be brief."}, {"role": "user", "content": "What is the time?"}"#;
+    let (first, first_points) = points(&format!(r#"{{"messages": [{start}]}}"#));
+    let (next, next_points) = points(&format!(
+        r#"{{"messages": [{start}, {{"role": "assistant", "content": "Noon."}}, {{"role": "user", "content": "And the day?"}}]}}"#
+    ));
+    // the end of the system message, and where the answer starts (with the position before it)
+    assert!(first_points.len() >= 2, "{first_points:?}");
+    assert!(first_points.windows(2).all(|pair| pair[0] < pair[1]), "{first_points:?}");
+    // the next request names them all, and its prompt is the first one's as far as the last
+    for point in &first_points {
+        assert!(next_points.contains(point), "{point} of {first_points:?} in {next_points:?}");
+    }
+    let last = *first_points.last().unwrap() as usize;
+    assert!(last <= first.len() && first[..last] == next[..last]);
+    // and where its own answer starts, further on
+    assert!(*next_points.last().unwrap() as usize > last, "{next_points:?}");
+    // nothing to name without messages before the answer but the one
+    let (_, alone) = points(r#"{"messages": [{"role": "user", "content": "hi"}]}"#);
+    assert!(alone.len() <= 2, "{alone:?}");
+}

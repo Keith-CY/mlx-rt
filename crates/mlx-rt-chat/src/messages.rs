@@ -107,7 +107,11 @@ impl Text {
         if messages.len() > 1 && messages.first().and_then(role).as_deref() == Some("system") {
             cuts.push((1, "user"));
         }
-        cuts.extend((1..messages.len()).filter(|&i| role(&messages[i]).as_deref() == Some("assistant")).map(|i| (i, "assistant")));
+        cuts.extend(
+            (1..messages.len())
+                .filter(|&i| role(&messages[i]).as_deref() == Some("assistant"))
+                .map(|i| (i, "assistant")),
+        );
         cuts.push((messages.len(), "assistant"));
         let mut points = Vec::new();
         for (keep, role) in cuts {
