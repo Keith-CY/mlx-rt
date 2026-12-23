@@ -609,6 +609,7 @@ fn main() -> Result<()> {
     let mut config = Config::from_json(&config)?;
     config.experts_sorted_from = number("--sorted-from", config.experts_sorted_from as usize) as i32;
     config.experts_stacked_upto = number("--stacked-upto", config.experts_stacked_upto as usize) as i32;
+    config.experts_tiles = !args.iter().any(|arg| arg == "--no-tiles");
     config.step_kernels_upto = number("--step-kernels-upto", config.step_kernels_upto as usize) as i32;
     config.step_fused_upto = number("--step-fused-upto", config.step_fused_upto as usize) as i32;
     config.step_sent_every = number("--sent-every", config.step_sent_every as usize) as i32;

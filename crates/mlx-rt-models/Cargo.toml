@@ -209,3 +209,8 @@ required-features = ["qwen4"]
 name = "qwen4_experts_kernel"
 path = "tests/qwen4/experts_kernel.rs"
 required-features = ["qwen4"]
+
+[[test]]
+name = "qwen4_experts_tiles"
+path = "tests/qwen4/experts_tiles.rs"
+required-features = ["qwen4"]

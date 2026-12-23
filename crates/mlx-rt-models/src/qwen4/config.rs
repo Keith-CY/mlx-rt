@@ -89,6 +89,13 @@ pub struct Config {
     /// work for the device a layer in place of seven. Taken where the kernels compute the
     /// experts' packing and sizes; 0 for never. Not in `config.json`.
     pub experts_stacked_upto: i32,
+    /// Whether the picked experts of a piece of a prompt, their stacks in memory, are computed
+    /// by the model's kernels for pairs in the order of their experts
+    /// ([`super::experts_tiles`]) where MLX would take its own
+    /// ([`super::experts_tiles::follows`]): the same values bit for bit, in tiles of 8 pairs in
+    /// place of 16, so that an expert with few pairs costs less. Taken where the kernels
+    /// compute the experts' packing and sizes. Set by default; not in `config.json`.
+    pub experts_tiles: bool,
     /// Up to how many positions of a decoding step (a pass with no piece of a prompt in it) a
     /// layer's experts are four kernels: the router's scores, the shared expert's gate and its
     /// first two products in one; the softmax with the picks; the picked experts' first
@@ -319,6 +326,7 @@ impl Config {
             experts_kernel: true,
             experts_sorted_from: 3,
             experts_stacked_upto: 8,
+            experts_tiles: true,
             step_fused_upto: 8,
             step_sent_every: 1,
             states_kept_apart: true,
