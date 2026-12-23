@@ -498,11 +498,13 @@ pub struct BatcherOptions {
     /// generated are not kept for later requests, so the next turn of a conversation reads the
     /// answer before it as a prompt.
     ///
-    /// It holds between requests whose points agree where their prompts do: an engine names the
-    /// same points for the same start of a prompt (the end of the system prompt, the ends of the
-    /// earlier turns). And it holds with a step ([`BatcherOptions::step`]) of at least the tokens
-    /// between two points, or a fixed one. Not promised: that a prompt read in a step with
-    /// others gives the bits it gives alone.
+    /// A later request finds what an earlier one read as far as their points agree where their
+    /// prompts do: an engine names the same points for the same start of a prompt (the end of
+    /// the system prompt, the ends of the earlier turns). And it holds with a step
+    /// ([`BatcherOptions::step`]) of at least the tokens between two points, or a fixed one:
+    /// where a step sized by time cuts a piece, the piece is found again only by a request read
+    /// in steps of that size. Not promised: that a prompt read in a step with others gives the
+    /// bits it gives alone.
     ///
     /// Under a budget with the steps' memory counted ([`BatcherOptions::step_reserve`]), a piece
     /// is never cut to the room there is: where a piece starts and ends depends on the prompt,
