@@ -26,7 +26,7 @@ all-features = true
 batcher = ["dep:mlx-rt"]
 
 [dependencies]
-mlx-rt = { path = "../mlx-rt", version = "0.3.2", default-features = false, optional = true }
+mlx-rt = { path = "../mlx-rt", version = "0.3.3", default-features = false, optional = true }
 serde_json = "1"
 # the request's objects with their keys in the order given, for the chat template
 serde = "1"
