@@ -76,17 +76,21 @@ fn the_turns_of_a_conversation_name_the_same_points() {
     let (next, next_points) = points(&format!(
         r#"{{"messages": [{start}, {{"role": "assistant", "content": "Noon."}}, {{"role": "user", "content": "And the day?"}}]}}"#
     ));
-    // the end of the system message, and where the answer starts (with the position before it)
-    assert!(first_points.len() >= 2, "{first_points:?}");
-    assert!(first_points.windows(2).all(|pair| pair[0] < pair[1]), "{first_points:?}");
-    // the next request names them all, and its prompt is the first one's as far as the last
+    // where the two prompts part is where the answer starts: the next request names it and the
+    // position before it, and the first one names it unless its prompt ends there
+    let parts = first.iter().zip(&next).take_while(|(a, b)| a == b).count() as u32;
+    assert!(parts > 1 && next_points.contains(&parts) && next_points.contains(&(parts - 1)), "{next_points:?}");
+    assert_eq!(first_points.contains(&parts), (parts as usize) < first.len(), "{first_points:?}");
+    // the end of the system message is the first point of both, and the next request names
+    // every point of the first
+    assert!(!first_points.is_empty() && first_points[0] < parts, "{first_points:?}");
+    assert_eq!(first_points[0], next_points[0]);
     for point in &first_points {
         assert!(next_points.contains(point), "{point} of {first_points:?} in {next_points:?}");
     }
-    let last = *first_points.last().unwrap() as usize;
-    assert!(last <= first.len() && first[..last] == next[..last]);
-    // and where its own answer starts, further on
-    assert!(*next_points.last().unwrap() as usize > last, "{next_points:?}");
+    assert!(next_points.windows(2).all(|pair| pair[0] < pair[1]), "{next_points:?}");
+    // and where its own answer starts, further on, unless its prompt ends there
+    assert!(next_points.iter().all(|&point| (point as usize) < next.len()));
     // nothing to name without messages before the answer but the one
     let (_, alone) = points(r#"{"messages": [{"role": "user", "content": "hi"}]}"#);
     assert!(alone.len() <= 2, "{alone:?}");
