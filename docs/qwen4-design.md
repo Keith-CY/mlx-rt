@@ -221,6 +221,110 @@ computes, not by what it reads: 3 rows took 2.7 ms more); and larger command buf
 More detail: `docs/bench/qwen4-kernels` (hyper-connections, attention read in place) and
 `docs/bench/qwen4-rows` (table rows).
 
+### What a piece of a prompt costs
+
+Measured on an Apple M3 Ultra 256 GB, the experts in memory, prompts of the token ids of real
+text. Served by `examples/serve`, the pass that reads a piece of a prompt takes a fixed part and
+a part by the token:
+
+| Tokens of the piece | 16 | 32 | 128 | 256 | 512 | 512 after 8,000 |
+|---|---|---|---|---|---|---|
+| The pass | 43 ms | 57 ms | 100 ms | 156 ms | 270 ms | 292 ms |
+
+From 128 tokens on that is about 43 ms and 0.44 ms a token; in the `qwen4` example a piece of
+2,048 takes 0.87 s, 0.40 ms a token beyond the fixed part. So a prompt is read fastest in few
+long pieces: 8,000 tokens to the first token in 4.55 s in pieces of 512, 4.06 s in pieces of
+1,024 and 3.85 s in pieces of 2,048 (`--step-tokens`, with `--snapshot-every` 16, 32 and 64
+under `--exact-resume on`, where a piece ends at every snapshot).
+
+The device is busy for the whole pass. Of a served piece of 512 tokens (270 ms) the host builds
+the graph for 3 ms and sends it for 8 to 10 ms, layer by layer while the device computes
+([`Cx::yield_point`]), and waits the rest. By what each part adds to the one evaluation of a
+piece (`qwen4 --prefix-prompt`, summed over the layers):
+
+| Part | 128 tokens | 512 tokens |
+|---|---|---|
+| The experts with the hyper-connection around them | 75 ms | 138 ms |
+| The gated delta layers (30) | 23 ms | 73 ms |
+| Attention (10 layers) | 5 ms | 28 ms |
+| The hyper-connections before the mixers | about 0 | 19 ms |
+| The n-gram table, the embedding, the head | 3 ms | 4 ms |
+| The pass | 105 ms | 262 ms |
+
+The part by the token is the products themselves: about 2.7 thousand million multiply-adds a
+token over the 40 layers, 6 to 7 million million a second at 0.40 to 0.44 ms a token. The fixed
+part is in the experts. MLX's kernel for pairs sorted by their experts computes every picked
+expert in tiles of 16 pairs, each of which unpacks the expert's matrix; a piece of 128 tokens
+has about four pairs an expert, so every one of the 256 experts of a layer is unpacked for a
+tile that is a quarter full. With one token repeated, whose positions pick few different
+experts, the same piece takes 85 ms for 108 and its experts 36 ms for 60, the other parts the
+same. Below 128 tokens the pairs are computed one by one and a piece costs by its pairs
+whatever experts they are: 32 tokens take 51 ms with one token repeated as with text.
+
+Tried for the pieces and left out: MLX's command buffers larger or smaller
+(`MLX_MAX_MB_PER_BUFFER` 10 and 4,000, the first with `MLX_MAX_OPS_PER_BUFFER` 10: pieces of 32
+to 2,048 tokens within 4 % of the default, those of 128 within 1 % over three runs each; with
+100,000 MB and 4,000 operations 14 to 48 % slower), and the
+kernels of a decoding step's picked experts for pieces of up to 32 tokens
+(`Config::experts_stacked_upto` 32: a piece of 16 tokens in 35 ms for 38, one of 32 in 48 for
+51, the same values; the limit stays where the steps of several rows were measured).
+
+One piece of a prompt cannot be made of two without other values: the products of MLX choose
+their kernel, and how they divide a sum, by the number of rows, so the same 2,048 tokens read
+in pieces of 2,048, 1,024, 700, 512, 256 or 128 leave six different sets of scores for the
+tokens after them (the first token's score 24.250 to 24.500 over the six, the second's 26.875
+to 27.875, the same tokens picked). That is why a batcher with `exact_resume` ends a piece at
+every position a later request may resume from, and why each such position costs a pass's
+fixed part.
+
+### The size of the pieces under a time target
+
+With a step sized by time ([`ChunkSize::Target`], the batcher's default: 300 ms, 128 to 2,048
+tokens) the size of the next piece followed the last one's tokens and time and was at most
+twice those tokens. The last piece of a prompt is short (under `exact_resume` the tokens after
+its last full block, 1 to 32), so every prompt left the size at 128 and the next one began in
+pieces of 128, 256 and 128 tokens where one of 512 fits the target, three fixed parts for one.
+A piece shorter than the size asked for now changes the size only if it took longer than the
+target ([`Chunker::took`]).
+
+Served with `--exact-resume on --alone-step-ms 0` (the batcher's defaults with `exact_resume`),
+one request at a time, nothing cached, the median of three and the range over two starts of
+the server:
+
+| Prompt | First token before | After | Tokens/s to the first token |
+|---|---|---|---|
+| 500 tokens | 0.41 to 0.43 s | 0.29 s | 1,160 to 1,210, now 1,700 |
+| 2,000 tokens | 1.25 to 1.32 s | 1.09 s | 1,520 to 1,600, now 1,830 |
+| 8,000 tokens | 4.69 to 4.71 s | 4.55 s | 1,700, now 1,760 |
+| 20 chat prompts of 2,400 to 9,700 tokens, mean | 3.29 s | 3.10 to 3.13 s | |
+| 4 prompts of 8,000 tokens at once, all answered | 23.4 s | 19.9 s | |
+| 4 prompts of 2,000 tokens at once, all answered | 6.8 s | 5.7 s | |
+
+With the server's own defaults (no `exact_resume`, a step of 1 s for a request that is alone)
+2,000 tokens come to 1.03 s from 1.08 and 8,000 to 3.99 s from 4.03; 500 tokens are the same
+0.27 s. Fixed steps (`--step-tokens`) are read as before: 8,000 tokens in pieces of 1,024 in
+4.06 s on both builds. Decoding is not touched (131 to 142 tokens/s after these prompts on both
+builds, with the head), and the peak of one request is the same 20.0 GB. The `qwen4` example
+reads in chunks of a fixed size and is as it was: with the experts mapped from files
+(`--experts-dir`) 2,048 tokens in chunks of 512 at 1,178 to 1,184 tokens/s on both builds, three
+runs each, 15.39 GB at the peak on both; in memory 1,900 and 1,902. With four long
+prompts at once the process ends 2 GB higher (24.0 GB for 22.1): 1.6 GB of snapshots and 0.3 GB
+of blocks that stay in the prefix cache, all four prompts' where the first one's were given to
+the later ones before, and 0.13 GB for the largest step. Of four requests that arrive together
+the first gets its first token 0.05 to 0.11 s later than before, the others sooner.
+
+The pieces of a prompt are other pieces than before, so the values are other values, and
+answers at temperature 0 part where two tokens are close: of the 20 chat prompts above (96
+tokens out), 18 give another text than before, and the same text on every run of either build.
+Under `exact_resume` the answers are now those of fixed steps of 512 tokens (19 of the 20 the
+same text as `--step-tokens 512`; the other is the first request after a start, which still
+begins at 128 tokens), and a resumed request gives what it gives read from its start: of 10
+requests that share the first 1,100 of 2,000 tokens with a request before them, all 10 gave the
+same 48 tokens with that prefix in the cache as on a server that had not read it, where 6 of
+the 10 differed before, the pieces after the resumed position being other pieces than those
+read from the start. That still depends on the size staying at the distance between two
+snapshots or above: a step of a fixed size holds it whatever the machine does.
+
 ## 5. Decisions the measurements made
 
 - **Chunks of 2,048 tokens.** A 4,096-token prompt in one chunk took 2.67 s against 2.54 s in
