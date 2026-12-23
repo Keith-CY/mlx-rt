@@ -417,6 +417,32 @@ fn a_time_target_settles_on_the_size_that_takes_that_long() {
     assert_eq!(fast.size(), 512);
 }
 
+#[test]
+fn a_chunk_cut_short_within_the_target_leaves_the_size() {
+    // a made-up machine: 40 ms for any chunk, plus half a millisecond per token
+    let time = |tokens: usize| Duration::from_micros(40_000 + 500 * tokens as u64);
+    let target = ChunkSize::Target { step: Duration::from_millis(300), min: 128, max: 2048 };
+    let mut chunker = Chunker::new(target).unwrap();
+    for _ in 0..6 {
+        let size = chunker.size();
+        chunker.took(size, time(size));
+    }
+    let settled = chunker.size();
+    assert_eq!(settled, 512);
+    // the ends of prompts, and chunks that end where something else says: read within the target
+    for short in [1, 20, 32, 128, 384] {
+        chunker.took(short, time(short));
+        assert_eq!(chunker.size(), settled, "after a chunk of {short}");
+    }
+    // a short chunk that took longer than the target still shortens the next: at its rate
+    // 192 tokens take the target, a unit and a half, and at least half of what it read
+    chunker.took(384, Duration::from_millis(600));
+    assert_eq!(chunker.size(), 256);
+    // and a chunk of the size asked for moves it either way, as before
+    chunker.took(256, Duration::from_millis(100));
+    assert_eq!(chunker.size(), 512);
+}
+
 /// A stand-in for a model and its cache: a weight, and the weighted sum of every token read.
 /// Small whole numbers, so every order of adding gives the same sum.
 fn weighted(weight: &Array, ids: &[i32]) -> mlx_rt::Result<Array> {

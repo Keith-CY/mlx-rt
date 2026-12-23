@@ -27,7 +27,8 @@ pub enum ChunkSize {
     /// As many as take about `step` to read, as measured on the chunks before. The first chunk
     /// has `min` tokens; each later one is sized from the time the one before took, to the
     /// nearest multiple of `min`, at most `max`, and at most twice and at least half the one
-    /// before.
+    /// before. A chunk that was cut short of its size and still read within `step`, such as the
+    /// end of a prompt, leaves the size as it is ([`Chunker::took`]).
     ///
     /// Multiples of `min` keep the number of shapes a prefill runs on small: a new shape can be
     /// slower the first time it runs. The limits on change keep one chunk timed during a passing
@@ -101,12 +102,36 @@ impl Chunker {
 
     /// Tells the chunker that a chunk of `tokens` took `time`. With a time target, the size of
     /// the next chunk follows from it; with a fixed size nothing changes.
+    ///
+    /// A chunk of fewer tokens than [`Chunker::size`], cut short by the end of its prompt or by
+    /// whoever reads it, changes the size only if it took longer than the target all the same.
+    /// Within the target it says nothing of the size asked for: a pass costs some time whatever
+    /// it reads, so the rate of a short chunk is below that of a full one, and the last few
+    /// tokens of a prompt would send the next prompt back to chunks of `min`.
+    ///
+    /// ```
+    /// use std::time::Duration;
+    ///
+    /// use mlx_rt::{ChunkSize, Chunker};
+    ///
+    /// let size = ChunkSize::Target { step: Duration::from_millis(300), min: 128, max: 2048 };
+    /// let mut chunker = Chunker::new(size).unwrap();
+    /// chunker.took(128, Duration::from_millis(100));
+    /// chunker.took(256, Duration::from_millis(150));
+    /// assert_eq!(chunker.size(), 512);
+    /// // the 20 tokens a prompt ended with, in 40 ms: the next prompt starts with 512 again
+    /// chunker.took(20, Duration::from_millis(40));
+    /// assert_eq!(chunker.size(), 512);
+    /// // 200 tokens that took longer than the target shorten the chunks as before
+    /// chunker.took(200, Duration::from_millis(600));
+    /// assert_eq!(chunker.size(), 128);
+    /// ```
     pub fn took(&mut self, tokens: usize, time: Duration) {
         let (step, min, max) = match self.size {
             ChunkSize::Target { step, min, max } => (step, min, max),
             ChunkSize::Fixed(_) => return,
         };
-        if tokens == 0 {
+        if tokens == 0 || (tokens < self.next && time <= step) {
             return;
         }
         let tokens = tokens as f64;
