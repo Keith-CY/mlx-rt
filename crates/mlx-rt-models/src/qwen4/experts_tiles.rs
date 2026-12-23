@@ -1,50 +1,48 @@
 //! Metal kernels for the picked experts of a piece of a prompt: the (token, expert) pairs in the
-//! order of their experts, each expert's pairs multiplied by its packed matrix in tiles of 8
-//! pairs.
+//! order of their experts, each expert's pairs multiplied by its packed matrix in tiles of up to
+//! 32 pairs, of which only the blocks of 8 that have pairs are computed.
 //!
 //! MLX's kernel for pairs sorted by their experts (`affine_gather_qmm_rhs` in `quantized.h` of
 //! MLX, MIT license, Copyright Apple Inc.) computes a tile of 16 pairs by 32 outputs with two
-//! groups of 32 threads: it unpacks 32 by 32 weights into the threadgroup's memory, copies 16
-//! by 32 inputs there, and multiplies them as 8 by 8 matrices
+//! groups of 32 threads: for every 32 inputs it unpacks 32 by 32 weights into the threadgroup's
+//! memory, copies 16 by 32 inputs there, and multiplies them as 8 by 8 matrices
 //! (`simdgroup_multiply_accumulate`), whatever number of the 16 pairs the expert has. A piece
-//! of 128 tokens has four pairs an expert, so three quarters of that work is on rows of zeros.
+//! of 128 tokens of a model with 256 experts has four pairs an expert, so half of the products
+//! are of rows of zeros; a piece of 2,048 has 64, and every expert's weights are unpacked four
+//! times.
 //!
-//! The kernels here compute the same sums in the same order with tiles of 8 pairs by 32 outputs,
-//! one group of 32 threads each: an expert with up to 8 pairs costs half as many products. Every
-//! thread reads the two inputs and the weights of its own places of the matrices where they lie,
-//! so nothing is copied to the threadgroup's memory and no thread waits for another. The gate
-//! and up products of a tile are computed together, over the same inputs, with their
-//! activation, and the inputs are read by the pairs' places in place of being gathered first.
+//! The kernels here are that kernel with tiles of 8, 16, 24 or 32 pairs, as many as the expert
+//! has left: the weights are unpacked once for the tile and multiplied by as many blocks of 8
+//! pairs as it has. The gate and up products of a tile are computed together, over the same
+//! copy of the inputs, with their activation, and the inputs are read by the pairs' places in
+//! place of being gathered first.
 //!
-//! The values are those of MLX's kernel bit for bit: an input is read in its element type and
+//! The values are those of MLX's kernel bit for bit: an input is copied in its element type and
 //! widened, a weight is unpacked by MLX's expression (`dequantize`) and rounded to the element
 //! type before it is widened, and an output is the sum over the inputs in blocks of 8 that
 //! `simdgroup_multiply_accumulate` adds in float32, rounded to the element type at the end. The
 //! tiles are found as MLX finds them (`schedule_row_tile` of MLX's `utils.h`, which every kernel
 //! includes).
+//!
+//! MLX takes that kernel from 4 pairs an expert on and computes fewer pairs one by one, each by
+//! a kernel that adds its products in another order ([`follows`]). The kernels here compute any
+//! number of pairs, with the sums of a longer piece: for fewer than 4 pairs an expert they
+//! differ from MLX's values in the last bits
+//! ([`Config::experts_tiles_from`](super::config::Config::experts_tiles_from)).
 use std::sync::OnceLock;
 
 use mlx_rt::fast::{KernelSource, Launch, MetalKernel, TemplateArg};
 use mlx_rt::{Array, Dtype, Error, Quantization, Result};
 
-/// The most blocks of 8 pairs a tile has.
-const BLOCKS: i32 = 2;
+/// The most blocks of 8 pairs a tile has: with 8, a thread holds more sums than it has
+/// registers for, and the kernel is slower than with 4.
+const BLOCKS: i32 = 4;
 
-/// [`BLOCKS`], or what the environment asks for while the kernels are being measured.
-fn blocks() -> i32 {
-    std::env::var("QWEN4_TILES_TM").ok().and_then(|v| v.parse().ok()).unwrap_or(BLOCKS)
-}
-
-fn columns() -> i32 {
-    std::env::var("QWEN4_TILES_BN").ok().and_then(|v| v.parse().ok()).unwrap_or(COLUMNS)
-}
-
-/// The outputs of a tile: four matrices of 8 by 8 a thread.
+/// The outputs of a tile.
 const COLUMNS: i32 = 32;
 
 /// `silu(g) * u`, each operation rounded to the element type as the plain operations round
-/// them, and one weight of a packed row: the value at `k` of the row at `p`, by MLX's
-/// `dequantize`, rounded to the element type.
+/// them.
 const HELPERS: &str = r#"
 template <typename T>
 inline T qwen4_tiles_swiglu(T g, T u) {
@@ -54,126 +52,231 @@ inline T qwen4_tiles_swiglu(T g, T u) {
     const T silu = g * gate;
     return silu * u;
 }
+"#;
 
-// `p` is at the byte of the value, `shift` its first bit there, `wide` whether it goes on in
-// the next byte; `odd` says which value of a byte of two it is
+/// MLX's `dequantize` for one pack of weights (`quantized.h` of MLX, MIT license, Copyright
+/// Apple Inc.): the values of a pack at `w`, each rounded to the element type.
+const UNPACK: &str = r#"
 template <typename T, int BITS>
-inline float qwen4_tiles_weight(const device uint8_t* p, int shift, bool wide, bool odd, float s, float b) {
-    if (BITS == 8) {
-        return static_cast<float>(static_cast<T>(s * p[0] + b));
+inline void qwen4_tiles_unpack(const device uint8_t* w, T scale, T bias, threadgroup T* w_local) {
+    const float s = float(scale);
+    const float b = float(bias);
+    if (BITS == 3) {
+        w_local[0] = static_cast<T>(((w[0] & 0x7) * s + b));
+        w_local[1] = static_cast<T>((((w[0] & 0x38) >> 3) * s + b));
+        w_local[2] = static_cast<T>(((((w[0] & 0xc0) >> 6) + ((w[1] & 0x1) << 2)) * s + b));
+        w_local[3] = static_cast<T>((((w[1] & 0xe) >> 1) * s + b));
+        w_local[4] = static_cast<T>((((w[1] & 0x70) >> 4) * s + b));
+        w_local[5] = static_cast<T>(((((w[1] & 0x80) >> 7) + ((w[2] & 0x3) << 1)) * s + b));
+        w_local[6] = static_cast<T>((((w[2] & 0x1c) >> 2) * s + b));
+        w_local[7] = static_cast<T>((((w[2] & 0xe0) >> 5) * s + b));
+    } else if (BITS == 4) {
+        float sc[2] = {s, s / 16.0f};
+        w_local[0] = static_cast<T>((sc[0] * (w[0] & 0x0f) + b));
+        w_local[1] = static_cast<T>((sc[1] * (w[0] & 0xf0) + b));
+    } else if (BITS == 5) {
+        w_local[0] = static_cast<T>(((w[0] & 0x1f) * s + b));
+        w_local[1] = static_cast<T>(((((w[0] & 0xe0) >> 5) + ((w[1] & 0x3) << 3)) * s + b));
+        w_local[2] = static_cast<T>((((w[1] & 0x7c) >> 2) * s + b));
+        w_local[3] = static_cast<T>(((((w[1] & 0x80) >> 7) + ((w[2] & 0xf) << 1)) * s + b));
+        w_local[4] = static_cast<T>(((((w[2] & 0xf0) >> 4) + ((w[3] & 0x1) << 4)) * s + b));
+        w_local[5] = static_cast<T>((((w[3] & 0x3e) >> 1) * s + b));
+        w_local[6] = static_cast<T>(((((w[3] & 0xc0) >> 6) + ((w[4] & 0x7) << 2)) * s + b));
+        w_local[7] = static_cast<T>((((w[4] & 0xf8) >> 3) * s + b));
+    } else if (BITS == 6) {
+        w_local[0] = static_cast<T>(((w[0] & 0x3f) * s + b));
+        w_local[1] = static_cast<T>(((((w[0] >> 6) & 0x03) + ((w[1] & 0x0f) << 2)) * s + b));
+        w_local[2] = static_cast<T>(((((w[1] >> 4) & 0x0f) + ((w[2] & 0x03) << 4)) * s + b));
+        w_local[3] = static_cast<T>((((w[2] >> 2) & 0x3f) * s + b));
+    } else {
+        w_local[0] = static_cast<T>((s * w[0] + b));
     }
-    if (BITS == 4) {
-        if (odd) {
-            const float sc = s / 16.0f;
-            return static_cast<float>(static_cast<T>(sc * (p[0] & 0xf0) + b));
-        }
-        return static_cast<float>(static_cast<T>(s * (p[0] & 0x0f) + b));
-    }
-    int low = p[0];
-    if (wide) {
-        low |= int(p[1]) << 8;
-    }
-    const int q = (low >> shift) & ((1 << BITS) - 1);
-    return static_cast<float>(static_cast<T>(q * s + b));
 }
 "#;
 
-/// A threadgroup is one group of 32 threads: 8 pairs of one expert by `BN` outputs of one
-/// matrix, or of two matrices over the same inputs (`DUAL`), whose outputs then go through the
-/// activation. A thread holds two neighbouring values of a row of each 8 by 8 matrix: of the
-/// inputs (pair by input), of the weights (input by output) and of the sums (pair by output).
-const PRODUCT: &str = r#"
-    constexpr int FRAGS = BN / 8;
-    constexpr int SETS = DUAL ? 2 : 1;
+/// A threadgroup is two groups of 32 threads, as in MLX's kernel: up to `8 * TM` pairs of one
+/// expert by 32 outputs of one matrix, or of two matrices over the same inputs (`DUAL`), whose
+/// outputs then go through the activation. For every 32 inputs each thread unpacks 16 weights
+/// of each matrix into the threadgroup's memory. What follows this, one path for each number
+/// of blocks of 8 pairs a tile may have, copies the tile's inputs there and multiplies.
+const HEAD: &str = r#"
+    constexpr int BM = 8 * TM;
+    constexpr int BK = 32;
+    constexpr int LD = BK + 16 / sizeof(T);
+    constexpr int PF = (BITS == 3 || BITS == 5) ? 8 : (BITS == 6 ? 4 : 8 / BITS);
+    constexpr int BPP = (BITS == 3 || BITS == 6) ? 3 : (BITS == 5 ? 5 : 1);
+    threadgroup T Xs[BM * LD];
+    threadgroup T Ws0[32 * LD];
+    threadgroup T Ws1[DUAL ? 32 * LD : 1];
     const uint lane = thread_index_in_simdgroup;
+    const uint sg = simdgroup_index_in_threadgroup;
     const int M = order_shape[0];
     int row;
     int group;
     short rows;
-    if (!schedule_row_tile<8 * TM>(offsets, E, M, int(threadgroup_position_in_grid.y), lane, row, group, rows)) {
+    if (!schedule_row_tile<BM>(offsets, E, M, int(threadgroup_position_in_grid.y), lane, row, group, rows)) {
         return;
     }
-    // how many blocks of 8 pairs the tile has: the others are not computed
-    const int blocks = (rows + 7) / 8;
+    const int col = threadgroup_position_in_grid.x * 32;
+    const int thread_idx = sg * 32 + lane;
+    // the weights this thread unpacks: 16 of one output
+    const int wi = thread_idx / 2;
+    const int wj = (thread_idx % 2) * 16;
+    const size_t wrow = size_t(group) * N + col + wi;
+    const int row_bytes = K * BITS / 8;
+    const int row_groups = K / GS;
+    const device uint8_t* wsrc0 = (const device uint8_t*)w0 + wrow * row_bytes + wj * BITS / 8;
+    const device uint8_t* wsrc1 = (const device uint8_t*)w1 + wrow * row_bytes + wj * BITS / 8;
+    const device T* sc0 = s0 + wrow * row_groups;
+    const device T* bi0 = b0 + wrow * row_groups;
+    const device T* sc1 = s1 + wrow * row_groups;
+    const device T* bi1 = b1 + wrow * row_groups;
+    threadgroup T* wdst0 = Ws0 + wi * LD + wj;
+    threadgroup T* wdst1 = Ws1 + (DUAL ? wi * LD + wj : 0);
     // the thread's place in an 8 by 8 matrix: row `fm`, columns `fn` and `fn + 1`
     const int fm = ((lane / 4) & 4) + ((lane / 2) % 4);
     const int fn = ((lane / 4) & 2) * 2 + (lane % 2) * 2;
-    bool mine[TM];
-    size_t pair[TM];
-    const device T* xs[TM];
-    for (int h = 0; h < TM; h++) {
-        mine[h] = 8 * h + fm < rows;
-        pair[h] = mine[h] ? size_t(row + 8 * h + fm) : size_t(row);
-        const size_t source = INDEXED ? size_t(order[pair[h]] / PER) : pair[h];
-        xs[h] = x + source * K + fn;
-    }
-    const int col = threadgroup_position_in_grid.x * BN;
-    const int row_bytes = K * BITS / 8;
-    const int row_groups = K / GS;
-    // the weight at input `kk + fm` of a row: `kk` is a multiple of 8, whose bits fill bytes
-    const int shift = (fm * BITS) & 7;
-    const bool wide = shift + BITS > 8;
-    const bool odd = (fm & 1) != 0;
-    const size_t first = size_t(group) * N + col + fn;
-    const size_t place = first * row_bytes + ((fm * BITS) >> 3);
-    const device uint8_t* ws[2] = {(const device uint8_t*)w0 + place, (const device uint8_t*)w1 + place};
-    const device T* scales[2] = {s0 + first * row_groups, s1 + first * row_groups};
-    const device T* biases[2] = {b0 + first * row_groups, b1 + first * row_groups};
-    simdgroup_matrix<float, 8, 8> a[TM];
-    simdgroup_matrix<float, 8, 8> b;
-    simdgroup_matrix<float, 8, 8> c[TM * 2 * FRAGS];
-    for (int i = 0; i < TM * 2 * FRAGS; i++) {
-        c[i].thread_elements()[0] = 0;
-        c[i].thread_elements()[1] = 0;
-    }
-    float scale[2 * FRAGS * 2];
-    float bias[2 * FRAGS * 2];
-    for (int g = 0; g < row_groups; g++) {
-        for (int set = 0; set < SETS; set++) {
-            for (int i = 0; i < FRAGS * 2; i++) {
-                const size_t at = size_t(8 * (i / 2) + (i % 2)) * row_groups + g;
-                scale[set * FRAGS * 2 + i] = float(scales[set][at]);
-                bias[set * FRAGS * 2 + i] = float(biases[set][at]);
-            }
-        }
-        for (int kk = g * GS; kk < (g + 1) * GS; kk += 8) {
-            simdgroup_barrier(mem_flags::mem_none);
-            for (int h = 0; h < blocks; h++) {
-                a[h].thread_elements()[0] = mine[h] ? float(xs[h][kk]) : 0.0f;
-                a[h].thread_elements()[1] = mine[h] ? float(xs[h][kk + 1]) : 0.0f;
-            }
-            const int byte = kk * BITS / 8;
-            for (int set = 0; set < SETS; set++) {
-                for (int f = 0; f < FRAGS; f++) {
-                    const int i = set * FRAGS * 2 + f * 2;
-                    const device uint8_t* p = ws[set] + size_t(8 * f) * row_bytes + byte;
-                    simdgroup_barrier(mem_flags::mem_none);
-                    b.thread_elements()[0] = qwen4_tiles_weight<T, BITS>(p, shift, wide, odd, scale[i], bias[i]);
-                    b.thread_elements()[1] =
-                        qwen4_tiles_weight<T, BITS>(p + row_bytes, shift, wide, odd, scale[i + 1], bias[i + 1]);
-                    simdgroup_barrier(mem_flags::mem_none);
-                    for (int h = 0; h < blocks; h++) {
-                        const int at = (h * 2 + set) * FRAGS + f;
-                        simdgroup_multiply_accumulate(c[at], a[h], b, c[at]);
-                    }
-                }
-            }
-        }
-    }
-    for (int h = 0; h < blocks; h++) {
-        if (mine[h]) {
-            device T* out = y + pair[h] * N + col + fn;
-            for (int f = 0; f < FRAGS; f++) {
-                for (int j = 0; j < 2; j++) {
-                    const T value = static_cast<T>(c[h * 2 * FRAGS + f].thread_elements()[j]);
-                    out[8 * f + j] = DUAL
-                        ? qwen4_tiles_swiglu(value, static_cast<T>(c[(h * 2 + 1) * FRAGS + f].thread_elements()[j]))
-                        : value;
-                }
-            }
-        }
-    }
+    const int tn = 8 * sg;
+    const threadgroup T* as = Xs + fm * LD + fn;
+    const threadgroup T* bs0 = Ws0 + (tn + fn) * LD + fm;
+    const threadgroup T* bs1 = Ws1 + (DUAL ? (tn + fn) * LD + fm : 0);
 "#;
+
+/// The products of a tile of `blocks` blocks of 8 pairs, written out block by block: for every
+/// 32 inputs the threads copy the tile's inputs to the threadgroup's memory, each thread those
+/// of one pair, and each group of threads multiplies every block by 16 of the outputs, as 8 by
+/// 8 matrices of which a thread holds two neighbouring values of a row.
+fn path(blocks: usize) -> String {
+    // the threads copy the inputs of a whole number of pairs' halves: of 4 blocks for 3
+    let copied = if blocks == 3 { 4 } else { blocks };
+    let mut text = format!(
+        r#"
+        // the inputs this thread copies: {each} of one pair
+        const int xi = thread_idx * {each} / 32;
+        const int xj = (thread_idx * {each}) % 32;
+        const bool xmine = xi < rows;
+        const size_t xpair = xmine ? size_t(row + xi) : size_t(row);
+        const size_t source = INDEXED ? size_t(order[xpair] / PER) : xpair;
+        const device T* xsrc = x + source * K + xj;
+        threadgroup T* xdst = Xs + xi * LD + xj;
+        simdgroup_matrix<float, 8, 8> p0;
+        simdgroup_matrix<float, 8, 8> p1;
+"#,
+        each = 4 * copied
+    );
+    for h in 0..blocks {
+        text += &format!("        simdgroup_matrix<float, 8, 8> a{h};\n");
+        for name in ["c", "d"] {
+            for j in 0..2 {
+                text += &format!(
+                    "        simdgroup_matrix<float, 8, 8> {name}{h}{j};\n        {name}{h}{j}.thread_elements()[0] = \
+                     0;\n        {name}{h}{j}.thread_elements()[1] = 0;\n"
+                );
+            }
+        }
+    }
+    text += &format!(
+        r#"        for (int k = 0; k < K; k += BK) {{
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            #pragma clang loop unroll(full)
+            for (int i = 0; i < {each}; i++) {{
+                xdst[i] = xmine ? xsrc[k + i] : T(0);
+            }}
+            {{
+                const T scale = sc0[k / GS];
+                const T bias = bi0[k / GS];
+                const device uint8_t* w = wsrc0 + k * BITS / 8;
+                #pragma clang loop unroll(full)
+                for (int i = 0; i < 16 / PF; i++) {{
+                    qwen4_tiles_unpack<T, BITS>(w + i * BPP, scale, bias, wdst0 + i * PF);
+                }}
+            }}
+            if (DUAL) {{
+                const T scale = sc1[k / GS];
+                const T bias = bi1[k / GS];
+                const device uint8_t* w = wsrc1 + k * BITS / 8;
+                #pragma clang loop unroll(full)
+                for (int i = 0; i < 16 / PF; i++) {{
+                    qwen4_tiles_unpack<T, BITS>(w + i * BPP, scale, bias, wdst1 + i * PF);
+                }}
+            }}
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            #pragma clang loop unroll(full)
+            for (int kk = 0; kk < BK; kk += 8) {{
+                simdgroup_barrier(mem_flags::mem_none);
+"#,
+        each = 4 * copied
+    );
+    for h in 0..blocks {
+        text += &format!(
+            "                a{h}.thread_elements()[0] = static_cast<float>(as[{at} * LD + kk]);\n                \
+             a{h}.thread_elements()[1] = static_cast<float>(as[{at} * LD + kk + 1]);\n",
+            at = 8 * h
+        );
+    }
+    for (source, sums, dual) in [("bs0", "c", false), ("bs1", "d", true)] {
+        if dual {
+            text += "                if (DUAL) {\n";
+        }
+        text += &format!(
+            r#"                simdgroup_barrier(mem_flags::mem_none);
+                p0.thread_elements()[0] = static_cast<float>({source}[kk]);
+                p0.thread_elements()[1] = static_cast<float>({source}[LD + kk]);
+                p1.thread_elements()[0] = static_cast<float>({source}[16 * LD + kk]);
+                p1.thread_elements()[1] = static_cast<float>({source}[17 * LD + kk]);
+                simdgroup_barrier(mem_flags::mem_none);
+"#
+        );
+        for h in 0..blocks {
+            // back and forth over the outputs, as MLX's kernel goes
+            let (first, second) = if h % 2 == 0 { (0, 1) } else { (1, 0) };
+            for j in [first, second] {
+                text += &format!(
+                    "                simdgroup_multiply_accumulate({sums}{h}{j}, a{h}, p{j}, {sums}{h}{j});\n"
+                );
+            }
+        }
+        if dual {
+            text += "                }\n";
+        }
+    }
+    text += "            }\n        }\n";
+    for h in 0..blocks {
+        text += &format!(
+            "        if ({at} + fm < rows) {{\n            device T* out = y + size_t(row + {at} + fm) * N + col + tn + \
+             fn;\n",
+            at = 8 * h
+        );
+        for j in 0..2 {
+            for e in 0..2 {
+                text += &format!(
+                    "            out[{place}] = DUAL ? qwen4_tiles_swiglu(static_cast<T>(c{h}{j}.thread_elements()[{e}]), \
+                     static_cast<T>(d{h}{j}.thread_elements()[{e}])) : \
+                     static_cast<T>(c{h}{j}.thread_elements()[{e}]);\n",
+                    place = 16 * j + e
+                );
+            }
+        }
+        text += "        }\n";
+    }
+    text
+}
+
+/// [`HEAD`] and a path for tiles of 1, 2, 3 and 4 blocks of 8 pairs.
+fn source() -> String {
+    let mut text = String::from(HEAD);
+    for blocks in 1..=BLOCKS as usize {
+        text += &match blocks {
+            1 => String::from("    if (rows <= 8) {"),
+            _ if blocks == BLOCKS as usize => String::from(" else {"),
+            _ => format!(" else if (rows <= {}) {{", 8 * blocks),
+        };
+        text += &path(blocks);
+        text += "    }";
+    }
+    text.push('\n');
+    text
+}
 
 /// One thread an expert: the first of the sorted pairs that is not of an expert before it
 /// (`gather_mm_offsets` of MLX).
@@ -202,15 +305,20 @@ fn kernels() -> Result<&'static Kernels> {
     let made = KERNELS.get_or_init(|| {
         Ok(Kernels {
             product: MetalKernel::new(&KernelSource {
-                header: HELPERS,
+                header: &[HELPERS, UNPACK].concat(),
                 ..KernelSource::new(
                     "qwen4_experts_tiles",
                     &["x", "order", "offsets", "w0", "s0", "b0", "w1", "s1", "b1"],
                     &["y"],
-                    PRODUCT,
+                    &source(),
                 )
             })?,
-            offsets: MetalKernel::new(&KernelSource::new("qwen4_experts_offsets", &["experts"], &["offsets"], OFFSETS))?,
+            offsets: MetalKernel::new(&KernelSource::new(
+                "qwen4_experts_offsets",
+                &["experts"],
+                &["offsets"],
+                OFFSETS,
+            ))?,
         })
     });
     made.as_ref().map_err(Clone::clone)
@@ -300,9 +408,17 @@ pub fn fit(gate: &Stack, up: &Stack, down: &Stack, dtype: Dtype) -> bool {
 /// Whether MLX computes `pairs` sorted (row, expert) pairs of a stack of `experts` matrices by
 /// the kernel these follow: from 16 pairs and 4 pairs an expert on, and on a GPU without the
 /// matrix hardware MLX has another kernel for (an Apple GPU before generation 17, or 18 of the
-/// phone architecture). Elsewhere MLX computes other sums, and the kernels here are not taken.
+/// phone architecture). For fewer pairs MLX computes each pair by itself and adds its products in
+/// another order: the kernels here then give other values in the last bits
+/// ([`Config::experts_tiles_from`](super::config::Config::experts_tiles_from)).
 pub fn follows(pairs: usize, experts: i32) -> bool {
     pairs >= 16 && experts > 0 && pairs / experts as usize >= 4 && plain_hardware()
+}
+
+/// Whether the kernels are taken on this GPU at all: on one MLX has kernels by matrix hardware
+/// for, the experts are left to those.
+pub fn runs() -> bool {
+    plain_hardware()
 }
 
 /// Whether the GPU is one MLX has no kernels by matrix hardware for, whatever system it runs.
@@ -385,11 +501,11 @@ fn product(
         )));
     }
     let pairs = pairs as i32;
-    let rows = 8 * blocks();
+    let rows = 8 * BLOCKS;
     let tiles = pairs.min((pairs + rows - 1) / rows + first.experts - 1);
     let launch = Launch {
-        grid: [32 * (first.outputs / columns()), tiles, 1],
-        threadgroup: [32, 1, 1],
+        grid: [32 * (first.outputs / COLUMNS), 2 * tiles, 1],
+        threadgroup: [32, 2, 1],
         outputs: &[(&[pairs, first.outputs], dtype)],
         template: &[
             ("T", TemplateArg::Dtype(dtype)),
@@ -398,8 +514,7 @@ fn product(
             ("K", TemplateArg::Int(first.inputs)),
             ("N", TemplateArg::Int(first.outputs)),
             ("E", TemplateArg::Int(first.experts)),
-            ("BN", TemplateArg::Int(columns())),
-            ("TM", TemplateArg::Int(blocks())),
+            ("TM", TemplateArg::Int(BLOCKS)),
             ("PER", TemplateArg::Int(indexed.unwrap_or(1))),
             ("INDEXED", TemplateArg::Bool(indexed.is_some())),
             ("DUAL", TemplateArg::Bool(second.is_some())),

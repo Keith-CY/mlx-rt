@@ -74,6 +74,12 @@ pub struct Config {
     /// order. Taken with [`Config::hyper_kernels`] and [`Config::experts_kernel`] where the
     /// kernels compute the matrices' packing and sizes; 0 for never. Not in `config.json`.
     pub step_kernels_upto: i32,
+    /// Whether a hyper-connection whose down and inject projections are packed differently (in
+    /// 5 and in 6 bits, say) takes the kernels of [`Config::step_kernels_upto`] as one whose
+    /// projections are packed alike does, with what that changes in a pass of several
+    /// positions; without it such a connection computes its projections by plain operations.
+    /// Set by default; not in `config.json`.
+    pub step_kernels_mixed: bool,
     /// Whether the picked experts' outputs are summed by a Metal kernel where the shape allows,
     /// or by plain operations: the same values either way. Not in `config.json`.
     pub experts_kernel: bool,
@@ -92,10 +98,19 @@ pub struct Config {
     /// Whether the picked experts of a piece of a prompt, their stacks in memory, are computed
     /// by the model's kernels for pairs in the order of their experts
     /// ([`super::experts_tiles`]) where MLX would take its own
-    /// ([`super::experts_tiles::follows`]): the same values bit for bit, in tiles of 8 pairs in
-    /// place of 16, so that an expert with few pairs costs less. Taken where the kernels
-    /// compute the experts' packing and sizes. Set by default; not in `config.json`.
+    /// ([`super::experts_tiles::follows`]): the same values bit for bit, in tiles of 8 to 32
+    /// pairs, as many as an expert has, in place of 16, with the gate and up products in one
+    /// kernel. Taken where the kernels compute the experts' packing and sizes. Set by default;
+    /// not in `config.json`.
     pub experts_tiles: bool,
+    /// From how many (token, expert) pairs for each expert of a layer the kernels of
+    /// [`Config::experts_tiles`] are taken: MLX computes the pairs in tiles from 4 an expert
+    /// (128 tokens for 256 experts, 8 a token) and one by one below, and there the kernels,
+    /// which add a pair's products in blocks of 8 in float32 as they do for a longer piece,
+    /// give other values in the last bits, as a piece read in two has. 2 by default: from
+    /// there the kernels are no slower whichever experts the tokens pick. 4 or more for MLX's
+    /// values in every piece. Not in `config.json`.
+    pub experts_tiles_from: i32,
     /// Up to how many positions of a decoding step (a pass with no piece of a prompt in it) a
     /// layer's experts are four kernels: the router's scores, the shared expert's gate and its
     /// first two products in one; the softmax with the picks; the picked experts' first
@@ -323,10 +338,12 @@ impl Config {
             recurrence: Recurrence::default(),
             hyper_kernels: true,
             step_kernels_upto: 8,
+            step_kernels_mixed: true,
             experts_kernel: true,
             experts_sorted_from: 3,
             experts_stacked_upto: 8,
             experts_tiles: true,
+            experts_tiles_from: 2,
             step_fused_upto: 8,
             step_sent_every: 1,
             states_kept_apart: true,

@@ -36,7 +36,7 @@ nothing else of the model, take 19.9 ms (dense 15.6 ms, of which the head 2.9 ms
 | Hyper-connections | `qwen4/hyper.rs`, `hyper_kernel.rs` | three Metal kernels: grouped norm; add-back fused with the next norm; mix. Bit for bit what the plain operations give. In a pass of a few positions two more compute the packed projections with their activations and the mix (`hyper_kernel::projected`) |
 | Gated delta layers | `qwen35` (shared) | Qwen3.5's layer and kernels with a sigmoid output gate; over a piece of a prompt the convolution and its activation are one kernel that writes queries, keys and values apart (`conv_span_parts`), bit for bit what the concatenation, MLX's convolution and the activation give |
 | Attention over selected blocks | `qwen4/qsa.rs` | block keys kept as rows beside the keys and values; the scorer's unfinished block is the layer's state; scores in float32; the listed blocks are read by `CacheView::attend_groups` |
-| Experts | `qwen4/moe.rs`, `moe_kernel.rs`, `experts_kernel.rs` | the library's gathered quantized products; tokens sorted by expert from 3 rows up; the picked experts' outputs summed by one kernel in prompt chunks; ties go to the lower index. In a pass of a few tokens the picks are one kernel, the picked experts two and the shared expert two (`moe_kernel::route`, `experts_kernel::stacked`) |
+| Experts | `qwen4/moe.rs`, `moe_kernel.rs`, `experts_kernel.rs`, `experts_tiles.rs` | the library's gathered quantized products; tokens sorted by expert from 3 rows up; in a piece of a prompt the sorted pairs' products are two kernels in tiles of each expert's pairs (`experts_tiles`) and their outputs are summed by one; ties go to the lower index. In a pass of a few tokens the picks are one kernel, the picked experts two and the shared expert two (`moe_kernel::route`, `experts_kernel::stacked`) |
 | N-gram layer | `qwen4/ple.rs`, `hash.rs` | the table stays in the files and is read by row through `RowTable` |
 | Head and proposals | `qwen4/mtp.rs` | the model proposes the token after the one a step picks |
 | Draft model | `qwen4/dflash.rs` | a small model that guesses several tokens a step from the states of five layers (section 8) |
@@ -259,7 +259,9 @@ has about four pairs an expert, so every one of the 256 experts of a layer is un
 tile that is a quarter full. With one token repeated, whose positions pick few different
 experts, the same piece takes 85 ms for 108 and its experts 36 ms for 60, the other parts the
 same. Below 128 tokens the pairs are computed one by one and a piece costs by its pairs
-whatever experts they are: 32 tokens take 51 ms with one token repeated as with text.
+whatever experts they are: 32 tokens take 51 ms with one token repeated as with text. These
+times and the table are with MLX's kernels for the picked experts;
+[the model's own](#the-picked-experts-of-a-piece-in-tiles) came after them.
 
 Tried for the pieces and left out: MLX's command buffers larger or smaller
 (`MLX_MAX_MB_PER_BUFFER` 10 and 4,000, the first with `MLX_MAX_OPS_PER_BUFFER` 10: pieces of 32
@@ -276,6 +278,63 @@ tokens after them (the first token's score 24.250 to 24.500 over the six, the se
 to 27.875, the same tokens picked). That is why a batcher with `exact_resume` ends a piece at
 every position a later request may resume from, and why each such position costs a pass's
 fixed part.
+
+### The picked experts of a piece in tiles
+
+The model's own kernels compute the picked experts of a piece (`qwen4/experts_tiles.rs`,
+`Config::experts_tiles`). They are MLX's kernel for pairs sorted by their experts with three
+changes: a tile holds 8, 16, 24 or 32 pairs of one expert, as many as the expert has left, so
+its weights are unpacked once for up to 32 pairs and only the blocks of 8 pairs that have pairs
+are multiplied; the gate and up products of a tile are one kernel over one copy of the inputs,
+with their activation; and the inputs are read by the pairs' places and not gathered first. The
+sums are MLX's: the same bits wherever MLX takes its kernel, from 4 pairs an expert on.
+
+Below 4 pairs an expert MLX computes each pair by a kernel of its own, which costs by the pair
+about six times what a full tile does, so that a piece of 112 tokens took longer than one of
+128. The kernels compute those pieces too, from 2 pairs an expert on
+(`Config::experts_tiles_from`; 64 tokens here), with the sums of a longer piece: other values in
+the last bits than MLX's kernel for one pair gives.
+
+A piece of a prompt in the `qwen4` example after the same text, the median of 8 pieces (4 of
+2,048), before and after:
+
+| Tokens of the piece | 16 | 32 | 48 | 64 | 96 | 112 | 128 | 256 | 512 | 1,024 | 2,048 |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| Before | 38 ms | 52 ms | 70 ms | 81 ms | 112 ms | 131 ms | 106 ms | 164 ms | 279 ms | 519 ms | 977 ms |
+| After | 38 ms | 52 ms | 70 ms | 67 ms | 83 ms | 94 ms | 98 ms | 153 ms | 266 ms | 493 ms | 935 ms |
+| Tokens/s after | 420 | 620 | 690 | 960 | 1,160 | 1,190 | 1,310 | 1,680 | 1,930 | 2,080 | 2,190 |
+
+By part (`qwen4 --prefix-prompt`), the experts of a piece of 128 tokens went from 55 to 48 ms
+of a pass of 101 and now 91, those of 512 from 121 to 109 ms of 262 and now 249; the picked
+experts' products are 41 ms of the 48. The peak of memory is 0.1 to 0.3 GB higher for pieces of
+64 to 1,024 tokens (17.7 GB for 17.4 at 256) and the same at 16, 32 and 2,048. Decoding steps
+and the experts in files (`--experts-dir`) do not take these kernels.
+
+What the pieces of 2 or 3 pairs an expert change, on 24 prompts of real text: the scores after
+a piece of 64, 96 or 112 tokens, alone or after 512, differ from MLX's by 0.39 to 0.85 on
+average over the vocabulary (the largest 4.8 to 13.4), and the same piece read in two halves by
+MLX's kernels differs from the whole by 0.44 to 0.78 (the largest 4.3 to 12.5): a change of the
+same size as the choice of the pieces. Served with pieces of 512 tokens at temperature 0, 9 of 24 answers
+of 64 tokens differ somewhere from those with `experts_tiles_from` 4, with which all 24 are
+those before, and two runs of the same server give the same 24. With `exact_resume` a request
+that resumes from a cached prefix answers as one that reads the whole prompt, as before: 10 of
+10 prompts of 1,640 tokens, whose last pieces are of 96 and 8, that share their first 1,100
+with the request before them.
+
+Tried for the tiles and left out, a layer of the model's sizes with every expert picked alike,
+for MLX's kernel 1.77, 2.56 and 7.57 ms at 128, 512 and 2,048 tokens and 1.19, 2.12 and 6.52 for
+the kernels taken:
+
+- tiles of 16 pairs at most: 1.20, 2.30 and 7.37 ms; of 8: 1.29, 2.95 and 9.80; of 64: 1.33,
+  2.47 and 6.88, a thread then holding more sums than it has registers for;
+- no threadgroup memory, every thread unpacking the weights of its own two places in the 8 by
+  8 matrices: 2.86, 6.54 and 22.4 ms;
+- one path with a branch for the blocks without pairs in place of a path for each number of
+  blocks: 2.12, 4.76 and 15.8 ms;
+- the weights and inputs widened to float32 before they are multiplied, or the gate and up
+  products as two kernels: within 1 % of the kernels taken;
+- the kernels of a decoding step's picked experts for whole pieces (`experts_stacked_upto`
+  4,096): 136, 255 and 496 ms for pieces of 128, 256 and 512 tokens.
 
 ### The size of the pieces under a time target
 

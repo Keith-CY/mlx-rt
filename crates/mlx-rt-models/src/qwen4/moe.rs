@@ -134,6 +134,8 @@ pub struct Experts {
     /// The stacks as the kernels for the sorted pairs of a piece of a prompt read them, where
     /// they compute them ([`Config::experts_tiles`])
     tiled: Option<[experts_tiles::Stack; 3]>,
+    /// From how many pairs an expert the tiles are taken ([`Config::experts_tiles_from`])
+    tiles_from: i32,
     /// The shared expert's matrices as [`stacked::gate_up_single`] and [`stacked::down_gated`]
     /// read them, where they compute them, and up to how many tokens they do
     /// ([`Config::step_kernels_upto`])
@@ -220,6 +222,7 @@ impl Experts {
             stacks: in_memory,
             stacked,
             tiled,
+            tiles_from: config.experts_tiles_from,
             first,
             mapped,
             shared: shared_mlp,
@@ -369,13 +372,17 @@ impl Experts {
         // in the order of the pairs
         let (outputs, place) = if x.shape()[0] >= self.sorted_from {
             let sorted = sort_by_expert(&experts)?;
-            // the kernels for the tiles of each expert's pairs, where MLX would take its own
+            // the kernels for the tiles of each expert's pairs: where MLX would take its own, and
+            // from `tiles_from` pairs an expert on
             let tiled = self.tiled.as_ref().filter(|[gate, ..]| {
                 self.kernel
                     && self.mapped.is_none()
                     && x.ndim() == 2
                     && x.dtype() == Some(self.dtype)
-                    && experts_tiles::follows(pairs, gate.experts())
+                    && (experts_tiles::follows(pairs, gate.experts())
+                        || (experts_tiles::runs()
+                            && pairs >= 16
+                            && pairs / gate.experts().max(1) as usize >= self.tiles_from.max(0) as usize))
             });
             if let Some([gate, up, down]) = tiled {
                 let offsets = experts_tiles::offsets(&sorted.experts, gate.experts())?;

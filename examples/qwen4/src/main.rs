@@ -5,7 +5,7 @@
 //! qwen4 --model <directory> [--ids <JSON list of token ids>] [--tokens 2048] [--chunk 2048]
 //!       [--steps 64] [--rows 1] [--same] [--mtp] [--draft <directory> [--guesses 7] [--draft-bits 8]]
 //!       [--profile [--detail] | --prefix | --prefix-prompt <passes> [--detail] | --shared] [--restore]
-//!       [--sorted-from 8] [--stacked-upto 8] [--step-kernels-upto 8]
+//!       [--sorted-from 8] [--stacked-upto 8] [--no-tiles] [--tiles-from 2] [--step-kernels-upto 8] [--no-step-mixed]
 //!       [--step-fused-upto 8] [--sent-every 1]
 //!       [--table-cache-rows 2097152] [--table-records <file>] [--write-table-records <file>]
 //!       [--read-ahead] [--experts-dir <directory> [--experts-gb <GB> | --experts-memory-gb <GB> | --experts-no-limit] [--experts-slots | --experts-slots-copied]
@@ -49,8 +49,13 @@
 //! compute the state as it was halfway through it, as a step whose later proposed tokens did not
 //! hold does. `--sorted-from n` sets from how many tokens the
 //! experts' pairs are computed in the order of their experts. `--stacked-upto n` sets up to how many tokens
-//! the experts in memory are computed by two kernels a layer (0: never). `--step-kernels-upto n` sets up to how many
+//! the experts in memory are computed by two kernels a layer (0: never). `--no-tiles` leaves the experts of a
+//! piece of a prompt to MLX's kernel for sorted pairs (`Config::experts_tiles`), and `--tiles-from n` sets from how
+//! many pairs an expert the model's kernels compute them (`Config::experts_tiles_from`; 4 for MLX's values).
+//! `--step-kernels-upto n` sets up to how many
 //! tokens the hyper-connections and the shared expert compute their products by the model's own kernels (0: never).
+//! `--no-step-mixed` leaves the hyper-connections whose projections are packed differently out of those kernels
+//! (`Config::step_kernels_mixed`).
 //! `--step-fused-upto n` sets up to how many tokens a layer's experts are four kernels (0: the kernels above
 //! alone). `--sent-every n` sends a decode step to the device every `n` layers while the next are built (0: the
 //! whole step at once). `--mtp` loads the checkpoint's multi-token-prediction head, which then
@@ -610,6 +615,8 @@ fn main() -> Result<()> {
     config.experts_sorted_from = number("--sorted-from", config.experts_sorted_from as usize) as i32;
     config.experts_stacked_upto = number("--stacked-upto", config.experts_stacked_upto as usize) as i32;
     config.experts_tiles = !args.iter().any(|arg| arg == "--no-tiles");
+    config.step_kernels_mixed = !args.iter().any(|arg| arg == "--no-step-mixed");
+    config.experts_tiles_from = number("--tiles-from", config.experts_tiles_from as usize) as i32;
     config.step_kernels_upto = number("--step-kernels-upto", config.step_kernels_upto as usize) as i32;
     config.step_fused_upto = number("--step-fused-upto", config.step_fused_upto as usize) as i32;
     config.step_sent_every = number("--sent-every", config.step_sent_every as usize) as i32;
