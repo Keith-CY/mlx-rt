@@ -1634,7 +1634,19 @@ arguments, and writing files to memory and as `.npz`.
     ends there (also for a model that keeps its state inside a piece, and whatever the step has
     left), a request resumes only at one of its own points, and only what was read as a prompt
     is found again (the blocks and the state of generated tokens are not kept for later
-    requests). The engine names the same points for the same start of a prompt. Measured with
+    requests). The engine names the same points for the same start of a prompt
+    (`mlx_rt_chat::Text::turn_points` finds them for a chat request: the end of the system
+    message, the start of each assistant message, where the answer starts). The name of a block
+    tells the pieces its positions were read in beside their tokens, so a request finds a block
+    only if it would read the same tokens in the same pieces from its start: two requests whose
+    points differ share the blocks up to the last piece they have in common, and a snapshot is
+    never resumed after blocks that another partition of the prompt left under the same tokens
+    (before, a prompt that ended inside a piece of a longer one left blocks that the longer
+    one's later readers mixed with its own, and answered differently with the cache than
+    without). `BatcherOptions::point_spacing` passes over the points that lie closer than a
+    number of blocks to the end of the piece before them, the same way in every request: a
+    pass has a fixed cost (docs/qwen4-design.md), so two points a few blocks apart cost more as
+    two pieces than the blocks between them cost to read again. Measured with
     Qwen4-35B-A3B-oQ3e: the same request streamed and not, a prompt with the cache on and off,
     and three rounds of tool calls with the cache on and off gave the same text three times out
     of three, where each differed without the option. Requests read in one step with others

@@ -181,6 +181,31 @@ fn eviction_and_preemption_with_a_budget_of_a_few_blocks() {
 }
 
 #[test]
+fn under_a_cache_limit_the_pools_grow_before_cached_blocks_are_taken() {
+    // pools of 16 blocks of 8 positions; a block is its keys and its values, 32 float32 each
+    let per_block = 2 * 8 * DIM as usize * 4;
+    for limited in [false, true] {
+        let (worker, handle) = start(BatcherOptions { cache_limit: limited.then_some(64 * per_block), ..small() });
+        // four prompts of 41 tokens, each of which leaves five full blocks: 20 blocks to keep
+        let prompts: Vec<Vec<u32>> = (1..=4).map(|seed| prompt(41, seed)).collect();
+        for tokens in &prompts {
+            let got: Vec<u32> = handle.submit(Request::new(tokens.clone(), 2)).unwrap().map(|t| t.unwrap()).collect();
+            assert_eq!(got, expected(tokens, 2, None), "limited: {limited}");
+        }
+        let stats = settled(&handle);
+        // with room under the limit the pools grew for them; without a limit the fourth prompt
+        // took the blocks of the first
+        assert_eq!(stats.blocks > 16, limited, "{stats:?}");
+        assert_eq!(stats.cached, if limited { 20 } else { 15 }, "{stats:?}");
+        let mut again = handle.submit(Request::new(prompts[0].clone(), 2)).unwrap();
+        assert_eq!(again.by_ref().map(|t| t.unwrap()).collect::<Vec<_>>(), expected(&prompts[0], 2, None));
+        assert_eq!(again.cached(), Some(if limited { 40 } else { 0 }), "limited: {limited}");
+        drop(handle);
+        drop(worker);
+    }
+}
+
+#[test]
 fn a_dropped_generation_lets_go_of_its_blocks() {
     let (_worker, handle) = start(small());
     let mut generation = handle.submit(Request::new(prompt(40, 1), 1000)).unwrap();
@@ -1565,19 +1590,193 @@ fn with_exact_resume_a_prompt_is_read_in_the_same_pieces_from_any_of_its_points(
         let longer = [&first[..], &prompt(14, 6)[..]].concat();
         assert_eq!(ask(&longer, vec![16]), if exact { 16 } else { 32 }, "exact: {exact}");
         assert_eq!(read(), if exact { 2 } else { 1 }, "exact: {exact}");
-        // one that names 32 resumes there
+        // one that names 32 as well resumes there: with `exact_resume` it names 16 too, since
+        // the blocks before 32 were read in a piece that ends at 16
         let other = [&first[..], &prompt(14, 7)[..]].concat();
-        assert_eq!(ask(&other, vec![32]), 32, "exact: {exact}");
+        assert_eq!(ask(&other, vec![16, 32]), 32, "exact: {exact}");
         assert_eq!(read(), if exact { 2 } else { 1 }, "exact: {exact}");
         // and the same prompt again resumes at its last full block
-        assert_eq!(ask(&other, Vec::new()), 48, "exact: {exact}");
+        assert_eq!(ask(&other, vec![16, 32]), 48, "exact: {exact}");
         assert_eq!(read(), 1, "exact: {exact}");
         // the next turn: the prompt, the three tokens of its answer and more, naming where the
         // prompt before it ended. The answer's blocks and state are found again, or only what was
         // read as a prompt
         let answer = expected(&other, 3, None);
         let next = [&other[..], &answer[..], &prompt(10, 8)[..]].concat();
-        assert_eq!(ask(&next, vec![48]), if exact { 48 } else { 56 }, "exact: {exact}");
+        assert_eq!(ask(&next, vec![16, 32, 48]), if exact { 48 } else { 56 }, "exact: {exact}");
+        drop(handle);
+        drop(worker);
+    }
+}
+
+/// A model whose answer tells the pieces its prompt was read in: beside its token, every
+/// position keeps how many positions of its sequence the pass that read it had, and the next
+/// token is the sum of both over the sequence, plus the sum of the tokens as the state has it,
+/// modulo the vocabulary. So a request gives the tokens it gives when read from its start only
+/// if every block it finds was read in the pieces it would have read it in, and the state it
+/// resumes from is the one after those blocks. Counts its passes over prompts.
+struct Pieces {
+    prompt_passes: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl BatchModel for Pieces {
+    fn layers(&self) -> Vec<LayerCache> {
+        let mut layers = Summing { peaked: true }.layers();
+        layers.push(LayerCache::State { shapes: vec![vec![1]], dtype: Dtype::Float32 });
+        layers
+    }
+
+    fn fingerprint(&self) -> [u8; 16] {
+        [11; 16]
+    }
+
+    fn forward(&self, _cx: &mut Cx<'_>, batch: &Batch, cache: &mut CacheView<'_>) -> Result<Array> {
+        if batch.has_prompt() {
+            self.prompt_passes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        let count = batch.len() as i32;
+        let ids = batch.tokens()?.astype(Dtype::Float32)?;
+        // the token in the first feature, the length of the position's piece in the second
+        let rows: Vec<f32> =
+            batch.spans().iter().flat_map(|span| std::iter::repeat_n(span.len as f32, span.len)).collect();
+        let unit = |at: i32| -> Result<Array> {
+            let mask: Vec<f32> = (0..DIM).map(|i| if i == at { 1.0 } else { 0.0 }).collect();
+            Array::from_f32(&mask, &[1, 1, DIM])
+        };
+        let values = ids.reshape(&[count, 1, 1])?.mul(&unit(0)?)?;
+        let values = values.add(&Array::from_f32(&rows, &[count, 1, 1])?.mul(&unit(1)?)?)?;
+        let queries = Array::zeros(&[count, 1, DIM], Dtype::Float32)?;
+        let mean = cache.attend(0, &queries, &values, &values, &Attend::new(1.0))?;
+        let positions = batch.positions()?.astype(Dtype::Float32)?.add_scalar(1.0)?;
+        let both = mean.reshape(&[count, DIM])?.range(1, 0..2)?.sum(Some(1), false)?;
+        let read = both.mul(&positions)?.round(0)?.take(batch.sample_rows()?, 0)?;
+        // the state: the sum of the sequence's tokens so far
+        let [state]: [Array; 1] = cache.state(1)?.try_into().unwrap();
+        let (mut sums, mut samples) = (Vec::new(), Vec::new());
+        for (i, span) in batch.spans().iter().enumerate() {
+            let row = state.range(0, i as i32..i as i32 + 1)?;
+            let start = span.start as i32;
+            sums.push(row.add(&ids.range(0, start..start + span.len as i32)?.sum(None, false)?.reshape(&[1, 1])?)?);
+            if span.sample {
+                samples.push(i as i32);
+            }
+        }
+        let sums = concatenate(&sums.iter().collect::<Vec<_>>(), 0)?;
+        cache.set_state(1, vec![sums.clone()])?;
+        let kept = sums.take(&Array::from_i32(&samples, &[samples.len() as i32])?, 0)?.reshape(&[-1])?;
+        let next = read.add(&kept)?.reshape(&[-1, 1])?;
+        let next = next.sub(&next.div(&Array::scalar(VOCABULARY as f32)?)?.floor()?.mul_scalar(VOCABULARY as f32)?)?;
+        let ids = Array::arange(0.0, VOCABULARY as f64, 1.0, Dtype::Float32)?.reshape(&[1, VOCABULARY])?;
+        ids.eq(&next)?.astype(Dtype::Float32)?.mul_scalar(30.0)
+    }
+}
+
+/// A batcher on [`Pieces`], with the count of its passes over prompts.
+fn start_pieces(options: BatcherOptions) -> (Worker, BatchHandle, Arc<std::sync::atomic::AtomicUsize>) {
+    let worker = Worker::spawn("batcher").unwrap();
+    let passes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = passes.clone();
+    let model = worker.own(move || Ok(Pieces { prompt_passes: counted })).unwrap();
+    let handle = Batcher::spawn(&worker, model, options).unwrap();
+    (worker, handle, passes)
+}
+
+/// The tokens a request gets and how many of its prompt's tokens were found in the cache.
+fn answer(handle: &BatchHandle, tokens: &[u32], snapshots: &[u32]) -> (Vec<u32>, usize) {
+    let request = Request { snapshots: snapshots.to_vec(), ..Request::new(tokens.to_vec(), 3) };
+    let mut generation = handle.submit(request).unwrap();
+    let got: Vec<u32> = generation.by_ref().map(|t| t.unwrap()).collect();
+    (got, generation.cached().unwrap())
+}
+
+#[test]
+fn with_exact_resume_blocks_read_in_other_pieces_are_not_found() {
+    // blocks of 8, steps of 64, snapshots where a request asks and at a prompt's last full block
+    let options = || BatcherOptions {
+        step: ChunkSize::Fixed(64),
+        blocks: 64,
+        snapshot_every: None,
+        exact_resume: true,
+        ..small()
+    };
+    let first = prompt(40, 1);
+    let longer = [&first[..], &prompt(32, 6)[..]].concat();
+    let other = [&longer[..56], &prompt(20, 9)[..]].concat();
+    // read from its start by a batcher that has seen nothing: pieces of 48, of 24 to the last
+    // full block, and the rest
+    let (worker, handle, _) = start_pieces(options());
+    let (alone, cached) = answer(&handle, &other, &[48]);
+    assert_eq!(cached, 0);
+    drop(handle);
+    drop(worker);
+
+    let (worker, handle, _) = start_pieces(options());
+    // 40 tokens: a piece of 32, to the last full block, whose four blocks stay in the cache
+    assert_eq!(answer(&handle, &first, &[]).1, 0);
+    // 72 tokens that start with those and name 48: 32 is not a point of this prompt, so it is
+    // read from its start in a piece of 48, which computes the first four blocks again, in
+    // another piece than the cached ones were read in, and leaves a snapshot at 48
+    assert_eq!(answer(&handle, &longer, &[48]).1, 0);
+    // a prompt that shares 56 tokens with it and names 48 resumes there, after the blocks of
+    // the piece of 48 and not after those of the piece of 32, and gives what it gives alone
+    let (resumed, cached) = answer(&handle, &other, &[48]);
+    assert_eq!(cached, 48);
+    assert_eq!(resumed, alone);
+    // the first prompt again still finds its own blocks
+    assert_eq!(answer(&handle, &first, &[]).1, 32);
+    drop(handle);
+    drop(worker);
+}
+
+#[test]
+fn points_closer_than_the_spacing_are_passed_over_by_every_request_alike() {
+    // blocks of 8, steps of 64, regular snapshots every 64 positions; points less than 3 blocks
+    // after the end of the piece before them are passed over
+    let options = |spacing: i32| BatcherOptions {
+        step: ChunkSize::Fixed(64),
+        blocks: 64,
+        snapshot_every: Some(8),
+        exact_resume: true,
+        point_spacing: spacing,
+        ..small()
+    };
+    let first = prompt(110, 2);
+    let next = [&first[..], &prompt(30, 5)[..]].concat();
+    for spacing in [0, 3] {
+        // the answers of a batcher that has seen nothing
+        let alone: Vec<Vec<u32>> = [(&first, vec![40u32, 48, 104]), (&next, vec![40, 48, 104, 109, 110])]
+            .into_iter()
+            .map(|(tokens, points)| {
+                let (worker, handle, _) = start_pieces(options(spacing));
+                let (got, cached) = answer(&handle, tokens, &points);
+                assert_eq!(cached, 0);
+                drop(handle);
+                drop(worker);
+                got
+            })
+            .collect();
+        let (worker, handle, passes) = start_pieces(options(spacing));
+        let read = || passes.swap(0, std::sync::atomic::Ordering::SeqCst);
+        // 110 tokens with points at 40, 48 and 104, the regular one at 64 and the last full
+        // block at 104: pieces to each of them and the rest, or 48 passed over (8 after 40)
+        let (got, _) = answer(&handle, &first, &[40, 48, 104]);
+        assert_eq!(got, alone[0], "spacing {spacing}");
+        assert_eq!(read(), if spacing == 0 { 5 } else { 4 }, "spacing {spacing}");
+        // the same again resumes at its last full block
+        let (got, cached) = answer(&handle, &first, &[40, 48, 104]);
+        assert_eq!((got, cached), (alone[0].clone(), 104), "spacing {spacing}");
+        assert_eq!(read(), 1, "spacing {spacing}");
+        // the next turn names where the first ended, and resumes at 104: the piece that ends
+        // there is the first request's. It reads on to the regular point at 128, to its own
+        // last full block at 136, which is passed over 8 after 128, and to its end
+        let (got, cached) = answer(&handle, &next, &[40, 48, 104, 109, 110]);
+        assert_eq!((got, cached), (alone[1].clone(), 104), "spacing {spacing}");
+        assert_eq!(read(), if spacing == 0 { 3 } else { 2 }, "spacing {spacing}");
+        // a request that shares 60 tokens and names the same points resumes at 48, or at 40
+        // where 48 is passed over
+        let other = [&first[..60], &prompt(12, 8)[..]].concat();
+        let (_, cached) = answer(&handle, &other, &[40, 48]);
+        assert_eq!(cached, if spacing == 0 { 48 } else { 40 }, "spacing {spacing}");
         drop(handle);
         drop(worker);
     }
