@@ -162,6 +162,17 @@ differs in its last bits from before, and with the head answers part where two t
 close, as they already part from the answers without it: 12 of the 14 differ from before, and 11
 differ from those without the head where 12 did.
 
+The kernel of a hyper-connection's down and inject products reads each of the two as it is
+packed. A connection whose two are packed differently (11 of this checkpoint's 80, in 5 and in 6
+bits) used to be left to the plain operations and takes the kernels as the others do
+(`Config::step_kernels_mixed`): a step of 1 row in 10.4 ms for 10.55, of 2 rows in 12.5 for
+12.75, of 4 in 15.25 for 15.7 (240 steps after 1,024 tokens, twice). One row has the same bits:
+served without the head, 23 of 24 answers are the same, and the prompt of the other ends in a
+piece of 8 tokens, a pass of several rows. Several rows have other last bits in those
+connections, as in the others: the scores after 4 tokens read at once following 512
+differ by 0.41 on average, and served with the head 17 of 24 answers of 64 tokens differ
+somewhere from those before.
+
 ### A decoding step sent as it is built
 
 MLX runs the kernels of a command buffer side by side until one reads what another of them
@@ -308,7 +319,9 @@ By part (`qwen4 --prefix-prompt`), the experts of a piece of 128 tokens went fro
 of a pass of 101 and now 91, those of 512 from 121 to 109 ms of 262 and now 249; the picked
 experts' products are 41 ms of the 48. The peak of memory is 0.1 to 0.3 GB higher for pieces of
 64 to 1,024 tokens (17.7 GB for 17.4 at 256) and the same at 16, 32 and 2,048. Decoding steps
-and the experts in files (`--experts-dir`) do not take these kernels.
+and the experts in files (`--experts-dir`) do not take these kernels: with the experts in
+files a piece of 128 tokens takes 187 ms and one of 512 440 ms, as before. Four prompts of
+2,000 tokens served at once, 32 tokens out each, take 4.8 to 5.1 s for 4.9 to 5.1.
 
 What the pieces of 2 or 3 pairs an expert change, on 24 prompts of real text: the scores after
 a piece of 64, 96 or 112 tokens, alone or after 512, differ from MLX's by 0.39 to 0.85 on
