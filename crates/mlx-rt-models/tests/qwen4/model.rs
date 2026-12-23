@@ -493,10 +493,20 @@ fn the_state_after_proposed_tokens_that_did_not_hold_bit_for_bit() {
 fn the_experts_in_order_or_not_bit_for_bit() {
     for (dtype, names) in [(Dtype::Float32, Names::Vlm { separate: true }), (Dtype::Bfloat16, Names::Lm)] {
         let dir = common::write(&format!("experts-order-{dtype:?}"), dtype, names);
-        let model = common::load(&dir).unwrap();
+        // the pairs computed as MLX computes them: the model's kernels for sorted pairs, taken
+        // from 2 pairs an expert, add a pair's products in another order below 4
+        let model = common::load_with(&dir, |config| config.experts_tiles_from = 4).unwrap();
         assert_eq!(model.config.experts_sorted_from, 3);
-        let by_token = common::load_with(&dir, |config| config.experts_sorted_from = i32::MAX).unwrap();
-        let by_expert = common::load_with(&dir, |config| config.experts_sorted_from = 1).unwrap();
+        let by_token = common::load_with(&dir, |config| {
+            config.experts_sorted_from = i32::MAX;
+            config.experts_tiles_from = 4;
+        })
+        .unwrap();
+        let by_expert = common::load_with(&dir, |config| {
+            config.experts_sorted_from = 1;
+            config.experts_tiles_from = 4;
+        })
+        .unwrap();
         let text = common::prompt(72, 9);
         let mut alone = Alone::new(&model);
         alone.read(&model, &text[..64]).unwrap();
