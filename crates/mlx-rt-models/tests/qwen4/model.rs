@@ -493,10 +493,20 @@ fn the_state_after_proposed_tokens_that_did_not_hold_bit_for_bit() {
 fn the_experts_in_order_or_not_bit_for_bit() {
     for (dtype, names) in [(Dtype::Float32, Names::Vlm { separate: true }), (Dtype::Bfloat16, Names::Lm)] {
         let dir = common::write(&format!("experts-order-{dtype:?}"), dtype, names);
-        let model = common::load(&dir).unwrap();
+        // the pairs computed as MLX computes them: the model's kernels for sorted pairs, taken
+        // from 2 pairs an expert, add a pair's products in another order below 4
+        let model = common::load_with(&dir, |config| config.experts_tiles_from = 4).unwrap();
         assert_eq!(model.config.experts_sorted_from, 3);
-        let by_token = common::load_with(&dir, |config| config.experts_sorted_from = i32::MAX).unwrap();
-        let by_expert = common::load_with(&dir, |config| config.experts_sorted_from = 1).unwrap();
+        let by_token = common::load_with(&dir, |config| {
+            config.experts_sorted_from = i32::MAX;
+            config.experts_tiles_from = 4;
+        })
+        .unwrap();
+        let by_expert = common::load_with(&dir, |config| {
+            config.experts_sorted_from = 1;
+            config.experts_tiles_from = 4;
+        })
+        .unwrap();
         let text = common::prompt(72, 9);
         let mut alone = Alone::new(&model);
         alone.read(&model, &text[..64]).unwrap();
@@ -516,6 +526,36 @@ fn the_experts_in_order_or_not_bit_for_bit() {
                 for (a, b) in after.state.iter().zip(&second.snapshot().unwrap().state) {
                     assert!(same(a, b), "{dtype:?}, {} tokens in {what}: the state after the step", step.len());
                 }
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+/// On the test model, the experts of a piece of a prompt computed by the kernels in tiles
+/// ([`Config::experts_tiles`]) or by MLX's operation give the same bits: the scores after pieces
+/// of 64 and of 40 tokens and the state after them, in float32 and in bfloat16.
+#[test]
+fn the_experts_of_a_piece_in_tiles_or_not_bit_for_bit() {
+    use mlx_rt_models::qwen4::experts_tiles;
+    for (dtype, names) in [(Dtype::Float32, Names::Vlm { separate: true }), (Dtype::Bfloat16, Names::Lm)] {
+        let dir = common::write(&format!("experts-tiles-{dtype:?}"), dtype, names);
+        let model = common::load(&dir).unwrap();
+        assert!(model.config.experts_tiles);
+        let plain = common::load_with(&dir, |config| config.experts_tiles = false).unwrap();
+        let text = common::prompt(104, 5);
+        let (mut first, mut second) = (Alone::new(&model), Alone::new(&plain));
+        for piece in [&text[..64], &text[64..]] {
+            let (scores, _) = first.read(&model, piece).unwrap();
+            // the kernels compute the pieces that MLX computes by the kernel they follow
+            let pairs = piece.len() * model.config.experts_per_token as usize;
+            if experts_tiles::follows(pairs, model.config.experts) {
+                assert!(experts_tiles::compilations() > 0, "{dtype:?}, {} tokens", piece.len());
+            }
+            let (other_scores, _) = second.read(&plain, piece).unwrap();
+            assert!(same(&scores, &other_scores), "{dtype:?}, {} tokens: the scores", piece.len());
+            for (a, b) in first.snapshot().unwrap().state.iter().zip(&second.snapshot().unwrap().state) {
+                assert!(same(a, b), "{dtype:?}, {} tokens: the state after the piece", piece.len());
             }
         }
         std::fs::remove_dir_all(dir).unwrap();
