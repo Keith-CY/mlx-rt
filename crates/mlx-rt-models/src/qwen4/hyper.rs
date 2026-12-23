@@ -240,7 +240,10 @@ impl Hyper {
         let (down, up) = (down.linear()?, Linear::load(&params.sub("input_mix_weight_up"))?);
         let kernels = config.hyper_kernels && hyper_kernel::fits(hidden, streams);
         let projected = match (&inject, kernels, config.step_kernels_upto) {
-            (Inject::Separate(inject), true, upto) if upto > 0 => {
+            // projections packed each its own way take the kernels with `step_kernels_mixed`
+            (Inject::Separate(inject), true, upto)
+                if upto > 0 && (config.step_kernels_mixed || down.quantization() == inject.quantization()) =>
+            {
                 hyper_kernel::projected::Projections::of(&down, inject, &up, streams, hidden).map(|of| (of, upto))
             }
             _ => None,

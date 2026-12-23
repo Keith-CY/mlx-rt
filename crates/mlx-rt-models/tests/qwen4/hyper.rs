@@ -197,18 +197,27 @@ fn the_projection_kernels_are_the_plain_operations_for_one_position() {
 
     let (streams, width, rank) = (4, 512, 256);
     let wide = streams * width;
+    // the down projection, the inject projection and the up projection, each packed its own way
     let cases = [
-        (5, 64, 5, 64, Dtype::Bfloat16),
-        (6, 64, 6, 64, Dtype::Bfloat16),
-        (5, 64, 6, 64, Dtype::Bfloat16),
-        (6, 64, 5, 64, Dtype::Float16),
-        (8, 64, 8, 64, Dtype::Float32),
-        (4, 64, 4, 32, Dtype::Bfloat16),
-        (3, 64, 3, 64, Dtype::Bfloat16),
-        (8, 128, 4, 64, Dtype::Bfloat16),
+        (5, 64, 5, 64, 5, 64, Dtype::Bfloat16),
+        (6, 64, 6, 64, 6, 64, Dtype::Bfloat16),
+        (5, 64, 5, 64, 6, 64, Dtype::Bfloat16),
+        (6, 64, 6, 64, 5, 64, Dtype::Float16),
+        (8, 64, 8, 64, 8, 64, Dtype::Float32),
+        (4, 64, 4, 64, 4, 32, Dtype::Bfloat16),
+        (3, 64, 3, 64, 3, 64, Dtype::Bfloat16),
+        (8, 128, 8, 128, 4, 64, Dtype::Bfloat16),
+        (5, 64, 6, 64, 5, 64, Dtype::Bfloat16),
+        (6, 64, 5, 64, 6, 64, Dtype::Bfloat16),
+        (4, 32, 8, 64, 3, 64, Dtype::Float16),
+        (3, 64, 6, 128, 8, 64, Dtype::Float32),
     ];
-    for (case, (bits, group_size, up_bits, up_group, dtype)) in cases.into_iter().enumerate() {
-        let at = format!("down in {bits} bits by {group_size}, up in {up_bits} by {up_group}, {dtype:?}");
+    for (case, (bits, group_size, inject_bits, inject_group, up_bits, up_group, dtype)) in cases.into_iter().enumerate()
+    {
+        let at = format!(
+            "down in {bits} bits by {group_size}, inject in {inject_bits} by {inject_group}, up in {up_bits} by \
+             {up_group}, {dtype:?}"
+        );
         let seed = 7000 + 10 * case as u64;
         let packed = |outputs: i32, inputs: i32, bits: i32, group_size: i32, seed: u64| {
             let scheme = Quantization::Affine { group_size, bits };
@@ -218,7 +227,7 @@ fn the_projection_kernels_are_the_plain_operations_for_one_position() {
             Linear::quantized(weight, scales.astype(dtype).unwrap(), Some(biases), None, scheme).unwrap()
         };
         let down = packed(rank, wide, bits, group_size, seed);
-        let inject = packed(streams, wide, bits, group_size, seed + 1);
+        let inject = packed(streams, wide, inject_bits, inject_group, seed + 1);
         let up = packed(wide, rank, up_bits, up_group, seed + 2);
         let of = Projections::of(&down, &inject, &up, streams, width).expect("projections the kernels take");
         assert_eq!(of.dtype(), dtype, "{at}");
@@ -255,8 +264,7 @@ fn the_projection_kernels_are_the_plain_operations_for_one_position() {
             }
         }
     }
-    // what the kernels do not compute: inject projections packed otherwise, plain matrices,
-    // another number of streams
+    // what the kernels do not compute: plain matrices, another number of streams
     let scheme = |bits: i32| Quantization::Affine { group_size: 64, bits };
     let packed = |outputs: i32, inputs: i32, bits: i32| {
         let plain = normal(&[outputs, inputs], Dtype::Float32, 0.05, 1).unwrap();
@@ -265,7 +273,7 @@ fn the_projection_kernels_are_the_plain_operations_for_one_position() {
     };
     let (down, inject, up) = (packed(rank, wide, 5), packed(streams, wide, 5), packed(wide, rank, 5));
     assert!(Projections::of(&down, &inject, &up, streams, width).is_some());
-    assert!(Projections::of(&down, &packed(streams, wide, 6), &up, streams, width).is_none());
+    assert!(Projections::of(&down, &packed(streams, wide, 6), &up, streams, width).is_some());
     let plain = Linear::new(normal(&[streams, wide], Dtype::Float32, 0.05, 2).unwrap(), None);
     assert!(Projections::of(&down, &plain, &up, streams, width).is_none());
     assert!(Projections::of(

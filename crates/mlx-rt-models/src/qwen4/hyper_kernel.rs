@@ -298,10 +298,9 @@ inline T qwen4_hc_gated(T u, T n) {
 
     /// A threadgroup is two groups of 32 threads, each computing 4 outputs of the down
     /// projection; the threadgroup after the last of them computes the inject projection's
-    /// outputs, one for each of 4 streams, with its first group.
-    const PROJECT_HEAD: &str = r#"
-    constexpr int VALUES = ((BITS == 3 || BITS == 5) ? 8 : (BITS == 6 ? 4 : 32 / BITS)) * 2;
-    constexpr int BLOCK = VALUES * 32;
+    /// outputs, one for each of 4 streams, with its first group. Each projection is packed its
+    /// own way.
+    const PROJECT: &str = r#"
     const uint lane = thread_index_in_simdgroup;
     const int token = threadgroup_position_in_grid.x;
     const bool injecting = threadgroup_position_in_grid.y == N / 8;
@@ -309,26 +308,12 @@ inline T qwen4_hc_gated(T u, T n) {
         return;
     }
     const int first = injecting ? 0 : threadgroup_position_in_grid.y * 8 + simdgroup_index_in_threadgroup * 4;
-    const int row_bytes = K * BITS / 8;
-    const int row_groups = K / GS;
-    const device uint8_t* ws =
-        (const device uint8_t*)(injecting ? iw : dw) + size_t(first) * row_bytes + lane * (VALUES * BITS / 8);
-    const device T* scales = (injecting ? isc : dsc) + first * row_groups + lane / (GS / VALUES);
-    const device T* biases = (injecting ? ibi : dbi) + first * row_groups + lane / (GS / VALUES);
-    const device T* xs = n + size_t(token) * K + lane * VALUES;
-    float x_thread[VALUES];
+    const device T* row = n + size_t(token) * K;
     float result[4] = {0};
-    for (int k = 0; k < K; k += BLOCK) {
-        float sum = 0;
-"#;
-
-    const PROJECT_TAIL: &str = r#"
-            result[r] += scale * accum + sum * bias;
-        }
-        ws += BLOCK * BITS / 8;
-        scales += BLOCK / GS;
-        biases += BLOCK / GS;
-        xs += BLOCK;
+    if (injecting) {
+        packed_rows<T, IBITS, IGS>(iw, isc, ibi, row, K, 0, 3, lane, result);
+    } else {
+        packed_rows<T, BITS, GS>(dw, dsc, dbi, row, K, size_t(first), 3, lane, result);
     }
     const T streams = static_cast<T>(float(S));
     for (int r = 0; r < 4; r++) {
@@ -406,16 +391,16 @@ inline T qwen4_hc_gated(T u, T n) {
     fn kernels() -> Result<&'static Kernels> {
         static KERNELS: OnceLock<std::result::Result<Kernels, Error>> = OnceLock::new();
         let made = KERNELS.get_or_init(|| {
-            let project = [PROJECT_HEAD, LOAD_X, ROW, DOT, PROJECT_TAIL].concat();
+            let with_rows = [HELPERS, &crate::packed_rows::rows_helpers()].concat();
             let gates = [GATES_HEAD, LOAD_X, ROW, DOT, GATES_TAIL].concat();
             Ok(Kernels {
                 project: MetalKernel::new(&KernelSource {
-                    header: HELPERS,
+                    header: &with_rows,
                     ..KernelSource::new(
                         "qwen4_hc_project",
                         &["n", "dw", "dsc", "dbi", "iw", "isc", "ibi"],
                         &["low", "back"],
-                        &project,
+                        PROJECT,
                     )
                 })?,
                 gates: MetalKernel::new(&KernelSource {
@@ -510,9 +495,9 @@ inline T qwen4_hc_gated(T u, T n) {
     impl Projections {
         /// The projections `down`, `inject` and `up` of a connection of `streams` streams of
         /// `width` values, if the kernels compute them: the three packed with scales and
-        /// biases, the down and inject projections alike and by blocks MLX's fast kernel for
-        /// one row takes whole, one inject output for each of 4 streams, and streams the mix
-        /// takes ([`fits`](super::fits)).
+        /// biases, each its own way, the down and inject projections by blocks MLX's fast
+        /// kernel for one row takes whole, one inject output for each of 4 streams, and streams
+        /// the mix takes ([`fits`](super::fits)).
         pub fn of(down: &Linear, inject: &Linear, up: &Linear, streams: i32, width: i32) -> Option<Projections> {
             let (down, inject, up) = (Packed::of(down)?, Packed::of(inject)?, Packed::of(up)?);
             let up_packs = up.packs()?;
@@ -522,7 +507,7 @@ inline T qwen4_hc_gated(T u, T n) {
                 && down.outputs % 8 == 0
                 && down.packs() == Some(2)
                 && (inject.inputs, inject.outputs) == (down.inputs, streams)
-                && (inject.bits, inject.group_size) == (down.bits, down.group_size)
+                && inject.packs() == Some(2)
                 && (up.inputs, up.outputs) == (down.outputs, streams * width)
                 && down.dtype == inject.dtype
                 && down.dtype == up.dtype;
@@ -556,6 +541,8 @@ inline T qwen4_hc_gated(T u, T n) {
                 ("T", TemplateArg::Dtype(dtype)),
                 ("GS", TemplateArg::Int(of.down.group_size)),
                 ("BITS", TemplateArg::Int(of.down.bits)),
+                ("IGS", TemplateArg::Int(of.inject.group_size)),
+                ("IBITS", TemplateArg::Int(of.inject.bits)),
                 ("K", TemplateArg::Int(wide)),
                 ("N", TemplateArg::Int(rank)),
                 ("S", TemplateArg::Int(of.streams)),

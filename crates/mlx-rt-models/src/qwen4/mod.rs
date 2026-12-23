@@ -25,6 +25,7 @@
 pub mod config;
 pub mod dflash;
 pub mod experts_kernel;
+pub mod experts_tiles;
 pub mod hash;
 pub mod hyper;
 pub mod hyper_kernel;
