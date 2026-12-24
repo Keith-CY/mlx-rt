@@ -10,41 +10,32 @@ MLX for people who build inference engines, in Rust: a pinned build of
 needs (continuous batching, a paged KV cache, prefix reuse, scheduling of GPU work), shipped as
 one executable with no Python beside it.
 
-## What it measures
+## In numbers
 
-`examples/serve`, an OpenAI-compatible server written on the library, against the server of mlx-lm
-0.32.2 and a server over mlx-swift-lm 3.33.0 (mlx-swift 0.33.1), on the same files of
-`mlx-community/Qwen3.5-9B-4bit`, two rounds in one session a machine. Every line of the
-comparison, the missed ones too, is in [docs/bench.md](docs/bench.md).
+`examples/serve`, an OpenAI-compatible server written on the library, beside mlx-lm's server and a
+server over mlx-swift-lm, on the same files of `mlx-community/Qwen3.5-9B-4bit`:
 
-- **A short request is not held up by long prompts.** While three clients send 8192-token
-  prompts, a short request gets its first token after 0.6 s at the 95th percentile, where mlx-lm's
-  server takes 25 s (Apple M6 32 GB; 0.6 to 0.7 s against 19.8 s on an Apple M3 Ultra 256 GB).
-  [Results](docs/bench.md#the-other-servers-at-their-latest-releases)
-- **Throughput with 8 clients, in less memory.** 105.6 and 108.1 output tok/s against mlx-lm's
-  92.0 and 93.0 on the M6, at a peak footprint of 7.3 GiB against 12.3; on the M3 Ultra the two
-  are level at 178 tok/s, at 10.2 GiB against 12.9. One stream decodes at 117 to 118 tok/s on the
-  M3 Ultra against mlx-lm's 96 to 97 and the Swift server's 114, and at 31 tok/s in all three on
-  the M6.
-  [Results](docs/bench.md#the-other-servers-at-their-latest-releases)
-- **One file to ship.** The server measured there is one executable of 12.7 MB that links only
-  system libraries, with MLX's shaders inside it; mlx-lm's Python environment is 499 MB and the
-  Swift server with its bundles 34 MB. Its first token comes 0.30 to 0.34 s after it is launched
-  in five of six starts, and after 0.84 s in the sixth.
-  [Against the thresholds](docs/bench.md#against-the-thresholds-with-the-latest-releases)
-- **The answers are checked against mlx-lm.** Under
-  [SiliconBench](https://github.com/WindChimeRan/SiliconBench)'s script, unmodified (M3 Ultra
-  256 GB; not a submission to that benchmark), all 200 prompts are token for token what mlx-lm's
-  server reads (561,167 tokens); 64 of 100 greedy chat answers are identical to mlx-lm's, and the
-  other 36 part where mlx-lm's own scores of the two tokens are a near tie (equal or one bfloat16
-  step apart in 35, two steps in one).
-  [docs/bench-siliconbench.md](docs/bench-siliconbench.md#answers)
+| | mlx-rt | mlx-lm | mlx-swift-lm |
+|---|---|---|---|
+| First token of a short request while three clients send 8192-token prompts (p95, M6 32 GB) | **0.6 s** | 25 s | 31 s |
+| Output with 8 clients (M6 32 GB) | **106 to 108 tok/s** | 92 to 93 | 27 |
+| Peak memory with 8 clients (M6 32 GB) | 7.3 GiB | 12.3 GiB | **5.8 GiB** |
+| One stream (M3 Ultra 256 GB) | **117 to 118 tok/s** | 96 to 97 | 114 |
+| What is shipped | **one executable, 12.7 MB** | a Python environment, 499 MB | 34 MB |
 
-Where it does not lead in those runs: the Swift server, which runs one request at a time, peaks
-lower at 8 clients (5.8 GiB against 7.3 on the M6, 6.2 against 10.2 on the M3 Ultra); on the M3
-Ultra the first token of a resumed conversation comes after 135 to 137 ms against mlx-lm's 126;
-and on SiliconBench's long agent prompts, 16 at once, the first token comes after 50.6 s on
-average against mlx-lm's 21.9 s.
+- **One file, no Python.** The executable links only system libraries, with MLX's shaders inside
+  it, and gives its first token 0.3 s after it is launched in five of six starts (0.84 s in the
+  sixth).
+- **The answers are checked.** Under [SiliconBench](https://github.com/WindChimeRan/SiliconBench)'s
+  script, unmodified (not a submission to that benchmark), all 200 prompts are token for token what
+  mlx-lm's server reads, and greedy answers part from mlx-lm's only where its own scores of the two
+  tokens are a near tie ([the comparison](docs/bench-siliconbench.md#answers)).
+- **Every line is published, the missed ones too**: versions, commands and all results are in
+  [docs/bench.md](docs/bench.md). Where it does not lead in those runs: the Swift server, which
+  runs one request at a time, peaks lower with 8 clients; with 8 clients on the M3 Ultra it is
+  level with mlx-lm at 178 tok/s; the first token of a resumed conversation comes after 135 to
+  137 ms there against mlx-lm's 126; and on SiliconBench's long agent prompts, 16 at once, the
+  first token comes after 50.6 s on average against mlx-lm's 21.9 s.
 
 ## Quick start
 
