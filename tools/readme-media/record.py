@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Records what the README's two animations replay: when each piece of a streamed answer arrived.
+"""Records what the README's animations replay: when each piece of a streamed answer arrived.
 
     record.py quickstart --model <dir> --out quickstart.json [--runs 3]
               --command 'target/release/mlx-rt-serve --model {model} --port {port}'
@@ -8,6 +8,8 @@
     record.py short --server mlx-lm --model <dir> --out short-mlx-lm.json [--runs 3]
               --command '{python} -m mlx_lm server --model {model} --port {port}
                          --decode-concurrency 32 --prompt-concurrency 8'
+    record.py chat --model <dir> --out chat-mlx-rt.json [--runs 3] [--max-tokens 300]
+              --command 'target/size/mlx-rt-serve --model {model} --port {port}'
 
 `quickstart` starts the server anew for every run, notes when each line it prints arrived, and
 sends the README's chat request with `"stream": true`.
@@ -17,6 +19,9 @@ pauses: after a warm-up, three clients send 8192-token prompts back to back (64 
 2 s after they start, a fourth sends a 64-token prompt every 2 s (16 tokens out), ten in a run.
 One server runs all the runs.
 
+`chat` sends one chat request at a time to one server, after a warm-up request, and notes the
+peak memory footprint of the server's process when the runs are done.
+
 Every time written is read from `time.perf_counter()` when the bytes came out of the socket or
 the pipe. The model's directory is not written: the server's lines, which only `quickstart`
 keeps, have it replaced by `<model>`.
@@ -24,6 +29,7 @@ Python's standard library and `tokenizers` (through bench.py, for prompts of exa
 """
 
 import argparse
+import ctypes
 import http.client
 import json
 import pathlib
@@ -114,6 +120,16 @@ class Server:
                 pass
             time.sleep(0.01)
         raise RuntimeError("the server did not answer /v1/models in 600 s")
+
+    def peak_footprint(self):
+        """The peak memory footprint of the process so far, in bytes (macOS; None elsewhere)."""
+        try:
+            info = (ctypes.c_uint64 * 64)()  # rusage_info_v4: a 16-byte uuid, then 64-bit counters
+            if ctypes.CDLL("/usr/lib/libproc.dylib").proc_pid_rusage(self.process.pid, 4, ctypes.byref(info)):
+                return None
+            return int(info[2 + 28])  # ri_lifetime_max_phys_footprint
+        except OSError:
+            return None
 
     def stop(self):
         self.process.terminate()
@@ -215,10 +231,45 @@ def short(args):
     return {"server": args.server, "ready_s": ready, "runs": runs}
 
 
+CHAT = {
+    "messages": [{
+        "role": "user",
+        "content": "Why do we see lightning before we hear thunder, and how can I tell how far away a storm is? "
+                   "Answer in two short paragraphs.",
+    }],
+    "temperature": 0,
+    "stream": True,
+    "stream_options": {"include_usage": True},
+}
+
+
+def chat(args):
+    server = Server(args.command, args.model)
+    body = dict(CHAT, max_tokens=args.max_tokens, **json.loads(args.body or "{}"))
+    runs = []
+    try:
+        ready = server.ready()
+        warm = dict(body, max_tokens=8, messages=[{"role": "user", "content": "Say hello."}])
+        stream(server.port, "/v1/chat/completions", warm)
+        time.sleep(args.pause)
+        for _ in range(args.runs):
+            answer = stream(server.port, "/v1/chat/completions", body)
+            runs.append({"request": body, "first_token_s": first(answer), **answer})
+            tokens = (answer["usage"] or {}).get("completion_tokens")
+            last = answer["pieces"][-1][0] if answer["pieces"] else None
+            print(f"first token {runs[-1]['first_token_s']} s, {tokens} tokens, the last after {last} s, "
+                  f"{len(answer['pieces'])} pieces, {answer['error']}", flush=True)
+            time.sleep(args.pause)
+        peak = server.peak_footprint()
+    finally:
+        server.stop()
+    return {"ready_s": ready, "peak_footprint_bytes": peak, "runs": runs}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="what", required=True)
-    for name in ("quickstart", "short"):
+    for name in ("quickstart", "short", "chat"):
         p = sub.add_parser(name)
         p.add_argument("--model", required=True)
         p.add_argument("--command", required=True)
@@ -228,10 +279,12 @@ def main():
         p.add_argument("--version", default="", help="what the server is, for the record")
     sub.choices["quickstart"].add_argument("--body", help="JSON merged into the request")
     sub.choices["quickstart"].add_argument("--port", type=int, help="the port to listen on (default: a free one)")
+    sub.choices["chat"].add_argument("--body", help="JSON merged into the request")
+    sub.choices["chat"].add_argument("--max-tokens", type=int, default=300)
     sub.choices["short"].add_argument("--server", required=True)
     sub.choices["short"].add_argument("--probes", type=int, default=10)
     args = parser.parse_args()
-    result = (quickstart if args.what == "quickstart" else short)(args)
+    result = {"quickstart": quickstart, "short": short, "chat": chat}[args.what](args)
     record = {
         "what": args.what,
         "machine": bench.machine(),

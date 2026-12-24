@@ -1,0 +1,3131 @@
+{
+ "what": "short",
+ "machine": "Apple M3 Ultra 256 GB, macOS 26.4.1",
+ "model": "Qwen3.5-9B-4bit",
+ "command": "src/target/size/mlx-rt-serve --model {model} --port {port}",
+ "version": "mlx-rt 4869fbc, the size profile",
+ "server": "mlx-rt",
+ "ready_s": 0.4287,
+ "runs": [
+  {
+   "short_requests": [
+    {
+     "sent_s": 2.0574,
+     "first_token_s": 0.3755,
+     "error": null,
+     "usage": {
+      "completion_tokens": 16,
+      "prompt_tokens": 64,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      },
+      "total_tokens": 80
+     },
+     "pieces": [
+      [
+       0.3755,
+       "text",
+       "..."
+      ],
+      [
+       0.7355,
+       "text",
+       "\n"
+      ],
+      [
+       1.0872,
+       "text",
+       "1"
+      ],
+      [
+       1.4486,
+       "text",
+       "0"
+      ],
+      [
+       1.7008,
+       "text",
+       "0"
+      ],
+      [
+       1.9534,
+       "text",
+       "0"
+      ],
+      [
+       2.1976,
+       "text",
+       "\n\n"
+      ],
+      [
+       2.4419,
+       "text",
+       "Here"
+      ],
+      [
+       2.7017,
+       "text",
+       " is"
+      ],
+      [
+       2.9455,
+       "text",
+       " the"
+      ],
+      [
+       3.1986,
+       "text",
+       " count"
+      ],
+      [
+       3.4533,
+       "text",
+       " from"
+      ],
+      [
+       3.6995,
+       "text",
+       " "
+      ],
+      [
+       3.9455,
+       "text",
+       "1"
+      ],
+      [
+       4.2092,
+       "text",
+       " to"
+      ],
+      [
+       4.4569,
+       "text",
+       " "
+      ]
+     ]
+    },
+    {
+     "sent_s": 6.5153,
+     "first_token_s": 0.4978,
+     "error": null,
+     "usage": {
+      "completion_tokens": 16,
+      "prompt_tokens": 64,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      },
+      "total_tokens": 80
+     },
+     "pieces": [
+      [
+       0.4978,
+       "text",
+       "..."
+      ],
+      [
+       0.7545,
+       "text",
+       "\n"
+      ],
+      [
+       1.0028,
+       "text",
+       "1"
+      ],
+      [
+       1.2529,
+       "text",
+       "0"
+      ],
+      [
+       1.5309,
+       "text",
+       "0"
+      ],
+      [
+       1.7909,
+       "text",
+       "0"
+      ],
+      [
+       2.0418,
+       "text",
+       "\n\n"
+      ],
+      [
+       2.3014,
+       "text",
+       "1"
+      ],
+      [
+       2.5549,
+       "text",
+       "\n"
+      ],
+      [
+       2.8067,
+       "text",
+       "2"
+      ],
+      [
+       3.0761,
+       "text",
+       "\n"
+      ],
+      [
+       3.3395,
+       "text",
+       "3"
+      ],
+      [
+       3.6087,
+       "text",
+       "\n"
+      ],
+      [
+       3.8689,
+       "text",
+       "4"
+      ],
+      [
+       4.1233,
+       "text",
+       "\n"
+      ],
+      [
+       4.3773,
+       "text",
+       "5"
+      ]
+     ]
+    },
+    {
+     "sent_s": 10.8937,
+     "first_token_s": 0.5218,
+     "error": null,
+     "usage": {
+      "completion_tokens": 16,
+      "prompt_tokens": 64,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      },
+      "total_tokens": 80
+     },
+     "pieces": [
+      [
+       0.5218,
+       "text",
+       "..."
+      ],
+      [
+       0.7797,
+       "text",
+       "\n"
+      ],
+      [
+       1.0455,
+       "text",
+       "1"
+      ],
+      [
+       1.3023,
+       "text",
+       "0"
+      ],
+      [
+       1.5586,
+       "text",
+       "0"
+      ],
+      [
+       1.849,
+       "text",
+       "0"
+      ],
+      [
+       2.1183,
+       "text",
+       "\n\n"
+      ],
+      [
+       2.3746,
+       "text",
+       "1"
+      ],
+      [
+       2.6393,
+       "text",
+       "\n"
+      ],
+      [
+       2.896,
+       "text",
+       "2"
+      ],
+      [
+       3.153,
+       "text",
+       "\n"
+      ],
+      [
+       3.4274,
+       "text",
+       "3"
+      ],
+      [
+       3.6964,
+       "text",
+       "\n"
+      ],
+      [
+       3.9586,
+       "text",
+       "4"
+      ],
+      [
+       4.2297,
+       "text",
+       "\n"
+      ],
+      [
+       4.4925,
+       "text",
+       "5"
+      ]
+     ]
+    },
+    {
+     "sent_s": 15.3873,
+     "first_token_s": 0.5329,
+     "error": null,
+     "usage": {
+      "completion_tokens": 16,
+      "prompt_tokens": 64,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      },
+      "total_tokens": 80
+     },
+     "pieces": [
+      [
+       0.5329,
+       "text",
+       "..."
+      ],
+      [
+       0.7934,
+       "text",
+       "\n"
+      ],
+      [
+       1.0868,
+       "text",
+       "1"
+      ],
+      [
+       1.3617,
+       "text",
+       "0"
+      ],
+      [
+       1.6267,
+       "text",
+       "0"
+      ],
+      [
+       1.8926,
+       "text",
+       "0"
+      ],
+      [
+       2.1712,
+       "text",
+       "\n\n"
+      ],
+      [
+       2.434,
+       "text",
+       "Here"
+      ],
+      [
+       2.7067,
+       "text",
+       " is"
+      ],
+      [
+       2.9835,
+       "text",
+       " the"
+      ],
+      [
+       3.2517,
+       "text",
+       " count"
+      ],
+      [
+       3.5199,
+       "text",
+       " from"
+      ],
+      [
+       3.8061,
+       "text",
+       " "
+      ],
+      [
+       4.0761,
+       "text",
+       "1"
+      ],
+      [
+       4.3558,
+       "text",
+       " to"
+      ],
+      [
+       4.6358,
+       "text",
+       " "
+      ]
+     ]
+    },
+    {
+     "sent_s": 20.0241,
+     "first_token_s": 0.5259,
+     "error": null,
+     "usage": {
+      "completion_tokens": 16,
+      "prompt_tokens": 64,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      },
+      "total_tokens": 80
+     },
+     "pieces": [
+      [
+       0.5259,
+       "text",
+       "4"
+      ],
+      [
+       0.8372,
+       "text",
+       "\n"
+      ],
+      [
+       1.1105,
+       "text",
+       "5"
+      ],
+      [
+       1.3927,
+       "text",
+       "\n"
+      ],
+      [
+       1.6745,
+       "text",
+       "6"
+      ],
+      [
+       1.9481,
+       "text",
+       "\n"
+      ],
+      [
+       2.2222,
+       "text",
+       "7"
+      ],
+      [
+       2.4964,
+       "text",
+       "\n"
+      ],
+      [
+       2.788,
+       "text",
+       "8"
+      ],
+      [
+       3.0735,
+       "text",
+       "\n"
+      ],
+      [
+       3.3585,
+       "text",
+       "9"
+      ],
+      [
+       3.6352,
+       "text",
+       "\n"
+      ],
+      [
+       3.9113,
+       "text",
+       "1"
+      ],
+      [
+       4.188,
+       "text",
+       "0"
+      ],
+      [
+       4.478,
+       "text",
+       "\n"
+      ],
+      [
+       4.7757,
+       "text",
+       "1"
+      ]
+     ]
+    },
+    {
+     "sent_s": 24.8016,
+     "first_token_s": 0.6344,
+     "error": null,
+     "usage": {
+      "completion_tokens": 16,
+      "prompt_tokens": 64,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      },
+      "total_tokens": 80
+     },
+     "pieces": [
+      [
+       0.6344,
+       "text",
+       "..."
+      ],
+      [
+       0.915,
+       "text",
+       "\n"
+      ],
+      [
+       1.1923,
+       "text",
+       "1"
+      ],
+      [
+       1.2245,
+       "text",
+       "0"
+      ],
+      [
+       1.2409,
+       "text",
+       "0"
+      ],
+      [
+       1.2574,
+       "text",
+       "0"
+      ],
+      [
+       1.2738,
+       "text",
+       "\n\n"
+      ],
+      [
+       1.2902,
+       "text",
+       "Here"
+      ],
+      [
+       1.3067,
+       "text",
+       " is"
+      ],
+      [
+       1.3233,
+       "text",
+       " the"
+      ],
+      [
+       1.3397,
+       "text",
+       " count"
+      ],
+      [
+       1.3561,
+       "text",
+       " from"
+      ],
+      [
+       1.3726,
+       "text",
+       " "
+      ],
+      [
+       1.389,
+       "text",
+       "1"
+      ],
+      [
+       1.4055,
+       "text",
+       " to"
+      ],
+      [
+       1.4219,
+       "text",
+       " "
+      ]
+     ]
+    },
+    {
+     "sent_s": 26.8116,
+     "first_token_s": 0.1158,
+     "error": null,
+     "usage": {
+      "completion_tokens": 16,
+      "prompt_tokens": 64,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      },
+      "total_tokens": 80
+     },
+     "pieces": [
+      [
+       0.1158,
+       "text",
+       "..."
+      ],
+      [
+       0.1466,
+       "text",
+       "\n"
+      ],
+      [
+       0.163,
+       "text",
+       "1"
+      ],
+      [
+       0.1795,
+       "text",
+       "0"
+      ],
+      [
+       0.196,
+       "text",
+       "0"
+      ],
+      [
+       0.2534,
+       "text",
+       "0"
+      ],
+      [
+       0.2534,
+       "text",
+       "\n\n"
+      ],
+      [
+       0.2618,
+       "text",
+       "1"
+      ],
+      [
+       0.2618,
+       "text",
+       "\n"
+      ],
+      [
+       0.2704,
+       "text",
+       "2"
+      ],
+      [
+       0.3115,
+       "text",
+       "\n"
+      ],
+      [
+       0.3115,
+       "text",
+       "3"
+      ],
+      [
+       0.3195,
+       "text",
+       "\n"
+      ],
+      [
+       0.3195,
+       "text",
+       "4"
+      ],
+      [
+       0.3196,
+       "text",
+       "\n"
+      ],
+      [
+       0.3338,
+       "text",
+       "5"
+      ]
+     ]
+    },
+    {
+     "sent_s": 28.8216,
+     "first_token_s": 0.4157,
+     "error": null,
+     "usage": {
+      "completion_tokens": 16,
+      "prompt_tokens": 64,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      },
+      "total_tokens": 80
+     },
+     "pieces": [
+      [
+       0.4157,
+       "text",
+       "..."
+      ],
+      [
+       0.7758,
+       "text",
+       "\n"
+      ],
+      [
+       1.1265,
+       "text",
+       "1"
+      ],
+      [
+       1.4881,
+       "text",
+       "0"
+      ],
+      [
+       1.7295,
+       "text",
+       "0"
+      ],
+      [
+       1.9821,
+       "text",
+       "0"
+      ],
+      [
+       2.2348,
+       "text",
+       "\n\n"
+      ],
+      [
+       2.4786,
+       "text",
+       "1"
+      ],
+      [
+       2.7218,
+       "text",
+       "\n"
+      ],
+      [
+       2.9824,
+       "text",
+       "2"
+      ],
+      [
+       3.227,
+       "text",
+       "\n"
+      ],
+      [
+       3.4821,
+       "text",
+       "3"
+      ],
+      [
+       3.7373,
+       "text",
+       "\n"
+      ],
+      [
+       3.9842,
+       "text",
+       "4"
+      ],
+      [
+       4.2313,
+       "text",
+       "\n"
+      ],
+      [
+       4.4956,
+       "text",
+       "5"
+      ]
+     ]
+    },
+    {
+     "sent_s": 33.3182,
+     "first_token_s": 0.2475,
+     "error": null,
+     "usage": {
+      "completion_tokens": 16,
+      "prompt_tokens": 64,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      },
+      "total_tokens": 80
+     },
+     "pieces": [
+      [
+       0.2475,
+       "text",
+       "4"
+      ],
+      [
+       0.4958,
+       "text",
+       "\n"
+      ],
+      [
+       0.7995,
+       "text",
+       "5"
+      ],
+      [
+       1.0488,
+       "text",
+       "\n"
+      ],
+      [
+       1.2996,
+       "text",
+       "6"
+      ],
+      [
+       1.5645,
+       "text",
+       "\n"
+      ],
+      [
+       1.8135,
+       "text",
+       "7"
+      ],
+      [
+       2.064,
+       "text",
+       "\n"
+      ],
+      [
+       2.3332,
+       "text",
+       "8"
+      ],
+      [
+       2.5851,
+       "text",
+       "\n"
+      ],
+      [
+       2.8366,
+       "text",
+       "9"
+      ],
+      [
+       3.1062,
+       "text",
+       "\n"
+      ],
+      [
+       3.3576,
+       "text",
+       "1"
+      ],
+      [
+       3.6104,
+       "text",
+       "0"
+      ],
+      [
+       3.8814,
+       "text",
+       "\n"
+      ],
+      [
+       4.1357,
+       "text",
+       "1"
+      ]
+     ]
+    },
+    {
+     "sent_s": 37.4551,
+     "first_token_s": 0.5022,
+     "error": null,
+     "usage": {
+      "completion_tokens": 16,
+      "prompt_tokens": 64,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      },
+      "total_tokens": 80
+     },
+     "pieces": [
+      [
+       0.5022,
+       "text",
+       "..."
+      ],
+      [
+       0.7775,
+       "text",
+       "\n"
+      ],
+      [
+       1.0363,
+       "text",
+       "1"
+      ],
+      [
+       1.3044,
+       "text",
+       "0"
+      ],
+      [
+       1.5714,
+       "text",
+       "0"
+      ],
+      [
+       1.8285,
+       "text",
+       "0"
+      ],
+      [
+       2.0855,
+       "text",
+       "\n\n"
+      ],
+      [
+       2.3607,
+       "text",
+       "1"
+      ],
+      [
+       2.6187,
+       "text",
+       "\n"
+      ],
+      [
+       2.8842,
+       "text",
+       "2"
+      ],
+      [
+       3.1507,
+       "text",
+       "\n"
+      ],
+      [
+       3.4082,
+       "text",
+       "3"
+      ],
+      [
+       3.6711,
+       "text",
+       "\n"
+      ],
+      [
+       3.952,
+       "text",
+       "4"
+      ],
+      [
+       4.2169,
+       "text",
+       "\n"
+      ],
+      [
+       4.4911,
+       "text",
+       "5"
+      ]
+     ]
+    }
+   ],
+   "long_requests": [
+    {
+     "sent_s": 0.0001,
+     "first_token_s": 24.6086,
+     "last_token_s": 26.8164,
+     "usage": {
+      "completion_tokens": 64,
+      "prompt_tokens": 8192,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      },
+      "total_tokens": 8256
+     },
+     "error": null
+    },
+    {
+     "sent_s": 0.0205,
+     "first_token_s": 25.3292,
+     "last_token_s": 26.7357,
+     "usage": {
+      "completion_tokens": 64,
+      "prompt_tokens": 8192,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      },
+      "total_tokens": 8256
+     },
+     "error": null
+    },
+    {
+     "sent_s": 0.0337,
+     "first_token_s": 25.4079,
+     "last_token_s": 26.4959,
+     "usage": {
+      "completion_tokens": 64,
+      "prompt_tokens": 8192,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      },
+      "total_tokens": 8256
+     },
+     "error": null
+    },
+    {
+     "sent_s": 27.0086,
+     "first_token_s": 24.1674,
+     "last_token_s": 26.1531,
+     "usage": {
+      "completion_tokens": 64,
+      "prompt_tokens": 8192,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      },
+      "total_tokens": 8256
+     },
+     "error": null
+    },
+    {
+     "sent_s": 27.1077,
+     "first_token_s": 24.7983,
+     "last_token_s": 25.9984,
+     "usage": {
+      "completion_tokens": 64,
+      "prompt_tokens": 8192,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      },
+      "total_tokens": 8256
+     },
+     "error": null
+    },
+    {
+     "sent_s": 27.132,
+     "first_token_s": 24.8704,
+     "last_token_s": 25.8078,
+     "usage": {
+      "completion_tokens": 64,
+      "prompt_tokens": 8192,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      },
+      "total_tokens": 8256
+     },
+     "error": null
+    }
+   ]
+  },
+  {
+   "short_requests": [
+    {
+     "sent_s": 2.0596,
+     "first_token_s": 0.3888,
+     "error": null,
+     "usage": {
+      "completion_tokens": 16,
+      "prompt_tokens": 64,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      },
+      "total_tokens": 80
+     },
+     "pieces": [
+      [
+       0.3888,
+       "text",
+       "..."
+      ],
+      [
+       0.7504,
+       "text",
+       "\n"
+      ],
+      [
+       1.1022,
+       "text",
+       "1"
+      ],
+      [
+       1.465,
+       "text",
+       "0"
+      ],
+      [
+       1.7184,
+       "text",
+       "0"
+      ],
+      [
+       1.9714,
+       "text",
+       "0"
+      ],
+      [
+       2.2156,
+       "text",
+       "\n\n"
+      ],
+      [
+       2.4597,
+       "text",
+       "1"
+      ],
+      [
+       2.7211,
+       "text",
+       "\n"
+      ],
+      [
+       2.9668,
+       "text",
+       "2"
+      ],
+      [
+       3.2212,
+       "text",
+       "\n"
+      ],
+      [
+       3.4771,
+       "text",
+       "3"
+      ],
+      [
+       3.7238,
+       "text",
+       "\n"
+      ],
+      [
+       4.0249,
+       "text",
+       "4"
+      ],
+      [
+       4.2885,
+       "text",
+       "\n"
+      ],
+      [
+       4.536,
+       "text",
+       "5"
+      ]
+     ]
+    },
+    {
+     "sent_s": 6.5974,
+     "first_token_s": 0.4984,
+     "error": null,
+     "usage": {
+      "completion_tokens": 16,
+      "prompt_tokens": 64,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      },
+      "total_tokens": 80
+     },
+     "pieces": [
+      [
+       0.4984,
+       "text",
+       "4"
+      ],
+      [
+       0.7561,
+       "text",
+       "\n"
+      ],
+      [
+       1.0046,
+       "text",
+       "5"
+      ],
+      [
+       1.2547,
+       "text",
+       "\n"
+      ],
+      [
+       1.5227,
+       "text",
+       "6"
+      ],
+      [
+       1.7839,
+       "text",
+       "\n"
+      ],
+      [
+       2.0358,
+       "text",
+       "7"
+      ],
+      [
+       2.2969,
+       "text",
+       "\n"
+      ],
+      [
+       2.5477,
+       "text",
+       "8"
+      ],
+      [
+       2.7981,
+       "text",
+       "\n"
+      ],
+      [
+       3.0664,
+       "text",
+       "9"
+      ],
+      [
+       3.3294,
+       "text",
+       "\n"
+      ],
+      [
+       3.5842,
+       "text",
+       "1"
+      ],
+      [
+       3.8481,
+       "text",
+       "0"
+      ],
+      [
+       4.1035,
+       "text",
+       "\n"
+      ],
+      [
+       4.3592,
+       "text",
+       "1"
+      ]
+     ]
+    },
+    {
+     "sent_s": 10.9576,
+     "first_token_s": 0.5262,
+     "error": null,
+     "usage": {
+      "completion_tokens": 16,
+      "prompt_tokens": 64,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      },
+      "total_tokens": 80
+     },
+     "pieces": [
+      [
+       0.5262,
+       "text",
+       "..."
+      ],
+      [
+       0.7864,
+       "text",
+       "\n"
+      ],
+      [
+       1.0525,
+       "text",
+       "1"
+      ],
+      [
+       1.3101,
+       "text",
+       "0"
+      ],
+      [
+       1.5669,
+       "text",
+       "0"
+      ],
+      [
+       1.8422,
+       "text",
+       "0"
+      ],
+      [
+       2.1119,
+       "text",
+       "\n\n"
+      ],
+      [
+       2.3688,
+       "text",
+       "1"
+      ],
+      [
+       2.6346,
+       "text",
+       "\n"
+      ],
+      [
+       2.892,
+       "text",
+       "2"
+      ],
+      [
+       3.1522,
+       "text",
+       "\n"
+      ],
+      [
+       3.4333,
+       "text",
+       "3"
+      ],
+      [
+       3.7093,
+       "text",
+       "\n"
+      ],
+      [
+       3.9748,
+       "text",
+       "4"
+      ],
+      [
+       4.2495,
+       "text",
+       "\n"
+      ],
+      [
+       4.5126,
+       "text",
+       "5"
+      ]
+     ]
+    },
+    {
+     "sent_s": 15.4712,
+     "first_token_s": 0.2586,
+     "error": null,
+     "usage": {
+      "completion_tokens": 16,
+      "prompt_tokens": 64,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      },
+      "total_tokens": 80
+     },
+     "pieces": [
+      [
+       0.2586,
+       "text",
+       "..."
+      ],
+      [
+       0.5364,
+       "text",
+       "\n"
+      ],
+      [
+       0.7976,
+       "text",
+       "1"
+      ],
+      [
+       1.0684,
+       "text",
+       "0"
+      ],
+      [
+       1.3393,
+       "text",
+       "0"
+      ],
+      [
+       1.6014,
+       "text",
+       "0"
+      ],
+      [
+       1.8681,
+       "text",
+       "\n\n"
+      ],
+      [
+       2.1517,
+       "text",
+       "1"
+      ],
+      [
+       2.4196,
+       "text",
+       "\n"
+      ],
+      [
+       2.6976,
+       "text",
+       "2"
+      ],
+      [
+       2.9752,
+       "text",
+       "\n"
+      ],
+      [
+       3.2441,
+       "text",
+       "3"
+      ],
+      [
+       3.5133,
+       "text",
+       "\n"
+      ],
+      [
+       3.7996,
+       "text",
+       "4"
+      ],
+      [
+       4.0706,
+       "text",
+       "\n"
+      ],
+      [
+       4.3506,
+       "text",
+       "5"
+      ]
+     ]
+    },
+    {
+     "sent_s": 19.8228,
+     "first_token_s": 0.2707,
+     "error": null,
+     "usage": {
+      "completion_tokens": 16,
+      "prompt_tokens": 64,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      },
+      "total_tokens": 80
+     },
+     "pieces": [
+      [
+       0.2707,
+       "text",
+       "..."
+      ],
+      [
+       0.5382,
+       "text",
+       "\n"
+      ],
+      [
+       0.8099,
+       "text",
+       "1"
+      ],
+      [
+       1.0984,
+       "text",
+       "0"
+      ],
+      [
+       1.371,
+       "text",
+       "0"
+      ],
+      [
+       1.6535,
+       "text",
+       "0"
+      ],
+      [
+       1.9308,
+       "text",
+       "\n\n"
+      ],
+      [
+       2.2051,
+       "text",
+       "1"
+      ],
+      [
+       2.4794,
+       "text",
+       "\n"
+      ],
+      [
+       2.7498,
+       "text",
+       "2"
+      ],
+      [
+       3.0374,
+       "text",
+       "\n"
+      ],
+      [
+       3.3181,
+       "text",
+       "3"
+      ],
+      [
+       3.5942,
+       "text",
+       "\n"
+      ],
+      [
+       3.866,
+       "text",
+       "4"
+      ],
+      [
+       4.1384,
+       "text",
+       "\n"
+      ],
+      [
+       4.4111,
+       "text",
+       "5"
+      ]
+     ]
+    },
+    {
+     "sent_s": 24.235,
+     "first_token_s": 0.5542,
+     "error": null,
+     "usage": {
+      "completion_tokens": 16,
+      "prompt_tokens": 64,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      },
+      "total_tokens": 80
+     },
+     "pieces": [
+      [
+       0.5542,
+       "text",
+       "..."
+      ],
+      [
+       0.8451,
+       "text",
+       "\n"
+      ],
+      [
+       1.1176,
+       "text",
+       "1"
+      ],
+      [
+       1.3971,
+       "text",
+       "0"
+      ],
+      [
+       1.6341,
+       "text",
+       "0"
+      ],
+      [
+       1.6665,
+       "text",
+       "0"
+      ],
+      [
+       1.6829,
+       "text",
+       "\n\n"
+      ],
+      [
+       1.6994,
+       "text",
+       "1"
+      ],
+      [
+       1.7157,
+       "text",
+       "\n"
+      ],
+      [
+       1.7322,
+       "text",
+       "2"
+      ],
+      [
+       1.7487,
+       "text",
+       "\n"
+      ],
+      [
+       1.7652,
+       "text",
+       "3"
+      ],
+      [
+       1.7816,
+       "text",
+       "\n"
+      ],
+      [
+       1.7981,
+       "text",
+       "4"
+      ],
+      [
+       1.8146,
+       "text",
+       "\n"
+      ],
+      [
+       1.8311,
+       "text",
+       "5"
+      ]
+     ]
+    },
+    {
+     "sent_s": 26.2416,
+     "first_token_s": 0.1086,
+     "error": null,
+     "usage": {
+      "completion_tokens": 16,
+      "prompt_tokens": 64,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      },
+      "total_tokens": 80
+     },
+     "pieces": [
+      [
+       0.1086,
+       "text",
+       "..."
+      ],
+      [
+       0.1407,
+       "text",
+       "\n"
+      ],
+      [
+       0.1571,
+       "text",
+       "1"
+      ],
+      [
+       0.1736,
+       "text",
+       "0"
+      ],
+      [
+       0.1902,
+       "text",
+       "0"
+      ],
+      [
+       0.2067,
+       "text",
+       "0"
+      ],
+      [
+       0.2234,
+       "text",
+       "\n\n"
+      ],
+      [
+       0.2401,
+       "text",
+       "1"
+      ],
+      [
+       0.2565,
+       "text",
+       "\n"
+      ],
+      [
+       0.273,
+       "text",
+       "2"
+      ],
+      [
+       0.2895,
+       "text",
+       "\n"
+      ],
+      [
+       0.306,
+       "text",
+       "3"
+      ],
+      [
+       0.3224,
+       "text",
+       "\n"
+      ],
+      [
+       0.3389,
+       "text",
+       "4"
+      ],
+      [
+       0.3554,
+       "text",
+       "\n"
+      ],
+      [
+       0.3719,
+       "text",
+       "5"
+      ]
+     ]
+    },
+    {
+     "sent_s": 28.2516,
+     "first_token_s": 0.5098,
+     "error": null,
+     "usage": {
+      "completion_tokens": 16,
+      "prompt_tokens": 64,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      },
+      "total_tokens": 80
+     },
+     "pieces": [
+      [
+       0.5098,
+       "text",
+       "..."
+      ],
+      [
+       0.8989,
+       "text",
+       "\n"
+      ],
+      [
+       1.1548,
+       "text",
+       "1"
+      ],
+      [
+       1.397,
+       "text",
+       "0"
+      ],
+      [
+       1.7481,
+       "text",
+       "0"
+      ],
+      [
+       2.1007,
+       "text",
+       "0"
+      ],
+      [
+       2.4638,
+       "text",
+       "\n\n"
+      ],
+      [
+       2.7091,
+       "text",
+       "1"
+      ],
+      [
+       2.9532,
+       "text",
+       "\n"
+      ],
+      [
+       3.1974,
+       "text",
+       "2"
+      ],
+      [
+       3.4426,
+       "text",
+       "\n"
+      ],
+      [
+       3.6871,
+       "text",
+       "3"
+      ],
+      [
+       3.9493,
+       "text",
+       "\n"
+      ],
+      [
+       4.1967,
+       "text",
+       "4"
+      ],
+      [
+       4.4426,
+       "text",
+       "\n"
+      ],
+      [
+       4.6891,
+       "text",
+       "5"
+      ]
+     ]
+    },
+    {
+     "sent_s": 32.9417,
+     "first_token_s": 0.2473,
+     "error": null,
+     "usage": {
+      "completion_tokens": 16,
+      "prompt_tokens": 64,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      },
+      "total_tokens": 80
+     },
+     "pieces": [
+      [
+       0.2473,
+       "text",
+       "..."
+      ],
+      [
+       0.4951,
+       "text",
+       "\n"
+      ],
+      [
+       0.7984,
+       "text",
+       "1"
+      ],
+      [
+       1.06,
+       "text",
+       "0"
+      ],
+      [
+       1.31,
+       "text",
+       "0"
+      ],
+      [
+       1.5581,
+       "text",
+       "0"
+      ],
+      [
+       1.8065,
+       "text",
+       "\n\n"
+      ],
+      [
+       2.0566,
+       "text",
+       "1"
+      ],
+      [
+       2.307,
+       "text",
+       "\n"
+      ],
+      [
+       2.5732,
+       "text",
+       "2"
+      ],
+      [
+       2.826,
+       "text",
+       "\n"
+      ],
+      [
+       3.0764,
+       "text",
+       "3"
+      ],
+      [
+       3.327,
+       "text",
+       "\n"
+      ],
+      [
+       3.5782,
+       "text",
+       "4"
+      ],
+      [
+       3.8296,
+       "text",
+       "\n"
+      ],
+      [
+       4.0985,
+       "text",
+       "5"
+      ]
+     ]
+    },
+    {
+     "sent_s": 37.0412,
+     "first_token_s": 0.2521,
+     "error": null,
+     "usage": {
+      "completion_tokens": 16,
+      "prompt_tokens": 64,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      },
+      "total_tokens": 80
+     },
+     "pieces": [
+      [
+       0.2521,
+       "text",
+       "..."
+      ],
+      [
+       0.5075,
+       "text",
+       "\n"
+      ],
+      [
+       0.7631,
+       "text",
+       "1"
+      ],
+      [
+       1.0188,
+       "text",
+       "0"
+      ],
+      [
+       1.2769,
+       "text",
+       "0"
+      ],
+      [
+       1.5514,
+       "text",
+       "0"
+      ],
+      [
+       1.8089,
+       "text",
+       "\n\n"
+      ],
+      [
+       2.0653,
+       "text",
+       "1"
+      ],
+      [
+       2.3231,
+       "text",
+       "\n"
+      ],
+      [
+       2.5811,
+       "text",
+       "2"
+      ],
+      [
+       2.8394,
+       "text",
+       "\n"
+      ],
+      [
+       3.1117,
+       "text",
+       "3"
+      ],
+      [
+       3.3694,
+       "text",
+       "\n"
+      ],
+      [
+       3.6266,
+       "text",
+       "4"
+      ],
+      [
+       3.8843,
+       "text",
+       "\n"
+      ],
+      [
+       4.1485,
+       "text",
+       "5"
+      ]
+     ]
+    }
+   ],
+   "long_requests": [
+    {
+     "sent_s": 0.0004,
+     "first_token_s": 24.8588,
+     "last_token_s": 26.6941,
+     "usage": {
+      "completion_tokens": 64,
+      "prompt_tokens": 8192,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      },
+      "total_tokens": 8256
+     },
+     "error": null
+    },
+    {
+     "sent_s": 0.0154,
+     "first_token_s": 25.2087,
+     "last_token_s": 26.5445,
+     "usage": {
+      "completion_tokens": 64,
+      "prompt_tokens": 8192,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      },
+      "total_tokens": 8256
+     },
+     "error": null
+    },
+    {
+     "sent_s": 0.0496,
+     "first_token_s": 25.2475,
+     "last_token_s": 26.3465,
+     "usage": {
+      "completion_tokens": 64,
+      "prompt_tokens": 8192,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      },
+      "total_tokens": 8256
+     },
+     "error": null
+    },
+    {
+     "sent_s": 26.9164,
+     "first_token_s": 23.9184,
+     "last_token_s": 26.0644,
+     "usage": {
+      "completion_tokens": 64,
+      "prompt_tokens": 8192,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      },
+      "total_tokens": 8256
+     },
+     "error": null
+    },
+    {
+     "sent_s": 26.9765,
+     "first_token_s": 24.8104,
+     "last_token_s": 25.9108,
+     "usage": {
+      "completion_tokens": 64,
+      "prompt_tokens": 8192,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      },
+      "total_tokens": 8256
+     },
+     "error": null
+    },
+    {
+     "sent_s": 26.993,
+     "first_token_s": 24.7698,
+     "last_token_s": 25.7065,
+     "usage": {
+      "completion_tokens": 64,
+      "prompt_tokens": 8192,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      },
+      "total_tokens": 8256
+     },
+     "error": null
+    }
+   ]
+  },
+  {
+   "short_requests": [
+    {
+     "sent_s": 2.0435,
+     "first_token_s": 0.6084,
+     "error": null,
+     "usage": {
+      "completion_tokens": 16,
+      "prompt_tokens": 64,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      },
+      "total_tokens": 80
+     },
+     "pieces": [
+      [
+       0.6084,
+       "text",
+       "..."
+      ],
+      [
+       0.8509,
+       "text",
+       "\n"
+      ],
+      [
+       1.0926,
+       "text",
+       "1"
+      ],
+      [
+       1.3513,
+       "text",
+       "0"
+      ],
+      [
+       1.5939,
+       "text",
+       "0"
+      ],
+      [
+       1.8469,
+       "text",
+       "0"
+      ],
+      [
+       2.0994,
+       "text",
+       "\n\n"
+      ],
+      [
+       2.3431,
+       "text",
+       "1"
+      ],
+      [
+       2.587,
+       "text",
+       "\n"
+      ],
+      [
+       2.8482,
+       "text",
+       "2"
+      ],
+      [
+       3.0932,
+       "text",
+       "\n"
+      ],
+      [
+       3.3478,
+       "text",
+       "3"
+      ],
+      [
+       3.6027,
+       "text",
+       "\n"
+      ],
+      [
+       3.8492,
+       "text",
+       "4"
+      ],
+      [
+       4.0951,
+       "text",
+       "\n"
+      ],
+      [
+       4.3588,
+       "text",
+       "5"
+      ]
+     ]
+    },
+    {
+     "sent_s": 6.4033,
+     "first_token_s": 0.2474,
+     "error": null,
+     "usage": {
+      "completion_tokens": 16,
+      "prompt_tokens": 64,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      },
+      "total_tokens": 80
+     },
+     "pieces": [
+      [
+       0.2474,
+       "text",
+       "..."
+      ],
+      [
+       0.4949,
+       "text",
+       "\n"
+      ],
+      [
+       0.76,
+       "text",
+       "1"
+      ],
+      [
+       1.0084,
+       "text",
+       "0"
+      ],
+      [
+       1.2564,
+       "text",
+       "0"
+      ],
+      [
+       1.5235,
+       "text",
+       "0"
+      ],
+      [
+       1.7745,
+       "text",
+       "\n\n"
+      ],
+      [
+       2.0258,
+       "text",
+       "1"
+      ],
+      [
+       2.295,
+       "text",
+       "\n"
+      ],
+      [
+       2.5476,
+       "text",
+       "2"
+      ],
+      [
+       2.7981,
+       "text",
+       "\n"
+      ],
+      [
+       3.0658,
+       "text",
+       "3"
+      ],
+      [
+       3.3173,
+       "text",
+       "\n"
+      ],
+      [
+       3.5709,
+       "text",
+       "4"
+      ],
+      [
+       3.8429,
+       "text",
+       "\n"
+      ],
+      [
+       4.0992,
+       "text",
+       "5"
+      ]
+     ]
+    },
+    {
+     "sent_s": 10.5035,
+     "first_token_s": 0.5032,
+     "error": null,
+     "usage": {
+      "completion_tokens": 16,
+      "prompt_tokens": 64,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      },
+      "total_tokens": 80
+     },
+     "pieces": [
+      [
+       0.5032,
+       "text",
+       "..."
+      ],
+      [
+       0.7787,
+       "text",
+       "\n"
+      ],
+      [
+       1.0349,
+       "text",
+       "1"
+      ],
+      [
+       1.3032,
+       "text",
+       "0"
+      ],
+      [
+       1.5702,
+       "text",
+       "0"
+      ],
+      [
+       1.8271,
+       "text",
+       "0"
+      ],
+      [
+       2.0849,
+       "text",
+       "\n\n"
+      ],
+      [
+       2.3603,
+       "text",
+       "Here"
+      ],
+      [
+       2.6198,
+       "text",
+       " is"
+      ],
+      [
+       2.8862,
+       "text",
+       " the"
+      ],
+      [
+       3.1529,
+       "text",
+       " list"
+      ],
+      [
+       3.411,
+       "text",
+       " of"
+      ],
+      [
+       3.6747,
+       "text",
+       " numbers"
+      ],
+      [
+       3.9564,
+       "text",
+       " from"
+      ],
+      [
+       4.2221,
+       "text",
+       " "
+      ],
+      [
+       4.4968,
+       "text",
+       "1"
+      ]
+     ]
+    },
+    {
+     "sent_s": 15.0013,
+     "first_token_s": 0.2655,
+     "error": null,
+     "usage": {
+      "completion_tokens": 16,
+      "prompt_tokens": 64,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      },
+      "total_tokens": 80
+     },
+     "pieces": [
+      [
+       0.2655,
+       "text",
+       "..."
+      ],
+      [
+       0.5292,
+       "text",
+       "\n"
+      ],
+      [
+       0.7894,
+       "text",
+       "1"
+      ],
+      [
+       1.0669,
+       "text",
+       "0"
+      ],
+      [
+       1.3285,
+       "text",
+       "0"
+      ],
+      [
+       1.5996,
+       "text",
+       "0"
+      ],
+      [
+       1.8707,
+       "text",
+       "\n\n"
+      ],
+      [
+       2.1331,
+       "text",
+       "1"
+      ],
+      [
+       2.3996,
+       "text",
+       "\n"
+      ],
+      [
+       2.6836,
+       "text",
+       "2"
+      ],
+      [
+       2.9517,
+       "text",
+       "\n"
+      ],
+      [
+       3.2296,
+       "text",
+       "3"
+      ],
+      [
+       3.5076,
+       "text",
+       "\n"
+      ],
+      [
+       3.7766,
+       "text",
+       "4"
+      ],
+      [
+       4.0463,
+       "text",
+       "\n"
+      ],
+      [
+       4.3329,
+       "text",
+       "5"
+      ]
+     ]
+    },
+    {
+     "sent_s": 19.3353,
+     "first_token_s": 0.2597,
+     "error": null,
+     "usage": {
+      "completion_tokens": 16,
+      "prompt_tokens": 64,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      },
+      "total_tokens": 80
+     },
+     "pieces": [
+      [
+       0.2597,
+       "text",
+       "..."
+      ],
+      [
+       0.538,
+       "text",
+       "\n"
+      ],
+      [
+       0.8179,
+       "text",
+       "1"
+      ],
+      [
+       1.0853,
+       "text",
+       "0"
+      ],
+      [
+       1.3517,
+       "text",
+       "0"
+      ],
+      [
+       1.6411,
+       "text",
+       "0"
+      ],
+      [
+       1.9139,
+       "text",
+       "\n\n"
+      ],
+      [
+       2.1856,
+       "text",
+       "1"
+      ],
+      [
+       2.4767,
+       "text",
+       "\n"
+      ],
+      [
+       2.7514,
+       "text",
+       "2"
+      ],
+      [
+       3.0258,
+       "text",
+       "\n"
+      ],
+      [
+       3.3141,
+       "text",
+       "3"
+      ],
+      [
+       3.5858,
+       "text",
+       "\n"
+      ],
+      [
+       3.8574,
+       "text",
+       "4"
+      ],
+      [
+       4.1474,
+       "text",
+       "\n"
+      ],
+      [
+       4.4201,
+       "text",
+       "5"
+      ]
+     ]
+    },
+    {
+     "sent_s": 23.7564,
+     "first_token_s": 0.5362,
+     "error": null,
+     "usage": {
+      "completion_tokens": 16,
+      "prompt_tokens": 64,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      },
+      "total_tokens": 80
+     },
+     "pieces": [
+      [
+       0.5362,
+       "text",
+       "..."
+      ],
+      [
+       0.8277,
+       "text",
+       "\n"
+      ],
+      [
+       1.1017,
+       "text",
+       "1"
+      ],
+      [
+       1.3977,
+       "text",
+       "0"
+      ],
+      [
+       1.6709,
+       "text",
+       "0"
+      ],
+      [
+       1.956,
+       "text",
+       "0"
+      ],
+      [
+       2.1932,
+       "text",
+       "\n\n"
+      ],
+      [
+       2.2259,
+       "text",
+       "1"
+      ],
+      [
+       2.2423,
+       "text",
+       "\n"
+      ],
+      [
+       2.2587,
+       "text",
+       "2"
+      ],
+      [
+       2.2752,
+       "text",
+       "\n"
+      ],
+      [
+       2.2915,
+       "text",
+       "3"
+      ],
+      [
+       2.3081,
+       "text",
+       "\n"
+      ],
+      [
+       2.3245,
+       "text",
+       "4"
+      ],
+      [
+       2.341,
+       "text",
+       "\n"
+      ],
+      [
+       2.3575,
+       "text",
+       "5"
+      ]
+     ]
+    },
+    {
+     "sent_s": 26.1149,
+     "first_token_s": 0.1186,
+     "error": null,
+     "usage": {
+      "completion_tokens": 16,
+      "prompt_tokens": 64,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      },
+      "total_tokens": 80
+     },
+     "pieces": [
+      [
+       0.1186,
+       "text",
+       "..."
+      ],
+      [
+       0.1506,
+       "text",
+       "\n"
+      ],
+      [
+       0.167,
+       "text",
+       "1"
+      ],
+      [
+       0.1835,
+       "text",
+       "0"
+      ],
+      [
+       0.2,
+       "text",
+       "0"
+      ],
+      [
+       0.2165,
+       "text",
+       "0"
+      ],
+      [
+       0.2329,
+       "text",
+       "\n\n"
+      ],
+      [
+       0.2494,
+       "text",
+       "1"
+      ],
+      [
+       0.2658,
+       "text",
+       "\n"
+      ],
+      [
+       0.2823,
+       "text",
+       "2"
+      ],
+      [
+       0.2987,
+       "text",
+       "\n"
+      ],
+      [
+       0.3152,
+       "text",
+       "3"
+      ],
+      [
+       0.3317,
+       "text",
+       "\n"
+      ],
+      [
+       0.3481,
+       "text",
+       "4"
+      ],
+      [
+       0.3646,
+       "text",
+       "\n"
+      ],
+      [
+       0.3811,
+       "text",
+       "5"
+      ]
+     ]
+    },
+    {
+     "sent_s": 28.1249,
+     "first_token_s": 0.4136,
+     "error": null,
+     "usage": {
+      "completion_tokens": 16,
+      "prompt_tokens": 64,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      },
+      "total_tokens": 80
+     },
+     "pieces": [
+      [
+       0.4136,
+       "text",
+       "4"
+      ],
+      [
+       0.773,
+       "text",
+       "\n"
+      ],
+      [
+       1.1208,
+       "text",
+       "5"
+      ],
+      [
+       1.4799,
+       "text",
+       "\n"
+      ],
+      [
+       1.8324,
+       "text",
+       "6"
+      ],
+      [
+       2.1953,
+       "text",
+       "\n"
+      ],
+      [
+       2.4395,
+       "text",
+       "7"
+      ],
+      [
+       2.6934,
+       "text",
+       "\n"
+      ],
+      [
+       2.9467,
+       "text",
+       "8"
+      ],
+      [
+       3.1917,
+       "text",
+       "\n"
+      ],
+      [
+       3.4362,
+       "text",
+       "9"
+      ],
+      [
+       3.699,
+       "text",
+       "\n"
+      ],
+      [
+       3.9445,
+       "text",
+       "1"
+      ],
+      [
+       4.2005,
+       "text",
+       "0"
+      ],
+      [
+       4.4564,
+       "text",
+       "\n"
+      ],
+      [
+       4.7037,
+       "text",
+       "1"
+      ]
+     ]
+    },
+    {
+     "sent_s": 32.8297,
+     "first_token_s": 0.512,
+     "error": null,
+     "usage": {
+      "completion_tokens": 16,
+      "prompt_tokens": 64,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      },
+      "total_tokens": 80
+     },
+     "pieces": [
+      [
+       0.512,
+       "text",
+       "..."
+      ],
+      [
+       0.7614,
+       "text",
+       "\n"
+      ],
+      [
+       1.0097,
+       "text",
+       "1"
+      ],
+      [
+       1.2757,
+       "text",
+       "0"
+      ],
+      [
+       1.5255,
+       "text",
+       "0"
+      ],
+      [
+       1.7742,
+       "text",
+       "0"
+      ],
+      [
+       2.0433,
+       "text",
+       "\n\n"
+      ],
+      [
+       2.2953,
+       "text",
+       "1"
+      ],
+      [
+       2.6037,
+       "text",
+       "\n"
+      ],
+      [
+       2.8732,
+       "text",
+       "2"
+      ],
+      [
+       3.1264,
+       "text",
+       "\n"
+      ],
+      [
+       3.3769,
+       "text",
+       "3"
+      ],
+      [
+       3.6448,
+       "text",
+       "\n"
+      ],
+      [
+       3.8965,
+       "text",
+       "4"
+      ],
+      [
+       4.15,
+       "text",
+       "\n"
+      ],
+      [
+       4.4217,
+       "text",
+       "5"
+      ]
+     ]
+    },
+    {
+     "sent_s": 37.2524,
+     "first_token_s": 0.251,
+     "error": null,
+     "usage": {
+      "completion_tokens": 16,
+      "prompt_tokens": 64,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      },
+      "total_tokens": 80
+     },
+     "pieces": [
+      [
+       0.251,
+       "text",
+       "4"
+      ],
+      [
+       0.5067,
+       "text",
+       "\n"
+      ],
+      [
+       0.7623,
+       "text",
+       "5"
+      ],
+      [
+       1.0374,
+       "text",
+       "\n"
+      ],
+      [
+       1.2964,
+       "text",
+       "6"
+      ],
+      [
+       1.5663,
+       "text",
+       "\n"
+      ],
+      [
+       1.8333,
+       "text",
+       "7"
+      ],
+      [
+       2.0903,
+       "text",
+       "\n"
+      ],
+      [
+       2.3482,
+       "text",
+       "8"
+      ],
+      [
+       2.6238,
+       "text",
+       "\n"
+      ],
+      [
+       2.8826,
+       "text",
+       "9"
+      ],
+      [
+       3.1487,
+       "text",
+       "\n"
+      ],
+      [
+       3.4152,
+       "text",
+       "1"
+      ],
+      [
+       3.6728,
+       "text",
+       "0"
+      ],
+      [
+       3.9369,
+       "text",
+       "\n"
+      ],
+      [
+       4.2185,
+       "text",
+       "1"
+      ]
+     ]
+    }
+   ],
+   "long_requests": [
+    {
+     "sent_s": 0.0005,
+     "first_token_s": 24.9256,
+     "last_token_s": 26.7653,
+     "usage": {
+      "completion_tokens": 64,
+      "prompt_tokens": 8192,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      },
+      "total_tokens": 8256
+     },
+     "error": null
+    },
+    {
+     "sent_s": 0.0226,
+     "first_token_s": 25.2757,
+     "last_token_s": 26.6033,
+     "usage": {
+      "completion_tokens": 64,
+      "prompt_tokens": 8192,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      },
+      "total_tokens": 8256
+     },
+     "error": null
+    },
+    {
+     "sent_s": 0.0228,
+     "first_token_s": 25.3034,
+     "last_token_s": 26.3936,
+     "usage": {
+      "completion_tokens": 64,
+      "prompt_tokens": 8192,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      },
+      "total_tokens": 8256
+     },
+     "error": null
+    },
+    {
+     "sent_s": 26.9948,
+     "first_token_s": 24.1795,
+     "last_token_s": 26.1709,
+     "usage": {
+      "completion_tokens": 64,
+      "prompt_tokens": 8192,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      },
+      "total_tokens": 8256
+     },
+     "error": null
+    },
+    {
+     "sent_s": 27.0488,
+     "first_token_s": 24.8028,
+     "last_token_s": 26.0066,
+     "usage": {
+      "completion_tokens": 64,
+      "prompt_tokens": 8192,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      },
+      "total_tokens": 8256
+     },
+     "error": null
+    },
+    {
+     "sent_s": 27.0569,
+     "first_token_s": 24.8655,
+     "last_token_s": 25.8058,
+     "usage": {
+      "completion_tokens": 64,
+      "prompt_tokens": 8192,
+      "prompt_tokens_details": {
+       "cached_tokens": 0
+      },
+      "total_tokens": 8256
+     },
+     "error": null
+    }
+   ]
+  }
+ ]
+}

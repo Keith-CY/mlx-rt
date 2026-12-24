@@ -23,21 +23,13 @@ server over mlx-swift-lm, on the same files of `mlx-community/Qwen3.5-9B-4bit`:
 | One stream (M3 Ultra 256 GB) | **117 to 118 tok/s** | 96 to 97 | 114 |
 | What is shipped | **one executable, 12.7 MB** | a Python environment, 499 MB | 34 MB |
 
-![Two terminals side by side, each serving Qwen3.5-9B-4bit to three clients that send 8192-token prompts; one short request is sent to both at the same moment. On the left, mlx-rt's server shows the first token after 0.50 s and the whole answer within five seconds. On the right, mlx-lm's server is still waiting; a clock marked as fast-forward, 8 times faster, runs until its first token arrives after 18.03 s.](docs/media/short-request.gif)
-
-<sub>The first row, replayed from recorded arrival times; the wait for mlx-lm's first token is
-fast-forwarded (×8, marked in the frames). Apple M3 Ultra 256 GB, `mlx-community/Qwen3.5-9B-4bit`,
-mlx-rt 4869fbc and mlx-lm 0.32.2 (mlx 0.32.5). Each side is the first short request of a run,
-sent 2 s after the three clients start, from the median of three runs (0.37, 0.50 and 0.58 s;
-17.98, 18.03 and 20.87 s). A short request that reaches mlx-lm's server between two rounds of long
-prompts gets its first token after about 0.5 s; the one shown arrives during a round.
-[How it was made](tools/readme-media/README.md).</sub>
+![One short request is sent to mlx-rt's server and to mlx-lm's while three clients send each of them 8192-token prompts, Qwen3.5-9B-4bit on two machines. On the Apple M6 32 GB the first token comes after 0.58 s from mlx-rt and after 26.66 s from mlx-lm; on the M3 Ultra 256 GB after 0.39 s and 18.13 s. The clock runs 8 times faster through the waits for mlx-lm.](docs/media/short-request.gif)
 
 - **One file, no Python.** The executable links only system libraries, with MLX's shaders inside
   it, and gives its first token 0.3 s after it is launched in five of six starts (0.84 s in the
   sixth).
 - **The answers are checked.** Under [SiliconBench](https://github.com/WindChimeRan/SiliconBench)'s
-  script, unmodified (not a submission to that benchmark), all 200 prompts are token for token what
+  script, unmodified, all 200 prompts are token for token what
   mlx-lm's server reads, and greedy answers part from mlx-lm's only where its own scores of the two
   tokens are a near tie ([the comparison](docs/bench-siliconbench.md#answers)).
 - **Every line is published, the missed ones too**: versions, commands and all results are in
@@ -46,6 +38,11 @@ prompts gets its first token after about 0.5 s; the one shown arrives during a r
   level with mlx-lm at 178 tok/s; the first token of a resumed conversation comes after 135 to
   137 ms there against mlx-lm's 126; and on SiliconBench's long agent prompts, 16 at once, the
   first token comes after 50.6 s on average against mlx-lm's 21.9 s.
+
+**Qwen4.** One stream of `mlx-community/Qwen4-35B-A3B-oQ3e-mtp` from the same server: 57 tokens
+a second on the M6 32 GB, 114 on the M3 Ultra 256 GB.
+
+![A question about lightning and thunder is answered by Qwen4-35B-A3B-oQ3e-mtp on mlx-rt-serve, the text appearing as it was streamed on two machines: on the Apple M6 32 GB 183 tokens in 3.22 s, 57 tokens a second; on the M3 Ultra 256 GB 164 tokens in 1.44 s, 114 tokens a second.](docs/media/qwen4.gif)
 
 ## Quick start
 
@@ -69,12 +66,7 @@ curl -N http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/
 }'
 ```
 
-![A terminal starts mlx-rt-serve with a model directory; after half a second it prints that Qwen3.5-9B-4bit is served on http://127.0.0.1:8080. A second terminal sends a chat completion request with curl and "stream": true, and the answer to "Why is the sky blue?" appears piece by piece: the first token after 0.07 s, 64 tokens in 0.61 s.](docs/media/quickstart.gif)
-
-<sub>Replayed from recorded arrival times: Apple M3 Ultra 256 GB, `mlx-community/Qwen3.5-9B-4bit`,
-mlx-rt 4869fbc, the median of five starts. The commands are typed at a fixed pace; the client
-pane shows the text of the stream's chunks.
-[How it was made](tools/readme-media/README.md).</sub>
+![The quick start's two commands are typed: mlx-rt-serve with a model directory, then the chat completion request with curl and "stream": true. Below them the answer to "Why is the sky blue?" appears piece by piece on two machines: on the Apple M6 32 GB the server listens after 0.40 s, the first token comes after 0.09 s and 64 tokens take 2.18 s; on the M3 Ultra 256 GB it listens after 0.44 s, the first token comes after 0.07 s and 64 tokens take 0.60 s.](docs/media/quickstart.gif)
 
 The executable is `target/release/mlx-rt-serve`. Its options (memory budget, prefix cache on
 disk, adapters, speculative decoding, `response_format`) and what it does not do are at the top of
