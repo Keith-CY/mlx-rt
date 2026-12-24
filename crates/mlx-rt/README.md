@@ -29,8 +29,10 @@ minutes; while CMake configures MLX it downloads metal-cpp, nlohmann/json and fm
 feature the core comes prebuilt from a GitHub release instead, and neither the Metal toolchain nor CMake
 is needed.
 
-The features, the prebuilt core, Core ML and Core AI are described in the
-[repository's README](https://github.com/Keith-CY/mlx-rt#readme); the API in the
+The features and the prebuilt core are described in the repository's
+[docs/build.md](https://github.com/Keith-CY/mlx-rt/blob/main/docs/build.md), Core ML and Core AI in
+[docs/neural-engine.md](https://github.com/Keith-CY/mlx-rt/blob/main/docs/neural-engine.md), and what
+the library measures in its [README](https://github.com/Keith-CY/mlx-rt#readme); the API in the
 [documentation](https://docs.rs/mlx-rt).
 
 ## License
