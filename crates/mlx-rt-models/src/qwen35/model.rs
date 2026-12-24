@@ -790,9 +790,11 @@ impl GatedDelta {
                     Some(earlier) => concatenate(&[&earlier.astype(dtype)?, qkv], 1)?,
                     None => concatenate(&[&Array::zeros(&[batch, keep, channels], dtype)?, qkv], 1)?,
                 };
-                if self.span_conv && length >= keep {
+                if self.span_conv {
                     // one kernel over the kept inputs and the new ones where they are: the
-                    // concatenation above is built only if a state inside the call is cut from it
+                    // concatenation above is built only if a state inside the call is cut from
+                    // it, or if the call is shorter than what is kept (a step with one or two
+                    // proposed tokens), whose last inputs are partly those kept before
                     let zeros;
                     let before = match earlier {
                         Some(earlier) => earlier,
@@ -802,7 +804,11 @@ impl GatedDelta {
                         }
                     };
                     let parts = conv_span_parts(before, qkv, &self.conv, keys_width)?;
-                    let last = qkv.slice_axis(1, length - keep, length, 1)?.contiguous()?.astype(kept_type)?;
+                    let last = match length >= keep {
+                        true => qkv.slice_axis(1, length - keep, length, 1)?,
+                        false => conv_input.slice_axis(1, length, keep + length, 1)?,
+                    };
+                    let last = last.contiguous()?.astype(kept_type)?;
                     (parts, last, Some(conv_input))
                 } else {
                     // a copy, so the cache does not keep the whole prompt's projection alive
