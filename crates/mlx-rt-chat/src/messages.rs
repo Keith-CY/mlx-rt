@@ -80,4 +80,66 @@ impl Text {
         }
         Ok((self.chat_tokens(&messages, request.get("tools"), request.get("chat_template_kwargs"))?, urls))
     }
+
+    /// Where the prompt of a chat request parts from the prompts of the conversation's other
+    /// requests, as positions of `prompt` (what [`Text::request_prompt`] gave for `request`): what
+    /// an engine names as the `snapshots` of a request to mlx-rt's batcher, so that a later
+    /// request resumes there, and so that every request of a conversation is read in the same
+    /// pieces as far as it goes (the batcher's `exact_resume`).
+    ///
+    /// They are the end of a leading system message (what conversations with the same
+    /// instructions share), the start of every assistant message (where the request that was
+    /// answered by it ended), and where the answer to this request starts once it is a message
+    /// of the next one. Each is found from the messages before it alone, so that two requests
+    /// name the same positions as far as their messages agree: the request is rendered with
+    /// those messages and one other message after them, and the position is the length of what
+    /// that prompt and `prompt` share. Before the start of an assistant message the position one
+    /// before it is named too: the request that the message answered ended there, and a batcher
+    /// keeps a snapshot in the block of a prompt's last token.
+    ///
+    /// Empty for a request with images (their tokens are placed after the prompt is rendered)
+    /// and where a rendering fails.
+    pub fn turn_points(&self, request: &Json, prompt: &[u32]) -> Vec<u32> {
+        let Some(Json::Array(messages)) = request.get("messages") else { return Vec::new() };
+        let role = |message: &Json| message.get("role").and_then(Json::as_str).map(str::to_string);
+        // how many messages are kept, and the role of the message put after them
+        let mut cuts: Vec<(usize, &str)> = Vec::new();
+        if messages.len() > 1 && messages.first().and_then(role).as_deref() == Some("system") {
+            cuts.push((1, "user"));
+        }
+        cuts.extend(
+            (1..messages.len())
+                .filter(|&i| role(&messages[i]).as_deref() == Some("assistant"))
+                .map(|i| (i, "assistant")),
+        );
+        cuts.push((messages.len(), "assistant"));
+        let mut points = Vec::new();
+        for (keep, role) in cuts {
+            let mut kept: Vec<Json> = messages[..keep].to_vec();
+            kept.push(Json::Object(vec![
+                ("role".to_string(), Json::String(role.to_string())),
+                ("content".to_string(), Json::String("\u{1}".to_string())),
+            ]));
+            let mut cut = request.clone();
+            match cut.get_mut("messages") {
+                Some(list) => *list = Json::Array(kept),
+                None => return Vec::new(),
+            }
+            let Ok((tokens, urls)) = self.request_prompt(&cut) else { return Vec::new() };
+            if !urls.is_empty() {
+                return Vec::new();
+            }
+            let same = tokens.iter().zip(prompt).take_while(|(a, b)| a == b).count();
+            if same == 0 || same >= prompt.len() {
+                continue;
+            }
+            if role == "assistant" && same > 1 {
+                points.push(same as u32 - 1);
+            }
+            points.push(same as u32);
+        }
+        points.sort_unstable();
+        points.dedup();
+        points
+    }
 }

@@ -5,7 +5,8 @@
 //! mlx-rt-serve --model <directory> [--host 127.0.0.1] [--port 8080] [--name <model id>]
 //!              [--api-key <key>] [--max-sequences 16] [--block-size 32]
 //!              [--memory-budget <GiB>] [--prefix-cache <GiB>] [--mlx-cache steps]
-//!              [--step-reserve off] [--exact-resume off] [--image-cache 0.125]
+//!              [--step-reserve off] [--exact-resume off] [--turn-points on|off]
+//!              [--point-spacing 0] [--image-cache 0.125]
 //!              [--snapshot-every 16] [--snapshot-cache <GiB>] [--step-ms 300]
 //!              [--step-tokens <n>] [--alone-step-ms 1000] [--alone-step-tokens <n>]
 //!              [--prompt-share even] [--together-ms 20] [--kv-bits 8|4]
@@ -38,7 +39,8 @@
 //! memory pressure; `off` sets none. Of it, at most `--prefix-cache` GiB (by default a 32nd of
 //! the budget) is kept for later requests: blocks of finished requests and snapshots of the
 //! state, the least recently used given back first; `off` keeps them until the budget needs
-//! them. `--snapshot-every` is the batcher's [`BatcherOptions::snapshot_every`]: the blocks
+//! them, and `0` keeps nothing: every request reads its prompt from its start.
+//! `--snapshot-every` is the batcher's [`BatcherOptions::snapshot_every`]: the blocks
 //! between two snapshots of the state inside a prompt, `off` for snapshots at prompt ends only.
 //! `--snapshot-cache` bounds the snapshots alone, those of running requests' prompts included
 //! ([`BatcherOptions::snapshot_limit`]; a snapshot of Qwen3.5-9B is 50 MiB, and under one, `0`
@@ -60,6 +62,15 @@
 //! from a snapshot of an earlier request, so that an answer is the same with a prefix in the
 //! cache as without ([`BatcherOptions::exact_resume`]); `--step-tokens` and `--alone-step-tokens`
 //! of one number keep the pieces the same between requests. Off by default.
+//! `--turn-points on` (the default with `--exact-resume on`, off otherwise) names for every chat
+//! request without images the positions where the requests of its conversation part
+//! ([`Text::turn_points`]: the end of a leading system message, the start of each assistant
+//! message, where the answer starts) as the positions of its prompt where the batcher keeps a
+//! snapshot of the state ([`Generate::snapshots`]): the next request of the conversation resumes
+//! where this one ended, and one with the same instructions where they end.
+//! `--point-spacing <blocks>` passes over the points that lie closer than that to the end of the
+//! piece before them ([`BatcherOptions::point_spacing`]): fewer passes over a prompt with many
+//! turns, and at most that many blocks read again by the request that would have resumed there.
 //! When the budget asks
 //! for cached memory, the batcher's cached prefixes go before the embeddings of images
 //! ([`BatcherOptions::reclaim_order`], [`MediaCache::with_order`]).
@@ -288,6 +299,11 @@ struct Options {
     step_reserve: Option<usize>,
     /// A prompt read in the same pieces whenever it is read
     exact_resume: bool,
+    /// Whether a chat request names the positions where its conversation's requests part;
+    /// `None` for as `exact_resume`
+    turn_points: Option<bool>,
+    /// Blocks a snapshot point lies after the piece before it at the least, or it is passed over
+    point_spacing: i32,
     /// Blocks between snapshots of the state inside a prompt; `None` for prompt ends only
     snapshot_every: Option<i32>,
     /// Bytes of snapshots of the state; `None` for no limit of their own
@@ -376,6 +392,8 @@ fn options() -> Result<Options, Failure> {
         fit_steps: true,
         step_reserve: None,
         exact_resume: false,
+        turn_points: None,
+        point_spacing: 0,
         snapshot_every: BatcherOptions::default().snapshot_every,
         snapshot_cache: None,
         step: ChunkSize::default(),
@@ -437,7 +455,12 @@ fn options() -> Result<Options, Failure> {
             "--max-sequences" => parsed.max_sequences = value()?.parse()?,
             "--block-size" => parsed.block_size = value()?.parse()?,
             "--memory-budget" => budget = Some(gib(&flag, &value()?)?),
-            "--prefix-cache" => prefix = Some(gib(&flag, &value()?)?),
+            "--prefix-cache" => {
+                prefix = Some(match value()?.as_str() {
+                    "0" => Some(0),
+                    given => gib(&flag, given)?,
+                })
+            }
             "--image-cache" => parsed.image_cache = gib(&flag, &value()?)?,
             "--mlx-cache" => match value()?.as_str() {
                 // a 32nd of the budget until a step has been measured
@@ -465,6 +488,14 @@ fn options() -> Result<Options, Failure> {
                     "on" => true,
                     "off" => false,
                     _ => return Err("--exact-resume is on or off".into()),
+                }
+            }
+            "--point-spacing" => parsed.point_spacing = value()?.parse()?,
+            "--turn-points" => {
+                parsed.turn_points = match value()?.as_str() {
+                    "on" => Some(true),
+                    "off" => Some(false),
+                    _ => return Err("--turn-points is on or off".into()),
                 }
             }
             "--snapshot-cache" => {
@@ -651,6 +682,8 @@ struct Vision {
 }
 
 struct State {
+    /// Whether chat requests name their turn points to the batcher (`--turn-points`)
+    turn_points: bool,
     /// The tables a model reads by row, for their row caches' use
     tables: qwen4::TableUse,
     batcher: BatchHandle,
@@ -803,6 +836,7 @@ fn run() -> Result<(), Failure> {
             fit_steps: options.fit_steps,
             step_reserve: options.step_reserve,
             exact_resume: options.exact_resume,
+            point_spacing: options.point_spacing,
             together: options.together,
             disk: disk.clone(),
             speculation,
@@ -822,6 +856,7 @@ fn run() -> Result<(), Failure> {
         tables,
         batcher,
         block_size: options.block_size,
+        turn_points: options.turn_points.unwrap_or(options.exact_resume),
         text,
         name,
         api_key: options.api_key.clone(),
@@ -988,6 +1023,10 @@ fn handle(state: &State, mut request: Request) {
             // what the budget was counted for the steps, and what was given back for it
             counters["step_reserved_bytes"] = json!(stats.step_reserved);
             counters["step_reserve_short_bytes"] = json!(stats.step_reserve_short);
+            // the steps that read prompts, their tokens and their time
+            counters["prompt_steps"] = json!(stats.prompt_steps);
+            counters["prompt_tokens"] = json!(stats.prompt_tokens);
+            counters["prompt_micros"] = json!(stats.prompt_micros);
             counters["reclaimed_blocks"] = json!(stats.reclaimed_blocks);
             counters["reclaimed_snapshots"] = json!(stats.reclaimed_snapshots);
             counters["reclaimed_bytes"] = json!(stats.reclaimed_bytes);
@@ -1088,6 +1127,8 @@ struct Job {
     /// The usage on a chunk of its own, after the one with the finish reason
     usage_chunk: bool,
     prompt: Vec<u32>,
+    /// Positions of the prompt at which the batcher keeps a snapshot ([`Text::turn_points`])
+    points: Vec<u32>,
     max_tokens: u32,
     stops: Vec<String>,
     sampling: Sampling,
@@ -1142,6 +1183,7 @@ fn expand_images(
 fn prepare(state: &State, body: &Value, text: &str, chat: bool) -> Result<Job, Failure> {
     let mut images = Vec::new();
     let mut tools = None;
+    let mut points = Vec::new();
     let prompt = if chat {
         let request = Json::parse(text)?;
         if state.text.is_qwen4() {
@@ -1149,6 +1191,9 @@ fn prepare(state: &State, body: &Value, text: &str, chat: bool) -> Result<Job, F
         }
         let (prompt, urls) = state.text.request_prompt(&request)?;
         if urls.is_empty() {
+            if state.turn_points {
+                points = state.text.turn_points(&request, &prompt);
+            }
             prompt
         } else {
             let vision = state.vision.as_ref().ok_or("the model reads no images")?;
@@ -1236,6 +1281,7 @@ fn prepare(state: &State, body: &Value, text: &str, chat: bool) -> Result<Job, F
         stream: body.get("stream").and_then(Value::as_bool).unwrap_or(false),
         usage_chunk: body.pointer("/stream_options/include_usage").and_then(Value::as_bool).unwrap_or(false),
         prompt,
+        points,
         max_tokens: max_tokens as u32,
         stops,
         sampling,
@@ -1370,6 +1416,7 @@ fn generate(state: &State, request: Request, mut job: Job) {
     submit.priority = Priority::Normal;
     submit.speculate = job.num_draft_tokens;
     submit.adapter = job.adapter.clone();
+    submit.snapshots = std::mem::take(&mut job.points);
     for (start, image) in std::mem::take(&mut job.images) {
         match media(state, start, image) {
             Ok(media) => submit.media.push(media),

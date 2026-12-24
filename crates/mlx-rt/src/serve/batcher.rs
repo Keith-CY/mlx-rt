@@ -24,7 +24,7 @@ use super::adapt::{choose, Candidate, Costs, Record};
 use super::budget::{bounded, Account, Grant, Level, MemoryBudget, Reclaim};
 use super::cache::{Batch, BatchSequence, CacheView, LayerCache, PagedCache, Placement};
 use super::disk::{Bytes, DiskTier, Lease, Lent, LentWatch, Part, Reply, Restored, Tensor};
-use super::name::{BlockName, NameKeys};
+use super::name::{siphash128, BlockName, NameKeys};
 use super::sample::{one, sample, Row, Sampling};
 use super::speculate::{Ask, Speculation};
 
@@ -464,7 +464,9 @@ pub struct BatcherOptions {
     /// too far ahead of the others to be read at their pace ([`BatcherOptions::together`]).
     pub alone: Option<ChunkSize>,
     /// Blocks made at the start; when they are all held the pools grow by a quarter (at least
-    /// what the step needs), up to `max_blocks`, and shrink back when the batcher is idle
+    /// what the step needs), up to `max_blocks`, and shrink back when the batcher is idle.
+    /// With a [`BatcherOptions::cache_limit`] they also grow when the only blocks left are
+    /// cached ones that the limit has room to keep.
     pub blocks: u32,
     pub max_blocks: u32,
     /// For models with per-sequence state (hybrid models): a snapshot of the state is kept every
@@ -496,11 +498,13 @@ pub struct BatcherOptions {
     /// generated are not kept for later requests, so the next turn of a conversation reads the
     /// answer before it as a prompt.
     ///
-    /// It holds between requests whose points agree where their prompts do: an engine names the
-    /// same points for the same start of a prompt (the end of the system prompt, the ends of the
-    /// earlier turns). And it holds with a step ([`BatcherOptions::step`]) of at least the tokens
-    /// between two points, or a fixed one. Not promised: that a prompt read in a step with
-    /// others gives the bits it gives alone.
+    /// A later request finds what an earlier one read as far as their points agree where their
+    /// prompts do: an engine names the same points for the same start of a prompt (the end of
+    /// the system prompt, the ends of the earlier turns). And it holds with a step
+    /// ([`BatcherOptions::step`]) of at least the tokens between two points, or a fixed one:
+    /// where a step sized by time cuts a piece, the piece is found again only by a request read
+    /// in steps of that size. Not promised: that a prompt read in a step with others gives the
+    /// bits it gives alone.
     ///
     /// Under a budget with the steps' memory counted ([`BatcherOptions::step_reserve`]), a piece
     /// is never cut to the room there is: where a piece starts and ends depends on the prompt,
@@ -515,8 +519,25 @@ pub struct BatcherOptions {
     /// under a lower one. To read long prompts under a low limit, give the batcher a smaller
     /// fixed step: every prompt is then read in the smaller pieces, whatever the memory.
     ///
-    /// The cost is the passes, one per point, and the answers read again. Off by default.
+    /// The names of a prompt's blocks tell the pieces they were read in as well as their
+    /// tokens, so a block is found again only by a request that would read the same tokens in
+    /// the same pieces from its start: where two requests' points differ, the later one finds
+    /// the blocks up to the last piece they have in common and reads the rest again, and never
+    /// resumes after blocks that were read in other pieces than its own.
+    ///
+    /// The cost is the passes, one per point ([`BatcherOptions::point_spacing`] leaves points
+    /// out), and the answers read again. Off by default.
     pub exact_resume: bool,
+    /// With [`BatcherOptions::exact_resume`]: a snapshot point less than this many blocks after
+    /// the end of the piece before it is passed over, unless it is one of the regular ones
+    /// ([`BatcherOptions::snapshot_every`]): no piece ends there and no snapshot is kept, in
+    /// any request that has the point after the same pieces. So where points lie close together
+    /// (the end of a short turn after the end of the one before, the last full block of a
+    /// prompt just after a point the request named), one pass reads what two read, and a
+    /// request that would have resumed at a point passed over resumes at the end of the piece
+    /// before it and reads at most that many blocks again. It pays as far as a pass costs more
+    /// than reading those blocks again does. 0 (the default): a piece ends at every point.
+    pub point_spacing: i32,
     /// One sequence a step, in turn, instead of all of them in one batch: each forward pass has
     /// the one row it has when the sequence runs alone, so a sequence gets the bits it gets alone
     /// whoever runs with it (rows computed together round differently in the last bits, and a
@@ -576,6 +597,11 @@ pub struct BatcherOptions {
     /// snapshot that fits. What this costs: the first request that leaves a prompt at a snapshot
     /// given up this way, nothing having resumed there before, resumes at an earlier snapshot or
     /// reads the prompt from its start.
+    ///
+    /// Up to the limit the cached blocks are kept: when a request needs blocks and none is free,
+    /// the pools grow (as far as [`BatcherOptions::max_blocks`] and the budget allow without
+    /// anyone giving memory back) in place of the request taking the least recently used cached
+    /// blocks, so what is kept does not depend on the size the pools happen to have.
     ///
     /// `None` (the default): kept until the blocks are
     /// needed or the budget asks for them back. With a budget, what is kept is also given back
@@ -747,6 +773,7 @@ impl Default for BatcherOptions {
             together: Duration::from_millis(20),
             hook: None,
             exact_resume: false,
+            point_spacing: 0,
             in_turn: false,
             budget: None,
             reclaim_order: 0,
@@ -1217,6 +1244,12 @@ pub struct BatchStats {
     pub spilled_snapshots: u64,
     pub unspilled: u64,
     pub restored_blocks: u64,
+    /// The steps that read a piece of a prompt (one forward pass each), the prompt tokens they
+    /// read, and the time they took, in microseconds: with [`BatchStats::cached_tokens`], what
+    /// reading the requests' prompts cost and how much of them was found in the cache
+    pub prompt_steps: u64,
+    pub prompt_tokens: u64,
+    pub prompt_micros: u64,
     pub spilling_bytes: usize,
     /// With a disk tier: the time the batcher's worker has spent sending blocks and snapshots to
     /// it (gathering the blocks out of the pools; the files are written on the tier's thread), in
@@ -1471,6 +1504,10 @@ struct Sequence {
     table: Vec<u32>,
     /// The names of its first blocks, as far as they are full
     names: Vec<BlockName>,
+    /// Where the pieces its prompt was read in end, in order, as far as it is read (the pieces
+    /// of the blocks it found in the cache, then its own): what its blocks' names tell beside
+    /// their tokens ([`Engine::pieced`])
+    cuts: Vec<usize>,
     /// Positions in the cache
     cached: usize,
     slot: Option<u32>,
@@ -1575,6 +1612,7 @@ impl Sequence {
             slot: None,
             fresh: false,
             admitted: false,
+            cuts: Vec::new(),
             snapshot_at: None,
             keep_at: Vec::new(),
             read: false,
@@ -1612,8 +1650,13 @@ impl Sequence {
     /// For a sequence that scores, where the piece it reads next must end at the latest: the
     /// end of the prompt, while other sequences are to start from the state there.
     fn fork_at(&self) -> Option<usize> {
+        self.fork_after(self.cached)
+    }
+
+    /// [`Sequence::fork_at`] for a piece that starts at position `at`.
+    fn fork_after(&self, at: usize) -> Option<usize> {
         let score = self.score.as_ref()?;
-        (!score.branches.is_empty() && self.cached < score.prompt).then_some(score.prompt)
+        (!score.branches.is_empty() && at < score.prompt).then_some(score.prompt)
     }
 
     /// How many of the last tokens of a piece of positions `range` have a row of logits to
@@ -1695,6 +1738,8 @@ struct Engine {
     keeps_inside: bool,
     /// [`BatcherOptions::exact_resume`]
     exact_resume: bool,
+    /// [`BatcherOptions::point_spacing`], in positions
+    point_spacing: usize,
     /// [`BatcherOptions::in_turn`]
     in_turn: bool,
     /// With `in_turn`, the sequence the last step was for
@@ -1822,6 +1867,10 @@ impl Clock {
         }
     }
 }
+
+/// The key of the hash that adds the pieces a block was read in to its name
+/// ([`Engine::name_after`]): a constant, as the key of the names themselves is.
+const PIECES_KEY: [u64; 2] = [0x6d6c_782d_7274_2d70, 0x6965_6365_732d_6f66];
 
 /// The fewest prompt tokens a step is cut to for the budget ([`BatcherOptions::fit_steps`]).
 const LEAST_STEP: usize = 16;
@@ -2497,6 +2546,7 @@ impl Engine {
             has_state,
             keeps_inside: model.keeps_state_inside(),
             exact_resume: options.exact_resume,
+            point_spacing: options.point_spacing.max(0) as usize * options.block_size.max(1) as usize,
             in_turn: options.in_turn,
             turn: 0,
             settles: model.settles_state(),
@@ -2788,6 +2838,11 @@ impl Engine {
             Ok((tokens, kept)) => self.finish_step(&pieces, &tokens, kept)?,
             Err(error) if error.is_cancelled() => return Err(error),
             Err(error) => self.fail_running(&error),
+        }
+        if self.prompt_tokens > 0 {
+            self.stats.prompt_steps += 1;
+            self.stats.prompt_tokens += self.prompt_tokens as u64;
+            self.stats.prompt_micros += start.elapsed().as_micros() as u64;
         }
         // a step that made proposals and checked none is no plain step
         let rows = rows.filter(|_| !std::mem::take(&mut self.proposed_only));
@@ -3130,6 +3185,7 @@ impl Engine {
             self.free_slots.push(slot);
         }
         sequence.names.clear();
+        sequence.cuts.clear();
         sequence.cached = 0;
         sequence.proposal.clear();
         sequence.own = 0;
@@ -3734,12 +3790,13 @@ impl Engine {
     /// the last snapshot in it.
     fn find_prefix(&mut self, sequence: &mut Sequence) {
         let size = self.block_size as usize;
-        let mut names = self.chain(sequence);
+        let cuts = self.planned_cuts(sequence);
+        let mut names = self.chain(sequence, &cuts);
         let found = names.iter().take_while(|name| self.cache.contains(name)).count();
         names.truncate(found);
         if self.has_state {
             // the longest chain that ends at a snapshot
-            let usable = self.held_prefix(sequence, &names);
+            let usable = self.held_prefix(&cuts, &names);
             names.truncate(usable);
         }
         if names.is_empty() {
@@ -3775,61 +3832,118 @@ impl Engine {
         }
         sequence.cached = names.len() * size;
         sequence.names = names;
+        // the pieces of what it found: those it would have read it in
+        sequence.cuts = cuts;
+        sequence.cuts.retain(|&end| end <= sequence.cached);
     }
 
     /// The names of the full blocks a prefix hit may take: up to the last token, and not ending
-    /// inside a media span (it would split the span).
-    fn chain(&self, sequence: &Sequence) -> Vec<BlockName> {
+    /// inside a media span (it would split the span). `cuts` is where the pieces end that the
+    /// sequence's prompt is read in from its start ([`Engine::planned_cuts`]).
+    fn chain(&self, sequence: &Sequence, cuts: &[usize]) -> Vec<BlockName> {
         let size = self.block_size as usize;
         let most = (sequence.prompt_end() - 1) / size;
         let mut names = Vec::new();
         let mut parent = None;
         for i in 0..most {
-            let range = i * size..(i + 1) * size;
-            if sequence.media_end(range.end).is_some() {
+            if sequence.media_end((i + 1) * size).is_some() {
                 break;
             }
-            let media = sequence.media_in(range.clone());
-            let adapter = sequence.adapter.as_ref().map(AdapterRef::key);
-            let keys = NameKeys { fingerprint: self.fingerprint, salt: sequence.salt, media: &media, adapter };
-            let name = BlockName::new(parent, &sequence.tokens[range], &keys);
+            let Some(name) = self.name_after(sequence, parent, i, cuts) else { break };
             names.push(name);
             parent = Some(name);
         }
         names
     }
 
+    /// Whether the name of a block tells the pieces its positions were read in beside their
+    /// tokens ([`BatcherOptions::exact_resume`], for a model with state): what a model computes
+    /// for a position depends, in its last bits, on the positions read in one pass with it, so
+    /// only blocks read in the same pieces hold the same.
+    fn pieced(&self) -> bool {
+        self.exact_resume && self.has_state
+    }
+
+    /// The name of block `block` of the sequence after the block named `parent`, its positions
+    /// read in the pieces that end at `cuts`. `None` when the sequence has not all the block's
+    /// tokens, or the pieces do not reach the block's end yet.
+    fn name_after(
+        &self,
+        sequence: &Sequence,
+        parent: Option<BlockName>,
+        block: usize,
+        cuts: &[usize],
+    ) -> Option<BlockName> {
+        let size = self.block_size as usize;
+        let range = block * size..(block + 1) * size;
+        let tokens = sequence.tokens.get(range.clone())?;
+        let media = sequence.media_in(range.clone());
+        let adapter = sequence.adapter.as_ref().map(AdapterRef::key);
+        let keys = NameKeys { fingerprint: self.fingerprint, salt: sequence.salt, media: &media, adapter };
+        let name = BlockName::new(parent, tokens, &keys);
+        if !self.pieced() {
+            return Some(name);
+        }
+        // the pieces that the block's positions lie in, each by its start and its end
+        let first = cuts.partition_point(|&end| end <= range.start);
+        let last = cuts.partition_point(|&end| end < range.end);
+        if last >= cuts.len() {
+            return None;
+        }
+        let mut bytes = Vec::with_capacity(16 + 16 * (last + 1 - first));
+        bytes.extend_from_slice(&name.0);
+        for piece in first..=last {
+            let start = if piece == 0 { 0 } else { cuts[piece - 1] };
+            bytes.extend_from_slice(&(start as u64).to_le_bytes());
+            bytes.extend_from_slice(&(cuts[piece] as u64).to_le_bytes());
+        }
+        Some(BlockName(siphash128(PIECES_KEY, &bytes)))
+    }
+
+    /// Where the pieces end that the sequence's prompt is read in from its start with
+    /// [`BatcherOptions::exact_resume`], in steps of the size the batcher reads prompts in now:
+    /// what [`Engine::plan`] gives a sequence that finds nothing in the cache. The last of them
+    /// is the prompt's end or beyond it.
+    fn planned_cuts(&self, sequence: &Sequence) -> Vec<usize> {
+        let mut cuts = Vec::new();
+        if !self.pieced() {
+            return cuts;
+        }
+        let (size, end) = (self.chunker.size(), sequence.prompt_end());
+        let mut at = 0;
+        while at < end {
+            at += self.piece_from(sequence, at, size).0.max(1);
+            cuts.push(at);
+        }
+        cuts
+    }
+
     /// How many of `names`, the names of a prompt's blocks from its first, a request resumes
     /// after with what memory holds: all that are there, or for a model with state as far as the
     /// last of them that has a snapshot.
-    fn held_prefix(&self, sequence: &Sequence, names: &[BlockName]) -> usize {
+    fn held_prefix(&self, cuts: &[usize], names: &[BlockName]) -> usize {
         let found = names.iter().take_while(|name| self.cache.contains(name)).count();
         match self.has_state {
             true => (0..found)
                 .rev()
-                .find(|&i| self.snapshots.contains_key(&names[i]) && self.resumes_after(sequence, i + 1))
+                .find(|&i| self.snapshots.contains_key(&names[i]) && self.resumes_after(cuts, i + 1))
                 .map_or(0, |i| i + 1),
             false => found,
         }
     }
 
-    /// Whether the sequence may resume after `blocks` blocks of its prompt, given a snapshot
-    /// there: anywhere, or with [`BatcherOptions::exact_resume`] at its own snapshot points only.
-    fn resumes_after(&self, sequence: &Sequence, blocks: usize) -> bool {
-        if !self.exact_resume {
-            return true;
-        }
-        let size = self.block_size as usize;
-        blocks == (sequence.prompt_end() - 1) / size
-            || self.snapshot_every.is_some_and(|every| blocks % every as usize == 0)
-            || sequence.snapshots.iter().any(|&at| at as usize / size == blocks)
+    /// Whether a sequence may resume after `blocks` blocks of its prompt, given a snapshot
+    /// there: anywhere, or with [`BatcherOptions::exact_resume`] only where one of the pieces
+    /// ends that it reads its prompt in from the start (`cuts`, [`Engine::planned_cuts`]).
+    fn resumes_after(&self, cuts: &[usize], blocks: usize) -> bool {
+        !self.pieced() || cuts.binary_search(&(blocks * self.block_size as usize)).is_ok()
     }
 
     /// The same with what the disk tier holds too: as far as every block is in memory or in a
     /// file, or for a model with state as far as the last of those that has a snapshot, in memory
     /// or in a file. A block or a snapshot on its way to the tier counts as in a file: the tier's
     /// thread takes its jobs in the order they were sent, so a read sent now comes after its write.
-    fn restorable_prefix(&self, sequence: &Sequence, names: &[BlockName], disk: &DiskTier) -> usize {
+    fn restorable_prefix(&self, cuts: &[usize], names: &[BlockName], disk: &DiskTier) -> usize {
         let block = |name: &BlockName| disk.has(name, Part::Block) || self.sent_blocks.contains(name);
         let state = |name: &BlockName| disk.has(name, Part::State) || self.sent_states.contains(name);
         let found = names.iter().take_while(|name| self.cache.contains(name) || block(name)).count();
@@ -3837,7 +3951,7 @@ impl Engine {
             true => (0..found)
                 .rev()
                 .find(|&i| {
-                    (self.snapshots.contains_key(&names[i]) || state(&names[i])) && self.resumes_after(sequence, i + 1)
+                    (self.snapshots.contains_key(&names[i]) || state(&names[i])) && self.resumes_after(cuts, i + 1)
                 })
                 .map_or(0, |i| i + 1),
             false => found,
@@ -3853,9 +3967,10 @@ impl Engine {
             return None;
         }
         sequence.tried_disk = true;
-        let mut names = self.chain(sequence);
-        let usable = self.restorable_prefix(sequence, &names, disk);
-        if usable <= self.held_prefix(sequence, &names) {
+        let cuts = self.planned_cuts(sequence);
+        let mut names = self.chain(sequence, &cuts);
+        let usable = self.restorable_prefix(&cuts, &names, disk);
+        if usable <= self.held_prefix(&cuts, &names) {
             return None;
         }
         names.truncate(usable);
@@ -3869,6 +3984,7 @@ impl Engine {
     /// that would give it more than memory does.
     fn start_loading(&mut self, sequence: Sequence, mut names: Vec<BlockName>) -> Option<Sequence> {
         let Some(disk) = self.disk.clone() else { return Some(sequence) };
+        let cuts = self.planned_cuts(&sequence);
         // what memory has is held first, so that the blocks made room for are not these
         let mut table: Vec<Option<u32>> = names.iter().map(|name| self.cache.lookup(name)).collect();
         let missing: Vec<usize> = (0..names.len()).filter(|&i| table[i].is_none()).collect();
@@ -3880,8 +3996,8 @@ impl Engine {
         }
         // as far as there is a block for everything, and a place to resume in that
         let whole = table.iter().take_while(|block| block.is_some()).count();
-        let usable = self.restorable_prefix(&sequence, &names[..whole], &disk);
-        if usable <= self.held_prefix(&sequence, &names) {
+        let usable = self.restorable_prefix(&cuts, &names[..whole], &disk);
+        if usable <= self.held_prefix(&cuts, &names) {
             for block in table.into_iter().flatten().rev() {
                 self.cache.release(block);
             }
@@ -3905,6 +4021,9 @@ impl Engine {
     /// made larger. `None` when the pools are full and cannot grow now.
     fn block_for_restore(&mut self, missing: usize) -> Option<u32> {
         loop {
+            if self.grow_for_cached(missing as u32).ok()? {
+                continue;
+            }
             self.make_room(missing).ok()?;
             if let Some(block) = self.cache.allocate() {
                 return Some(block);
@@ -3913,6 +4032,46 @@ impl Engine {
                 Ok(Growth::Grown) => {}
                 _ => return None,
             }
+        }
+    }
+
+    /// Before a block is taken for a sequence: when no block is free and the next would be a
+    /// cached one, makes the pools larger for `missing` more blocks instead, as long as what is
+    /// kept for later requests stays within [`BatcherOptions::cache_limit`] with them and the
+    /// budget has the room without anyone giving memory back. True when the pools grew. So a
+    /// limit says how much is kept, whatever size the pools had: without this the cached
+    /// blocks were only those the pools happened to have beyond the running requests', and a
+    /// prefix left memory for the next request's blocks long before the limit was reached.
+    /// Without a limit the cached blocks go on being taken first, as the blocks they are kept
+    /// in until they are needed.
+    fn grow_for_cached(&mut self, missing: u32) -> Result<bool> {
+        let Some(limit) = self.cache_limit else { return Ok(false) };
+        if self.cache.available() > self.cache.cached() || self.cache.cached() == 0 {
+            return Ok(false);
+        }
+        let capacity = self.cache.capacity();
+        // by a quarter at the least, all of which the limit has room to keep: near the limit
+        // the least recently used cached blocks are taken, and the pools, which are copied
+        // when they grow, are not made larger a few blocks at a time
+        let quarter = (capacity / 4).max(missing);
+        let room = limit.saturating_sub(self.kept_bytes()) / self.cache.bytes_per_block().max(1);
+        if capacity >= self.max_blocks || room < quarter as usize {
+            return Ok(false);
+        }
+        let grown = (capacity + quarter).div_ceil(16) * 16;
+        let grown = grown.min(self.max_blocks);
+        let more = (grown - capacity) as usize * self.cache.bytes_per_block();
+        // nobody is asked to give memory back for it: the cached blocks, then
+        if self.account.as_ref().is_some_and(|a| !a.fits(more)) {
+            return Ok(false);
+        }
+        match self.account.as_ref().map(|a| a.request(more, Level::Cached)) {
+            None | Some(Grant::Granted) => {
+                self.cache.grow(grown)?;
+                memory::clear_cache()?;
+                Ok(true)
+            }
+            Some(Grant::Wait(_)) | Some(Grant::Refused) => Ok(false),
         }
     }
 
@@ -4508,13 +4667,13 @@ impl Engine {
                     // step's tokens, whatever the step has left: the pieces of a prompt are the
                     // same whenever it is read. A step reads one prompt's piece at the least,
                     // but none that its counted memory has no room for
-                    let whole = self.whole_piece(sequence, size);
+                    let (whole, at_point) = self.piece_from(sequence, sequence.cached, size);
                     if (whole > budget && !served.is_empty()) || whole > counted {
                         k += 1;
                         continue;
                     }
                     n = whole;
-                    snapshot_at = points.first().copied().filter(|&at| at == sequence.cached + n);
+                    snapshot_at = at_point.then_some(sequence.cached + n);
                 } else if self.keeps_inside {
                     // in the same pass: the model keeps the state at the points inside the piece
                     keep_at = points.iter().copied().take_while(|&at| at < sequence.cached + n).collect();
@@ -4526,8 +4685,16 @@ impl Engine {
             }
             match self.reserve(i, n)? {
                 Reserved::Yes => {
-                    self.running[i].snapshot_at = snapshot_at;
-                    self.running[i].keep_at = keep_at;
+                    let pieced = self.pieced();
+                    let s = &mut self.running[i];
+                    s.snapshot_at = snapshot_at;
+                    s.keep_at = keep_at;
+                    if pieced {
+                        // the piece its blocks' names tell: this one ends here
+                        let read = s.cached;
+                        s.cuts.retain(|&end| end <= read);
+                        s.cuts.push(read + n);
+                    }
                     pieces.push(Piece { sequence: i, tokens: n });
                     budget = budget.saturating_sub(n);
                     if counted != usize::MAX {
@@ -4568,11 +4735,27 @@ impl Engine {
     /// far as the next snapshot point, the end of a scoring request's prompt that other sequences
     /// start from, or the prompt's end, and no further than a step's tokens.
     fn whole_piece(&self, sequence: &Sequence, size: usize) -> usize {
-        let rest = sequence.tokens.len() - sequence.cached;
-        let next = self.snapshot_points(sequence).first().map_or(rest, |&at| at - sequence.cached);
+        self.piece_from(sequence, sequence.cached, size).0
+    }
+
+    /// [`Engine::whole_piece`] for the piece that starts at position `at` of the sequence's
+    /// prompt, and whether it ends at a snapshot point. A point less than
+    /// [`BatcherOptions::point_spacing`] after `at` is passed over, but for the regular ones
+    /// ([`BatcherOptions::snapshot_every`]): what a piece is depends on where it starts and on
+    /// the points after that, so two requests that have read the same pieces so far and have
+    /// the same points ahead read the same piece next.
+    fn piece_from(&self, sequence: &Sequence, at: usize, size: usize) -> (usize, bool) {
+        let rest = sequence.tokens.len() - at;
+        let regular = self.snapshot_every.map(|every| every as usize * self.block_size as usize);
+        let point = self
+            .points_after(sequence, at)
+            .into_iter()
+            .find(|&point| point - at >= self.point_spacing || regular.is_some_and(|every| point % every == 0));
+        let next = point.map_or(rest, |point| point - at);
         // the piece that reads the end of a scoring request's prompt ends there
-        let next = sequence.fork_at().map_or(next, |at| next.min(at - sequence.cached));
-        next.min(size.max(1))
+        let next = sequence.fork_after(at).map_or(next, |fork| next.min(fork - at));
+        let tokens = next.min(size.max(1));
+        (tokens, point == Some(at + tokens))
     }
 
     /// With whole pieces and the steps counted ([`BatcherOptions::step_reserve`]), the most
@@ -4589,17 +4772,11 @@ impl Engine {
         .max(1);
         let length = sequence.tokens.len();
         let (mut at, mut most) = (sequence.cached, 0);
-        let mut points = self.snapshot_points(sequence);
-        points.extend(sequence.fork_at());
-        points.push(length);
-        points.sort_unstable();
-        for point in points {
-            while at < point {
-                let piece = (point - at).min(size);
-                at += piece;
-                let step = self.prompt_needs.at_least(piece, at).unwrap_or(unmeasured);
-                most = most.max(self.blocks_as_far_as(at) + step);
-            }
+        while at < length {
+            let piece = self.piece_from(sequence, at, size).0.max(1);
+            at += piece;
+            let step = self.prompt_needs.at_least(piece, at).unwrap_or(unmeasured);
+            most = most.max(self.blocks_as_far_as(at) + step);
         }
         most + self.cache.bytes_per_slot()
     }
@@ -4616,18 +4793,23 @@ impl Engine {
     /// ([`Request::snapshots`]), and the end of the prompt's last full block. Of a sequence that
     /// scores, the prompt is the request's: none in what it reads after it.
     fn snapshot_points(&self, sequence: &Sequence) -> Vec<usize> {
+        self.points_after(sequence, sequence.cached)
+    }
+
+    /// [`Engine::snapshot_points`] after position `from` of the sequence's prompt.
+    fn points_after(&self, sequence: &Sequence, from: usize) -> Vec<usize> {
         let size = self.block_size as usize;
         let last = (sequence.prompt_end() - 1) / size * size;
         let mut points = Vec::new();
         if let Some(every) = self.snapshot_every {
             let every = every as usize * size;
-            points.extend((sequence.cached / every + 1..).map(|k| k * every).take_while(|&at| at < last));
+            points.extend((from / every + 1..).map(|k| k * every).take_while(|&at| at < last));
         }
         let asked = sequence.snapshots.iter().map(|&at| at as usize / size * size);
-        points.extend(asked.filter(|&at| at > sequence.cached && at < last));
+        points.extend(asked.filter(|&at| at > from && at < last));
         points.sort_unstable();
         points.dedup();
-        if last > sequence.cached {
+        if last > from {
             points.push(last);
         }
         points
@@ -4659,6 +4841,9 @@ impl Engine {
             return Ok(Reserved::Preempted(index));
         }
         while self.running[index].table.len() < needed {
+            if self.grow_for_cached((needed - self.running[index].table.len()) as u32)? {
+                continue;
+            }
             self.make_room(needed - self.running[index].table.len())?;
             if let Some(block) = self.cache.allocate() {
                 self.running[index].table.push(block);
@@ -4723,6 +4908,9 @@ impl Engine {
         let needed = end.div_ceil(size);
         while self.running[index].table.len() < needed {
             let missing = needed - self.running[index].table.len();
+            if self.grow_for_cached(missing as u32)? {
+                continue;
+            }
             self.make_room(missing)?;
             if let Some(block) = self.cache.allocate() {
                 self.running[index].table.push(block);
@@ -5066,19 +5254,13 @@ impl Engine {
 
     /// The name of block `block` of the sequence, from the names before it.
     fn block_name(&self, sequence: &Sequence, block: usize) -> Option<BlockName> {
-        let size = self.block_size as usize;
         let mut parent = None;
         for i in 0..=block {
             if let Some(name) = sequence.names.get(i) {
                 parent = Some(*name);
                 continue;
             }
-            let range = i * size..(i + 1) * size;
-            let tokens = sequence.tokens.get(range.clone())?;
-            let media = sequence.media_in(range);
-            let adapter = sequence.adapter.as_ref().map(AdapterRef::key);
-            let keys = NameKeys { fingerprint: self.fingerprint, salt: sequence.salt, media: &media, adapter };
-            parent = Some(BlockName::new(parent, tokens, &keys));
+            parent = Some(self.name_after(sequence, parent, i, &sequence.cuts)?);
         }
         parent
     }

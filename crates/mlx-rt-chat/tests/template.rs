@@ -61,3 +61,43 @@ fn a_model_without_a_template() {
     let missing = std::env::temp_dir().join(format!("mlx-rt-chat-nothing-{}", std::process::id()));
     assert!(failure(Text::from_dir(&missing)).starts_with(&missing.join("tokenizer.json").display().to_string()));
 }
+
+#[test]
+fn the_turns_of_a_conversation_name_the_same_points() {
+    let text = Text::from_dir(Path::new(TOOLS)).unwrap();
+    let points = |body: &str| {
+        let request = Json::parse(body).unwrap();
+        let (prompt, _) = text.request_prompt(&request).unwrap();
+        let points = text.turn_points(&request, &prompt);
+        (prompt, points)
+    };
+    let start = r#"{"role": "system", "content": "Be brief."}, {"role": "user", "content": "What is the time?"}"#;
+    let (first, first_points) = points(&format!(r#"{{"messages": [{start}]}}"#));
+    let (next, next_points) = points(&format!(
+        r#"{{"messages": [{start}, {{"role": "assistant", "content": "Noon."}}, {{"role": "user", "content": "And the day?"}}]}}"#
+    ));
+    // the two prompts part where the answer starts, or a token further on (this template opens
+    // the conversation's last assistant message with another tag than the earlier ones): the
+    // next request names a position after the user message that both prompts have, and the
+    // position before it
+    let parts = first.iter().zip(&next).take_while(|(a, b)| a == b).count() as u32;
+    let system = first_points[0];
+    let answer = next_points.iter().copied().filter(|&point| point <= parts).max().unwrap();
+    assert!(answer > system + 1 && parts - answer <= 1, "{answer} of {next_points:?}, parting at {parts}");
+    assert!(next_points.contains(&(answer - 1)), "{next_points:?}");
+    // the first request names it too, unless its prompt ends there
+    assert_eq!(first_points.contains(&answer), (answer as usize) < first.len(), "{first_points:?}");
+    // the end of the system message is the first point of both, and the next request names
+    // every point of the first
+    assert!(system < parts, "{first_points:?}");
+    assert_eq!(first_points[0], next_points[0]);
+    for point in &first_points {
+        assert!(next_points.contains(point), "{point} of {first_points:?} in {next_points:?}");
+    }
+    assert!(next_points.windows(2).all(|pair| pair[0] < pair[1]), "{next_points:?}");
+    // and where its own answer starts, further on, unless its prompt ends there
+    assert!(next_points.iter().all(|&point| (point as usize) < next.len()));
+    // nothing to name without messages before the answer but the one
+    let (_, alone) = points(r#"{"messages": [{"role": "user", "content": "hi"}]}"#);
+    assert!(alone.len() <= 2, "{alone:?}");
+}
