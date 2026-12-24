@@ -39,6 +39,20 @@ pub trait BlockCodec: Send + Sync {
     fn open(&self, bytes: Vec<u8>) -> Result<Vec<u8>>;
 }
 
+/// Probe: appends a line to the file named by `MLX_RT_PROBE_LOG`, if set.
+pub(crate) fn probe(line: String) {
+    use std::sync::OnceLock;
+    static LOG: OnceLock<Option<Mutex<fs::File>>> = OnceLock::new();
+    let log = LOG.get_or_init(|| {
+        let path = std::env::var_os("MLX_RT_PROBE_LOG")?;
+        fs::OpenOptions::new().create(true).append(true).open(path).ok().map(Mutex::new)
+    });
+    if let Some(file) = log {
+        let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_micros());
+        let _ = writeln!(file.lock().unwrap_or_else(PoisonError::into_inner), "{at} {line}");
+    }
+}
+
 const CHECKSUM_KEY: [u64; 2] = [0x6b62_6c6f_636b_2d31, 0x0000_6469_736b_2d74];
 
 /// The version of the files' format, in their metadata: a file of another version is a miss.
@@ -365,6 +379,7 @@ fn parse_header(
 /// Reads a block file: the header and then the data straight into page-aligned memory, or, with a
 /// codec, the whole file opened by the codec and then copied there.
 fn read_file(path: &Path, name: &BlockName, fingerprint: [u8; 16], codec: Option<&dyn BlockCodec>) -> Result<Loaded> {
+    let probe_io = std::time::Instant::now();
     let (text, data, len) = match codec {
         Some(codec) => {
             let bytes = codec.open(fs::read(path).map_err(|e| Error::new(e.to_string()))?)?;
@@ -388,9 +403,14 @@ fn read_file(path: &Path, name: &BlockName, fingerprint: [u8; 16], codec: Option
             (text, data, len)
         }
     };
+    probe(format!("F {} io_us={}", name.hex(), probe_io.elapsed().as_micros()));
+    let probe_start = std::time::Instant::now();
     let (tensors, checksum) = parse_header(&text, name, fingerprint, len)?;
+    let probe_parsed = probe_start.elapsed().as_micros();
     let read = unsafe { std::slice::from_raw_parts(data.ptr, len) };
-    if hex(&siphash128(CHECKSUM_KEY, read)) != checksum {
+    let sum = hex(&siphash128(CHECKSUM_KEY, read));
+    probe(format!("C {} {len} parse_us={probe_parsed} checksum_us={}", name.hex(), probe_start.elapsed().as_micros() - probe_parsed));
+    if sum != checksum {
         return Err(Error::new(format!("block file {}: the checksum does not match", name.hex())));
     }
     Ok(Loaded { data, len, tensors })
@@ -461,7 +481,9 @@ impl Shared {
     }
 
     fn write(&self, name: &BlockName, part: Part, fingerprint: [u8; 16], tensors: &[Tensor]) -> Result<()> {
+        let probe_start = std::time::Instant::now();
         let mut bytes = encode(name, fingerprint, tensors)?;
+        let probe_encoded = probe_start.elapsed().as_micros();
         if let Some(codec) = &self.codec {
             bytes = codec.seal(bytes)?;
         }
@@ -484,6 +506,7 @@ impl Shared {
             self.failed.fetch_add(1, Ordering::Relaxed);
             return Err(Error::new(format!("writing block file {}: {error}", name.hex())));
         }
+        probe(format!("W {part:?} {} {size} encode_us={probe_encoded} total_us={}", name.hex(), probe_start.elapsed().as_micros()));
         let mut index = self.index();
         index.tick += 1;
         let tick = index.tick;
@@ -492,8 +515,12 @@ impl Shared {
         // the least recently used first, until under the limit; a snapshot goes with its block
         while index.total > self.limit {
             let Some((&(oldest, part), _)) = index.entries.iter().min_by_key(|(_, e)| e.tick) else { break };
+            probe(format!("E {part:?} {}", oldest.hex()));
             index.forget(&self.dir, &oldest, part);
             if part == Part::Block {
+                if index.entries.contains_key(&(oldest, Part::State)) {
+                    probe(format!("E State {}", oldest.hex()));
+                }
                 index.forget(&self.dir, &oldest, Part::State);
             }
         }
@@ -524,8 +551,10 @@ impl Shared {
             entry.tick = tick;
             entry.bytes
         };
+        let probe_start = std::time::Instant::now();
         match read_file(&self.path(name, part), name, fingerprint, self.codec.as_deref()) {
             Ok(loaded) => {
+                probe(format!("R {part:?} {} {bytes} total_us={}", name.hex(), probe_start.elapsed().as_micros()));
                 self.read.fetch_add(bytes, Ordering::Relaxed);
                 Ok(Some(loaded))
             }
@@ -675,6 +704,8 @@ impl DiskTier {
                             // there would stand for its block until a request read as far, one
                             // file a request. The bad ones are removed, for the request to write
                             // them anew with the blocks it computes; the good ones stay
+                            let probe_start = std::time::Instant::now();
+                            let probe_n = blocks.len();
                             let (mut whole, mut bad) = (true, false);
                             let mut read = |name: &BlockName, part: Part| {
                                 // a snapshot asked for after a bad file was checked with its block
@@ -701,6 +732,7 @@ impl DiskTier {
                             let blocks: Vec<Option<Loaded>> =
                                 blocks.iter().map(|name| read(name, Part::Block)).collect();
                             let state = state.and_then(|name| read(&name, Part::State));
+                            probe(format!("J blocks={probe_n} state={} total_us={}", state.is_some(), probe_start.elapsed().as_micros()));
                             *reply.lock().unwrap_or_else(PoisonError::into_inner) = Some(Restored { blocks, state });
                             waker.wake();
                         }

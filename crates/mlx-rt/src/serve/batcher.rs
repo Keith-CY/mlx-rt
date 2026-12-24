@@ -2127,6 +2127,7 @@ struct Loading {
     state: bool,
     reply: Reply,
     wait: Wait,
+    probe_started: Instant,
 }
 
 /// Blocks and snapshots lent to the disk tier's thread: the arrays are kept, untouched, until
@@ -4028,7 +4029,7 @@ impl Engine {
         let state = self.has_state && !self.snapshots.contains_key(&names[usable - 1]);
         let blocks = read.iter().map(|&i| names[i]).collect();
         let (reply, wait) = disk.read_later(blocks, state.then(|| names[usable - 1]), self.fingerprint);
-        self.loading.push(Loading { sequence, names, table, read, state, reply, wait });
+        self.loading.push(Loading { sequence, names, table, read, state, reply, wait, probe_started: Instant::now() });
         None
     }
 
@@ -4165,7 +4166,23 @@ impl Engine {
                 continue;
             };
             let loading = self.loading.remove(i);
+            let probe_waited = loading.probe_started.elapsed().as_micros();
+            let probe_start = Instant::now();
             self.install(&loading, restored);
+            let probe_installed = probe_start.elapsed().as_micros();
+            let mut probe_eval = 0;
+            if std::env::var_os("MLX_RT_PROBE_EVAL").is_some() {
+                let started = Instant::now();
+                let mut arrays = self.cache.arrays();
+                arrays.extend(self.snapshots.values().flat_map(|s| s.iter()));
+                let _ = eval_all(&arrays);
+                probe_eval = started.elapsed().as_micros();
+            }
+            super::disk::probe(format!(
+                "I blocks={} state={} wait_us={probe_waited} install_us={probe_installed} eval_us={probe_eval}",
+                loading.read.len(),
+                loading.state
+            ));
             // the last block first, as a finished sequence lets go of its blocks: the end of the
             // prefix is what goes first when blocks are needed
             for &block in loading.table.iter().rev() {
@@ -4191,6 +4208,7 @@ impl Engine {
             picked.into_iter().map(|(_, a)| a).collect()
         };
         let Restored { blocks, state } = restored;
+        let probe_start = Instant::now();
         let mut whole = blocks.len() == loading.read.len();
         let mut numbers = Vec::new();
         let mut contents = Vec::new();
@@ -4212,9 +4230,14 @@ impl Engine {
             }
             whole &= !snapshot.is_empty();
         }
+        let probe_wrapped = probe_start.elapsed().as_micros();
         if (self.has_state && !whole) || self.cache.write_blocks(&numbers, &contents).is_err() {
             return;
         }
+        super::disk::probe(format!(
+            "A wrap_us={probe_wrapped} write_blocks_us={}",
+            probe_start.elapsed().as_micros() - probe_wrapped
+        ));
         for at in named {
             // false when a request read the same tokens meanwhile: its block has the name, and
             // this one is free again once let go of
@@ -5245,7 +5268,14 @@ impl Engine {
     /// the name of that block (named in `finish_step`, computed here). One in its generated
     /// tokens replaces the one it kept before there: the next turn of a conversation resumes after
     /// the answer it continues, and only the last is of use for it.
-    fn keep_snapshot(&mut self, index: usize, at: usize, state: Vec<Array>) {
+    fn keep_snapshot(&mut self, index: usize, at: usize, mut state: Vec<Array>) {
+        if std::env::var("MLX_RT_PROBE_SNAP").as_deref() == Ok("bf16") {
+            if let Ok(cast) = state.iter().map(|a| a.astype(Dtype::Bfloat16)).collect::<Result<Vec<Array>>>() {
+                if eval_all(&cast.iter().collect::<Vec<_>>()).is_ok() {
+                    state = cast;
+                }
+            }
+        }
         let sequence = &self.running[index];
         let Some(name) = self.block_name(sequence, at / self.block_size as usize - 1) else { return };
         if at > sequence.tokens.len() - sequence.generated {
