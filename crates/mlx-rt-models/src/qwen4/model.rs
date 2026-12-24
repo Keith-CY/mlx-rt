@@ -501,10 +501,17 @@ impl Model {
             Some((stream, state)) => {
                 // what the head goes on from (`Model::proposal_state`)
                 cache.put_aside(mtp.cache.blocks, vec![state]);
+                PROBE_STREAM.with(|kept| *kept.borrow_mut() = Some(stream.clone()));
                 Ok(Some(self.head.forward(&stream)?))
             }
             None => Ok(None),
         }
+    }
+
+    /// probe: the stream the output head read for the last [`Model::propose`] on this thread.
+    #[doc(hidden)]
+    pub fn probe_proposal_stream() -> Option<Array> {
+        PROBE_STREAM.with(|kept| kept.borrow_mut().take())
     }
 
     /// After a [`Model::propose`] that gave scores, on the same view: the head's own hyper state
@@ -657,4 +664,8 @@ impl Model {
     pub fn final_logits(&self, h: &Array) -> Result<Array> {
         self.head.forward(&self.mixer.mix(h)?.0)
     }
+}
+
+thread_local! {
+    static PROBE_STREAM: std::cell::RefCell<Option<Array>> = const { std::cell::RefCell::new(None) };
 }

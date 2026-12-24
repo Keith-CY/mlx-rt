@@ -136,6 +136,10 @@ use mlx_rt_models::Checkpoint;
 
 const BLOCK: i32 = 32;
 
+thread_local! {
+    static PROPOSAL_STREAM: RefCell<Option<Array>> = const { RefCell::new(None) };
+}
+
 unsafe extern "C" {
     /// probe: writes the counts of MLX's kernel lookups by name to `path` and starts them again
     fn mlx_rt_probe_kernels_dump(path: *const std::ffi::c_char, title: *const std::ffi::c_char);
@@ -273,7 +277,16 @@ impl Sequence {
             view.put_aside(mtp.cache.attention, vec![h.clone()]);
             let picked = logits.argmax(Some(-1), false)?.astype(Dtype::Uint32)?;
             let wanted: Vec<usize> = if decoding { (0..rows).collect() } else { Vec::new() };
-            model.propose(&batch, view, &picked, &wanted)
+            let scores = model.propose(&batch, view, &picked, &wanted)?;
+            let stream = Model::probe_proposal_stream();
+            // probe: the head's layer without the output head run for its scores
+            match (std::env::var_os("MLX_RT_PROBE_NO_PROPOSAL_HEAD").is_some(), scores.is_some()) {
+                (true, true) => Ok(stream),
+                _ => {
+                    PROPOSAL_STREAM.with(|kept| *kept.borrow_mut() = stream);
+                    Ok(scores)
+                }
+            }
         };
         let logits = match timing {
             Timing::Whole => {
@@ -443,6 +456,9 @@ impl Sequence {
                 marks.push(("final mix", mixed, layers));
                 marks.push(("head", logits.clone(), layers));
                 let proposal = propose(&hidden, &logits, &mut view)?;
+                if let Some(stream) = PROPOSAL_STREAM.with(|kept| kept.borrow_mut().take()) {
+                    marks.push(("proposal: the head's layer", stream, layers));
+                }
                 if let Some(proposal) = &proposal {
                     marks.push(("proposal", proposal.clone(), layers));
                 }
