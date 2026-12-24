@@ -896,6 +896,7 @@ fn main() -> Result<()> {
     let mut traced: Vec<(u32, f32, f32)> = Vec::new();
     sequence.split.clear();
     kernels("before the steps");
+    mlx_rt::probe::mark(b's');
     let mut paused = Vec::new();
     let mut wrong = 0usize;
     let mut read_times = Vec::new();
@@ -968,6 +969,8 @@ fn main() -> Result<()> {
         };
         logits = sequence.read(&model, &tokens, true, timing)?;
         times.push(at.elapsed().as_secs_f64());
+        mlx_rt::probe::mark(b'S');
+        mlx_rt::probe::mark(b's');
         if drafting {
             // a guess after what the step read, as before the next step
             let at = Instant::now();
@@ -1140,6 +1143,7 @@ fn main() -> Result<()> {
             used.bytes as f64 / (1 << 20) as f64
         );
     }
+    mlx_rt::probe::flush();
     println!(
         "memory: {:.2} GB active, {:.2} GB at the peak since the prompt began, {:.2} GB in MLX's buffer cache",
         memory::active()? as f64 / 1e9,
