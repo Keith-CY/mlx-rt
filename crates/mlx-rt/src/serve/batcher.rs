@@ -3832,6 +3832,14 @@ impl Engine {
                     let (Some(slot), snapshot) = (sequence.slot, snapshot.clone()) else { return };
                     self.ticks += 1;
                     self.snapshot_used.insert(name, self.ticks);
+                    super::disk::probe(format!(
+                        "U {} seq={} resumed_at={} prompt={} loaded={}",
+                        name.hex(),
+                        sequence.id,
+                        names.len() * size,
+                        sequence.prompt_end(),
+                        sequence.loaded
+                    ));
                     if self.has_later_snapshot(&name) {
                         self.branched.insert(name);
                     }
@@ -5278,6 +5286,19 @@ impl Engine {
         }
         let sequence = &self.running[index];
         let Some(name) = self.block_name(sequence, at / self.block_size as usize - 1) else { return };
+        {
+            let size = self.block_size as usize;
+            let asked = sequence.snapshots.iter().any(|&p| p as usize / size * size == at);
+            let last = (sequence.prompt_end() - 1) / size * size == at;
+            let every = self.snapshot_every.is_some_and(|e| at % (e as usize * size) == 0);
+            super::disk::probe(format!(
+                "K {} seq={} at={at} prompt={} asked={asked} last={last} every={every} bytes={}",
+                name.hex(),
+                sequence.id,
+                sequence.prompt_end(),
+                bytes_of(&state)
+            ));
+        }
         if at > sequence.tokens.len() - sequence.generated {
             if self.exact_resume {
                 return;
