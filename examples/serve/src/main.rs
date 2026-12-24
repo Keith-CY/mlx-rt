@@ -790,6 +790,17 @@ fn run() -> Result<(), Failure> {
         memory::set_cache_limit(bytes)?;
     }
     let worker = Arc::new(Worker::spawn("serve")?);
+    // probe switches
+    if std::env::var_os("PROBE_WIRED").is_some() {
+        let bytes = memory::recommended_working_set()?;
+        let before = memory::set_wired_limit(bytes)?;
+        eprintln!("mlx-rt-serve: probe: wired limit {bytes} (was {before})");
+    }
+    match std::env::var("PROBE_SAMPLE").as_deref() {
+        Ok("onesort") => mlx_rt::serve::PROBE_MODE.store(1, Ordering::Relaxed),
+        Ok("topk-noise") => mlx_rt::serve::PROBE_MODE.store(2, Ordering::Relaxed),
+        _ => {}
+    }
     let path = options.model.clone();
     let adapter_dirs = options.adapters.clone();
     let tables = qwen4::TableUse::new();
@@ -916,9 +927,27 @@ fn run() -> Result<(), Failure> {
             together: options.together,
             disk: disk.clone(),
             speculation,
+            in_turn: std::env::var_os("PROBE_IN_TURN").is_some(),
             ..Default::default()
         },
     )?;
+    if let Some(ms) = std::env::var("PROBE_KEEPALIVE_MS").ok().and_then(|v| v.parse::<u64>().ok()) {
+        // a tiny piece of GPU work on the worker whenever the batcher has nothing running
+        let (worker, batcher) = (worker.clone(), batcher.clone());
+        let elements = std::env::var("PROBE_KEEPALIVE_ELEMENTS").ok().and_then(|v| v.parse::<i32>().ok()).unwrap_or(64);
+        std::thread::Builder::new().name("keepalive".into()).spawn(move || loop {
+            std::thread::sleep(Duration::from_millis(ms));
+            let stats = batcher.stats();
+            if stats.running > 0 || stats.waiting > 0 {
+                continue;
+            }
+            let _ = worker.run(move || {
+                let ones = mlx_rt::Array::ones(&[elements], mlx_rt::Dtype::Float32)?;
+                ones.add(&ones)?.sum(None, false)?.eval()
+            });
+        })?;
+        eprintln!("mlx-rt-serve: probe: keep-alive every {ms} ms, {elements} elements");
+    }
     let name = options.name.clone().unwrap_or_else(|| {
         let model = options.model.canonicalize().unwrap_or(options.model.clone());
         // a directory by its whole name (`Qwen3.5-9B-4bit` has no extension), a file without its own

@@ -63,6 +63,7 @@ pub use paged::{
 };
 pub use penalty::FrequencyPenalty;
 pub use sample::Sampling;
+pub use sample::{probe_batched, probe_kept, probe_sample, PROBE_MODE};
 pub use selected::{
     layout as selected_group_layout, matrices_available as selected_matrices_available,
     matrices_run as selected_matrices_run, selected_group_attention, supports as selected_groups_supported,

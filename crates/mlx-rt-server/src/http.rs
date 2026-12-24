@@ -264,9 +264,13 @@ pub fn generate(engine: &Engine, request: Request, prepared: Prepared) {
     };
     if !stream {
         let mut failure = None;
+        let mut probe_ids: Vec<u32> = Vec::new();
         for token in generation.by_ref() {
             let pushed = match token {
-                Ok(token) => answer.push(text, token).map_err(|e| Refusal::server(500, &e.to_string())),
+                Ok(token) => {
+                    probe_ids.push(token);
+                    answer.push(text, token).map_err(|e| Refusal::server(500, &e.to_string()))
+                }
                 Err(e) => Err(broken(&e)),
             };
             match pushed {
@@ -283,7 +287,10 @@ pub fn generate(engine: &Engine, request: Request, prepared: Prepared) {
             return reply(request, status, &body);
         }
         let cached = generation.cached().unwrap_or(0);
-        let body = answer.finish(text, generation.finish(), cached).pop().unwrap_or(Value::Null);
+        let mut body = answer.finish(text, generation.finish(), cached).pop().unwrap_or(Value::Null);
+        if body.is_object() {
+            body["probe_token_ids"] = json!(probe_ids);
+        }
         return reply(request, 200, &body);
     }
 
