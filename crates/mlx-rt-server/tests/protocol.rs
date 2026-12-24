@@ -21,7 +21,7 @@ fn text() -> Text {
 }
 
 fn refused(body: Value) -> String {
-    Params::parse(&body, &Limits::default()).err().expect("the body is refused").to_string()
+    Params::parse(&body, &Limits::default()).expect_err("the body is refused").to_string()
 }
 
 #[test]
@@ -100,7 +100,7 @@ fn limits_bound_and_default_max_tokens() {
     let limits = Limits::new().max_tokens(100).default_max_tokens(32);
     assert_eq!(Params::parse(&json!({}), &limits).unwrap().max_tokens, 32);
     assert_eq!(Params::parse(&json!({"max_tokens": 100}), &limits).unwrap().max_tokens, 100);
-    let error = Params::parse(&json!({"max_tokens": 101}), &limits).err().unwrap().to_string();
+    let error = Params::parse(&json!({"max_tokens": 101}), &limits).unwrap_err().to_string();
     assert_eq!(error, "`max_tokens` is between 1 and 100");
     assert_eq!(Limits::default(), Limits::new());
     assert_eq!(Limits::new().max_body_bytes(Some(5)).max_prompt_tokens(Some(6)).max_body_bytes, Some(5));
@@ -115,7 +115,7 @@ fn the_prompt_of_a_completion() {
     let body = json!({"prompt": [1, 2, 3]});
     assert!(matches!(Source::completion(&body), Ok(Source::Tokens(ids)) if ids == [1, 2, 3]));
     for body in [json!({}), json!({"prompt": 3}), json!({"prompt": ["a", "b"]}), json!({"prompt": [1, "a"]})] {
-        let error = Source::completion(&body).err().unwrap().to_string();
+        let error = Source::completion(&body).unwrap_err().to_string();
         assert_eq!(error, "`prompt` is a string or a list of token ids");
     }
 }
@@ -131,7 +131,7 @@ fn images_take_their_places_in_the_prompt() {
     let (prompt, placed) = expand_images(vec![1, 9, 2, 7, 9, 8, 3], vec![image(2), image(3)], tokens).unwrap();
     assert_eq!(prompt, [1, 7, 9, 9, 8, 2, 7, 9, 9, 9, 8, 3]);
     assert_eq!(placed.iter().map(|(start, image)| (*start, image.soft_tokens)).collect::<Vec<_>>(), [(2, 2), (7, 3)]);
-    let error = expand_images(vec![1, 9], vec![], tokens).err().unwrap().to_string();
+    let error = expand_images(vec![1, 9], vec![], tokens).unwrap_err().to_string();
     assert_eq!(error, "0 images and 1 places for them in the prompt");
 }
 
@@ -211,7 +211,8 @@ fn a_stream_has_a_chunk_per_token_and_the_usage_on_the_last() {
     );
     assert!(opening.get("usage").is_none());
     // three tokens: the é is two bytes, and its first sends an empty chunk
-    let contents: Vec<&str> = sent.iter().map(|chunk| chunk["choices"][0]["delta"]["content"].as_str().unwrap()).collect();
+    let contents: Vec<&str> =
+        sent.iter().map(|chunk| chunk["choices"][0]["delta"]["content"].as_str().unwrap()).collect();
     assert_eq!(contents, ["h", "", "é"]);
     assert!(sent.iter().all(|chunk| chunk["choices"][0]["finish_reason"].is_null() && chunk.get("usage").is_none()));
     let [end] = last.as_slice() else { panic!("one last chunk: {last:?}") };

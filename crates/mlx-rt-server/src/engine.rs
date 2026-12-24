@@ -350,9 +350,7 @@ impl Engine {
             sampling: params.sampling,
             stop_ids,
             images: prompt.images,
-            num_draft_tokens: params
-                .num_draft_tokens
-                .map_or(self.num_draft_tokens, |n| n.min(self.num_draft_tokens)),
+            num_draft_tokens: params.num_draft_tokens.map_or(self.num_draft_tokens, |n| n.min(self.num_draft_tokens)),
             model: self.name.clone(),
             adapter: None,
             format,

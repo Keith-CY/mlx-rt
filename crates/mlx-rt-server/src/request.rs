@@ -255,14 +255,7 @@ pub struct Prompt {
 impl Prompt {
     /// A prompt of tokens alone, for a completion: no points, no images, an answer that is text.
     pub fn new(tokens: Vec<u32>) -> Prompt {
-        Prompt {
-            kind: Kind::Completion,
-            tokens,
-            points: Vec::new(),
-            images: Vec::new(),
-            reasoning: None,
-            tools: None,
-        }
+        Prompt { kind: Kind::Completion, tokens, points: Vec::new(), images: Vec::new(), reasoning: None, tools: None }
     }
 }
 

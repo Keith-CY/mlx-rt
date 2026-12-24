@@ -735,7 +735,6 @@ struct Stats {
     constraints: Constraints,
 }
 
-
 /// Set by SIGTERM and SIGINT: the server stops.
 static STOP: AtomicBool = AtomicBool::new(false);
 
