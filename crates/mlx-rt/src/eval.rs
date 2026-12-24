@@ -13,7 +13,10 @@ use crate::shape::ArrayList;
 /// in common is computed once.
 pub fn eval_all(arrays: &[&Array]) -> Result<()> {
     let list = ArrayList::of(arrays);
-    check(unsafe { sys::mlx_eval(list.raw) })
+    probe::mark(b'e');
+    let out = check(unsafe { sys::mlx_eval(list.raw) });
+    probe::mark(b'E');
+    out
 }
 
 /// Starts the computation behind `arrays` and returns without waiting for the GPU. Reading one of
@@ -21,7 +24,10 @@ pub fn eval_all(arrays: &[&Array]) -> Result<()> {
 /// while it handles the token of the current one.
 pub fn async_eval(arrays: &[&Array]) -> Result<()> {
     let list = ArrayList::of(arrays);
-    check(unsafe { sys::mlx_async_eval(list.raw) })
+    probe::mark(b'a');
+    let out = check(unsafe { sys::mlx_async_eval(list.raw) });
+    probe::mark(b'A');
+    out
 }
 
 /// Waits until the GPU has finished everything this thread has started, and MLX has let go of
@@ -44,4 +50,60 @@ pub fn synchronize() -> Result<()> {
     install_handler();
     let stream = Stream::default_gpu();
     check(unsafe { sys::mlx_synchronize(stream.raw) })
+}
+
+/// Probe only: timestamps of evaluations and of marks set by callers, written to the file named
+/// by `MLX_RT_PROBE_LOG` as lines of `nanoseconds kind`.
+#[doc(hidden)]
+pub mod probe {
+    use std::io::Write;
+    use std::sync::{Mutex, OnceLock};
+    use std::time::Instant;
+
+    struct Log {
+        start: Instant,
+        file: std::io::BufWriter<std::fs::File>,
+        flushed: Instant,
+    }
+
+    fn log() -> Option<&'static Mutex<Log>> {
+        static LOG: OnceLock<Option<Mutex<Log>>> = OnceLock::new();
+        LOG.get_or_init(|| {
+            let path = std::env::var_os("MLX_RT_PROBE_LOG")?;
+            let file = std::io::BufWriter::with_capacity(1 << 20, std::fs::File::create(path).ok()?);
+            Some(Mutex::new(Log { start: Instant::now(), file, flushed: Instant::now() }))
+        })
+        .as_ref()
+    }
+
+    /// Whether the log is on.
+    pub fn on() -> bool {
+        log().is_some()
+    }
+
+    /// One event of `kind` now.
+    pub fn mark(kind: u8) {
+        mark_with(kind, 0)
+    }
+
+    /// One event of `kind` now, with a number.
+    pub fn mark_with(kind: u8, extra: u64) {
+        let Some(log) = log() else { return };
+        let now = Instant::now();
+        let mut log = log.lock().unwrap();
+        let at = (now - log.start).as_nanos() as u64;
+        let _ = writeln!(log.file, "{at} {} {extra}", kind as char);
+        // flushed at the marks between steps, at most twice a second
+        if kind == b's' && (now - log.flushed).as_millis() > 500 {
+            let _ = log.file.flush();
+            log.flushed = now;
+        }
+    }
+
+    /// Writes what is buffered.
+    pub fn flush() {
+        if let Some(log) = log() {
+            let _ = log.lock().unwrap().file.flush();
+        }
+    }
 }

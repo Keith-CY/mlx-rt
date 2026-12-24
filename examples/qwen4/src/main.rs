@@ -137,6 +137,10 @@ use mlx_rt_models::Checkpoint;
 const BLOCK: i32 = 32;
 
 struct Sequence {
+    /// probe: per whole pass, seconds building (with what it sends on the way) and seconds in the last evaluation
+    split: Vec<(f64, f64)>,
+    /// probe: the pass is sent and not waited for
+    ahead: bool,
     cache: PagedCache,
     table: Vec<u32>,
     tokens: Vec<u32>,
@@ -259,6 +263,7 @@ impl Sequence {
         };
         let logits = match timing {
             Timing::Whole => {
+                let built_at = Instant::now();
                 let (logits, proposal) = {
                     let mut view = self.cache.view(&batch)?;
                     let hidden = model.hidden_batch(&batch, &mut view)?;
@@ -267,12 +272,25 @@ impl Sequence {
                     (logits, proposal)
                 };
                 let kept = self.cache.take_kept()?;
-                let mut arrays = self.cache.arrays();
-                arrays.extend(self.cache.state_arrays());
-                arrays.push(&logits);
-                arrays.extend(&proposal);
-                eval_all(&arrays)?;
-                self.restore(kept)?;
+                if self.ahead {
+                    // as the batcher sends a step ahead: not the attention pools
+                    let mut arrays = self.cache.state_arrays();
+                    arrays.push(&logits);
+                    arrays.extend(&proposal);
+                    mlx_rt::async_eval(&arrays)?;
+                    self.split.push((built_at.elapsed().as_secs_f64(), 0.0));
+                    drop(kept);
+                } else {
+                    let mut arrays = self.cache.arrays();
+                    arrays.extend(self.cache.state_arrays());
+                    arrays.push(&logits);
+                    arrays.extend(&proposal);
+                    let built = built_at.elapsed().as_secs_f64();
+                    let at = Instant::now();
+                    eval_all(&arrays)?;
+                    self.split.push((built, at.elapsed().as_secs_f64()));
+                    self.restore(kept)?;
+                }
                 logits
             }
             Timing::Parts(parts) => {
@@ -739,7 +757,7 @@ fn main() -> Result<()> {
     let restore = args.iter().any(|arg| arg == "--restore");
     let new = |blocks: u32| -> Result<Sequence> {
         let cache = PagedCache::new(model.served_layers(), BLOCK, blocks, 1)?;
-        Ok(Sequence { cache, table: Vec::new(), tokens: Vec::new(), detail, head, restore })
+        Ok(Sequence { split: Vec::new(), ahead: false, cache, table: Vec::new(), tokens: Vec::new(), detail, head, restore })
     };
     let mut sequence = new(blocks)?;
 
@@ -759,7 +777,11 @@ fn main() -> Result<()> {
     // the tokens the model picks after the prompt, one at a time: what the steps of several
     // tokens read
     let mut picked: Vec<u32> = Vec::new();
-    if rows > 1 && !same {
+    let ahead = args.iter().any(|arg| arg == "--ahead");
+    let pause_us = number("--pause-us", 0) as u64;
+    let pause_spin = args.iter().any(|arg| arg == "--pause-spin");
+    let pause_kernel = args.iter().any(|arg| arg == "--pause-kernel");
+    if (rows > 1 || ahead) && !same {
         let mut first = new(blocks)?;
         let mut logits = None;
         for tokens in ids.chunks(chunk) {
@@ -839,7 +861,50 @@ fn main() -> Result<()> {
     let mut different = Picked::default();
     let mut apart = 0;
     let mut traced: Vec<(u32, f32, f32)> = Vec::new();
+    sequence.split.clear();
+    let mut paused = Vec::new();
+    let mut wrong = 0usize;
+    let mut read_times = Vec::new();
     for step in 0..steps {
+        if ahead {
+            // probe: the step is built on tokens known beforehand and sent before the step before
+            // it is read; the token of the step before is then read and compared
+            let at = Instant::now();
+            sequence.ahead = true;
+            let tokens = picked[step * rows..(step + 1) * rows].to_vec();
+            let sent = sequence.read(&model, &tokens, true, Timing::Whole)?;
+            let read_at = Instant::now();
+            let last = logits.shape()[0] - 1;
+            let token =
+                logits.at(0, last)?.argmax(Some(-1), false)?.astype(Dtype::Uint32)?.reshape(&[])?.item::<u32>()?;
+            read_times.push(read_at.elapsed().as_secs_f64());
+            wrong += usize::from(token != tokens[0]);
+            if trace {
+                traced.push((token, 0.0, 0.0));
+            }
+            logits = sent;
+            times.push(at.elapsed().as_secs_f64());
+            continue;
+        }
+        if pause_us > 0 {
+            let at = Instant::now();
+            let wait = std::time::Duration::from_micros(pause_us);
+            if pause_kernel {
+                // a small computation sent now and then while waiting, so the device has something
+                let mut x = Array::from_slice(&[1.0f32; 64], &[64])?;
+                while at.elapsed() < wait {
+                    x = x.add(&x)?.add_scalar(-1.0)?;
+                    mlx_rt::async_eval(&[&x])?;
+                }
+            } else if pause_spin {
+                while at.elapsed() < wait {
+                    std::hint::spin_loop();
+                }
+            } else {
+                std::thread::sleep(wait);
+            }
+            paused.push(at.elapsed().as_secs_f64());
+        }
         let at = Instant::now();
         let last = logits.shape()[0] - 1;
         let token = logits.at(0, last)?.argmax(Some(-1), false)?.astype(Dtype::Uint32)?.reshape(&[])?.item::<u32>()?;
@@ -895,6 +960,37 @@ fn main() -> Result<()> {
             up_to[step % seen.0.len()].push(seen.1);
             names = seen.0;
         }
+    }
+    if ahead {
+        let at = Instant::now();
+        let mut arrays = sequence.cache.arrays();
+        arrays.push(&logits);
+        eval_all(&arrays)?;
+        println!(
+            "ahead: {wrong} of {steps} steps read another token than the one the next step was built on; the last step waited for in {:.2} ms",
+            1e3 * at.elapsed().as_secs_f64()
+        );
+        read_times.sort_by(f64::total_cmp);
+        println!("ahead: median wait for the token of the step before {:.2} ms", 1e3 * read_times[read_times.len() / 2]);
+    }
+    if !paused.is_empty() {
+        paused.sort_by(f64::total_cmp);
+        println!("pause: median {:.3} ms, longest {:.3} ms", 1e3 * paused[paused.len() / 2], 1e3 * paused[paused.len() - 1]);
+    }
+    {
+        let median = |mut v: Vec<f64>| {
+            v.sort_by(f64::total_cmp);
+            v.get(v.len() / 2).copied().unwrap_or(0.0)
+        };
+        let built = median(sequence.split.iter().map(|s| s.0).collect());
+        let waited = median(sequence.split.iter().map(|s| s.1).collect());
+        let mean = times.iter().sum::<f64>() / times.len().max(1) as f64;
+        println!(
+            "split: median {:.2} ms building (with what is sent on the way), {:.2} ms in the last evaluation; mean step {:.3} ms",
+            1e3 * built,
+            1e3 * waited,
+            1e3 * mean
+        );
     }
     if again > 0 {
         let early: Vec<String> = times.iter().take(4).map(|time| format!("{:.2}", 1e3 * time)).collect();

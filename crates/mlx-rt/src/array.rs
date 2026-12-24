@@ -159,7 +159,10 @@ impl Array {
 
     /// Runs the computation this array stands for.
     pub fn eval(&self) -> Result<()> {
-        check(unsafe { sys::mlx_array_eval(self.raw) })
+        crate::eval::probe::mark(b'i');
+        let out = check(unsafe { sys::mlx_array_eval(self.raw) });
+        crate::eval::probe::mark(b'I');
+        out
     }
 
     /// Evaluates and copies the values out in row-major order. The array's element type must be the
@@ -240,11 +243,10 @@ impl Array {
     /// is converted, as by [`Array::astype`], when the array has another element type.
     pub fn item<T: Element>(&self) -> Result<T> {
         // mlx-c reads the element's bytes as the type asked for, whatever the array holds
-        if self.dtype() == Some(T::DTYPE) {
-            T::item(self)
-        } else {
-            T::item(&self.astype(T::DTYPE)?)
-        }
+        crate::eval::probe::mark(b'i');
+        let out = if self.dtype() == Some(T::DTYPE) { T::item(self) } else { T::item(&self.astype(T::DTYPE)?) };
+        crate::eval::probe::mark(b'I');
+        out
     }
 
     /// [`Array::item`] as `f32`.

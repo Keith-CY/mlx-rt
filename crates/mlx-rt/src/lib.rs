@@ -145,6 +145,8 @@ pub use create::{meshgrid, Indexing};
 pub use dtype::{Bf16, Complex, Dtype, Element, F16};
 pub use error::{Error, Result};
 pub use eval::{async_eval, eval_all, synchronize};
+#[doc(hidden)]
+pub use eval::probe;
 pub use export::{export_function, export_function_with, Exporter, ImportedFunction};
 pub use external::page_size;
 pub use gate::Gate;

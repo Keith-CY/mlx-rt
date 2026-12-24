@@ -2725,6 +2725,13 @@ impl Engine {
     }
 
     fn step_inner<M: BatchModel>(&mut self, model: &M, cx: &mut Cx<'_>, inbox: &Inbox) -> Result<Step<()>> {
+        crate::eval::probe::mark_with(b's', self.running.len() as u64);
+        let out = self.step_inner_probed(model, cx, inbox);
+        crate::eval::probe::mark(b'S');
+        out
+    }
+
+    fn step_inner_probed<M: BatchModel>(&mut self, model: &M, cx: &mut Cx<'_>, inbox: &Inbox) -> Result<Step<()>> {
         let handles = self.intake(inbox);
         self.drop_cancelled();
         self.settle_spills();
@@ -5014,9 +5021,12 @@ impl Engine {
         // array, and whose they are
         let mut scores: Vec<(Array, Vec<Scored>)> = Vec::new();
         for group in groups {
+            crate::eval::probe::mark_with(b'b', group.iter().map(|p| p.tokens as u64).sum());
             let batch = self.batch(cx, group)?;
             let mut view = self.cache.view(&batch)?;
+            crate::eval::probe::mark(b'f');
             let out = model.forward(cx, &batch, &mut view)?;
+            crate::eval::probe::mark(b'F');
             if out.shape().first() != Some(&(batch.samples() as i32)) {
                 return Err(Error::new(format!(
                     "the model gave logits of shape {:?} for {} sampling sequences",
