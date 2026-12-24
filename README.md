@@ -23,6 +23,16 @@ server over mlx-swift-lm, on the same files of `mlx-community/Qwen3.5-9B-4bit`:
 | One stream (M3 Ultra 256 GB) | **117 to 118 tok/s** | 96 to 97 | 114 |
 | What is shipped | **one executable, 12.7 MB** | a Python environment, 499 MB | 34 MB |
 
+![Two terminals side by side, each serving Qwen3.5-9B-4bit to three clients that send 8192-token prompts; one short request is sent to both at the same moment. On the left, mlx-rt's server shows the first token after 0.50 s and the whole answer within five seconds. On the right, mlx-lm's server is still waiting; a clock marked as fast-forward, 8 times faster, runs until its first token arrives after 18.03 s.](docs/media/short-request.gif)
+
+<sub>The first row, replayed from recorded arrival times; the wait for mlx-lm's first token is
+fast-forwarded (×8, marked in the frames). Apple M3 Ultra 256 GB, `mlx-community/Qwen3.5-9B-4bit`,
+mlx-rt 4869fbc and mlx-lm 0.32.2 (mlx 0.32.5). Each side is the first short request of a run,
+sent 2 s after the three clients start, from the median of three runs (0.37, 0.50 and 0.58 s;
+17.98, 18.03 and 20.87 s). A short request that reaches mlx-lm's server between two rounds of long
+prompts gets its first token after about 0.5 s; the one shown arrives during a round.
+[How it was made](tools/readme-media/README.md).</sub>
+
 - **One file, no Python.** The executable links only system libraries, with MLX's shaders inside
   it, and gives its first token 0.3 s after it is launched in five of six starts (0.84 s in the
   sixth).
@@ -57,6 +67,13 @@ curl http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/jso
   "max_tokens": 64
 }'
 ```
+
+![A terminal starts mlx-rt-serve with a model directory; after half a second it prints that Qwen3.5-9B-4bit is served on http://127.0.0.1:8080. A second terminal sends a chat completion request with curl and "stream": true, and the answer to "Why is the sky blue?" appears piece by piece: the first token after 0.07 s, 64 tokens in 0.61 s.](docs/media/quickstart.gif)
+
+<sub>Replayed from recorded arrival times: Apple M3 Ultra 256 GB, `mlx-community/Qwen3.5-9B-4bit`,
+mlx-rt 4869fbc, the median of five starts. The request here adds `"stream": true` and switches
+the model's thinking off; the commands are typed at a fixed pace.
+[How it was made](tools/readme-media/README.md).</sub>
 
 The executable is `target/release/mlx-rt-serve`. Its options (memory budget, prefix cache on
 disk, adapters, speculative decoding, `response_format`) and what it does not do are at the top of
