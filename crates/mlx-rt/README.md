@@ -14,7 +14,9 @@ and [mlx-c](https://github.com/ml-explore/mlx-c) with it (through
 - Core ML models on MLX arrays, run from a worker's steps, for the Neural Engine; with the `coreai`
   feature, Core AI models too.
 
-Status: early.
+Apple silicon Macs only, for inference only. The crate is at 0.3: a new minor version may change
+the interface. What it measures against other MLX servers, and who it is and is not for, is in
+the [repository's README](https://github.com/Keith-CY/mlx-rt#readme).
 
 ## Use
 
@@ -29,8 +31,10 @@ minutes; while CMake configures MLX it downloads metal-cpp, nlohmann/json and fm
 feature the core comes prebuilt from a GitHub release instead, and neither the Metal toolchain nor CMake
 is needed.
 
-The features, the prebuilt core, Core ML and Core AI are described in the
-[repository's README](https://github.com/Keith-CY/mlx-rt#readme); the API in the
+The features and the prebuilt core are described in the repository's
+[docs/build.md](https://github.com/Keith-CY/mlx-rt/blob/main/docs/build.md), Core ML and Core AI in
+[docs/neural-engine.md](https://github.com/Keith-CY/mlx-rt/blob/main/docs/neural-engine.md), and what
+the library measures in its [README](https://github.com/Keith-CY/mlx-rt#readme); the API in the
 [documentation](https://docs.rs/mlx-rt).
 
 ## License
