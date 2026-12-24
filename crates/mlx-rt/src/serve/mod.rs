@@ -56,7 +56,7 @@ pub use cache::{
 pub use disk::{BlockCodec, DiskTier};
 pub use media::{MediaCache, MediaCacheStats};
 pub(crate) use name::siphash128;
-pub use name::{BlockName, NameKeys};
+pub use name::{content_hash, BlockName, NameKeys};
 pub use paged::{
     paged_attention, paged_attention_kv, supports as paged_supports, supports_packed as paged_supports_packed,
     supports_packed_bits as paged_supports_packed_bits, PagedKv, PagedOptions,

@@ -87,6 +87,18 @@ fn name(parent: Option<BlockName>, tokens: &[u32], keys: &NameKeys<'_>) -> Block
     BlockName(siphash128(KEY, &bytes))
 }
 
+/// The key of [`content_hash`]: another than the names', so that no content is a block's name.
+const CONTENT_KEY: [u64; 2] = [0x6d6c_782d_7274_2d6d, 0x6564_6961_2d68_6173];
+
+/// A hash of the bytes of a piece of media (an image file as it came, say), for
+/// [`Media::hash`](crate::serve::Media) and as the key of a [`MediaCache`](crate::serve::MediaCache).
+/// The same in every process and every version of the program, as block names must be: the hash
+/// of a request's media is part of the names of the blocks that hold its tokens, and the disk
+/// tier keeps blocks by their names.
+pub fn content_hash(bytes: &[u8]) -> [u8; 16] {
+    siphash128(CONTENT_KEY, bytes)
+}
+
 /// SipHash-2-4 with a 128-bit output: two rounds per word of the message, four at the end.
 pub(crate) fn siphash128(key: [u64; 2], message: &[u8]) -> [u8; 16] {
     let mut v = [

@@ -15,15 +15,21 @@ It comes in layers that are taken separately.
   the chunks of a stream or to one body (`Answer`): content, `reasoning_content`, `tool_calls`, the
   finish reason, `usage` with the cached tokens and the fields a request adds to it. Error bodies
   (`Refusal`). An engine with an HTTP stack of its own, or with requests of another shape, takes this
-  layer alone: it gives a request the embeddings of images it made itself (`Prepared::media`), and reads
-  the counts and the finish reason of an answer from the `Answer`.
+  layer alone: it gives a request the embeddings of images it made itself (`Prepared::media`, placed by
+  the tokens each takes with `place_images` and named by `content_hash` of the file), and reads the
+  counts and the finish reason of an answer from the `Answer`. One that shapes its own chunks takes the
+  answer in its parts: a `Piece` per token (the text as written, the reasoning, the content, the calls
+  of tools), what was held back, and the finish reason and usage as values; `Stops` matches stop strings
+  in the content it sends, after its own changes, kept or left out.
 - **HTTP** (the cargo feature `http`, on by default): a listener that answers each request on a thread
   of its own, and server-sent events written on the connection, with a comment line while no token
   comes that tells when the client has gone. [tiny_http](https://crates.io/crates/tiny_http); no async
   runtime. `GET /health`, `GET /v1/models`, `POST /v1/completions`, `POST /v1/chat/completions`,
   `POST /tokenize`.
 - **What a product changes, without a fork**: limits (the body's bytes, the prompt's tokens,
-  `max_tokens`); and a `Policy`: who may ask, where snapshots are kept (by default where the requests
+  `max_tokens`; whether a value of the wrong type is refused or read as absent, and what is done with
+  too many `max_tokens` and with `n`); a conversation over a number of tokens refused or with its oldest
+  turns left out (`Engine::prompt_within`); and a `Policy`: who may ask, where snapshots are kept (by default where the requests
   of a conversation part), a look at every request before it is submitted, to change it or refuse it,
   fields of its own in the answers, what is done with a failure, and what is answered for an error of
   the batcher. Routes of its own beside the server's (`http::Routes`). The names of the model and of its

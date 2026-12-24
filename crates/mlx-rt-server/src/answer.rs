@@ -23,6 +23,105 @@ pub fn usage(prompt: usize, completion: usize, cached: usize) -> Value {
     })
 }
 
+/// What one token added to an answer ([`Answer::take`]), or what was held back until its end
+/// ([`Answer::rest`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Piece {
+    /// The text as the model wrote it, before it is told apart: with the markers of its
+    /// reasoning and of its calls of tools
+    pub text: String,
+    /// The part that is the model's reasoning, where it writes one before its answer
+    pub reasoning: String,
+    /// The part that is the answer's content
+    pub content: String,
+    /// The calls of tools completed, each with its index among the answer's calls
+    pub calls: Vec<(usize, ToolCall)>,
+}
+
+impl Piece {
+    /// Whether there is nothing in it for a client.
+    pub fn is_empty(&self) -> bool {
+        self.reasoning.is_empty() && self.content.is_empty() && self.calls.is_empty()
+    }
+}
+
+/// How an answer ended ([`Answer::close`]).
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct Closing {
+    /// `stop`, `length` or `tool_calls`
+    pub finish_reason: &'static str,
+    /// The `usage` of the response: the counts of tokens and the fields of [`Prepared::usage`]
+    pub usage: Value,
+}
+
+/// Stop strings matched in what a caller sends, for a caller that sends an answer's content
+/// changed, or that keeps the stop string in it: the strings are taken out of
+/// [`Prepared::stops`] before the request is submitted, each piece of content goes through
+/// [`Stops::push`] after the caller's changes, and what comes back is what may be sent. A tail
+/// that may be the start of a stop string is held back until more is known.
+#[derive(Clone, Debug, Default)]
+pub struct Stops {
+    stops: Vec<String>,
+    keep: bool,
+    held: String,
+    stopped: bool,
+}
+
+impl Stops {
+    /// The content ends before the first of `stops` it has, as the OpenAI interface has it.
+    pub fn new(stops: Vec<String>) -> Stops {
+        Stops { stops: stops.into_iter().filter(|stop| !stop.is_empty()).collect(), ..Stops::default() }
+    }
+
+    /// Whether the content ends after the stop string, with it, and not before.
+    pub fn keeping(mut self, keep: bool) -> Stops {
+        self.keep = keep;
+        self
+    }
+
+    /// More content: what of it, and of what was held back, may be sent now.
+    pub fn push(&mut self, content: &str) -> String {
+        if self.stopped {
+            return String::new();
+        }
+        if self.stops.is_empty() {
+            return content.to_string();
+        }
+        self.held.push_str(content);
+        let found = self.stops.iter().filter_map(|stop| self.held.find(stop.as_str()).map(|at| (at + stop.len(), at)));
+        // the stop string that ends first
+        if let Some((end, start)) = found.min() {
+            self.stopped = true;
+            self.held.truncate(if self.keep { end } else { start });
+            return std::mem::take(&mut self.held);
+        }
+        let keep = self
+            .stops
+            .iter()
+            .flat_map(|stop| (1..stop.len()).filter(|&n| stop.is_char_boundary(n)).map(move |n| &stop[..n]))
+            .filter(|start| self.held.ends_with(start))
+            .map(str::len)
+            .max()
+            .unwrap_or(0);
+        let send = self.held.len() - keep;
+        let out = self.held[..send].to_string();
+        self.held.drain(..send);
+        out
+    }
+
+    /// What is still held back, at the end of an answer that wrote no stop string.
+    pub fn finish(&mut self) -> String {
+        std::mem::take(&mut self.held)
+    }
+
+    /// Whether a stop string was written: the answer is over ([`Answer::end`]).
+    pub fn stopped(&self) -> bool {
+        self.stopped
+    }
+}
+
 /// The answer to one request as its tokens come ([`Engine::submit`](crate::Engine::submit)
 /// makes it with the generation whose tokens it is given).
 ///
@@ -40,6 +139,19 @@ pub fn usage(prompt: usize, completion: usize, cached: usize) -> Value {
 /// `tool_calls` (in a stream each call whole in one delta) and the finish reason is
 /// `tool_calls`. An answer held to a `response_format` stays held until this is dropped. The
 /// `usage` has the counts of tokens and the fields of [`Prepared::usage`].
+///
+/// A caller that shapes its own chunks, counts what the model wrote, changes the content before
+/// it is sent or matches stop strings its own way takes the answer in its parts instead, which
+/// `push` and `finish` are made of:
+///
+/// ```text
+/// for each token:
+///     answer.take(text, token)?  the token's Piece: reasoning, content, calls of tools
+///     if answer.done() { break }
+///     if the caller ends the answer { answer.end(); break }
+/// answer.rest(text)              the Piece held back, unless the caller ended the answer
+/// answer.close(..)               the finish reason and the usage
+/// ```
 pub struct Answer {
     kind: Kind,
     stream: bool,
@@ -145,6 +257,11 @@ impl Answer {
         self.hold.as_ref().and_then(|hold| hold.drafted.as_ref())
     }
 
+    /// When the answer was started, in seconds since 1970: `created` of its chunks.
+    pub fn created(&self) -> u64 {
+        self.created
+    }
+
     /// The chunk a streamed chat answer starts with: the role and no content.
     pub fn opening(&self) -> Option<Value> {
         (self.stream && self.kind == Kind::Chat).then(|| self.shaped(("", ""), &[], None, None, true))
@@ -174,10 +291,11 @@ impl Answer {
         (reasoning, text, calls)
     }
 
-    /// The next token of the generation. When streaming, the chunk to send for it, if there is
-    /// one: an end-of-sequence token has none. An error is the detokenizer's: the answer has
-    /// failed.
-    pub fn push(&mut self, text: &Text, token: u32) -> Result<Option<Value>, Failure> {
+    /// The next token of the generation, as what it adds to the answer, streamed or not:
+    /// nothing is kept of it here. `None` for a token that adds nothing: an end-of-sequence
+    /// token, or a token after the end of what the answer's format allows ([`Answer::done`]).
+    /// An error is the detokenizer's: the answer has failed.
+    pub fn take(&mut self, text: &Text, token: u32) -> Result<Option<Piece>, Failure> {
         if self.hold.as_mut().is_some_and(|hold| hold.ended_before(token)) {
             self.ended = true;
             return Ok(None);
@@ -186,20 +304,70 @@ impl Answer {
         if self.stop_ids.contains(&token) {
             return Ok(None);
         }
-        let piece = self.detok.push(text, token)?;
-        let (reasoning, piece, calls) = self.cut(piece, false);
-        if self.stream {
-            self.any_calls |= !calls.is_empty();
-            return Ok(Some(self.shaped((&reasoning, &piece), &calls, None, None, true)));
+        let written = self.detok.push(text, token)?;
+        Ok(Some(self.piece(written, false)))
+    }
+
+    /// What was held back of the answer until its end: the text that could have been the start
+    /// of a stop string or of a marker. Not asked for by a caller that ended the answer itself
+    /// ([`Answer::end`]).
+    pub fn rest(&mut self, text: &Text) -> Piece {
+        let written = self.detok.finish(text).unwrap_or_default();
+        self.piece(written, true)
+    }
+
+    fn piece(&mut self, text: String, last: bool) -> Piece {
+        let (reasoning, content, calls) = self.cut(text.clone(), last);
+        self.any_calls |= !calls.is_empty();
+        Piece { text, reasoning, content, calls }
+    }
+
+    /// The caller ends the answer here, for a stop of its own ([`Stops`]): the answer is
+    /// [`Answer::done`] and its finish reason is `stop`, or `tool_calls` after a call.
+    pub fn end(&mut self) {
+        self.ended = true;
+    }
+
+    /// The end of the answer in values: its finish reason and its usage. `finish` and `cached`
+    /// are the generation's ([`Generation::finish`](mlx_rt::serve::Generation::finish),
+    /// [`Generation::cached`](mlx_rt::serve::Generation::cached)).
+    pub fn close(&mut self, finish: Option<&Finish>, cached: usize) -> Closing {
+        let stopped = self.ended || self.detok.stopped || finish == Some(&Finish::Stop);
+        let finish_reason = match (stopped, self.any_calls) {
+            (true, true) => "tool_calls",
+            (true, false) => "stop",
+            (false, _) => "length",
+        };
+        self.finished = Some(finish_reason);
+        let mut usage = usage(self.prompt_tokens, self.completion, cached);
+        if let Some(fields) = usage.as_object_mut() {
+            fields.extend(std::mem::take(&mut self.more_usage));
         }
-        self.thought.push_str(&reasoning);
-        self.out.push_str(&piece);
-        self.calls.extend(calls);
+        Closing { finish_reason, usage }
+    }
+
+    /// The chunk of a streamed answer for `piece`, as [`Answer::push`] makes it.
+    pub fn chunk(&self, piece: &Piece) -> Value {
+        self.shaped((&piece.reasoning, &piece.content), &piece.calls, None, None, true)
+    }
+
+    /// The next token of the generation. When streaming, the chunk to send for it, if there is
+    /// one: an end-of-sequence token has none. An error is the detokenizer's: the answer has
+    /// failed.
+    pub fn push(&mut self, text: &Text, token: u32) -> Result<Option<Value>, Failure> {
+        let Some(piece) = self.take(text, token)? else { return Ok(None) };
+        if self.stream {
+            return Ok(Some(self.chunk(&piece)));
+        }
+        self.thought.push_str(&piece.reasoning);
+        self.out.push_str(&piece.content);
+        self.calls.extend(piece.calls);
         Ok(None)
     }
 
-    /// Whether the answer is over before the generation is: it wrote a stop string, or it is
-    /// held to a format that nothing can follow. The tokens after are not for it.
+    /// Whether the answer is over before the generation is: it wrote a stop string, it is held
+    /// to a format that nothing can follow, or the caller ended it. The tokens after are not
+    /// for it.
     pub fn done(&self) -> bool {
         self.ended || self.detok.stopped
     }
@@ -211,32 +379,14 @@ impl Answer {
     /// [`Params::usage_chunk`](crate::Params::usage_chunk) two chunks, the second with the usage
     /// and no choices; `data: [DONE]` is the caller's to write. Otherwise the whole body.
     pub fn finish(&mut self, text: &Text, finish: Option<&Finish>, cached: usize) -> Vec<Value> {
-        let rest = self.detok.finish(text).unwrap_or_default();
-        let (reasoning, rest, calls) = self.cut(rest, true);
-        let stopped = self.ended || self.detok.stopped || finish == Some(&Finish::Stop);
-        let mut usage = usage(self.prompt_tokens, self.completion, cached);
-        if let Some(fields) = usage.as_object_mut() {
-            fields.extend(std::mem::take(&mut self.more_usage));
-        }
+        let Piece { reasoning, content: rest, calls, .. } = self.rest(text);
+        let Closing { finish_reason: reason, usage } = self.close(finish, cached);
         if !self.stream {
             self.thought.push_str(&reasoning);
             self.out.push_str(&rest);
             self.calls.extend(calls);
-            let reason = match (stopped, self.calls.is_empty()) {
-                (true, false) => "tool_calls",
-                (true, true) => "stop",
-                (false, _) => "length",
-            };
-            self.finished = Some(reason);
             return vec![self.shaped((&self.thought, &self.out), &self.calls, Some(reason), Some(usage), false)];
         }
-        self.any_calls |= !calls.is_empty();
-        let reason = match (stopped, self.any_calls) {
-            (true, true) => "tool_calls",
-            (true, false) => "stop",
-            (false, _) => "length",
-        };
-        self.finished = Some(reason);
         let rest = (reasoning.as_str(), rest.as_str());
         if self.usage_chunk {
             // as the OpenAI interface has it with `include_usage`: the usage alone, with no choices

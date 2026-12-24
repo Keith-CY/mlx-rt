@@ -1,29 +1,29 @@
 //! The images of a request: read and resized off the worker, their embeddings made by the
 //! model's vision tower on it and kept by the hash of their pixels.
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-use mlx_rt::serve::{Media, MediaCache};
+use mlx_rt::serve::{content_hash, Media, MediaCache};
 use mlx_rt::{Array, Error, Owned, Priority, Step, Worker};
 use mlx_rt_chat::{data_url, Failure};
 use mlx_rt_models::{ImageEncoder, ImageReader, PreparedImage};
 
 use crate::request::{expand_images, Placed};
 
-/// A hash of an image as the tower sees it, which names the blocks that hold its tokens.
+/// A hash of an image as the tower sees it, which names the blocks that hold its tokens: of its
+/// height, its width and its pixels, the same in every process and every version of the program
+/// ([`content_hash`]), since the disk tier keeps blocks by their names. A caller that keeps
+/// what it knows of an image by the file it came in (the tokens it takes, its embeddings) hashes
+/// the file's bytes with [`content_hash`] instead, before the image is read, places its tokens
+/// with [`place_images`](crate::place_images) and gives the embeddings as
+/// [`Prepared::media`](crate::Prepared::media).
 pub fn image_hash(image: &PreparedImage) -> [u8; 16] {
-    let mut out = [0u8; 16];
-    for (half, seed) in [(0, 0u8), (8, 1u8)] {
-        let mut hasher = DefaultHasher::new();
-        seed.hash(&mut hasher);
-        (image.height, image.width).hash(&mut hasher);
-        for value in &image.pixels {
-            value.to_bits().hash(&mut hasher);
-        }
-        out[half..half + 8].copy_from_slice(&hasher.finish().to_le_bytes());
+    let mut bytes = Vec::with_capacity(16 + 4 * image.pixels.len());
+    bytes.extend_from_slice(&(image.height as u64).to_le_bytes());
+    bytes.extend_from_slice(&(image.width as u64).to_le_bytes());
+    for value in &image.pixels {
+        bytes.extend_from_slice(&value.to_bits().to_le_bytes());
     }
-    out
+    content_hash(&bytes)
 }
 
 /// The vision tower on the worker, and how images are read elsewhere.
@@ -56,11 +56,16 @@ impl Images {
     /// placeholders) read and resized, and `prompt` with each placeholder replaced by the
     /// image's soft tokens between the begin and end tokens.
     pub fn place(&self, prompt: Vec<u32>, urls: &[String]) -> Result<(Vec<u32>, Placed), Failure> {
+        expand_images(prompt, self.read(urls)?, self.reader.tokens())
+    }
+
+    /// The images of `urls` (`data:` URLs of PNG or JPEG files) read and resized.
+    pub fn read(&self, urls: &[String]) -> Result<Vec<PreparedImage>, Failure> {
         let mut read = Vec::with_capacity(urls.len());
         for url in urls {
             read.push(self.reader.prepare(&data_url(url)?)?);
         }
-        expand_images(prompt, read, self.reader.tokens())
+        Ok(read)
     }
 
     /// The embeddings of an image, made on the batcher's worker and kept there, as a request's

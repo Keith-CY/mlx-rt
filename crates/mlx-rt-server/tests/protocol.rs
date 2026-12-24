@@ -9,8 +9,8 @@ use mlx_rt::serve::Finish;
 use mlx_rt_chat::{Json, Text};
 use mlx_rt_models::{ImageTokens, PreparedImage};
 use mlx_rt_server::{
-    bearer, error_body, expand_images, usage, Answer, Kind, Limits, Params, Policy, Prepared, Refusal, ResponseFormat,
-    Shape, Source,
+    bearer, content_hash, error_body, expand_images, image_hash, place_images, usage, Answer, Invalid, Kind, Limits,
+    Params, Piece, Policy, Prepared, Refusal, ResponseFormat, Shape, Source, Stops,
 };
 use serde_json::{json, Value};
 
@@ -223,7 +223,10 @@ fn a_stream_has_a_chunk_per_token_and_the_usage_on_the_last() {
     assert_eq!(end["choices"][0]["delta"]["content"], "");
     assert_eq!(end["usage"], usage(3, 3, 2));
     // one answer, one id and one time
-    assert!(sent.iter().chain([end]).all(|chunk| chunk["id"] == opening["id"] && chunk["created"] == opening["created"]));
+    assert!(sent
+        .iter()
+        .chain([end])
+        .all(|chunk| chunk["id"] == opening["id"] && chunk["created"] == opening["created"]));
 }
 
 #[test]
@@ -433,4 +436,193 @@ fn the_default_policy_changes_nothing() {
     let mut value = json!({"a": 1});
     policy.extend(Shape::Health, &mut value);
     assert_eq!(value, json!({"a": 1}));
+}
+
+#[test]
+fn a_strict_server_refuses_values_of_the_wrong_type_or_out_of_range() {
+    let strict = Limits::default().strict(true);
+    let wrong = [
+        (json!({"temperature": "hot"}), "temperature", "`temperature` is a number"),
+        (json!({"temperature": -1}), "temperature", "`temperature` is out of range"),
+        (json!({"top_p": 2}), "top_p", "`top_p` is out of range"),
+        (json!({"min_p": true}), "min_p", "`min_p` is a number"),
+        (json!({"top_k": 1.5}), "top_k", "`top_k` is an integer of at least -1"),
+        (json!({"repetition_penalty": -0.5}), "repetition_penalty", "`repetition_penalty` is out of range"),
+        (json!({"presence_penalty": []}), "presence_penalty", "`presence_penalty` is a number"),
+        (json!({"frequency_penalty": "1"}), "frequency_penalty", "`frequency_penalty` is a number"),
+        (json!({"max_tokens": "many"}), "max_tokens", "`max_tokens` is a number"),
+        (json!({"max_completion_tokens": 0}), "max_completion_tokens", "`max_completion_tokens` is out of range"),
+        (json!({"stop": ["a", 1]}), "stop", "`stop` is a string or a list of strings"),
+    ];
+    for (body, name, message) in wrong {
+        let error = Params::parse(&body, &strict).expect_err("refused");
+        assert_eq!(Invalid::of(&error), Some(&Invalid::Field { name, message: message.to_string() }), "{body}");
+        assert_eq!(error.to_string(), message);
+        // a server that is not strict reads the request as if the value were not there
+        if !["max_completion_tokens", "temperature"].contains(&name) || body[name].is_string() {
+            let params = Params::parse(&body, &Limits::default()).unwrap_or_else(|e| panic!("{body}: {e}"));
+            assert_eq!((params.max_tokens, params.sampling.temperature), (256, 1.0), "{body}");
+        }
+    }
+    // nothing, `null` and the values that turn a thing off are no errors
+    let body = json!({"temperature": null, "top_p": 0, "top_k": -1, "min_p": 0, "repetition_penalty": 0,
+        "max_tokens": null, "stop": null, "presence_penalty": -2, "frequency_penalty": 0});
+    let params = Params::parse(&body, &strict).unwrap();
+    assert_eq!((params.sampling.temperature, params.sampling.top_k, params.sampling.top_p), (1.0, None, Some(0.0)));
+    assert_eq!(params.sampling.repetition_penalty, Some(0.0));
+    // what a body has wrong without `strict` is told the same way
+    let error = Params::parse(&json!({"n": 2}), &Limits::default()).unwrap_err();
+    assert!(matches!(Invalid::of(&error), Some(Invalid::Field { name: "n", .. })));
+}
+
+#[test]
+fn too_many_tokens_asked_for_and_n_are_refused_clamped_or_not_looked_at() {
+    let limits = Limits::default().max_tokens(10);
+    let error = Params::parse(&json!({"max_tokens": 99}), &limits).unwrap_err();
+    assert!(matches!(Invalid::of(&error), Some(Invalid::Field { name: "max_tokens", .. })));
+    let clamped = limits.clone().clamp_max_tokens(true);
+    assert_eq!(Params::parse(&json!({"max_tokens": 99}), &clamped).unwrap().max_tokens, 10);
+    assert_eq!(Params::parse(&json!({"max_tokens": 4}), &clamped).unwrap().max_tokens, 4);
+    // 0 is still no number of tokens
+    assert!(Params::parse(&json!({"max_tokens": 0}), &clamped).is_err());
+    assert!(Params::parse(&json!({"n": 3}), &Limits::default()).is_err());
+    assert!(Params::parse(&json!({"n": 3}), &Limits::default().ignore_n(true)).is_ok());
+}
+
+#[test]
+fn images_take_their_places_by_the_tokens_they_take() {
+    let tokens = ImageTokens { image: 9, begin: 7, end: 8 };
+    let (prompt, starts) = place_images(vec![1, 9, 2, 7, 9, 8, 3], &[2, 3], tokens).unwrap();
+    assert_eq!(prompt, [1, 7, 9, 9, 8, 2, 7, 9, 9, 9, 8, 3]);
+    assert_eq!(starts, [2, 7]);
+    let error = place_images(vec![1, 9], &[], tokens).unwrap_err();
+    assert!(matches!(Invalid::of(&error), Some(Invalid::Images { .. })), "{error}");
+}
+
+#[test]
+fn the_hashes_of_images_are_the_same_in_every_build() {
+    let hex = |hash: [u8; 16]| hash.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    assert_eq!(hex(content_hash(b"")), "63e82037a53a149961d2effe54e0f714");
+    assert_eq!(hex(content_hash(b"an image file")), "0aa268e48fc2e234ccb943ff4ab7ad16");
+    let image = PreparedImage { height: 1, width: 1, pixels: vec![0.0, 0.5, 1.0], soft_tokens: 4, places: None };
+    assert_eq!(hex(image_hash(&image)), "12e6a54af073ae934a463077ab6127a7");
+    // of what the tower sees: not of how many tokens the image takes
+    assert_eq!(image_hash(&image), image_hash(&PreparedImage { soft_tokens: 9, ..image.clone() }));
+    assert_ne!(image_hash(&image), image_hash(&PreparedImage { width: 3, ..image.clone() }));
+}
+
+/// The answer to `prepared` whose tokens are the bytes of `generated`, taken in its parts.
+fn taken(mut prepared: Prepared, generated: &str) -> (Answer, Vec<Piece>) {
+    let text = text();
+    let mut answer = Answer::new(&mut prepared, 5, None, Arc::new(()));
+    let mut pieces = Vec::new();
+    for byte in generated.bytes() {
+        pieces.extend(answer.take(&text, byte.into()).unwrap());
+        if answer.done() {
+            break;
+        }
+    }
+    pieces.push(answer.rest(&text));
+    (answer, pieces)
+}
+
+#[test]
+fn an_answer_is_taken_in_its_parts_streamed_or_not() {
+    let generated = format!("hm</think>\n\n{CALL}");
+    for stream in [false, true] {
+        let mut request = prepared(Kind::Chat, stream);
+        request.reasoning = Some(true);
+        request.tools = Some(Some(tools()));
+        let (mut answer, pieces) = taken(request, &generated);
+        let joined = |part: fn(&Piece) -> &str| pieces.iter().map(part).collect::<String>();
+        // the text as the model wrote it, a piece per token, and the same text told apart
+        assert_eq!(joined(|piece| &piece.text), generated);
+        assert_eq!(pieces.len(), generated.len() + 1);
+        assert_eq!(joined(|piece| &piece.reasoning), "hm");
+        assert_eq!(joined(|piece| &piece.content), "I will look.");
+        let calls: Vec<_> = pieces.iter().flat_map(|piece| &piece.calls).collect();
+        assert_eq!(calls.len(), 1);
+        assert_eq!((calls[0].0, calls[0].1.name.as_str()), (0, "get_weather"));
+        assert!(pieces.iter().any(Piece::is_empty));
+        let closing = answer.close(Some(&Finish::Stop), 1);
+        assert_eq!(closing.finish_reason, "tool_calls");
+        assert_eq!(answer.finish_reason(), Some("tool_calls"));
+        assert_eq!(closing.usage, usage(3, generated.len(), 1));
+    }
+}
+
+#[test]
+fn the_chunks_of_a_stream_are_made_of_the_parts() {
+    let text = text();
+    let generated = "hm</think>ok";
+    let mut request = prepared(Kind::Chat, true);
+    request.reasoning = Some(true);
+    let (_, sent, _) = answered(request, generated, Finish::Stop);
+    let mut request = prepared(Kind::Chat, true);
+    request.reasoning = Some(true);
+    let mut answer = Answer::new(&mut request, 5, None, Arc::new(()));
+    let mut made = Vec::new();
+    for byte in generated.bytes() {
+        let piece = answer.take(&text, byte.into()).unwrap().unwrap();
+        made.push(answer.chunk(&piece));
+    }
+    let without_time = |chunks: &[Value]| -> Vec<Value> {
+        let mut chunks = chunks.to_vec();
+        chunks.iter_mut().for_each(|chunk| chunk["created"] = json!(0));
+        chunks
+    };
+    assert_eq!(without_time(&made), without_time(&sent));
+    assert_eq!(made[0]["created"], json!(answer.created()));
+}
+
+#[test]
+fn a_caller_matches_stop_strings_in_the_content_it_sends() {
+    // the answer's own way: before the stop string, wherever it is written
+    let mut request = prepared(Kind::Chat, false);
+    request.reasoning = Some(true);
+    request.stops = vec!["END".into()];
+    let (_, _, last) = answered(request, "the END</think>ab", Finish::Length);
+    assert_eq!(last[0]["choices"][0]["message"].get("content"), Some(&json!("")));
+
+    // the caller's: in the content alone, after what it changes, with the stop string kept
+    let text = text();
+    let mut request = prepared(Kind::Chat, false);
+    request.reasoning = Some(true);
+    let mut stops = Stops::new(vec!["END".into(), String::new()]).keeping(true);
+    let mut answer = Answer::new(&mut request, 5, None, Arc::new(()));
+    let (mut thought, mut content) = (String::new(), String::new());
+    for byte in "the END</think>a b E N D c d".bytes() {
+        let Some(piece) = answer.take(&text, byte.into()).unwrap() else { continue };
+        thought.push_str(&piece.reasoning);
+        // what the caller changes: no spaces
+        content.push_str(&stops.push(&piece.content.replace(' ', "")));
+        if stops.stopped() {
+            answer.end();
+            break;
+        }
+    }
+    assert!(answer.done());
+    assert_eq!((thought.as_str(), content.as_str()), ("the END", "abEND"));
+    let closing = answer.close(Some(&Finish::Length), 0);
+    assert_eq!(closing.finish_reason, "stop");
+    assert_eq!(closing.usage["completion_tokens"], "the END</think>a b E N D".len());
+}
+
+#[test]
+fn stop_strings_hold_back_what_may_be_their_start() {
+    let mut stops = Stops::new(vec!["END".into(), "ab".into()]);
+    assert_eq!(stops.push("xE"), "x");
+    assert_eq!(stops.push("N"), "");
+    assert_eq!(stops.push("x a"), "ENx ");
+    assert!(!stops.stopped());
+    // the string that ends first, and nothing of it or after it
+    assert_eq!(stops.push("bEND"), "");
+    assert!(stops.stopped());
+    assert_eq!((stops.push("more"), stops.finish()), (String::new(), String::new()));
+    // an answer that ends on what could have started one has it
+    let mut stops = Stops::new(vec!["END".into()]);
+    assert_eq!((stops.push("soEN"), stops.finish()), ("so".to_string(), "EN".to_string()));
+    // none to match: everything goes on
+    let mut stops = Stops::new(Vec::new());
+    assert_eq!(stops.push("END"), "END");
 }

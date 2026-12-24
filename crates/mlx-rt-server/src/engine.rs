@@ -8,14 +8,17 @@ use mlx_rt::serve::{BatchHandle, FrequencyPenalty, Generation};
 use mlx_rt::Priority;
 use mlx_rt_chat::held::{Constraints, Format};
 use mlx_rt_chat::json::Grammar;
-use mlx_rt_chat::{Failure, Json, Text};
+use mlx_rt_chat::{Failure, Json, Text, TurnImages, TurnMemo};
 use mlx_rt_models::NamedAdapter;
 use serde_json::{json, Value};
 
 use crate::answer::Answer;
 use crate::images::Images;
 use crate::now;
-use crate::request::{Kind, Limits, Params, Prepared, Prompt, ResponseFormat, Source};
+use crate::request::{
+    cut, only, place_images, Cut, Fitted, Invalid, Kind, Limits, Params, Prepared, Prompt, ResponseFormat, Source,
+    Within,
+};
 
 /// The body of an answer that is an error, as the OpenAI interface has it.
 pub fn error_body(message: &str, kind: &str) -> Value {
@@ -87,7 +90,9 @@ pub trait Policy: Send + Sync {
 
     /// The positions of a chat request's prompt at which the batcher keeps a snapshot of the
     /// state ([`mlx_rt::serve::Request::snapshots`]). By default where the requests of its
-    /// conversation part ([`Text::turn_points`]). Not asked for a request with images.
+    /// conversation part ([`Text::turn_points`]). Not asked for a request with images, nor by
+    /// an engine that remembers the points ([`Engine::with_point_memo`]): those are found by
+    /// [`Text::turn_points_with`].
     fn snapshot_points(&self, text: &Text, request: &Json, prompt: &[u32]) -> Vec<u32> {
         text.turn_points(request, prompt)
     }
@@ -145,6 +150,7 @@ pub struct Engine {
     frequency: Option<FrequencyPenalty>,
     num_draft_tokens: u32,
     limits: Limits,
+    memo: Option<TurnMemo>,
     policy: Arc<dyn Policy>,
 }
 
@@ -165,6 +171,7 @@ impl Engine {
             frequency: None,
             num_draft_tokens: 0,
             limits: Limits::default(),
+            memo: None,
             policy: Arc::new(()),
         }
     }
@@ -213,6 +220,14 @@ impl Engine {
 
     pub fn with_limits(mut self, limits: Limits) -> Engine {
         self.limits = limits;
+        self
+    }
+
+    /// The snapshot points of chat requests are remembered ([`TurnMemo`]): the next request of
+    /// a conversation is rendered once more for each point its new messages add, and not for
+    /// every assistant message it has. [`Policy::snapshot_points`] is then not asked.
+    pub fn with_point_memo(mut self) -> Engine {
+        self.memo = Some(TurnMemo::new());
         self
     }
 
@@ -293,13 +308,12 @@ impl Engine {
     /// read and placed and its snapshot points named; of text encoded; of token ids as they
     /// are. An empty prompt and one longer than [`Limits::max_prompt_tokens`] are refused.
     pub fn prompt(&self, source: Source<'_>) -> Result<Prompt, Failure> {
-        let mut prompt = match source {
+        let prompt = match source {
             Source::Chat(request) => {
                 let tools = self.text.is_qwen4().then(|| request.get("tools").cloned());
                 let (tokens, urls) = self.text.request_prompt(request)?;
                 let mut prompt = if urls.is_empty() {
-                    let points = self.policy.snapshot_points(&self.text, request, &tokens);
-                    Prompt { points, ..Prompt::new(tokens) }
+                    Prompt { points: self.points(request, &tokens), ..Prompt::new(tokens) }
                 } else {
                     let images = self.images.as_ref().ok_or("the model reads no images")?;
                     let (tokens, placed) = images.place(tokens, &urls)?;
@@ -312,16 +326,98 @@ impl Engine {
             Source::Text(text) => Prompt::new(self.text.encode(text)?),
             Source::Tokens(tokens) => Prompt::new(tokens),
         };
+        self.checked(prompt)
+    }
+
+    /// The positions at which the batcher keeps a snapshot for `prompt`, the prompt of the chat
+    /// request `request` without images: the policy's, or the ones remembered
+    /// ([`Engine::with_point_memo`]). For a caller that makes such a prompt itself.
+    pub fn points(&self, request: &Json, prompt: &[u32]) -> Vec<u32> {
+        match &self.memo {
+            Some(memo) => self.text.turn_points_with(request, prompt, None, Some(memo)),
+            None => self.policy.snapshot_points(&self.text, request, prompt),
+        }
+    }
+
+    /// A prompt that is not empty and within [`Limits::max_prompt_tokens`], with whether its
+    /// answer starts with the model's reasoning.
+    fn checked(&self, mut prompt: Prompt) -> Result<Prompt, Failure> {
         if prompt.tokens.is_empty() {
             return Err("the prompt is empty".into());
         }
-        if let Some(most) = self.limits.max_prompt_tokens.filter(|&most| prompt.tokens.len() > most) {
-            return Err(format!("the prompt has {} tokens, and at most {most} are served", prompt.tokens.len()).into());
+        if let Some(limit) = self.limits.max_prompt_tokens.filter(|&most| prompt.tokens.len() > most) {
+            return Err(Invalid::TooLong { tokens: prompt.tokens.len(), limit }.into());
         }
         if prompt.kind == Kind::Chat && self.text.is_qwen4() {
             prompt.reasoning = Some(self.text.opens_reasoning(&prompt.tokens));
         }
         Ok(prompt)
+    }
+
+    /// The prompt of a chat request held to a number of tokens ([`Within`]): as
+    /// [`Engine::prompt`] makes it when it is within the limit; refused when it is over
+    /// ([`Invalid::TooLong`]), or, where the caller asks for it, with the oldest turns of the
+    /// conversation left out ([`mlx_rt_chat::trim`]: the system messages and the last turn
+    /// stay, and what goes is a whole number of quarters of the limit, so that the cut holds
+    /// still from request to request). The answer says which messages were kept and how many
+    /// were left out.
+    ///
+    /// The images are the engine's own, read here, or the caller's, given as the tokens each
+    /// takes ([`Within::images`]): the request then has an `image` part where each goes, and
+    /// the caller gives their embeddings as [`Prepared::media`], each from where
+    /// [`Fitted::starts`] says. The images of messages left out go with them. Unlike
+    /// [`Engine::prompt`], a request with images has its snapshot points.
+    pub fn prompt_within(&self, request: &Json, within: Within<'_>) -> Result<Fitted, Failure> {
+        let Some(Json::Array(messages)) = request.get("messages") else { return Err("`messages` is a list".into()) };
+        let (tokens, urls) = self.text.request_prompt(request)?;
+        // the tokens that stand for an image, the tokens each image of each message takes, and
+        // the images read here
+        let (image, counts, mut read) = match within.images {
+            Some((image, counts)) => (Some(image), counts.to_vec(), Vec::new()),
+            None if urls.is_empty() => (None, Vec::new(), Vec::new()),
+            None => {
+                let images = self.images.as_ref().ok_or("the model reads no images")?;
+                let read = images.read(&urls)?;
+                let mut left = read.iter().map(|image| image.soft_tokens);
+                let parts = |message: &Json| match message.get("content") {
+                    Some(Json::Array(parts)) => {
+                        parts.iter().filter(|part| part.get("type").and_then(Json::as_str) == Some("image_url")).count()
+                    }
+                    _ => 0,
+                };
+                let counts = messages.iter().map(|message| left.by_ref().take(parts(message)).collect()).collect();
+                (Some(images.reader().tokens()), counts, read)
+            }
+        };
+        let Cut { tokens, starts, kept, dropped } = cut(&self.text, request, tokens, &within, image, &counts)?;
+        let all: Vec<usize> = (0..messages.len()).collect();
+        let of = kept.as_deref().unwrap_or(&all);
+        let only = kept.as_deref().map(|kept| only(request, kept));
+        let request = only.as_ref().unwrap_or(request);
+        let points = match image {
+            None => self.points(request, &tokens),
+            Some(image) => {
+                let counts: Vec<Vec<usize>> = of.iter().map(|&i| counts.get(i).cloned().unwrap_or_default()).collect();
+                let place = |tokens: Vec<u32>, counts: &[usize]| {
+                    place_images(tokens, counts, image).ok().map(|placed| placed.0)
+                };
+                let images = TurnImages { counts: &counts, place: &place };
+                self.text.turn_points_with(request, &tokens, Some(&images), self.memo.as_ref())
+            }
+        };
+        // the images read here, of the messages kept
+        if !read.is_empty() && kept.is_some() {
+            let keep: Vec<bool> = (counts.iter().enumerate())
+                .flat_map(|(i, of_message)| std::iter::repeat_n(of.contains(&i), of_message.len()))
+                .collect();
+            let mut keep = keep.into_iter();
+            read.retain(|_| keep.next().unwrap_or(false));
+        }
+        let mut prompt = Prompt { points, ..Prompt::new(tokens) };
+        prompt.kind = Kind::Chat;
+        prompt.tools = self.text.is_qwen4().then(|| request.get("tools").cloned());
+        prompt.images = starts.iter().copied().zip(read).collect();
+        Ok(Fitted { prompt: self.checked(prompt)?, starts, kept, dropped })
     }
 
     /// A prompt and what its request sets, as one request ready to be submitted, for the model

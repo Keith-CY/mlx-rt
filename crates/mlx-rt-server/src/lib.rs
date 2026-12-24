@@ -11,12 +11,18 @@
 //!    into the chunks of a stream or one body: content, `reasoning_content`, `tool_calls`, the
 //!    finish reason, `usage`. [`Refusal`] and [`error_body`] are the answers that are errors.
 //!    An engine with an HTTP stack of its own, or with requests of another shape, uses this
-//!    layer alone: it fills a [`Params`] itself and writes the chunks where it wants them.
+//!    layer alone: it fills a [`Params`] itself and writes the chunks where it wants them, or
+//!    takes the answer in its parts ([`Answer::take`], [`Piece`], [`Answer::close`]) and shapes
+//!    its own, with stop strings matched in what it sends ([`Stops`]). Images it reads itself
+//!    are placed by the tokens they take ([`place_images`], [`Within::images`]) and given as
+//!    [`Prepared::media`], named by [`content_hash`]. What a request has wrong is told apart
+//!    by an [`Invalid`].
 //! 2. **HTTP** (the cargo feature `http`, on by default): [`http::Server`] listens and answers
 //!    every request on a thread of its own, [`http::Sse`] writes a streamed answer on the
 //!    connection. It is [tiny_http](https://docs.rs/tiny_http); there is no async runtime.
 //! 3. **What a product changes**: [`Limits`] (the body's bytes, the prompt's tokens,
-//!    `max_tokens`), and a [`Policy`]: who may ask, where snapshots are kept, a look at every
+//!    `max_tokens`, how strictly a body is read), [`Engine::prompt_within`] for a conversation
+//!    held to a number of tokens, refused or with its oldest turns left out, and a [`Policy`]: who may ask, where snapshots are kept, a look at every
 //!    request before it is submitted, to change it or to refuse it, fields of its own in the
 //!    answers, what is done with a failure and what is answered for an error of the batcher.
 //!    Routes of its own are an [`http::Routes`]. The model's name and its adapters' are the
@@ -65,10 +71,14 @@ pub mod http;
 mod images;
 mod request;
 
-pub use answer::{usage, Answer};
+pub use answer::{usage, Answer, Closing, Piece, Stops};
 pub use engine::{bearer, error_body, Engine, Policy, Refusal, Shape};
 pub use images::{image_hash, Images};
-pub use request::{expand_images, Kind, Limits, Params, Placed, Prepared, Prompt, ResponseFormat, Source};
+pub use mlx_rt::serve::content_hash;
+pub use request::{
+    expand_images, place_images, Fitted, Invalid, Kind, Limits, Params, Placed, Prepared, Prompt, ResponseFormat,
+    Source, Within,
+};
 
 /// The time in seconds since 1970: `created` of the answers, and the seed of a request that
 /// names none.
