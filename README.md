@@ -146,7 +146,8 @@ fifty lines: [examples/size/src/main.rs](examples/size/src/main.rs). An engine i
   steps on MLX arrays, with inputs and outputs handed over without a copy where the conditions
   allow, and a task waits for a prediction while the worker's other tasks use the GPU; the
   `coreai` feature does the same for Core AI models
-  ([docs/neural-engine.md](docs/neural-engine.md)).
+  ([docs/neural-engine.md](docs/neural-engine.md); shipping such models as packages of data:
+  [the guide](docs/guide-neural-engine-packages.md)).
 
 ## Good fit, not a fit
 
