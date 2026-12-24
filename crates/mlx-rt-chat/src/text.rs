@@ -4,8 +4,9 @@
 //! `chat_template_utils.py`), which is what mlx-lm's server calls: blocks trimmed
 //! (`trim_blocks`, `lstrip_blocks`), `tojson` as Python's `json.dumps` writes it (`", "` and
 //! `": "` between items, no escaping of non-ASCII or HTML characters, keys in the order given),
-//! and values written as Python's `str` writes them (`True`, `None`, `1e-05`). The keys of the
-//! request's objects keep their order on the way to the template ([`Json`]).
+//! values written as Python's `str` writes them (`True`, `None`, `1e-05`), and the
+//! `{% generation %}` tags that mark the assistant's tokens a block that writes what is inside
+//! it. The keys of the request's objects keep their order on the way to the template ([`Json`]).
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::Path;
@@ -640,7 +641,8 @@ impl Text {
             }
             _ => minijinja::escape_formatter(out, state, value),
         });
-        env.add_template("chat", template)?;
+        let template = without_generation_tags(template);
+        env.add_template("chat", &template)?;
         let mut context = std::collections::BTreeMap::new();
         context.insert("messages".to_string(), JinjaValue::from_serialize(messages));
         context.insert("add_generation_prompt".to_string(), JinjaValue::from(true));
@@ -660,6 +662,42 @@ impl Text {
         }
         Ok(env.get_template("chat")?.render(JinjaValue::from_serialize(&context))?)
     }
+}
+
+/// A chat template with its `{% generation %}` and `{% endgeneration %}` tags as a block that
+/// writes what is inside it, which is what transformers renders for them: there the tags mark
+/// the assistant's tokens for a mask and add nothing to the text. Each becomes `{% if true %}`
+/// and `{% endif %}` with the tag's own whitespace control, so the text around it is trimmed as
+/// before and a variable set inside is still set after it.
+fn without_generation_tags(template: &str) -> std::borrow::Cow<'_, str> {
+    if !template.contains("generation") {
+        return template.into();
+    }
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(at) = rest.find("{%") {
+        let (before, tag) = rest.split_at(at);
+        let Some(end) = tag.find("%}") else { break };
+        out.push_str(before);
+        let (tag, after) = tag.split_at(end + 2);
+        let inside = &tag[2..tag.len() - 2];
+        let name = inside.trim_start_matches(['-', '+']).trim_end_matches(['-', '+']).trim();
+        match name {
+            "generation" | "endgeneration" => {
+                out.push_str(&tag.replace(name, if name == "generation" { "if true" } else { "endif" }));
+            }
+            _ => out.push_str(tag),
+        }
+        rest = after;
+        // what is inside `{% raw %}` is text
+        if name == "raw" {
+            let end = rest.find("endraw").unwrap_or(rest.len());
+            out.push_str(&rest[..end]);
+            rest = &rest[end..];
+        }
+    }
+    out.push_str(rest);
+    out.into()
 }
 
 /// The ids of `text` with a `tokenizer.json`: nothing added at either end.
@@ -813,6 +851,20 @@ mod tests {
         let ids = text.encode_plain(said).unwrap();
         let written: Vec<u8> = ids.iter().flat_map(|&id| tokens[id as usize].clone().unwrap()).collect();
         assert_eq!(written, said.as_bytes());
+    }
+
+    /// The tags that mark the assistant's tokens are a block that writes what is inside it.
+    #[test]
+    fn the_generation_tags_of_a_template() {
+        let template = "a\n  {%- generation -%}\n  b{% set x = 1 %}\n{% endgeneration %}\n{{ x }}{% raw %}{% generation %}{% endraw %}";
+        assert_eq!(
+            without_generation_tags(template),
+            "a\n  {%- if true -%}\n  b{% set x = 1 %}\n{% endif %}\n{{ x }}{% raw %}{% generation %}{% endraw %}"
+        );
+        assert_eq!(without_generation_tags("{%+ generation +%}{%endgeneration%}"), "{%+ if true +%}{%endif%}");
+        // other tags and text are as they were
+        let plain = "{% if add_generation_prompt %}generation{% endif %}{{ generation }}{% unfinished";
+        assert_eq!(without_generation_tags(plain), plain);
     }
 
     /// With a decoder that writes a space for a mark at the start of a token, a token has the
