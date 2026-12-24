@@ -13,7 +13,8 @@ token ids or an image in, one normalized vector for each out. One hears: samples
 | `qwen3_asr` | Qwen3-ASR, speech to text: log-mel features from samples, the audio tower, and the text decoder, which the batcher runs with the tower's rows as a request's media. The registry loads the decoder; `qwen3_asr::open` gives the tower with it | `qwen3_asr` |
 | `embedding_gemma2` (turns `gemma4` on) | EmbeddingGemma 2, the encoder of texts, images and sounds: `embedding_gemma2::Model::embed_tokens`, `embed_image` and `embed_audio`, not through the registry | `embedding_gemma2` |
 
-Status: early.
+These architectures are what there is; another one is written on mlx-rt, in your crate or here.
+The crate is at 0.3: a new minor version may change the interface.
 
 ## Use
 

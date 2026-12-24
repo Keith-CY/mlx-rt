@@ -1,0 +1,1804 @@
+{
+ "what": "quickstart",
+ "machine": "Apple M6 32 GB, macOS 27.0.1",
+ "model": "Qwen3.5-9B-4bit",
+ "command": "bin/mlx-rt-serve --model {model}",
+ "version": "mlx-rt 4869fbc, the size profile",
+ "runs": [
+  {
+   "ready_s": 0.5062,
+   "port": 8080,
+   "server_lines": [
+    [
+     0.4992,
+     "mlx-rt-serve: Qwen3.5-9B-4bit on http://127.0.0.1:8080 (memory budget 25.0 GiB, prefix cache 0.8 GiB, MLX's cache 0.8 GiB until fitted to the steps)"
+    ],
+    [
+     4.2184,
+     "mlx-rt-serve: stopped by a signal"
+    ]
+   ],
+   "request": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "Why is the sky blue?"
+     }
+    ],
+    "max_tokens": 64,
+    "stream": true,
+    "chat_template_kwargs": {
+     "enable_thinking": false
+    }
+   },
+   "first_token_s": 1.5009,
+   "error": null,
+   "usage": {
+    "completion_tokens": 64,
+    "prompt_tokens": 18,
+    "prompt_tokens_details": {
+     "cached_tokens": 0
+    },
+    "total_tokens": 82
+   },
+   "pieces": [
+    [
+     1.5009,
+     "content",
+     "The"
+    ],
+    [
+     1.6068,
+     "content",
+     " sky"
+    ],
+    [
+     1.6401,
+     "content",
+     " appears"
+    ],
+    [
+     1.6728,
+     "content",
+     " blue"
+    ],
+    [
+     1.7058,
+     "content",
+     " primarily"
+    ],
+    [
+     1.7384,
+     "content",
+     " due"
+    ],
+    [
+     1.7716,
+     "content",
+     " to"
+    ],
+    [
+     1.8043,
+     "content",
+     " a"
+    ],
+    [
+     1.8374,
+     "content",
+     " phenomenon"
+    ],
+    [
+     1.8702,
+     "content",
+     " called"
+    ],
+    [
+     1.9032,
+     "content",
+     " **"
+    ],
+    [
+     1.9361,
+     "content",
+     "Ray"
+    ],
+    [
+     1.9691,
+     "content",
+     "leigh"
+    ],
+    [
+     2.002,
+     "content",
+     " scattering"
+    ],
+    [
+     2.0367,
+     "content",
+     "**,"
+    ],
+    [
+     2.0693,
+     "content",
+     " named"
+    ],
+    [
+     2.1024,
+     "content",
+     " after"
+    ],
+    [
+     2.1353,
+     "content",
+     " the"
+    ],
+    [
+     2.168,
+     "content",
+     " British"
+    ],
+    [
+     2.2011,
+     "content",
+     " physicist"
+    ],
+    [
+     2.2341,
+     "content",
+     " Lord"
+    ],
+    [
+     2.267,
+     "content",
+     " Ray"
+    ],
+    [
+     2.2998,
+     "content",
+     "leigh"
+    ],
+    [
+     2.3327,
+     "content",
+     " who"
+    ],
+    [
+     2.3652,
+     "content",
+     " first"
+    ],
+    [
+     2.3986,
+     "content",
+     " described"
+    ],
+    [
+     2.4314,
+     "content",
+     " it"
+    ],
+    [
+     2.4645,
+     "content",
+     "."
+    ],
+    [
+     2.4967,
+     "content",
+     "\n\n"
+    ],
+    [
+     2.5305,
+     "content",
+     "Here"
+    ],
+    [
+     2.5635,
+     "content",
+     " is"
+    ],
+    [
+     2.5966,
+     "content",
+     " how"
+    ],
+    [
+     2.6288,
+     "content",
+     " the"
+    ],
+    [
+     2.6625,
+     "content",
+     " process"
+    ],
+    [
+     2.6951,
+     "content",
+     " works"
+    ],
+    [
+     2.7285,
+     "content",
+     " step"
+    ],
+    [
+     2.7608,
+     "content",
+     "-by"
+    ],
+    [
+     2.7943,
+     "content",
+     "-step"
+    ],
+    [
+     2.8266,
+     "content",
+     ":"
+    ],
+    [
+     2.8603,
+     "content",
+     "\n\n"
+    ],
+    [
+     2.8928,
+     "content",
+     "1"
+    ],
+    [
+     2.926,
+     "content",
+     "."
+    ],
+    [
+     2.9582,
+     "content",
+     " "
+    ],
+    [
+     2.9918,
+     "content",
+     " **"
+    ],
+    [
+     3.0244,
+     "content",
+     "Solar"
+    ],
+    [
+     3.0577,
+     "content",
+     " Light"
+    ],
+    [
+     3.0913,
+     "content",
+     " Composition"
+    ],
+    [
+     3.1248,
+     "content",
+     "**:"
+    ],
+    [
+     3.1571,
+     "content",
+     " Sun"
+    ],
+    [
+     3.1906,
+     "content",
+     "light"
+    ],
+    [
+     3.2232,
+     "content",
+     " ("
+    ],
+    [
+     3.2564,
+     "content",
+     "white"
+    ],
+    [
+     3.2887,
+     "content",
+     " light"
+    ],
+    [
+     3.3224,
+     "content",
+     ")"
+    ],
+    [
+     3.3546,
+     "content",
+     " is"
+    ],
+    [
+     3.3883,
+     "content",
+     " actually"
+    ],
+    [
+     3.4205,
+     "content",
+     " made"
+    ],
+    [
+     3.4542,
+     "content",
+     " up"
+    ],
+    [
+     3.4864,
+     "content",
+     " of"
+    ],
+    [
+     3.5201,
+     "content",
+     " all"
+    ],
+    [
+     3.5523,
+     "content",
+     " the"
+    ],
+    [
+     3.5861,
+     "content",
+     " colors"
+    ],
+    [
+     3.6182,
+     "content",
+     " of"
+    ],
+    [
+     3.652,
+     "content",
+     " the"
+    ]
+   ]
+  },
+  {
+   "ready_s": 0.4102,
+   "port": 8080,
+   "server_lines": [
+    [
+     0.4007,
+     "mlx-rt-serve: Qwen3.5-9B-4bit on http://127.0.0.1:8080 (memory budget 25.0 GiB, prefix cache 0.8 GiB, MLX's cache 0.8 GiB until fitted to the steps)"
+    ],
+    [
+     2.6469,
+     "mlx-rt-serve: stopped by a signal"
+    ]
+   ],
+   "request": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "Why is the sky blue?"
+     }
+    ],
+    "max_tokens": 64,
+    "stream": true,
+    "chat_template_kwargs": {
+     "enable_thinking": false
+    }
+   },
+   "first_token_s": 0.0926,
+   "error": null,
+   "usage": {
+    "completion_tokens": 64,
+    "prompt_tokens": 18,
+    "prompt_tokens_details": {
+     "cached_tokens": 0
+    },
+    "total_tokens": 82
+   },
+   "pieces": [
+    [
+     0.0926,
+     "content",
+     "The"
+    ],
+    [
+     0.147,
+     "content",
+     " sky"
+    ],
+    [
+     0.1792,
+     "content",
+     " appears"
+    ],
+    [
+     0.2123,
+     "content",
+     " blue"
+    ],
+    [
+     0.2446,
+     "content",
+     " primarily"
+    ],
+    [
+     0.2778,
+     "content",
+     " due"
+    ],
+    [
+     0.3101,
+     "content",
+     " to"
+    ],
+    [
+     0.3433,
+     "content",
+     " a"
+    ],
+    [
+     0.3754,
+     "content",
+     " phenomenon"
+    ],
+    [
+     0.4087,
+     "content",
+     " called"
+    ],
+    [
+     0.4409,
+     "content",
+     " **"
+    ],
+    [
+     0.4741,
+     "content",
+     "Ray"
+    ],
+    [
+     0.5063,
+     "content",
+     "leigh"
+    ],
+    [
+     0.5395,
+     "content",
+     " scattering"
+    ],
+    [
+     0.5731,
+     "content",
+     "**."
+    ],
+    [
+     0.6065,
+     "content",
+     " This"
+    ],
+    [
+     0.6387,
+     "content",
+     " occurs"
+    ],
+    [
+     0.6718,
+     "content",
+     " when"
+    ],
+    [
+     0.7041,
+     "content",
+     " sunlight"
+    ],
+    [
+     0.7371,
+     "content",
+     " interacts"
+    ],
+    [
+     0.7695,
+     "content",
+     " with"
+    ],
+    [
+     0.8022,
+     "content",
+     " the"
+    ],
+    [
+     0.8346,
+     "content",
+     " molecules"
+    ],
+    [
+     0.8676,
+     "content",
+     " and"
+    ],
+    [
+     0.9003,
+     "content",
+     " small"
+    ],
+    [
+     0.9329,
+     "content",
+     " particles"
+    ],
+    [
+     0.9653,
+     "content",
+     " in"
+    ],
+    [
+     0.9982,
+     "content",
+     " the"
+    ],
+    [
+     1.0307,
+     "content",
+     " Earth"
+    ],
+    [
+     1.0637,
+     "content",
+     "'s"
+    ],
+    [
+     1.0962,
+     "content",
+     " atmosphere"
+    ],
+    [
+     1.129,
+     "content",
+     "."
+    ],
+    [
+     1.1615,
+     "content",
+     "\n\n"
+    ],
+    [
+     1.1944,
+     "content",
+     "Here"
+    ],
+    [
+     1.2272,
+     "content",
+     " is"
+    ],
+    [
+     1.2597,
+     "content",
+     " a"
+    ],
+    [
+     1.2923,
+     "content",
+     " step"
+    ],
+    [
+     1.3251,
+     "content",
+     "-by"
+    ],
+    [
+     1.3577,
+     "content",
+     "-step"
+    ],
+    [
+     1.3902,
+     "content",
+     " breakdown"
+    ],
+    [
+     1.423,
+     "content",
+     " of"
+    ],
+    [
+     1.4556,
+     "content",
+     " the"
+    ],
+    [
+     1.4883,
+     "content",
+     " process"
+    ],
+    [
+     1.5207,
+     "content",
+     ":"
+    ],
+    [
+     1.5537,
+     "content",
+     "\n\n"
+    ],
+    [
+     1.5861,
+     "content",
+     "1"
+    ],
+    [
+     1.6204,
+     "content",
+     "."
+    ],
+    [
+     1.6528,
+     "content",
+     " "
+    ],
+    [
+     1.6859,
+     "content",
+     " **"
+    ],
+    [
+     1.7183,
+     "content",
+     "Sun"
+    ],
+    [
+     1.7517,
+     "content",
+     "light"
+    ],
+    [
+     1.7841,
+     "content",
+     " Composition"
+    ],
+    [
+     1.8171,
+     "content",
+     "**:"
+    ],
+    [
+     1.8495,
+     "content",
+     " Although"
+    ],
+    [
+     1.8825,
+     "content",
+     " the"
+    ],
+    [
+     1.9149,
+     "content",
+     " Sun"
+    ],
+    [
+     1.9479,
+     "content",
+     " appears"
+    ],
+    [
+     1.9802,
+     "content",
+     " white"
+    ],
+    [
+     2.0133,
+     "content",
+     ","
+    ],
+    [
+     2.0456,
+     "content",
+     " its"
+    ],
+    [
+     2.0787,
+     "content",
+     " light"
+    ],
+    [
+     2.1111,
+     "content",
+     " is"
+    ],
+    [
+     2.1443,
+     "content",
+     " actually"
+    ],
+    [
+     2.1765,
+     "content",
+     " a"
+    ]
+   ]
+  },
+  {
+   "ready_s": 0.405,
+   "port": 8080,
+   "server_lines": [
+    [
+     0.3987,
+     "mlx-rt-serve: Qwen3.5-9B-4bit on http://127.0.0.1:8080 (memory budget 25.0 GiB, prefix cache 0.8 GiB, MLX's cache 0.8 GiB until fitted to the steps)"
+    ],
+    [
+     2.6405,
+     "mlx-rt-serve: stopped by a signal"
+    ]
+   ],
+   "request": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "Why is the sky blue?"
+     }
+    ],
+    "max_tokens": 64,
+    "stream": true,
+    "chat_template_kwargs": {
+     "enable_thinking": false
+    }
+   },
+   "first_token_s": 0.0923,
+   "error": null,
+   "usage": {
+    "completion_tokens": 64,
+    "prompt_tokens": 18,
+    "prompt_tokens_details": {
+     "cached_tokens": 0
+    },
+    "total_tokens": 82
+   },
+   "pieces": [
+    [
+     0.0923,
+     "content",
+     "The"
+    ],
+    [
+     0.1467,
+     "content",
+     " sky"
+    ],
+    [
+     0.179,
+     "content",
+     " appears"
+    ],
+    [
+     0.2122,
+     "content",
+     " blue"
+    ],
+    [
+     0.2444,
+     "content",
+     " due"
+    ],
+    [
+     0.2776,
+     "content",
+     " to"
+    ],
+    [
+     0.3098,
+     "content",
+     " a"
+    ],
+    [
+     0.343,
+     "content",
+     " phenomenon"
+    ],
+    [
+     0.3751,
+     "content",
+     " called"
+    ],
+    [
+     0.4083,
+     "content",
+     " **"
+    ],
+    [
+     0.4403,
+     "content",
+     "Ray"
+    ],
+    [
+     0.4734,
+     "content",
+     "leigh"
+    ],
+    [
+     0.5053,
+     "content",
+     " scattering"
+    ],
+    [
+     0.5384,
+     "content",
+     "**,"
+    ],
+    [
+     0.5721,
+     "content",
+     " which"
+    ],
+    [
+     0.6052,
+     "content",
+     " occurs"
+    ],
+    [
+     0.6372,
+     "content",
+     " when"
+    ],
+    [
+     0.6703,
+     "content",
+     " sunlight"
+    ],
+    [
+     0.703,
+     "content",
+     " interacts"
+    ],
+    [
+     0.7357,
+     "content",
+     " with"
+    ],
+    [
+     0.7682,
+     "content",
+     " the"
+    ],
+    [
+     0.8011,
+     "content",
+     " Earth"
+    ],
+    [
+     0.8335,
+     "content",
+     "'s"
+    ],
+    [
+     0.8664,
+     "content",
+     " atmosphere"
+    ],
+    [
+     0.8991,
+     "content",
+     "."
+    ],
+    [
+     0.9319,
+     "content",
+     "\n\n"
+    ],
+    [
+     0.9643,
+     "content",
+     "Here"
+    ],
+    [
+     0.9972,
+     "content",
+     " is"
+    ],
+    [
+     1.03,
+     "content",
+     " how"
+    ],
+    [
+     1.0627,
+     "content",
+     " the"
+    ],
+    [
+     1.0953,
+     "content",
+     " process"
+    ],
+    [
+     1.1281,
+     "content",
+     " works"
+    ],
+    [
+     1.1607,
+     "content",
+     ":"
+    ],
+    [
+     1.1935,
+     "content",
+     "\n\n"
+    ],
+    [
+     1.2263,
+     "content",
+     "1"
+    ],
+    [
+     1.2588,
+     "content",
+     "."
+    ],
+    [
+     1.2914,
+     "content",
+     " "
+    ],
+    [
+     1.324,
+     "content",
+     " **"
+    ],
+    [
+     1.3568,
+     "content",
+     "Sun"
+    ],
+    [
+     1.3894,
+     "content",
+     "light"
+    ],
+    [
+     1.4221,
+     "content",
+     " is"
+    ],
+    [
+     1.4544,
+     "content",
+     " White"
+    ],
+    [
+     1.4875,
+     "content",
+     " Light"
+    ],
+    [
+     1.5198,
+     "content",
+     "**:"
+    ],
+    [
+     1.5527,
+     "content",
+     " Sun"
+    ],
+    [
+     1.5851,
+     "content",
+     "light"
+    ],
+    [
+     1.6192,
+     "content",
+     " looks"
+    ],
+    [
+     1.6518,
+     "content",
+     " white"
+    ],
+    [
+     1.6851,
+     "content",
+     " to"
+    ],
+    [
+     1.7174,
+     "content",
+     " our"
+    ],
+    [
+     1.7542,
+     "content",
+     " eyes"
+    ],
+    [
+     1.7888,
+     "content",
+     ","
+    ],
+    [
+     1.8221,
+     "content",
+     " but"
+    ],
+    [
+     1.8545,
+     "content",
+     " it"
+    ],
+    [
+     1.8875,
+     "content",
+     " is"
+    ],
+    [
+     1.9199,
+     "content",
+     " actually"
+    ],
+    [
+     1.953,
+     "content",
+     " made"
+    ],
+    [
+     1.9854,
+     "content",
+     " up"
+    ],
+    [
+     2.0183,
+     "content",
+     " of"
+    ],
+    [
+     2.0507,
+     "content",
+     " all"
+    ],
+    [
+     2.0837,
+     "content",
+     " the"
+    ],
+    [
+     2.1163,
+     "content",
+     " colors"
+    ],
+    [
+     2.1495,
+     "content",
+     " of"
+    ],
+    [
+     2.182,
+     "content",
+     " the"
+    ]
+   ]
+  },
+  {
+   "ready_s": 0.4105,
+   "port": 8080,
+   "server_lines": [
+    [
+     0.402,
+     "mlx-rt-serve: Qwen3.5-9B-4bit on http://127.0.0.1:8080 (memory budget 25.0 GiB, prefix cache 0.8 GiB, MLX's cache 0.8 GiB until fitted to the steps)"
+    ],
+    [
+     2.6464,
+     "mlx-rt-serve: stopped by a signal"
+    ]
+   ],
+   "request": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "Why is the sky blue?"
+     }
+    ],
+    "max_tokens": 64,
+    "stream": true,
+    "chat_template_kwargs": {
+     "enable_thinking": false
+    }
+   },
+   "first_token_s": 0.0905,
+   "error": null,
+   "usage": {
+    "completion_tokens": 64,
+    "prompt_tokens": 18,
+    "prompt_tokens_details": {
+     "cached_tokens": 0
+    },
+    "total_tokens": 82
+   },
+   "pieces": [
+    [
+     0.0905,
+     "content",
+     "The"
+    ],
+    [
+     0.1452,
+     "content",
+     " sky"
+    ],
+    [
+     0.1773,
+     "content",
+     " appears"
+    ],
+    [
+     0.2094,
+     "content",
+     " blue"
+    ],
+    [
+     0.2426,
+     "content",
+     " primarily"
+    ],
+    [
+     0.2746,
+     "content",
+     " due"
+    ],
+    [
+     0.3079,
+     "content",
+     " to"
+    ],
+    [
+     0.3403,
+     "content",
+     " a"
+    ],
+    [
+     0.3732,
+     "content",
+     " phenomenon"
+    ],
+    [
+     0.4052,
+     "content",
+     " called"
+    ],
+    [
+     0.4386,
+     "content",
+     " **"
+    ],
+    [
+     0.4705,
+     "content",
+     "Ray"
+    ],
+    [
+     0.5041,
+     "content",
+     "leigh"
+    ],
+    [
+     0.536,
+     "content",
+     " scattering"
+    ],
+    [
+     0.5706,
+     "content",
+     "**."
+    ],
+    [
+     0.6026,
+     "content",
+     "\n\n"
+    ],
+    [
+     0.6363,
+     "content",
+     "Here"
+    ],
+    [
+     0.6682,
+     "content",
+     " is"
+    ],
+    [
+     0.7016,
+     "content",
+     " a"
+    ],
+    [
+     0.7335,
+     "content",
+     " step"
+    ],
+    [
+     0.767,
+     "content",
+     "-by"
+    ],
+    [
+     0.7988,
+     "content",
+     "-step"
+    ],
+    [
+     0.8324,
+     "content",
+     " breakdown"
+    ],
+    [
+     0.8641,
+     "content",
+     " of"
+    ],
+    [
+     0.8976,
+     "content",
+     " how"
+    ],
+    [
+     0.9294,
+     "content",
+     " this"
+    ],
+    [
+     0.9629,
+     "content",
+     " happens"
+    ],
+    [
+     0.9949,
+     "content",
+     ":"
+    ],
+    [
+     1.0281,
+     "content",
+     "\n\n"
+    ],
+    [
+     1.0602,
+     "content",
+     "1"
+    ],
+    [
+     1.0936,
+     "content",
+     "."
+    ],
+    [
+     1.1257,
+     "content",
+     " "
+    ],
+    [
+     1.1586,
+     "content",
+     " **"
+    ],
+    [
+     1.191,
+     "content",
+     "Sun"
+    ],
+    [
+     1.224,
+     "content",
+     "light"
+    ],
+    [
+     1.2565,
+     "content",
+     " Composition"
+    ],
+    [
+     1.2895,
+     "content",
+     "**:"
+    ],
+    [
+     1.3219,
+     "content",
+     " White"
+    ],
+    [
+     1.3549,
+     "content",
+     " sunlight"
+    ],
+    [
+     1.3873,
+     "content",
+     ","
+    ],
+    [
+     1.4206,
+     "content",
+     " as"
+    ],
+    [
+     1.4547,
+     "content",
+     " seen"
+    ],
+    [
+     1.4876,
+     "content",
+     " by"
+    ],
+    [
+     1.5202,
+     "content",
+     " humans"
+    ],
+    [
+     1.5532,
+     "content",
+     ","
+    ],
+    [
+     1.5855,
+     "content",
+     " is"
+    ],
+    [
+     1.6195,
+     "content",
+     " actually"
+    ],
+    [
+     1.6522,
+     "content",
+     " made"
+    ],
+    [
+     1.6848,
+     "content",
+     " up"
+    ],
+    [
+     1.7176,
+     "content",
+     " of"
+    ],
+    [
+     1.7503,
+     "content",
+     " all"
+    ],
+    [
+     1.783,
+     "content",
+     " the"
+    ],
+    [
+     1.8155,
+     "content",
+     " colors"
+    ],
+    [
+     1.8484,
+     "content",
+     " of"
+    ],
+    [
+     1.881,
+     "content",
+     " the"
+    ],
+    [
+     1.9138,
+     "content",
+     " rainbow"
+    ],
+    [
+     1.9464,
+     "content",
+     " ("
+    ],
+    [
+     1.9796,
+     "content",
+     "red"
+    ],
+    [
+     2.0115,
+     "content",
+     ","
+    ],
+    [
+     2.045,
+     "content",
+     " orange"
+    ],
+    [
+     2.0773,
+     "content",
+     ","
+    ],
+    [
+     2.1104,
+     "content",
+     " yellow"
+    ],
+    [
+     2.1423,
+     "content",
+     ","
+    ],
+    [
+     2.1757,
+     "content",
+     " green"
+    ]
+   ]
+  },
+  {
+   "ready_s": 0.409,
+   "port": 8080,
+   "server_lines": [
+    [
+     0.4028,
+     "mlx-rt-serve: Qwen3.5-9B-4bit on http://127.0.0.1:8080 (memory budget 25.0 GiB, prefix cache 0.8 GiB, MLX's cache 0.8 GiB until fitted to the steps)"
+    ],
+    [
+     2.6432,
+     "mlx-rt-serve: stopped by a signal"
+    ]
+   ],
+   "request": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "Why is the sky blue?"
+     }
+    ],
+    "max_tokens": 64,
+    "stream": true,
+    "chat_template_kwargs": {
+     "enable_thinking": false
+    }
+   },
+   "first_token_s": 0.0898,
+   "error": null,
+   "usage": {
+    "completion_tokens": 64,
+    "prompt_tokens": 18,
+    "prompt_tokens_details": {
+     "cached_tokens": 0
+    },
+    "total_tokens": 82
+   },
+   "pieces": [
+    [
+     0.0898,
+     "content",
+     "The"
+    ],
+    [
+     0.1436,
+     "content",
+     " sky"
+    ],
+    [
+     0.1771,
+     "content",
+     " appears"
+    ],
+    [
+     0.2091,
+     "content",
+     " blue"
+    ],
+    [
+     0.2426,
+     "content",
+     " primarily"
+    ],
+    [
+     0.2744,
+     "content",
+     " due"
+    ],
+    [
+     0.308,
+     "content",
+     " to"
+    ],
+    [
+     0.3399,
+     "content",
+     " a"
+    ],
+    [
+     0.3734,
+     "content",
+     " phenomenon"
+    ],
+    [
+     0.4054,
+     "content",
+     " called"
+    ],
+    [
+     0.4385,
+     "content",
+     " **"
+    ],
+    [
+     0.4709,
+     "content",
+     "Ray"
+    ],
+    [
+     0.504,
+     "content",
+     "leigh"
+    ],
+    [
+     0.5364,
+     "content",
+     " scattering"
+    ],
+    [
+     0.5705,
+     "content",
+     "**."
+    ],
+    [
+     0.6029,
+     "content",
+     "\n\n"
+    ],
+    [
+     0.6359,
+     "content",
+     "Here"
+    ],
+    [
+     0.6683,
+     "content",
+     " is"
+    ],
+    [
+     0.7014,
+     "content",
+     " a"
+    ],
+    [
+     0.7337,
+     "content",
+     " breakdown"
+    ],
+    [
+     0.7667,
+     "content",
+     " of"
+    ],
+    [
+     0.7992,
+     "content",
+     " how"
+    ],
+    [
+     0.8322,
+     "content",
+     " it"
+    ],
+    [
+     0.8645,
+     "content",
+     " works"
+    ],
+    [
+     0.8974,
+     "content",
+     ":"
+    ],
+    [
+     0.93,
+     "content",
+     "\n\n"
+    ],
+    [
+     0.963,
+     "content",
+     "1"
+    ],
+    [
+     0.9954,
+     "content",
+     "."
+    ],
+    [
+     1.0282,
+     "content",
+     " "
+    ],
+    [
+     1.0609,
+     "content",
+     " **"
+    ],
+    [
+     1.0938,
+     "content",
+     "Sun"
+    ],
+    [
+     1.1263,
+     "content",
+     "light"
+    ],
+    [
+     1.159,
+     "content",
+     " Composition"
+    ],
+    [
+     1.1918,
+     "content",
+     "**:"
+    ],
+    [
+     1.2241,
+     "content",
+     " Sun"
+    ],
+    [
+     1.2572,
+     "content",
+     "light"
+    ],
+    [
+     1.2895,
+     "content",
+     " looks"
+    ],
+    [
+     1.3226,
+     "content",
+     " white"
+    ],
+    [
+     1.3546,
+     "content",
+     " to"
+    ],
+    [
+     1.3878,
+     "content",
+     " us"
+    ],
+    [
+     1.4204,
+     "content",
+     ","
+    ],
+    [
+     1.4541,
+     "content",
+     " but"
+    ],
+    [
+     1.4864,
+     "content",
+     " it"
+    ],
+    [
+     1.5196,
+     "content",
+     " actually"
+    ],
+    [
+     1.5516,
+     "content",
+     " contains"
+    ],
+    [
+     1.585,
+     "content",
+     " all"
+    ],
+    [
+     1.6183,
+     "content",
+     " the"
+    ],
+    [
+     1.6515,
+     "content",
+     " colors"
+    ],
+    [
+     1.6836,
+     "content",
+     " of"
+    ],
+    [
+     1.7171,
+     "content",
+     " the"
+    ],
+    [
+     1.7494,
+     "content",
+     " visible"
+    ],
+    [
+     1.7825,
+     "content",
+     " spectrum"
+    ],
+    [
+     1.8144,
+     "content",
+     " ("
+    ],
+    [
+     1.8478,
+     "content",
+     "red"
+    ],
+    [
+     1.8797,
+     "content",
+     ","
+    ],
+    [
+     1.9134,
+     "content",
+     " orange"
+    ],
+    [
+     1.9453,
+     "content",
+     ","
+    ],
+    [
+     1.9788,
+     "content",
+     " yellow"
+    ],
+    [
+     2.0107,
+     "content",
+     ","
+    ],
+    [
+     2.0443,
+     "content",
+     " green"
+    ],
+    [
+     2.0761,
+     "content",
+     ","
+    ],
+    [
+     2.1097,
+     "content",
+     " blue"
+    ],
+    [
+     2.1415,
+     "content",
+     ","
+    ],
+    [
+     2.175,
+     "content",
+     " ind"
+    ]
+   ]
+  }
+ ]
+}
