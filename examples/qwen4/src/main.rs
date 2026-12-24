@@ -848,7 +848,10 @@ fn main() -> Result<()> {
                 "clear" => memory::clear_cache()?,
                 "cache0" => drop(memory::set_cache_limit(0)?),
                 "sleep" => std::thread::sleep(std::time::Duration::from_secs(2)),
-                other => panic!("--after-load {other}"),
+                other => match other.strip_prefix("cache=").map(|mb| mb.parse::<usize>().expect("MB")) {
+                    Some(mb) => drop(memory::set_cache_limit(mb << 20)?),
+                    None => panic!("--after-load {other}"),
+                },
             }
             probe::phase(&format!("after-load:{what}"));
         }
