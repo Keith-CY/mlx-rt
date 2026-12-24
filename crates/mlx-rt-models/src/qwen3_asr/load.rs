@@ -7,6 +7,7 @@ use super::audio::{AudioConfig, Encoder};
 use super::features::{Extractor, FeatureOptions};
 use super::model::{Config, Model};
 use super::served::Served;
+use crate::estimate::{is_under, CheckError, CheckpointFiles, Held, LoadEstimate, PartKind};
 use crate::{Checkpoint, LoadOptions, Loaded};
 
 /// The `model_type` of the checkpoints [`open`] and [`load`] read.
@@ -32,20 +33,66 @@ impl Speech {
     }
 }
 
-fn refuse(checkpoint: &Checkpoint, options: &LoadOptions) -> Result<()> {
+/// Why the checkpoint at `path` with the configuration `config` is not loaded with `options`,
+/// if it is not.
+fn refused(path: &Path, config: &str, options: &LoadOptions) -> Result<Option<String>> {
     if let Some((name, _)) = options.adapters.first() {
-        return Err(Error::new(format!("adapter {name}: adapters are served for Qwen3.5 only")));
+        return Ok(Some(format!("adapter {name}: adapters are served for Qwen3.5 only")));
     }
-    let root: serde_json::Value =
-        serde_json::from_str(&checkpoint.config).map_err(|e| Error::new(format!("config.json: {e}")))?;
+    let root: serde_json::Value = serde_json::from_str(config).map_err(|e| Error::new(format!("config.json: {e}")))?;
     // the forced aligner's checkpoints have the same model_type at the top and another head
     if root.pointer("/thinker_config/model_type").and_then(serde_json::Value::as_str) == Some("qwen3_forced_aligner") {
-        return Err(Error::new(format!(
+        return Ok(Some(format!(
             "{}: a forced aligner (thinker_config.model_type qwen3_forced_aligner) is not written here",
-            checkpoint.path.display()
+            path.display()
         )));
     }
-    Ok(())
+    Ok(None)
+}
+
+fn refuse(checkpoint: &Checkpoint, options: &LoadOptions) -> Result<()> {
+    match refused(&checkpoint.path, &checkpoint.config, options)? {
+        Some(reason) => Err(Error::new(reason)),
+        None => Ok(()),
+    }
+}
+
+/// The audio tower's arrays.
+const TOWER: &str = "audio_tower";
+
+/// The estimate of the decoder, with the audio tower in memory or unread.
+fn estimated(
+    files: &CheckpointFiles,
+    options: &LoadOptions,
+    tower: bool,
+) -> std::result::Result<LoadEstimate, CheckError> {
+    if let Some(reason) = refused(&files.path, &files.config, options).map_err(CheckError::config)? {
+        return Err(CheckError::refused(reason));
+    }
+    let config = Config::from_json(&files.config).map_err(CheckError::config)?;
+    if tower {
+        AudioConfig::from_json(&files.config).map_err(CheckError::config)?;
+    }
+    files.check_packed(|name| tower || !is_under(name, TOWER))?;
+    files.check_embedding("model.embed_tokens", config.vocab_size, config.hidden_size)?;
+    files.check_layers("model.layers", config.layers as usize)?;
+    Ok(files.sorted(|name| match (is_under(name, TOWER), tower) {
+        (true, true) => (PartKind::AudioTower, Held::Memory),
+        (true, false) => (PartKind::AudioTower, Held::Unread),
+        _ => (PartKind::Model, Held::Memory),
+    }))
+}
+
+/// What [`load`] of the checkpoint `files` with `options` holds, from the headers of its files
+/// ([`crate::estimate`]): the text decoder in memory, the audio tower unread.
+pub fn estimate(files: &CheckpointFiles, options: &LoadOptions) -> std::result::Result<LoadEstimate, CheckError> {
+    estimated(files, options, false)
+}
+
+/// What [`open`] and [`from_checkpoint`] of the checkpoint `files` hold: the text decoder and
+/// the audio tower in memory.
+pub fn estimate_speech(files: &CheckpointFiles) -> std::result::Result<LoadEstimate, CheckError> {
+    estimated(files, &LoadOptions::default(), true)
 }
 
 /// The decoder and the audio tower of a checkpoint opened already, evaluated. The features are
@@ -91,7 +138,7 @@ pub fn load(checkpoint: Checkpoint, options: &LoadOptions) -> Result<Loaded> {
     refuse(&checkpoint, options)?;
     let Checkpoint { path, config, params, .. } = checkpoint;
     let model = Model::new(&Config::from_json(&config)?, &params)?;
-    params.ignore("audio_tower");
+    params.ignore(TOWER);
     params.finish()?;
     model.eval()?;
     Ok(Loaded::new(Served::new(model, weights_fingerprint(&path)?)?))

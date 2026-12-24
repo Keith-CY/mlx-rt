@@ -5,6 +5,7 @@
 //! place its header entry names and looks at nothing else, so bytes between two arrays or after
 //! the last are never read: a file can carry them unnoticed. [`safetensors_layout`] accepts a file
 //! only when it is its header and its arrays and nothing more.
+use std::collections::HashMap;
 use std::fmt;
 use std::fs::File;
 use std::io::Read;
@@ -212,4 +213,63 @@ pub fn safetensors_dir_layout(dir: impl AsRef<Path>) -> Result<Vec<SafetensorsEn
 /// it names, which is what loading reads; a file that cannot be measured counts as nothing.
 pub fn safetensors_dir_bytes(dir: impl AsRef<Path>) -> u64 {
     files(dir.as_ref()).iter().filter_map(|path| std::fs::metadata(path).ok()).map(|meta| meta.len()).sum()
+}
+
+/// A safetensors file as its header describes it: where the arrays' bytes start, and each
+/// array's name, element type, shape and place.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SafetensorsFile {
+    pub path: PathBuf,
+    /// The size of the file
+    pub bytes: u64,
+    /// The first byte after the header, from the start of the file: an array's bytes are
+    /// `data + entry.begin .. data + entry.end` of the file
+    pub data: u64,
+    /// The arrays, in the order they lie in the file
+    pub entries: Vec<SafetensorsEntry>,
+    /// The header's `__metadata__`: the entries that are text
+    pub metadata: HashMap<String, String>,
+}
+
+/// The headers of the safetensors files at `path`: of one file, or of every `.safetensors` file
+/// of a directory in the order of their names, which is the order
+/// [`Params::from_dir`](crate::Params::from_dir) reads them in. Only the headers are read: no
+/// array's bytes, whatever the files' sizes.
+///
+/// The files are opened and their headers read as loading reads them
+/// ([`StoredArrays`](crate::StoredArrays), [`weights_fingerprint`](crate::weights_fingerprint)):
+/// an error is a file that loading does not read either (one that cannot be opened, a header
+/// that is not JSON, an array placed outside the file), or a directory without a `.safetensors`
+/// file. Unlike [`safetensors_layout`], bytes that belong to no array are not looked for. An
+/// element type is the header's name for it ([`Dtype::from_safetensors`](crate::Dtype::from_safetensors)
+/// gives the type, for those that are read).
+pub fn safetensors_headers(path: impl AsRef<Path>) -> crate::Result<Vec<SafetensorsFile>> {
+    let path = path.as_ref();
+    let files = match path.is_dir() {
+        true => crate::io::safetensors_files(path)?,
+        false => vec![path.to_path_buf()],
+    };
+    let mut headers = Vec::with_capacity(files.len());
+    for file in files {
+        let header = crate::io::read_header(&file)?;
+        let bad = |what: String| crate::Error::new(format!("{}: not a safetensors file: {what}", file.display()));
+        let value: Value = serde_json::from_slice(&header.raw).map_err(|e| bad(format!("its header: {e}")))?;
+        let entries = entries_of(&value).map_err(|_| bad(String::from("the places of its arrays")))?;
+        let metadata = value
+            .get("__metadata__")
+            .and_then(Value::as_object)
+            .into_iter()
+            .flatten()
+            .filter_map(|(key, value)| Some((key.clone(), value.as_str()?.to_string())))
+            .collect();
+        headers.push(SafetensorsFile {
+            path: file,
+            bytes: header.size,
+            data: 8 + header.raw.len() as u64,
+            entries,
+            metadata,
+        });
+    }
+    Ok(headers)
 }

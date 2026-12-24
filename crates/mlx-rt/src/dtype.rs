@@ -70,6 +70,17 @@ impl Dtype {
         })
     }
 
+    /// The element type a safetensors header names (`F32`, `BF16`, `U32`), if it is one MLX
+    /// reads from a file.
+    pub fn from_safetensors(name: &str) -> Option<Dtype> {
+        crate::table::dtype_of(name)
+    }
+
+    /// The name a safetensors header has for this element type, if it has one.
+    pub fn safetensors_name(self) -> Option<&'static str> {
+        Some(crate::table::name_of(self)).filter(|name| !name.is_empty())
+    }
+
     /// Bytes one element takes.
     pub fn size(self) -> usize {
         match self {

@@ -4,10 +4,36 @@ use mlx_rt::{weights_fingerprint, Error, Parameters, Result};
 
 use super::model::{Config, Model};
 use super::served::Served;
+use crate::estimate::{is_under, CheckError, CheckpointFiles, Held, LoadEstimate, Part, PartKind};
 use crate::{Checkpoint, LoadOptions, Loaded, NamedAdapter};
 
 /// The `model_type`s of the checkpoints [`load`] reads.
 pub const MODEL_TYPES: &[&str] = &["qwen3_5", "qwen3_5_text"];
+
+/// What a published checkpoint has beside the text model, which [`load`] leaves unread.
+const UNREAD: &[&str] = &["vision_tower"];
+
+/// What [`load`] of the checkpoint `files` with `options` holds, from the headers of its files
+/// ([`crate::estimate`]): the text model in memory, the vision tower of a checkpoint that has
+/// one unread, and each adapter at the bytes of its files.
+pub fn estimate(files: &CheckpointFiles, options: &LoadOptions) -> std::result::Result<LoadEstimate, CheckError> {
+    let config = Config::from_json(&files.config).map_err(CheckError::config)?;
+    // the head of tied embeddings is the embedding table: a checkpoint that stores one has it unread
+    let head = |name: &str| config.tied_embeddings && is_under(name, "language_model.lm_head");
+    let unread = |name: &str| UNREAD.iter().any(|path| is_under(name, path));
+    files.check_packed(|name| !unread(name) && !head(name))?;
+    files.check_embedding("language_model.model.embed_tokens", config.vocab_size, config.hidden_size)?;
+    files.check_layers("language_model.model.layers", config.layers as usize)?;
+    let mut estimate = files.sorted(|name| match (unread(name), head(name)) {
+        (true, _) => (PartKind::VisionTower, Held::Unread),
+        (_, true) => (PartKind::Other, Held::Unread),
+        _ => (PartKind::Model, Held::Memory),
+    });
+    for (_, dir) in &options.adapters {
+        estimate.add(Part::of_files(PartKind::Adapters, dir)?);
+    }
+    Ok(estimate)
+}
 
 /// A layer of an adapter by the model's name for it. PEFT's files name the layers as
 /// `transformers` does, `model.language_model.layers.0...`, where the checkpoint in MLX's format
@@ -23,7 +49,9 @@ fn layer_name(path: &str) -> String {
 /// the model the batcher takes ([`Served`]), whose fingerprint names the checkpoint's files.
 pub fn load(checkpoint: Checkpoint, options: &LoadOptions) -> Result<Loaded> {
     let Checkpoint { path, config, params, .. } = checkpoint;
-    params.ignore("vision_tower");
+    for path in UNREAD {
+        params.ignore(path);
+    }
     let set = AdapterSet::new();
     let model = Model::with_adapters(&Config::from_json(&config)?, &params, set.clone())?;
     params.finish()?;
