@@ -14,7 +14,9 @@ and [mlx-c](https://github.com/ml-explore/mlx-c) with it (through
 - Core ML models on MLX arrays, run from a worker's steps, for the Neural Engine; with the `coreai`
   feature, Core AI models too.
 
-Status: early.
+Apple silicon Macs only, for inference only. The crate is at 0.3: a new minor version may change
+the interface. What it measures against other MLX servers, and who it is and is not for, is in
+the [repository's README](https://github.com/Keith-CY/mlx-rt#readme).
 
 ## Use
 

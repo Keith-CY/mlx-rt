@@ -35,7 +35,7 @@ ids it makes and gives back the ids it reads.
 - A tokenizer's control markers and text from outside made unable to write them, and the text of
   each token of a sequence (`markers`).
 
-Status: early.
+The crate is at 0.3: a new minor version may change the interface.
 
 ## Use
 
