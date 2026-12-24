@@ -695,7 +695,9 @@ fn a_head_goes_on_only_from_a_likely_token() {
             // one and four proposed a step, but for the request's last steps
             true => assert!(stats.proposed + 4 >= 4 * stats.verified, "going on from {from}: {stats:?}"),
             // the head's one token at every step
-            false => assert!(stats.proposed > 30 && stats.proposed == stats.verified, "going on from {from}: {stats:?}"),
+            false => {
+                assert!(stats.proposed > 30 && stats.proposed == stats.verified, "going on from {from}: {stats:?}")
+            }
         }
         assert_eq!(rig.seen.further.load(Ordering::SeqCst) > 0, goes_on, "going on from {from}");
     }

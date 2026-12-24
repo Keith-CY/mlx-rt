@@ -127,7 +127,13 @@ impl ModelProposer {
 
     /// The model's proposals, and `other`'s where it gives at least two tokens.
     pub fn with(other: impl Proposer) -> ModelProposer {
-        ModelProposer { other: Some(Box::new(other)), prefer: 2, floor: 0.0, further_from: 0.0, further_among: usize::MAX }
+        ModelProposer {
+            other: Some(Box::new(other)),
+            prefer: 2,
+            floor: 0.0,
+            further_from: 0.0,
+            further_among: usize::MAX,
+        }
     }
 
     /// With this [floor](ModelProposer::floor) under the model's proposals.

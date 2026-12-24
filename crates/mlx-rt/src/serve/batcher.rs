@@ -5084,7 +5084,8 @@ impl Engine {
                         };
                         // a request that asks for more than one token has the head go on
                         let few = self.running.len() + self.waiting.len() <= self.model_further_among;
-                        let further = self.model_chains && few && after.iter().any(|&(i, _)| self.running[i].speculate > 1);
+                        let further =
+                            self.model_chains && few && after.iter().any(|&(i, _)| self.running[i].speculate > 1);
                         proposed_states.push(match further {
                             true => model.proposal_state(&view),
                             false => None,
