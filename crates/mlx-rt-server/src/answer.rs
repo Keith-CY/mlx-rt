@@ -1,0 +1,276 @@
+//! A request on its way out: generated tokens to the chunks of a stream or to one body, with
+//! the content, the reasoning and the calls of tools apart, the finish reason and the usage.
+use std::sync::Arc;
+
+use mlx_rt::serve::Finish;
+use mlx_rt_chat::held::Hold;
+use mlx_rt_chat::qwen4::{Reasoning, ToolCall, ToolCalls};
+use mlx_rt_chat::{Detokenizer, Failure, Text};
+use serde_json::{json, Value};
+
+use crate::engine::{Policy, Shape};
+use crate::now;
+use crate::request::{Kind, Prepared};
+
+/// The `usage` of a response: the tokens of the prompt, those generated, and of the prompt's
+/// those that were not read again because a cached prefix had them.
+pub fn usage(prompt: usize, completion: usize, cached: usize) -> Value {
+    json!({
+        "prompt_tokens": prompt,
+        "completion_tokens": completion,
+        "total_tokens": prompt + completion,
+        "prompt_tokens_details": {"cached_tokens": cached},
+    })
+}
+
+/// The answer to one request as its tokens come ([`Engine::submit`](crate::Engine::submit)
+/// makes it with the generation whose tokens it is given).
+///
+/// ```text
+/// answer.opening()               the first chunk of a streamed chat answer
+/// for each token:
+///     answer.push(text, token)?  a chunk to send, when streaming
+///     if answer.done() { break } a stop string, or the end of what the format allows
+/// answer.finish(text, ..)        the last chunks of a stream, or the whole body
+/// ```
+///
+/// A streamed answer has a chunk per token, even an empty one, so that clients count tokens as
+/// they come. Where the model writes its reasoning before its answer, the reasoning goes in
+/// `reasoning_content`; where its calls of tools are read out of its answer, they go in
+/// `tool_calls` (in a stream each call whole in one delta) and the finish reason is
+/// `tool_calls`. An answer held to a `response_format` stays held until this is dropped.
+pub struct Answer {
+    kind: Kind,
+    stream: bool,
+    usage_chunk: bool,
+    model: String,
+    id: String,
+    prompt_tokens: usize,
+    stop_ids: Vec<u32>,
+    detok: Detokenizer,
+    completion: usize,
+    /// The answer's reasoning apart from its content, where the model writes one
+    split: Option<Reasoning>,
+    /// The calls of tools the model writes in its content, apart from the content
+    tools: Option<ToolCalls>,
+    called: usize,
+    any_calls: bool,
+    hold: Option<Hold>,
+    /// An answer held to a format, ended where nothing can follow it
+    ended: bool,
+    /// What an answer that is not streamed has so far
+    thought: String,
+    out: String,
+    calls: Vec<(usize, ToolCall)>,
+    policy: Arc<dyn Policy>,
+}
+
+impl Answer {
+    /// For `prepared`, whose generation has the number `generation` among the batcher's
+    /// ([`Generation::id`](mlx_rt::serve::Generation::id)): the response's id is made of it.
+    /// `hold` is what [`Constraints::submit`](mlx_rt_chat::held::Constraints::submit) gave for a
+    /// request held to a format.
+    pub fn new(prepared: &mut Prepared, generation: u64, hold: Option<Hold>, policy: Arc<dyn Policy>) -> Answer {
+        let prefix = match prepared.kind {
+            Kind::Chat => "chatcmpl",
+            Kind::Completion => "cmpl",
+        };
+        Answer {
+            kind: prepared.kind,
+            stream: prepared.stream,
+            usage_chunk: prepared.usage_chunk,
+            model: prepared.model.clone(),
+            id: format!("{prefix}-{generation}"),
+            prompt_tokens: prepared.prompt.len(),
+            stop_ids: prepared.stop_ids.clone(),
+            detok: Detokenizer::new(prepared.stops.clone()),
+            completion: 0,
+            split: prepared.reasoning.map(Reasoning::new),
+            tools: prepared.tools.take().map(|tools| ToolCalls::new(tools.as_ref())),
+            called: 0,
+            any_calls: false,
+            hold,
+            ended: false,
+            thought: String::new(),
+            out: String::new(),
+            calls: Vec::new(),
+            policy,
+        }
+    }
+
+    /// The response's id: `chatcmpl-<n>` or `cmpl-<n>`.
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// The name the request chose its model by.
+    pub fn model(&self) -> &str {
+        &self.model
+    }
+
+    /// Whether the answer is a stream of chunks.
+    pub fn streams(&self) -> bool {
+        self.stream
+    }
+
+    /// The tokens generated so far, as the usage counts them.
+    pub fn completion_tokens(&self) -> usize {
+        self.completion
+    }
+
+    /// The chunk a streamed chat answer starts with: the role and no content.
+    pub fn opening(&self) -> Option<Value> {
+        (self.stream && self.kind == Kind::Chat).then(|| self.shaped(("", ""), &[], None, None, true))
+    }
+
+    /// A piece of text split into reasoning, content and the calls of tools completed in it.
+    fn cut(&mut self, piece: String, last: bool) -> (String, String, Vec<(usize, ToolCall)>) {
+        let (mut reasoning, mut content) = match self.split.as_mut() {
+            Some(split) => split.push(&piece),
+            None => (String::new(), piece),
+        };
+        if let (Some(split), true) = (self.split.as_mut(), last) {
+            let rest = split.finish();
+            reasoning.push_str(&rest.0);
+            content.push_str(&rest.1);
+        }
+        let Some(tools) = self.tools.as_mut() else { return (reasoning, content, Vec::new()) };
+        let (mut text, mut calls) = tools.push(&content);
+        if last {
+            let rest = tools.finish();
+            text.push_str(&rest.0);
+            calls.extend(rest.1);
+        }
+        let called = self.called;
+        let calls: Vec<(usize, ToolCall)> = calls.into_iter().enumerate().map(|(i, call)| (called + i, call)).collect();
+        self.called += calls.len();
+        (reasoning, text, calls)
+    }
+
+    /// The next token of the generation. When streaming, the chunk to send for it, if there is
+    /// one: an end-of-sequence token has none. An error is the detokenizer's: the answer has
+    /// failed.
+    pub fn push(&mut self, text: &Text, token: u32) -> Result<Option<Value>, Failure> {
+        if self.hold.as_mut().is_some_and(|hold| hold.ended_before(token)) {
+            self.ended = true;
+            return Ok(None);
+        }
+        self.completion += 1;
+        if self.stop_ids.contains(&token) {
+            return Ok(None);
+        }
+        let piece = self.detok.push(text, token)?;
+        let (reasoning, piece, calls) = self.cut(piece, false);
+        if self.stream {
+            self.any_calls |= !calls.is_empty();
+            return Ok(Some(self.shaped((&reasoning, &piece), &calls, None, None, true)));
+        }
+        self.thought.push_str(&reasoning);
+        self.out.push_str(&piece);
+        self.calls.extend(calls);
+        Ok(None)
+    }
+
+    /// Whether the answer is over before the generation is: it wrote a stop string, or it is
+    /// held to a format that nothing can follow. The tokens after are not for it.
+    pub fn done(&self) -> bool {
+        self.ended || self.detok.stopped
+    }
+
+    /// The end of the answer. `finish` and `cached` are the generation's
+    /// ([`Generation::finish`](mlx_rt::serve::Generation::finish),
+    /// [`Generation::cached`](mlx_rt::serve::Generation::cached)). For a stream, the chunk with
+    /// the text that was held back, the finish reason and the usage, or with
+    /// [`Params::usage_chunk`](crate::Params::usage_chunk) two chunks, the second with the usage
+    /// and no choices; `data: [DONE]` is the caller's to write. Otherwise the whole body.
+    pub fn finish(&mut self, text: &Text, finish: Option<&Finish>, cached: usize) -> Vec<Value> {
+        let rest = self.detok.finish(text).unwrap_or_default();
+        let (reasoning, rest, calls) = self.cut(rest, true);
+        let stopped = self.ended || self.detok.stopped || finish == Some(&Finish::Stop);
+        let usage = usage(self.prompt_tokens, self.completion, cached);
+        if !self.stream {
+            self.thought.push_str(&reasoning);
+            self.out.push_str(&rest);
+            self.calls.extend(calls);
+            let reason = match (stopped, self.calls.is_empty()) {
+                (true, false) => "tool_calls",
+                (true, true) => "stop",
+                (false, _) => "length",
+            };
+            return vec![self.shaped((&self.thought, &self.out), &self.calls, Some(reason), Some(usage), false)];
+        }
+        self.any_calls |= !calls.is_empty();
+        let reason = match (stopped, self.any_calls) {
+            (true, true) => "tool_calls",
+            (true, false) => "stop",
+            (false, _) => "length",
+        };
+        let rest = (reasoning.as_str(), rest.as_str());
+        if self.usage_chunk {
+            // as the OpenAI interface has it with `include_usage`: the usage alone, with no choices
+            let mut alone = self.shaped(("", ""), &[], None, Some(usage), true);
+            alone["choices"] = json!([]);
+            vec![self.shaped(rest, &calls, Some(reason), None, true), alone]
+        } else {
+            vec![self.shaped(rest, &calls, Some(reason), Some(usage), true)]
+        }
+    }
+
+    /// One piece of output in the shape of the endpoint: a chunk when streaming, the whole answer
+    /// otherwise.
+    fn shaped(
+        &self,
+        (reasoning, piece): (&str, &str),
+        calls: &[(usize, ToolCall)],
+        finish: Option<&str>,
+        usage: Option<Value>,
+        stream: bool,
+    ) -> Value {
+        let id = &self.id;
+        let created = now();
+        let mut said = json!({"role": "assistant", "content": piece});
+        if !reasoning.is_empty() {
+            said["reasoning_content"] = json!(reasoning);
+        }
+        if !calls.is_empty() {
+            // as the OpenAI interface has them: whole in a message, and in a stream each call whole
+            // in one delta, with its index among the answer's calls
+            let calls: Vec<Value> = calls
+                .iter()
+                .map(|(index, call)| {
+                    let mut value = json!({
+                        "id": format!("call_{id}_{index}"),
+                        "type": "function",
+                        "function": {"name": call.name, "arguments": call.arguments},
+                    });
+                    if stream {
+                        value["index"] = json!(index);
+                    }
+                    value
+                })
+                .collect();
+            said["tool_calls"] = json!(calls);
+            if !stream && piece.is_empty() {
+                said["content"] = Value::Null;
+            }
+        }
+        let chat = self.kind == Kind::Chat;
+        let choice = match (chat, stream) {
+            (true, true) => json!({"index": 0, "delta": said, "finish_reason": finish}),
+            (true, false) => json!({"index": 0, "message": said, "finish_reason": finish}),
+            (false, _) => json!({"index": 0, "text": piece, "finish_reason": finish, "logprobs": null}),
+        };
+        let object = match (chat, stream) {
+            (true, true) => "chat.completion.chunk",
+            (true, false) => "chat.completion",
+            (false, _) => "text_completion",
+        };
+        let mut value =
+            json!({"id": id, "object": object, "created": created, "model": self.model, "choices": [choice]});
+        if let Some(usage) = usage {
+            value["usage"] = usage;
+        }
+        self.policy.extend(if stream { Shape::Chunk } else { Shape::Answer }, &mut value);
+        value
+    }
+}

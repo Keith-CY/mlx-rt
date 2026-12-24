@@ -1,5 +1,7 @@
 //! An OpenAI-compatible local server on the library's batcher ([`mlx_rt::serve`]): what an engine
 //! built on mlx-rt looks like, and the reference engine of the benchmarks (`tools/bench`).
+//! The endpoints are those of `mlx-rt-server` ([`mlx_rt_server`]); what is here is the command
+//! line, the model and its batcher, and the counters of `/v1/stats`.
 //!
 //! ```text
 //! mlx-rt-serve --model <directory> [--host 127.0.0.1] [--port 8080] [--name <model id>]
@@ -67,7 +69,7 @@
 //! request without images the positions where the requests of its conversation part
 //! ([`Text::turn_points`]: the end of a leading system message, the start of each assistant
 //! message, where the answer starts) as the positions of its prompt where the batcher keeps a
-//! snapshot of the state ([`Generate::snapshots`]): the next request of the conversation resumes
+//! snapshot of the state ([`mlx_rt::serve::Request::snapshots`]): the next request of the conversation resumes
 //! where this one ended, and one with the same instructions where they end.
 //! `--point-spacing <blocks>` passes over the points that lie closer than that to the end of the
 //! piece before them ([`BatcherOptions::point_spacing`]): fewer passes over a prompt with many
@@ -254,28 +256,25 @@
 //! `n` > 1; log probabilities; images by `http` URL or file path; audio and video.
 mod models;
 
-use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
-use mlx_rt::lora::AdapterRef;
 use mlx_rt::serve::{
-    BatchHandle, BatchModel, Batcher, BatcherOptions, DiskTier, Finish, Media, MediaCache, MemoryBudget, ModelProposer,
-    Next, PromptLookup, PromptShare, Proposer, Request as Generate, Sampling, Speculation,
+    BatchHandle, BatchModel, Batcher, BatcherOptions, DiskTier, MediaCache, MemoryBudget, ModelProposer, PromptLookup,
+    PromptShare, Proposer, Speculation,
 };
-use mlx_rt::{memory, Array, ChunkSize, Error, Owned, Priority, Quantization, Step, Worker};
-use mlx_rt_models::{qwen4, ImageEncoder, ImageReader, ImageTokens, NamedAdapter, PreparedImage};
+use mlx_rt::{memory, ChunkSize, Priority, Quantization, Step, Worker};
+use mlx_rt_models::qwen4;
 use serde_json::{json, Value};
-use tiny_http::{Header, Method, Request, Response, Server};
 
-use mlx_rt_chat::json::Grammar;
-use mlx_rt_chat::qwen4::{Reasoning, ToolCall, ToolCalls};
-use mlx_rt_chat::{data_url, Detokenizer, Failure, Json, Text};
+use mlx_rt_chat::held::Constraints;
+use mlx_rt_chat::{Failure, Json, Text};
 
-use mlx_rt_chat::held::{Constraints, Format};
+use mlx_rt_server::http::{self, Method, Request, Routes, Server};
+use mlx_rt_server::{bearer, error_body, Engine, Images, Policy};
 
 struct Options {
     model: PathBuf,
@@ -695,39 +694,47 @@ fn options() -> Result<Options, Failure> {
     Ok(parsed)
 }
 
-/// The vision tower on the worker, and how images are read elsewhere.
-struct Vision {
-    eyes: Owned<Box<dyn ImageEncoder>>,
-    reader: Arc<dyn ImageReader>,
-    /// The embeddings of the images last shown, by the hash of their pixels
-    seen: MediaCache<[u8; 16], Owned<Array>>,
-}
-
-struct State {
+/// What this server changes about how the library's serves requests: the key, whether chat
+/// requests name their turn points, and the lines on standard error.
+struct Served {
+    /// What `Authorization: Bearer` must carry; `None` for no check
+    api_key: Option<String>,
     /// Whether chat requests name their turn points to the batcher (`--turn-points`)
     turn_points: bool,
+}
+
+impl Policy for Served {
+    /// Whether a request may be served: it asks for `/health`, no key was set, or it carries
+    /// the key.
+    fn authorized(&self, path: &str, authorization: Option<&str>) -> bool {
+        let Some(key) = &self.api_key else { return true };
+        path == "/health" || bearer(authorization, key)
+    }
+
+    fn snapshot_points(&self, text: &Text, request: &Json, prompt: &[u32]) -> Vec<u32> {
+        match self.turn_points {
+            true => text.turn_points(request, prompt),
+            false => Vec::new(),
+        }
+    }
+
+    fn failed(&self, endpoint: &str, status: &str, model: &str, message: &str) {
+        failed(endpoint, status, model, message)
+    }
+}
+
+/// `GET /v1/stats` and `POST /v1/stats/reset-peak`: what they report.
+struct Stats {
     /// The tables a model reads by row, for their row caches' use
     tables: qwen4::TableUse,
     batcher: BatchHandle,
     block_size: i32,
-    text: Text,
-    name: String,
-    api_key: Option<String>,
-    created: u64,
     budget: Option<MemoryBudget>,
-    worker: Worker,
-    vision: Option<Vision>,
     disk: Option<DiskTier>,
-    /// Tokens proposed for a request at a step, unless it asks for fewer; 0 without speculation
-    num_draft_tokens: u32,
-    adapters: Vec<NamedAdapter>,
     /// The requests whose answers are held to a `response_format`
     constraints: Constraints,
 }
 
-fn now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
-}
 
 /// Set by SIGTERM and SIGINT: the server stops.
 static STOP: AtomicBool = AtomicBool::new(false);
@@ -768,7 +775,7 @@ fn run() -> Result<(), Failure> {
     if let Some(bytes) = options.mlx_cache {
         memory::set_cache_limit(bytes)?;
     }
-    let worker = Worker::spawn("serve")?;
+    let worker = Arc::new(Worker::spawn("serve")?);
     let path = options.model.clone();
     let adapter_dirs = options.adapters.clone();
     let tables = qwen4::TableUse::new();
@@ -844,7 +851,7 @@ fn run() -> Result<(), Failure> {
             Some(budget) => seen.with_budget(budget, "image embeddings").with_order(1),
             None => seen,
         };
-        Vision { eyes, reader, seen }
+        Images::new(worker.clone(), eyes, reader, seen)
     });
     // the hook's own tokens: as many as a step reads
     let constraints = Constraints::new(options.format_proposals, usize::MAX);
@@ -884,28 +891,22 @@ fn run() -> Result<(), Failure> {
     if adapters.iter().any(|adapter| adapter.name == name) {
         return Err(format!("--lora-modules names an adapter {name}, which is the model's name").into());
     }
-    let state = Arc::new(State {
-        tables,
-        batcher,
-        block_size: options.block_size,
-        turn_points: options.turn_points.unwrap_or(options.exact_resume),
-        text,
-        name,
-        api_key: options.api_key.clone(),
-        created: now(),
-        budget,
-        worker,
-        vision,
-        disk,
-        num_draft_tokens,
-        adapters,
-        constraints,
-    });
-    let server = Server::http((options.host.as_str(), options.port)).map_err(|e| format!("listening: {e}"))?;
+    let engine = Engine::new(batcher.clone(), text, name)
+        .with_constraints(constraints.clone())
+        .with_images(vision)
+        .with_adapters(adapters)
+        .with_num_draft_tokens(num_draft_tokens)
+        .with_policy(Served {
+            api_key: options.api_key.clone(),
+            turn_points: options.turn_points.unwrap_or(options.exact_resume),
+        });
+    let stats = Stats { tables, batcher, block_size: options.block_size, budget, disk, constraints };
+    let server = Server::bind(Arc::new(engine), &options.host, options.port)?.with_routes(stats);
+    let engine = server.engine();
     // the port listened on: the one the system picked for `--port 0`
-    let port = server.server_addr().to_ip().map_or(options.port, |address| address.port());
+    let port = server.port().unwrap_or(options.port);
     let shown = |bytes: Option<usize>| bytes.map_or("off".to_string(), |b| format!("{:.1} GiB", b as f64 / GIB));
-    for adapter in &state.adapters {
+    for adapter in engine.adapters() {
         eprintln!(
             "mlx-rt-serve: adapter {} from {} ({:.1} MiB)",
             adapter.name,
@@ -915,7 +916,7 @@ fn run() -> Result<(), Failure> {
     }
     eprintln!(
         "mlx-rt-serve: {} on http://{}:{} (memory budget {}, prefix cache {}, MLX's cache {}{})",
-        state.name,
+        engine.name(),
         options.host,
         port,
         shown(options.memory_budget),
@@ -931,10 +932,7 @@ fn run() -> Result<(), Failure> {
     );
     while !STOP.load(Ordering::SeqCst) {
         // a request wakes this at once; the time is how often the signal's flag is looked at
-        if let Some(request) = server.recv_timeout(Duration::from_millis(50))? {
-            let state = state.clone();
-            std::thread::spawn(move || handle(&state, request));
-        }
+        server.poll(Duration::from_millis(50))?;
     }
     eprintln!("mlx-rt-serve: stopped by a signal");
     // Without the destructors of the process's statics: the worker and the requests' threads are
@@ -942,16 +940,6 @@ fn run() -> Result<(), Failure> {
     // and the socket back.
     // SAFETY: ends the process; nothing after it runs
     unsafe { _exit(0) }
-}
-
-fn json_response(status: u16, body: &Value) -> Response<std::io::Cursor<Vec<u8>>> {
-    Response::from_data(body.to_string().into_bytes())
-        .with_status_code(status)
-        .with_header(Header::from_bytes("Content-Type", "application/json").unwrap())
-}
-
-fn error_body(message: &str, kind: &str) -> Value {
-    json!({"error": {"message": message, "type": kind}})
 }
 
 /// The line on standard error for an answer the server failed with: a 5xx, or `stream` for a
@@ -963,38 +951,31 @@ fn failed(endpoint: &str, status: &str, model: &str, message: &str) {
     eprintln!("mlx-rt-serve: {endpoint} {status} ({model}): {message}");
 }
 
-/// The model a request names, and its adapter if it names one. With adapters loaded, a name that
-/// is neither the model's nor an adapter's is answered as vLLM answers it: 404, with this body.
-fn chosen(state: &State, body: &Value) -> Result<(String, Option<AdapterRef>), Value> {
-    let asked = match body.get("model").and_then(Value::as_str) {
-        Some(asked) if !state.adapters.is_empty() && asked != state.name => asked,
-        _ => return Ok((state.name.clone(), None)),
-    };
-    match state.adapters.iter().find(|adapter| adapter.name == asked) {
-        Some(adapter) => Ok((adapter.name.clone(), Some(adapter.adapter.clone()))),
-        None => Err(json!({"error": {
-            "message": format!("The model `{asked}` does not exist."),
-            "type": "NotFoundError", "param": "model", "code": 404,
-        }})),
-    }
-}
-
-fn handle(state: &State, mut request: Request) {
-    let url = request.url().split('?').next().unwrap_or("").to_string();
-    let method = request.method().clone();
-    let reply = |request: Request, status: u16, body: Value| {
-        let _ = request.respond(json_response(status, &body));
-    };
-    if url != "/health" && !authorized(state, &request) {
-        let body = error_body("a valid API key is needed: Authorization: Bearer <key>", "authentication_error");
-        let response = json_response(401, &body).with_header(Header::from_bytes("WWW-Authenticate", "Bearer").unwrap());
-        let _ = request.respond(response);
-        return;
-    }
-    match (method, url.as_str()) {
-        (Method::Get, "/health") => reply(request, 200, json!({"status": "ok"})),
+impl Routes for Stats {
+    fn route(&self, engine: &Engine, request: Request) -> Option<Request> {
+        let path = http::path(&request);
+        let reads = *request.method() == Method::Get && path == "/v1/stats";
+        let resets = *request.method() == Method::Post && path == "/v1/stats/reset-peak";
+        if !reads && !resets {
+            return Some(request);
+        }
+        // MLX's peak of active memory starts again from what is active now (not an OpenAI endpoint)
+        if resets {
+            match memory::reset_peak() {
+                Ok(()) => {
+                    self.batcher.reset_peak();
+                    http::reply(request, 200, &json!({"status": "ok"}))
+                }
+                Err(e) => {
+                    failed("/v1/stats/reset-peak", "500", engine.name(), &e.to_string());
+                    http::reply(request, 500, &error_body(&e.to_string(), "server_error"))
+                }
+            }
+            return None;
+        }
         // the batcher's counters as of its last step (not an OpenAI endpoint)
-        (Method::Get, "/v1/stats") => {
+        let (state, adapters) = (self, engine.adapters());
+        {
             let stats = state.batcher.stats();
             let held = state.constraints.counts();
             // answers held to a `response_format`: masks built and the time it took, rows
@@ -1036,8 +1017,8 @@ fn handle(state: &State, mut request: Request) {
                 // the row caches of a model's tables read by row: rows asked for that were in
                 // them, rows read, and their memory when full
                 "table_rows": table_use(&state.tables),
-                "adapters": state.adapters.len(),
-                "adapter_bytes": state.adapters.iter().map(|adapter| adapter.bytes).sum::<usize>(),
+                "adapters": adapters.len(),
+                "adapter_bytes": adapters.iter().map(|adapter| adapter.bytes).sum::<usize>(),
                 // the disk tier (`--disk-cache`): its files; what was sent to it, dropped
                 // unwritten and read back; what is on its way; the worker's time sending
                 "disk_files": state.disk.as_ref().map(DiskTier::len),
@@ -1068,274 +1049,10 @@ fn handle(state: &State, mut request: Request) {
             let proposals = state.batcher.proposal_stats();
             counters["accepted_by"] = json!(proposals.accepted_by);
             counters["proposing_micros"] = json!(proposals.proposing_micros);
-            reply(request, 200, counters)
+            http::reply(request, 200, &counters);
         }
-        // MLX's peak of active memory starts again from what is active now (not an OpenAI endpoint)
-        (Method::Post, "/v1/stats/reset-peak") => match memory::reset_peak() {
-            Ok(()) => {
-                state.batcher.reset_peak();
-                reply(request, 200, json!({"status": "ok"}))
-            }
-            Err(e) => {
-                failed("/v1/stats/reset-peak", "500", &state.name, &e.to_string());
-                reply(request, 500, error_body(&e.to_string(), "server_error"))
-            }
-        },
-        // the model, and every adapter as a model whose parent it is
-        (Method::Get, "/v1/models") => {
-            let mut models =
-                vec![json!({"id": state.name, "object": "model", "created": state.created, "owned_by": "mlx-rt"})];
-            models.extend(state.adapters.iter().map(|adapter| {
-                json!({
-                    "id": adapter.name, "object": "model", "created": state.created, "owned_by": "mlx-rt",
-                    "root": adapter.dir.to_string_lossy(), "parent": state.name,
-                })
-            }));
-            reply(request, 200, json!({"object": "list", "data": models}))
-        }
-        (Method::Post, "/v1/completions") | (Method::Post, "/v1/chat/completions") | (Method::Post, "/tokenize") => {
-            let mut text = String::new();
-            if let Err(e) = request.as_reader().read_to_string(&mut text) {
-                return reply(request, 400, error_body(&format!("reading the body: {e}"), "invalid_request_error"));
-            }
-            let body: Value = match serde_json::from_str(&text) {
-                Ok(v) => v,
-                Err(e) => {
-                    return reply(
-                        request,
-                        400,
-                        error_body(&format!("the body is not JSON: {e}"), "invalid_request_error"),
-                    )
-                }
-            };
-            // the model or adapter a generation names (404 for neither); the tokens of a prompt
-            // do not depend on it
-            let (model, adapter) = match url.as_str() {
-                "/tokenize" => (state.name.clone(), None),
-                _ => match chosen(state, &body) {
-                    Ok(chosen) => chosen,
-                    Err(body) => return reply(request, 404, body),
-                },
-            };
-            // the prompt of a chat request, when it has `messages`; of a completion otherwise
-            let chat = match url.as_str() {
-                "/tokenize" => body.get("messages").is_some(),
-                _ => url.ends_with("chat/completions"),
-            };
-            match prepare(state, &body, &text, chat) {
-                Ok(job) if url == "/tokenize" => {
-                    reply(request, 200, json!({"count": job.prompt.len(), "tokens": job.prompt}))
-                }
-                Ok(job) => generate(state, request, Job { model, adapter, ..job }),
-                Err(e) => reply(request, 400, error_body(&e.to_string(), "invalid_request_error")),
-            }
-        }
-        _ => reply(request, 404, error_body("not found", "not_found_error")),
+        None
     }
-}
-
-/// Whether a request may be served: no key was set, or it carries the key.
-fn authorized(state: &State, request: &Request) -> bool {
-    let Some(key) = &state.api_key else { return true };
-    request.headers().iter().any(|header| {
-        header.field.equiv("Authorization")
-            && header.value.as_str().strip_prefix("Bearer ").is_some_and(|given| given.trim() == key)
-    })
-}
-
-/// Images, each with the index in the prompt of its first soft token.
-type Placed = Vec<(usize, PreparedImage)>;
-
-/// A request read and checked, ready to be submitted.
-struct Job {
-    chat: bool,
-    /// For a chat request whose answer starts with the model's reasoning or may: whether it
-    /// does; the answer's reasoning then goes in `reasoning_content`, apart from its content
-    reasoning: Option<bool>,
-    /// For a chat request of a model whose calls of tools are read out of its answer: the
-    /// request's `tools`
-    tools: Option<Option<Json>>,
-    stream: bool,
-    /// The usage on a chunk of its own, after the one with the finish reason
-    usage_chunk: bool,
-    prompt: Vec<u32>,
-    /// Positions of the prompt at which the batcher keeps a snapshot ([`Text::turn_points`])
-    points: Vec<u32>,
-    max_tokens: u32,
-    stops: Vec<String>,
-    sampling: Sampling,
-    stop_ids: Vec<u32>,
-    images: Placed,
-    /// Tokens proposed for it at a step
-    num_draft_tokens: u32,
-    /// The name the request chose its model by, and the adapter if it is one's
-    model: String,
-    adapter: Option<AdapterRef>,
-    /// What the answer is held to: the request's `response_format`
-    format: Option<Format>,
-}
-
-/// The prompt with each image's placeholder replaced by its soft tokens between the begin and end
-/// tokens, and each image with the index of its first soft token.
-fn expand_images(
-    prompt: Vec<u32>,
-    images: Vec<PreparedImage>,
-    tokens: ImageTokens,
-) -> Result<(Vec<u32>, Placed), Failure> {
-    let placeholders = prompt.iter().filter(|&&id| id == tokens.image).count();
-    if placeholders != images.len() {
-        return Err(format!("{} images and {placeholders} places for them in the prompt", images.len()).into());
-    }
-    let mut images = images.into_iter();
-    let mut expanded = Vec::with_capacity(prompt.len());
-    let mut placed = Vec::new();
-    let mut rest = prompt.into_iter().peekable();
-    while let Some(id) = rest.next() {
-        if id != tokens.image {
-            expanded.push(id);
-            continue;
-        }
-        let image = images.next().ok_or("more places than images")?;
-        // a template may have written the begin and end tokens itself
-        if expanded.last() != Some(&tokens.begin) {
-            expanded.push(tokens.begin);
-        }
-        let soft_tokens = image.soft_tokens;
-        placed.push((expanded.len(), image));
-        expanded.extend(std::iter::repeat_n(tokens.image, soft_tokens));
-        if rest.peek() != Some(&tokens.end) {
-            expanded.push(tokens.end);
-        }
-    }
-    Ok((expanded, placed))
-}
-
-/// `text` is the body as it came: what goes to the chat template is read from it again with the
-/// keys of its objects in their order.
-fn prepare(state: &State, body: &Value, text: &str, chat: bool) -> Result<Job, Failure> {
-    let mut images = Vec::new();
-    let mut tools = None;
-    let mut points = Vec::new();
-    let prompt = if chat {
-        let request = Json::parse(text)?;
-        if state.text.is_qwen4() {
-            tools = Some(request.get("tools").cloned());
-        }
-        let (prompt, urls) = state.text.request_prompt(&request)?;
-        if urls.is_empty() {
-            if state.turn_points {
-                points = state.text.turn_points(&request, &prompt);
-            }
-            prompt
-        } else {
-            let vision = state.vision.as_ref().ok_or("the model reads no images")?;
-            let mut read = Vec::with_capacity(urls.len());
-            for url in &urls {
-                read.push(vision.reader.prepare(&data_url(url)?)?);
-            }
-            let (prompt, placed) = expand_images(prompt, read, vision.reader.tokens())?;
-            images = placed;
-            prompt
-        }
-    } else {
-        match body.get("prompt") {
-            Some(Value::String(prompt)) => state.text.encode(prompt)?,
-            Some(Value::Array(ids)) if ids.iter().all(Value::is_u64) => {
-                ids.iter().map(|v| v.as_u64().unwrap() as u32).collect()
-            }
-            Some(Value::Array(list)) if list.len() == 1 && list[0].is_string() => {
-                state.text.encode(list[0].as_str().unwrap())?
-            }
-            _ => return Err("`prompt` is a string or a list of token ids".into()),
-        }
-    };
-    if prompt.is_empty() {
-        return Err("the prompt is empty".into());
-    }
-    let number = |key: &str| body.get(key).and_then(Value::as_f64);
-    let max_tokens = number("max_completion_tokens").or(number("max_tokens")).unwrap_or(256.0);
-    if !(1.0..=1e6).contains(&max_tokens) {
-        return Err("`max_tokens` is between 1 and 1000000".into());
-    }
-    if body.get("n").and_then(Value::as_u64).is_some_and(|n| n != 1) {
-        return Err("only `n` = 1 is served".into());
-    }
-    let stops = match body.get("stop") {
-        None | Some(Value::Null) => Vec::new(),
-        Some(Value::String(s)) => vec![s.clone()],
-        Some(Value::Array(list)) => list.iter().filter_map(Value::as_str).map(str::to_string).collect(),
-        _ => return Err("`stop` is a string or a list of strings".into()),
-    };
-    let temperature = number("temperature").unwrap_or(1.0) as f32;
-    let sampling = Sampling {
-        temperature,
-        top_k: body.get("top_k").and_then(Value::as_u64).filter(|&k| k > 0).map(|k| k as u32),
-        top_p: number("top_p").filter(|&p| p < 1.0).map(|p| p as f32),
-        min_p: number("min_p").filter(|&p| p > 0.0).map(|p| p as f32),
-        repetition_penalty: number("repetition_penalty").filter(|&p| p != 1.0).map(|p| p as f32),
-        presence_penalty: number("presence_penalty").filter(|&p| p != 0.0).map(|p| p as f32),
-        seed: body.get("seed").and_then(Value::as_u64).unwrap_or_else(now),
-    };
-    let ignore_eos = body.get("ignore_eos").and_then(Value::as_bool).unwrap_or(false);
-    let stop_ids = if ignore_eos { Vec::new() } else { state.text.stop_ids.clone() };
-    let reasoning = (chat && state.text.is_qwen4()).then(|| state.text.opens_reasoning(&prompt));
-    // a format is built once for the requests that ask for the same
-    let schema = match body.get("response_format") {
-        None | Some(Value::Null) => None,
-        Some(format) => match format.get("type").and_then(Value::as_str) {
-            Some("text") => None,
-            Some("json_object") => {
-                Some(("object".to_string(), state.constraints.schema("object", || Ok::<_, String>(Grammar::object()))?))
-            }
-            Some("json_schema") => {
-                let schema =
-                    format.pointer("/json_schema/schema").ok_or("`response_format.json_schema.schema` is missing")?;
-                let build = || Grammar::from_schema(schema).map_err(|e| format!("`response_format`: {e}"));
-                let key = format!("schema {schema}");
-                let built = state.constraints.schema(&key, build)?;
-                Some((key, built))
-            }
-            _ => return Err("`response_format.type` is `text`, `json_object` or `json_schema`".into()),
-        },
-    };
-    let format = schema.map(|(key, schema)| Format {
-        schema,
-        after: state.text.closes_reasoning().filter(|_| reasoning == Some(true)),
-        stops: stop_ids.clone(),
-        compact: false,
-        // the answers to one format tell the next what stands between its values
-        task: state.constraints.task(&key),
-    });
-    Ok(Job {
-        chat,
-        reasoning,
-        tools,
-        stream: body.get("stream").and_then(Value::as_bool).unwrap_or(false),
-        usage_chunk: body.pointer("/stream_options/include_usage").and_then(Value::as_bool).unwrap_or(false),
-        prompt,
-        points,
-        max_tokens: max_tokens as u32,
-        stops,
-        sampling,
-        stop_ids,
-        images,
-        num_draft_tokens: body
-            .get("num_draft_tokens")
-            .and_then(Value::as_u64)
-            .map_or(state.num_draft_tokens, |n| (n as u32).min(state.num_draft_tokens)),
-        model: state.name.clone(),
-        adapter: None,
-        format,
-    })
-}
-
-fn usage(prompt: usize, completion: usize, cached: usize) -> Value {
-    json!({
-        "prompt_tokens": prompt,
-        "completion_tokens": completion,
-        "total_tokens": prompt + completion,
-        "prompt_tokens_details": {"cached_tokens": cached},
-    })
 }
 
 /// The use of the row caches of a model's tables: rows asked for that were in them, rows read,
@@ -1347,298 +1064,4 @@ fn table_use(tables: &qwen4::TableUse) -> Value {
         "read": used.iter().map(|used| used.misses).sum::<u64>(),
         "cache_bytes": used.iter().map(|used| used.bytes).sum::<usize>(),
     })
-}
-
-/// One piece of output in the shape of the endpoint: a chunk when streaming, the whole answer
-/// otherwise.
-fn shaped(
-    job: &Job,
-    id: &str,
-    (reasoning, piece): (&str, &str),
-    calls: &[(usize, ToolCall)],
-    finish: Option<&str>,
-    usage: Option<Value>,
-    stream: bool,
-) -> Value {
-    let created = now();
-    let mut said = json!({"role": "assistant", "content": piece});
-    if !reasoning.is_empty() {
-        said["reasoning_content"] = json!(reasoning);
-    }
-    if !calls.is_empty() {
-        // as the OpenAI interface has them: whole in a message, and in a stream each call whole
-        // in one delta, with its index among the answer's calls
-        let calls: Vec<Value> = calls
-            .iter()
-            .map(|(index, call)| {
-                let mut value = json!({
-                    "id": format!("call_{id}_{index}"),
-                    "type": "function",
-                    "function": {"name": call.name, "arguments": call.arguments},
-                });
-                if stream {
-                    value["index"] = json!(index);
-                }
-                value
-            })
-            .collect();
-        said["tool_calls"] = json!(calls);
-        if !stream && piece.is_empty() {
-            said["content"] = Value::Null;
-        }
-    }
-    let choice = match (job.chat, stream) {
-        (true, true) => json!({"index": 0, "delta": said, "finish_reason": finish}),
-        (true, false) => json!({"index": 0, "message": said, "finish_reason": finish}),
-        (false, _) => json!({"index": 0, "text": piece, "finish_reason": finish, "logprobs": null}),
-    };
-    let object = match (job.chat, stream) {
-        (true, true) => "chat.completion.chunk",
-        (true, false) => "chat.completion",
-        (false, _) => "text_completion",
-    };
-    let mut value = json!({"id": id, "object": object, "created": created, "model": job.model, "choices": [choice]});
-    if let Some(usage) = usage {
-        value["usage"] = usage;
-    }
-    value
-}
-
-/// The embeddings of an image, made on the batcher's worker and kept there, as a request's media.
-fn media(state: &State, start: usize, image: PreparedImage) -> mlx_rt::Result<Media> {
-    let vision = state.vision.as_ref().ok_or_else(|| Error::new("the model reads no images"))?;
-    let hash = models::image_hash(&image);
-    let len = image.soft_tokens as u32;
-    let (places, bidirectional) = (image.places.clone(), vision.reader.bidirectional());
-    let embeddings = match vision.seen.get(&hash) {
-        Some(seen) => seen,
-        None => {
-            let eyes = vision.eyes.clone();
-            let mut image = Some(image);
-            let (embeddings, bytes) = state
-                .worker
-                .spawn_task(Priority::Normal, move |cx| {
-                    let eyes = cx.borrow(&eyes)?;
-                    let image = image.take().ok_or_else(|| Error::new("an image encoded twice"))?;
-                    let embeddings = eyes.encode(&image)?;
-                    drop(eyes);
-                    // computed now: what is kept is the numbers, not a graph that holds the pixels
-                    embeddings.eval()?;
-                    let bytes = embeddings.len() * embeddings.dtype().map_or(4, |dtype| dtype.size());
-                    Ok(Step::Done((cx.own(embeddings), bytes)))
-                })
-                .wait()?;
-            vision.seen.insert(hash, embeddings.clone(), bytes);
-            embeddings
-        }
-    };
-    Ok(Media { hash, start: start as u32, len, embeddings, bidirectional, places })
-}
-
-/// How long a streamed answer waits for a token before it writes a comment to its client, to
-/// find out whether the client is still there.
-const STREAM_PROBE: Duration = Duration::from_secs(1);
-
-fn generate(state: &State, request: Request, mut job: Job) {
-    let endpoint = if job.chat { "/v1/chat/completions" } else { "/v1/completions" };
-    let prompt_tokens = job.prompt.len();
-    let mut submit = Generate::new(job.prompt.clone(), job.max_tokens);
-    submit.sampling = job.sampling.clone();
-    submit.stop = job.stop_ids.iter().map(|&id| vec![id]).collect();
-    submit.priority = Priority::Normal;
-    submit.speculate = job.num_draft_tokens;
-    submit.adapter = job.adapter.clone();
-    submit.snapshots = std::mem::take(&mut job.points);
-    for (start, image) in std::mem::take(&mut job.images) {
-        match media(state, start, image) {
-            Ok(media) => submit.media.push(media),
-            Err(e) => {
-                failed(endpoint, "500", &job.model, &e.to_string());
-                let _ = request.respond(json_response(500, &error_body(&e.to_string(), "server_error")));
-                return;
-            }
-        }
-    }
-    let submitted = state.constraints.submit(&state.batcher, submit, job.format.take(), || state.text.token_bytes());
-    // the answer is held to its format until this function returns
-    let (mut generation, mut hold) = match submitted {
-        Ok(g) => g,
-        Err(e) => {
-            failed(endpoint, "503", &job.model, &e.to_string());
-            let _ = request.respond(json_response(503, &error_body(&e.to_string(), "server_error")));
-            return;
-        }
-    };
-    let id = format!("{}-{}", if job.chat { "chatcmpl" } else { "cmpl" }, generation.id());
-    let mut detok = Detokenizer::new(job.stops.clone());
-    let mut completion = 0usize;
-    // the answer's reasoning apart from its content, where the model writes one
-    let mut split = job.reasoning.map(Reasoning::new);
-    // the calls of tools the model writes in its content, apart from the content
-    let mut tools = job.tools.take().map(|tools| ToolCalls::new(tools.as_ref()));
-    let mut called = 0usize;
-    let mut cut = move |piece: String, last: bool| -> (String, String, Vec<(usize, ToolCall)>) {
-        let (mut reasoning, mut content) = match split.as_mut() {
-            Some(split) => split.push(&piece),
-            None => (String::new(), piece),
-        };
-        if let (Some(split), true) = (split.as_mut(), last) {
-            let rest = split.finish();
-            reasoning.push_str(&rest.0);
-            content.push_str(&rest.1);
-        }
-        let Some(tools) = tools.as_mut() else { return (reasoning, content, Vec::new()) };
-        let (mut text, mut calls) = tools.push(&content);
-        if last {
-            let rest = tools.finish();
-            text.push_str(&rest.0);
-            calls.extend(rest.1);
-        }
-        let calls: Vec<(usize, ToolCall)> = calls.into_iter().enumerate().map(|(i, call)| (called + i, call)).collect();
-        called += calls.len();
-        (reasoning, text, calls)
-    };
-
-    // an answer held to a format, ended by the server where nothing can follow it
-    let mut ended = false;
-    if !job.stream {
-        let (mut thought, mut out, mut calls) = (String::new(), String::new(), Vec::new());
-        let mut add = |(reasoning, content, called): (String, String, Vec<(usize, ToolCall)>)| {
-            thought.push_str(&reasoning);
-            out.push_str(&content);
-            calls.extend(called);
-        };
-        let mut failure = None;
-        for token in generation.by_ref() {
-            match token {
-                Ok(token) => {
-                    if hold.as_mut().is_some_and(|hold| hold.ended_before(token)) {
-                        ended = true;
-                        break;
-                    }
-                    completion += 1;
-                    if job.stop_ids.contains(&token) {
-                        continue;
-                    }
-                    match detok.push(&state.text, token) {
-                        Ok(piece) => add(cut(piece, false)),
-                        Err(e) => failure = Some(e.to_string()),
-                    }
-                    if detok.stopped || failure.is_some() {
-                        break;
-                    }
-                }
-                Err(e) => {
-                    failure = Some(e.to_string());
-                    break;
-                }
-            }
-        }
-        if let Some(message) = failure {
-            failed(endpoint, "500", &job.model, &message);
-            let _ = request.respond(json_response(500, &error_body(&message, "server_error")));
-            return;
-        }
-        add(cut(detok.finish(&state.text).unwrap_or_default(), true));
-        let finish =
-            if ended || detok.stopped || generation.finish() == Some(&Finish::Stop) { "stop" } else { "length" };
-        let finish = if finish == "stop" && !calls.is_empty() { "tool_calls" } else { finish };
-        let cached = generation.cached().unwrap_or(0);
-        let usage = usage(prompt_tokens, completion, cached);
-        let body = shaped(&job, &id, (&thought, &out), &calls, Some(finish), Some(usage), false);
-        let _ = request.respond(json_response(200, &body));
-        return;
-    }
-
-    // Server-sent events, written on the connection itself in chunks (chunked transfer encoding),
-    // one per event, flushed at once; a write that fails (the client went away) ends the request
-    let writer = std::cell::RefCell::new(request.into_writer());
-    let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
-    let chunk = |data: &[u8]| -> bool {
-        let mut writer = writer.borrow_mut();
-        let framed = [format!("{:x}\r\n", data.len()).as_bytes(), data, b"\r\n"].concat();
-        writer.write_all(&framed).and_then(|_| writer.flush()).is_ok()
-    };
-    if writer.borrow_mut().write_all(head.as_bytes()).is_err() || writer.borrow_mut().flush().is_err() {
-        return;
-    }
-    let send = |value: &Value| -> bool { chunk(format!("data: {value}\n\n").as_bytes()) };
-    if job.chat && !send(&shaped(&job, &id, ("", ""), &[], None, None, true)) {
-        return;
-    }
-    let mut failure = None;
-    let mut any_calls = false;
-    loop {
-        let token = match generation.next_within(STREAM_PROBE) {
-            Ok(Next::Token(token)) => Ok(token),
-            Ok(Next::Ended) => break,
-            Ok(Next::Pending) => {
-                // no token for a while (a long prompt is being read): a comment, which a client
-                // of server-sent events skips, tells whether the client is still there
-                if !chunk(b": waiting\n\n") {
-                    return; // the generation is dropped: the batcher cancels it
-                }
-                continue;
-            }
-            Err(e) => Err(e),
-        };
-        match token {
-            Ok(token) => {
-                if hold.as_mut().is_some_and(|hold| hold.ended_before(token)) {
-                    ended = true;
-                    break;
-                }
-                completion += 1;
-                if job.stop_ids.contains(&token) {
-                    continue;
-                }
-                let piece = match detok.push(&state.text, token) {
-                    Ok(piece) => piece,
-                    Err(e) => {
-                        failure = Some(e.to_string());
-                        break;
-                    }
-                };
-                // a chunk per token, even an empty one, so that clients count tokens as they come
-                let (reasoning, piece, calls) = cut(piece, false);
-                any_calls |= !calls.is_empty();
-                if !send(&shaped(&job, &id, (&reasoning, &piece), &calls, None, None, true)) {
-                    return; // the generation is dropped: the batcher cancels it
-                }
-                if detok.stopped {
-                    break;
-                }
-            }
-            Err(e) => {
-                failure = Some(e.to_string());
-                break;
-            }
-        }
-    }
-    if let Some(message) = failure {
-        failed(endpoint, "stream", &job.model, &message);
-        if send(&error_body(&message, "server_error")) {
-            chunk(b"");
-        }
-        return;
-    }
-    let (reasoning, rest, calls) = cut(detok.finish(&state.text).unwrap_or_default(), true);
-    any_calls |= !calls.is_empty();
-    let rest = (reasoning.as_str(), rest.as_str());
-    let finish = if ended || detok.stopped || generation.finish() == Some(&Finish::Stop) { "stop" } else { "length" };
-    let finish = if finish == "stop" && any_calls { "tool_calls" } else { finish };
-    let cached = generation.cached().unwrap_or(0);
-    let usage = usage(prompt_tokens, completion, cached);
-    let sent = if job.usage_chunk {
-        // as the OpenAI interface has it with `include_usage`: the usage alone, with no choices
-        let mut alone = shaped(&job, &id, ("", ""), &[], None, Some(usage), true);
-        alone["choices"] = json!([]);
-        send(&shaped(&job, &id, rest, &calls, Some(finish), None, true)) && send(&alone)
-    } else {
-        send(&shaped(&job, &id, rest, &calls, Some(finish), Some(usage), true))
-    };
-    if sent && chunk(b"data: [DONE]\n\n") {
-        // the last chunk: an empty one
-        chunk(b"");
-    }
 }
