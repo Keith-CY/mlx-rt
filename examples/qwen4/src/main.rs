@@ -136,6 +136,19 @@ use mlx_rt_models::Checkpoint;
 
 const BLOCK: i32 = 32;
 
+unsafe extern "C" {
+    /// probe: writes the counts of MLX's kernel lookups by name to `path` and starts them again
+    fn mlx_rt_probe_kernels_dump(path: *const std::ffi::c_char, title: *const std::ffi::c_char);
+}
+
+/// probe: the kernel counts since the last call, appended to the file `MLX_RT_PROBE_KERNELS` names
+fn kernels(title: &str) {
+    let Some(path) = std::env::var_os("MLX_RT_PROBE_KERNELS") else { return };
+    let path = std::ffi::CString::new(path.into_encoded_bytes()).unwrap();
+    let title = std::ffi::CString::new(title).unwrap();
+    unsafe { mlx_rt_probe_kernels_dump(path.as_ptr(), title.as_ptr()) };
+}
+
 struct Sequence {
     /// probe: per whole pass, seconds building (with what it sends on the way) and seconds in the last evaluation
     split: Vec<(f64, f64)>,
@@ -866,6 +879,7 @@ fn main() -> Result<()> {
     let mut apart = 0;
     let mut traced: Vec<(u32, f32, f32)> = Vec::new();
     sequence.split.clear();
+    kernels("before the steps");
     let mut paused = Vec::new();
     let mut wrong = 0usize;
     let mut read_times = Vec::new();
@@ -966,6 +980,7 @@ fn main() -> Result<()> {
             names = seen.0;
         }
     }
+    kernels(&format!("{steps} steps of {rows} rows, head {head}"));
     if ahead {
         let at = Instant::now();
         logits.eval()?;

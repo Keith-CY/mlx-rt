@@ -1,0 +1,46 @@
+--- a/mlx/backend/metal/device.cpp	2026-12-25 04:28:16
++++ b/mlx/backend/metal/device.cpp	2026-12-25 04:28:16
+@@ -43,6 +43,32 @@
+ };
+ 
+ } // namespace std
++
++
++// probe: counts of kernel lookups by name
++#include <mutex>
++#include <map>
++#include <cstdio>
++static bool mlx_rt_probe_kernels_on() {
++  static bool on = std::getenv("MLX_RT_PROBE_KERNELS") != nullptr;
++  return on;
++}
++static std::mutex& mlx_rt_probe_mtx() { static std::mutex m; return m; }
++static std::map<std::string, unsigned long long>& mlx_rt_probe_counts() {
++  static std::map<std::string, unsigned long long> m; return m;
++}
++extern "C" __attribute__((visibility("default"))) void mlx_rt_probe_kernels_dump(const char* path, const char* title) {
++  std::lock_guard<std::mutex> g(mlx_rt_probe_mtx());
++  if (path) {
++    FILE* f = std::fopen(path, "a");
++    if (f) {
++      std::fprintf(f, "## %s\n", title ? title : "");
++      for (auto& [k, v] : mlx_rt_probe_counts()) std::fprintf(f, "%llu %s\n", v, k.c_str());
++      std::fclose(f);
++    }
++  }
++  mlx_rt_probe_counts().clear();
++}
+ 
+ namespace mlx::core::metal {
+ 
+@@ -1071,6 +1097,10 @@
+     const std::string& hash_name /* = "" */,
+     const MTLFCList& func_consts /* = {} */,
+     const std::vector<MTL::Function*>& linked_functions /* = {} */) {
++  if (mlx_rt_probe_kernels_on()) {
++    std::lock_guard<std::mutex> g(mlx_rt_probe_mtx());
++    mlx_rt_probe_counts()[hash_name.empty() ? base_name : hash_name]++;
++  }
+   const auto& kname = hash_name.empty() ? base_name : hash_name;
+   {
+     // Multiple readers allowed
