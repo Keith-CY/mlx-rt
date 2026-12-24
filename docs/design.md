@@ -462,6 +462,9 @@ Issues other projects hit, and what is done about each here:
        one model across predictions on short-lived workers again, on the CPU in CI and on the
        Neural Engine by hand. A long-lived worker that predicts in a loop holds one prediction's
        inputs too many, which is harmless.
+   - A guide to what an engine puts around this, shipping a model for the Neural Engine as a package of
+     data that is verified before use and falls back to MLX:
+     [guide-neural-engine-packages.md](guide-neural-engine-packages.md).
    - Next, in this order: IOSurface-backed Float16 buffers (`MLMultiArray(pixelBuffer:shape:)`,
      `kCVPixelFormatType_OneComponent16Half`) as inputs and output backings, wrapped by MLX at the
      surface's base address, kept only if the measurement shows that they beat page-aligned host
