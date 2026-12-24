@@ -15,6 +15,7 @@
 //!              [--prompt-lookup on] [--num-draft-tokens 10] [--prompt-lookup-max 3]
 //!              [--prompt-lookup-min 3] [--draft-step-tokens 32]
 //!              [--speculation adaptive|always] [--mtp on|off] [--mtp-floor 0]
+//!              [--mtp-further-from 0.7]
 //!              [--format-proposals on|off]
 //!              [--draft-model <directory>] [--drafter mtp|dflash2|both] [--draft-floor 0.15]
 //!              [--draft-rest 0.7] [--draft-bits 8|4|0]
@@ -120,10 +121,12 @@
 //! at least two, and the head's otherwise. `--num-draft-tokens` is 1 by default with the head
 //! alone. With more, the head goes on from its own token to the one after, and so on up to that
 //! many, in one evaluation of the head between two steps: every further token holds less often
-//! than the one before it, and is a row of the next step whether it holds or not. `--mtp-floor
-//! <0..1>` (0, for none) ends the head's tokens where its own chance that they all hold falls
-//! below it. `--mtp off` leaves the head in the files; a checkpoint without one, and a model of
-//! another architecture, is served as with `off`.
+//! than the one before it, and is a row of the next step whether it holds or not; the head goes
+//! on only from a token it gave a chance of at least `--mtp-further-from <0..1>` (0.7; 0 for
+//! any), and a step after a less likely one checks that one alone. `--mtp-floor <0..1>` (0, for
+//! none) ends the head's tokens where its own chance that they all hold falls below it. `--mtp
+//! off` leaves the head in the files; a checkpoint without one, and a model of another
+//! architecture, is served as with `off`.
 //!
 //! `--draft-model <directory>` (Qwen4) is a DFlash2 draft model made for the checkpoint: a small
 //! model of its own files (about 0.8 GB for Qwen4-35B-A3B's) that guesses the next tokens of a
@@ -335,6 +338,8 @@ struct Options {
     mtp_given: bool,
     /// The chance its tokens all hold below which the head's proposal ends; 0 for no floor
     mtp_floor: f32,
+    /// The chance of its own token from which the head goes on to the one after; 0 for any chance
+    mtp_further_from: f32,
     /// Whether tokens are proposed to the requests held to a `response_format`
     format_proposals: bool,
     /// The directory of a DFlash2 draft model, where one proposes
@@ -411,6 +416,7 @@ fn options() -> Result<Options, Failure> {
         mtp: true,
         mtp_given: false,
         mtp_floor: 0.0,
+        mtp_further_from: 0.7,
         format_proposals: true,
         draft_model: None,
         draft_floor: 0.15,
@@ -594,6 +600,12 @@ fn options() -> Result<Options, Failure> {
                 parsed.mtp_floor = value()?.parse()?;
                 if !(0.0..=1.0).contains(&parsed.mtp_floor) {
                     return Err("--mtp-floor is between 0 and 1".into());
+                }
+            }
+            "--mtp-further-from" => {
+                parsed.mtp_further_from = value()?.parse()?;
+                if !(0.0..=1.0).contains(&parsed.mtp_further_from) {
+                    return Err("--mtp-further-from is between 0 and 1".into());
                 }
             }
             "--format-proposals" => match value()?.as_str() {
@@ -780,8 +792,12 @@ fn run() -> Result<(), Failure> {
         (false, false) => {}
     }
     let proposer: Option<Box<dyn Proposer>> = match (options.prompt_lookup.clone(), proposes || drafts) {
-        (Some(lookup), true) => Some(Box::new(ModelProposer::with(lookup).with_floor(options.mtp_floor))),
-        (None, true) => Some(Box::new(ModelProposer::new().with_floor(options.mtp_floor))),
+        (Some(lookup), true) => Some(Box::new(
+            ModelProposer::with(lookup).with_floor(options.mtp_floor).with_further_from(options.mtp_further_from),
+        )),
+        (None, true) => Some(Box::new(
+            ModelProposer::new().with_floor(options.mtp_floor).with_further_from(options.mtp_further_from),
+        )),
         (Some(lookup), false) => Some(Box::new(lookup)),
         (None, false) => None,
     };

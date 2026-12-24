@@ -680,6 +680,32 @@ fn a_floor_ends_the_models_proposal() {
     }
 }
 
+/// With [`ModelProposer::further_from`] the head goes on only from a token it gave that chance:
+/// of tokens at 0.7 each, it goes on from a chance of 0.6 and proposes its one token from 0.8.
+/// The request's tokens are the same either way.
+#[test]
+fn a_head_goes_on_only_from_a_likely_token() {
+    let tokens = prompt(13, 2);
+    for (from, goes_on) in [(0.0f32, true), (0.6, true), (0.8, false)] {
+        let rig = rig(Head::Unsure, always(ModelProposer::new().with_further_from(from)));
+        assert_eq!(rig.run(&tokens, 81, 4), expected(&tokens, 81), "going on from {from}");
+        let stats = rig.settled();
+        assert_eq!(stats.accepted, stats.proposed, "going on from {from}: {stats:?}");
+        match goes_on {
+            // one and four proposed a step, but for the request's last steps
+            true => assert!(stats.proposed + 4 >= 4 * stats.verified, "going on from {from}: {stats:?}"),
+            // the head's one token at every step
+            false => assert!(stats.proposed > 30 && stats.proposed == stats.verified, "going on from {from}: {stats:?}"),
+        }
+        assert_eq!(rig.seen.further.load(Ordering::SeqCst) > 0, goes_on, "going on from {from}");
+    }
+    // a head that is sure goes on from any chance asked for
+    let rig = rig(Head::Further, always(ModelProposer::new().with_further_from(0.9)));
+    assert_eq!(rig.run(&tokens, 81, 4), expected(&tokens, 81));
+    let stats = rig.settled();
+    assert!(stats.accepted == stats.proposed && stats.proposed + 4 >= 4 * stats.verified, "{stats:?}");
+}
+
 /// Under a hook, and with penalties, a request is given the head's one token: the head does not
 /// go on from it.
 #[test]
