@@ -2984,7 +2984,7 @@ arguments, and writing files to memory and as `.npz`.
   towers), equal to the byte but for the constants a Qwen3.5 layer computes when it is built,
   which are counted apart; and every error of the check, on checkpoints written as headers
   with no weights behind them. `tests/qwen4/estimate.rs`: the small Qwen4 in both layouts of
-  names, with and without its head, the row cache against what the table says its cache
+  names (within the vectors it makes when built), with and without its head, the row cache against what the table says its cache
   holds when full, the experts in files under limits from none to all against the model
   loaded that way and its pool's limit.
 
@@ -3007,12 +3007,13 @@ arguments, and writing files to memory and as `.npz`.
   | Qwen4, experts in files, limit 4 GiB | 3,476,980,728 | 3,480,007,902 | 3,480,010,350 | -0.087 % | 3,799,239,296 |
   | Qwen4, experts in files, text only, with the head | 3,069,095,064 | 3,071,492,414 | 3,071,495,030 | -0.078 % | 3,373,861,192 |
 
-  - **The estimate is under what MLX holds by the constants the models compute when they are
-    built**, which are in no file: 12 KB for Qwen3.5-9B, 0.9 MB for EmbeddingGemma 2's audio
-    tower, 2.3 to 3.1 MB for Qwen4, which is 0.017 % of the model in memory at the most and
-    0.087 % of what is left of it with the experts in files. The stored arrays themselves
-    take what the files have for them: the text encoder alone, which computes nothing, is
-    exact in its buffers.
+  - **The estimate is under what MLX holds by the vectors the models make when they are
+    built**: constants they compute, which are in no file, and for Qwen4 the weights of its
+    norms, kept in float32 where the files have bfloat16. 12 KB for Qwen3.5-9B, 0.9 MB for
+    EmbeddingGemma 2's audio tower, 2.3 to 3.1 MB for Qwen4, which is 0.017 % of the model in
+    memory at the most and 0.087 % of what is left of it with the experts in files. The
+    matrices take what the files have for them, packed as they are stored: the text encoder
+    alone, which computes nothing, is exact in its buffers.
   - **Left in the files.** Qwen4's n-gram table, 12,800,286,722 bytes, in every mode; its row
     cache is estimated at 192,937,984 bytes kept at most, which is what the table says its
     cache holds when full (184 MiB). With the experts in files, their stacks as well,

@@ -14,9 +14,9 @@
 //! places ([`Held`]).
 //!
 //! - **In memory** once the model is loaded: the arrays the loader takes and evaluates. The
-//!   loaders keep a stored array as it is stored (a quantized layer stays packed) and make no
-//!   unpacked or converted copy of it, so the bytes in the files are the bytes in memory; see
-//!   [`LoadEstimate::resident_bytes`] for how close that is to what MLX then reports.
+//!   loaders keep a stored matrix as it is stored (a quantized layer stays packed, nothing is
+//!   unpacked or copied in another type), so the bytes in the files are the bytes in memory;
+//!   see [`LoadEstimate::resident_bytes`] for how close that is to what MLX then reports.
 //! - **In the files**, read by parts when they are used: a table read by row, experts read where
 //!   they lie. Of those, at most [`Held::Files::kept`] bytes are held at a time.
 //! - **Unread**: what the loader leaves alone, such as a tower it was asked not to build.
@@ -488,8 +488,10 @@ impl LoadEstimate {
     /// The bytes of weights in memory when the loader returns, and for as long as the model is
     /// loaded: the parts held in [`Held::Memory`], at the bytes they have in the files.
     ///
-    /// The loaders keep a stored array as it is stored, so this is what the model's arrays
-    /// take but for the constants a model computes when it is built, which are in no file. On
+    /// The loaders keep a stored matrix as it is stored, so this is what the model's arrays
+    /// take but for vectors: the constants a model computes when it is built, which are in no
+    /// file, and the weights of Qwen4's norms, which are kept in float32 whatever the files
+    /// have (megabytes of Qwen4-35B-A3B together). On
     /// the published checkpoints measured it is within 0.1 % of what MLX then holds for live
     /// arrays ([`mlx_rt::memory::active`]) and of the buffers
     /// [`BatchModel::weight_bytes`](mlx_rt::serve::BatchModel::weight_bytes) counts, in every

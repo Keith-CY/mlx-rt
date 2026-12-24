@@ -24,11 +24,13 @@ fn part(estimate: &LoadEstimate, kind: PartKind, held: Held) -> u64 {
 const IN_FILES: Held = Held::Files { kept: 0 };
 
 /// That the estimate's bytes in memory are those of the model's arrays, but for what the model
-/// computed when it was built: a layer's constants, under a thousandth of the small model.
+/// computed when it was built: a layer's constants, and the weights of its norms, which it
+/// keeps in float32 whatever the files have. Vectors all: 400 bytes of the small model stored in
+/// float32 and under 13 KB of it stored in bfloat16, where its matrices are no larger than they.
 #[track_caller]
 fn close(estimate: &LoadEstimate, model: &Model) {
     let (estimated, held) = (estimate.resident_bytes(), model.bytes() as u64);
-    assert!(estimated <= held && (held - estimated) * 1000 <= held, "estimated {estimated}, held {held}");
+    assert!(estimated <= held && held - estimated <= 13 << 10, "estimated {estimated}, held {held}");
 }
 
 #[test]
