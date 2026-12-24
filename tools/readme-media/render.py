@@ -211,12 +211,13 @@ def short(args):
             times = [p["first_token_s"] for p in run["short_requests"]]
             print(f"  run {i + 1}, all short requests: {times}; median {statistics.median(times):.3f}")
         rows.setdefault(machine(record), {})[record["server"]] = firsts[used]["pieces"]
-    servers = ["mlx-rt", "mlx-lm"]
+    servers = [s for s in ("mlx-rt", "mlx-lm", "mlx-swift-lm") if all(s in row for row in rows.values())]
     cells = [(name, server, rows[name][server]) for name in rows for server in servers]
+    across = len(servers)
     model = records[0]["model"]
 
     # the film: a lead-in before the request is sent, then the request's seconds. Real time for
-    # the first three seconds, while mlx-rt's answers arrive and around every first token; the
+    # the first three seconds, while the first server's answers arrive and around every first token; the
     # stretches between, two seconds or longer, are played faster.
     lead, hold = 0.6, 2.4
     keep = [[0.0, 3.0]]
@@ -233,7 +234,7 @@ def short(args):
     if end > real[-1][1]:
         real.append([end, end])
     gaps = sum(b[0] - a[1] for a, b in zip(real, real[1:]))
-    speed = next(s for s in (8, 16, 32) if lead + sum(b - a for a, b in real) + gaps / s + hold <= 14.5)
+    speed = next(s for s in (8, 16, 32) if lead + sum(b - a for a, b in real) + gaps / s + hold <= 14.9)
     spans, at = [], lead  # (film start, request start, request end, speed)
     for i, (a, b) in enumerate(real):
         if i:
@@ -261,7 +262,8 @@ def short(args):
 
     row_height, top = 232, 186
     height = top + row_height * len(rows) + 8
-    lefts = {"mlx-rt": column(3), "mlx-lm": column(8)}
+    first_left = column(3) if across < 3 else MARGIN + 244
+    lefts = {server: round(first_left + i * (WIDTH - MARGIN - first_left) / across) for i, server in enumerate(servers)}
 
     def draw(state):
         at, fast, counts, tenths = state
@@ -277,13 +279,13 @@ def short(args):
         for server in servers:
             sheet.text(lefts[server], 146, server, sans(22, "bold"))
         for index, (name, server, pieces) in enumerate(cells):
-            y = top + (index // 2) * row_height
-            if index % 2 == 0:
+            y = top + (index // across) * row_height
+            if index % across == 0:
                 sheet.rule(y - 6, INK if index == 0 else HAIR)
                 sheet.text(column(0), y + 18, name, sans(26, "bold"))
             x, count, first = lefts[server], counts[index], pieces[0][0]
             if count:
-                sheet.figure(x, y + 10, f"{first:.2f}", "s", RED if server == "mlx-rt" else INK)
+                sheet.figure(x, y + 10, f"{first:.2f}", "s", RED if server == servers[0] else INK)
             else:
                 sheet.figure(x, y + 10, f"{at or 0:.1f}", "s", GREY)
             for i in range(len(pieces)):  # a mark for each token of the answer

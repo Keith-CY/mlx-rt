@@ -3,7 +3,7 @@
 `docs/media/short-request.gif`, `docs/media/quickstart.gif` and `docs/media/qwen4.gif` are drawn
 from recordings of real runs: `record.py` notes when each piece of a streamed answer arrived,
 `render.py` draws every piece at that time. The recordings drawn are in `recordings/`, with all
-their runs, one file for each machine (and, for the short request, each server).
+their runs, one file for each machine (and, for the short request, each of the three servers).
 
 ```sh
 # record, on each machine (the servers one after the other; Python with `tokenizers`, as tools/bench/bench.py)
@@ -14,6 +14,11 @@ python tools/readme-media/record.py short --server mlx-rt --model <Qwen3.5-9B-4b
 python tools/readme-media/record.py short --server mlx-lm --model <Qwen3.5-9B-4bit> \
     --command '{python} -m mlx_lm server --model {model} --port {port} --decode-concurrency 32 --prompt-concurrency 8' \
     --out tools/readme-media/recordings/short-mlx-lm-<machine>.json
+(cd tools/bench/swift-server && xcodebuild -scheme swift-server -destination platform=macOS \
+    -configuration Release -derivedDataPath <dd> -skipMacroValidation build)
+python tools/readme-media/record.py short --server mlx-swift-lm --model <Qwen3.5-9B-4bit> \
+    --command '<dd>/Build/Products/Release/swift-server --model {model} --port {port}' \
+    --out tools/readme-media/recordings/short-mlx-swift-lm-<machine>.json
 python tools/readme-media/record.py quickstart --model <Qwen3.5-9B-4bit> --runs 5 --port 8080 \
     --body '{"chat_template_kwargs": {"enable_thinking": false}}' \
     --command 'target/size/mlx-rt-serve --model {model}' \
@@ -46,11 +51,11 @@ What is recorded and what is drawn:
   runs, taking the first short request of each run, the one sent 2 s after the three clients
   start. `render.py` prints every run's times.
 - **Rows of one animation** are recordings made one after the other, on two machines and, for the
-  short request, of two servers on each; they are drawn from the moment each request was sent.
+  short request, of three servers on each; they are drawn from the moment each request was sent.
 - **The faster clock** in `short-request.gif`: the first three seconds, the time in which
   mlx-rt's answers arrive and the second around every first token are played in real time. The
-  waits between are played 8 times faster, with `×8` beside the clock; the later tokens of
-  mlx-lm's answers arrive during them and are drawn at the clock's time.
+  waits between are played 8 times faster, with `×8` beside the clock; later tokens of the other
+  servers' answers that arrive during them are drawn at the clock's time.
 - **Tokens a second** in `qwen4.gif` is the pieces that have arrived divided by the seconds since
   the request was sent, the time to the first token included. A piece is a token with text; the
   server counts a few more tokens than pieces (the table below has both).
@@ -58,7 +63,10 @@ What is recorded and what is drawn:
 ## The recordings here
 
 mlx-rt 4869fbc (the `size` profile, `MACOSX_DEPLOYMENT_TARGET=26.2`, Xcode 26.5, Rust 1.97.1, one
-executable run on both machines); mlx-lm 0.32.2 with mlx 0.32.5. `mlx-community/Qwen3.5-9B-4bit`
+executable run on both machines); mlx-lm 0.32.2 with mlx 0.32.5; `tools/bench/swift-server` on
+mlx-swift-lm 3.33.0, mlx-swift 0.33.1, swift-transformers 1.4.0 and swift-huggingface 1.0.2, with
+the other packages at the versions of `docs/bench/latest-releases/*/environment/swift-Package.resolved`,
+built on each machine with its Xcode. `mlx-community/Qwen3.5-9B-4bit`
 and `mlx-community/Qwen4-35B-A3B-oQ3e-mtp` (revision `ef6dc3d`), each server with the command
 above and its defaults.
 
@@ -66,6 +74,7 @@ above and its defaults.
 |---|---|---|
 | System | macOS 27.0.1 | macOS 26.4.1 |
 | Python of mlx-lm | 3.12.16 | 3.14.7 |
+| Xcode of the Swift server | 27.2 | 26.5 |
 
 **The short request** is workload 2 of [docs/bench.md](../../docs/bench.md), whose tables have
 the percentiles over more requests. Time to first token, s:
@@ -74,17 +83,22 @@ the percentiles over more requests. Time to first token, s:
 |---|---|---|---|---|
 | M6, mlx-rt: the first of the run | 0.426 | 0.624 | 0.584 | run 3 |
 | M6, mlx-lm: the first of the run | 26.390 | 26.905 | 26.657 | run 3 |
+| M6, mlx-swift-lm: the first of the run | 26.278 | 26.412 | 26.335 | run 3 |
 | M6, mlx-rt: all ten of the run, lowest to highest | 0.147 to 0.576 | 0.127 to 0.624 | 0.155 to 0.585 | |
 | M6, mlx-lm: all ten of the run, lowest to highest | 0.617 to 27.428 | 0.553 to 27.346 | 0.618 to 27.637 | |
+| M6, mlx-swift-lm: all ten of the run, lowest to highest | 26.278 to 29.959 | 26.412 to 28.627 | 26.335 to 28.523 | |
 | M3 Ultra, mlx-rt: the first of the run | 0.376 | 0.389 | 0.608 | run 2 |
 | M3 Ultra, mlx-lm: the first of the run | 20.869 | 18.000 | 18.129 | run 3 |
+| M3 Ultra, mlx-swift-lm: the first of the run | 21.756 | 21.560 | 21.657 | run 3 |
 | M3 Ultra, mlx-rt: all ten of the run, lowest to highest | 0.116 to 0.634 | 0.109 to 0.554 | 0.119 to 0.608 | |
 | M3 Ultra, mlx-lm: all ten of the run, lowest to highest | 0.509 to 20.869 | 0.484 to 18.383 | 0.366 to 18.428 | |
+| M3 Ultra, mlx-swift-lm: all ten of the run, lowest to highest | 15.592 to 23.361 | 15.601 to 23.358 | 15.599 to 23.366 | |
 
 mlx-lm's server gives a short request its first token after 0.4 to 0.8 s when it arrives between
 two rounds of long prompts and after 18 s (M3 Ultra) or 26 to 28 s (M6) when it arrives during
 one: every second request of a run on the M3 Ultra, the first and the sixth on the M6. The first
-of a run arrives during one.
+of a run arrives during one. The Swift server runs one request at a time, so every short request
+waits for a long one to end.
 
 **The quick start**, a new start of the server for every run. Seconds from the launch until the
 server answers, and from the request to the first token:

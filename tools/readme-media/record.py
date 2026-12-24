@@ -8,6 +8,8 @@
     record.py short --server mlx-lm --model <dir> --out short-mlx-lm.json [--runs 3]
               --command '{python} -m mlx_lm server --model {model} --port {port}
                          --decode-concurrency 32 --prompt-concurrency 8'
+    record.py short --server mlx-swift-lm --model <dir> --out short-mlx-swift-lm.json [--runs 3]
+              --command '<dd>/Build/Products/Release/swift-server --model {model} --port {port}'
     record.py chat --model <dir> --out chat-mlx-rt.json [--runs 3] [--max-tokens 300]
               --command 'target/size/mlx-rt-serve --model {model} --port {port}'
 

@@ -23,7 +23,7 @@ server over mlx-swift-lm, on the same files of `mlx-community/Qwen3.5-9B-4bit`:
 | One stream (M3 Ultra 256 GB) | **117 to 118 tok/s** | 96 to 97 | 114 |
 | What is shipped | **one executable, 12.7 MB** | a Python environment, 499 MB | 34 MB |
 
-![One short request is sent to mlx-rt's server and to mlx-lm's while three clients send each of them 8192-token prompts, Qwen3.5-9B-4bit on two machines. On the Apple M6 32 GB the first token comes after 0.58 s from mlx-rt and after 26.66 s from mlx-lm; on the M3 Ultra 256 GB after 0.39 s and 18.13 s. The clock runs 8 times faster through the waits for mlx-lm.](docs/media/short-request.gif)
+![One short request is sent to three servers, mlx-rt's, mlx-lm's and one over mlx-swift-lm, while three clients send each of them 8192-token prompts, Qwen3.5-9B-4bit on two machines. On the Apple M6 32 GB the first token comes after 0.58 s from mlx-rt, after 26.66 s from mlx-lm and after 26.34 s from mlx-swift-lm; on the M3 Ultra 256 GB after 0.39 s, 18.13 s and 21.66 s. The clock runs 8 times faster through the waits for the other two.](docs/media/short-request.gif)
 
 - **One file, no Python.** The executable links only system libraries, with MLX's shaders inside
   it, and gives its first token 0.3 s after it is launched in five of six starts (0.84 s in the
