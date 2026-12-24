@@ -742,7 +742,22 @@ fn main() -> Result<()> {
     tables.cache_rows = number("--table-cache-rows", tables.cache_rows);
     tables.records = value("--table-records").map(PathBuf::from);
 
+    if args.iter().any(|arg| arg == "--cold-model") {
+        // probe: the system is asked to give up the checkpoint's pages before it is opened
+        let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
+            .expect("the model's directory")
+            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+            .filter(|path| path.extension().is_some_and(|extension| extension == "safetensors"))
+            .collect();
+        files.sort();
+        for file in &files {
+            let whole = Whole::of(file);
+            unsafe { msync(whole.0, whole.1, 2) };
+        }
+        println!("COLD-MODEL: {} files given up", files.len());
+    }
     let start = Instant::now();
+    probe::phase("start");
     let Checkpoint { config, params, .. } = Checkpoint::open(&dir)?;
     let mut config = Config::from_json(&config)?;
     config.experts_sorted_from = number("--sorted-from", config.experts_sorted_from as usize) as i32;
