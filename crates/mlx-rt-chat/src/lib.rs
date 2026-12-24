@@ -74,5 +74,5 @@ pub mod trim;
 mod vocab_merges;
 
 pub use compact::{JsonText, Squeeze};
-pub use messages::{data_url, image_parts};
+pub use messages::{data_url, image_parts, PlaceImages, TurnImages, TurnMemo};
 pub use text::{template_messages, Detokenizer, Failure, Json, Text};

@@ -1,0 +1,36 @@
+[package]
+name = "mlx-rt-server"
+description = "An OpenAI-compatible server on mlx-rt's batcher, as a library: a chat-completions request to a batcher request, generated tokens to response chunks, and a small HTTP layer with server-sent events"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/mlx-rt-server"
+readme = "README.md"
+keywords = ["mlx", "llm", "inference", "openai", "server"]
+categories = ["web-programming::http-server", "science"]
+# the source alone: the tests stay in the repository
+include = ["/Cargo.toml", "/README.md", "/LICENSE-APACHE", "/LICENSE-MIT", "/src/**"]
+
+# docs.rs builds for Apple silicon, as mlx-rt's documentation, with the HTTP layer
+[package.metadata.docs.rs]
+targets = ["aarch64-apple-darwin"]
+all-features = true
+
+[features]
+default = ["http"]
+# `http`: HTTP/1.1 on tiny_http, one thread per connection, and server-sent events written on the
+# connection. Without it the crate reads and writes JSON and does no I/O
+http = ["dep:tiny_http"]
+
+[dependencies]
+# without its default features: the engine picks MLX's CPU backend, Core ML and the embedded
+# shader library
+mlx-rt = { path = "../mlx-rt", version = "0.3.2", default-features = false }
+# the tokenizer, the chat template, requests to prompts, tokens to text, answers held to a format
+mlx-rt-chat = { path = "../mlx-rt-chat", version = "0.3.2", features = ["batcher"] }
+# how a model with a vision tower reads images, and adapters by name; no architecture
+mlx-rt-models = { path = "../mlx-rt-models", version = "0.3.2", default-features = false }
+serde_json = "1"
+tiny_http = { version = "0.12", optional = true }

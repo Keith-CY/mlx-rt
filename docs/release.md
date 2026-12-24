@@ -1,7 +1,7 @@
 # How to release
 
-A release is a version of the four published crates (`mlx-rt-sys`, `mlx-rt`, `mlx-rt-chat`,
-`mlx-rt-models`, one version for all: `[workspace.package]` in `Cargo.toml`), a tag `v<version>`
+A release is a version of the five published crates (`mlx-rt-sys`, `mlx-rt`, `mlx-rt-chat`,
+`mlx-rt-models`, `mlx-rt-server`, one version for all: `[workspace.package]` in `Cargo.toml`), a tag `v<version>`
 on the commit they are published from, and, for the `prebuilt` feature, the archives of that
 commit's core on a GitHub release of their own.
 
@@ -72,7 +72,8 @@ the crates on crates.io are one commit.
    the merged commit shows.
 
 4. **Set the version** in `[workspace.package]` of `Cargo.toml` and in the crates' dependencies
-   on each other (`crates/mlx-rt/Cargo.toml`, `crates/mlx-rt-models/Cargo.toml`), if step 3 did
+   on each other (`crates/mlx-rt/Cargo.toml`, `crates/mlx-rt-chat/Cargo.toml`,
+   `crates/mlx-rt-models/Cargo.toml`, `crates/mlx-rt-server/Cargo.toml`), if step 3 did
    not. On a Mac, at the commit to tag:
 
    ```sh
@@ -97,6 +98,7 @@ the crates on crates.io are one commit.
    cargo publish -p mlx-rt
    cargo publish -p mlx-rt-chat
    cargo publish -p mlx-rt-models
+   cargo publish -p mlx-rt-server
    ```
 
    `cargo publish` builds each package before it uploads it; `mlx-rt-sys` builds MLX from the

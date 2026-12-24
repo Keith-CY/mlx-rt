@@ -181,7 +181,8 @@ See [docs/design.md](docs/design.md) for the design, its milestones and where it
 | `crates/mlx-rt` | The library: the safe API, the scheduling runtime, and what serving many sequences takes (`mlx_rt::serve`: the batcher, the paged KV cache, the prefix cache in memory and on disk, speculative decoding, the memory budget, a cache of what towers made of media, adapters) |
 | `crates/mlx-rt-models` | Models on the library, to depend on, a cargo feature each: Qwen3.5, Gemma 4 and Qwen4 (the last two with their vision towers), EmbeddingGemma 2, Qwen3-ASR, and the registry by `model_type` |
 | `crates/mlx-rt-chat` | What goes between a chat request and the model's token ids: tokenizer, chat template, messages to prompt, tokens to text. It does not depend on mlx-rt |
-| `examples/serve` | An OpenAI-compatible server on the batcher, the models and the chat crate: the reference engine of the benchmarks |
+| `crates/mlx-rt-server` | The OpenAI-compatible server as a library: requests to batcher requests, tokens to response chunks, an optional HTTP layer, and the points where a product sets its limits, authorisation, routes and fields |
+| `examples/serve` | An OpenAI-compatible server on the batcher, the models, the chat crate and the server crate: the reference engine of the benchmarks |
 | `examples/qwen35`, `examples/gemma4` | Generation and the checks against a real checkpoint, and the measurements made on the models (`sched_bench`, `perplexity` and others) |
 | `examples/qwen4` | Where the time of Qwen4 goes: a prompt read in chunks and decode steps, timed whole and part by part |
 | `examples/qwen3_asr` | WAV files to text with Qwen3-ASR, and its check against a real checkpoint's reference with times and memory |

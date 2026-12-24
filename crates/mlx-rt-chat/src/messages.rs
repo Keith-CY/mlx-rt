@@ -97,9 +97,32 @@ impl Text {
     /// before it is named too: the request that the message answered ended there, and a batcher
     /// keeps a snapshot in the block of a prompt's last token.
     ///
-    /// Empty for a request with images (their tokens are placed after the prompt is rendered)
-    /// and where a rendering fails.
+    /// Empty for a request with images (their tokens are placed after the prompt is rendered:
+    /// [`Text::turn_points_with`] takes them); a position whose rendering fails is left out.
     pub fn turn_points(&self, request: &Json, prompt: &[u32]) -> Vec<u32> {
+        self.turn_points_with(request, prompt, None, None)
+    }
+
+    /// [`Text::turn_points`] for a request whose images are placed after it is rendered, and
+    /// with the positions found before.
+    ///
+    /// `images` says how the images take their places: `prompt` is then the prompt with the
+    /// images placed, and so is every rendering it is compared with. `memo` keeps the positions
+    /// found, by the messages they were found from, the request's other fields and the tokens
+    /// its images take: the next request of the conversation renders only for the positions
+    /// its new messages add, and not once more for every assistant message before them. A memo
+    /// is one tokenizer's: the caller keeps one beside each [`Text`]. A position is taken to
+    /// depend on the messages before it alone, as the positions are meant to: with a template
+    /// that writes a message differently for what follows it, a remembered position may differ
+    /// from the one found anew, and is the same for every request that asks.
+    pub fn turn_points_with(
+        &self,
+        request: &Json,
+        prompt: &[u32],
+        images: Option<&TurnImages<'_>>,
+        memo: Option<&TurnMemo>,
+    ) -> Vec<u32> {
+        use std::hash::{Hash, Hasher};
         let Some(Json::Array(messages)) = request.get("messages") else { return Vec::new() };
         let role = |message: &Json| message.get("role").and_then(Json::as_str).map(str::to_string);
         // how many messages are kept, and the role of the message put after them
@@ -113,23 +136,61 @@ impl Text {
                 .map(|i| (i, "assistant")),
         );
         cuts.push((messages.len(), "assistant"));
+        // what a position is known by: the request's other fields, which the template reads too
+        // (the tools, whether the model reasons), then the messages kept and their images' tokens
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        if let (Some(_), Json::Object(fields)) = (memo, request) {
+            for (name, value) in fields.iter().filter(|(name, _)| name != "messages") {
+                name.hash(&mut hasher);
+                serde_json::to_string(value).unwrap_or_default().hash(&mut hasher);
+            }
+        }
+        let mut hashed = 0;
         let mut points = Vec::new();
         for (keep, role) in cuts {
-            let mut kept: Vec<Json> = messages[..keep].to_vec();
-            kept.push(Json::Object(vec![
-                ("role".to_string(), Json::String(role.to_string())),
-                ("content".to_string(), Json::String("\u{1}".to_string())),
-            ]));
-            let mut cut = request.clone();
-            match cut.get_mut("messages") {
-                Some(list) => *list = Json::Array(kept),
-                None => return Vec::new(),
-            }
-            let Ok((tokens, urls)) = self.request_prompt(&cut) else { return Vec::new() };
-            if !urls.is_empty() {
-                return Vec::new();
-            }
-            let same = tokens.iter().zip(prompt).take_while(|(a, b)| a == b).count();
+            let known = memo.map(|memo| {
+                for (i, message) in messages.iter().enumerate().take(keep).skip(hashed) {
+                    serde_json::to_string(message).unwrap_or_default().hash(&mut hasher);
+                    images.and_then(|images| images.counts.get(i)).hash(&mut hasher);
+                }
+                hashed = keep;
+                let mut key = hasher.clone();
+                (role, images.is_some()).hash(&mut key);
+                (memo, key.finish())
+            });
+            let found = known.and_then(|(memo, key)| memo.get(key));
+            let same = match found {
+                Some(same) => same,
+                None => {
+                    let mut kept: Vec<Json> = messages[..keep].to_vec();
+                    kept.push(Json::Object(vec![
+                        ("role".to_string(), Json::String(role.to_string())),
+                        ("content".to_string(), Json::String("\u{1}".to_string())),
+                    ]));
+                    let mut cut = request.clone();
+                    match cut.get_mut("messages") {
+                        Some(list) => *list = Json::Array(kept),
+                        None => return Vec::new(),
+                    }
+                    let Ok((tokens, urls)) = self.request_prompt(&cut) else { continue };
+                    let tokens = match images {
+                        Some(images) => {
+                            let counts: Vec<usize> = images.counts.iter().take(keep).flatten().copied().collect();
+                            match (images.place)(tokens, &counts) {
+                                Some(tokens) => tokens,
+                                None => continue,
+                            }
+                        }
+                        None if !urls.is_empty() => return Vec::new(),
+                        None => tokens,
+                    };
+                    let same = tokens.iter().zip(prompt).take_while(|(a, b)| a == b).count();
+                    if let Some((memo, key)) = known {
+                        memo.put(key, same);
+                    }
+                    same
+                }
+            };
             if same == 0 || same >= prompt.len() {
                 continue;
             }
@@ -141,5 +202,45 @@ impl Text {
         points.sort_unstable();
         points.dedup();
         points
+    }
+}
+
+/// How the images of a request take their places in its prompt, for
+/// [`Text::turn_points_with`].
+pub struct TurnImages<'a> {
+    /// For each message of the request, the tokens each of its images takes
+    pub counts: &'a [Vec<usize>],
+    /// A rendered prompt, and the tokens each of its images takes, to the prompt with the
+    /// images placed; `None` where the two do not match
+    pub place: &'a PlaceImages<'a>,
+}
+
+/// A rendered prompt, and the tokens each of its images takes, to the prompt with the images
+/// placed ([`TurnImages::place`]).
+pub type PlaceImages<'a> = dyn Fn(Vec<u32>, &[usize]) -> Option<Vec<u32>> + 'a;
+
+/// The positions [`Text::turn_points_with`] found, kept for the requests to come: of the last
+/// few thousand renderings.
+#[derive(Default)]
+pub struct TurnMemo(std::sync::Mutex<std::collections::HashMap<u64, usize>>);
+
+impl TurnMemo {
+    /// How many renderings are remembered before all are forgotten.
+    const MOST: usize = 4096;
+
+    pub fn new() -> TurnMemo {
+        TurnMemo::default()
+    }
+
+    fn get(&self, key: u64) -> Option<usize> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).get(&key).copied()
+    }
+
+    fn put(&self, key: u64, same: usize) {
+        let mut known = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if known.len() >= TurnMemo::MOST {
+            known.clear();
+        }
+        known.insert(key, same);
     }
 }

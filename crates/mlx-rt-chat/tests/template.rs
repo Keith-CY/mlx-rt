@@ -129,3 +129,107 @@ fn the_turns_of_a_conversation_name_the_same_points() {
     let (_, alone) = points(r#"{"messages": [{"role": "user", "content": "hi"}]}"#);
     assert!(alone.len() <= 2, "{alone:?}");
 }
+
+#[test]
+fn remembered_points_are_the_points_found_anew() {
+    let text = Text::from_dir(Path::new(TOOLS)).unwrap();
+    let memo = mlx_rt_chat::TurnMemo::new();
+    let mut messages = vec![r#"{"role": "system", "content": "Be brief."}"#.to_string()];
+    for turn in 0..6 {
+        messages.push(format!(r#"{{"role": "user", "content": "question {turn}"}}"#));
+        let request = Json::parse(&format!(r#"{{"messages": [{}]}}"#, messages.join(", "))).unwrap();
+        let (prompt, _) = text.request_prompt(&request).unwrap();
+        let anew = text.turn_points(&request, &prompt);
+        assert!(!anew.is_empty());
+        // asked twice: found, then remembered
+        assert_eq!(text.turn_points_with(&request, &prompt, None, Some(&memo)), anew, "turn {turn}");
+        assert_eq!(text.turn_points_with(&request, &prompt, None, Some(&memo)), anew, "turn {turn}");
+        messages.push(format!(r#"{{"role": "assistant", "content": "answer {turn}"}}"#));
+    }
+}
+
+/// A template that reads content in parts and writes `#` where an image goes, on the tokenizer of
+/// one token per byte; it fails on a conversation of exactly `broken` messages.
+fn parts_text(name: &str, broken: usize) -> Text {
+    let template = [
+        &format!("{{%- if messages | length == {broken} %}}{{{{ raise_exception('no') }}}}{{%- endif %}}"),
+        "{%- for message in messages %}<{{ message.role }}>",
+        "{%- if message.content is string %}{{ message.content }}",
+        "{%- else %}{%- for part in message.content %}",
+        "{%- if part.type == 'image' %}#{%- else %}{{ part.text }}{%- endif %}",
+        "{%- endfor %}{%- endif %};{%- endfor %}<assistant>",
+    ]
+    .concat();
+    let dir = std::env::temp_dir().join(format!("mlx-rt-chat-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::copy(Path::new(TOOLS).join("tokenizer.json"), dir.join("tokenizer.json")).unwrap();
+    std::fs::write(dir.join("chat_template.jinja"), template).unwrap();
+    let text = Text::from_dir(&dir);
+    std::fs::remove_dir_all(&dir).unwrap();
+    text.unwrap()
+}
+
+#[test]
+fn a_position_that_does_not_render_is_left_out_alone() {
+    let body = r#"{"messages": [{"role": "system", "content": "Be brief."}, {"role": "user", "content": "one"},
+        {"role": "assistant", "content": "two"}, {"role": "user", "content": "three"}]}"#;
+    let request = Json::parse(body).unwrap();
+    let whole = parts_text("whole", 99);
+    let (prompt, _) = whole.request_prompt(&request).unwrap();
+    let all = whole.turn_points(&request, &prompt);
+    // the end of the system message (with what opens every message after it), the start of the
+    // answer and the position before it; the start of the answer to come is the prompt's end,
+    // which is no point
+    let system = "<system>Be brief.;<user>".len() as u32;
+    let answer = "<system>Be brief.;<user>one;<assistant>".len() as u32;
+    assert_eq!(all, [system, answer - 1, answer]);
+    // the position of the system message is found from two messages: without it the others stay
+    let broken = parts_text("broken", 2);
+    assert_eq!(broken.request_prompt(&request).unwrap().0, prompt);
+    assert_eq!(broken.turn_points(&request, &prompt), [answer - 1, answer]);
+}
+
+#[test]
+fn a_request_with_images_has_its_points_from_the_tokens_they_take() {
+    let text = parts_text("images", 99);
+    let image = r#"{"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}"#;
+    let body = format!(
+        r#"{{"messages": [{{"role": "system", "content": "Be brief."}},
+        {{"role": "user", "content": [{{"type": "text", "text": "see "}}, {image}, {image}]}},
+        {{"role": "assistant", "content": "two"}},
+        {{"role": "user", "content": [{image}, {{"type": "text", "text": "and"}}]}}]}}"#
+    );
+    let request = Json::parse(&body).unwrap();
+    let (rendered, urls) = text.request_prompt(&request).unwrap();
+    assert_eq!(urls.len(), 3);
+    // no points without the tokens of the images
+    assert!(text.turn_points(&request, &rendered).is_empty());
+    // each `#` to as many as its image takes
+    let place = |tokens: Vec<u32>, counts: &[usize]| -> Option<Vec<u32>> {
+        let mut counts = counts.iter();
+        let mut placed = Vec::new();
+        for token in tokens {
+            match token == u32::from(b'#') {
+                true => placed.extend(std::iter::repeat_n(token, *counts.next()?)),
+                false => placed.push(token),
+            }
+        }
+        counts.next().is_none().then_some(placed)
+    };
+    let counts = vec![vec![], vec![4, 2], vec![], vec![5]];
+    let prompt = place(rendered, &[4, 2, 5]).unwrap();
+    let images = mlx_rt_chat::TurnImages { counts: &counts, place: &place };
+    let points = text.turn_points_with(&request, &prompt, Some(&images), None);
+    let system = "<system>Be brief.;<user>".len() as u32;
+    let answer = "<system>Be brief.;<user>see ######;<assistant>".len() as u32;
+    assert_eq!(points, [system, answer - 1, answer]);
+    // remembered by the tokens the images take: other images, other positions
+    let memo = mlx_rt_chat::TurnMemo::new();
+    assert_eq!(text.turn_points_with(&request, &prompt, Some(&images), Some(&memo)), points);
+    assert_eq!(text.turn_points_with(&request, &prompt, Some(&images), Some(&memo)), points);
+    let counts = vec![vec![], vec![1, 1], vec![], vec![5]];
+    let (rendered, _) = text.request_prompt(&request).unwrap();
+    let prompt = place(rendered, &[1, 1, 5]).unwrap();
+    let images = mlx_rt_chat::TurnImages { counts: &counts, place: &place };
+    assert_eq!(text.turn_points_with(&request, &prompt, Some(&images), Some(&memo)), [system, answer - 5, answer - 4]);
+}
