@@ -3,7 +3,10 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use mlx_rt::{safetensors_dir_bytes, safetensors_dir_layout, safetensors_layout, LayoutFault};
+use mlx_rt::{
+    safetensors_dir_bytes, safetensors_dir_layout, safetensors_headers, safetensors_layout, Dtype, LayoutFault,
+    Quantization,
+};
 
 /// A directory for one test, removed when dropped.
 struct Scratch(PathBuf);
@@ -166,4 +169,73 @@ fn a_directory_is_refused_for_one_bad_file() {
     assert_eq!((refused.path, refused.fault), (third, LayoutFault::Trailing(7)));
     let error: mlx_rt::Error = safetensors_dir_layout(&dir.0).unwrap_err().into();
     assert!(error.message().contains("model-00003.safetensors: 7 bytes after the last array"), "{error:?}");
+}
+
+#[test]
+fn the_headers_of_a_directory_list_every_array_with_its_file() {
+    let dir = Scratch::new("headers");
+    let two = dir.write("b.safetensors", TWO, 16, b"", None);
+    let one = r#"{"w":{"dtype":"U32","shape":[2,1],"data_offsets":[0,8]}}"#;
+    let first = dir.write("a.safetensors", one, 8, b"", None);
+    fs::write(dir.0.join("config.json"), "{}").unwrap();
+    let headers = safetensors_headers(&dir.0).unwrap();
+    // the files in the order of their names, as they are loaded
+    assert_eq!(headers.iter().map(|file| file.path.clone()).collect::<Vec<_>>(), [first.clone(), two.clone()]);
+    assert_eq!(headers[0].bytes, 8 + one.len() as u64 + 8);
+    assert_eq!(headers[0].data, 8 + one.len() as u64);
+    assert!(headers[0].metadata.is_empty());
+    assert_eq!(headers[1].metadata.get("format").map(String::as_str), Some("mlx"));
+    // the arrays in the order they lie in the file, each where the file has it
+    let entries = &headers[1].entries;
+    assert_eq!(
+        entries.iter().map(|e| (e.name.as_str(), e.begin, e.end)).collect::<Vec<_>>(),
+        [("a", 0, 8), ("b", 8, 16)]
+    );
+    assert_eq!(headers[1].data + entries[1].end, headers[1].bytes);
+    assert_eq!((entries[0].dtype.as_str(), entries[0].shape.as_slice()), ("F32", &[2u64][..]));
+    assert_eq!(Dtype::from_safetensors(&headers[0].entries[0].dtype), Some(Dtype::Uint32));
+    // one file alone
+    assert_eq!(safetensors_headers(&two).unwrap(), headers[1..]);
+
+    // bytes that belong to no array are not looked for, as loading does not
+    let loose = Scratch::new("headers-loose");
+    let file = loose.write("m.safetensors", TWO, 16, b"more", None);
+    assert_eq!(safetensors_headers(&file).unwrap()[0].entries.len(), 2);
+    assert_eq!(safetensors_layout(&file).unwrap_err().fault, LayoutFault::Trailing(4));
+    // what loading does not read is an error: no file, no header, an array outside the file
+    let empty = Scratch::new("headers-empty");
+    assert!(safetensors_headers(&empty.0).unwrap_err().message().contains("no .safetensors file"));
+    assert!(safetensors_headers(empty.0.join("none.safetensors")).is_err());
+    assert!(safetensors_headers(empty.write("short.safetensors", "not json", 0, b"", None)).is_err());
+    assert!(safetensors_headers(empty.write("out.safetensors", TWO, 12, b"", None)).is_err());
+}
+
+#[test]
+fn element_types_by_the_names_headers_have_for_them() {
+    for (name, dtype) in
+        [("F32", Dtype::Float32), ("BF16", Dtype::Bfloat16), ("U32", Dtype::Uint32), ("BOOL", Dtype::Bool)]
+    {
+        assert_eq!(Dtype::from_safetensors(name), Some(dtype));
+        assert_eq!(dtype.safetensors_name(), Some(name));
+    }
+    assert_eq!(Dtype::from_safetensors("F8_E4M3"), None);
+    assert_eq!(Dtype::from_safetensors("f32"), None);
+}
+
+#[test]
+fn stored_arrays_are_checked_as_a_packed_layer_is() {
+    let four = Quantization::Affine { group_size: 64, bits: 4 };
+    // 128 values a row: 16 packed words, 2 groups
+    let (weight, scales) = ((Dtype::Uint32, &[10u64, 16][..]), (Dtype::Float16, &[10u64, 2][..]));
+    assert_eq!(four.stored_fault(weight, scales, true), None);
+    assert!(four.stored_fault(weight, scales, false).unwrap().contains("it has no biases"));
+    assert!(four.stored_fault((Dtype::Float32, weight.1), scales, true).unwrap().contains("not packed uint32"));
+    assert!(four.stored_fault(weight, (Dtype::Uint8, scales.1), true).unwrap().contains("its scales have elements"));
+    // another width than the arrays were packed with
+    let eight = Quantization::Affine { group_size: 64, bits: 8 };
+    assert!(eight.stored_fault(weight, scales, true).unwrap().contains("rows of the same length"));
+    // a float format keeps a byte a scale and has no biases
+    let scales = (Dtype::Uint8, &[10u64, 4][..]);
+    assert_eq!(Quantization::Mxfp4.stored_fault(weight, scales, false), None);
+    assert!(Quantization::Mxfp4.stored_fault(weight, scales, true).unwrap().contains("it has biases"));
 }
