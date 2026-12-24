@@ -46,6 +46,8 @@ pub struct Answer {
     usage_chunk: bool,
     model: String,
     id: String,
+    /// When the answer was started: every chunk of a stream has the same time
+    created: u64,
     prompt_tokens: usize,
     stop_ids: Vec<u32>,
     detok: Detokenizer,
@@ -86,6 +88,7 @@ impl Answer {
             usage_chunk: prepared.usage_chunk,
             model: prepared.model.clone(),
             id: format!("{prefix}-{generation}"),
+            created: now(),
             prompt_tokens: prepared.prompt.len(),
             stop_ids: prepared.stop_ids.clone(),
             detok: Detokenizer::new(prepared.stops.clone()),
@@ -272,7 +275,7 @@ impl Answer {
         stream: bool,
     ) -> Value {
         let id = &self.id;
-        let created = now();
+        let created = self.created;
         let mut said = json!({"role": "assistant", "content": piece});
         if !reasoning.is_empty() {
             said["reasoning_content"] = json!(reasoning);

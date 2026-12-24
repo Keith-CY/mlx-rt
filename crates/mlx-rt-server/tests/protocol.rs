@@ -222,6 +222,8 @@ fn a_stream_has_a_chunk_per_token_and_the_usage_on_the_last() {
     assert_eq!(end["choices"][0]["finish_reason"], "stop");
     assert_eq!(end["choices"][0]["delta"]["content"], "");
     assert_eq!(end["usage"], usage(3, 3, 2));
+    // one answer, one id and one time
+    assert!(sent.iter().chain([end]).all(|chunk| chunk["id"] == opening["id"] && chunk["created"] == opening["created"]));
 }
 
 #[test]
