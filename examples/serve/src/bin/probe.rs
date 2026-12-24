@@ -57,7 +57,8 @@ fn sample_probe() -> mlx_rt::Result<()> {
         ("min_p", Sampling { min_p: Some(0.05), ..warm.clone() }),
         ("top_k+top_p", Sampling { top_k: Some(20), top_p: Some(0.8), ..warm.clone() }),
     ];
-    for rows in [1, 4, 8] {
+    let widths: &[i32] = if std::env::var_os("PROBE_KEPT_SHOW").is_some() { &[] } else { &[1, 4, 8] };
+    for &rows in widths {
         for (name, sampling) in &settings {
             for mode in [0u8, 1, 2] {
                 if mode > 0 && sampling.top_k.is_none() {
@@ -138,6 +139,17 @@ fn sample_probe() -> mlx_rt::Result<()> {
                 }
                 rows_checked += 1;
                 kept_sizes += kept[0].len();
+                if kept[0] != kept[1] && std::env::var_os("PROBE_KEPT_SHOW").is_some() {
+                    let values = one.astype(Dtype::Float32)?.to_vec_f32()?;
+                    let mut sorted = values.clone();
+                    sorted.sort_by(|a, b| b.partial_cmp(a).unwrap());
+                    let kth = sorted[top_k as usize - 1];
+                    let ties = values.iter().filter(|&&v| v == kth).count();
+                    let only0: Vec<(u32, f32)> = kept[0].iter().filter(|i| !kept[1].contains(i)).map(|&i| (i, values[i as usize])).collect();
+                    let only1: Vec<(u32, f32)> = kept[1].iter().filter(|i| !kept[0].contains(i)).map(|&i| (i, values[i as usize])).collect();
+                    let least0 = kept[0].iter().map(|&i| values[i as usize]).fold(f32::INFINITY, f32::min);
+                    println!("differ: k {top_k} p {top_p:?} scale {scale} main {} one-sort {} kth {kth} tied at kth {ties} least kept by main {least0} only main {only0:?} only one-sort {only1:?}", kept[0].len(), kept[1].len());
+                }
                 kept_differ += u32::from(kept[0] != kept[1]);
                 token_differ += u32::from(token[0] != token[1]);
             }
