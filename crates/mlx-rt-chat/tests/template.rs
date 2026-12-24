@@ -62,6 +62,34 @@ fn a_model_without_a_template() {
     assert!(failure(Text::from_dir(&missing)).starts_with(&missing.join("tokenizer.json").display().to_string()));
 }
 
+/// A template that marks the assistant's tokens with `{% generation %}` renders as the same
+/// template without the tags.
+#[test]
+fn a_template_with_generation_tags() {
+    let template = "{%- for message in messages -%}\n    {%- if message.role == 'assistant' -%}\n        \
+        {{- '<a>' -}}\n        {%- generation -%}\n        {%- set said = message.content | trim -%}\n        \
+        {{- said + '</a>' -}}\n        {%- endgeneration -%}\n        {{- '\\n' -}}\n    {%- else -%}\n        \
+        {{- '<u>' + message.content + '</u>\\n' -}}\n    {%- endif -%}\n{%- endfor -%}\n\
+        {%- if add_generation_prompt -%}\n    {{- '<a>' -}}\n{%- endif -%}\n";
+    let prompt = |template: &str, name: &str| {
+        let dir: PathBuf = std::env::temp_dir().join(format!("mlx-rt-chat-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::copy(format!("{TOOLS}/tokenizer.json"), dir.join("tokenizer.json")).unwrap();
+        std::fs::write(dir.join("chat_template.jinja"), template).unwrap();
+        let text = Text::from_dir(&dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+        let body = r#"{"messages": [{"role": "user", "content": "hi"}, {"role": "assistant", "content": " yes "},
+            {"role": "user", "content": "more"}]}"#;
+        let (ids, _) = text.unwrap().request_prompt(&Json::parse(body).unwrap()).unwrap();
+        String::from_utf8(ids.iter().map(|&id| u8::try_from(id).unwrap()).collect()).unwrap()
+    };
+    let plain = template.replace("{%- generation -%}\n", "").replace("{%- endgeneration -%}\n", "");
+    assert!(!plain.contains("generation -%}"));
+    let with_tags = prompt(template, "generation-tags");
+    assert_eq!(with_tags, "<u>hi</u>\n<a>yes</a>\n<u>more</u>\n<a>");
+    assert_eq!(with_tags, prompt(&plain, "no-generation-tags"));
+}
+
 #[test]
 fn the_turns_of_a_conversation_name_the_same_points() {
     let text = Text::from_dir(Path::new(TOOLS)).unwrap();
