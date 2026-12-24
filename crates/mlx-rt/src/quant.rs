@@ -5,6 +5,7 @@ use std::ffi::CStr;
 use mlx_rt_sys as sys;
 
 use crate::array::{Array, Stream};
+use crate::dtype::Dtype;
 use crate::error::{check, Error, Result};
 use crate::shape::ArrayList;
 
@@ -53,6 +54,50 @@ impl Quantization {
             Quantization::Nvfp4 => c"nvfp4",
         };
         (given(self.group_size()), given(self.bits()), mode)
+    }
+
+    /// Why arrays of these element types and shapes cannot be a layer packed this way, or `None`
+    /// when they can: `weight` and `scales` as a checkpoint stores them, and whether it stores
+    /// `biases` beside them. These are the checks a quantized layer is loaded with
+    /// ([`Linear::load`](crate::Linear::load)), on what a file's header says instead of on the
+    /// arrays: packed elements are uint32; the affine scheme keeps its scales as floats and has
+    /// biases, the float formats keep a byte for each scale and have none; and the two arrays
+    /// give rows of the same length under the scheme's group size and bits.
+    pub fn stored_fault(self, weight: (Dtype, &[u64]), scales: (Dtype, &[u64]), biases: bool) -> Option<String> {
+        let signed = |shape: &[u64]| shape.iter().map(|&n| n as i64).collect::<Vec<_>>();
+        self.fault((Some(weight.0), &signed(weight.1)), (Some(scales.0), &signed(scales.1)), biases)
+    }
+
+    /// [`Quantization::stored_fault`] for arrays, whose element type MLX may not know.
+    pub(crate) fn fault(
+        self,
+        weight: (Option<Dtype>, &[i64]),
+        scales: (Option<Dtype>, &[i64]),
+        biases: bool,
+    ) -> Option<String> {
+        if weight.0 != Some(Dtype::Uint32) {
+            return Some(format!("its weight has elements of {:?}, not packed uint32", weight.0));
+        }
+        let affine = matches!(self, Quantization::Affine { .. });
+        // only the affine scheme keeps its scales as floats; the float formats keep one byte each
+        let bytes = scales.0 == Some(Dtype::Uint8);
+        if affine == bytes {
+            return Some(format!("its scales have elements of {:?}", scales.0));
+        }
+        if affine != biases {
+            return Some(String::from(if affine { "it has no biases" } else { "it has biases" }));
+        }
+        // Both arrays say how many elements a row has. A config entry that is missing or wrong
+        // for this layer shows here, unless it is wrong by the same factor in both numbers.
+        let last = |shape: &[i64]| shape.last().copied().unwrap_or(0);
+        if last(weight.1) * 32 != last(scales.1) * self.group_size() as i64 * self.bits() as i64 {
+            return Some(format!(
+                "a weight of shape {:?} and scales of shape {:?} do not have rows of the same length under it; \
+                 does config.json give this layer's group size and bits?",
+                weight.1, scales.1
+            ));
+        }
+        None
     }
 }
 

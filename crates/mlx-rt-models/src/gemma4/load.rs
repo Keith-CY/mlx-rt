@@ -8,10 +8,49 @@ use super::image::{self, ImageOptions};
 use super::model::{Config, Model};
 use super::served::Served;
 use super::vision::{Vision as Tower, VisionConfig};
+use crate::estimate::{is_under, CheckError, CheckpointFiles, Held, LoadEstimate, PartKind};
 use crate::{Checkpoint, ImageEncoder, ImageReader, ImageTokens, LoadOptions, Loaded, PreparedImage, Vision};
 
 /// The `model_type`s of the checkpoints [`load`] reads.
 pub const MODEL_TYPES: &[&str] = &["gemma4", "gemma4_text"];
+
+/// What the smaller checkpoints have beside the text model and the vision tower, which [`load`]
+/// leaves unread.
+const UNREAD: &[&str] = &["audio_tower", "embed_audio"];
+
+/// The vision tower and its projection.
+const VISION: &[&str] = &["vision_tower", "embed_vision"];
+
+/// Why [`load`] refuses `options`, if it does.
+fn refused(options: &LoadOptions) -> Option<String> {
+    let (name, _) = options.adapters.first()?;
+    Some(format!("adapter {name}: adapters are served for Qwen3.5 only"))
+}
+
+/// What [`load`] of the checkpoint `files` with `options` holds, from the headers of its files
+/// ([`crate::estimate`]): the text model and the vision tower of a checkpoint whose
+/// configuration has one in memory, an audio tower unread.
+pub fn estimate(files: &CheckpointFiles, options: &LoadOptions) -> std::result::Result<LoadEstimate, CheckError> {
+    if let Some(reason) = refused(options) {
+        return Err(CheckError::refused(reason));
+    }
+    let config = Config::from_json(&files.config).map_err(CheckError::config)?;
+    let vision = VisionConfig::from_json(&files.config).map_err(CheckError::config)?.is_some();
+    if !vision {
+        // without a vision configuration the tower is not built, and its arrays are of no use
+        files.check_unused(VISION)?;
+    }
+    let unread = |name: &str| UNREAD.iter().any(|path| is_under(name, path));
+    let tower = |name: &str| VISION.iter().any(|path| is_under(name, path));
+    files.check_packed(|name| !unread(name))?;
+    files.check_embedding("language_model.model.embed_tokens", config.vocab_size, config.hidden_size)?;
+    files.check_layers("language_model.model.layers", config.layers as usize)?;
+    Ok(files.sorted(|name| match (unread(name), tower(name)) {
+        (true, _) => (PartKind::AudioTower, Held::Unread),
+        (_, true) => (PartKind::VisionTower, Held::Memory),
+        _ => (PartKind::Model, Held::Memory),
+    }))
+}
 
 /// Images as mlx-vlm prepares them for the tower ([`image::prepare`]).
 struct Reader {
@@ -53,8 +92,8 @@ impl ImageEncoder for Tower {
 /// it has one. Adapters are refused. The audio tower of the smaller checkpoints is not written
 /// here and is left out.
 pub fn load(checkpoint: Checkpoint, options: &LoadOptions) -> Result<Loaded> {
-    if let Some((name, _)) = options.adapters.first() {
-        return Err(Error::new(format!("adapter {name}: adapters are served for Qwen3.5 only")));
+    if let Some(reason) = refused(options) {
+        return Err(Error::new(reason));
     }
     let Checkpoint { path, config, params, .. } = checkpoint;
     let model = Model::new(&Config::from_json(&config)?, &params)?;
@@ -79,8 +118,9 @@ pub fn load(checkpoint: Checkpoint, options: &LoadOptions) -> Result<Loaded> {
         }
         None => None,
     };
-    params.ignore("audio_tower");
-    params.ignore("embed_audio");
+    for path in UNREAD {
+        params.ignore(path);
+    }
     params.finish()?;
     model.eval()?;
     let mut served = Served::new(model, weights_fingerprint(&path)?)?;

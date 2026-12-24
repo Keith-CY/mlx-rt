@@ -15,7 +15,8 @@
 //! - [`served`]: the model as the batcher takes it.
 //! - [`vision`]: the vision tower, an image's pixels in, the embeddings of its soft tokens out.
 //! - [`image`]: image files decoded and prepared for the tower as mlx-vlm prepares them.
-//! - [`load`]: the loader of the [`Registry`](crate::Registry), and the layouts of names it reads.
+//! - [`load`]: the loader of the [`Registry`](crate::Registry), the layouts of names it reads,
+//!   and what it holds of a checkpoint, told from the headers of the files ([`estimate_with`]).
 //!
 //! The gated delta layers are Qwen3.5's ([`crate::qwen35::model::GatedDelta`]) with a sigmoid
 //! output gate. The loader reads the vision tower of a checkpoint that has one, unless it is asked
@@ -42,6 +43,6 @@ pub mod qsa;
 pub mod served;
 pub mod vision;
 
-pub use load::{load, load_with, Options, MODEL_TYPES};
+pub use load::{estimate, estimate_with, load, load_with, Options, MODEL_TYPES};
 pub use mapped::ExpertFiles;
 pub use ple::{TableOptions, TableUse};

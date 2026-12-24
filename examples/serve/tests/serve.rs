@@ -813,6 +813,30 @@ fn adapters_are_models_chosen_by_name() {
     assert_eq!(answer["error"]["message"], "The model `other` does not exist.");
 }
 
+/// Before it loads, the server says what the weights will take, from the headers of the files;
+/// with `--fit-weights on`, weights estimated over the memory budget are not loaded.
+#[test]
+fn weights_estimated_over_the_budget_are_not_loaded_when_asked() {
+    let run = |extra: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_mlx-rt-serve"));
+        command.args(["--model", MODEL, "--tokenizer", TEXT, "--port", "0"]).args(extra);
+        spawn(command.stdout(Stdio::piped()).stderr(Stdio::piped())).wait_with_output().unwrap()
+    };
+    let output = run(&["--memory-budget", "0.000001", "--fit-weights", "on"]);
+    assert!(!output.status.success());
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(said.contains("mlx-rt-serve: qwen3_5: weights of ") && said.contains("\n  model: "), "{said}");
+    assert!(said.contains("over the memory budget") && said.ends_with("not loaded (--fit-weights on)\n"), "{said}");
+    assert!(!said.contains(" on http://"), "{said}");
+    let output = run(&["--fit-weights", "perhaps"]);
+    assert!(String::from_utf8_lossy(&output.stderr).contains("--fit-weights is on or off"));
+
+    // without it the model is loaded, and the server says that its weights are over the budget
+    let server = start(&["--memory-budget", "0.000001"]);
+    let (status, reply) = call(&server, "GET", "/v1/models", None).unwrap();
+    assert_eq!(status, 200, "{reply}");
+}
+
 #[test]
 fn an_adapter_that_does_not_fit_the_model_or_has_its_name_stops_the_start() {
     // one directory that is an adapter and one that is not there

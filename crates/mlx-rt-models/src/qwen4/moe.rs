@@ -60,6 +60,11 @@ fn stacked_views(stacks: &[SwitchLinear; 3], per: i32, dtype: Dtype) -> Result<O
     Ok(stacked::fit(&gate, &up, &down, per, dtype).then_some([gate, up, down]))
 }
 
+/// Where a layer's `mlp` has the stacks of its experts, and the stacks' names: what can be left
+/// in files ([`super::mapped`]).
+pub(crate) const STACKS: &str = "switch_mlp";
+pub(crate) const STACK_NAMES: [&str; 3] = ["gate_proj", "up_proj", "down_proj"];
+
 /// The stacks `gate_proj`, `up_proj` and `down_proj` as [`experts_tiles`]' kernels read them, if
 /// they compute them for the element type `dtype`.
 fn tiled_views(stacks: &[SwitchLinear; 3], dtype: Dtype) -> Result<Option<[experts_tiles::Stack; 3]>> {
@@ -169,9 +174,9 @@ impl Experts {
         fused: &Fused,
         mapped: Option<(&MappedSource, usize)>,
     ) -> Result<Experts> {
-        let stacks = params.sub("switch_mlp");
+        let stacks = params.sub(STACKS);
         let shared = params.sub("shared_expert");
-        const NAMES: [&str; 3] = ["gate_proj", "up_proj", "down_proj"];
+        const NAMES: [&str; 3] = STACK_NAMES;
         let (in_memory, mapped) = match mapped {
             Some((source, layer)) => (None, Some(source.open(&stacks, &NAMES, layer, config)?)),
             None => {

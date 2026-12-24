@@ -60,6 +60,8 @@ use mlx_rt::{Error, Result};
 pub use audio::{Audio, AudioConfig};
 pub use model::{Config, LayerConfig, Model, Towers, IMAGE_BUDGETS};
 
+use crate::estimate::{is_under, CheckError, CheckpointFiles, Held, LoadEstimate, PartKind};
+use crate::gemma4::vision::VisionConfig;
 use crate::{Checkpoint, LoadOptions, Loaded};
 
 /// The `model_type` of the checkpoints [`Model::open`] reads.
@@ -75,4 +77,34 @@ pub fn load(checkpoint: Checkpoint, _options: &LoadOptions) -> Result<Loaded> {
         checkpoint.path.display(),
         checkpoint.model_type
     )))
+}
+
+/// What [`Model::open`] of the checkpoint `files` holds, from the headers of its files
+/// ([`crate::estimate`]): what the [`Registry`](crate::Registry) has to estimate
+/// [`MODEL_TYPES`], though its loader builds no encoder. The text encoder and the vision tower
+/// in memory, the audio tower unread.
+pub fn estimate(files: &CheckpointFiles, _options: &LoadOptions) -> std::result::Result<LoadEstimate, CheckError> {
+    estimate_with(files, Towers::default())
+}
+
+/// What [`Model::open_with`] of the checkpoint `files` with `towers` holds: the text encoder
+/// and those of the towers that are asked for and in the configuration in memory, the others
+/// unread.
+pub fn estimate_with(files: &CheckpointFiles, towers: Towers) -> std::result::Result<LoadEstimate, CheckError> {
+    let config = Config::from_json(&files.config).map_err(CheckError::config)?;
+    let vision = towers.vision && VisionConfig::from_json(&files.config).map_err(CheckError::config)?.is_some();
+    let audio = towers.audio && AudioConfig::from_json(&files.config).map_err(CheckError::config)?.is_some();
+    let under = |name: &str, paths: &[&str]| paths.iter().any(|path| is_under(name, path));
+    files.check_packed(|name| (vision || !under(name, model::VISION)) && (audio || !under(name, model::AUDIO)))?;
+    files.check_embedding("language_model.embed_tokens", config.vocab_size, config.hidden_size)?;
+    files.check_layers("language_model.layers", config.layers.len())?;
+    let held = |built: bool| match built {
+        true => Held::Memory,
+        false => Held::Unread,
+    };
+    Ok(files.sorted(|name| match (under(name, model::VISION), under(name, model::AUDIO)) {
+        (true, _) => (PartKind::VisionTower, held(vision)),
+        (_, true) => (PartKind::AudioTower, held(audio)),
+        _ => (PartKind::Model, Held::Memory),
+    }))
 }

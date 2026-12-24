@@ -68,12 +68,19 @@ pub struct Mtp {
 }
 
 impl Mtp {
+    /// Where the layouts of a checkpoint have the head.
+    pub(crate) const PATHS: [&'static str; 3] = ["mtp", "language_model.mtp", "model.mtp"];
+
+    /// The path of the head in a checkpoint that has the arrays `has` says it has, if it has a
+    /// head.
+    pub(crate) fn path(has: impl Fn(&str) -> bool) -> Option<&'static str> {
+        let found = |path: &&str| ["weight", "scales"].iter().any(|name| has(&format!("{path}.fc_hidden.{name}")));
+        Mtp::PATHS.iter().copied().find(found)
+    }
+
     /// The part of a checkpoint the head is under, if it has one.
     pub(crate) fn find(params: &Params) -> Option<Params> {
-        ["mtp", "language_model.mtp", "model.mtp"]
-            .iter()
-            .map(|path| params.sub(path))
-            .find(|mtp| ["weight", "scales"].iter().any(|name| mtp.sub("fc_hidden").contains(name)))
+        Mtp::path(|name| params.contains(name)).map(|path| params.sub(path))
     }
 
     /// The head at `params`; `entry` adds an entry to the batch's cache and returns its index.

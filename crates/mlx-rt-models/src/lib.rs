@@ -78,8 +78,27 @@
 //! let loaded = registry.load("model-directory", &LoadOptions::default())?;
 //! # Ok::<(), mlx_rt::Error>(())
 //! ```
+//!
+//! # Before loading
+//!
+//! What a checkpoint takes once loaded can be told from the headers of its files, without
+//! reading a weight: [`Registry::estimate`] gives the bytes of weights in memory, those left in
+//! the files and read when used, and those unread ([`LoadEstimate`]), and refuses a checkpoint
+//! its loader would not read ([`CheckError`]). See [`estimate`].
+//!
+//! ```no_run
+//! use mlx_rt_models::{LoadOptions, Registry};
+//!
+//! let estimate = Registry::builtin().estimate("model-directory", &LoadOptions::default())?;
+//! println!("{estimate}");
+//! // the weights, with what a table or experts left in files keep in memory at most
+//! let weights = estimate.held_bytes();
+//! # let _ = weights;
+//! # Ok::<(), mlx_rt_models::CheckError>(())
+//! ```
 #[cfg(feature = "embedding_gemma2")]
 pub mod embedding_gemma2;
+pub mod estimate;
 #[cfg(any(feature = "embedding_gemma2", feature = "qwen3_asr"))]
 mod fourier;
 #[cfg(feature = "gemma4")]
@@ -98,7 +117,8 @@ pub mod qwen4;
 mod registry;
 pub mod wav;
 
+pub use estimate::{CheckError, CheckpointFiles, Held, LoadEstimate, Part, PartKind, StoredArray};
 pub use registry::{
-    AnyModel, Checkpoint, ImageEncoder, ImageReader, ImageTokens, LoadOptions, Loaded, Loader, NamedAdapter,
+    AnyModel, Checkpoint, Estimator, ImageEncoder, ImageReader, ImageTokens, LoadOptions, Loaded, Loader, NamedAdapter,
     PreparedImage, Registry, Vision,
 };
