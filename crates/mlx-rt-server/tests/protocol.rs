@@ -33,6 +33,7 @@ fn a_body_that_sets_nothing_has_the_defaults() {
     assert_eq!((params.sampling.top_k, params.sampling.top_p, params.sampling.min_p), (None, None, None));
     assert_eq!((params.sampling.repetition_penalty, params.sampling.presence_penalty), (None, None));
     assert!(params.stops.is_empty());
+    assert_eq!(params.frequency_penalty, None);
     assert_eq!(params.num_draft_tokens, None);
     assert_eq!(params.response_format, None);
 }
@@ -41,7 +42,7 @@ fn a_body_that_sets_nothing_has_the_defaults() {
 fn a_body_sets_what_the_interface_names() {
     let body = json!({
         "max_tokens": 7, "max_completion_tokens": 9, "temperature": 0, "top_p": 0.5, "top_k": 40, "min_p": 0.1,
-        "repetition_penalty": 1.1, "presence_penalty": 0.5, "seed": 3, "stop": ["a", "bc"], "ignore_eos": true,
+        "repetition_penalty": 1.1, "presence_penalty": 0.5, "frequency_penalty": 0.25, "seed": 3, "stop": ["a", "bc"], "ignore_eos": true,
         "num_draft_tokens": 4, "stream": true, "stream_options": {"include_usage": true}, "n": 1,
         "response_format": {"type": "json_object"},
     });
@@ -51,6 +52,7 @@ fn a_body_sets_what_the_interface_names() {
     assert_eq!(params.sampling.temperature, 0.0);
     assert_eq!((params.sampling.top_k, params.sampling.top_p, params.sampling.min_p), (Some(40), Some(0.5), Some(0.1)));
     assert_eq!((params.sampling.repetition_penalty, params.sampling.presence_penalty), (Some(1.1), Some(0.5)));
+    assert_eq!(params.frequency_penalty, Some(0.25));
     assert_eq!(params.sampling.seed, 3);
     assert_eq!(params.stops, ["a", "bc"]);
     assert!(params.ignore_eos && params.stream && params.usage_chunk);
@@ -61,8 +63,9 @@ fn a_body_sets_what_the_interface_names() {
 #[test]
 fn values_that_change_nothing_are_left_out() {
     let body = json!({"top_p": 1.0, "top_k": 0, "min_p": 0.0, "repetition_penalty": 1.0, "presence_penalty": 0.0,
-        "stop": "x", "response_format": {"type": "text"}});
+        "frequency_penalty": 0.0, "stop": "x", "response_format": {"type": "text"}});
     let params = Params::parse(&body, &Limits::default()).unwrap();
+    assert_eq!(params.frequency_penalty, None);
     assert_eq!((params.sampling.top_k, params.sampling.top_p, params.sampling.min_p), (None, None, None));
     assert_eq!((params.sampling.repetition_penalty, params.sampling.presence_penalty), (None, None));
     assert_eq!(params.stops, ["x"]);
@@ -354,9 +357,74 @@ fn a_policy_adds_fields_to_chunks_and_bodies() {
     }
 }
 
+/// Takes the usage out of the chunks that have choices.
+struct UsageAlone;
+
+impl Policy for UsageAlone {
+    fn extend(&self, shape: Shape, value: &mut Value) {
+        if shape == Shape::Chunk && value["choices"].as_array().is_some_and(|choices| !choices.is_empty()) {
+            value.as_object_mut().unwrap().remove("usage");
+        }
+    }
+}
+
+#[test]
+fn a_policy_is_given_the_chunk_of_the_usage_as_it_is_sent() {
+    let text = text();
+    for usage_chunk in [true, false] {
+        let mut request = prepared(Kind::Chat, true);
+        request.usage_chunk = usage_chunk;
+        let mut answer = Answer::new(&mut request, 1, None, Arc::new(UsageAlone));
+        answer.push(&text, b'a'.into()).unwrap();
+        let last = answer.finish(&text, Some(&Finish::Stop), 0);
+        assert_eq!(last.len(), 1 + usize::from(usage_chunk));
+        assert!(last[0].get("usage").is_none(), "{last:?}");
+        if usage_chunk {
+            assert_eq!(last[1]["choices"], json!([]));
+            assert_eq!(last[1]["usage"]["total_tokens"], 4);
+        }
+    }
+}
+
+#[test]
+fn a_request_adds_fields_to_the_usage_of_its_answer() {
+    for stream in [false, true] {
+        let mut request = prepared(Kind::Chat, stream);
+        request.usage.insert("dropped_messages".to_string(), json!(4));
+        let (_, _, last) = answered(request, "hi", Finish::Stop);
+        let mut expected = usage(3, 2, 2);
+        expected["dropped_messages"] = json!(4);
+        assert_eq!(last.last().unwrap()["usage"], expected);
+    }
+    // on the chunk of the usage alone too
+    let mut request = prepared(Kind::Chat, true);
+    request.usage_chunk = true;
+    request.usage.insert("dropped_messages".to_string(), json!(2));
+    let (_, _, last) = answered(request, "hi", Finish::Stop);
+    assert!(last[0].get("usage").is_none());
+    assert_eq!(last[1]["usage"]["dropped_messages"], 2);
+}
+
+#[test]
+fn an_answer_tells_its_counts_and_its_finish_reason() {
+    let text = text();
+    let mut request = prepared(Kind::Chat, true);
+    let mut answer = Answer::new(&mut request, 1, None, Arc::new(()));
+    assert_eq!((answer.prompt_tokens(), answer.completion_tokens(), answer.finish_reason()), (3, 0, None));
+    answer.push(&text, b'a'.into()).unwrap();
+    assert_eq!((answer.completion_tokens(), answer.finish_reason()), (1, None));
+    answer.finish(&text, Some(&Finish::Length), 0);
+    assert_eq!(answer.finish_reason(), Some("length"));
+    let mut request = prepared(Kind::Completion, false);
+    let mut answer = Answer::new(&mut request, 2, None, Arc::new(()));
+    answer.finish(&text, Some(&Finish::Stop), 0);
+    assert_eq!(answer.finish_reason(), Some("stop"));
+}
+
 #[test]
 fn the_default_policy_changes_nothing() {
     let policy: &dyn Policy = &();
+    assert!(policy.error(&mlx_rt::Error::new("no")).is_none());
     assert!(policy.authorized("/v1/models", None));
     let mut request = prepared(Kind::Chat, false);
     assert!(policy.review(&mut request, &json!({})).is_ok());

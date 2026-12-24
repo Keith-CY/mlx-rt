@@ -1,12 +1,12 @@
 //! A request on its way in: what it sets ([`Params`]), its prompt ([`Prompt`]), and the two
 //! together, checked and ready for the batcher ([`Prepared`]).
 use mlx_rt::lora::AdapterRef;
-use mlx_rt::serve::{Request, Sampling};
+use mlx_rt::serve::{Media, Request, Sampling};
 use mlx_rt::Priority;
 use mlx_rt_chat::held::Format;
 use mlx_rt_chat::{Failure, Json};
 use mlx_rt_models::{ImageTokens, PreparedImage};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::now;
 
@@ -104,6 +104,11 @@ pub struct Params {
     pub stops: Vec<String>,
     /// Its seed is the request's `seed`, or the time in seconds for a request that names none
     pub sampling: Sampling,
+    /// `frequency_penalty`: what a token's score loses each time the token stands among the
+    /// last tokens of its sequence. It is applied by an engine that has the hook for it
+    /// ([`Engine::with_frequency_penalty`](crate::Engine::with_frequency_penalty)) and by no
+    /// other
+    pub frequency_penalty: Option<f32>,
     /// The answer does not end at the model's end-of-sequence tokens
     pub ignore_eos: bool,
     /// The most tokens proposed for the request at a step, where the request says: never more
@@ -135,6 +140,7 @@ impl Params {
                 presence_penalty: None,
                 seed: now(),
             },
+            frequency_penalty: None,
             ignore_eos: false,
             num_draft_tokens: None,
             response_format: None,
@@ -143,7 +149,8 @@ impl Params {
 
     /// Of the body of a request to `/v1/completions` or `/v1/chat/completions`: `max_tokens` (or
     /// `max_completion_tokens`), `n` (1 only), `stop`, `temperature`, `top_p`, `top_k`, `min_p`,
-    /// `seed`, `presence_penalty`, `repetition_penalty`, `ignore_eos`, `num_draft_tokens`,
+    /// `seed`, `presence_penalty`, `repetition_penalty`, `frequency_penalty`, `ignore_eos`,
+    /// `num_draft_tokens`,
     /// `response_format`, `stream` and `stream_options.include_usage`. The error says what the
     /// request has wrong, for its client.
     pub fn parse(body: &Value, limits: &Limits) -> Result<Params, Failure> {
@@ -192,6 +199,7 @@ impl Params {
             max_tokens: max_tokens as u32,
             stops,
             sampling,
+            frequency_penalty: number("frequency_penalty").filter(|&p| p != 0.0).map(|p| p as f32),
             ignore_eos: body.get("ignore_eos").and_then(Value::as_bool).unwrap_or(false),
             num_draft_tokens: body.get("num_draft_tokens").and_then(Value::as_u64).map(|n| n as u32),
             response_format,
@@ -280,9 +288,16 @@ pub struct Prepared {
     pub max_tokens: u32,
     pub stops: Vec<String>,
     pub sampling: Sampling,
+    /// What a token's score loses each time the token stands among the last tokens of its
+    /// sequence ([`Engine::with_frequency_penalty`](crate::Engine::with_frequency_penalty))
+    pub frequency_penalty: Option<f32>,
     /// The tokens that end the answer: the model's end-of-sequence tokens, or none
     pub stop_ids: Vec<u32>,
     pub images: Placed,
+    /// Embeddings the caller made itself for placeholder tokens of the prompt (with an image
+    /// pipeline or a cache of its own): given to the batcher as they are, beside those of
+    /// `images`
+    pub media: Vec<Media>,
     /// Tokens proposed for it at a step
     pub num_draft_tokens: u32,
     /// The name the request chose its model by, and the adapter if it is one's
@@ -293,6 +308,10 @@ pub struct Prepared {
     pub priority: Priority,
     /// Hashed into the names of the request's blocks ([`Request::cache_salt`])
     pub cache_salt: Option<[u8; 16]>,
+    /// More fields of the answer's `usage`, beside the counts of tokens: what a product reports
+    /// of this request (set where the request is read, or in
+    /// [`Policy::review`](crate::Policy::review))
+    pub usage: Map<String, Value>,
 }
 
 impl Prepared {
@@ -312,19 +331,22 @@ impl Prepared {
             max_tokens,
             stops: Vec::new(),
             sampling: Sampling::greedy(),
+            frequency_penalty: None,
             stop_ids: Vec::new(),
             images: Vec::new(),
+            media: Vec::new(),
             num_draft_tokens: 0,
             model: model.into(),
             adapter: None,
             format: None,
             priority: Priority::Normal,
             cache_salt: None,
+            usage: Map::new(),
         }
     }
 
-    /// What the batcher takes for it, without its images: their embeddings are made when it is
-    /// submitted ([`Engine::submit`](crate::Engine::submit)).
+    /// What the batcher takes for it, without its images and its media: the embeddings of the
+    /// images are made when it is submitted ([`Engine::submit`](crate::Engine::submit)).
     pub fn request(&self) -> Request {
         let mut submit = Request::new(self.prompt.clone(), self.max_tokens);
         submit.sampling = self.sampling.clone();

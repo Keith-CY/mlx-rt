@@ -18,8 +18,9 @@
 //! 3. **What a product changes**: [`Limits`] (the body's bytes, the prompt's tokens,
 //!    `max_tokens`), and a [`Policy`]: who may ask, where snapshots are kept, a look at every
 //!    request before it is submitted, to change it or to refuse it, fields of its own in the
-//!    answers, and what is done with a failure. Routes of its own are an [`http::Routes`]. The
-//!    model's name and its adapters' are the [`Engine`]'s.
+//!    answers, what is done with a failure and what is answered for an error of the batcher.
+//!    Routes of its own are an [`http::Routes`]. The model's name and its adapters' are the
+//!    [`Engine`]'s.
 //!
 //! The model, its batcher and its options are the caller's: this crate loads nothing.
 //!

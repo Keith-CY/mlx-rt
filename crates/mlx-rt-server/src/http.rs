@@ -258,22 +258,29 @@ pub fn generate(engine: &Engine, request: Request, prepared: Prepared) {
         }
     };
     let text = engine.text();
+    // an error of the batcher is answered as the policy says, or 500
+    let broken = |error: &mlx_rt::Error| {
+        engine.policy().error(error).unwrap_or_else(|| Refusal::server(500, &error.to_string()))
+    };
     if !stream {
         let mut failure = None;
         for token in generation.by_ref() {
-            match token.map_err(|e| e.to_string()).and_then(|token| answer.push(text, token).map_err(|e| e.to_string()))
-            {
+            let pushed = match token {
+                Ok(token) => answer.push(text, token).map_err(|e| Refusal::server(500, &e.to_string())),
+                Err(e) => Err(broken(&e)),
+            };
+            match pushed {
                 Ok(_) if answer.done() => break,
                 Ok(_) => {}
-                Err(message) => {
-                    failure = Some(message);
+                Err(refusal) => {
+                    failure = Some(refusal);
                     break;
                 }
             }
         }
-        if let Some(message) = failure {
-            failed("500", &message);
-            return reply(request, 500, &error_body(&message, "server_error"));
+        if let Some(Refusal { status, body }) = failure {
+            failed(&status.to_string(), body.pointer("/error/message").and_then(Value::as_str).unwrap_or(""));
+            return reply(request, status, &body);
         }
         let cached = generation.cached().unwrap_or(0);
         let body = answer.finish(text, generation.finish(), cached).pop().unwrap_or(Value::Null);
@@ -299,7 +306,7 @@ pub fn generate(engine: &Engine, request: Request, prepared: Prepared) {
                 continue;
             }
             Err(e) => {
-                failure = Some(e.to_string());
+                failure = Some(broken(&e));
                 break;
             }
         };
@@ -311,7 +318,7 @@ pub fn generate(engine: &Engine, request: Request, prepared: Prepared) {
             }
             Ok(None) => {}
             Err(e) => {
-                failure = Some(e.to_string());
+                failure = Some(Refusal::server(500, &e.to_string()));
                 break;
             }
         }
@@ -319,9 +326,9 @@ pub fn generate(engine: &Engine, request: Request, prepared: Prepared) {
             break;
         }
     }
-    if let Some(message) = failure {
-        failed("stream", &message);
-        if events.send(&error_body(&message, "server_error")) {
+    if let Some(Refusal { body, .. }) = failure {
+        failed("stream", body.pointer("/error/message").and_then(Value::as_str).unwrap_or(""));
+        if events.send(&body) {
             events.close();
         }
         return;

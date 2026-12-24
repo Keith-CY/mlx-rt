@@ -13,8 +13,10 @@ It comes in layers that are taken separately.
   their pixels, the positions where the batcher keeps snapshots of the state); both to the batcher's
   request (`Prepared`), held to its `response_format` when it has one; and the generation's tokens to
   the chunks of a stream or to one body (`Answer`): content, `reasoning_content`, `tool_calls`, the
-  finish reason, `usage` with the cached tokens. Error bodies (`Refusal`). An engine with an HTTP
-  stack of its own, or with requests of another shape, takes this layer alone.
+  finish reason, `usage` with the cached tokens and the fields a request adds to it. Error bodies
+  (`Refusal`). An engine with an HTTP stack of its own, or with requests of another shape, takes this
+  layer alone: it gives a request the embeddings of images it made itself (`Prepared::media`), and reads
+  the counts and the finish reason of an answer from the `Answer`.
 - **HTTP** (the cargo feature `http`, on by default): a listener that answers each request on a thread
   of its own, and server-sent events written on the connection, with a comment line while no token
   comes that tells when the client has gone. [tiny_http](https://crates.io/crates/tiny_http); no async
@@ -23,8 +25,9 @@ It comes in layers that are taken separately.
 - **What a product changes, without a fork**: limits (the body's bytes, the prompt's tokens,
   `max_tokens`); and a `Policy`: who may ask, where snapshots are kept (by default where the requests
   of a conversation part), a look at every request before it is submitted, to change it or refuse it,
-  fields of its own in the answers, and what is done with a failure. Routes of its own beside the
-  server's (`http::Routes`). The names of the model and of its adapters.
+  fields of its own in the answers, what is done with a failure, and what is answered for an error of
+  the batcher. Routes of its own beside the server's (`http::Routes`). The names of the model and of its
+  adapters.
 
 Status: early.
 

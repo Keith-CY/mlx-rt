@@ -4,7 +4,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use mlx_rt::lora::AdapterRef;
-use mlx_rt::serve::{BatchHandle, Generation};
+use mlx_rt::serve::{BatchHandle, FrequencyPenalty, Generation};
 use mlx_rt::Priority;
 use mlx_rt_chat::held::{Constraints, Format};
 use mlx_rt_chat::json::Grammar;
@@ -112,6 +112,16 @@ pub trait Policy: Send + Sync {
     fn failed(&self, endpoint: &str, status: &str, model: &str, message: &str) {
         let _ = (endpoint, status, model, message);
     }
+
+    /// The answer for an error of MLX or of the batcher, where the product has one of its own
+    /// for it: a status and a body for a request that does not fit in the memory it is allowed
+    /// ([`mlx_rt::Error::is_no_room`]), say. `None` (the default) for the server's: 503 for a
+    /// request the batcher did not take, 500 otherwise. In a stream that has started, the body
+    /// is the event the stream ends with.
+    fn error(&self, error: &mlx_rt::Error) -> Option<Refusal> {
+        let _ = error;
+        None
+    }
 }
 
 impl Policy for () {}
@@ -132,6 +142,7 @@ pub struct Engine {
     images: Option<Images>,
     adapters: Vec<NamedAdapter>,
     constraints: Option<Constraints>,
+    frequency: Option<FrequencyPenalty>,
     num_draft_tokens: u32,
     limits: Limits,
     policy: Arc<dyn Policy>,
@@ -151,6 +162,7 @@ impl Engine {
             images: None,
             adapters: Vec::new(),
             constraints: None,
+            frequency: None,
             num_draft_tokens: 0,
             limits: Limits::default(),
             policy: Arc::new(()),
@@ -181,6 +193,14 @@ impl Engine {
     /// other than `text` is refused.
     pub fn with_constraints(mut self, constraints: Constraints) -> Engine {
         self.constraints = Some(constraints);
+        self
+    }
+
+    /// The hook that applies a request's `frequency_penalty`: the one the batcher was started
+    /// with, or the one inside its hook ([`mlx_rt::serve::BatcherOptions::hook`]). Without it a
+    /// request's `frequency_penalty` changes nothing.
+    pub fn with_frequency_penalty(mut self, frequency: FrequencyPenalty) -> Engine {
+        self.frequency = Some(frequency);
         self
     }
 
@@ -348,14 +368,17 @@ impl Engine {
             max_tokens: params.max_tokens,
             stops: params.stops,
             sampling: params.sampling,
+            frequency_penalty: params.frequency_penalty,
             stop_ids,
             images: prompt.images,
+            media: Vec::new(),
             num_draft_tokens: params.num_draft_tokens.map_or(self.num_draft_tokens, |n| n.min(self.num_draft_tokens)),
             model: self.name.clone(),
             adapter: None,
             format,
             priority: Priority::Normal,
             cache_salt: None,
+            usage: serde_json::Map::new(),
         })
     }
 
@@ -374,21 +397,31 @@ impl Engine {
 
     /// Submits a request: the embeddings of its images are made, and its answer is held to its
     /// format if it has one. The generation gives the tokens; the [`Answer`] makes the response
-    /// of them. A failure here is the server's: 500 for an image, 503 for the batcher.
+    /// of them. A failure here is the server's: 500 for an image, 503 for the batcher, or what
+    /// [`Policy::error`] answers for it.
     pub fn submit(&self, mut prepared: Prepared) -> Result<(Generation, Answer), Refusal> {
+        let refused = |status: u16, error: mlx_rt::Error| {
+            self.policy.error(&error).unwrap_or_else(|| Refusal::server(status, &error.to_string()))
+        };
         let mut submit = prepared.request();
+        submit.media = std::mem::take(&mut prepared.media);
         for (start, image) in std::mem::take(&mut prepared.images) {
             let images = self.images.as_ref().ok_or_else(|| Refusal::server(500, "the model reads no images"))?;
-            let media = images.media(start, image).map_err(|e| Refusal::server(500, &e.to_string()))?;
-            submit.media.push(media);
+            submit.media.push(images.media(start, image).map_err(|e| refused(500, e))?);
         }
-        let submitted = match (prepared.format.take(), &self.constraints) {
+        submit.media.sort_by_key(|media| media.start);
+        let format = prepared.format.take();
+        let held = || match (format, &self.constraints) {
             (Some(format), Some(constraints)) => {
                 constraints.submit(&self.batcher, submit, Some(format), || self.text.token_bytes())
             }
             _ => self.batcher.submit(submit).map(|generation| (generation, None)),
         };
-        let (generation, hold) = submitted.map_err(|e| Refusal::server(503, &e.to_string()))?;
+        let submitted = match (&self.frequency, prepared.frequency_penalty) {
+            (Some(frequency), Some(penalty)) => frequency.submit(Some(penalty), held),
+            _ => held(),
+        };
+        let (generation, hold) = submitted.map_err(|e| refused(503, e))?;
         let answer = Answer::new(&mut prepared, generation.id(), hold, self.policy.clone());
         Ok((generation, answer))
     }

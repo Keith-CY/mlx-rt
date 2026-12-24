@@ -3,10 +3,10 @@
 use std::sync::Arc;
 
 use mlx_rt::serve::Finish;
-use mlx_rt_chat::held::Hold;
+use mlx_rt_chat::held::{Drafted, Hold};
 use mlx_rt_chat::qwen4::{Reasoning, ToolCall, ToolCalls};
 use mlx_rt_chat::{Detokenizer, Failure, Text};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
 use crate::engine::{Policy, Shape};
 use crate::now;
@@ -38,7 +38,8 @@ pub fn usage(prompt: usize, completion: usize, cached: usize) -> Value {
 /// they come. Where the model writes its reasoning before its answer, the reasoning goes in
 /// `reasoning_content`; where its calls of tools are read out of its answer, they go in
 /// `tool_calls` (in a stream each call whole in one delta) and the finish reason is
-/// `tool_calls`. An answer held to a `response_format` stays held until this is dropped.
+/// `tool_calls`. An answer held to a `response_format` stays held until this is dropped. The
+/// `usage` has the counts of tokens and the fields of [`Prepared::usage`].
 pub struct Answer {
     kind: Kind,
     stream: bool,
@@ -62,6 +63,10 @@ pub struct Answer {
     thought: String,
     out: String,
     calls: Vec<(usize, ToolCall)>,
+    /// More fields of the `usage` ([`Prepared::usage`])
+    more_usage: Map<String, Value>,
+    /// The finish reason, once the answer is finished
+    finished: Option<&'static str>,
     policy: Arc<dyn Policy>,
 }
 
@@ -94,6 +99,8 @@ impl Answer {
             thought: String::new(),
             out: String::new(),
             calls: Vec::new(),
+            more_usage: std::mem::take(&mut prepared.usage),
+            finished: None,
             policy,
         }
     }
@@ -113,9 +120,26 @@ impl Answer {
         self.stream
     }
 
+    /// The tokens of the prompt, as the usage counts them.
+    pub fn prompt_tokens(&self) -> usize {
+        self.prompt_tokens
+    }
+
     /// The tokens generated so far, as the usage counts them.
     pub fn completion_tokens(&self) -> usize {
         self.completion
+    }
+
+    /// The finish reason [`Answer::finish`] gave: `stop`, `length` or `tool_calls`. `None` for
+    /// an answer that is not finished.
+    pub fn finish_reason(&self) -> Option<&'static str> {
+        self.finished
+    }
+
+    /// For an answer held to a format of a task: what the tokens expected from the task's
+    /// answers before did for this one ([`Hold::drafted`]).
+    pub fn drafted(&self) -> Option<&Arc<Drafted>> {
+        self.hold.as_ref().and_then(|hold| hold.drafted.as_ref())
     }
 
     /// The chunk a streamed chat answer starts with: the role and no content.
@@ -187,7 +211,10 @@ impl Answer {
         let rest = self.detok.finish(text).unwrap_or_default();
         let (reasoning, rest, calls) = self.cut(rest, true);
         let stopped = self.ended || self.detok.stopped || finish == Some(&Finish::Stop);
-        let usage = usage(self.prompt_tokens, self.completion, cached);
+        let mut usage = usage(self.prompt_tokens, self.completion, cached);
+        if let Some(fields) = usage.as_object_mut() {
+            fields.extend(std::mem::take(&mut self.more_usage));
+        }
         if !self.stream {
             self.thought.push_str(&reasoning);
             self.out.push_str(&rest);
@@ -197,6 +224,7 @@ impl Answer {
                 (true, true) => "stop",
                 (false, _) => "length",
             };
+            self.finished = Some(reason);
             return vec![self.shaped((&self.thought, &self.out), &self.calls, Some(reason), Some(usage), false)];
         }
         self.any_calls |= !calls.is_empty();
@@ -205,20 +233,37 @@ impl Answer {
             (true, false) => "stop",
             (false, _) => "length",
         };
+        self.finished = Some(reason);
         let rest = (reasoning.as_str(), rest.as_str());
         if self.usage_chunk {
             // as the OpenAI interface has it with `include_usage`: the usage alone, with no choices
-            let mut alone = self.shaped(("", ""), &[], None, Some(usage), true);
+            let mut alone = self.shape(("", ""), &[], None, Some(usage), true);
             alone["choices"] = json!([]);
+            // the policy sees the chunk as it is sent
+            self.policy.extend(Shape::Chunk, &mut alone);
             vec![self.shaped(rest, &calls, Some(reason), None, true), alone]
         } else {
             vec![self.shaped(rest, &calls, Some(reason), Some(usage), true)]
         }
     }
 
-    /// One piece of output in the shape of the endpoint: a chunk when streaming, the whole answer
-    /// otherwise.
+    /// One piece of output in the shape of the endpoint, with the fields of the policy: a chunk
+    /// when streaming, the whole answer otherwise.
     fn shaped(
+        &self,
+        said: (&str, &str),
+        calls: &[(usize, ToolCall)],
+        finish: Option<&str>,
+        usage: Option<Value>,
+        stream: bool,
+    ) -> Value {
+        let mut value = self.shape(said, calls, finish, usage, stream);
+        self.policy.extend(if stream { Shape::Chunk } else { Shape::Answer }, &mut value);
+        value
+    }
+
+    /// One piece of output in the shape of the endpoint, before the policy's fields.
+    fn shape(
         &self,
         (reasoning, piece): (&str, &str),
         calls: &[(usize, ToolCall)],
@@ -270,7 +315,6 @@ impl Answer {
         if let Some(usage) = usage {
             value["usage"] = usage;
         }
-        self.policy.extend(if stream { Shape::Chunk } else { Shape::Answer }, &mut value);
         value
     }
 }
