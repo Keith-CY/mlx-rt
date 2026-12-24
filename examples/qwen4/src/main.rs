@@ -141,6 +141,7 @@ struct Sequence {
     split: Vec<(f64, f64)>,
     /// probe: the pass is sent and not waited for
     ahead: bool,
+    ahead_pools: bool,
     cache: PagedCache,
     table: Vec<u32>,
     tokens: Vec<u32>,
@@ -275,6 +276,9 @@ impl Sequence {
                 if self.ahead {
                     // as the batcher sends a step ahead: not the attention pools
                     let mut arrays = self.cache.state_arrays();
+                    if self.ahead_pools {
+                        arrays.extend(self.cache.arrays());
+                    }
                     arrays.push(&logits);
                     arrays.extend(&proposal);
                     mlx_rt::async_eval(&arrays)?;
@@ -757,7 +761,7 @@ fn main() -> Result<()> {
     let restore = args.iter().any(|arg| arg == "--restore");
     let new = |blocks: u32| -> Result<Sequence> {
         let cache = PagedCache::new(model.served_layers(), BLOCK, blocks, 1)?;
-        Ok(Sequence { split: Vec::new(), ahead: false, cache, table: Vec::new(), tokens: Vec::new(), detail, head, restore })
+        Ok(Sequence { split: Vec::new(), ahead: false, ahead_pools: false, cache, table: Vec::new(), tokens: Vec::new(), detail, head, restore })
     };
     let mut sequence = new(blocks)?;
 
@@ -871,6 +875,7 @@ fn main() -> Result<()> {
             // it is read; the token of the step before is then read and compared
             let at = Instant::now();
             sequence.ahead = true;
+            sequence.ahead_pools = args.iter().any(|arg| arg == "--ahead-pools");
             let tokens = picked[step * rows..(step + 1) * rows].to_vec();
             let sent = sequence.read(&model, &tokens, true, Timing::Whole)?;
             let read_at = Instant::now();
@@ -963,11 +968,17 @@ fn main() -> Result<()> {
     }
     if ahead {
         let at = Instant::now();
-        let mut arrays = sequence.cache.arrays();
-        arrays.push(&logits);
-        eval_all(&arrays)?;
+        logits.eval()?;
+        let last_step = at.elapsed().as_secs_f64();
+        let at = Instant::now();
+        eval_all(&sequence.cache.state_arrays())?;
+        let states = at.elapsed().as_secs_f64();
+        let at = Instant::now();
+        eval_all(&sequence.cache.arrays())?;
         println!(
-            "ahead: {wrong} of {steps} steps read another token than the one the next step was built on; the last step waited for in {:.2} ms",
+            "ahead: {wrong} of {steps} steps read another token than the one the next step was built on; at the end {:.2} ms for the last step, {:.2} ms for the states, {:.2} ms for the rest of the cache",
+            1e3 * last_step,
+            1e3 * states,
             1e3 * at.elapsed().as_secs_f64()
         );
         read_times.sort_by(f64::total_cmp);
