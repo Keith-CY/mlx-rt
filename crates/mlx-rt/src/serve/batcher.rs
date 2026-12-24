@@ -1846,6 +1846,9 @@ struct Engine {
     /// The chance of its own token from which a model's head goes on
     /// ([`Proposer::model_further_from`](super::Proposer::model_further_from)); 0 for any
     model_further_from: f32,
+    /// The most requests held for a model's head to go on
+    /// ([`Proposer::model_further_among`](super::Proposer::model_further_among))
+    model_further_among: usize,
     /// The tokens the model proposed in the step being finished, one per sampling row
     proposed_next: Vec<Option<u32>>,
     /// What the model's head goes on from after each of them, and the chance it gave each
@@ -2536,6 +2539,7 @@ impl Engine {
         let model_chains = model_proposes && model.proposes_further();
         let model_floor = options.speculation.as_ref().map_or(0.0, |s| s.proposer.model_floor());
         let model_further_from = options.speculation.as_ref().map_or(0.0, |s| s.proposer.model_further_from());
+        let model_further_among = options.speculation.as_ref().map_or(usize::MAX, |s| s.proposer.model_further_among());
         Ok(Engine {
             cache,
             block_size: options.block_size,
@@ -2612,6 +2616,7 @@ impl Engine {
             model_chains,
             model_floor,
             model_further_from,
+            model_further_among,
             proposed_next: Vec::new(),
             proposed_state_next: Vec::new(),
             proposed_chance_next: Vec::new(),
@@ -3388,7 +3393,8 @@ impl Engine {
         // the tokens after the model's own, where its head goes on from it: for the sequences
         // that read the model's proposal and may read more than one token
         let mut further: Vec<Further> = vec![Further::default(); asking.len()];
-        if let (true, true, Ok(proposals)) = (from_model, self.model_chains, proposals.as_ref()) {
+        let few = self.running.len() + self.waiting.len() <= self.model_further_among;
+        if let (true, true, Ok(proposals)) = (from_model, self.model_chains && few, proposals.as_ref()) {
             // only from a token the head gave the chance asked for, where one is asked for
             let from = self.model_further_from;
             let likely = |s: &Sequence| from <= 0.0 || s.held_chance.is_some_and(|chance| chance >= from);
@@ -5077,7 +5083,8 @@ impl Engine {
                             false => scores,
                         };
                         // a request that asks for more than one token has the head go on
-                        let further = self.model_chains && after.iter().any(|&(i, _)| self.running[i].speculate > 1);
+                        let few = self.running.len() + self.waiting.len() <= self.model_further_among;
+                        let further = self.model_chains && few && after.iter().any(|&(i, _)| self.running[i].speculate > 1);
                         proposed_states.push(match further {
                             true => model.proposal_state(&view),
                             false => None,

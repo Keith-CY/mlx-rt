@@ -75,6 +75,14 @@ pub trait Proposer: Send + 'static {
     fn model_further_from(&self) -> f32 {
         0.0
     }
+
+    /// With [`Proposer::with_model`]: the most requests the batcher may hold for the model's
+    /// head to go on from its own token. With more, every request's step checks the head's one
+    /// token: a further token is a row more of a step that the other requests wait for too.
+    /// `usize::MAX`, the default: however many.
+    fn model_further_among(&self) -> usize {
+        usize::MAX
+    }
 }
 
 /// Proposals made by the model that is served, with a head of its own for it (a multi-token
@@ -106,17 +114,20 @@ pub struct ModelProposer {
     /// The chance the model's head must have given its own token for it to go on from it
     /// ([`Proposer::model_further_from`]): 0 by default, for going on wherever a request allows
     pub further_from: f32,
+    /// The most requests held at once for the model's head to go on
+    /// ([`Proposer::model_further_among`]): `usize::MAX` by default, for however many
+    pub further_among: usize,
 }
 
 impl ModelProposer {
     /// The model's proposals alone.
     pub fn new() -> ModelProposer {
-        ModelProposer { other: None, prefer: 2, floor: 0.0, further_from: 0.0 }
+        ModelProposer { other: None, prefer: 2, floor: 0.0, further_from: 0.0, further_among: usize::MAX }
     }
 
     /// The model's proposals, and `other`'s where it gives at least two tokens.
     pub fn with(other: impl Proposer) -> ModelProposer {
-        ModelProposer { other: Some(Box::new(other)), prefer: 2, floor: 0.0, further_from: 0.0 }
+        ModelProposer { other: Some(Box::new(other)), prefer: 2, floor: 0.0, further_from: 0.0, further_among: usize::MAX }
     }
 
     /// With this [floor](ModelProposer::floor) under the model's proposals.
@@ -129,6 +140,13 @@ impl ModelProposer {
     /// [chance](ModelProposer::further_from).
     pub fn with_further_from(mut self, chance: f32) -> ModelProposer {
         self.further_from = chance;
+        self
+    }
+
+    /// With the head going on only where the batcher holds at most
+    /// [this many requests](ModelProposer::further_among).
+    pub fn with_further_among(mut self, requests: usize) -> ModelProposer {
+        self.further_among = requests;
         self
     }
 }
@@ -167,6 +185,10 @@ impl Proposer for ModelProposer {
 
     fn model_further_from(&self) -> f32 {
         self.further_from
+    }
+
+    fn model_further_among(&self) -> usize {
+        self.further_among
     }
 }
 

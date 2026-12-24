@@ -524,8 +524,9 @@ pub(crate) struct DeltaDims {
     /// Whether the states after proposed tokens are computed apart from the step's own pass
     /// ([`GatedDelta::forward_spans`])
     pub(crate) kept_apart: bool,
-    /// Whether the convolution over the positions of a piece of a prompt is one kernel
-    /// ([`conv_span_parts`]) in place of a concatenation, MLX's convolution and the activation
+    /// Whether the convolution over the positions of a piece of a prompt, and of a step with
+    /// proposed tokens, is one kernel ([`conv_span_parts`]) in place of a concatenation, MLX's
+    /// convolution and the activation
     pub(crate) span_conv: bool,
 }
 
