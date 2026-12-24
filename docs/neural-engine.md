@@ -3,6 +3,9 @@
 How models of Core ML and of Core AI run beside MLX's work on a worker. The decisions and the
 measurements behind them are milestones 6 and 7 of [design.md](design.md).
 
+Preparing a model for the Neural Engine, shipping it as a directory of data, checking it before use
+and falling back to MLX: [the guide](guide-neural-engine-packages.md).
+
 ## Core ML and the Neural Engine
 
 `mlx_rt::coreml` loads a Core ML model (`.mlmodelc`, or a `.mlpackage` compiled on load) for the CPU, or
