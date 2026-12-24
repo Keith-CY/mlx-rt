@@ -817,6 +817,7 @@ fn main() -> Result<()> {
     config.embedding_in_files = args.iter().any(|arg| arg == "--embed-files");
     let snap = args.iter().any(|arg| arg == "--snap");
     let cold = args.iter().any(|arg| arg == "--cold");
+    let clear_chunks = args.iter().any(|arg| arg == "--clear-chunks");
     let again = number("--again", 0);
     // the experts left in files of this directory and read where they lie, at most `--experts-gb`
     // of them in use
@@ -1000,6 +1001,10 @@ fn main() -> Result<()> {
             probe::usage().footprint,
             last_chunk
         );
+        if clear_chunks {
+            // as the batcher does after a step that reads prompts
+            memory::clear_cache()?;
+        }
     }
     let prompt = start.elapsed().as_secs_f64();
     println!("prompt: {count} tokens in {prompt:.3} s, {:.0} tokens/s", count as f64 / prompt);
