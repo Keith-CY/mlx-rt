@@ -2915,6 +2915,122 @@ arguments, and writing files to memory and as `.npz`.
     now). All pass under milestone 4's rule, in both runs.
 
 
+**9e. What a checkpoint holds, told before it is loaded.**
+
+- Goals. An engine refuses a model that will not fit before it reads the first weight, not
+  halfway through loading it; and it says of a checkpoint its loader would not read what is
+  wrong with it, as an error it can match on. Both from `config.json` and the headers of the
+  `.safetensors` files alone: milliseconds for a checkpoint of 30 GB, on any thread, with
+  nothing computed. Only the library knows what each architecture does with its files, so
+  the answer is the library's, per `model_type`, with the options that change it.
+
+- The design chosen.
+  - **The headers** (`mlx-rt`). `safetensors_headers` gives, for one file or the files of a
+    directory in the order they are loaded, each array's name, element type, shape and place,
+    and the file it is in. It opens the files and reads the headers with the reader that
+    `StoredArrays` and `weights_fingerprint` use, so what it refuses is what loading refuses.
+    `Dtype::from_safetensors` is the element type a header names, for those that are read.
+    `Quantization::stored_fault` is the check a packed layer is loaded with (`Linear::load`),
+    on a header's element types and shapes instead of on arrays; the loader calls the same
+    function.
+  - **The estimate** (`mlx-rt-models`, `estimate`). `CheckpointFiles::open` is a checkpoint as
+    its configuration and headers describe it. An architecture's estimator sorts every array
+    into a part (`Part`: the model, a tower, the experts, a table of rows, a head that
+    proposes, a draft model, adapters) held one of three ways (`Held`): in memory once the
+    loader returns; in the files and read by parts when used, with the most that is then kept
+    in memory (the rows of a table's row cache, the experts in use under their limit); or
+    unread. `LoadEstimate` adds them up: `resident_bytes`, `in_files_bytes` and `kept_bytes`,
+    `unread_bytes`, and `held_bytes`, the most the weights hold.
+  - **By `model_type`.** The `Registry` has an estimator beside each loader
+    (`Registry::estimate`, `register_estimator`). The architectures with options of their own
+    have a function that takes them, beside the loader that does: `qwen4::estimate_with` with
+    `qwen4::Options` (the multi-token-prediction head read or not, the vision tower read or
+    not, the experts in memory or in files under a limit, the rows the table's cache keeps, a
+    draft model), `embedding_gemma2::estimate_with` with the towers to build,
+    `qwen3_asr::estimate_speech` for the decoder with its audio tower. A program that
+    registers a loader with options registers the estimator with the same options. What a
+    loader leaves in the files is said once, in a constant or a function that the loader and
+    the estimator both read: the paths left unread, where the table and the stacks of the
+    experts are, where a head is found, which layout of names a checkpoint is in.
+  - **The check.** The estimator's error is a `CheckError`: a `model_type` without a loader
+    (or with a loader and no estimator), files that are not read, an element type that is not
+    read, a quantized layer whose declared scheme is not read or whose arrays are not packed
+    that way, an embedding table or a number of layers that is not the configuration's,
+    arrays the loader has no use for, and what a loader refuses for its own reasons (adapters
+    for an architecture that takes none, a Qwen4 table that is not the configuration's).
+  - **No policy.** The library reports. Whether a model is loaded is the program's decision:
+    `examples/serve` says the estimate before it loads and, with `--fit-weights on`, stops
+    when the estimate is over its memory budget.
+
+- What is not counted. The estimate is of weights. The blocks of the KV cache and the states
+  of the sequences, the memory a step needs while it runs, and the buffers MLX keeps for
+  reuse (`memory::cache`) depend on the requests: they are what the `MemoryBudget` accounts
+  and bounds. Nor is the memory of the process that is no array: MLX and Metal themselves
+  (see the footprint below).
+
+- Promised. `resident_bytes` is within 0.5 % of what MLX holds for live arrays when the
+  loader has returned (`memory::active`), for the architectures of `mlx-rt-models` in every
+  mode of their loaders, or within 8 MiB for a model so small that its constants weigh more.
+  What a table or experts left in files keep in memory stays under `kept_bytes`.
+- Not promised. That a checkpoint the check accepts loads: an array missing inside a layer is
+  found by the loader. The footprint of the process. The draft model's bytes when it is
+  packed as it is read (`Options::draft_bits`): the estimate is of the draft as stored.
+
+- Tests. `crates/mlx-rt/tests/layout.rs`: the headers of a directory, the element types by
+  name, the checks of packed arrays. `crates/mlx-rt-models/tests/estimate.rs`: on the small
+  models of the repository, the estimate against the bytes of the arrays of the model built
+  from the same file (Qwen3.5 plain, tied and with adapters, Gemma 4 with and without its
+  tower, Qwen3-ASR with and without its audio tower, EmbeddingGemma 2 with each choice of
+  towers), equal to the byte but for the constants a Qwen3.5 layer computes when it is built,
+  which are counted apart; and every error of the check, on checkpoints written as headers
+  with no weights behind them. `tests/qwen4/estimate.rs`: the small Qwen4 in both layouts of
+  names, with and without its head, the row cache against what the table says its cache
+  holds when full, the experts in files under limits from none to all against the model
+  loaded that way and its pool's limit.
+
+- Done. As sketched. Measured on the checkpoints at hand (Apple M3 Ultra, 256 GB), each mode
+  in a process of its own (`cargo run --release -p mlx-rt-models --example inspect --
+  <checkpoint> --load`): the estimate's bytes in memory; the bytes of the buffers of the
+  model's arrays (`weight_bytes`); what MLX holds for live arrays after the load; and how
+  much the footprint of the process grew.
+
+  | checkpoint, mode | estimate, bytes | buffers | MLX active | estimate against active | footprint grew |
+  |---|---:|---:|---:|---:|---:|
+  | Qwen3.5-9B-4bit | 5,038,041,600 | 5,038,053,936 | 5,038,053,936 | -0.0002 % | 5,333,487,264 |
+  | EmbeddingGemma 2 (bf16), text alone | 542,005,296 | 542,005,296 | 542,006,832 | -0.0003 % | 545,866,136 |
+  | EmbeddingGemma 2, with the vision tower | 877,520,944 | 877,520,944 | 877,522,480 | -0.0002 % | 882,049,672 |
+  | EmbeddingGemma 2, with both towers | 1,488,743,984 | 1,488,752,176 | 1,489,609,044 | -0.058 % | 1,779,958,984 |
+  | Qwen4-35B-A3B-oQ3e-mtp, as `load` | 17,569,842,168 | 17,572,869,342 | 17,572,871,790 | -0.017 % | 17,881,117,128 |
+  | Qwen4, with the head | 18,055,099,000 | 18,058,213,726 | 18,058,216,342 | -0.017 % | 18,366,952,192 |
+  | Qwen4, text only | 16,676,699,672 | 16,679,009,470 | 16,679,011,918 | -0.014 % | 16,984,928,064 |
+  | Qwen4, text only, with the head | 17,161,956,504 | 17,164,353,854 | 17,164,356,470 | -0.014 % | 17,472,680,080 |
+  | Qwen4, experts in files, limit 4 GiB | 3,476,980,728 | 3,480,007,902 | 3,480,010,350 | -0.087 % | 3,799,239,296 |
+  | Qwen4, experts in files, text only, with the head | 3,069,095,064 | 3,071,492,414 | 3,071,495,030 | -0.078 % | 3,373,861,192 |
+
+  - **The estimate is under what MLX holds by the constants the models compute when they are
+    built**, which are in no file: 12 KB for Qwen3.5-9B, 0.9 MB for EmbeddingGemma 2's audio
+    tower, 2.3 to 3.1 MB for Qwen4, which is 0.017 % of the model in memory at the most and
+    0.087 % of what is left of it with the experts in files. The stored arrays themselves
+    take what the files have for them: the text encoder alone, which computes nothing, is
+    exact in its buffers.
+  - **Left in the files.** Qwen4's n-gram table, 12,800,286,722 bytes, in every mode; its row
+    cache is estimated at 192,937,984 bytes kept at most, which is what the table says its
+    cache holds when full (184 MiB). With the experts in files, their stacks as well,
+    14,092,861,440 bytes, of which the limit's 4 GiB are kept: after a prompt of 2,048 tokens
+    and 64 steps the pool had 4,293,918,720 bytes of experts in use, and MLX 6.99 GB active
+    with the cache of that sequence, under the 7.96 GB of `held_bytes`. The files the loader
+    writes for the experts are 14,093,516,800 bytes: an expert padded to whole pages adds
+    0.005 %.
+  - **The footprint of the process grows by more than the weights, by a constant.** 0.29 to
+    0.32 GB over what MLX holds in eight of the ten runs, whatever the size of the model (5 %
+    of Qwen3.5-9B, 1.7 % of Qwen4, 9 % of Qwen4 with its experts in files), and 4 MB in the
+    two runs whose loader computes nothing (the text encoder alone and with its vision
+    tower). It is not weights and does not grow with them: it is there once a process has
+    computed something with MLX, and a program that compares the estimate with the memory
+    of the machine leaves room for it once, beside the room for what the requests need.
+  - **Not at hand.** No Gemma 4 or Qwen3-ASR checkpoint with its weights, and no draft model
+    for Qwen4: those are compared on the small models of the tests only.
+
 ### 10. Shipping form
 
 - Goals. An engine built on this library is installed without a Metal toolchain, as one

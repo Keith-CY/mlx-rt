@@ -14,9 +14,9 @@
 //! places ([`Held`]).
 //!
 //! - **In memory** once the model is loaded: the arrays the loader takes and evaluates. The
-//!   loaders keep a stored array as it is stored (a quantized layer stays packed), so the bytes
-//!   in the files are the bytes in memory; see [`LoadEstimate::resident_bytes`] for how close
-//!   that is to what MLX then reports.
+//!   loaders keep a stored array as it is stored (a quantized layer stays packed) and make no
+//!   unpacked or converted copy of it, so the bytes in the files are the bytes in memory; see
+//!   [`LoadEstimate::resident_bytes`] for how close that is to what MLX then reports.
 //! - **In the files**, read by parts when they are used: a table read by row, experts read where
 //!   they lie. Of those, at most [`Held::Files::kept`] bytes are held at a time.
 //! - **Unread**: what the loader leaves alone, such as a tower it was asked not to build.
@@ -26,9 +26,11 @@
 //! Everything that is not weights. The blocks of the KV cache and the states of the sequences,
 //! the memory a step needs while it runs, and the buffers MLX keeps for reuse after a
 //! computation ([`mlx_rt::memory::cache`]) depend on the requests, not on the checkpoint: they
-//! are what a [`MemoryBudget`](mlx_rt::serve::MemoryBudget) accounts and bounds. A program that
-//! asks whether a model fits compares [`LoadEstimate::held_bytes`] with the memory it has and
-//! leaves room for those; this module reports and does not decide.
+//! are what a [`MemoryBudget`](mlx_rt::serve::MemoryBudget) accounts and bounds. Nor what a
+//! process holds that is no array: once it has computed something with MLX its footprint is
+//! about 0.3 GB over its arrays, whatever the model. A program that asks whether a model fits
+//! compares [`LoadEstimate::held_bytes`] with the memory it has and leaves room for those;
+//! this module reports and does not decide.
 //!
 //! # The check
 //!
@@ -487,9 +489,11 @@ impl LoadEstimate {
     /// loaded: the parts held in [`Held::Memory`], at the bytes they have in the files.
     ///
     /// The loaders keep a stored array as it is stored, so this is what the model's arrays
-    /// take, to the byte; MLX gives every array a buffer of whole pages, which on the published
-    /// checkpoints measured adds under 0.2 % ([`BatchModel::weight_bytes`](mlx_rt::serve::BatchModel::weight_bytes)
-    /// counts the buffers).
+    /// take but for the constants a model computes when it is built, which are in no file. On
+    /// the published checkpoints measured it is within 0.1 % of what MLX then holds for live
+    /// arrays ([`mlx_rt::memory::active`]) and of the buffers
+    /// [`BatchModel::weight_bytes`](mlx_rt::serve::BatchModel::weight_bytes) counts, in every
+    /// mode of the loaders; the target is 0.5 % (`docs/design.md`, 9e, has the table).
     pub fn resident_bytes(&self) -> u64 {
         self.parts.iter().filter(|part| part.held == Held::Memory).map(|part| part.bytes).sum()
     }

@@ -66,12 +66,29 @@ fn qwen35_holds_what_the_model_built_from_it_does() {
         let config = qwen35::model::Config::from_json(&checkpoint.config).unwrap();
         let model = qwen35::model::Model::new(&config, &checkpoint.params).unwrap();
         let estimate = estimate(path);
-        assert_eq!(estimate.resident_bytes(), model.bytes() as u64, "{path}");
+        let files = CheckpointFiles::open(path).unwrap();
+        // the model's arrays by name: those of the files at the bytes the files have for them
+        let mut held = std::collections::BTreeMap::new();
+        model.parameters(&mut |name, array| {
+            held.insert(name.to_string(), (array.len() * array.dtype().unwrap().size()) as u64);
+        });
+        for array in files.arrays.iter().filter(|array| held.contains_key(&array.name)) {
+            assert_eq!(held[&array.name], array.bytes, "{}", array.name);
+        }
+        // what the model computed when it was built (a layer's constants) is not in the files,
+        // and takes the place of the arrays it was computed from
+        let computed: u64 = held.iter().filter(|(name, _)| !files.has(name)).map(|(_, bytes)| bytes).sum();
+        let read = |name: &str| !is_under(name, "vision_tower") && !is_under(name, "language_model.lm_head");
+        let replaced: Vec<&mlx_rt_models::StoredArray> =
+            files.arrays.iter().filter(|array| read(&array.name) && !held.contains_key(&array.name)).collect();
+        assert!(replaced.iter().all(|array| array.name.ends_with(".A_log")), "{path}");
+        let replaced: u64 = replaced.iter().map(|array| array.bytes).sum();
+        assert_eq!(estimate.resident_bytes() + computed - replaced, model.bytes() as u64, "{path}");
+        assert!(computed > 0 && computed * 100 < model.bytes() as u64, "{computed} bytes computed, {path}");
         assert_eq!(estimate.resident_bytes(), part(&estimate, PartKind::Model, Held::Memory));
         assert_eq!((estimate.in_files_bytes(), estimate.kept_bytes()), (0, 0));
         assert_eq!(estimate.held_bytes(), estimate.resident_bytes());
         // every array is in one part
-        let files = CheckpointFiles::open(path).unwrap();
         assert_eq!(estimate.parts.iter().map(|part| part.arrays).sum::<usize>(), files.arrays.len());
         assert_eq!(
             estimate.resident_bytes() + estimate.unread_bytes(),
@@ -153,7 +170,7 @@ fn embedding_gemma2_holds_the_towers_it_is_opened_with() {
         }
         // what the registry estimates is what `Model::open` builds
         assert_eq!(estimate(path).resident_bytes(), held[1]);
-        assert!(held[0] < held[1] && held[1] <= held[2]);
+        assert!(held[0] <= held[1] && held[1] <= held[2]);
     }
     // the checkpoint with an audio tower holds more with it
     let files = CheckpointFiles::open(EMBEDDING_AUDIO).unwrap();

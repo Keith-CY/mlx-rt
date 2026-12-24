@@ -23,6 +23,14 @@ fn part(estimate: &LoadEstimate, kind: PartKind, held: Held) -> u64 {
 
 const IN_FILES: Held = Held::Files { kept: 0 };
 
+/// That the estimate's bytes in memory are those of the model's arrays, but for what the model
+/// computed when it was built: a layer's constants, under a thousandth of the small model.
+#[track_caller]
+fn close(estimate: &LoadEstimate, model: &Model) {
+    let (estimated, held) = (estimate.resident_bytes(), model.bytes() as u64);
+    assert!(estimated <= held && (held - estimated) * 1000 <= held, "estimated {estimated}, held {held}");
+}
+
 #[test]
 fn the_model_in_memory_and_the_table_in_the_files() {
     for (names, dtype) in [(Names::Vlm { separate: true }, Dtype::Float32), (Names::Lm, Dtype::Bfloat16)] {
@@ -30,7 +38,7 @@ fn the_model_in_memory_and_the_table_in_the_files() {
         let files = CheckpointFiles::open(&dir).unwrap();
         let model = common::load(&dir).unwrap();
         let default = estimate(&files, &Options::default());
-        assert_eq!(default.resident_bytes(), model.bytes() as u64, "{names:?}");
+        close(&default, &model);
         assert_eq!(default.resident_bytes(), part(&default, PartKind::Model, Held::Memory));
         // the registry's is the same
         assert_eq!(Registry::builtin().estimate(&dir, &LoadOptions::default()).unwrap(), default);
@@ -60,7 +68,7 @@ fn the_model_in_memory_and_the_table_in_the_files() {
             files.under("vision_tower").map(|a| a.bytes).sum::<u64>()
         );
         let with_head = estimate(&files, &Options::new().mtp(true));
-        assert_eq!(with_head.resident_bytes(), common::load_with_head(&dir).unwrap().bytes() as u64);
+        close(&with_head, &common::load_with_head(&dir).unwrap());
         assert_eq!(part(&with_head, PartKind::ProposalHead, Held::Memory), head);
         assert_eq!(with_head.resident_bytes(), default.resident_bytes() + head);
         assert_eq!(estimate(&files, &Options::new().text_only(true)), default);
@@ -86,7 +94,7 @@ fn the_experts_left_in_files_are_kept_under_their_limit() {
         model.eval().unwrap();
 
         let estimate = estimate(&files, &Options::new().experts(Some(experts)));
-        assert_eq!(estimate.resident_bytes(), model.bytes() as u64, "limit {limit}");
+        close(&estimate, &model);
         assert_eq!(estimate.resident_bytes(), in_memory.resident_bytes() - stacks);
         let part = estimate.part(PartKind::Experts, IN_FILES).expect("the experts' part");
         assert_eq!(part.bytes, stacks);
