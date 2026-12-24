@@ -680,6 +680,66 @@ fn a_floor_ends_the_models_proposal() {
     }
 }
 
+/// With [`ModelProposer::further_from`] the head goes on only from a token it gave that chance:
+/// of tokens at 0.7 each, it goes on from a chance of 0.6 and proposes its one token from 0.8.
+/// The request's tokens are the same either way.
+#[test]
+fn a_head_goes_on_only_from_a_likely_token() {
+    let tokens = prompt(13, 2);
+    for (from, goes_on) in [(0.0f32, true), (0.6, true), (0.8, false)] {
+        let rig = rig(Head::Unsure, always(ModelProposer::new().with_further_from(from)));
+        assert_eq!(rig.run(&tokens, 81, 4), expected(&tokens, 81), "going on from {from}");
+        let stats = rig.settled();
+        assert_eq!(stats.accepted, stats.proposed, "going on from {from}: {stats:?}");
+        match goes_on {
+            // one and four proposed a step, but for the request's last steps
+            true => assert!(stats.proposed + 4 >= 4 * stats.verified, "going on from {from}: {stats:?}"),
+            // the head's one token at every step
+            false => {
+                assert!(stats.proposed > 30 && stats.proposed == stats.verified, "going on from {from}: {stats:?}")
+            }
+        }
+        assert_eq!(rig.seen.further.load(Ordering::SeqCst) > 0, goes_on, "going on from {from}");
+    }
+    // a head that is sure goes on from any chance asked for
+    let rig = rig(Head::Further, always(ModelProposer::new().with_further_from(0.9)));
+    assert_eq!(rig.run(&tokens, 81, 4), expected(&tokens, 81));
+    let stats = rig.settled();
+    assert!(stats.accepted == stats.proposed && stats.proposed + 4 >= 4 * stats.verified, "{stats:?}");
+}
+
+/// With [`ModelProposer::further_among`] the head goes on while the batcher holds no more
+/// requests than that: one request alone is given four tokens a step, and requests held together
+/// get their own tokens whether the head went on for them or not.
+#[test]
+fn a_head_goes_on_among_few_requests() {
+    let rig = rig(Head::Further, always(ModelProposer::new().with_further_among(1)));
+    let tokens = prompt(13, 2);
+    assert_eq!(rig.run(&tokens, 81, 4), expected(&tokens, 81));
+    let alone = rig.settled();
+    assert!(alone.accepted == alone.proposed && alone.proposed + 4 >= 4 * alone.verified, "{alone:?}");
+    let calls = rig.seen.further.load(Ordering::SeqCst);
+    assert!(calls >= 14);
+    let asked = [(prompt(12, 3), 60u32), (prompt(14, 4), 60), (prompt(9, 5), 60)];
+    let streams: Vec<_> = asked
+        .iter()
+        .map(|(tokens, count)| {
+            let mut request = Request::new(tokens.clone(), *count);
+            request.speculate = 4;
+            rig.handle.submit(request).unwrap()
+        })
+        .collect();
+    for (stream, (tokens, count)) in streams.into_iter().zip(&asked) {
+        let got: Vec<u32> = stream.map(|t| t.unwrap()).collect();
+        assert_eq!(got, expected(tokens, *count as usize));
+    }
+    let stats = rig.settled();
+    assert_eq!((stats.running, stats.waiting, stats.held), (0, 0, 0), "{stats:?}");
+    // together the head's one token a step, but for the steps one of them was alone at
+    let together = rig.seen.further.load(Ordering::SeqCst) - calls;
+    assert!(together < 40, "the head went on {together} times for three requests held together");
+}
+
 /// Under a hook, and with penalties, a request is given the head's one token: the head does not
 /// go on from it.
 #[test]

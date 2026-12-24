@@ -173,6 +173,39 @@ connections, as in the others: the scores after 4 tokens read at once following 
 differ by 0.41 on average, and served with the head 17 of 24 answers of 64 tokens differ
 somewhere from those before.
 
+### A step with proposed tokens
+
+A step that checks proposed tokens reads two or three positions of a sequence. The gated delta
+layers' convolution over them took the one kernel of a piece of a prompt only from as many
+positions as it keeps inputs (3): a step of two positions, the default with the head, went
+through a concatenation, MLX's convolution, the activation and their copies, and its kernels
+waited for one another 885 times where those of a step of three positions do 764 times. It takes
+the one kernel now, which gives the same bits at any length (`tests/qwen35/conv_step.rs`).
+
+Apple M3 Ultra 256 GB, the `qwen4` example after a prompt of 1,024 tokens, 240 steps, median
+step, twice each:
+
+| Positions in a step | 1 | 2 | 3 | 4 |
+|---|---|---|---|---|
+| Before | 10.41 ms | 12.45 ms | 13.86 ms | 15.30 ms |
+| After | 10.38 ms | 11.98 ms | 13.84 ms | 15.32 ms |
+| Before, with the head | 11.29 ms | 13.49 ms | 14.97 ms | 16.63 ms |
+| After, with the head | 11.31 ms | 13.05 ms | 14.92 ms | 16.62 ms |
+
+Served on 48 chat prompts at temperature 0, up to 256 tokens each, after two that are not
+counted, decode time from the first token to the last: 132.3 and 131.8 tokens/s from 127.8 and
+128.1 with the head's one token (a step in 13.56 ms from 14.00), 94.1 from 94.7 without the
+head, a step of one position, which is the same within what two runs differ by. The 48 answers
+are the same text before and after, with the head and without, and so are the steps and the
+proposed tokens that held (2,129 of 2,540). Peak memory is the same (28.2 GB of MLX's). With the
+experts in files (`--experts-dir`), with the head: a step of 1, 2 and 3 positions in 23.6, 30.7 and 35.2 ms from 23.6, 31.2 and 35.3.
+
+What is left of a step of several positions is work, not waiting: a step of 3 has no more
+kernels in a row than a step of 1, and each position more costs about 1.7 ms of products. MLX's
+packed product of 2 or 3 rows reads the matrix once for all of them; a thread per row, as its
+product of one row does it, is slower here (with the head 14.1, 17.5 and 20.5 ms for 2, 3 and 4
+positions against 13.1, 14.9 and 16.6).
+
 ### A decoding step sent as it is built
 
 MLX runs the kernels of a command buffer side by side until one reads what another of them
@@ -477,8 +510,8 @@ section 4's token-id prompts.
 
 | Server options | Who proposes | Tokens a step |
 |---|---|---|
-| none | the head, where the checkpoint has one | 1 |
-| `--num-draft-tokens <n>` | the head, going on from its own token to the ones after; `--mtp-floor` (none) ends them at a chance | up to n |
+| none | the head, where the checkpoint has one, going on from a token it gave 0.7 or more while one request is served | up to 2 |
+| `--num-draft-tokens <n>` | the head, going on from its own token to the ones after: `--mtp-further-from` (0.7), `--mtp-further-among` (1); `--mtp-floor` (none) ends them at a chance | up to n |
 | `--mtp off` | nobody (answers held to a format still get the format's own tokens, below) | |
 | `--draft-model <dir>` | the head and the draft model: `--draft-floor 0.15`, `--draft-bits 8`, `--draft-rest 0.7` | up to 7 |
 | `--draft-model <dir> --drafter dflash2` | the draft model alone, no rest; the head is not loaded | up to 7 |
@@ -550,7 +583,7 @@ once" is 12 of the prompts four at a time, all tokens over the wall time, both s
 | `--num-draft-tokens` | Tokens a step | A step | Tokens/s | Steps that took at least 1 / 2 / 3 / 4 | The head going on, a step | Four at once, tokens/s |
 |---|---|---|---|---|---|---|
 | `--mtp off` | 0.99 | 15.7 ms | 62.7 | | | 102, 102 |
-| 1 (the default) | 1.75 | 19.4 ms | 90.2 | 82 % | | 126, 131 |
+| 1 (the default then) | 1.75 | 19.4 ms | 90.2 | 82 % | | 126, 131 |
 | 2 | 2.18 | 23.4 ms | 93.2 | 82 / 47 % | 1.30 ms | 126, 119 |
 | 3 | 2.29 | 26.4 ms | 87.0 | 82 / 45 / 15 % | 2.34 ms | 121, 112 |
 | 4 | 2.33 | 29.8 ms | 78.2 | 82 / 46 / 15 / 3 % | 3.37 ms | 108, 107 |
@@ -573,10 +606,62 @@ step of one (section 6).
 
 What the numbers decided:
 
-- **One token stays the default.** Two give one request 3 % more and four requests at once
+- **One token was the default.** Two give one request 3 % more and four requests at once
   nothing or less; three and four are slower than one for both.
 - **No floor by default.** The head's own chance tells which tokens to leave out, but the tokens
   left out are paid for by then in the head's pass, and no floor measured beat none at 2.
+
+### Going on from a likely token, for one request
+
+A floor is read after the head's pass for a token. What can be known before it is the chance
+the head gave the token it goes on from, which the step computed anyway, and that chance says
+well whether the token holds: on 50 chat prompts with four tokens proposed at every step (1,921
+steps), a first token given 0.9 or more held 98.5 % of the time and one given 0.5 to 0.6 held
+52 %; both of two tokens held 91 % of the time where the product of their chances was 0.9 or
+more, 45 % around 0.5. A second token after a first that does not hold is a pass of the head
+and a row of the step for nothing.
+
+So the head goes on only from a token it gave at least `--mtp-further-from` (0.7 with the head
+alone; `ModelProposer::further_from`), and only while the server holds at most
+`--mtp-further-among` requests (1; `ModelProposer::further_among`): with several requests a row
+more is time the others wait for too. Elsewhere a step checks the head's one token, as with
+`--num-draft-tokens 1`.
+
+Apple M3 Ultra 256 GB, the 48 chat prompts of section 4's last table, one start of the server
+per row:
+
+| `--num-draft-tokens`, `--mtp-further-from` | Tokens a step | A step | Tokens/s | Steps that took at least 1 / 2 |
+|---|---|---|---|---|
+| 1 | 1.79 | 13.6 ms | 131.6 | 84 % |
+| 2, from any chance | 2.25 | 16.6 ms | 135.2 | 84 / 47 % |
+| 2, from 0.5 | 2.22 | 16.3 ms | 136.4 | 84 / 44 % |
+| 2, from 0.7 (the default now) | 2.17 | 15.7 ms | 137.7, 138.0 | 84 / 39 % |
+| 2, from 0.85 | 2.12 | 15.4 ms | 137.3 | 84 / 34 % |
+| 3, from 0.7 | 2.32 | 18.4 ms | 125.7 | 85 / 39 / 15 % |
+
+A chat benchmark of 100 requests, one at a time and four at once (the mean of the requests'
+decode rates, and all output tokens over the wall time):
+
+| | One at a time | Four at once |
+|---|---|---|
+| Before: 1 token, the step of two positions as it was | 125.2 tokens/s | 100.3 tokens/s in all |
+| 1 token | 129.4 | 101.8 |
+| 2, from any chance, among any number | 133.0 | |
+| 2, from 0.7, among any number | 135.4 | 88.6 |
+| 2, from 0.7, for one request (the default now) | 135.4 | 100.3 |
+
+What the numbers decided:
+
+- **Two tokens are the default with the head alone, from a chance of 0.7 and for one request.**
+  One request gets 5 % more than with one token; four at once get what they got. A third token
+  does not pay from any chance measured.
+- Beside a prompt lookup or a draft model the head goes on as before unless the options are
+  given: those were not measured again.
+
+The answers with two tokens differ from those with one where a step of three positions rounds
+otherwise than a step of two: 15 of the 48 from any chance, 16 from 0.7, as the answers with one
+token differ from those without the head on 35 of the 48 (section 6). No proposed token is
+given out that the model did not pick.
 
 ### Answers held to a format
 

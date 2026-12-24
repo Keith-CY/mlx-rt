@@ -15,6 +15,7 @@
 //!              [--prompt-lookup on] [--num-draft-tokens 10] [--prompt-lookup-max 3]
 //!              [--prompt-lookup-min 3] [--draft-step-tokens 32]
 //!              [--speculation adaptive|always] [--mtp on|off] [--mtp-floor 0]
+//!              [--mtp-further-from 0.7] [--mtp-further-among 1]
 //!              [--format-proposals on|off]
 //!              [--draft-model <directory>] [--drafter mtp|dflash2|both] [--draft-floor 0.15]
 //!              [--draft-rest 0.7] [--draft-bits 8|4|0]
@@ -117,13 +118,17 @@
 //! head is loaded with the model, about 0.5 GB more for Qwen4-35B-A3B, and proposes one token
 //! for every step of a request ([`ModelProposer`]): a step whose proposal holds gives two
 //! tokens. With `--prompt-lookup on` as well, a request reads the lookup's tokens where it finds
-//! at least two, and the head's otherwise. `--num-draft-tokens` is 1 by default with the head
-//! alone. With more, the head goes on from its own token to the one after, and so on up to that
+//! at least two, and the head's otherwise. `--num-draft-tokens` is 2 by default with the head
+//! alone. Above 1, the head goes on from its own token to the one after, and so on up to that
 //! many, in one evaluation of the head between two steps: every further token holds less often
-//! than the one before it, and is a row of the next step whether it holds or not. `--mtp-floor
-//! <0..1>` (0, for none) ends the head's tokens where its own chance that they all hold falls
-//! below it. `--mtp off` leaves the head in the files; a checkpoint without one, and a model of
-//! another architecture, is served as with `off`.
+//! than the one before it, and is a row of the next step whether it holds or not. So the head
+//! goes on only from a token it gave a chance of at least `--mtp-further-from <0..1>` (0.7; 0
+//! for any), and only while the server holds at most `--mtp-further-among <n>` requests (1; 0
+//! for however many): otherwise a step checks the head's one token, as with
+//! `--num-draft-tokens 1`. Beside a prompt lookup or a draft model both are 0 unless given.
+//! `--mtp-floor <0..1>` (0, for none) ends the head's tokens where its own chance that they all
+//! hold falls below it. `--mtp off` leaves the head in the files; a checkpoint without one, and
+//! a model of another architecture, is served as with `off`.
 //!
 //! `--draft-model <directory>` (Qwen4) is a DFlash2 draft model made for the checkpoint: a small
 //! model of its own files (about 0.8 GB for Qwen4-35B-A3B's) that guesses the next tokens of a
@@ -335,6 +340,13 @@ struct Options {
     mtp_given: bool,
     /// The chance its tokens all hold below which the head's proposal ends; 0 for no floor
     mtp_floor: f32,
+    /// The chance of its own token from which the head goes on to the one after, 0 for any
+    /// chance; where it is not given, 0.7 with the head alone and 0 beside a prompt lookup or a
+    /// draft model
+    mtp_further_from: Option<f32>,
+    /// The most requests held at once for the head to go on, 0 for however many; where it is
+    /// not given, 1 with the head alone and 0 beside a prompt lookup or a draft model
+    mtp_further_among: Option<usize>,
     /// Whether tokens are proposed to the requests held to a `response_format`
     format_proposals: bool,
     /// The directory of a DFlash2 draft model, where one proposes
@@ -411,6 +423,8 @@ fn options() -> Result<Options, Failure> {
         mtp: true,
         mtp_given: false,
         mtp_floor: 0.0,
+        mtp_further_from: None,
+        mtp_further_among: None,
         format_proposals: true,
         draft_model: None,
         draft_floor: 0.15,
@@ -596,6 +610,14 @@ fn options() -> Result<Options, Failure> {
                     return Err("--mtp-floor is between 0 and 1".into());
                 }
             }
+            "--mtp-further-from" => {
+                let chance: f32 = value()?.parse()?;
+                if !(0.0..=1.0).contains(&chance) {
+                    return Err("--mtp-further-from is between 0 and 1".into());
+                }
+                parsed.mtp_further_from = Some(chance);
+            }
+            "--mtp-further-among" => parsed.mtp_further_among = Some(value()?.parse()?),
             "--format-proposals" => match value()?.as_str() {
                 "on" => parsed.format_proposals = true,
                 "off" => parsed.format_proposals = false,
@@ -653,7 +675,7 @@ fn options() -> Result<Options, Failure> {
     } else if parsed.draft_model.is_some() {
         parsed.num_draft_tokens = draft_tokens.unwrap_or(7).min(MAX_DRAFT_TOKENS);
     } else if parsed.mtp {
-        parsed.num_draft_tokens = draft_tokens.unwrap_or(1).min(MAX_DRAFT_TOKENS);
+        parsed.num_draft_tokens = draft_tokens.unwrap_or(2).min(MAX_DRAFT_TOKENS);
     }
     parsed.kv_quantization = kv_bits.map(|bits| Quantization::Affine { group_size: kv_group_size, bits });
     parsed.key_quantization = key_bits.map(|bits| Quantization::Affine { group_size: kv_group_size, bits });
@@ -779,9 +801,19 @@ fn run() -> Result<(), Failure> {
         (false, true) => eprintln!("mlx-rt-serve: --mtp on, and the checkpoint has no multi-token-prediction head"),
         (false, false) => {}
     }
+    // the head alone goes on where that was measured to pay: from a likely token, for one request
+    let alone = options.prompt_lookup.is_none() && !drafts;
+    let further_from = options.mtp_further_from.unwrap_or(if alone { 0.7 } else { 0.0 });
+    let further_among = match options.mtp_further_among.unwrap_or(usize::from(alone)) {
+        0 => usize::MAX,
+        requests => requests,
+    };
+    let with_model = |proposer: ModelProposer| {
+        proposer.with_floor(options.mtp_floor).with_further_from(further_from).with_further_among(further_among)
+    };
     let proposer: Option<Box<dyn Proposer>> = match (options.prompt_lookup.clone(), proposes || drafts) {
-        (Some(lookup), true) => Some(Box::new(ModelProposer::with(lookup).with_floor(options.mtp_floor))),
-        (None, true) => Some(Box::new(ModelProposer::new().with_floor(options.mtp_floor))),
+        (Some(lookup), true) => Some(Box::new(with_model(ModelProposer::with(lookup)))),
+        (None, true) => Some(Box::new(with_model(ModelProposer::new()))),
         (Some(lookup), false) => Some(Box::new(lookup)),
         (None, false) => None,
     };
