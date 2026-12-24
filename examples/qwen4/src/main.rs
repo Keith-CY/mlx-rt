@@ -591,7 +591,140 @@ fn added(names: &[&'static str], up_to: &mut [Vec<f64>], title: &str) {
     parts.print(&format!("{title}, by what each part adds to one evaluation"), 1, before);
 }
 
+/// Probe: the process's memory as the system counts it (`proc_pid_rusage`, `RUSAGE_INFO_V4`).
+mod probe {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::OnceLock;
+
+    extern "C" {
+        fn proc_pid_rusage(pid: i32, flavor: i32, buffer: *mut u64) -> i32;
+        fn getpid() -> i32;
+    }
+
+    #[derive(Clone, Copy, Default)]
+    pub struct Usage {
+        pub footprint: u64,
+        pub resident: u64,
+        pub wired: u64,
+        pub lifetime_max: u64,
+        pub pageins: u64,
+        pub disk_read: u64,
+    }
+
+    pub fn usage() -> Usage {
+        // 16 bytes of uuid, then 35 counters
+        let mut raw = [0u64; 2 + 35 + 4];
+        unsafe { proc_pid_rusage(getpid(), 4, raw.as_mut_ptr()) };
+        let at = |index: usize| raw[2 + index];
+        Usage {
+            footprint: at(7),
+            resident: at(6),
+            wired: at(5),
+            lifetime_max: at(28),
+            pageins: at(4),
+            disk_read: at(16),
+        }
+    }
+
+    static MAX: AtomicU64 = AtomicU64::new(0);
+    static STARTED: OnceLock<std::time::Instant> = OnceLock::new();
+
+    /// Starts the thread that samples the footprint every millisecond.
+    pub fn start() {
+        STARTED.get_or_init(|| {
+            std::thread::spawn(|| loop {
+                MAX.fetch_max(usage().footprint, Ordering::Relaxed);
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            });
+            std::time::Instant::now()
+        });
+    }
+
+    /// The highest footprint sampled since the last call, and now.
+    pub fn take_max() -> u64 {
+        let now = usage().footprint;
+        MAX.swap(now, Ordering::Relaxed).max(now)
+    }
+
+    thread_local! {
+        static LAST: std::cell::Cell<Usage> = const { std::cell::Cell::new(Usage { footprint: 0, resident: 0, wired: 0, lifetime_max: 0, pageins: 0, disk_read: 0 }) };
+    }
+
+    /// A line of the counters at the end of a phase.
+    pub fn phase(name: &str) {
+        let _ = mlx_rt::synchronize();
+        let max = take_max();
+        let now = usage();
+        let last = LAST.with(|last| last.replace(now));
+        let gb = |bytes: u64| bytes as f64 / 1e9;
+        let mlx = |get: fn() -> mlx_rt::Result<usize>| get().unwrap_or(0) as f64 / 1e9;
+        println!(
+            "PHASE {name}: t={:.3} footprint={:.3} phase_max={:.3} lifetime_max={:.3} resident={:.3} wired={:.3} \
+             mlx_active={:.3} mlx_cache={:.3} mlx_peak={:.3} pageins+={} disk_read+={:.3}",
+            STARTED.get().map_or(0.0, |at| at.elapsed().as_secs_f64()),
+            gb(now.footprint),
+            gb(max),
+            gb(now.lifetime_max),
+            gb(now.resident),
+            gb(now.wired),
+            mlx(mlx_rt::memory::active),
+            mlx(mlx_rt::memory::cache),
+            mlx(mlx_rt::memory::peak),
+            now.pageins - last.pageins,
+            gb(now.disk_read - last.disk_read),
+        );
+    }
+
+    /// `footprint` and `vmmap --summary` of this process, printed.
+    pub fn snap(name: &str) {
+        let pid = unsafe { getpid() }.to_string();
+        for (tool, args) in [("/usr/bin/footprint", vec![pid.as_str()]), ("/usr/bin/vmmap", vec!["--summary", pid.as_str()])] {
+            match std::process::Command::new(tool).args(&args).output() {
+                Ok(out) => println!("SNAP {name} {tool}:\n{}\nSNAP-END", String::from_utf8_lossy(&out.stdout)),
+                Err(error) => println!("SNAP {name} {tool}: {error}"),
+            }
+        }
+    }
+
+    pub fn fnv(bytes: impl Iterator<Item = u8>) -> u64 {
+        bytes.fold(0xcbf29ce484222325u64, |hash, byte| (hash ^ byte as u64).wrapping_mul(0x100000001b3))
+    }
+}
+
+/// Probe, `--cold`: every expert in use is let go, the system is asked to give up the files'
+/// pages (`msync(MS_INVALIDATE)`), and how many experts it kept is printed.
+fn make_cold(pool: &mlx_rt::MappedPool, dir: &std::path::Path, layers: usize) -> Result<()> {
+    let files: Vec<PathBuf> = (0..layers).map(|layer| dir.join(format!("layer-{layer}.rows"))).collect();
+    let limit = pool.limit();
+    let extra = pool.open(&files[0])?;
+    pool.set_limit(0);
+    extra.row(0)?;
+    pool.set_limit(limit);
+    mlx_rt::synchronize()?;
+    memory::clear_cache()?;
+    let count = |files: &[PathBuf]| -> Result<(usize, usize)> {
+        let other = mlx_rt::MappedPool::new(u64::MAX);
+        let (mut cached, mut total) = (0, 0);
+        for file in files {
+            let rows = other.open(file)?;
+            let all: Vec<u32> = (0..rows.rows() as u32).collect();
+            cached += rows.cached(&all)?;
+            total += all.len();
+        }
+        Ok((cached, total))
+    };
+    let before = count(&files)?;
+    for file in &files {
+        let whole = Whole::of(file);
+        unsafe { msync(whole.0, whole.1, 2) };
+    }
+    let after = count(&files)?;
+    println!("COLD: of {} experts {} were in the file cache, {} after the files were given up", before.1, before.0, after.0);
+    Ok(())
+}
+
 fn main() -> Result<()> {
+    probe::start();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let value = |name: &str| args.iter().position(|arg| arg == name).and_then(|at| args.get(at + 1)).cloned();
     let number =
@@ -681,6 +814,9 @@ fn main() -> Result<()> {
     if let (Some(dir), Some(layers)) = (value("--experts-dir"), value("--experts-read-bench")) {
         return read_bench(&PathBuf::from(dir), layers.parse().expect("a number of layers"));
     }
+    config.embedding_in_files = args.iter().any(|arg| arg == "--embed-files");
+    let snap = args.iter().any(|arg| arg == "--snap");
+    let cold = args.iter().any(|arg| arg == "--cold");
     let again = number("--again", 0);
     // the experts left in files of this directory and read where they lie, at most `--experts-gb`
     // of them in use
@@ -699,8 +835,27 @@ fn main() -> Result<()> {
         println!("the table's rows written to {file} in {:.1} s", at.elapsed().as_secs_f64());
         return Ok(());
     }
+    probe::phase("built");
     params.finish()?;
     model.eval()?;
+    probe::phase("loaded");
+    if snap {
+        probe::snap("loaded");
+    }
+    if let Some(after) = value("--after-load") {
+        for what in after.split(',') {
+            match what {
+                "clear" => memory::clear_cache()?,
+                "cache0" => drop(memory::set_cache_limit(0)?),
+                "sleep" => std::thread::sleep(std::time::Duration::from_secs(2)),
+                other => panic!("--after-load {other}"),
+            }
+            probe::phase(&format!("after-load:{what}"));
+        }
+        if snap {
+            probe::snap("after-load");
+        }
+    }
     let drafting = match value("--draft") {
         Some(draft) => {
             let bits = value("--draft-bits").map(|bits| bits.parse().expect("a number of bits"));
@@ -772,8 +927,15 @@ fn main() -> Result<()> {
             logits = first.read(&model, &[token], true, Timing::Whole)?;
         }
     }
+    probe::phase("warmed");
     memory::clear_cache()?;
     memory::reset_peak()?;
+    probe::phase("warmed-cleared");
+    if cold {
+        let pool = model.experts_pool.as_ref().expect("--cold needs --experts-dir");
+        make_cold(pool, &PathBuf::from(value("--experts-dir").expect("--experts-dir")), config.layers as usize)?;
+        probe::phase("cold");
+    }
 
     // `--prefix-prompt n`: the prompt read `n` times, each on a sequence of its own, its last
     // chunk built whole and evaluated up to one of its parts, the passes taking the parts in turn
@@ -809,6 +971,10 @@ fn main() -> Result<()> {
     let chunks: Vec<&[u32]> = ids.chunks(chunk).collect();
     let mut last_chunk = 0.0;
     for (i, tokens) in chunks.iter().enumerate() {
+        mlx_rt::synchronize()?;
+        let active_before = memory::active()?;
+        memory::reset_peak()?;
+        probe::take_max();
         let at = Instant::now();
         let last = i + 1 == chunks.len();
         let timing = match profile && last {
@@ -818,9 +984,27 @@ fn main() -> Result<()> {
         logits = Some(sequence.read(&model, tokens, false, timing)?);
         last_chunk = at.elapsed().as_secs_f64();
         println!("chunk {i}: {} tokens at {} in {:.3} s", tokens.len(), i * chunk, last_chunk);
+        mlx_rt::synchronize()?;
+        let footprint_max = probe::take_max();
+        println!(
+            "CHUNKMEM {i} tokens={} context={} active_before={} active_after={} mlx_peak={} footprint_max={} footprint={} seconds={:.4}",
+            tokens.len(),
+            i * chunk + tokens.len(),
+            active_before,
+            memory::active()?,
+            memory::peak()?,
+            footprint_max,
+            probe::usage().footprint,
+            last_chunk
+        );
     }
     let prompt = start.elapsed().as_secs_f64();
     println!("prompt: {count} tokens in {prompt:.3} s, {:.0} tokens/s", count as f64 / prompt);
+    probe::phase("prompt");
+    if snap {
+        probe::snap("prompt");
+    }
+    memory::reset_peak()?;
     if let Some(pool) = &model.experts_pool {
         println!("experts in files after the prompt: {}", in_files(pool));
     }
@@ -839,10 +1023,17 @@ fn main() -> Result<()> {
     let mut different = Picked::default();
     let mut apart = 0;
     let mut traced: Vec<(u32, f32, f32)> = Vec::new();
+    let mut taken: Vec<u32> = Vec::new();
+    {
+        let last = logits.shape()[0] - 1;
+        let scores: Vec<f32> = logits.at(0, last)?.astype(Dtype::Float32)?.reshape(&[-1])?.to_vec()?;
+        println!("LOGITS after the prompt: {:016x}", probe::fnv(scores.iter().flat_map(|score| score.to_le_bytes())));
+    }
     for step in 0..steps {
         let at = Instant::now();
         let last = logits.shape()[0] - 1;
         let token = logits.at(0, last)?.argmax(Some(-1), false)?.astype(Dtype::Uint32)?.reshape(&[])?.item::<u32>()?;
+        taken.push(token);
         if trace {
             // the token picked, its logit, and how far the next one is below it
             let top = logits.at(0, last)?.astype(Dtype::Float32)?.reshape(&[-1])?.sort(-1)?;
@@ -896,6 +1087,10 @@ fn main() -> Result<()> {
             names = seen.0;
         }
     }
+    println!("TOKENS {:016x} {:?}", probe::fnv(taken.iter().flat_map(|token| token.to_le_bytes())), taken);
+    println!("decode: {} steps in {:.3} s, {:.2} steps/s mean", times.len(), times.iter().sum::<f64>(), times.len() as f64 / times.iter().sum::<f64>().max(1e-9));
+    probe::phase("decoded");
+    mlx_rt_models::qwen4::mapped::probe_flush();
     if again > 0 {
         let early: Vec<String> = times.iter().take(4).map(|time| format!("{:.2}", 1e3 * time)).collect();
         println!("decode: the first steps {} ms", early.join(" "));
@@ -1008,5 +1203,6 @@ fn main() -> Result<()> {
         memory::peak()? as f64 / 1e9,
         memory::cache()? as f64 / 1e9
     );
+    probe::phase("end");
     Ok(())
 }

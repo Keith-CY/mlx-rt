@@ -205,7 +205,9 @@ pub struct Model {
     pub config: Config,
     /// The element type of the hyper state: that of the embedding table
     pub dtype: Dtype,
-    embedding: Embedding,
+    embedding: Option<Embedding>,
+    /// Probe: the embedding's rows read from the files ([`Config::embedding_in_files`])
+    embedding_rows: Option<mlx_rt::RowTable>,
     pub layers: Vec<Layer>,
     /// The last hyper-connection: its mix is what the head reads; there is no other final norm
     mixer: Hyper,
@@ -223,7 +225,9 @@ pub struct Model {
 
 impl Parameters for Model {
     fn parameters<'a>(&'a self, visit: &mut dyn FnMut(&str, &'a Array)) {
-        self.embedding.parameters_under("model.embed_tokens", visit);
+        if let Some(embedding) = &self.embedding {
+            embedding.parameters_under("model.embed_tokens", visit);
+        }
         self.layers.parameters_under("model.layers", visit);
         self.mixer.parameters_under("model.hyper_connection_mixer", visit);
         self.head.parameters_under("lm_head", visit);
@@ -284,16 +288,29 @@ impl Model {
         layout.ignore_unused(params);
         let model = root.sub("model");
         let embed = model.sub("embed_tokens");
-        let embedding = Embedding::load(&embed)?;
-        // the element type of the stream: a packed table unpacks into that of its scales
-        let (mut scales, mut weight) = (None, None);
-        embedding.parameters(&mut |name, array| match name {
-            "scales" => scales = array.dtype(),
-            "weight" => weight = array.dtype(),
-            _ => {}
-        });
-        let dtype = scales
-            .or(weight)
+        let (embedding, embedding_rows, dtype) = match config.embedding_in_files {
+            false => {
+                let embedding = Embedding::load(&embed)?;
+                // the element type of the stream: a packed table unpacks into that of its scales
+                let (mut scales, mut weight) = (None, None);
+                embedding.parameters(&mut |name, array| match name {
+                    "scales" => scales = array.dtype(),
+                    "weight" => weight = array.dtype(),
+                    _ => {}
+                });
+                (Some(embedding), None, scales.or(weight))
+            }
+            true => {
+                let scheme = embed
+                    .quantization()?
+                    .ok_or_else(|| Error::new("the embedding in files: only a packed table is read by row here"))?;
+                let table = stored.quantized_table(&[embed.path()], scheme)?;
+                let dtype = stored.describe(&format!("{}.scales", embed.path())).map(|(dtype, _)| dtype);
+                model.ignore("embed_tokens");
+                (None, Some(table), dtype)
+            }
+        };
+        let dtype = dtype
             .filter(|dtype| matches!(dtype, Dtype::Float32 | Dtype::Float16 | Dtype::Bfloat16))
             .ok_or_else(|| Error::new("the embedding table has no floating-point element type"))?;
         let fused = Fused::new(dtype, config.streams)?;
@@ -378,6 +395,7 @@ impl Model {
             config: config.clone(),
             dtype,
             embedding,
+            embedding_rows,
             layers,
             mixer: Hyper::load(&model.sub("hyper_connection_mixer"), config, false, layout, &fused)?,
             head: Linear::load(&root.sub("lm_head"))?,
@@ -386,6 +404,23 @@ impl Model {
             served,
             experts_pool: mapped.map(|mapped| mapped.pool),
         })
+    }
+
+    /// The rows of the input embedding for `ids`: from the table in memory, or read from the
+    /// files by row and unpacked by the same operation ([`Config::embedding_in_files`]).
+    fn embedded(&self, ids: &Array) -> Result<Array> {
+        match (&self.embedding, &self.embedding_rows) {
+            (Some(embedding), _) => embedding.rows(ids),
+            (None, Some(table)) => {
+                let mut shape = ids.shape();
+                let rows: Vec<u32> = ids.astype(Dtype::Uint32)?.reshape(&[-1])?.to_vec()?;
+                let rows: Vec<u64> = rows.iter().map(|&row| row as u64).collect();
+                let taken = table.take(&rows)?;
+                shape.extend(table.row_shape());
+                taken.reshape(&shape)
+            }
+            (None, None) => Err(Error::new("no embedding")),
+        }
     }
 
     /// Gives the model a draft model ([`Dflash::load`]): every pass then keeps the hidden states
@@ -398,7 +433,7 @@ impl Model {
     /// a process costs beyond the others is paid here.
     pub fn warm_draft(&self) -> Result<()> {
         match &self.dflash {
-            Some(draft) => draft.warm(&self.embedding, &self.head),
+            Some(draft) => draft.warm(self.embedding.as_ref().expect("a draft model needs the embedding in memory"), &self.head),
             None => Ok(()),
         }
     }
@@ -408,7 +443,7 @@ impl Model {
     /// for. Nothing without one.
     pub fn draft(&self, asked: &[Drafted<'_>], pick: Pick<'_>) -> Result<Vec<Vec<u32>>> {
         match &self.dflash {
-            Some(draft) => draft.draft(&self.embedding, &self.head, asked, pick),
+            Some(draft) => draft.draft(self.embedding.as_ref().expect("a draft model needs the embedding in memory"), &self.head, asked, pick),
             None => Ok(vec![Vec::new(); asked.len()]),
         }
     }
@@ -496,7 +531,7 @@ impl Model {
             _ => return Err(Error::new("the head is asked before the model's pass over the batch")),
         };
         let following = Mtp::following(batch, picked)?;
-        let embedded = self.embedding.rows(&following)?;
+        let embedded = self.embedded(&following)?;
         match mtp.forward_rows(&h, &embedded, batch, cache, wanted)? {
             Some((stream, state)) => {
                 // what the head goes on from (`Model::proposal_state`)
@@ -536,7 +571,7 @@ impl Model {
         depth: usize,
     ) -> Result<Option<(Array, Array)>> {
         let Some(mtp) = &self.mtp else { return Ok(None) };
-        let embedded = self.embedding.rows(batch.tokens()?)?;
+        let embedded = self.embedded(batch.tokens()?)?;
         let (stream, state) = mtp.forward_further(state, &embedded, batch, cache, depth)?;
         Ok(Some((self.head.forward(&stream)?, state)))
     }
@@ -575,7 +610,7 @@ impl Model {
     ) -> Result<Array> {
         let tapped: &[usize] = self.dflash.as_ref().map_or(&[], Dflash::taps);
         let positions = batch.positions()?;
-        let embedded = batch.with_embeddings(&self.embedding.rows(batch.tokens()?)?)?;
+        let embedded = batch.with_embeddings(&self.embedded(batch.tokens()?)?)?;
         // every stream starts as the token's embedding
         let mut h = embedded.tile(&[1, self.config.streams])?;
         let mut normed = None;
@@ -623,7 +658,7 @@ impl Model {
         carry: bool,
     ) -> Result<Array> {
         let positions = batch.positions()?;
-        let embedded = batch.with_embeddings(&self.embedding.rows(batch.tokens()?)?)?;
+        let embedded = batch.with_embeddings(&self.embedded(batch.tokens()?)?)?;
         let mut h = embedded.tile(&[1, self.config.streams])?;
         if let Some(mark) = mark.as_mut() {
             mark("embedding", &h)?;

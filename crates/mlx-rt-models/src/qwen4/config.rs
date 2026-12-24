@@ -212,6 +212,9 @@ pub struct Config {
     /// no limit. 0, the default, is the memory of the machine; `u64::MAX` chooses nothing and
     /// leaves the experts without a limit. Not in `config.json`.
     pub experts_memory: u64,
+    /// Probe: the input embedding's rows read from the checkpoint's files by token
+    /// ([`mlx_rt::RowTable`]) in place of the table in memory. Not in `config.json`.
+    pub embedding_in_files: bool,
 }
 
 impl Config {
@@ -358,6 +361,7 @@ impl Config {
             experts_ahead: 0.0,
             experts_ahead_within_ms: 50,
             experts_memory: 0,
+            embedding_in_files: false,
         };
         config.check().map_err(wrong)?;
         Ok(config)

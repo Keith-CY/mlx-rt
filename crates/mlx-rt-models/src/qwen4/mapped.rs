@@ -450,6 +450,7 @@ impl MappedStacks {
                 None
             }
         };
+        probe_picks(self.ahead.at, tokens, &distinct);
         self.ahead.ask(tokens, || distinct.clone())?;
         let weights = match weights.dtype() == Some(dtype) {
             true => weights.clone(),
@@ -525,4 +526,34 @@ impl MappedStacks {
                 .sum(Some(-2), false),
         }
     }
+}
+
+thread_local! {
+    static PICKS: RefCell<Option<std::io::BufWriter<std::fs::File>>> = RefCell::new(
+        std::env::var_os("MLX_RT_PROBE_PICKS")
+            .and_then(|path| std::fs::File::create(path).ok())
+            .map(std::io::BufWriter::new),
+    );
+}
+
+/// Probe: with `MLX_RT_PROBE_PICKS=<file>`, a line a layer's pass: the layer, the tokens of the
+/// pass, and the experts taken into use, in the order they are taken.
+fn probe_picks(layer: usize, tokens: i32, distinct: &[u32]) {
+    use std::io::Write;
+    PICKS.with(|picks| {
+        if let Some(out) = picks.borrow_mut().as_mut() {
+            let experts: Vec<String> = distinct.iter().map(u32::to_string).collect();
+            let _ = writeln!(out, "{layer} {tokens} {}", experts.join(" "));
+        }
+    });
+}
+
+/// Probe: writes out what [`probe_picks`] holds.
+pub fn probe_flush() {
+    use std::io::Write;
+    PICKS.with(|picks| {
+        if let Some(out) = picks.borrow_mut().as_mut() {
+            let _ = out.flush();
+        }
+    });
 }
