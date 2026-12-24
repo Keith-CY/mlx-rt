@@ -62,17 +62,18 @@ cd mlx-rt
 cargo run --release -p serve -- --model <the model directory>
 # mlx-rt-serve: ... on http://127.0.0.1:8080 once the model is loaded
 
-curl http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/json' -d '{
+curl -N http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/json' -d '{
   "messages": [{"role": "user", "content": "Why is the sky blue?"}],
-  "max_tokens": 64
+  "max_tokens": 64, "stream": true,
+  "chat_template_kwargs": {"enable_thinking": false}
 }'
 ```
 
 ![A terminal starts mlx-rt-serve with a model directory; after half a second it prints that Qwen3.5-9B-4bit is served on http://127.0.0.1:8080. A second terminal sends a chat completion request with curl and "stream": true, and the answer to "Why is the sky blue?" appears piece by piece: the first token after 0.07 s, 64 tokens in 0.61 s.](docs/media/quickstart.gif)
 
 <sub>Replayed from recorded arrival times: Apple M3 Ultra 256 GB, `mlx-community/Qwen3.5-9B-4bit`,
-mlx-rt 4869fbc, the median of five starts. The request here adds `"stream": true` and switches
-the model's thinking off; the commands are typed at a fixed pace.
+mlx-rt 4869fbc, the median of five starts. The commands are typed at a fixed pace; the client
+pane shows the text of the stream's chunks.
 [How it was made](tools/readme-media/README.md).</sub>
 
 The executable is `target/release/mlx-rt-serve`. Its options (memory budget, prefix cache on
