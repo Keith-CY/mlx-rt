@@ -76,14 +76,20 @@ fn the_turns_of_a_conversation_name_the_same_points() {
     let (next, next_points) = points(&format!(
         r#"{{"messages": [{start}, {{"role": "assistant", "content": "Noon."}}, {{"role": "user", "content": "And the day?"}}]}}"#
     ));
-    // where the two prompts part is where the answer starts: the next request names it and the
-    // position before it, and the first one names it unless its prompt ends there
+    // the two prompts part where the answer starts, or a token further on (this template opens
+    // the conversation's last assistant message with another tag than the earlier ones): the
+    // next request names a position after the user message that both prompts have, and the
+    // position before it
     let parts = first.iter().zip(&next).take_while(|(a, b)| a == b).count() as u32;
-    assert!(parts > 1 && next_points.contains(&parts) && next_points.contains(&(parts - 1)), "{next_points:?}");
-    assert_eq!(first_points.contains(&parts), (parts as usize) < first.len(), "{first_points:?}");
+    let system = first_points[0];
+    let answer = next_points.iter().copied().filter(|&point| point <= parts).max().unwrap();
+    assert!(answer > system + 1 && parts - answer <= 1, "{answer} of {next_points:?}, parting at {parts}");
+    assert!(next_points.contains(&(answer - 1)), "{next_points:?}");
+    // the first request names it too, unless its prompt ends there
+    assert_eq!(first_points.contains(&answer), (answer as usize) < first.len(), "{first_points:?}");
     // the end of the system message is the first point of both, and the next request names
     // every point of the first
-    assert!(!first_points.is_empty() && first_points[0] < parts, "{first_points:?}");
+    assert!(system < parts, "{first_points:?}");
     assert_eq!(first_points[0], next_points[0]);
     for point in &first_points {
         assert!(next_points.contains(point), "{point} of {first_points:?} in {next_points:?}");
