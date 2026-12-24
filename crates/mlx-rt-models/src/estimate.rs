@@ -278,8 +278,7 @@ impl CheckpointFiles {
                 Err(error) => return Err(wrong(error.message().to_string())),
             };
             let biases = self.has(&format!("{layer}.biases"));
-            let fault =
-                scheme.stored_fault((weight.dtype, &weight.shape), (scales.dtype, &scales.shape), biases);
+            let fault = scheme.stored_fault((weight.dtype, &weight.shape), (scales.dtype, &scales.shape), biases);
             if let Some(why) = fault {
                 return Err(wrong(format!("not packed as {scheme:?}: {why}")));
             }

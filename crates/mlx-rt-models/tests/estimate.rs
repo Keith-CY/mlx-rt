@@ -95,7 +95,10 @@ fn adapters_count_at_the_bytes_of_their_files() {
     let refused = Registry::builtin().estimate(GEMMA, &options).unwrap_err();
     assert_eq!(refused, CheckError::refused("adapter lora: adapters are served for Qwen3.5 only"));
     let missing = LoadOptions { adapters: vec![("none".into(), PathBuf::from(ADAPTERS).join("none"))] };
-    assert!(matches!(Registry::builtin().estimate(QWEN, &missing), Err(CheckError::Files { .. })));
+    let Err(CheckError::Refused { reason }) = Registry::builtin().estimate(QWEN, &missing) else {
+        panic!("an adapter that is not there was estimated");
+    };
+    assert!(reason.starts_with("adapter none: ") && reason.contains("adapters.safetensors"), "{reason}");
 }
 
 #[test]
@@ -110,7 +113,8 @@ fn gemma4_holds_the_text_model_and_its_tower() {
     let checkpoint = Checkpoint::open(GEMMA_VISION).unwrap();
     let config = gemma4::model::Config::from_json(&checkpoint.config).unwrap();
     let model = gemma4::model::Model::new(&config, &checkpoint.params).unwrap();
-    let tower = Vision::new(&VisionConfig::from_json(&checkpoint.config).unwrap().unwrap(), &checkpoint.params).unwrap();
+    let tower =
+        Vision::new(&VisionConfig::from_json(&checkpoint.config).unwrap().unwrap(), &checkpoint.params).unwrap();
     let both = estimate(GEMMA_VISION);
     assert_eq!(part(&both, PartKind::Model, Held::Memory), model.bytes() as u64);
     assert_eq!(part(&both, PartKind::VisionTower, Held::Memory), tower.bytes() as u64);
@@ -183,7 +187,10 @@ fn write_file(path: &Path, arrays: &[Entry]) {
     let mut header = serde_json::Map::new();
     let mut at = 0u64;
     for (name, dtype, shape, bytes) in arrays {
-        header.insert(name.clone(), serde_json::json!({"dtype": dtype, "shape": shape, "data_offsets": [at, at + bytes]}));
+        header.insert(
+            name.clone(),
+            serde_json::json!({"dtype": dtype, "shape": shape, "data_offsets": [at, at + bytes]}),
+        );
         at += bytes;
     }
     let header = Value::Object(header).to_string();

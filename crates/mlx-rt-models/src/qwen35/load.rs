@@ -15,7 +15,8 @@ const UNREAD: &[&str] = &["vision_tower"];
 
 /// What [`load`] of the checkpoint `files` with `options` holds, from the headers of its files
 /// ([`crate::estimate`]): the text model in memory, the vision tower of a checkpoint that has
-/// one unread, and each adapter at the bytes of its files.
+/// one unread, and each adapter at the bytes of its arrays in its file (an adapter's arrays are
+/// kept in stacks by rank, which hold about as much).
 pub fn estimate(files: &CheckpointFiles, options: &LoadOptions) -> std::result::Result<LoadEstimate, CheckError> {
     let config = Config::from_json(&files.config).map_err(CheckError::config)?;
     // the head of tied embeddings is the embedding table: a checkpoint that stores one has it unread
@@ -29,8 +30,9 @@ pub fn estimate(files: &CheckpointFiles, options: &LoadOptions) -> std::result::
         (_, true) => (PartKind::Other, Held::Unread),
         _ => (PartKind::Model, Held::Memory),
     });
-    for (_, dir) in &options.adapters {
-        estimate.add(Part::of_files(PartKind::Adapters, dir)?);
+    for (name, dir) in &options.adapters {
+        let file = Adapter::weights_file(dir).map_err(|e| CheckError::refused(format!("adapter {name}: {e}")))?;
+        estimate.add(Part::of_files(PartKind::Adapters, &file)?);
     }
     Ok(estimate)
 }

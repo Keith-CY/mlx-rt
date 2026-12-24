@@ -55,7 +55,10 @@ fn the_model_in_memory_and_the_table_in_the_files() {
         // the head is unread until it is asked for, the tower of no vision configuration always
         let head: u64 = files.under("mtp").map(|array| array.bytes).sum();
         assert_eq!(part(&default, PartKind::ProposalHead, Held::Unread), head);
-        assert_eq!(part(&default, PartKind::VisionTower, Held::Unread), files.under("vision_tower").map(|a| a.bytes).sum());
+        assert_eq!(
+            part(&default, PartKind::VisionTower, Held::Unread),
+            files.under("vision_tower").map(|a| a.bytes).sum::<u64>()
+        );
         let with_head = estimate(&files, &Options::new().mtp(true));
         assert_eq!(with_head.resident_bytes(), common::load_with_head(&dir).unwrap().bytes() as u64);
         assert_eq!(part(&with_head, PartKind::ProposalHead, Held::Memory), head);
@@ -111,7 +114,9 @@ fn what_the_loader_refuses() {
     let table = files.arrays.iter().find(|a| a.name.ends_with("ngram_embedding.shards.0.weight")).unwrap().name.clone();
     let mut other = files.clone();
     other.arrays.iter_mut().find(|array| array.name == table).unwrap().shape[0] += 1;
-    assert!(matches!(qwen4::estimate(&other, &LoadOptions::default()), Err(CheckError::Shape { array, .. }) if array == table));
+    assert!(
+        matches!(qwen4::estimate(&other, &LoadOptions::default()), Err(CheckError::Shape { array, .. }) if array == table)
+    );
     let mut other = files.clone();
     other.arrays.retain(|array| array.name != table);
     assert_eq!(qwen4::estimate(&other, &LoadOptions::default()), Err(CheckError::Missing { array: table }));

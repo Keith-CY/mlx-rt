@@ -316,7 +316,9 @@ pub fn estimate_with(
                 let wrong = |reason: String| CheckError::Quantization { layer: part.clone(), reason };
                 match files.quantization.for_path(part) {
                     Ok(Some(_)) => {}
-                    Ok(None) => return Err(wrong(String::from("it has scales, and no quantization was declared for it"))),
+                    Ok(None) => {
+                        return Err(wrong(String::from("it has scales, and no quantization was declared for it")))
+                    }
                     Err(error) => return Err(wrong(error.message().to_string())),
                 }
             }

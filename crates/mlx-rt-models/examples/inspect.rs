@@ -21,8 +21,8 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use mlx_rt::memory;
 use mlx_rt::serve::BatchModel;
-use mlx_rt::{memory, Parameters};
 use mlx_rt_models::embedding_gemma2::{self, Towers};
 use mlx_rt_models::{qwen3_asr, qwen4, CheckpointFiles, LoadEstimate, LoadOptions, Registry};
 
@@ -54,7 +54,9 @@ fn options() -> Result<Options, String> {
             "--mtp" => parsed.qwen4.mtp = true,
             "--text-only" => parsed.qwen4.text_only = true,
             "--speech" => parsed.speech = true,
-            "--table-cache-rows" => parsed.qwen4.table.cache_rows = value()?.parse().map_err(|e| format!("{flag}: {e}"))?,
+            "--table-cache-rows" => {
+                parsed.qwen4.table.cache_rows = value()?.parse().map_err(|e| format!("{flag}: {e}"))?
+            }
             "--experts-dir" => experts_dir = Some(PathBuf::from(value()?)),
             "--experts-gb" => experts_gb = Some(value()?.parse::<f64>().map_err(|e| format!("{flag}: {e}"))?),
             "--draft-model" => parsed.qwen4.draft = Some(PathBuf::from(value()?)),

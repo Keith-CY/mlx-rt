@@ -119,6 +119,6 @@ pub mod wav;
 
 pub use estimate::{CheckError, CheckpointFiles, Held, LoadEstimate, Part, PartKind, StoredArray};
 pub use registry::{
-    AnyModel, Checkpoint, Estimator, ImageEncoder, ImageReader, ImageTokens, LoadOptions, Loaded, Loader,
-    NamedAdapter, PreparedImage, Registry, Vision,
+    AnyModel, Checkpoint, Estimator, ImageEncoder, ImageReader, ImageTokens, LoadOptions, Loaded, Loader, NamedAdapter,
+    PreparedImage, Registry, Vision,
 };

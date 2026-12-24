@@ -4,7 +4,7 @@
 //! ```text
 //! mlx-rt-serve --model <directory> [--host 127.0.0.1] [--port 8080] [--name <model id>]
 //!              [--api-key <key>] [--max-sequences 16] [--block-size 32]
-//!              [--memory-budget <GiB>] [--prefix-cache <GiB>] [--mlx-cache steps]
+//!              [--memory-budget <GiB>] [--fit-weights off] [--prefix-cache <GiB>] [--mlx-cache steps]
 //!              [--step-reserve off] [--exact-resume off] [--turn-points on|off]
 //!              [--point-spacing 0] [--image-cache 0.125]
 //!              [--snapshot-every 16] [--snapshot-cache <GiB>] [--step-ms 300]
@@ -52,6 +52,11 @@
 //! has needed, a decoding step's between the steps that read prompts
 //! ([`BatcherOptions::fit_mlx_cache`]; a 32nd of the budget until a step has run), `--mlx-cache`
 //! GiB of them for a fixed limit, `off` for MLX's own limit.
+//! Before anything is loaded the server says what the weights will take, told from the
+//! checkpoint's configuration and the headers of its files ([`mlx_rt_models::estimate`]), and
+//! stops at a checkpoint its loader would not read. Weights estimated over the budget are said
+//! too; with `--fit-weights on` the server then stops instead of loading them (off by default:
+//! the model is loaded, and its requests are refused for want of room).
 //! `--fit-steps off` lets a step read its full share of prompt tokens even when the budget has
 //! less room left than it needs ([`BatcherOptions::fit_steps`], on by default).
 //! `--step-reserve on` counts the memory the batcher's steps need while they run to the budget
@@ -297,6 +302,8 @@ struct Options {
     mlx_cache: Option<usize>,
     /// MLX's cache bounded by what the batcher's steps need (`--mlx-cache steps`, the default)
     mlx_cache_steps: bool,
+    /// A model whose weights are estimated over the budget is not loaded
+    fit_weights: bool,
     /// Prompt steps cut to what the budget has left
     fit_steps: bool,
     /// The steps' own memory counted to the budget: the bytes of a prompt step before one was
@@ -401,6 +408,7 @@ fn options() -> Result<Options, Failure> {
         image_cache: Some(IMAGE_CACHE),
         mlx_cache: None,
         mlx_cache_steps: true,
+        fit_weights: false,
         fit_steps: true,
         step_reserve: None,
         exact_resume: false,
@@ -484,6 +492,13 @@ fn options() -> Result<Options, Failure> {
                     mlx_cache = Some(gib(&flag, given)?);
                 }
             },
+            "--fit-weights" => {
+                parsed.fit_weights = match value()?.as_str() {
+                    "on" => true,
+                    "off" => false,
+                    _ => return Err("--fit-weights is on or off".into()),
+                }
+            }
             "--fit-steps" => {
                 parsed.fit_steps = match value()?.as_str() {
                     "on" => true,
@@ -780,6 +795,29 @@ fn run() -> Result<(), Failure> {
         .draft_floor(options.draft_floor)
         .draft_rest(options.draft_rest)
         .draft_bits(options.draft_bits);
+    // what the weights will take, from the headers of the files: said before any of them is
+    // read, and a checkpoint the loader would refuse stops the start here
+    let estimate = match models::estimate(&path, &adapter_dirs, &qwen4_options) {
+        Ok(estimate) => estimate,
+        Err(error) => {
+            // the tokenizer's failure first, as when the loader was what refused the checkpoint
+            text.join().map_err(|_| "the tokenizer's thread panicked")??;
+            return Err(error.into());
+        }
+    };
+    eprintln!("mlx-rt-serve: {estimate}");
+    if let Some(budget) = options.memory_budget.filter(|&budget| estimate.held_bytes() > budget as u64) {
+        let gib = |bytes: u64| bytes as f64 / (1u64 << 30) as f64;
+        let over = format!(
+            "the weights are estimated at {:.2} GiB, over the memory budget of {:.2} GiB",
+            gib(estimate.held_bytes()),
+            gib(budget as u64)
+        );
+        if options.fit_weights {
+            return Err(format!("{over}: not loaded (--fit-weights on)").into());
+        }
+        eprintln!("mlx-rt-serve: {over}");
+    }
     let loaded = worker
         .spawn_task(Priority::Normal, move |cx| {
             let (served, vision, adapters) = models::load(&path, &adapter_dirs, &qwen4_options)?;
