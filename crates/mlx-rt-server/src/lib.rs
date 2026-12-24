@@ -24,14 +24,10 @@
 //! The model, its batcher and its options are the caller's: this crate loads nothing.
 //!
 //! ```no_run
-//! use std::sync::Arc;
-//! use std::time::Duration;
-//!
 //! use mlx_rt::serve::{BatchHandle, BatcherOptions};
 //! use mlx_rt_chat::held::Constraints;
 //! use mlx_rt_chat::Text;
-//! use mlx_rt_server::http::Server;
-//! use mlx_rt_server::{Engine, Limits};
+//! use mlx_rt_server::{Engine, Kind, Limits};
 //!
 //! # fn batcher(options: BatcherOptions) -> BatchHandle { unimplemented!() }
 //! # fn main() -> Result<(), mlx_rt_chat::Failure> {
@@ -41,16 +37,26 @@
 //! let options = BatcherOptions { hook: Some(Box::new(constraints.clone())), ..Default::default() };
 //! // `Batcher::spawn` with the model, loaded on a worker
 //! let batcher = batcher(options);
-//!
 //! let engine = Engine::new(batcher, text, "model")
 //!     .with_constraints(constraints)
-//!     .with_limits(Limits::new().max_body_bytes(Some(8 << 20)));
-//! let server = Server::bind(Arc::new(engine), "127.0.0.1", 8080)?;
-//! loop {
-//!     server.poll(Duration::from_millis(50))?;
+//!     .with_limits(Limits::new().max_prompt_tokens(Some(32768)));
+//!
+//! let body = r#"{"messages": [{"role": "user", "content": "Why is the sky blue?"}], "stream": true}"#;
+//! let prepared = engine.read(&serde_json::from_str(body)?, body, Kind::Chat)?;
+//! let (mut generation, mut answer) = engine.submit(prepared)?;
+//! let mut chunks: Vec<serde_json::Value> = answer.opening().into_iter().collect();
+//! for token in generation.by_ref() {
+//!     chunks.extend(answer.push(engine.text(), token?)?);
+//!     if answer.done() {
+//!         break;
+//!     }
 //! }
+//! chunks.extend(answer.finish(engine.text(), generation.finish(), generation.cached().unwrap_or(0)));
+//! # Ok(())
 //! # }
 //! ```
+//!
+//! With the HTTP layer, `http::Server` does the same for every request it is sent.
 mod answer;
 mod engine;
 #[cfg(feature = "http")]

@@ -5,6 +5,22 @@
 //! `POST /tokenize` (the token ids of a `prompt`, or of `messages` through the chat template as
 //! a chat request would have them: `{"count", "tokens"}`). A product's own routes are asked
 //! first ([`Routes`]).
+//!
+//! ```no_run
+//! use std::sync::Arc;
+//! use std::time::Duration;
+//!
+//! use mlx_rt_server::http::Server;
+//! use mlx_rt_server::Engine;
+//!
+//! # fn engine() -> Engine { unimplemented!() }
+//! # fn main() -> Result<(), mlx_rt_chat::Failure> {
+//! let server = Server::bind(Arc::new(engine()), "127.0.0.1", 8080)?;
+//! loop {
+//!     server.poll(Duration::from_millis(50))?;
+//! }
+//! # }
+//! ```
 use std::io::{Read, Write};
 use std::sync::Arc;
 use std::time::Duration;
