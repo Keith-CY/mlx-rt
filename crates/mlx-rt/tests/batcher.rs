@@ -8,8 +8,9 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use mlx_rt::serve::{
-    Attend, Batch, BatchHandle, BatchModel, Batcher, BatcherOptions, BlockCodec, CacheView, DiskTier, Finish, Grant,
-    HookRow, LayerCache, Level, LogitsHook, MediaCache, MemoryBudget, Next, Pressure, PromptShare, Request, Sampling,
+    Attend, Batch, BatchHandle, BatchModel, Batcher, BatcherOptions, BlockCodec, BlockName, CacheView, DiskTier,
+    Finish, Grant, HookRow, LayerCache, Level, LogitsHook, MediaCache, MemoryBudget, NameKeys, Next, Pressure,
+    PromptShare, Request, Sampling,
 };
 use mlx_rt::{concatenate, Array, ChunkSize, Cx, Dtype, Priority, Quantization, Result, Step, Worker};
 
@@ -948,6 +949,50 @@ fn blocks_that_leave_memory_come_back_from_the_disk() {
     assert!(cached >= 64 && cached % 8 == 0, "{cached} cached");
     drop(handle);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Files in the tier's directory under the names another build of the library gave them: here
+/// those of a build that named blocks by the model's fingerprint alone, as releases up to 0.3.2
+/// did. This build names its blocks by the fingerprint with its own version and its commits of
+/// MLX hashed in, so it finds none of them: the prompt is read in full, nothing is read from the
+/// files, no request fails, and the blocks it writes itself come back in a later batcher.
+#[test]
+fn the_files_of_another_build_are_not_read() {
+    let dir = Scratch::new("other-build");
+    let tokens = prompt(70, 5);
+    {
+        let disk = DiskTier::open(&dir.0, 1 << 24).unwrap();
+        let keys = NameKeys { fingerprint: Summing { peaked: true }.fingerprint(), ..NameKeys::default() };
+        let mut parent = None;
+        for block in tokens.chunks_exact(8) {
+            let name = BlockName::new(parent, block, &keys);
+            // what would give other tokens if it were taken for the block's keys and values
+            let stale = Array::from_f32(&[1e6; 8 * DIM as usize], &[8, 1, DIM]).unwrap();
+            disk.save(&name, keys.fingerprint, &[stale.clone(), stale]).unwrap();
+            parent = Some(name);
+        }
+        assert_eq!(disk.len(), 8);
+    }
+    let stale = dir.sizes(".block.safetensors").len();
+    {
+        let disk = DiskTier::open(&dir.0, 1 << 24).unwrap();
+        let (_worker, handle) = start(BatcherOptions { disk: Some(disk.clone()), ..small() });
+        let mut generation = handle.submit(Request::new(tokens.clone(), 6)).unwrap();
+        let got: Vec<u32> = generation.by_ref().map(|t| t.unwrap()).collect();
+        assert_eq!(got, expected(&tokens, 6, None));
+        assert_eq!(generation.cached(), Some(0));
+        assert_eq!(disk.bytes_read(), 0);
+        assert_eq!(settled(&handle).restored_blocks, 0);
+    }
+    // the other build's files are still there, beside this build's
+    assert!(dir.sizes(".block.safetensors").len() >= stale + 8);
+    let disk = DiskTier::open(&dir.0, 1 << 24).unwrap();
+    let (_worker, handle) = start(BatcherOptions { disk: Some(disk.clone()), ..small() });
+    let mut generation = handle.submit(Request::new(tokens.clone(), 6)).unwrap();
+    let got: Vec<u32> = generation.by_ref().map(|t| t.unwrap()).collect();
+    assert_eq!(got, expected(&tokens, 6, None));
+    assert_eq!(generation.cached(), Some(64));
+    assert!(disk.bytes_read() > 0);
 }
 
 /// The blocks of [`blocks_that_leave_memory_come_back_from_the_disk`] packed in 4 bits (and the
