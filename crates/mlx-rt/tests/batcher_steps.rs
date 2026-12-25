@@ -513,12 +513,14 @@ fn a_prompt_ends_with_an_error_when_the_room_is_taken_while_its_first_measured_s
     };
     let handle = Batcher::spawn(&worker, model, options).unwrap();
     let mut generation = handle.submit(Request::new(tokens_of(64_000), 4)).unwrap();
-    // the first step has run, of which nothing was known: the second is running
+    // the first step has run, of which nothing was known, and the second is running with its
+    // need counted: the budget holds it, the stats do not
     let start = Instant::now();
-    while handle.stats().steps == 0 {
+    while handle.stats().steps == 0 || budget.held() < handle.stats().bytes + (16 << 20) {
         assert!(start.elapsed() < Duration::from_secs(10), "{:?}", handle.stats());
         std::thread::sleep(Duration::from_millis(1));
     }
+    assert_eq!(handle.stats().step_reserved, 0, "{:?}", handle.stats());
     let other = budget.account("other");
     other.set(budget.limit() - handle.stats().bytes - (4 << 20));
     let start = Instant::now();
