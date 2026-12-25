@@ -14,6 +14,7 @@ use super::moe::{STACKS, STACK_NAMES};
 use super::mtp::Mtp;
 use super::ple::{Table, TableOptions};
 use super::served::Served;
+use super::shortlist::ShortlistUse;
 use super::vision::{Vision as Tower, VisionConfig};
 use crate::estimate::{is_under, CheckError, CheckpointFiles, Held, LoadEstimate, Part, PartKind};
 use crate::{Checkpoint, LoadOptions, Loaded, Vision};
@@ -124,6 +125,15 @@ pub struct Options {
     /// proposals ([`mlx_rt::serve::ModelProposer`]). The head's weights are in memory then
     /// (about 0.5 GB for Qwen4-35B-A3B), and the cache has three more entries. Off by default.
     pub mtp: bool,
+    /// With the head: the most tokens it scores, in place of the whole vocabulary: a list of
+    /// the tokens the model has read and picked, used while its picks are in it
+    /// ([`Model::shortlist_proposals`](super::model::Model::shortlist_proposals),
+    /// [`super::shortlist`]). What the model gives out is the same; the head's step is shorter
+    /// where the output layer is a large part of it. None, the default, for the whole vocabulary.
+    pub mtp_rows: Option<usize>,
+    /// Where the use of the head's list is counted ([`Options::mtp_rows`]), for whoever loads
+    /// the model to ask. None by default.
+    pub mtp_rows_watch: Option<ShortlistUse>,
     /// How the n-gram table is read from the files: its row cache, its readers, a file of
     /// records in place of the checkpoint's arrays.
     pub table: TableOptions,
@@ -173,6 +183,19 @@ impl Options {
     /// With or without the multi-token-prediction head.
     pub fn mtp(mut self, mtp: bool) -> Options {
         self.mtp = mtp;
+        self
+    }
+
+    /// With the head: the most tokens it scores, or `None` for the whole vocabulary
+    /// ([`Options::mtp_rows`]).
+    pub fn mtp_rows(mut self, rows: Option<usize>) -> Options {
+        self.mtp_rows = rows;
+        self
+    }
+
+    /// Where the use of the head's list is counted ([`Options::mtp_rows_watch`]).
+    pub fn mtp_rows_watch(mut self, watch: Option<ShortlistUse>) -> Options {
+        self.mtp_rows_watch = watch;
         self
     }
 
@@ -441,6 +464,9 @@ pub fn load_with(checkpoint: Checkpoint, options: &LoadOptions, qwen4: &Options)
     let mut model = Model::load_mapped(&config, &params, &stored, qwen4.mtp, &qwen4.table, qwen4.experts.as_ref())?;
     params.finish()?;
     model.eval()?;
+    if let (Some(most), true) = (qwen4.mtp_rows, model.mtp.is_some()) {
+        model.shortlist_proposals(Some(most), qwen4.mtp_rows_watch.clone());
+    }
     if let Some(dir) = &qwen4.draft {
         let config = &model.config;
         let (layers, hidden, vocabulary) = (config.layers, config.hidden_size, config.vocab_size);

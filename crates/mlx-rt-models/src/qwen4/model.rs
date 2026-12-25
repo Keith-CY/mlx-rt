@@ -21,6 +21,7 @@ use super::moe::Experts;
 use super::mtp::Mtp;
 use super::ple::{Ple, Table, TableOptions};
 use super::qsa::{Qsa, QsaCache, Selection};
+use super::shortlist::{Shortlist, ShortlistUse};
 use crate::qwen35::model::{DeltaDims, Fused as DeltaFused, GatedDelta};
 
 /// What a layer mixes positions with, and where its state is in the batch's cache.
@@ -212,6 +213,9 @@ pub struct Model {
     head: Linear,
     /// The multi-token-prediction head, when it was asked for and the checkpoint has one
     pub mtp: Option<Mtp>,
+    /// The tokens the head scores, when it scores fewer than the vocabulary
+    /// ([`Model::shortlist_proposals`])
+    shortlist: Option<Shortlist>,
     /// A draft model that guesses several tokens from this model's hidden states, when one was
     /// given ([`Model::set_draft`])
     pub dflash: Option<Dflash>,
@@ -382,10 +386,29 @@ impl Model {
             mixer: Hyper::load(&model.sub("hyper_connection_mixer"), config, false, layout, &fused)?,
             head: Linear::load(&root.sub("lm_head"))?,
             mtp,
+            shortlist: None,
             dflash: None,
             served,
             experts_pool: mapped.map(|mapped| mapped.pool),
         })
+    }
+
+    /// Has the multi-token-prediction head score a list of at most `most` tokens in place of
+    /// the vocabulary, the tokens the model has read and picked most often, while the model's
+    /// picks are in that list ([`Shortlist`]); `None` for the whole vocabulary always, as a
+    /// model is loaded. What the model picks is not changed by it, only which tokens the head
+    /// can propose. The list's use is counted in `watch`, if one is given.
+    pub fn shortlist_proposals(&mut self, most: Option<usize>, watch: Option<ShortlistUse>) {
+        let vocabulary = self.config.vocab_size as usize;
+        self.shortlist = most.map(|most| Shortlist::new(most, vocabulary, watch.unwrap_or_default()));
+    }
+
+    /// The scores of the head's stream: the output layer's, over the list when there is one.
+    fn proposal_scores(&self, stream: &Array) -> Result<Array> {
+        match &self.shortlist {
+            Some(shortlist) => shortlist.scores(&self.head, stream),
+            None => self.head.forward(stream),
+        }
     }
 
     /// Gives the model a draft model ([`Dflash::load`]): every pass then keeps the hidden states
@@ -495,13 +518,16 @@ impl Model {
             Some([h]) => h.clone(),
             _ => return Err(Error::new("the head is asked before the model's pass over the batch")),
         };
+        if let Some(shortlist) = &self.shortlist {
+            shortlist.read(batch);
+        }
         let following = Mtp::following(batch, picked)?;
         let embedded = self.embedding.rows(&following)?;
         match mtp.forward_rows(&h, &embedded, batch, cache, wanted)? {
             Some((stream, state)) => {
                 // what the head goes on from (`Model::proposal_state`)
                 cache.put_aside(mtp.cache.blocks, vec![state]);
-                Ok(Some(self.head.forward(&stream)?))
+                Ok(Some(self.proposal_scores(&stream)?))
             }
             None => Ok(None),
         }
@@ -538,7 +564,7 @@ impl Model {
         let Some(mtp) = &self.mtp else { return Ok(None) };
         let embedded = self.embedding.rows(batch.tokens()?)?;
         let (stream, state) = mtp.forward_further(state, &embedded, batch, cache, depth)?;
-        Ok(Some((self.head.forward(&stream)?, state)))
+        Ok(Some((self.proposal_scores(&stream)?, state)))
     }
 
     /// The hyper state of every token of the batch as the last layer leaves it, `[tokens, streams

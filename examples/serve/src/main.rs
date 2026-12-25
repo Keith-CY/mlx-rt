@@ -18,7 +18,7 @@
 //!              [--prompt-lookup on] [--num-draft-tokens 10] [--prompt-lookup-max 3]
 //!              [--prompt-lookup-min 3] [--draft-step-tokens 32]
 //!              [--speculation adaptive|always] [--mtp on|off] [--mtp-floor 0]
-//!              [--mtp-further-from 0.7] [--mtp-further-among 1]
+//!              [--mtp-further-from 0.7] [--mtp-further-among 1] [--mtp-rows all]
 //!              [--format-proposals on|off]
 //!              [--draft-model <directory>] [--drafter mtp|dflash2|both] [--draft-floor 0.15]
 //!              [--draft-rest 0.7] [--draft-bits 8|4|0]
@@ -375,6 +375,8 @@ struct Options {
     /// The most requests held at once for the head to go on, 0 for however many; where it is
     /// not given, 1 with the head alone and 0 beside a prompt lookup or a draft model
     mtp_further_among: Option<usize>,
+    /// The most tokens the head scores; `None` for the whole vocabulary
+    mtp_rows: Option<usize>,
     /// Whether tokens are proposed to the requests held to a `response_format`
     format_proposals: bool,
     /// The directory of a DFlash2 draft model, where one proposes
@@ -457,6 +459,7 @@ fn options() -> Result<Options, Failure> {
         mtp_floor: 0.0,
         mtp_further_from: None,
         mtp_further_among: None,
+        mtp_rows: None,
         format_proposals: true,
         draft_model: None,
         draft_floor: 0.15,
@@ -670,6 +673,12 @@ fn options() -> Result<Options, Failure> {
                 parsed.mtp_further_from = Some(chance);
             }
             "--mtp-further-among" => parsed.mtp_further_among = Some(value()?.parse()?),
+            "--mtp-rows" => {
+                parsed.mtp_rows = match value()?.as_str() {
+                    "all" => None,
+                    rows => Some(rows.parse::<usize>()?).filter(|&rows| rows > 0),
+                }
+            }
             "--format-proposals" => match value()?.as_str() {
                 "on" => parsed.format_proposals = true,
                 "off" => parsed.format_proposals = false,
@@ -786,6 +795,8 @@ impl Policy for Served {
 struct Stats {
     /// The tables a model reads by row, for their row caches' use
     tables: qwen4::TableUse,
+    /// The list of tokens a model's head scores, for its use
+    mtp_rows: qwen4::ShortlistUse,
     batcher: BatchHandle,
     block_size: i32,
     budget: Option<MemoryBudget>,
@@ -838,8 +849,11 @@ fn run() -> Result<(), Failure> {
     let adapter_dirs = options.adapters.clone();
     let tables = qwen4::TableUse::new();
     let table = qwen4::TableOptions { watch: Some(tables.clone()), ..options.table.clone() };
+    let mtp_rows = qwen4::ShortlistUse::new();
     let qwen4_options = qwen4::Options::new()
         .mtp(options.mtp)
+        .mtp_rows(options.mtp_rows)
+        .mtp_rows_watch(Some(mtp_rows.clone()))
         .table(table)
         .experts(options.experts.clone())
         .draft(options.draft_model.clone())
@@ -983,7 +997,7 @@ fn run() -> Result<(), Failure> {
             api_key: options.api_key.clone(),
             turn_points: options.turn_points.unwrap_or(options.exact_resume),
         });
-    let stats = Stats { tables, batcher, block_size: options.block_size, budget, disk, constraints };
+    let stats = Stats { tables, mtp_rows, batcher, block_size: options.block_size, budget, disk, constraints };
     let server = Server::bind(Arc::new(engine), &options.host, options.port)?.with_routes(stats);
     let engine = server.engine();
     // the port listened on: the one the system picked for `--port 0`
@@ -1120,6 +1134,8 @@ impl Routes for Stats {
                 "verified": stats.verified, "proposed_tokens": stats.proposed,
                 "accepted_tokens": stats.accepted,
             });
+            // the list of tokens the model's head scores (`--mtp-rows`)
+            counters["mtp_rows"] = mtp_rows_use(&state.mtp_rows);
             // what the budget was counted for the steps, and what was given back for it
             counters["step_reserved_bytes"] = json!(stats.step_reserved);
             counters["step_reserve_short_bytes"] = json!(stats.step_reserve_short);
@@ -1140,6 +1156,15 @@ impl Routes for Stats {
         }
         None
     }
+}
+
+/// The use of the list of tokens a model's head scores (`--mtp-rows`).
+fn mtp_rows_use(list: &qwen4::ShortlistUse) -> Value {
+    let used = list.get();
+    json!({
+        "rows": used.rows, "made": used.made, "windows": used.windows, "trusted_windows": used.trusted,
+        "picks": used.picks, "listed_picks": used.listed, "short_passes": used.short, "whole_passes": used.whole,
+    })
 }
 
 /// The use of the row caches of a model's tables: rows asked for that were in them, rows read,
