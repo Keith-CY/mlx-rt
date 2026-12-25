@@ -12,7 +12,7 @@
 //!              [--point-spacing 0] [--image-cache 0.125]
 //!              [--snapshot-every 16] [--snapshot-cache <GiB>] [--step-ms 300]
 //!              [--step-tokens <n>] [--alone-step-ms 1000] [--alone-step-tokens <n>]
-//!              [--prompt-share even] [--together-ms 20] [--kv-bits 8|4]
+//!              [--prompt-share even] [--together-ms 20] [--keep-alive-ms off] [--kv-bits 8|4]
 //!              [--kv-group-size 64] [--key-bits 8|4] [--disk-cache <directory>]
 //!              [--disk-cache-limit 16] [--lora-modules <name>=<directory> ...]
 //!              [--prompt-lookup on] [--num-draft-tokens 10] [--prompt-lookup-max 3]
@@ -193,6 +193,16 @@
 //! first). `--together-ms` is how close in time prompts submitted together are, to finish together
 //! ([`BatcherOptions::together`]; 0 for none).
 //!
+//! `--keep-alive-ms <ms>` (off by default) has the model read one token, on a cache of its own,
+//! every `<ms>` while the server has no request ([`BatcherOptions::idle`], [`Idle`]). A model
+//! that has computed nothing for a second or two answers its next request late: the GPU has
+//! slowed down, and on a machine short of memory the system may have compressed or swapped the
+//! weights meanwhile. The reads keep both from happening. A request that comes while one runs
+//! waits for the rest of it; the prefix cache and the requests' sampling are not touched. It
+//! costs processor time and power while nobody asks anything (docs/bench.md, "The first token
+//! after an idle time"). `GET /v1/stats` counts the reads in `idle_runs` and their time in
+//! `idle_micros`.
+//!
 //! `--name` (or `--served-model-name`) is the id `/v1/models` lists and responses carry. With
 //! `--api-key`, every endpoint but `/health` answers 401 unless the request has `Authorization:
 //! Bearer <key>`. A line on standard error says when the server listens (`mlx-rt-serve: <name> on
@@ -288,8 +298,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use mlx_rt::serve::{
-    BatchHandle, BatchModel, Batcher, BatcherOptions, DiskTier, MediaCache, MemoryBudget, ModelProposer, PromptLookup,
-    PromptShare, Proposer, Speculation,
+    BatchHandle, BatchModel, Batcher, BatcherOptions, DiskTier, Idle, MediaCache, MemoryBudget, ModelProposer,
+    PromptLookup, PromptShare, Proposer, Speculation,
 };
 use mlx_rt::{memory, ChunkSize, Priority, Quantization, Step, Worker};
 use mlx_rt_models::qwen4;
@@ -349,6 +359,8 @@ struct Options {
     /// The keys packed in other bits than the values
     key_quantization: Option<Quantization>,
     together: Duration,
+    /// How often the model reads a token while the server has no request; `None` for never
+    keep_alive: Option<Duration>,
     /// The directory of the prefix cache's disk tier; `None` for no tier
     disk_cache: Option<PathBuf>,
     /// Bytes of its files
@@ -393,6 +405,9 @@ struct Options {
 }
 
 const GIB: f64 = (1u64 << 30) as f64;
+/// What the model reads while the server has no request, with `--keep-alive-ms`: one token, on a
+/// cache of its own (any id of a vocabulary)
+const KEEP_ALIVE: [u32; 1] = [0];
 /// The most tokens proposed for a request at a step, whatever `--num-draft-tokens` says
 const MAX_DRAFT_TOKENS: u32 = 16;
 /// The default of `--disk-cache-limit`
@@ -446,6 +461,7 @@ fn options() -> Result<Options, Failure> {
         kv_quantization: None,
         key_quantization: None,
         together: BatcherOptions::default().together,
+        keep_alive: None,
         disk_cache: None,
         disk_cache_limit: DISK_CACHE_LIMIT,
         prompt_lookup: None,
@@ -624,6 +640,12 @@ fn options() -> Result<Options, Failure> {
                     .ok_or("--kv-group-size is 32, 64 or 128")?
             }
             "--together-ms" => parsed.together = Duration::from_millis(value()?.parse()?),
+            "--keep-alive-ms" => {
+                parsed.keep_alive = match value()?.as_str() {
+                    "off" => None,
+                    every => Some(Duration::from_millis(every.parse()?)).filter(|every| !every.is_zero()),
+                }
+            }
             "--disk-cache" => parsed.disk_cache = Some(PathBuf::from(value()?)),
             "--prompt-lookup" => match value()?.as_str() {
                 "on" => lookup = true,
@@ -960,6 +982,7 @@ fn run() -> Result<(), Failure> {
             exact_resume: options.exact_resume,
             point_spacing: options.point_spacing,
             together: options.together,
+            idle: options.keep_alive.map(|every| Idle::tokens(every, KEEP_ALIVE.to_vec())),
             disk: disk.clone(),
             speculation,
             ..Default::default()
@@ -1120,6 +1143,9 @@ impl Routes for Stats {
                 "verified": stats.verified, "proposed_tokens": stats.proposed,
                 "accepted_tokens": stats.accepted,
             });
+            // the idle work (`--keep-alive-ms`): its runs and their time
+            counters["idle_runs"] = json!(stats.idle_runs);
+            counters["idle_micros"] = json!(stats.idle_micros);
             // what the budget was counted for the steps, and what was given back for it
             counters["step_reserved_bytes"] = json!(stats.step_reserved);
             counters["step_reserve_short_bytes"] = json!(stats.step_reserve_short);
