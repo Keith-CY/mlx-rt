@@ -92,9 +92,10 @@ impl BatchModel for Served {
         true
     }
 
-    /// The rows of the n-gram table are hashed from the token ids before a step is built.
+    /// The rows of the n-gram table are hashed from the token ids before a step is built, and
+    /// those of an embedding table left in the files are read by them.
     fn reads_token_ids(&self) -> bool {
-        self.model.config.context() > 0 || self.model.dflash.is_some()
+        self.model.config.context() > 0 || self.model.dflash.is_some() || self.model.config.embedding_in_files
     }
 
     /// The tokens an n-gram reaches back over.

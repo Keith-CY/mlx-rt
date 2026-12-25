@@ -298,6 +298,8 @@ fn an_embedding_table_left_in_the_files_gives_the_same_scores() {
                 let weights = weights_fingerprint(&path)?;
                 let (memory, files) = (Served::new(memory, weights)?, Served::new(files, weights)?);
                 assert_eq!(memory.fingerprint(), files.fingerprint());
+                // its rows are read by the ids on the host, with or without an n-gram table
+                assert!(files.reads_token_ids());
                 // (less by the table's buffers that it does not share with the rest)
                 let less = memory.weight_bytes() - files.weight_bytes();
                 assert!(less > 0 && less <= table, "{less} of {table}");
