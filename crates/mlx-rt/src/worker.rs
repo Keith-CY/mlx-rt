@@ -1945,7 +1945,7 @@ mod tests {
         }
         let worker = Worker::spawn_with("counted", WorkerOptions::new().measure_task_memory(true)).unwrap();
         let mut wrong = Vec::new();
-        let mut check = |ended_with: &str, task: Task<()>, steps: u64| {
+        let mut check = |case: &str, task: Task<()>, steps: u64| {
             let control = task.control();
             let _ = task.wait();
             let (counted, measured) = (control.steps(), control.memory().is_some());
@@ -1953,26 +1953,26 @@ mod tests {
             worker.run(|| Ok(())).unwrap();
             let later = control.steps();
             if (counted, measured, later) != (steps, true, steps) {
-                wrong.push(format!("ended with {ended_with}: {counted} steps, measured {measured}, then {later} steps"));
+                wrong.push(format!("{case}: {counted} steps, measured {measured}, then {later} steps"));
             }
         };
         let task = worker.spawn_task(Priority::Normal, |_| {
             hold();
             Ok(Step::Done(()))
         });
-        check("a value", task, 1);
+        check("ended with a value", task, 1);
         let task = worker.spawn_task(Priority::Normal, |_| {
             hold();
             Err(Error::new("the last step failed"))
         });
-        check("an error", task, 1);
+        check("ended with an error", task, 1);
         let mut step = 0;
         let task = worker.spawn_task(Priority::Normal, move |_| {
             step += 1;
             hold();
             Ok(if step == 2 { Step::Done(()) } else { Step::More })
         });
-        check("a value after a step with more", task, 2);
+        check("ended with a value after a step with more", task, 2);
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
