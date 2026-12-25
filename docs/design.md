@@ -1730,14 +1730,20 @@ arguments, and writing files to memory and as `.npz`.
     in, before the other waiting requests: what is read back is cached memory like any other,
     and a request left waiting for a sequence to end would find its blocks taken by the running
     prompts, or its snapshot gone for the snapshot limit, and read its whole prompt after the
-    files were read for it. So no more prefixes are read at once than there are places. A file
-    that fails its checksum or fingerprint, or that another version of the format wrote, is a
-    miss (the first version's files are removed when the directory is opened). A request that
-    comes while its prefix is still on its way to the files does not find it. The directory has
-    a size limit, LRU by last use, a snapshot going with its block, and an index rebuilt from the
-    files at start. Prompts become files on disk, so the tier is off unless a directory is given
-    (`--disk-cache` in `examples/serve`), and a caller who needs the files sealed gives a
-    `BlockCodec` that transforms the bytes on their way out and in; the library chooses no key.
+    files were read for it. So no more prefixes are read at once than there are places. The
+    checksum is CRC-32C over the tensors' bytes, computed in four interleaved lanes with the
+    processor's CRC instructions (a table where there are none), and checked a megabyte at a
+    time as the file is read, while the bytes are in the processor's cache: a changed byte, a
+    cut file or a file of another length is found as before, at several times the speed of the
+    keyed hash (SipHash-2-4) of the version before. A file that fails its checksum or
+    fingerprint, or that another version of the format wrote (the version before included), is
+    a miss and is removed (the first version's files are removed when the directory is opened).
+    A request that comes while its prefix is still on its way to the files does not find it.
+    The directory has a size limit, LRU by last use, a snapshot going with its block, and an
+    index rebuilt from the files at start. Prompts become files on disk, so the tier is off
+    unless a directory is given (`--disk-cache` in `examples/serve`), and a caller who needs the
+    files sealed gives a `BlockCodec` that transforms the bytes on their way out and in; the
+    library chooses no key.
 
 - What a model implements:
 
@@ -3023,6 +3029,17 @@ arguments, and writing files to memory and as `.npz`.
   reuse (`memory::cache`) depend on the requests: they are what the `MemoryBudget` accounts
   and bounds. Nor is the memory of the process that is no array: MLX and Metal themselves
   (see the footprint below).
+- The peak of a prompt read (`mlx_rt_models::fit`). What reading a prompt alone adds to the
+  weights is predicted from the estimate, with a rule for each kind: the KV pools, which grow by
+  a quarter at a time, and the snapshots the batcher's options keep (`CacheNeeds::of`, from the
+  model's layers); the memory a step takes while it runs, linear in the piece with a term for
+  the context (`StepNeed`: measured, not derived, per architecture, `qwen4::STEP_NEED`, or from a
+  step a batcher measured); MLX's free buffers during the step (`prompt_mlx_cache`, or as much
+  again as the step without it); and a constant for the process (`PROCESS_OVERHEAD`).
+  `ReadNeeds::fit` gives the longest piece predicted to keep a prompt of a given length within a
+  limit. The library predicts; choosing the piece by it is the program's (`examples/serve`
+  `--fit-prompt-tokens`, `--fit-memory`). Measured against the peaks of a server in
+  docs/bench.md ("The peak of a prompt read, predicted").
 
 - Promised. `resident_bytes` is within 0.5 % of what MLX holds for live arrays when the
   loader has returned (`memory::active`), for the architectures of `mlx-rt-models` in every

@@ -6167,11 +6167,90 @@ The answers are the same: the 256 pieces of the streamed answer are identical wi
 memory and in the files in every pair above, on a second prompt of 20,000 tokens, and with the
 head off on both prompts; the tests compare the scores bit for bit (`tests/qwen4/batch.rs`).
 
+## The peak of a prompt read, predicted
+
+`mlx_rt_models::fit` predicts the peak of the process's memory while a prompt is read alone, by
+part: the weights the process holds (the load estimate's bytes in memory and the row caches of
+tables read by row; not the pages of experts left in files, which are the system's), the KV
+pools, which grow by a quarter at a time from the 256 blocks they start with, the snapshots of
+the state the options keep, the memory a step takes while it runs, MLX's free buffers during
+the step (the `--prompt-mlx-cache` bound, or as much again as the step without one) and 0.35 GB
+for the process. The step's memory is measured, not derived: `qwen4::STEP_NEED`, 65 MB + 0.98 MB
+for each token of the piece + 4.1 bytes for each token of the piece and position before its end,
+fitted on the steps of the single-request example on Qwen4-35B-A3B. `examples/serve
+--fit-prompt-tokens <n> --fit-memory <GiB>` reads prompts in the longest pieces predicted to keep
+a prompt of `n` tokens within the limit, with a margin of 10 % on the step.
+
+Measured against the peaks of `examples/serve`: an Apple M3 Ultra 256 GB, one cold request to a
+server started for it, Qwen4-35B-A3B (`mlx-community/Qwen4-35B-A3B-oQ3e-mtp`) with the head
+proposing and its experts in files (`--experts-limit 4`), `--memory-budget 21.3` (a prefix cache
+of 0.67 GiB, ten snapshots of 66 MB), prompts of 5,000, 10,000 and 20,000 token ids in fixed
+pieces (`--alone-step-tokens` and `--step-tokens`) of 512, 1,024 and 2,048, 256 tokens out; with
+neither memory option, with both (`--prompt-mlx-cache 0.0625 --embedding-in-files on`), and with
+both and `--snapshot-every off`. One run a cell (the peak repeats within 0.01 GB, the sections
+above); the prediction is what the server says at its start, and without the margin the same
+with the step a tenth less.
+
+| options | prompt | piece | measured peak, GB | predicted | error | with the server's margin | error |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| neither | 5,000 | 512 | 6.28 | 6.58 | +4.7 % | 6.69 | +6.5 % |
+| neither | 5,000 | 1,024 | 7.71 | 7.61 | -1.3 % | 7.82 | +1.4 % |
+| neither | 5,000 | 2,048 | 9.20 | 9.67 | +5.1 % | 10.07 | +9.5 % |
+| neither | 10,000 | 512 | 6.23 | 6.65 | +6.8 % | 6.76 | +8.6 % |
+| neither | 10,000 | 1,024 | 7.75 | 7.69 | -0.8 % | 7.91 | +2.1 % |
+| neither | 10,000 | 2,048 | 9.79 | 9.78 | -0.1 % | 10.21 | +4.3 % |
+| neither | 20,000 | 512 | 6.44 | 6.93 | +7.5 % | 7.05 | +9.4 % |
+| neither | 20,000 | 1,024 | 8.03 | 8.02 | -0.1 % | 8.24 | +2.6 % |
+| neither | 20,000 | 2,048 | 10.05 | 10.18 | +1.3 % | 10.64 | +5.8 % |
+| both | 5,000 | 512 | 5.39 | 5.52 | +2.5 % | 5.58 | +3.6 % |
+| both | 5,000 | 1,024 | 5.99 | 6.04 | +0.8 % | 6.15 | +2.7 % |
+| both | 5,000 | 2,048 | 6.86 | 7.07 | +3.1 % | 7.27 | +6.0 % |
+| both | 10,000 | 512 | 5.36 | 5.58 | +4.1 % | 5.64 | +5.2 % |
+| both | 10,000 | 1,024 | 6.07 | 6.10 | +0.5 % | 6.22 | +2.5 % |
+| both | 10,000 | 2,048 | 7.33 | 7.14 | -2.5 % | 7.37 | +0.6 % |
+| both | 20,000 | 512 | 5.67 | 5.84 | +3.1 % | 5.90 | +4.1 % |
+| both | 20,000 | 1,024 | 6.18 | 6.38 | +3.3 % | 6.50 | +5.2 % |
+| both | 20,000 | 2,048 | 7.33 | 7.47 | +1.9 % | 7.70 | +5.1 % |
+| both, `--snapshot-every off` | 5,000 | 512 | 4.77 | 4.92 | +3.2 % | 4.99 | +4.6 % |
+| both, `--snapshot-every off` | 20,000 | 512 | 5.00 | 5.25 | +4.9 % | 5.31 | +6.1 % |
+| both, `--snapshot-every off` | 20,000 | 1,024 | 5.22 | 5.79 | +11.0 % | 5.91 | +13.2 % |
+| both, `--snapshot-every off` | 20,000 | 2,048 | 6.04 | 6.88 | +13.8 % | 7.10 | +17.5 % |
+
+The prediction is 2.5 % under to 13.8 % over the peak (5 of 22 cells under, by 0.1 to 2.5 %);
+with the margin, 0.6 to 17.5 % over, none under. It is furthest over without snapshots inside
+the prompt. The step's coefficients were fitted on the steps of the single-request example, and
+give 1.15 GB for a piece of 1,024 at 20,000 tokens; the server's steps take less without
+snapshots of the state inside the piece (the batcher measured 0.84 GB for a lone step of 1,024)
+and more with them (1.28 to 1.33 GB). Pieces of 512 take less than the formula (0.41 to 0.47 GB
+measured, 0.58 to 0.61 predicted).
+
+The piece the server chose, measured: the same server and prompt of 20,000 tokens, with pieces
+of at most 2,048 (`--alone-step-tokens 2048 --step-tokens 2048`), and with `--fit-prompt-tokens
+20000 --fit-memory` or without the fit flags; three runs each, in turns, median [range]:
+
+| options | `--fit-memory` | piece | predicted, GB | peak, GB | prompt, tok/s | decode, tok/s |
+|---|---:|---:|---:|---:|---:|---:|
+| both | 5.5 GiB (5.91 GB) | 512 | 5.90 | 5.66 [5.66..5.67] | 819 [740..824] | 58.2 [57.8..58.3] |
+| both | without | 2,048 | | 7.33 [7.33..7.33] | 1375 [1373..1377] | 59.6 [59.3..59.7] |
+| neither | 7 GiB (7.52 GB) | 704 | 7.50 | 7.46 [7.45..7.46] | 1062 [1061..1064] | 59.1 [58.8..59.2] |
+| neither | without | 2,048 | | 10.08 [10.06..10.10] | 1422 [1421..1423] | 60.4 [60.3..60.4] |
+
+Both stayed within the limit, 1.67 and 2.62 GB below the peak without the flags, for a prompt
+read 40 % and 25 % slower in the shorter pieces; decoding is 2 % slower. The peaks without the
+flags are those of the table above within 0.3 %. The chosen piece bounds every step that reads
+prompts, not only those of a prompt read alone: a request's first piece is of the size of the
+steps beside others, and with only the pieces read alone bounded, the first piece of 2,048 took
+a first run to 6.05 GB. Without the flags nothing changes, and with them the server is as fast as
+without when the longest piece fits. The answers are the same run to run in each row, and change
+with the piece, as with any change of what is computed together.
+
 ## Snapshots on the way through a prompt, under a small prefix cache
 
 The snapshots of a model with state kept every `snapshot_every` blocks on the way through a
-prompt go first when the prefix cache is full, once a later snapshot of the prompt is kept, and
-they are not written to the disk tier (`docs/design.md`).
+prompt go first when the prefix cache is full, once a later snapshot of the prompt is kept
+(`docs/design.md`). With a disk tier they go to its files when they leave memory, as before; and
+the batcher now sends a restore's read to the tier's thread before the writes that make room for
+it.
 
 Measured with `examples/serve` on an Apple M3 Ultra 256 GB: six conversations of eight turns,
 asked in turns round-robin, one request at a time (48 requests): a system prompt of 1,200 words
@@ -6179,11 +6258,10 @@ that all share, a context of 600 words for each conversation and 120 more words 
 of up to 96 tokens at temperature 0. The answers of a first run are replayed into the histories,
 so that every build reads the same prompts (197,120 prompt tokens with Qwen4, 197,993 with
 Qwen3.5); Qwen4-35B-A3B (`mlx-community/Qwen4-35B-A3B-oQ3e-mtp`) and Qwen3.5-9B in 4 bits.
-`--exact-resume on --alone-step-ms 0` and `--prefix-cache` of 0.5 or 8 GiB (8 GiB
-is what the server takes on this machine). Reuse is the cached prompt tokens over the prompt
-tokens; the wall time is that of the 48 requests; the time to first token is summed over them.
-Median of 3 runs with the lowest and the highest, the builds in turns, unless the count says
-otherwise.
+`--exact-resume on --alone-step-ms 0` and `--prefix-cache` of 0.5 or 8 GiB (8 GiB is what the
+server takes on this machine). Reuse is the cached prompt tokens over the prompt tokens; the wall
+time is that of the 48 requests; the time to first token is summed over them. Median of 3 runs
+with the lowest and the highest, the builds in turns, unless the count says otherwise.
 
 | model | prefix cache | reuse, main | reuse, change | wall s, main | wall s, change | first token, s, main | first token, s, change |
 |---|---|---:|---:|---:|---:|---:|---:|
@@ -6196,43 +6274,66 @@ otherwise.
 Under 0.5 GiB the cache held the snapshots on the way through the most recent prompts, and
 each turn of a conversation found its last prompt's end gone; it now holds the ends of prompts,
 and reuse goes from 15 to 40 % (21 to 40 % with Qwen3.5): the 48 requests take 19 to 24 % less
-time. With 8 GiB nothing has to go and the times are the same. The first two rows are of builds
-of main at d04273c and of an earlier commit of the change; at e365bd5 and the change on it, one
-run each gave the same reuse, 15.3 against 40.2 %, and 123.1 against 104.0 s.
+time. With 8 GiB nothing has to go and the times are the same. Main at e365bd5 against the change
+on it; the first two rows are of builds of main at d04273c and of an earlier commit of the
+change, and at e365bd5 one run each gave the same reuse, 15.3 against 40.2 %, and 123.1 against
+104.0 s.
 
 With the disk tier (`--disk-cache`, limit 64 GiB) and 0.5 GiB in memory, Qwen4, and the server
-started again after the session for a ninth turn of each conversation; builds of main at 43d8cbf
-and of the change on it, 6 runs each, the builds in turns:
+started again after the session for a ninth turn of each conversation; main at 5edd552 against
+the change on it, 3 runs each:
 
 | | main | change |
 |---|---:|---:|
-| files written in the session | 657 blocks, 90 snapshots: 6.43 GB | 657 blocks, 47 snapshots: 3.59 GB |
-| on the disk after the ninth turns | 7.00 [6.93..7.95] GB | 4.07 [4.02..4.33] GB |
+| files written in the session | 657 blocks, 90 snapshots: 6.43 GB | 657 blocks, 90 snapshots: 6.43 GB |
 | read back in the session | 4.74 GB | 4.74 GB |
 | reuse in the session; after the restart | 88.5 %; 77.7 % | 88.5 %; 77.7 % |
-| wall s, 48 requests | 48.5 [43.2..52.6] | 48.3 [45.1..55.3] |
-| first token, s, summed | 21.90 [20.54..23.31] | 21.68 [21.30..23.03] |
-| ninth turns after the restart, wall s | 8.8 [6.0..11.3] | 9.1 [8.5..11.4] |
+| wall s, 48 requests | 43.45 [43.30..44.88] | 43.47 [43.23..52.60] |
+| first token, s, summed | 20.86 [20.71..21.33] | 20.83 [20.70..23.22] |
+| ninth turns after the restart, wall s | 8.58 [8.57..8.61] | 8.50 [8.48..8.88] |
+| on the disk after the ninth turns | 7.00 GB | 7.06 GB |
 
-44 % fewer bytes are written, and the same bytes are read back: no snapshot on the way was read
-in the session. The times are the same within their spread, which the machine's other work
-made wide (the 48 answers' decoding alone took 22.5 to 32.2 s). In one run of each build the
-second request did not find the first one's system prompt in memory (87.0 % reuse in the
-session), and in one run of main the first request after the restart resumed 4,800 tokens where
-the others resumed none: the files written, the bytes read and the reuse in the table are those
-of the other runs, the bytes on the disk and the times are of all six.
+The same files are written and read back, and the times are the same. In the slowest run of the
+change, the first, the decoding of the 48 answers alone took 29.4 s against 22.5 to 23.5 s in
+the others: other work on the machine.
 
-Without the commit that sends the read first, the request whose prefix was read from the files
-waited for the writes that made room for it: under the small limit the end of the previous
-prompt, a block and its snapshot of 66 MB, was written just before each read, and the tier's
-thread does one thing at a time. Over 6 runs each of main at e365bd5 and of the change without
-that commit, the summed time to first token was 21.3 [20.4..21.8] s against 22.4 [21.8..24.4] s;
-builds that timed each read put the median wait for one at 113 ms against 87 ms for main (42 and
-41 reads). The read now goes before those writes.
+A prompt of 16,384 tokens read cold with `--prefix-cache 0` (nothing kept in memory, everything
+from the files), then 4 times another prompt of 2,030 tokens and the first one's prefix with
+another ending (`--exact-resume on`, 8 tokens out); the prefix either a whole number of blocks
+(16,384 tokens and an ending of 30) or not (16,400 and an ending of 60). Time to first token, s,
+median [range] of the 4 reads of each prefix and of the 6 reads of the other prompt after its
+first in each run:
+
+| | main | change |
+|---|---:|---:|
+| the prefix on a block boundary (16,384 restored) | 0.585 [0.581..0.594] (3) | 0.583 [0.570..0.650] |
+| the prefix off one (16,384 restored) | 0.645 [0.630..0.684] | 0.641 [0.614..0.701] |
+| the other prompt (1,536 restored) | 0.369 [0.362..0.701] | 0.364 [0.362..0.378] |
+
+(3) The first read of main's prefix on a block boundary resumed only 512 tokens and took 8.8 s, in
+the run that also read the cold prompt more slowly; it is left out.
+
+An earlier version of the change did not write the snapshots on the way to the files: 44 % fewer
+bytes in the session above (657 blocks and 47 snapshots, 3.59 GB), and the same reuse there. But
+a prompt that shares only part of one that has left memory then found no snapshot to resume
+from: the prefix off a block boundary was read from its start every time, 9.3 to 9.5 s against
+0.62 to 0.67 s for main, and the other prompt took 1.05 to 1.13 s against 0.37 s. Keeping the
+snapshot where a second prompt parts from blocks read before restored the prefix from its second
+read on and the other prompt from its third, not from the first. The snapshots on the way are
+written as before.
+
+The read of a restore going before the writes made for its room was measured on that earlier
+version: under 0.5 GiB the end of the previous prompt, a block and its snapshot of 66 MB, was
+written just before each read, and the tier's thread does one thing at a time. Over 6 runs each
+of main at e365bd5 and of the change without that, the summed time to first token was 21.3
+[20.4..21.8] s against 22.4 [21.8..24.4] s, and builds that timed each read put the median wait
+for one at 113 ms against 87 ms for main; with it, over 6 runs each against main at 43d8cbf,
+21.68 [21.30..23.03] s against 21.90 [20.54..23.31] s.
 
 The answers are the same: the 48 answers of every run above (3,125 tokens with Qwen4, 3,590
-with Qwen3.5) are identical to those of main, with the head proposing and with it off, and
-the six answers after the restart too.
+with Qwen3.5) are identical to those of main, with the head proposing and with it off, and the
+six answers after the restart too; and the answers to the reads of the prefixes above are
+those of main, but for one of main's answers to the cold prompt (the slower run).
 
 ## Open questions
 

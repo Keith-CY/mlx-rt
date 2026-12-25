@@ -9,6 +9,10 @@
 //! tier's thread the bytes where they are, and wraps the bytes read back as an array without
 //! copying them ([`Array::from_external`]). A file that fails its checksum or fingerprint, that
 //! the codec cannot open, or that another version of the format wrote, is a miss, and is removed.
+//!
+//! The checksum is CRC-32C over four lanes ([`super::crc`]), computed with the processor's
+//! instructions as the file is read, a part at a time. The files of the version before, whose
+//! checksum was SipHash-2-4, are misses like those of any other version.
 //! The directory has a size limit, the least recently used files going first, and its index is
 //! rebuilt from the file names when the tier is opened; the files of the first version of the
 //! format (`<name>.safetensors`, `<name>.state.safetensors`) are removed then.
@@ -33,7 +37,8 @@ use crate::error::{Error, Result};
 use crate::external::page_size;
 use crate::wait::{Wait, Waker};
 
-use super::name::{siphash128, BlockName};
+use super::crc::{self, Lanes};
+use super::name::BlockName;
 
 /// Transforms a block file's bytes on their way to the disk and back, for a caller who needs the
 /// files sealed (encrypted, signed, compressed). The library chooses no key: the codec holds it.
@@ -84,10 +89,12 @@ impl Spending {
     }
 }
 
-const CHECKSUM_KEY: [u64; 2] = [0x6b62_6c6f_636b_2d31, 0x0000_6469_736b_2d74];
-
 /// The version of the files' format, in their metadata: a file of another version is a miss.
-const FORMAT: &str = "2";
+/// Version 3 has the checksum CRC-32C over four lanes ([`super::crc`]); version 2 had SipHash-2-4.
+const FORMAT: &str = "3";
+
+/// The bytes read and checked at a time: what stays in the processor's cache between the two.
+const READ_PART: usize = 1 << 20;
 
 /// Which of a block's two files.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -338,7 +345,7 @@ fn encode(name: &BlockName, fingerprint: [u8; 16], tensors: &[Tensor]) -> Result
             "name": name.hex(),
             "format": FORMAT,
             "fingerprint": hex(&fingerprint),
-            "checksum": hex(&siphash128(CHECKSUM_KEY, &data)),
+            "checksum": hex(&crc::checksum(&data)),
         }),
     );
     let mut text = serde_json::to_vec(&header).map_err(|e| Error::new(e.to_string()))?;
@@ -353,7 +360,7 @@ fn encode(name: &BlockName, fingerprint: [u8; 16], tensors: &[Tensor]) -> Result
 }
 
 /// The arrays a header describes, checked against the name and fingerprint expected; the checksum
-/// is checked by the caller, once the data is read.
+/// is checked by the caller as it reads the data.
 fn parse_header(
     text: &[u8],
     name: &BlockName,
@@ -407,38 +414,47 @@ fn parse_header(
     Ok((tensors, checksum))
 }
 
-/// Reads a block file: the header and then the data straight into page-aligned memory, or, with a
-/// codec, the whole file opened by the codec and then copied there.
+/// Reads a block file: the header and then the data straight into page-aligned memory, checked
+/// a part at a time as it comes; or, with a codec, the whole file opened by the codec and then
+/// copied there.
 fn read_file(path: &Path, name: &BlockName, fingerprint: [u8; 16], codec: Option<&dyn BlockCodec>) -> Result<Loaded> {
-    let (text, data, len) = match codec {
+    let failed = |e: std::io::Error| Error::new(e.to_string());
+    let mismatch = || Error::new(format!("block file {}: the checksum does not match", name.hex()));
+    match codec {
         Some(codec) => {
-            let bytes = codec.open(fs::read(path).map_err(|e| Error::new(e.to_string()))?)?;
+            let bytes = codec.open(fs::read(path).map_err(failed)?)?;
             let size = header_size(&bytes)?;
             let body = bytes.get(8 + size..).ok_or_else(|| Error::new("a short block file"))?;
+            let (tensors, checksum) = parse_header(&bytes[8..8 + size], name, fingerprint, body.len())?;
+            if hex(&crc::checksum(body)) != checksum {
+                return Err(mismatch());
+            }
             let mut data = Aligned::new(body.len())?;
             data.slice_mut()[..body.len()].copy_from_slice(body);
-            (bytes[8..8 + size].to_vec(), data, body.len())
+            Ok(Loaded { data, len: body.len(), tensors })
         }
         None => {
-            let mut file = fs::File::open(path).map_err(|e| Error::new(e.to_string()))?;
-            let total = file.metadata().map_err(|e| Error::new(e.to_string()))?.len() as usize;
+            let mut file = fs::File::open(path).map_err(failed)?;
+            let total = file.metadata().map_err(failed)?.len() as usize;
             let mut first = [0u8; 8];
-            file.read_exact(&mut first).map_err(|e| Error::new(e.to_string()))?;
+            file.read_exact(&mut first).map_err(failed)?;
             let size = header_size(&first)?;
             let len = total.checked_sub(8 + size).ok_or_else(|| Error::new("a short block file"))?;
             let mut text = vec![0u8; size];
-            file.read_exact(&mut text).map_err(|e| Error::new(e.to_string()))?;
+            file.read_exact(&mut text).map_err(failed)?;
+            let (tensors, checksum) = parse_header(&text, name, fingerprint, len)?;
             let mut data = Aligned::new(len)?;
-            file.read_exact(&mut data.slice_mut()[..len]).map_err(|e| Error::new(e.to_string()))?;
-            (text, data, len)
+            let mut lanes = Lanes::new();
+            for part in data.slice_mut()[..len].chunks_mut(READ_PART) {
+                file.read_exact(part).map_err(failed)?;
+                lanes.update(part);
+            }
+            if hex(&lanes.finish()) != checksum {
+                return Err(mismatch());
+            }
+            Ok(Loaded { data, len, tensors })
         }
-    };
-    let (tensors, checksum) = parse_header(&text, name, fingerprint, len)?;
-    let read = unsafe { std::slice::from_raw_parts(data.ptr, len) };
-    if hex(&siphash128(CHECKSUM_KEY, read)) != checksum {
-        return Err(Error::new(format!("block file {}: the checksum does not match", name.hex())));
     }
-    Ok(Loaded { data, len, tensors })
 }
 
 fn header_size(bytes: &[u8]) -> Result<usize> {
@@ -1203,14 +1219,117 @@ mod tests {
         disk.flush();
         let path = disk.path(&name).unwrap();
         let mut bytes = fs::read(&path).unwrap();
-        let field = b"\"format\":\"2\"";
+        let field = b"\"format\":\"3\"";
         let at = bytes.windows(field.len()).position(|w| w == field).expect("the format is in the metadata");
-        bytes[at + field.len() - 2] = b'3';
+        bytes[at + field.len() - 2] = b'9';
         fs::write(&path, bytes).unwrap();
         let (reply, _) = disk.read_later(vec![name], None, PRINT);
         disk.flush();
         assert!(reply.lock().unwrap().take().unwrap().blocks[0].is_none());
         assert!(!path.exists() && disk.is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The bytes of a file as the version before (2) wrote it: the same file with that version in
+    /// its metadata and its checksum then, SipHash-2-4 of the data with this key.
+    fn as_the_version_before(bytes: &[u8]) -> Vec<u8> {
+        const KEY_BEFORE: [u64; 2] = [0x6b62_6c6f_636b_2d31, 0x0000_6469_736b_2d74];
+        let size = header_size(bytes).unwrap();
+        let (header, data) = bytes.split_at(8 + size);
+        let mut header = String::from_utf8(header[8..].to_vec()).unwrap();
+        let now = format!("\"format\":\"{FORMAT}\"");
+        assert!(header.contains(&now), "{header}");
+        header = header.replace(&now, "\"format\":\"2\"");
+        let (crc, sip) = (hex(&crc::checksum(data)), hex(&crate::serve::siphash128(KEY_BEFORE, data)));
+        assert!(header.contains(&crc) && crc.len() == sip.len(), "{header}");
+        header = header.replace(&crc, &sip);
+        let mut out = bytes[..8].to_vec();
+        out.extend_from_slice(header.as_bytes());
+        out.extend_from_slice(data);
+        assert_eq!(out.len(), bytes.len());
+        out
+    }
+
+    #[test]
+    fn files_of_the_version_before_are_misses_and_are_removed() {
+        let dir = scratch("before");
+        let disk = DiskTier::open(&dir, 1 << 20).unwrap();
+        let data: Vec<u8> = (0..3000u32).map(|i| (i * 31 % 251) as u8).collect();
+        let (first, second) = (BlockName([1; 16]), BlockName([2; 16]));
+        let write = |name: BlockName| {
+            disk.write_later(name, Part::Block, PRINT, vec![tensor("kv.0", Bytes::Owned(data.clone()))], None);
+            disk.flush();
+            disk.path(&name).unwrap()
+        };
+        // two blocks of a prefix, the first as the version before wrote it, whole, its checksum
+        // right: the prefix ends before it, and the old file is removed; the second stays
+        let path = write(first);
+        write(second);
+        fs::write(&path, as_the_version_before(&fs::read(&path).unwrap())).unwrap();
+        let (reply, _) = disk.read_later(vec![first, second], None, PRINT);
+        disk.flush();
+        let restored = reply.lock().unwrap().take().unwrap();
+        assert!(restored.blocks.iter().all(Option::is_none));
+        assert!(!path.exists());
+        assert_eq!((disk.len(), disk.contains(&first), disk.contains(&second)), (1, None, Some(false)));
+        // written again by this version, the prefix is read whole
+        write(first);
+        let (reply, _) = disk.read_later(vec![first, second], None, PRINT);
+        disk.flush();
+        let restored = reply.lock().unwrap().take().unwrap();
+        assert!(restored.blocks.iter().all(Option::is_some));
+        let read = restored.blocks[0].as_ref().unwrap();
+        assert_eq!(unsafe { std::slice::from_raw_parts(read.data.ptr, read.len) }, &data[..]);
+        drop(restored);
+        drop(disk);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_changed_byte_or_a_cut_anywhere_in_a_file_read_in_parts_is_a_miss() {
+        let dir = scratch("parts");
+        let disk = DiskTier::open(&dir, 1 << 24).unwrap();
+        // two parts and some: the checksum is taken as the parts are read
+        let len = 2 * READ_PART + 12345;
+        let data: Vec<u8> = (0..len).map(|i| (i.wrapping_mul(2654435761) >> 13) as u8).collect();
+        let name = BlockName([4; 16]);
+        let write = || {
+            disk.write_later(name, Part::Block, PRINT, vec![tensor("kv.0", Bytes::Owned(data.clone()))], None);
+            disk.flush();
+            disk.path(&name).unwrap()
+        };
+        let path = write();
+        let whole = fs::read(&path).unwrap();
+        let read = disk.shared.read(&name, Part::Block, PRINT).expect("the file as written is read");
+        assert_eq!(unsafe { std::slice::from_raw_parts(read.data.ptr, read.len) }, &data[..]);
+        drop(read);
+        let start = whole.len() - len;
+        let places = [0, 1, 31, 32, READ_PART - 1, READ_PART, READ_PART + 7, 2 * READ_PART + 5, len - 9, len - 1];
+        for at in places {
+            let mut bytes = whole.clone();
+            bytes[start + at] ^= 1 << (at % 8);
+            fs::write(&path, bytes).unwrap();
+            assert!(disk.shared.read(&name, Part::Block, PRINT).is_none(), "a bit changed in byte {at}");
+            assert!(!path.exists());
+            write();
+        }
+        for cut in [1, 8, 32, 4096, READ_PART + 3, len] {
+            fs::write(&path, &whole[..whole.len() - cut]).unwrap();
+            assert!(disk.shared.read(&name, Part::Block, PRINT).is_none(), "{cut} bytes cut off");
+            write();
+        }
+        // two bytes exchanged far apart, and a part of zeros where the data was
+        let mut bytes = whole.clone();
+        bytes.swap(start + 100, start + READ_PART + 100);
+        assert_ne!(bytes, whole);
+        fs::write(&path, bytes).unwrap();
+        assert!(disk.shared.read(&name, Part::Block, PRINT).is_none());
+        write();
+        let mut bytes = whole.clone();
+        bytes[start + 4096..start + 8192].fill(0);
+        fs::write(&path, bytes).unwrap();
+        assert!(disk.shared.read(&name, Part::Block, PRINT).is_none());
+        drop(disk);
         let _ = fs::remove_dir_all(&dir);
     }
 
