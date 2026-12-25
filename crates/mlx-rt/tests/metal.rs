@@ -20,6 +20,25 @@ fn device_info_describes_this_machine() {
 }
 
 #[test]
+fn the_core_is_built_for_the_builds_target_or_an_earlier_macos() {
+    let version = |text: &str| -> Option<(u32, u32)> {
+        let mut parts = text.trim().split('.');
+        let major = parts.next()?.parse().ok()?;
+        let minor = parts.next().map_or(Some(0), |minor| minor.parse().ok())?;
+        Some((major, minor))
+    };
+    let built_for = version(metal::built_for()).unwrap();
+    assert!(built_for >= (14, 0), "{}", metal::built_for());
+    // the target this test was compiled for, when one was named: MLX from source is built for
+    // it, a prebuilt core for it or for an earlier macOS; unset, empty or earlier than 14.0, the
+    // build is for 14.0
+    match option_env!("MACOSX_DEPLOYMENT_TARGET").and_then(version) {
+        Some(target) if target >= (14, 0) => assert!(built_for <= target, "{}", metal::built_for()),
+        _ => assert_eq!(built_for, (14, 0)),
+    }
+}
+
+#[test]
 fn a_capture_that_metal_refuses_is_an_error() {
     // stopping without a capture does nothing
     metal::stop_capture().unwrap();

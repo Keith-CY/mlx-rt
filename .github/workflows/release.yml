@@ -1,7 +1,9 @@
 # The prebuilt core (crates/mlx-rt-sys/prebuilt.rs): MLX, mlx-c and the runtime layer built as
-# static libraries with the shader library and the generated bindings, one archive with the
-# Core ML bridge and one without, for programs that should build without a Metal toolchain. And
-# the release of a version, which builds nothing. The order of a release is in docs/release.md.
+# static libraries with the shader library and the generated bindings, for programs that should
+# build without a Metal toolchain: four archives, with the Core ML bridge and without, each built
+# for macOS 14.0 (on macos-15) and for macOS 26.2 (on macos-26, whose SDK has what MLX's kernels
+# for the neural accelerators of Apple M5 and later need). And the release of a version, which
+# builds nothing. The order of a release is in docs/release.md.
 #
 # The archives are named by a digest of what they are built from (tools/core_id.sh prints it),
 # and belong to a GitHub release of their own, `core-<first 12 digits of the digest>`.
@@ -11,19 +13,22 @@
 #   published. The archives are kept as the run's artifacts for a week.
 # - Started by hand (workflow_dispatch): the same, and with `publish` checked, on main, the
 #   core's release is made with the archives attached; the run's summary has the lines for
-#   prebuilt.txt. If that release exists already with both archives, nothing is built: the lines
+#   prebuilt.txt. If that release exists already with all four archives, nothing is built: the lines
 #   are computed from what it holds. Without `publish` nothing is attached (a dry run, on any
 #   branch).
-# - On a tag `v*`: nothing is built. prebuilt.txt at the tag must list both archives of the
+# - On a tag `v*`: nothing is built. prebuilt.txt at the tag must list all four archives of the
 #   tag's core, at their release; they are downloaded from there by the `prebuilt` feature, as a
 #   user's build does, checked against the listed SHA-256, and the library's tests run on the
 #   downloaded core. Then the GitHub release of the version is made, with a pointer to the
 #   core's. The tag is the commit that is published to crates.io.
 #
-# The tests, on archives just built: the `prebuilt` feature with a table of its own
-# (MLX_RT_PREBUILT_TABLE) that lists them with the right SHA-256, never with what prebuilt.txt
-# lists, once from the table's address and once from MLX_RT_PREBUILT_URL, building nothing of
-# MLX; the library's tests with MLX_RT_PREBUILT_DIR pointing at the core unpacked by that; and a
+# The tests, once for the archives of each macOS, on the image that built them, the build's
+# MACOSX_DEPLOYMENT_TARGET unset for 14.0 (a user's default) and 26.2 for 26.2. On archives just
+# built: the `prebuilt` feature with a table of its own (MLX_RT_PREBUILT_TABLE) that lists them
+# with the right SHA-256, never with what prebuilt.txt lists, once from the table's address and
+# once from MLX_RT_PREBUILT_URL, building nothing of MLX; which archive a build takes for other
+# targets (the one built for the latest macOS not later than the target and the SDK); the
+# library's tests with MLX_RT_PREBUILT_DIR pointing at the core unpacked by that; and, once, a
 # table with a wrong SHA-256, which must fall back to the source build with a warning.
 name: Release
 
@@ -69,8 +74,8 @@ jobs:
     outputs:
       digest: ${{ steps.id.outputs.digest }}
       release: ${{ steps.id.outputs.release }}
-      coreml: ${{ steps.id.outputs.coreml }}
-      nocoreml: ${{ steps.id.outputs.nocoreml }}
+      # the names of the four archives, separated by spaces
+      archives: ${{ steps.id.outputs.archives }}
       build: ${{ steps.plan.outputs.build }}
     steps:
       - uses: actions/checkout@v4
@@ -91,25 +96,32 @@ jobs:
           tools/core_id.sh | tee "$RUNNER_TEMP/core.txt"
           digest=$(awk '$1 == "digest" { print $2 }' "$RUNNER_TEMP/core.txt")
           release=$(awk '$1 == "release" { print $2 }' "$RUNNER_TEMP/core.txt")
-          coreml=$(awk '$1 == "archive" && $2 ~ /-coreml-/ { print $2 }' "$RUNNER_TEMP/core.txt")
-          nocoreml=$(awk '$1 == "archive" && $2 ~ /-nocoreml-/ { print $2 }' "$RUNNER_TEMP/core.txt")
-          test -n "$digest" && test -n "$release" && test -n "$coreml" && test -n "$nocoreml"
+          archives=$(awk '$1 == "archive" { print $2 }' "$RUNNER_TEMP/core.txt" | tr '\n' ' ')
+          archives=${archives% }
+          test -n "$digest" && test -n "$release"
+          # with the Core ML bridge and without, for macOS 14.0 and for 26.2
+          [ "$(wc -w <<< "$archives" | tr -d ' ')" = 4 ] || { echo "::error::not four archives: $archives"; exit 1; }
+          for features in coreml nocoreml; do
+            for target in 14.0 26.2; do
+              grep -qw -- "mlx-rt-core-${digest:0:12}-$features-macos$target-arm64.tar.gz" <<< "$archives" \
+                || { echo "::error::no archive with $features for macOS $target among: $archives"; exit 1; }
+            done
+          done
           case $(awk '$1 == "archive" && $3 != "-"' "$RUNNER_TEMP/core.txt" | wc -l | tr -d ' ') in
             0) listed=none ;;
-            2) listed=all ;;
-            *) echo "::error::crates/mlx-rt-sys/prebuilt.txt lists one of the two archives of $release"; exit 1 ;;
+            4) listed=all ;;
+            *) echo "::error::crates/mlx-rt-sys/prebuilt.txt lists some of the four archives of $release and not the others"; exit 1 ;;
           esac
           # lines of another core: not used by this source
           awk 'length($1) == 64 { print $2 }' crates/mlx-rt-sys/prebuilt.txt | while read -r name; do
-            if [ "$name" != "$coreml" ] && [ "$name" != "$nocoreml" ]; then
+            if ! grep -qw -- "$name" <<< "$archives"; then
               echo "::warning file=crates/mlx-rt-sys/prebuilt.txt::$name is not an archive of this source's core ($release): the line is not used"
             fi
           done
           {
             echo "digest=$digest"
             echo "release=$release"
-            echo "coreml=$coreml"
-            echo "nocoreml=$nocoreml"
+            echo "archives=$archives"
             echo "listed=$listed"
           } >> "$GITHUB_OUTPUT"
           {
@@ -124,11 +136,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE: ${{ steps.id.outputs.release }}
-          COREML: ${{ steps.id.outputs.coreml }}
-          NOCOREML: ${{ steps.id.outputs.nocoreml }}
+          ARCHIVES: ${{ steps.id.outputs.archives }}
         run: |
           if assets=$(gh release view "$RELEASE" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' 2> /dev/null); then
-            if grep -qx "$COREML" <<< "$assets" && grep -qx "$NOCOREML" <<< "$assets"; then held=both; else held=some; fi
+            held=all
+            for name in $ARCHIVES; do
+              grep -qx -- "$name" <<< "$assets" || held=some
+            done
           else
             held=none
           fi
@@ -139,8 +153,7 @@ jobs:
         id: plan
         env:
           RELEASE: ${{ steps.id.outputs.release }}
-          COREML: ${{ steps.id.outputs.coreml }}
-          NOCOREML: ${{ steps.id.outputs.nocoreml }}
+          ARCHIVES: ${{ steps.id.outputs.archives }}
           LISTED: ${{ steps.id.outputs.listed }}
           HELD: ${{ steps.held.outputs.held }}
           PUBLISH: ${{ inputs.publish }}
@@ -155,16 +168,16 @@ jobs:
                 fail "the archives are published from main only: this is $GITHUB_REF"
               fi
               if [ "$HELD" = some ]; then
-                fail "the release $RELEASE exists without both archives: delete it, then run this again"
+                fail "the release $RELEASE exists without all four archives: delete it, then run this again"
               fi
-              if [ "$HELD" = both ]; then build=false; else build=true; fi ;;
+              if [ "$HELD" = all ]; then build=false; else build=true; fi ;;
             push)
               # a version's tag: what is published is this commit, so it must already list its core
               version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "mlx-rt-sys") | .version')
               [ "$GITHUB_REF_NAME" = "v$version" ] || fail "the tag is $GITHUB_REF_NAME and the version in Cargo.toml is $version"
               [ "$LISTED" = all ] || fail "prebuilt.txt at this tag does not list the archives of its core ($RELEASE): see docs/release.md"
-              [ "$HELD" = both ] || fail "the release $RELEASE does not hold both archives"
-              for name in "$COREML" "$NOCOREML"; do
+              [ "$HELD" = all ] || fail "the release $RELEASE does not hold all four archives"
+              for name in $ARCHIVES; do
                 url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$RELEASE/$name"
                 listed=$(awk -v name="$name" '$1 == "archive" && $2 == name { print $4 }' "$RUNNER_TEMP/core.txt")
                 [ "$listed" = "$url" ] || fail "prebuilt.txt has $name at $listed, not at its release ($url)"
@@ -181,19 +194,18 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE: ${{ steps.id.outputs.release }}
-          COREML: ${{ steps.id.outputs.coreml }}
-          NOCOREML: ${{ steps.id.outputs.nocoreml }}
+          ARCHIVES: ${{ steps.id.outputs.archives }}
           LISTED: ${{ steps.id.outputs.listed }}
         run: |
           set -euo pipefail
           mkdir "$RUNNER_TEMP/held"
           cd "$RUNNER_TEMP/held"
-          for name in "$COREML" "$NOCOREML"; do
+          for name in $ARCHIVES; do
             gh release download "$RELEASE" --repo "$GITHUB_REPOSITORY" --pattern "$name"
             echo "$(shasum -a 256 "$name" | cut -d' ' -f1)  $name  $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$RELEASE/$name"
           done > "$RUNNER_TEMP/lines.txt"
           {
-            echo "### The release $RELEASE exists with both archives: nothing was built"
+            echo "### The release $RELEASE exists with all four archives: nothing was built"
             echo "The lines for crates/mlx-rt-sys/prebuilt.txt:"
             echo '```'
             cat "$RUNNER_TEMP/lines.txt"
@@ -209,15 +221,23 @@ jobs:
           fi
 
   build:
-    name: core (${{ matrix.features }})
+    name: core (${{ matrix.features }}, macOS ${{ matrix.target }})
     needs: core
     if: needs.core.outputs.build == 'true'
-    runs-on: macos-15
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         features: [coreml, nocoreml]
+        target: ["14.0", "26.2"]
+        # 14.0 where it has been built so far. 26.2 needs an SDK of 26.2 or later for MLX's
+        # accelerator kernels (tools/pack_core.sh fails without them): the image's default Xcode
+        include:
+          - target: "14.0"
+            os: macos-15
+          - target: "26.2"
+            os: macos-26
     steps:
       - uses: actions/checkout@v4
         with:
@@ -230,26 +250,32 @@ jobs:
           rustc --version
           cmake --version
           xcodebuild -version
+          xcrun --sdk macosx --show-sdk-version
           sw_vers
 
-      # No compiler cache: what is published is built from nothing
+      # No compiler cache: what is published is built from nothing. The script checks that every
+      # object is built for the target (`minos`) and whether the accelerator kernels are in.
       - name: Build and pack
         run: |
           set -o pipefail
-          tools/pack_core.sh "$RUNNER_TEMP/core" ${{ matrix.features }} | tee "$RUNNER_TEMP/pack.txt"
+          tools/pack_core.sh "$RUNNER_TEMP/core" ${{ matrix.features }} ${{ matrix.target }} | tee "$RUNNER_TEMP/pack.txt"
 
       # The build script named the archive; the first job, from the same source, must agree
       - name: The archive's name
         env:
-          NAME: ${{ needs.core.outputs[matrix.features] }}
+          DIGEST: ${{ needs.core.outputs.digest }}
+          ARCHIVES: ${{ needs.core.outputs.archives }}
         run: |
           ls -l "$RUNNER_TEMP/core"
-          test -f "$RUNNER_TEMP/core/$NAME" || { echo "::error::the archive is not named $NAME"; exit 1; }
+          name="mlx-rt-core-${DIGEST:0:12}-${{ matrix.features }}-macos${{ matrix.target }}-arm64.tar.gz"
+          grep -qw -- "$name" <<< "$ARCHIVES" || { echo "::error::$name is not one of: $ARCHIVES"; exit 1; }
+          test -f "$RUNNER_TEMP/core/$name" || { echo "::error::the archive is not named $name"; exit 1; }
+          [ "$(find "$RUNNER_TEMP/core" -type f | wc -l | tr -d ' ')" = 1 ]
 
       - name: Summary
         run: |
           {
-            echo "### core (${{ matrix.features }})"
+            echo "### core (${{ matrix.features }}, macOS ${{ matrix.target }})"
             echo '```'
             cat "$RUNNER_TEMP/pack.txt"
             echo '```'
@@ -257,23 +283,33 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: core-${{ matrix.features }}
+          name: core-${{ matrix.features }}-macos${{ matrix.target }}
           path: ${{ runner.temp }}/core/*.tar.gz
           retention-days: 7
           if-no-files-found: error
 
-  # On the archives just built, or on a tag those of the core's release
+  # On the archives just built, or on a tag those of the core's release: those for each macOS on
+  # the image that builds them, whose SDK links them
   test:
-    name: tests on the prebuilt core
+    name: tests on the prebuilt core (macOS ${{ matrix.target }})
     needs: [core, build]
     if: ${{ !cancelled() && needs.core.result == 'success' && (needs.build.result == 'success' || (needs.build.result == 'skipped' && github.event_name == 'push')) }}
-    runs-on: macos-15
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: "14.0"
+            os: macos-15
+          - target: "26.2"
+            os: macos-26
     env:
       BUILT: ${{ needs.core.outputs.build }}
       RELEASE: ${{ needs.core.outputs.release }}
-      COREML: ${{ needs.core.outputs.coreml }}
-      NOCOREML: ${{ needs.core.outputs.nocoreml }}
+      DIGEST: ${{ needs.core.outputs.digest }}
+      ARCHIVES: ${{ needs.core.outputs.archives }}
+      TARGET: ${{ matrix.target }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -283,6 +319,12 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal
           rustup default stable
+          xcodebuild -version
+          xcrun --sdk macosx --show-sdk-version
+          sw_vers
+          # the two archives of this job's macOS
+          echo "COREML=mlx-rt-core-${DIGEST:0:12}-coreml-macos$TARGET-arm64.tar.gz" >> "$GITHUB_ENV"
+          echo "NOCOREML=mlx-rt-core-${DIGEST:0:12}-nocoreml-macos$TARGET-arm64.tar.gz" >> "$GITHUB_ENV"
 
       - uses: actions/download-artifact@v4
         if: needs.core.outputs.build == 'true'
@@ -293,48 +335,56 @@ jobs:
 
       # The archives just built are listed in a table of this run, used instead of prebuilt.txt's
       # lines from here on: what prebuilt.txt lists, for this core or another, plays no part. The
-      # archive with Core ML is at the table's address; the other one's address leads nowhere, and
-      # it is found through MLX_RT_PREBUILT_URL.
+      # archives with Core ML are at the table's address; the others' addresses lead nowhere, and
+      # they are found through MLX_RT_PREBUILT_URL.
       - name: A table of the archives just built
         if: needs.core.outputs.build == 'true'
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/archives"
           ls -l
-          test -f "$COREML" && test -f "$NOCOREML"
-          {
-            echo "$(shasum -a 256 "$COREML" | cut -d' ' -f1)  $COREML  file://$PWD/$COREML"
-            echo "$(shasum -a 256 "$NOCOREML" | cut -d' ' -f1)  $NOCOREML  https://prebuilt.invalid/$NOCOREML"
-          } | tee "$RUNNER_TEMP/table.txt"
+          for name in $ARCHIVES; do
+            test -f "$name"
+            case "$name" in
+              *-nocoreml-*) echo "$(shasum -a 256 "$name" | cut -d' ' -f1)  $name  https://prebuilt.invalid/$name" ;;
+              *) echo "$(shasum -a 256 "$name" | cut -d' ' -f1)  $name  file://$PWD/$name" ;;
+            esac
+          done | tee "$RUNNER_TEMP/table.txt"
           echo "MLX_RT_PREBUILT_TABLE=$RUNNER_TEMP/table.txt" >> "$GITHUB_ENV"
-          {
-            echo "### The lines for crates/mlx-rt-sys/prebuilt.txt"
-            echo "They hold once these archives are attached to the release \`$RELEASE\` (the last job, when \`publish\` is checked on main). Archives of a run that does not attach them are not published: their lines are not for prebuilt.txt."
-            echo '```'
-            for name in "$COREML" "$NOCOREML"; do
-              echo "$(shasum -a 256 "$name" | cut -d' ' -f1)  $name  $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$RELEASE/$name"
-            done
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$TARGET" = 14.0 ]; then
+            {
+              echo "### The lines for crates/mlx-rt-sys/prebuilt.txt"
+              echo "They hold once these archives are attached to the release \`$RELEASE\` (the last job, when \`publish\` is checked on main). Archives of a run that does not attach them are not published: their lines are not for prebuilt.txt."
+              echo '```'
+              for name in $ARCHIVES; do
+                echo "$(shasum -a 256 "$name" | cut -d' ' -f1)  $name  $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$RELEASE/$name"
+              done
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       # As a user's build: the archive is downloaded into CARGO_HOME, checked against the table's
       # SHA-256 and unpacked, and nothing of MLX is built. On a tag the table is prebuilt.txt and
-      # the addresses are the core's release.
+      # the addresses are the core's release. For 14.0 without a deployment target, as most
+      # builds are; for 26.2 with MACOSX_DEPLOYMENT_TARGET=26.2, which is what asks for it.
       - name: Build with the `prebuilt` feature
         run: |
           set -euo pipefail
           export CARGO_HOME="$RUNNER_TEMP/cargo-home"
           mkdir -p "$CARGO_HOME"
+          if [ "$TARGET" = 14.0 ]; then unset MACOSX_DEPLOYMENT_TARGET; else export MACOSX_DEPLOYMENT_TARGET=$TARGET; fi
           from_archive() {
             if grep "Building mlx.metallib\|building MLX from source" "$1"; then
               echo "::error::the core did not come from the archive"; exit 1
             fi
+            grep -q "cargo:rustc-env=MLX_RT_CORE_MACOS_TARGET=$TARGET\$" "$1" \
+              || { echo "::error::the core is not the one built for macOS $TARGET"; grep "MLX_RT_CORE_MACOS_TARGET\|cargo:warning" "$1"; exit 1; }
           }
-          cargo build -p mlx-rt --features prebuilt --target-dir "$RUNNER_TEMP/t-coreml" -vv 2> "$RUNNER_TEMP/coreml.txt" \
+          cargo build -p mlx-rt --features prebuilt --target-dir "$RUNNER_TEMP/t-coreml" -vv > "$RUNNER_TEMP/coreml.txt" 2>&1 \
             || { tail -50 "$RUNNER_TEMP/coreml.txt"; exit 1; }
           from_archive "$RUNNER_TEMP/coreml.txt"
           if [ "$BUILT" = true ]; then export MLX_RT_PREBUILT_URL="file://$RUNNER_TEMP/archives"; fi
-          cargo build -p mlx-rt-sys --no-default-features --features cpu,prebuilt --target-dir "$RUNNER_TEMP/t-nocoreml" -vv 2> "$RUNNER_TEMP/nocoreml.txt" \
+          cargo build -p mlx-rt-sys --no-default-features --features cpu,prebuilt --target-dir "$RUNNER_TEMP/t-nocoreml" -vv > "$RUNNER_TEMP/nocoreml.txt" 2>&1 \
             || { tail -50 "$RUNNER_TEMP/nocoreml.txt"; exit 1; }
           from_archive "$RUNNER_TEMP/nocoreml.txt"
           for name in "$COREML" "$NOCOREML"; do
@@ -343,22 +393,66 @@ jobs:
           done
           echo "CORE_DIR=$CARGO_HOME/mlx-rt-prebuilt/${COREML%.tar.gz}" >> "$GITHUB_ENV"
 
+      # Which archive a build takes: the one built for the latest macOS that is not later than
+      # the build's target, nor than the SDK that links it. On macos-15 the SDK is older than
+      # 26.2, so a target of 26.2 takes the archive for 14.0 there.
+      - name: The archive for other deployment targets
+        run: |
+          set -euo pipefail
+          export CARGO_HOME="$RUNNER_TEMP/cargo-home"
+          if [ "$BUILT" = true ]; then export MLX_RT_PREBUILT_URL="file://$RUNNER_TEMP/archives"; fi
+          sdk=$(xcrun --sdk macosx --show-sdk-version)
+          takes() {
+            if [ -n "$1" ]; then export MACOSX_DEPLOYMENT_TARGET=$1; else unset MACOSX_DEPLOYMENT_TARGET; fi
+            cargo build -p mlx-rt-sys --no-default-features --features cpu,prebuilt --target-dir "$RUNNER_TEMP/t-targets" -vv > "$RUNNER_TEMP/target.txt" 2>&1 \
+              || { tail -50 "$RUNNER_TEMP/target.txt"; exit 1; }
+            if grep "Building mlx.metallib\|building MLX from source" "$RUNNER_TEMP/target.txt"; then
+              echo "::error::target ${1:-unset}: the core did not come from an archive"; exit 1
+            fi
+            grep -q "cargo:rustc-env=MLX_RT_CORE_MACOS_TARGET=$2\$" "$RUNNER_TEMP/target.txt" \
+              || { echo "::error::target ${1:-unset}, SDK $sdk: not the archive for macOS $2"; grep "MLX_RT_CORE_MACOS_TARGET" "$RUNNER_TEMP/target.txt"; exit 1; }
+            echo "target ${1:-unset}, SDK $sdk: the archive for macOS $2" | tee -a "$GITHUB_STEP_SUMMARY"
+          }
+          takes "" 14.0
+          takes 11.0 14.0
+          takes 15.0 14.0
+          takes 26.1 14.0
+          if [ "$(printf '%s\n' 26.2 "$sdk" | sort -V | head -1)" = 26.2 ]; then
+            takes 26.2 26.2
+            takes 27.0 26.2
+          else
+            takes 26.2 14.0
+          fi
+
       # On the core that step downloaded. The Core ML tests need a model made with coremltools;
-      # the rest of the library's tests run.
+      # the rest of the library's tests run. The test executables of the 26.2 core are built for
+      # 26.2 (`minos`), and start only there: the image must be at least that.
       - name: Tests with MLX_RT_PREBUILT_DIR
         run: |
+          set -euo pipefail
           export MLX_RT_PREBUILT_DIR="$CORE_DIR"
-          cargo test -p mlx-rt --no-run -vv 2> "$RUNNER_TEMP/build.txt" || { tail -50 "$RUNNER_TEMP/build.txt"; exit 1; }
+          if [ "$TARGET" = 14.0 ]; then unset MACOSX_DEPLOYMENT_TARGET; else export MACOSX_DEPLOYMENT_TARGET=$TARGET; fi
+          cargo test -p mlx-rt --no-run -vv > "$RUNNER_TEMP/build.txt" 2>&1 || { tail -50 "$RUNNER_TEMP/build.txt"; exit 1; }
           if grep "Building mlx.metallib\|building MLX from source" "$RUNNER_TEMP/build.txt"; then
             echo "::error::MLX was built from source"; exit 1
+          fi
+          grep -q "cargo:rustc-env=MLX_RT_CORE_MACOS_TARGET=$TARGET\$" "$RUNNER_TEMP/build.txt" \
+            || { echo "::error::the tests are not on the core built for macOS $TARGET"; exit 1; }
+          binary=$(find target/debug/deps -maxdepth 1 -type f -perm +111 -name 'metal-*' | head -1)
+          vtool -show-build "$binary" | grep -E "minos|sdk"
+          if [ "$TARGET" != 14.0 ]; then
+            vtool -show-build "$binary" | grep -q "minos $TARGET"
+            system=$(sw_vers -productVersion)
+            [ "$(printf '%s\n' "$TARGET" "$system" | sort -V | head -1)" = "$TARGET" ] \
+              || { echo "::error::this image is macOS $system: the tests of the core for $TARGET cannot start here"; exit 1; }
           fi
           cargo test -p mlx-rt --no-fail-fast -- --skip rope_matches_python
 
       # A wrong hash: not used, and the build falls back to the source with a warning that says why
       - name: Fall back on a wrong SHA-256
-        if: needs.core.outputs.build == 'true'
+        if: needs.core.outputs.build == 'true' && matrix.target == '14.0'
         run: |
-          for name in "$COREML" "$NOCOREML"; do
+          for name in $ARCHIVES; do
             echo "$(printf '0%.0s' {1..64})  $name  https://prebuilt.invalid/$name"
           done > "$RUNNER_TEMP/wrong.txt"
           export MLX_RT_PREBUILT_TABLE="$RUNNER_TEMP/wrong.txt"
@@ -367,7 +461,7 @@ jobs:
           mkdir -p "$CARGO_HOME"
           set -o pipefail
           cargo build -p mlx-rt-sys --features prebuilt --target-dir "$RUNNER_TEMP/t-fallback" 2>&1 | tee "$RUNNER_TEMP/fallback.txt"
-          grep "is not used: its SHA-256 is" "$RUNNER_TEMP/fallback.txt"
+          grep "is not used: .*its SHA-256 is" "$RUNNER_TEMP/fallback.txt"
           grep "building MLX from source" "$RUNNER_TEMP/fallback.txt"
 
   # The core's own release, made once: its archives are never replaced, since prebuilt.txt of
@@ -384,8 +478,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       RELEASE: ${{ needs.core.outputs.release }}
       DIGEST: ${{ needs.core.outputs.digest }}
-      COREML: ${{ needs.core.outputs.coreml }}
-      NOCOREML: ${{ needs.core.outputs.nocoreml }}
+      ARCHIVES: ${{ needs.core.outputs.archives }}
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -396,17 +489,23 @@ jobs:
       - name: Make the release with the archives
         run: |
           set -euo pipefail
-          tar -xzf "archives/$COREML" MANIFEST
+          files=()
+          for name in $ARCHIVES; do
+            test -f "archives/$name"
+            files+=("archives/$name")
+          done
+          [ "${#files[@]}" = 4 ]
+          tar -xzf "${files[0]}" MANIFEST
           {
-            echo "The prebuilt core of mlx-rt with the digest \`$DIGEST\`: MLX, mlx-c and the runtime layer as static libraries, the shader library and the bindings, with and without the Core ML bridge. Built from $GITHUB_SHA."
+            echo "The prebuilt core of MLX RT with the digest \`$DIGEST\`: MLX, mlx-c and the runtime layer as static libraries, the shader library and the bindings, with and without the Core ML bridge, each built for macOS 14.0 and for macOS 26.2. Built from $GITHUB_SHA."
             echo
-            echo "Versions of mlx-rt-sys with this core download these archives when the \`prebuilt\` feature is on, and check them against the SHA-256 in their \`prebuilt.txt\`. They are not replaced."
+            echo "Versions of mlx-rt-sys with this core download one of these archives when the \`prebuilt\` feature is on, and check it against the SHA-256 in their \`prebuilt.txt\`: the one for macOS 26.2, which has MLX's kernels for the neural accelerators of Apple M5 and later, when the build's \`MACOSX_DEPLOYMENT_TARGET\` is 26.2 or later, and the one for 14.0 otherwise. A program linked with the one for 26.2 starts only on macOS 26.2 or later. They are not replaced."
             echo
             echo '```'
             grep -v "^features \|^target " MANIFEST
             echo '```'
           } > notes.md
-          gh release create "$RELEASE" "archives/$COREML" "archives/$NOCOREML" --repo "$GITHUB_REPOSITORY" \
+          gh release create "$RELEASE" "${files[@]}" --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" --title "Prebuilt core ${RELEASE#core-}" --notes-file notes.md --latest=false
 
       # From what the release now holds, not from the files sent
@@ -415,7 +514,7 @@ jobs:
           set -euo pipefail
           mkdir held
           cd held
-          for name in "$COREML" "$NOCOREML"; do
+          for name in $ARCHIVES; do
             gh release download "$RELEASE" --repo "$GITHUB_REPOSITORY" --pattern "$name"
             cmp "$name" "../archives/$name"
             echo "$(sha256sum "$name" | cut -d' ' -f1)  $name  $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$RELEASE/$name"

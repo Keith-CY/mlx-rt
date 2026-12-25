@@ -68,7 +68,8 @@ embed-metallib = []
 # Use the prebuilt core that prebuilt.txt lists for this source (downloaded once from its GitHub
 # release into $CARGO_HOME/mlx-rt-prebuilt and checked against the SHA-256 there) instead of
 # building MLX from source; falls back to the source build, with a warning, when that fails. Without it nothing is
-# downloaded. See prebuilt.rs.
+# downloaded. The one built for macOS 26.2 when MACOSX_DEPLOYMENT_TARGET is 26.2 or later, the
+# one built for 14.0 otherwise. See prebuilt.rs.
 prebuilt = []
 
 [build-dependencies]
