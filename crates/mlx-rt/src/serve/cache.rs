@@ -1202,10 +1202,15 @@ impl PagedCache {
         self.blocks.forgotten()
     }
 
-    /// Takes back a block [`PagedCache::evict`] freed, cached again under its name and in its
-    /// place, its keys and values as they were. False when it was taken since.
-    pub fn recache(&mut self, block: u32, name: BlockName) -> bool {
-        self.blocks.recache(block, name)
+    /// Takes back a block [`PagedCache::evict`] freed, its keys and values as they were, under its
+    /// name and held until [`PagedCache::put_back`]. False when it was taken since.
+    pub fn hold_back(&mut self, block: u32, name: BlockName) -> bool {
+        self.blocks.hold_back(block, name)
+    }
+
+    /// Lets go of a block [`PagedCache::hold_back`] held, cached in the place it had.
+    pub fn put_back(&mut self, name: &BlockName) {
+        self.blocks.put_back(name)
     }
 
     /// The cached blocks that would be evicted first.

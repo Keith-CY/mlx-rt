@@ -676,12 +676,12 @@ pub struct BatcherOptions {
     /// With a disk tier: the most bytes on their way to it at once, the gathered blocks and the
     /// snapshots whose files are not written yet; a step never waits for the disk. Of what leaves
     /// memory beyond that, the blocks at the heads of prefixes are written first; the rest of what
-    /// is given back for [`BatcherOptions::cache_limit`] stays cached, over the limit, and is sent
-    /// while the batcher is idle, as the writes on their way are done (it is woken for them), so
-    /// that the end of a long prompt is not lost when it leaves memory all at once; the rest of what an
-    /// allocation or the budget takes is dropped without being written, as without a tier. 1 GiB
-    /// by default; counted in the budget. The blocks still cached when the batcher ends are all
-    /// written, a part at a time.
+    /// is given back for [`BatcherOptions::cache_limit`] stays in memory, over the limit, and is
+    /// sent while the batcher is idle, as the writes on their way are done (it is woken for them),
+    /// so that the end of a long prompt is not lost when it leaves memory all at once. What an
+    /// allocation or the budget takes beyond the room, of that too, is dropped without being
+    /// written, as without a tier. 1 GiB by default; counted in the budget. The blocks still
+    /// cached when the batcher ends are all written, a part at a time.
     pub spill_limit: usize,
     /// Keys and values packed in 8 or 4 bits (`Quantization::Affine { group_size, bits }`, group
     /// sizes 32, 64 or 128), about a half or a quarter of the bytes of bfloat16: see
@@ -1902,11 +1902,12 @@ struct Engine {
     sent_states: HashSet<BlockName>,
     /// While a restore is started, the writes that make room for it, sent after its read
     held_writes: Option<Vec<HeldWrite>>,
-    /// Cached blocks are kept beyond [`BatcherOptions::cache_limit`] until the disk tier has room
-    /// for them and the batcher is idle: the next writes done let the batcher send more
-    over_for_disk: bool,
-    /// The blocks and snapshots kept back so (see `Engine::keep_beyond_room`)
-    kept_back: HashSet<BlockName>,
+    /// Blocks beyond [`BatcherOptions::cache_limit`] held back for the disk tier until it has room
+    /// for them and the batcher is idle (see `Engine::keep_beyond_room`): the next writes done
+    /// let the batcher send more
+    held_back: Vec<BlockName>,
+    /// The snapshots kept back so, kept with the others meanwhile
+    kept_states: HashSet<BlockName>,
     /// Wakes the batcher when the tier's thread is done with a batch
     inbox: Weak<Inbox>,
     /// Waiting requests whose prefix is being read from the disk
@@ -2718,8 +2719,8 @@ impl Engine {
             sent_blocks: HashSet::new(),
             sent_states: HashSet::new(),
             held_writes: None,
-            over_for_disk: false,
-            kept_back: HashSet::new(),
+            held_back: Vec::new(),
+            kept_states: HashSet::new(),
             inbox,
             loading: Vec::new(),
             ahead: None,
@@ -2902,9 +2903,10 @@ impl Engine {
         }
         self.install_loaded()?;
         self.give_back()?;
-        if self.over_for_disk && self.idle() {
+        if self.kept_back() && self.idle() {
             // what is kept beyond the limit goes while nobody waits, as far as the writes on
             // their way left room; woken again as more of them are done
+            self.put_back_held();
             self.trim()?;
         }
         self.admit(model);
@@ -3122,7 +3124,8 @@ impl Engine {
         let snapshots = move |tokens: usize| every.map_or(0, |every| tokens / every) + readers;
         // with the blocks the pools grow by for it: a prompt's piece may end a block and start one
         let all = |engine: &Engine, tokens: usize| {
-            let blocks = (tokens.div_ceil(size) + readers).saturating_sub(engine.cache.available());
+            let available = engine.cache.available() + engine.held_back.len();
+            let blocks = (tokens.div_ceil(size) + readers).saturating_sub(available);
             need(engine, tokens) + blocks * per_block + snapshots(tokens) * per_snapshot
         };
         // what the budget has left, with what is counted for the last step given back
@@ -4361,6 +4364,7 @@ impl Engine {
     /// Without a limit the cached blocks go on being taken first, as the blocks they are kept
     /// in until they are needed.
     fn grow_for_cached(&mut self, missing: u32) -> Result<bool> {
+        self.put_back_unless_free(missing as usize);
         let Some(limit) = self.cache_limit else { return Ok(false) };
         if self.cache.available() > self.cache.cached() || self.cache.cached() == 0 {
             return Ok(false);
@@ -4535,6 +4539,7 @@ impl Engine {
     /// With a disk tier, sends it the cached blocks the next `count` allocations would take, and
     /// their snapshots, when no free block is left, so that they are not lost.
     fn make_room(&mut self, count: usize) -> Result<()> {
+        self.put_back_unless_free(count);
         if self.disk.is_none() || self.cache.available() > self.cache.cached() {
             return Ok(());
         }
@@ -4542,6 +4547,15 @@ impl Engine {
         let states: Vec<(BlockName, Vec<Array>)> =
             blocks.iter().filter_map(|(_, name)| Some((*name, self.snapshots.get(name)?.clone()))).collect();
         self.spill(&blocks, &states, self.spill_room())
+    }
+
+    /// Before `count` blocks are taken, the blocks held back for the disk tier are cached again
+    /// when fewer are free, for the allocation to take them, the least recently used, as it
+    /// would without the tier.
+    fn put_back_unless_free(&mut self, count: usize) {
+        if !self.held_back.is_empty() && self.cache.available() - self.cache.cached() < count {
+            self.put_back_held();
+        }
     }
 
     /// Bytes on their way to the disk tier: gathered blocks and snapshots not written yet.
@@ -4723,6 +4737,7 @@ impl Engine {
     /// at a time, each written before the next is gathered. Nobody waits for a step any more.
     fn spill_at_end(&mut self) -> Result<()> {
         let Some(disk) = self.disk.clone() else { return Ok(()) };
+        self.put_back_held();
         let blocks = self.cache.oldest_cached(self.cache.cached());
         for part in blocks.chunks(LAST_SPILL) {
             let states: Vec<(BlockName, Vec<Array>)> =
@@ -6329,11 +6344,14 @@ impl Engine {
             }
         }
         // what the disk tier has not the room for of what the limit took stays in memory instead
-        self.over_for_disk = self.keep_beyond_room(&mut blocks, &mut states, limit_from);
+        self.keep_beyond_room(&mut blocks, &mut states, limit_from);
         if let (Some(account), 0) = (&self.account, incoming) {
             account.set(self.held_bytes());
             // what is on its way to the disk goes without anything more being given back
             let mut over = account.excess().saturating_sub(self.spilling_bytes());
+            if over > 0 {
+                self.put_back_held();
+            }
             let (blocks_before, states_before) = (blocks.len(), states.len());
             // only the snapshots free memory at once; the blocks stay in the pools until they shrink
             while over > 0 {
@@ -6375,34 +6393,77 @@ impl Engine {
         self.running.is_empty() && self.waiting.is_empty() && self.loading.is_empty()
     }
 
+    /// Whether blocks or snapshots are kept back for the disk tier ([`Engine::keep_beyond_room`]).
+    fn kept_back(&self) -> bool {
+        !self.held_back.is_empty() || !self.kept_states.is_empty()
+    }
+
+    /// Blocks kept for later requests: the cached ones and those held back for the disk tier,
+    /// which an allocation or the budget takes as cached ones.
+    fn cached_blocks(&self) -> usize {
+        self.cache.cached() + self.held_back.len()
+    }
+
+    /// Blocks held by sequences.
+    fn held_blocks(&self) -> usize {
+        self.cache.held().saturating_sub(self.held_back.len())
+    }
+
+    /// Lets go of the blocks held back for the disk tier: cached again in their places, the
+    /// least recently used, for the next trim or allocation to take.
+    fn put_back_held(&mut self) {
+        for name in std::mem::take(&mut self.held_back) {
+            self.cache.put_back(&name);
+        }
+    }
+
     /// Of the blocks just evicted and the snapshots just let go of, those taken for
     /// [`BatcherOptions::cache_limit`] (the blocks, and the snapshots from `limit_from` on) that
     /// [`Engine::spill_evicted`] would leave unwritten for want of room on the way to the disk
-    /// tier go back where they were, cached, over the limit, until the writes on their way are
-    /// done and the batcher is idle: the same choice of what is written now, the heads of
-    /// prefixes first, nothing dropped, and no step that a request waits for made longer by
-    /// what was kept back. Not without a tier, nor when its write budget would not write them
-    /// however long they waited, nor what is larger than the limit. Whether anything went back.
+    /// tier stay in memory, over the limit, until the writes on their way are done and the
+    /// batcher is idle: the same choice of what is written now, the heads of prefixes first,
+    /// nothing dropped, and no step that a request waits for made longer by what was kept
+    /// back. The blocks are held as by a sequence, which no trim goes through, until an
+    /// allocation finds no block free or the budget asks for memory: then they are cached again,
+    /// in their places, and taken first as without the tier. At most the limit's bytes are kept
+    /// back, the heads of prefixes first; not without a tier, nor when its write budget would not
+    /// write them however long they waited.
     fn keep_beyond_room(
         &mut self,
         blocks: &mut Vec<(u32, BlockName)>,
         states: &mut Vec<(BlockName, Vec<Array>)>,
         limit_from: usize,
-    ) -> bool {
-        let waiting = std::mem::take(&mut self.kept_back);
-        let (Some(mut room), Some(disk)) = (self.sendable(), self.disk.clone()) else { return false };
+    ) {
+        let waiting = std::mem::take(&mut self.kept_states);
+        let (Some(mut room), Some(disk)) = (self.sendable(), self.disk.clone()) else { return };
         let per_block = self.cache.bytes_per_block();
-        // what was kept back waits on while anyone does
+        // what may be kept back besides what is already: the blocks, and while anyone waits the
+        // snapshots kept back before that no limit took this time
+        let still: Vec<BlockName> = match self.idle() {
+            true => Vec::new(),
+            false => waiting.iter().filter(|name| self.snapshots.contains_key(*name)).copied().collect(),
+        };
+        let kept_bytes = self.held_back.len() * per_block
+            + still.iter().filter_map(|name| self.snapshots.get(name)).map(|state| bytes_of(state)).sum::<usize>();
+        self.kept_states.extend(still);
+        let mut spare = self.spill_limit.saturating_sub(kept_bytes);
+        // a snapshot kept back waits on while anyone does
         let waits = |name: &BlockName| !self.idle() && waiting.contains(name);
+        let mut keep = |bytes: usize| {
+            let kept = bytes <= spare;
+            if kept {
+                spare -= bytes;
+            }
+            kept
+        };
         // as `lend` picks from what `spill_evicted` sends it: the blocks used last first
         let mut back = vec![false; blocks.len()];
         for (i, (_, name)) in blocks.iter().enumerate().rev() {
             if self.sent_blocks.contains(name) || disk.has(name, Part::Block) {
                 continue;
             }
-            match waits(name) || per_block > room {
-                // what could never be sent goes as before
-                true => back[i] = per_block <= self.spill_limit,
+            match per_block > room {
+                true => back[i] = keep(per_block),
                 false => room -= per_block,
             }
         }
@@ -6413,33 +6474,32 @@ impl Engine {
             }
             let bytes = bytes_of(state);
             match waits(name) || bytes > room {
-                true => back_states[i] = i >= limit_from && bytes <= self.spill_limit,
+                true => back_states[i] = i >= limit_from && keep(bytes),
                 false => room -= bytes,
             }
         }
         let mut i = 0;
-        let mut kept_back = HashSet::new();
+        let mut held = Vec::new();
         blocks.retain(|&(block, name)| {
             i += 1;
-            let back = back[i - 1] && self.cache.recache(block, name);
+            let back = back[i - 1] && self.cache.hold_back(block, name);
             if back {
-                kept_back.insert(name);
+                held.push(name);
             }
             !back
         });
+        self.held_back.extend(held);
         let mut i = 0;
         let mut kept = Vec::new();
         states.retain_mut(|(name, state)| {
             i += 1;
             if back_states[i - 1] {
-                kept_back.insert(*name);
+                self.kept_states.insert(*name);
                 kept.push((*name, std::mem::take(state)));
             }
             !back_states[i - 1]
         });
         self.snapshots.extend(kept);
-        self.kept_back = kept_back;
-        !self.kept_back.is_empty()
     }
 
     /// Sends to the disk tier the blocks just evicted, which no allocation has taken yet, and the
@@ -6609,6 +6669,7 @@ impl Engine {
 
     /// Lets go of about `bytes`, up to `level`, as [`Engine::give_back`] does for the budget.
     fn give(&mut self, bytes: usize, level: Level) -> Result<()> {
+        self.put_back_held();
         let per_block = self.cache.bytes_per_block().max(1);
         let mut freed = 0;
         // what leaves memory here, for the disk tier
@@ -6700,16 +6761,16 @@ impl Engine {
             account.set(self.held_bytes());
             let per_block = self.cache.bytes_per_block();
             let snapshots: usize = self.snapshots.values().map(|s| bytes_of(s)).sum();
-            self.asked.cached.store(self.cache.cached() * per_block + snapshots, Ordering::SeqCst);
+            self.asked.cached.store(self.cached_blocks() * per_block + snapshots, Ordering::SeqCst);
             // what is counted for a step goes back with the running work
-            self.asked.running.store(self.cache.held() * per_block + self.reserved, Ordering::SeqCst);
+            self.asked.running.store(self.held_blocks() * per_block + self.reserved, Ordering::SeqCst);
         }
         self.stats.step_reserved = self.reserved;
         self.stats.running = self.running.len();
         self.stats.waiting = self.waiting.len();
         self.stats.blocks = self.cache.capacity();
-        self.stats.held = self.cache.held();
-        self.stats.cached = self.cache.cached();
+        self.stats.held = self.held_blocks();
+        self.stats.cached = self.cached_blocks();
         self.stats.bytes = self.cache.bytes();
         self.stats.snapshots = self.snapshots.len();
         self.stats.snapshot_bytes = self.snapshots.values().map(|s| bytes_of(s)).sum();
