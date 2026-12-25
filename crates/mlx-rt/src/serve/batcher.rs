@@ -1834,6 +1834,8 @@ struct Engine {
     /// The blocks and the snapshots in `spilling`, which the tier's index does not have yet
     sent_blocks: HashSet<BlockName>,
     sent_states: HashSet<BlockName>,
+    /// While a restore is started, the writes that make room for it, sent after its read
+    held_writes: Option<Vec<HeldWrite>>,
     /// Wakes the batcher when the tier's thread is done with a batch
     inbox: Weak<Inbox>,
     /// Waiting requests whose prefix is being read from the disk
@@ -2179,6 +2181,14 @@ struct Spilling {
     watch: LentWatch,
     blocks: Vec<BlockName>,
     states: Vec<BlockName>,
+}
+
+/// A write to the disk tier kept back while a restore is started (see `Engine::start_loading`).
+struct HeldWrite {
+    name: BlockName,
+    part: Part,
+    tensors: Vec<Tensor>,
+    lease: Arc<Lease>,
 }
 
 /// One array of a file to write, its bytes lent: `count` files' worth one after the other at
@@ -2634,6 +2644,7 @@ impl Engine {
             spilling: Vec::new(),
             sent_blocks: HashSet::new(),
             sent_states: HashSet::new(),
+            held_writes: None,
             inbox,
             loading: Vec::new(),
             ahead: None,
@@ -4064,8 +4075,31 @@ impl Engine {
     /// for a running request, without preempting anyone), and only what got a block is read, as
     /// far as the request can resume after it. Returns the sequence when there is nothing to read
     /// that would give it more than memory does.
-    fn start_loading(&mut self, sequence: Sequence, mut names: Vec<BlockName>) -> Option<Sequence> {
+    ///
+    /// The blocks and snapshots written to the disk tier to make room are written after the read:
+    /// the tier's thread does one thing at a time, in order, and the read, which the request
+    /// waits for, does not need them.
+    fn start_loading(&mut self, sequence: Sequence, names: Vec<BlockName>) -> Option<Sequence> {
         let Some(disk) = self.disk.clone() else { return Some(sequence) };
+        self.held_writes = Some(Vec::new());
+        let out = self.start_reading(&disk, sequence, names);
+        self.send_held_writes(&disk, |_, _| true);
+        out
+    }
+
+    /// Sends the writes held back that `send` picks, in the order they were made.
+    fn send_held_writes(&mut self, disk: &DiskTier, mut send: impl FnMut(&BlockName, Part) -> bool) {
+        let Some(held) = self.held_writes.take() else { return };
+        let (now, later): (Vec<HeldWrite>, Vec<HeldWrite>) = held.into_iter().partition(|w| send(&w.name, w.part));
+        for write in now {
+            disk.write_later(write.name, write.part, self.fingerprint, write.tensors, Some(write.lease));
+        }
+        if !later.is_empty() {
+            self.held_writes = Some(later);
+        }
+    }
+
+    fn start_reading(&mut self, disk: &DiskTier, sequence: Sequence, mut names: Vec<BlockName>) -> Option<Sequence> {
         let cuts = self.planned_cuts(&sequence);
         // what memory has is held first, so that the blocks made room for are not these
         let mut table: Vec<Option<u32>> = names.iter().map(|name| self.cache.lookup(name)).collect();
@@ -4078,7 +4112,7 @@ impl Engine {
         }
         // as far as there is a block for everything, and a place to resume in that
         let whole = table.iter().take_while(|block| block.is_some()).count();
-        let usable = self.restorable_prefix(&cuts, &names[..whole], &disk);
+        let usable = self.restorable_prefix(&cuts, &names[..whole], disk);
         if usable <= self.held_prefix(&cuts, &names) {
             for block in table.into_iter().flatten().rev() {
                 self.cache.release(block);
@@ -4092,8 +4126,14 @@ impl Engine {
         let table: Vec<u32> = table.into_iter().flatten().collect();
         let read: Vec<usize> = missing.into_iter().filter(|&i| i < usable).collect();
         let state = self.has_state && !self.snapshots.contains_key(&names[usable - 1]);
-        let blocks = read.iter().map(|&i| names[i]).collect();
-        let (reply, wait) = disk.read_later(blocks, state.then(|| names[usable - 1]), self.fingerprint);
+        let blocks: Vec<BlockName> = read.iter().map(|&i| names[i]).collect();
+        let last = state.then(|| names[usable - 1]);
+        // a file the read needs (a snapshot let go of to make room, say) is written before it
+        self.send_held_writes(disk, |name, part| match part {
+            Part::Block => blocks.contains(name),
+            Part::State => last.as_ref() == Some(name),
+        });
+        let (reply, wait) = disk.read_later(blocks, last, self.fingerprint);
         self.loading.push(Loading { sequence, names, table, read, state, reply, wait });
         None
     }
@@ -4450,13 +4490,17 @@ impl Engine {
         let names: Vec<BlockName> = picked.iter().map(|&(_, name)| name).collect();
         let state_names: Vec<BlockName> = kept.iter().map(|(name, _)| *name).collect();
         self.spilling.push(Spilling { arrays, bytes, watch, blocks: names.clone(), states: state_names.clone() });
+        let mut write = |name: BlockName, part: Part, tensors: Vec<Tensor>| match &mut self.held_writes {
+            Some(held) => held.push(HeldWrite { name, part, tensors, lease: lease.clone() }),
+            None => disk.write_later(name, part, self.fingerprint, tensors, Some(lease.clone())),
+        };
         for (at, name) in names.iter().enumerate() {
             let tensors = of_blocks.iter().enumerate().map(|(i, lent)| tensor(format!("kv.{i}"), lent, at)).collect();
-            disk.write_later(*name, Part::Block, self.fingerprint, tensors, Some(lease.clone()));
+            write(*name, Part::Block, tensors);
         }
         for (name, lent) in state_names.iter().zip(&of_states) {
             let tensors = lent.iter().enumerate().map(|(i, lent)| tensor(format!("state.{i}"), lent, 0)).collect();
-            disk.write_later(*name, Part::State, self.fingerprint, tensors, Some(lease.clone()));
+            write(*name, Part::State, tensors);
         }
         drop(lease);
         self.stats.spilled_blocks += names.len() as u64;
