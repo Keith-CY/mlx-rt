@@ -478,7 +478,8 @@ pub enum GroupKernel {
     /// Threads that each take a share of a key's features: any Apple GPU, right for a few queries.
     Rows,
     /// Metal's matrix primitive over 32 keys at a time: right for many queries on a GPU with
-    /// matrix hardware ([`matrices_available`]). It runs on other GPUs too, slowly.
+    /// matrix hardware ([`matrices_available`]). It runs on other GPUs too, slowly, where
+    /// [`matrices_run`] says it does.
     Matrices,
 }
 
@@ -509,7 +510,8 @@ pub fn matrices_available() -> bool {
     *AVAILABLE.get_or_init(|| matrix_hardware() && matrices_sound())
 }
 
-/// The GPU's generation and the system's version, as [`matrices_available`] asks.
+/// The GPU's generation, as [`matrices_available`] asks, and whether the kernel runs at all
+/// ([`matrices_run`]).
 fn matrix_hardware() -> bool {
     static HARDWARE: OnceLock<bool> = OnceLock::new();
     *HARDWARE.get_or_init(|| {
@@ -524,32 +526,44 @@ fn matrix_hardware() -> bool {
     })
 }
 
-/// Whether the kernel by matrices gives numbers on this machine: one query of 8 heads over 36
-/// keys of ones, in each element type. A lane that finds a tile arranged otherwise than the
-/// kernel was compiled for writes NaN.
+/// Whether the kernel by matrices gives numbers on this machine: [`matrices_once`] in each element
+/// type. A lane that finds a tile arranged otherwise than the kernel was compiled for writes NaN.
 fn matrices_sound() -> bool {
-    let run = |dtype: Dtype| -> Result<bool> {
-        let (heads, dim, block) = (8, 64, 32);
-        let queries = Array::ones(&[1, heads, dim], dtype)?;
-        let pool = Array::ones(&[2, 1, block, dim], dtype)?;
-        let tables = Array::from_i32(&[1, 0], &[1, 2])?;
-        let rows = Array::from_i32(&[0, 38], &[1, 2])?;
-        let groups = Array::from_i32(&[0, 1, 2, 3, 4, 5, 6, 7, 8], &[1, 9])?;
-        let layout = GroupLayout { kernel: GroupKernel::Matrices, query_group: 8, simdgroups: 2, partitions: 1 };
-        let options = GroupOptions { scale: 0.125, layout: Some(layout) };
-        let out = selected_group_attention(&queries, &pool, &pool, &tables, &rows, &groups, 4, &options)?;
+    let sound = |dtype: Dtype| -> Result<bool> {
         // every value is 1, so every output is
-        let out = out.astype(Dtype::Float32)?.to_vec_f32()?;
-        Ok(out.iter().all(|v| (v - 1.0).abs() < 1e-3))
+        Ok(matrices_once(dtype)?.iter().all(|v| (v - 1.0).abs() < 1e-3))
     };
-    [Dtype::Bfloat16, Dtype::Float16, Dtype::Float32].into_iter().all(|dtype| run(dtype).unwrap_or(false))
+    [Dtype::Bfloat16, Dtype::Float16, Dtype::Float32].into_iter().all(|dtype| sound(dtype).unwrap_or(false))
 }
 
-/// Whether [`GroupKernel::Matrices`] runs at all: the system's Metal compiler has the matrix
-/// primitive from macOS 26.2 on. Without the hardware ([`matrices_available`]) it is slow.
+/// The kernel by matrices run and evaluated once: one query of 8 heads over 36 keys and values
+/// of ones in `dtype`, its outputs in float32. An error where the kernel does not compile or load.
+///
+/// The layout is given, so nothing here asks [`matrices_available`]; in float32 the kernel's
+/// template does not ask [`matrix_hardware`] either, so [`matrices_run`] can take this inside it.
+fn matrices_once(dtype: Dtype) -> Result<Vec<f32>> {
+    let (heads, dim, block) = (8, 64, 32);
+    let queries = Array::ones(&[1, heads, dim], dtype)?;
+    let pool = Array::ones(&[2, 1, block, dim], dtype)?;
+    let tables = Array::from_i32(&[1, 0], &[1, 2])?;
+    let rows = Array::from_i32(&[0, 38], &[1, 2])?;
+    let groups = Array::from_i32(&[0, 1, 2, 3, 4, 5, 6, 7, 8], &[1, 9])?;
+    let layout = GroupLayout { kernel: GroupKernel::Matrices, query_group: 8, simdgroups: 2, partitions: 1 };
+    let options = GroupOptions { scale: 0.125, layout: Some(layout) };
+    let out = selected_group_attention(&queries, &pool, &pool, &tables, &rows, &groups, 4, &options)?;
+    out.astype(Dtype::Float32)?.to_vec_f32()
+}
+
+/// Whether [`GroupKernel::Matrices`] runs at all on this machine: the system's Metal compiler has
+/// the matrix primitive from macOS 26.2 on, and the kernel, run once on a few keys in float32,
+/// compiles, loads and evaluates. Where the GPU's compiler cannot build the primitive (that of a
+/// virtual Metal device, for one) this is false. Whether the numbers it gives are right is not
+/// asked. Without the hardware ([`matrices_available`]) the kernel is slow.
+///
+/// The first call runs the kernel and waits for it; later calls return what it found.
 pub fn matrices_run() -> bool {
     static RUNS: OnceLock<bool> = OnceLock::new();
-    *RUNS.get_or_init(|| system_at_least(26, 2))
+    *RUNS.get_or_init(|| system_at_least(26, 2) && matrices_once(Dtype::Float32).is_ok())
 }
 
 /// Whether the system's version is at least `major.minor`, from `kern.osproductversion`.

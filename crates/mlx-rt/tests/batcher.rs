@@ -1647,9 +1647,10 @@ fn under_a_write_budget_what_the_tier_would_not_write_is_dropped() {
     assert_eq!(disk.over_budget(), (0, 0));
     // with room for six more blocks in a period that does not end here: other prompts leave
     // memory as before, six of their blocks are written and the rest dropped, counted by the
-    // batcher, which gathers no more than the tier will write
+    // batcher, which gathers no more than the budget's bytes, however late the tier writes
     let block = written / files;
-    disk.set_write_budget(Some(WriteBudget { bytes: 6 * block + block / 2, period: Duration::from_secs(3600) }));
+    let budget = 6 * block + block / 2;
+    disk.set_write_budget(Some(WriteBudget { bytes: budget, period: Duration::from_secs(3600) }));
     let (_worker, handle) = start(options());
     for i in 10..15 {
         assert_eq!(ask(&handle, &prompt(40, i), 3), 0);
@@ -1657,12 +1658,41 @@ fn under_a_write_budget_what_the_tier_would_not_write_is_dropped() {
     let stats = lent_back(&handle);
     assert_eq!(disk.bytes_written(), written + 6 * block, "{stats:?}");
     assert_eq!(disk.len() as u64, files + 6);
-    assert!(stats.unspilled >= 10 && stats.spilled_blocks <= 8, "{stats:?}");
+    assert!(stats.unspilled >= 10 && stats.spilled_blocks * BLOCK_BYTES as u64 <= budget, "{stats:?}");
     assert_eq!(disk.write_failures(), 0);
     // what was written before the budget is read back; what was dropped is read as a prompt
     assert_eq!(ask(&handle, &prompt(40, 0), 3), 32);
     let dropped = (10..15).filter(|&i| ask(&handle, &prompt(40, i), 3) == 0).count();
     assert!(dropped >= 1, "{dropped} of 5 prompts read anew");
+}
+
+#[test]
+fn what_is_on_its_way_to_the_files_takes_from_the_write_budget() {
+    let dir = Scratch::new("write-budget-on-the-way");
+    let gate = Arc::new(Gate::default());
+    let disk = DiskTier::with_codec(&dir.0, 1 << 24, Arc::new(Gated(gate.clone()))).unwrap();
+    // room for six blocks and a half by their bytes in memory, the files a header more
+    let budget = (6 * BLOCK_BYTES + BLOCK_BYTES / 2) as u64;
+    disk.set_write_budget(Some(WriteBudget { bytes: budget, period: Duration::from_secs(3600) }));
+    let options = BatcherOptions { cache_limit: Some(4 * BLOCK_BYTES), disk: Some(disk.clone()), ..small() };
+    let (_worker, handle) = start(options);
+    let _opens = Opens(gate.clone());
+    // five prompts of 5 blocks leave memory while nothing is written: what the batcher sends
+    // takes from the budget's room as it goes, not once it is written
+    for i in 0..5 {
+        assert_eq!(ask(&handle, &prompt(40, i), 3), 0);
+    }
+    let stats = settled(&handle);
+    assert!(stats.spilled_blocks * BLOCK_BYTES as u64 <= budget && stats.unspilled >= 10, "{stats:?}");
+    assert_eq!(disk.bytes_written(), 0);
+    // once the tier writes, as many files as the budget holds are written, and the rest of what
+    // was sent is counted as over it
+    gate.open();
+    disk.flush();
+    let stats = settled(&handle);
+    let (files, bytes) = (disk.len() as u64, disk.bytes());
+    assert!(files > 0 && bytes <= budget && bytes + bytes / files > budget, "{files} files, {bytes} bytes");
+    assert_eq!(files + disk.over_budget().0, stats.spilled_blocks + stats.spilled_snapshots, "{stats:?}");
 }
 
 /// A batcher with a hook that records at which step each request first sampled.
