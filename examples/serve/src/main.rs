@@ -781,19 +781,31 @@ fn fitted_piece(
             gb(peak.overhead)
         )
     };
-    match needs.fit(estimate, tokens, memory, Pieces::default()) {
+    // no longer than the pieces would be without: the longest of steps by time, or the fixed one
+    let pieces = match options.alone.or(Some(options.step)) {
+        Some(ChunkSize::Fixed(most)) => Pieces { max: most, min: Pieces::default().min.min(most), ..Pieces::default() },
+        Some(ChunkSize::Target { max, min, .. }) => Pieces { max, min: min.min(max), ..Pieces::default() },
+        _ => Pieces::default(),
+    };
+    match needs.fit(estimate, tokens, memory, pieces) {
         Fit::Fits { piece, peak } => {
             eprintln!(
                 "mlx-rt-serve: a prompt of {tokens} tokens read alone in pieces of {piece} is predicted to peak at {}, within {:.2} GB",
                 parts(&peak),
                 gb(memory)
             );
-            Ok(ChunkSize::Fixed(piece))
+            // steps by time stay by time, up to the piece that fits
+            Ok(match options.alone.or(Some(options.step)) {
+                Some(ChunkSize::Target { step, min, .. }) => {
+                    ChunkSize::Target { step, min: min.min(piece), max: piece }
+                }
+                _ => ChunkSize::Fixed(piece),
+            })
         }
         Fit::TooLong { peak } => Err(format!(
             "a prompt of {tokens} tokens is predicted to peak at {} even in pieces of {}, over --fit-memory's {:.2} GB",
             parts(&peak),
-            Pieces::default().min,
+            pieces.min,
             gb(memory)
         )
         .into()),
