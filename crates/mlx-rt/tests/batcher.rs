@@ -291,6 +291,14 @@ fn a_request_is_cancelled_from_another_thread_while_its_prompt_is_read() {
     // a second to read, and the thread that reads the tokens waits for the first one
     let mut generation = handle.submit(Request::new(prompt(1600, 1), 4)).unwrap();
     let canceller = generation.canceller();
+    // timed once the read is under way: the request's admission and first steps are the first
+    // computation of the process, and take what the system takes to make its kernels ready (up to
+    // seconds), which is not what this test is about
+    let start = Instant::now();
+    while handle.stats().steps < 3 {
+        assert!(start.elapsed() < Duration::from_secs(60), "the read does not start: {:?}", handle.stats());
+        std::thread::sleep(Duration::from_millis(1));
+    }
     let start = Instant::now();
     let other = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(60));
