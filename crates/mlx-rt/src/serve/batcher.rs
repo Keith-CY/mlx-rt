@@ -1848,6 +1848,9 @@ struct Engine {
     sent_states: HashSet<BlockName>,
     /// While a restore is started, the writes that make room for it, sent after its read
     held_writes: Option<Vec<HeldWrite>>,
+    /// Cached blocks are kept beyond [`BatcherOptions::cache_limit`] until the disk tier has room
+    /// for them: the next writes done let the batcher send more
+    over_for_disk: bool,
     /// Wakes the batcher when the tier's thread is done with a batch
     inbox: Weak<Inbox>,
     /// Waiting requests whose prefix is being read from the disk
@@ -2658,6 +2661,7 @@ impl Engine {
             sent_blocks: HashSet::new(),
             sent_states: HashSet::new(),
             held_writes: None,
+            over_for_disk: false,
             inbox,
             loading: Vec::new(),
             ahead: None,
@@ -2811,7 +2815,7 @@ impl Engine {
     fn step_inner<M: BatchModel>(&mut self, model: &M, cx: &mut Cx<'_>, inbox: &Inbox) -> Result<Step<()>> {
         let handles = self.intake(inbox);
         self.drop_cancelled();
-        self.settle_spills();
+        let written = self.settle_spills();
         self.step_kind = None;
         self.ask_hook();
         if let Some(mut ahead) = self.ahead.take() {
@@ -2840,6 +2844,10 @@ impl Engine {
         }
         self.install_loaded()?;
         self.give_back()?;
+        if written && self.over_for_disk {
+            // the room the writes left for what is kept beyond the limit, also when idle
+            self.trim()?;
+        }
         self.admit(model);
         self.ask_hook();
         self.set_priority(inbox);
@@ -4419,8 +4427,10 @@ impl Engine {
         }
     }
 
-    /// Lets go of the arrays whose files the disk tier's thread has written (or given up on).
-    fn settle_spills(&mut self) {
+    /// Lets go of the arrays whose files the disk tier's thread has written (or given up on);
+    /// whether there were any.
+    fn settle_spills(&mut self) -> bool {
+        let before = self.spilling.len();
         let mut i = 0;
         while i < self.spilling.len() {
             if self.spilling[i].watch.over() {
@@ -4435,6 +4445,7 @@ impl Engine {
                 i += 1;
             }
         }
+        self.spilling.len() < before
     }
 
     /// Sends to the disk tier what it does not have of `blocks`, whose keys and values the pools
@@ -6137,6 +6148,7 @@ impl Engine {
             // with a disk tier, the bytes that may still be sent to it in this trim: a cached
             // block that would go beyond them stays, over the limit, until the writes on their
             // way are done (see `spill_limit`), rather than being dropped unwritten
+            self.over_for_disk = false;
             let mut sendable = self.sendable().map(|room| {
                 let disk = self.disk.as_ref().expect("sendable with a tier");
                 let sent: usize = states.iter().map(|(name, state)| self.state_cost(disk, name, state)).sum();
@@ -6182,6 +6194,7 @@ impl Engine {
                     let cost = block + state;
                     // what could never be sent goes as before
                     if cost > *room && cost <= self.spill_limit {
+                        self.over_for_disk = true;
                         break;
                     }
                     *room = room.saturating_sub(cost);
