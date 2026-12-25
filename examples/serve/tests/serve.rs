@@ -325,6 +325,10 @@ fn a_prefix_that_left_memory_comes_back_from_the_disk_cache() {
     let stats = stats_when(&server, |stats| stats["running"] == 0);
     assert_eq!(stats["restored_blocks"], 6, "{stats}");
     assert!(stats["disk_read_bytes"].as_u64() > Some(0), "{stats}");
+    // every file written is still there: the bytes written are the bytes of the files
+    assert!(stats["disk_written_bytes"].as_u64() > Some(0), "{stats}");
+    assert_eq!(stats["disk_written_bytes"], stats["disk_bytes"], "{stats}");
+    assert_eq!(stats["disk_over_budget_files"], 0, "{stats}");
     drop(server);
     // and after a restart with the same directory
     let server = start(&options);

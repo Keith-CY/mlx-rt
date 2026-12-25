@@ -1285,8 +1285,10 @@ pub struct BatchStats {
     pub step_reserved: usize,
     pub step_reserve_short: usize,
     /// With a disk tier ([`BatcherOptions::disk`]): blocks and snapshots sent to it; those let go
-    /// of unwritten because [`BatcherOptions::spill_limit`] was reached; blocks read back from it
-    /// into the pools; and the bytes on their way to it now
+    /// of unwritten because [`BatcherOptions::spill_limit`] was reached or the tier's write
+    /// budget was spent ([`DiskTier::set_write_budget`]); blocks read back from it into the
+    /// pools; and the bytes on their way to it now. The tier itself counts the bytes it has
+    /// written and read ([`DiskTier::bytes_written`], [`DiskTier::bytes_read`])
     pub spilled_blocks: u64,
     pub spilled_snapshots: u64,
     pub unspilled: u64,
@@ -4498,6 +4500,8 @@ impl Engine {
     /// in `spilling` until it has.
     fn spill(&mut self, blocks: &[(u32, BlockName)], states: &[(BlockName, Vec<Array>)], room: usize) -> Result<()> {
         let Some(disk) = self.disk.clone() else { return Ok(()) };
+        // nor more than the tier's write budget has left: what it would not write is not gathered
+        let room = room.min(disk.write_room().map_or(usize::MAX, |left| left.min(usize::MAX as u64) as usize));
         let started = Instant::now();
         let out = self.lend(&disk, blocks, states, room);
         let took = started.elapsed().as_micros() as u64;
