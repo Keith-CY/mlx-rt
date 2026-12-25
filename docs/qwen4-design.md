@@ -467,10 +467,20 @@ The reference's outputs were exported with every weight in float32 and as shippe
 | As shipped against the float32 reference, beside the reference as shipped | mean KL 0.058 against 0.047 on 5 prompts up to 3,102 tokens, 0.093 against 0.149 on 2 longer ones; most probable token kept on 4 of 5 and 2 of 2, against 3 of 5 and 1 of 2 |
 | A prefix restored from its blocks and state | goes on bit for bit as the prefix computed |
 | With the head, float32 | every token on 7 prompts is that of the model without it |
-| With the head, as shipped | the tokens part from those without it where two tokens are close (a step of two rows rounds differently from a step of one); against the float32 reference they hold as long as without it or longer |
+| With the head under penalties, float32 | every token is that of the model without it under the frequency penalty (2.0 over 20 tokens, the logits hook), the repetition penalty (1.3) and the presence penalty (1.0): 64 tokens on each of 4 chat prompts and of the reference's 5 prompts |
+| With the head, as shipped | the tokens part from those without it where two tokens are close (a step of two rows rounds differently from a step of one), with or without penalties: on 4 chat prompts (40 tokens) they part on 3 without a penalty, on 2 under the frequency penalty, 1 under the repetition and 4 under the presence penalty; against the float32 reference they hold as long as without it or longer |
 
 Bits do not survive a change in the number of rows multiplied at once, so answers with the head,
-in a batch, or from other chunk sizes are compared by tolerance, never by bits.
+in a batch, or from other chunk sizes are compared by tolerance, never by bits. As shipped, the
+scores of a position read in a step of two rows (its token and the right next one) differ from
+those of the same position read alone by up to 0.75 among its 16 best tokens at the median, 1.25
+at the 90th percentile and 3.5 at most (96 positions of 4 chat prompts; 0.75, 1.44 and 2.19 with
+0.3.2's kernels): two tokens that close can change places with the head. A penalty moves scores
+by the same amount whether a position is read alone or behind a proposed token, and can bring two
+tokens that close where they were not: under a frequency penalty of 2.0, a request that ends
+after 7 tokens without the head runs to its limit with it, where the end of the text and a space
+score 15.875 each after the penalty in the step of two rows (17.875 and 15.875 before it) and
+16.375 and 14.9375 alone.
 
 How many greedy tokens agree on a long prompt running free says little by itself. With the grouped
 norm computed by the fast norm operation instead of the mean of squares, its reciprocal root and
