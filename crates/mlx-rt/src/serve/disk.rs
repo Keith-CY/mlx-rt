@@ -67,6 +67,9 @@ struct Spending {
     /// When the period started, and the bytes written in it
     since: Option<Instant>,
     spent: u64,
+    /// The bytes of the writes sent to the tier's thread and not over yet, counted by their
+    /// arrays: what [`DiskTier::write_room`] has not left for further writes
+    sent: u64,
 }
 
 impl Spending {
@@ -149,6 +152,13 @@ pub(crate) enum Bytes {
 }
 
 impl Bytes {
+    fn len(&self) -> usize {
+        match self {
+            Bytes::Owned(bytes) => bytes.len(),
+            Bytes::Lent(lent) => lent.len,
+        }
+    }
+
     fn as_slice(&self) -> &[u8] {
         match self {
             Bytes::Owned(bytes) => bytes,
@@ -321,6 +331,11 @@ fn dtype_of(name: &str) -> Option<Dtype> {
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The bytes of the arrays of a file to write.
+pub(crate) fn tensor_bytes(tensors: &[Tensor]) -> u64 {
+    tensors.iter().map(|tensor| tensor.bytes.len() as u64).sum()
 }
 
 /// The safetensors bytes of a block.
@@ -514,6 +529,25 @@ struct Shared {
     largest: AtomicU64,
 }
 
+/// A write on the tier's thread, over when dropped, however it ended: the bytes it was counted as
+/// on its way are given back and those of its file, if written, spent, in the same instant, so
+/// that it is always counted as one or the other by [`DiskTier::write_room`].
+struct Writing<'a> {
+    shared: &'a Shared,
+    sent: u64,
+    written: u64,
+}
+
+impl Drop for Writing<'_> {
+    fn drop(&mut self) {
+        let mut spending = self.shared.spending();
+        spending.sent = spending.sent.saturating_sub(self.sent);
+        if self.written > 0 {
+            spending.spend(self.written, Instant::now());
+        }
+    }
+}
+
 impl Shared {
     fn index(&self) -> MutexGuard<'_, Index> {
         self.index.lock().unwrap_or_else(PoisonError::into_inner)
@@ -531,7 +565,10 @@ impl Shared {
         self.index().entries.contains_key(&(*name, part))
     }
 
-    fn write(&self, name: &BlockName, part: Part, fingerprint: [u8; 16], tensors: &[Tensor]) -> Result<()> {
+    /// Writes one of a block's files; `sent` is what it was counted as on its way to the tier's
+    /// thread ([`DiskTier::write_later`]), given back once the write is over.
+    fn write(&self, name: &BlockName, part: Part, fingerprint: [u8; 16], tensors: &[Tensor], sent: u64) -> Result<()> {
+        let mut writing = Writing { shared: self, sent, written: 0 };
         let mut bytes = encode(name, fingerprint, tensors)?;
         if let Some(codec) = &self.codec {
             bytes = codec.seal(bytes)?;
@@ -561,7 +598,7 @@ impl Shared {
             return Err(Error::new(format!("writing block file {}: {error}", name.hex())));
         }
         self.written.fetch_add(size, Ordering::Relaxed);
-        self.spending().spend(size, Instant::now());
+        writing.written = size;
         let mut index = self.index();
         index.tick += 1;
         let tick = index.tick;
@@ -633,6 +670,8 @@ enum Job {
         tensors: Vec<Tensor>,
         /// Dropped once the write is over, whether the file was written or not
         _lease: Option<Arc<Lease>>,
+        /// What the write is counted as until it is over (`Spending::sent`)
+        sent: u64,
     },
     Read {
         blocks: Vec<BlockName>,
@@ -747,9 +786,9 @@ impl DiskTier {
             .spawn(move || {
                 for job in receive {
                     match job {
-                        Job::Write { name, part, fingerprint, tensors, _lease } => {
+                        Job::Write { name, part, fingerprint, tensors, _lease, sent } => {
                             // a block that cannot be written is one that will be recomputed
-                            let _ = worker.write(&name, part, fingerprint, &tensors);
+                            let _ = worker.write(&name, part, fingerprint, &tensors, sent);
                         }
                         Job::Read { blocks, state, fingerprint, reply, waker } => {
                             // after a bad file the files that follow it in the prefix are
@@ -827,8 +866,9 @@ impl DiskTier {
     /// that would go over it is not written: its block is recomputed when asked for again, as
     /// one whose write failed, and [`DiskTier::over_budget`] counts it. The period that runs
     /// goes on with what was written in it, under the new budget's bytes and length. The
-    /// batcher sends the tier no more than the budget has left, the blocks at the heads of
-    /// prefixes first.
+    /// batcher sends the tier no more than the budget has left less what it sent that is not
+    /// written yet, by the bytes of the arrays (a file is a header more), the blocks at the heads
+    /// of prefixes first.
     pub fn set_write_budget(&self, budget: Option<WriteBudget>) {
         self.shared.spending().budget = budget;
     }
@@ -844,9 +884,12 @@ impl DiskTier {
         (self.shared.over_budget.load(Ordering::Relaxed), self.shared.over_budget_bytes.load(Ordering::Relaxed))
     }
 
-    /// The bytes the write budget has left in its period now: `None` without a budget.
+    /// The bytes the write budget has left in its period now for writes not sent yet, those sent
+    /// and not over counted by the bytes of their arrays: `None` without a budget.
     pub(crate) fn write_room(&self) -> Option<u64> {
-        self.shared.spending().room(Instant::now())
+        let mut spending = self.shared.spending();
+        let sent = spending.sent;
+        spending.room(Instant::now()).map(|room| room.saturating_sub(sent))
     }
 
     /// The files that could not be written so far (the directory gone or read-only, the disk
@@ -877,7 +920,7 @@ impl DiskTier {
     pub fn save(&self, name: &BlockName, fingerprint: [u8; 16], arrays: &[Array]) -> Result<()> {
         let tensors =
             arrays.iter().enumerate().map(|(i, a)| Tensor::of(i.to_string(), a)).collect::<Result<Vec<_>>>()?;
-        self.shared.write(name, Part::Block, fingerprint, &tensors)
+        self.shared.write(name, Part::Block, fingerprint, &tensors, 0)
     }
 
     /// The arrays [`DiskTier::save`] wrote as `name`, read now, on this thread. `None` when there is
@@ -902,14 +945,17 @@ impl DiskTier {
         let _ = wait.recv();
     }
 
-    fn send(&self, job: Job) {
-        if let Some(jobs) = &*self.thread.jobs.lock().unwrap_or_else(PoisonError::into_inner) {
-            let _ = jobs.send(job);
+    /// Whether the job was sent: not once the tier's thread is gone.
+    fn send(&self, job: Job) -> bool {
+        match &*self.thread.jobs.lock().unwrap_or_else(PoisonError::into_inner) {
+            Some(jobs) => jobs.send(job).is_ok(),
+            None => false,
         }
     }
 
     /// Writes one of a block's files on the tier's thread. With bytes that are lent, `lease` is
-    /// what tells their lender that the write is over.
+    /// what tells their lender that the write is over. Until it is, the bytes of `tensors` are
+    /// not left for others by [`DiskTier::write_room`].
     pub(crate) fn write_later(
         &self,
         name: BlockName,
@@ -918,7 +964,13 @@ impl DiskTier {
         tensors: Vec<Tensor>,
         lease: Option<Arc<Lease>>,
     ) {
-        self.send(Job::Write { name, part, fingerprint, tensors, _lease: lease });
+        // counted before it is sent, for the tier's thread may be done with it at once
+        let sent = tensor_bytes(&tensors);
+        self.shared.spending().sent += sent;
+        if !self.send(Job::Write { name, part, fingerprint, tensors, _lease: lease, sent }) {
+            let mut spending = self.shared.spending();
+            spending.sent = spending.sent.saturating_sub(sent);
+        }
     }
 
     /// Reads the blocks, in order, and then the snapshot of `state` if one is asked for, on the
@@ -939,6 +991,7 @@ impl DiskTier {
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::AtomicBool;
+    use std::sync::Condvar;
 
     use super::*;
 
@@ -1157,6 +1210,69 @@ mod tests {
         disk.set_write_budget(None);
         assert!(write(7));
         assert_eq!(disk.over_budget(), (2, 2 * one));
+        drop(disk);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Holds the tier's thread at each write while shut.
+    #[derive(Default)]
+    struct Shut {
+        shut: Mutex<bool>,
+        opened: Condvar,
+    }
+
+    impl Shut {
+        fn set(&self, shut: bool) {
+            *self.shut.lock().unwrap() = shut;
+            self.opened.notify_all();
+        }
+    }
+
+    impl BlockCodec for Arc<Shut> {
+        fn seal(&self, bytes: Vec<u8>) -> Result<Vec<u8>> {
+            let mut shut = self.shut.lock().unwrap();
+            while *shut {
+                shut = self.opened.wait(shut).unwrap();
+            }
+            Ok(bytes)
+        }
+
+        fn open(&self, bytes: Vec<u8>) -> Result<Vec<u8>> {
+            Ok(bytes)
+        }
+    }
+
+    #[test]
+    fn writes_sent_and_not_over_take_from_the_room_of_a_write_budget() {
+        let dir = scratch("budget-sent");
+        let shut = Arc::new(Shut::default());
+        let disk = DiskTier::with_codec(&dir, 1 << 20, Arc::new(shut.clone())).unwrap();
+        let send = |n: u8| {
+            let tensors = vec![tensor("kv.0", Bytes::Owned(vec![n; 1000]))];
+            disk.write_later(BlockName([n; 16]), Part::Block, PRINT, tensors, None);
+        };
+        send(1);
+        disk.flush();
+        let one = disk.bytes();
+        // room for three files and a half; two on their way, held before they are written: the
+        // room left is the budget less their arrays' bytes
+        let budget = WriteBudget { bytes: 3 * one + one / 2, period: Duration::from_secs(3600) };
+        disk.set_write_budget(Some(budget));
+        shut.set(true);
+        send(2);
+        send(3);
+        assert_eq!(disk.write_room(), Some(budget.bytes - 2000));
+        assert_eq!(disk.bytes_written(), one);
+        // written, they take their files' bytes instead
+        shut.set(false);
+        disk.flush();
+        assert_eq!(disk.write_room(), Some(budget.bytes - 2 * one));
+        // one more is written and the next is not; neither takes anything once it is over
+        send(4);
+        send(5);
+        disk.flush();
+        assert_eq!(disk.over_budget(), (1, one));
+        assert_eq!((disk.write_room(), disk.len()), (Some(one / 2), 4));
         drop(disk);
         let _ = fs::remove_dir_all(&dir);
     }
