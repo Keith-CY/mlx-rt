@@ -1617,6 +1617,15 @@ arguments, and writing files to memory and as `.npz`.
     being read, or whose end has left memory, is where that prompt is resumed, and goes as any
     other. Under a small limit the cache then holds the ends of prompts, where it held the
     snapshots on the way through the most recent ones.
+    A request whose prompt starts as one that a running request is still reading does not read
+    that start a second time beside it (`BatcherOptions::follow`, on by default): it stays in
+    the waiting line, taking no place, until the running request has read what the two have in
+    common as far as the waiting one can resume (for a model with state, the last snapshot
+    point among the blocks they share), and is then admitted and finds the blocks, and the
+    snapshot, in the cache. It waits only for at least eight blocks more than memory and the
+    disk tier give it already; requests behind it are admitted past it; and when the running
+    request ends, is cancelled or is preempted first, it is admitted with what there is. Its
+    tokens are those of a request that comes after the other has finished.
   - **Memory accounting.** A `MemoryBudget` (`Send`, `Sync`) is shared by everything that holds
     memory on purpose: weights (counted once, from `held`), KV pools, state pools, the prefix
     cache. It has a limit and a low-water mark. A holder registers as a `Reclaim` with what it can

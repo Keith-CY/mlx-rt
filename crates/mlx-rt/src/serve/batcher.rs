@@ -570,6 +570,29 @@ pub struct BatcherOptions {
     /// the others came, does not decode in the steps that finish theirs. 20 ms by default; zero
     /// for none.
     pub together: Duration,
+    /// A request whose prompt starts as the prompt that a running request is still reading waits
+    /// for that request to read what the two have in common, and then finds it in the cache, in
+    /// place of reading it a second time beside it. Requests that arrive together with one long
+    /// start (a system prompt, a document, the turns of a conversation) then cost one reading of
+    /// it and their own ends, where each read all of it.
+    ///
+    /// A request waits only for what it would resume after: for a model with per-sequence state,
+    /// a point where the reading request keeps a snapshot ([`BatcherOptions::snapshot_every`],
+    /// [`Request::snapshots`]) and where it may resume itself
+    /// ([`BatcherOptions::exact_resume`]); and only when that is at least eight blocks more than
+    /// the cache and the disk tier give it now, and never for a request less urgent than itself.
+    /// It takes no place among the running requests
+    /// while it waits, and requests behind it in the waiting line are admitted past it. It is
+    /// admitted as soon as the reading request has passed the last such point, has ended, was
+    /// cancelled or was put back in the waiting line. Its tokens are those of a request that
+    /// comes after the other has finished.
+    ///
+    /// The same holds for what the disk tier has ([`BatcherOptions::disk`]): while the files of
+    /// a prefix are read for one request, the requests whose prompts start with blocks among
+    /// them wait for that read and find the blocks in memory, where each read the files for
+    /// itself. On by default; [`BatchStats::followed`] counts the
+    /// requests that waited.
+    pub follow: bool,
     /// Work the batcher does while it has no request, such as a token read by the model every
     /// second so that the next request does not find the GPU and the weights gone cold
     /// ([`Idle`]). `None` by default: an idle batcher computes nothing.
@@ -806,6 +829,7 @@ impl Default for BatcherOptions {
             mixed: true,
             prompt_share: PromptShare::default(),
             together: Duration::from_millis(20),
+            follow: true,
             idle: None,
             hook: None,
             exact_resume: false,
@@ -1227,6 +1251,9 @@ pub struct BatchStats {
     pub cached_tokens: u64,
     /// Sequences put back in the waiting line to make room
     pub preempted: u64,
+    /// Requests that waited for a running request to read the start of a prompt they share with
+    /// it ([`BatcherOptions::follow`])
+    pub followed: u64,
     /// With a budget: cached blocks let go of for it, the snapshots of state let go of for it
     /// (those of the blocks, and those that went alone, their blocks staying), and the bytes of
     /// both: when another holder or the system's memory pressure asked,
@@ -1567,6 +1594,10 @@ struct Sequence {
     passed_over: u32,
     /// Its prefix was looked for on the disk once already
     tried_disk: bool,
+    /// It has waited for a running request to read the start of its prompt
+    /// ([`BatcherOptions::follow`]), and does so now
+    followed: bool,
+    following: bool,
     /// Back from [`Engine::loading`] and not running yet: what was read for it is in memory, and
     /// the place kept for it while it was read is still its own
     loaded: bool,
@@ -1600,6 +1631,25 @@ struct Sequence {
     /// likely token ([`Proposer::model_further_from`](super::Proposer::model_further_from))
     held_chance: Option<f32>,
 }
+
+/// A prompt that a running request is reading, for the waiting requests that start as it does
+/// ([`Engine::follows`]).
+struct Reading {
+    /// The positions read so far
+    at: usize,
+    /// The line of its priority
+    line: usize,
+    /// The names of the prompt's full blocks, from its first
+    names: Vec<BlockName>,
+    /// Where the pieces end that it is read in ([`Engine::planned_cuts`])
+    cuts: Vec<usize>,
+    /// The positions after `at` where a snapshot of its state is kept, those at the end of a block
+    points: Vec<usize>,
+}
+
+/// The fewest blocks a waiting request must gain to wait for a running request's reading
+/// ([`BatcherOptions::follow`]): for less, it reads beside it.
+const FOLLOW_AT_LEAST: usize = 8;
 
 /// What a sequence of a scoring request scores: its tokens are the request's prompt and all but
 /// the last token of one of its continuations.
@@ -1662,6 +1712,8 @@ impl Sequence {
             read: false,
             passed_over: 0,
             tried_disk: false,
+            followed: false,
+            following: false,
             loaded: false,
             submitted,
             generated_snapshot: None,
@@ -1773,6 +1825,7 @@ struct Engine {
     mixed: bool,
     prompt_share: PromptShare,
     together: Duration,
+    follow: bool,
     idle: Option<IdleState>,
     hook: Option<Box<dyn LogitsHook>>,
     /// Whether the hook wants a request of the step's running set ([`Engine::ask_hook`])
@@ -2617,6 +2670,7 @@ impl Engine {
             mixed: options.mixed,
             prompt_share: options.prompt_share,
             together: options.together,
+            follow: options.follow,
             idle: options.idle.map(IdleState::new),
             hook: options.hook,
             hooked: false,
@@ -3828,15 +3882,31 @@ impl Engine {
         // those back from the disk first; stable: requests of one priority in the order they came
         self.waiting.sort_by_key(|s| (!s.loaded, s.priority.line()));
         let mut copies: Vec<(u32, Vec<Array>)> = Vec::new();
-        while self.running.len() + self.loading.len() < self.max_sequences && !self.waiting.is_empty() {
+        // the names of the running prompts' blocks, made when a waiting request is first held
+        // against them
+        let mut reading: Option<Vec<Reading>> = None;
+        // the waiting requests passed over: those that wait for a running request's reading
+        let mut passed = 0;
+        self.waiting.iter_mut().for_each(|s| s.following = false);
+        while self.running.len() + self.loading.len() < self.max_sequences && passed < self.waiting.len() {
+            if self.follows(passed, &mut reading) {
+                self.waiting[passed].following = true;
+                if !std::mem::replace(&mut self.waiting[passed].followed, true) {
+                    self.stats.followed += 1;
+                }
+                passed += 1;
+                continue;
+            }
             let Some(slot) = self.free_slots.pop() else { break };
-            let mut sequence = self.waiting.remove(0);
+            let mut sequence = self.waiting.remove(passed);
+            // what it reads is not among the running prompts yet
+            reading = None;
             if let Some(names) = self.disk_prefix(&mut sequence) {
                 self.free_slots.push(slot);
                 if let Some(sequence) = self.start_loading(sequence, names) {
                     // nothing to read after all: admitted at the next turn of this loop, without
                     // the disk
-                    self.waiting.insert(0, sequence);
+                    self.waiting.insert(passed, sequence);
                 }
                 continue;
             }
@@ -3878,6 +3948,79 @@ impl Engine {
                 }
             }
         }
+    }
+
+    /// Whether waiting request `index` waits for a request that is reading a prompt which
+    /// starts as its own ([`BatcherOptions::follow`]): a running request on its way to a place
+    /// where this one can resume, at least [`FOLLOW_AT_LEAST`] blocks after where memory and the
+    /// disk tier let it resume now; or a request whose prefix is being read from the disk tier,
+    /// with blocks of this one's prompt that memory lacks. `reading` is what the running requests are
+    /// reading, made here when it is first needed.
+    fn follows(&self, index: usize, reading: &mut Option<Vec<Reading>>) -> bool {
+        let sequence = &self.waiting[index];
+        if !self.follow || sequence.loaded || sequence.score.is_some() {
+            return false;
+        }
+        let size = self.block_size as usize;
+        let long = sequence.tokens.len() > FOLLOW_AT_LEAST * size
+            && self.running.iter().any(|r| r.cached + 1 < r.prompt_end());
+        if !long && self.loading.is_empty() {
+            return false;
+        }
+        let cuts = self.planned_cuts(sequence);
+        let names = self.chain(sequence, &cuts);
+        // blocks of its prompt that memory lacks are being read from the disk tier for another
+        // request: they are in memory when that read is in, and are not read a second time
+        let held = names.iter().take_while(|name| self.cache.contains(name)).count();
+        let shared = |other: &Loading| names.iter().zip(&other.names).take_while(|(a, b)| a == b).count();
+        if self.loading.iter().any(|other| shared(other) > held) {
+            return true;
+        }
+        if !long {
+            return false;
+        }
+        let reading = reading.get_or_insert_with(|| {
+            let prompts = self.running.iter().filter(|r| r.cached + 1 < r.prompt_end());
+            prompts
+                .map(|r| {
+                    let cuts = self.planned_cuts(r);
+                    let names = self.chain(r, &cuts);
+                    // where it keeps a snapshot of its state from here on, in blocks
+                    let points = match self.has_state && self.most_snapshots() > 0 {
+                        true => self.points_after(r, r.cached).into_iter().filter(|at| at % size == 0).collect(),
+                        false => Vec::new(),
+                    };
+                    Reading { at: r.cached, line: r.priority.line(), names, cuts, points }
+                })
+                .collect()
+        });
+        let have = match &self.disk {
+            Some(disk) if !sequence.tried_disk => self.restorable_prefix(&cuts, &names, disk),
+            _ => self.held_prefix(&cuts, &names),
+        };
+        // once it waits, it waits for all there is to gain: what it has grows as the other reads
+        let least = have + if sequence.followed { 1 } else { FOLLOW_AT_LEAST };
+        let line = sequence.priority.line();
+        reading.iter().any(|other| {
+            let common = names.iter().zip(&other.names).take_while(|(a, b)| a == b).count();
+            // not for a less urgent request, whose reading may be the last to have its turn
+            if common < least || other.line > line {
+                return false;
+            }
+            match self.has_state {
+                // a snapshot it will keep, among the blocks in common, where this one may resume
+                true => other.points.iter().any(|&at| {
+                    let blocks = at / size;
+                    at > other.at
+                        && blocks >= least
+                        && blocks <= common
+                        && self.resumes_after(&cuts, blocks)
+                        && self.resumes_after(&other.cuts, blocks)
+                }),
+                // the blocks in common it has not read yet
+                false => other.at < common * size,
+            }
+        })
     }
 
     /// For a sequence of a scoring request that starts at the end of the request's prompt
@@ -4712,14 +4855,15 @@ impl Engine {
         // spans of one length next to each other
         pieces.sort_by_key(|p| p.tokens);
         let decoding: usize = pieces.iter().map(|p| p.tokens).sum();
-        // one request, reading its prompt, and nothing else: nobody waits for the step's end.
+        // one request, reading its prompt, and nothing else: nobody waits for the step's end
+        // but requests that wait for what it reads, which have it sooner the faster it is read.
         // Not for its first piece: those that arrive with it are not here yet
         self.lone_step = self.alone.is_some()
             && !self.in_turn
             && decoding == 0
             && self.running.len() == 1
             && self.running[0].read
-            && self.waiting.is_empty()
+            && self.waiting.iter().all(|s| s.following)
             && self.loading.is_empty();
         let size = match (self.lone_step, &self.alone) {
             (true, Some(alone)) => alone.size(),
