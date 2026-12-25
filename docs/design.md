@@ -1588,6 +1588,15 @@ arguments, and writing files to memory and as `.npz`.
     its newest, where its newest snapshot used to go first. A snapshot that a request resumed
     from while a later one was kept is where prompts part (the end of a system prompt several
     conversations share): it is not given up this way.
+    A request whose prompt starts as one that a running request is still reading does not read
+    that start a second time beside it (`BatcherOptions::follow`, on by default): it stays in
+    the waiting line, taking no place, until the running request has read what the two have in
+    common as far as the waiting one can resume (for a model with state, the last snapshot
+    point among the blocks they share), and is then admitted and finds the blocks, and the
+    snapshot, in the cache. It waits only for at least eight blocks more than memory and the
+    disk tier give it already; requests behind it are admitted past it; and when the running
+    request ends, is cancelled or is preempted first, it is admitted with what there is. Its
+    tokens are those of a request that comes after the other has finished.
   - **Memory accounting.** A `MemoryBudget` (`Send`, `Sync`) is shared by everything that holds
     memory on purpose: weights (counted once, from `held`), KV pools, state pools, the prefix
     cache. It has a limit and a low-water mark. A holder registers as a `Reclaim` with what it can

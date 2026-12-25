@@ -499,6 +499,119 @@ fn prompts_that_arrive_together_are_read_together() {
     }
 }
 
+/// Holds `worker` until the returned closure is called, so that every request submitted
+/// meanwhile is there at the batcher's first step.
+fn hold(worker: &Worker) -> impl FnOnce() {
+    let gate = Arc::new(std::sync::Barrier::new(2));
+    let (held, release) = (gate.clone(), Arc::new(std::sync::Barrier::new(2)));
+    let released = release.clone();
+    let blocker = worker.spawn_task(Priority::Interactive, move |_| {
+        held.wait();
+        released.wait();
+        Ok(Step::Done(()))
+    });
+    gate.wait();
+    move || {
+        release.wait();
+        blocker.wait().unwrap();
+    }
+}
+
+#[test]
+fn requests_that_start_as_a_prompt_being_read_wait_for_it_and_read_their_own_ends() {
+    // four prompts with the same first 96 tokens (12 blocks) and 8 tokens of their own, and one
+    // that shares nothing, all there at the first step
+    let head = prompt(96, 1);
+    let mut prompts: Vec<Vec<u32>> = (0..4).map(|i| [&head[..], &prompt(8, 30 + i)[..]].concat()).collect();
+    prompts.push(prompt(40, 50));
+    for follow in [true, false] {
+        let worker = Worker::spawn("batcher").unwrap();
+        let model = worker.own(|| Ok(Summing { peaked: true })).unwrap();
+        let release = hold(&worker);
+        let options = BatcherOptions { step: ChunkSize::Fixed(16), follow, blocks: 128, ..small() };
+        let handle = Batcher::spawn(&worker, model, options).unwrap();
+        let mut generations: Vec<_> =
+            prompts.iter().map(|p| handle.submit(Request::new(p.clone(), 3)).unwrap()).collect();
+        release();
+        for (tokens, generation) in prompts.iter().zip(&mut generations) {
+            assert_eq!(generation.map(|t| t.unwrap()).collect::<Vec<_>>(), expected(tokens, 3, None));
+        }
+        let cached: Vec<usize> = generations.iter().map(|g| g.cached().unwrap()).collect();
+        let stats = settled(&handle);
+        match follow {
+            // the first reads the 96 tokens, the three others wait for it and read 8 each; the
+            // one that shares nothing waits for nobody
+            true => {
+                assert_eq!(cached, [0, 96, 96, 96, 0], "{stats:?}");
+                assert_eq!(stats.followed, 3, "{stats:?}");
+                assert!(stats.prompt_tokens <= 104 + 3 * 8 + 40, "{stats:?}");
+            }
+            // all five read beside each other, each all of its prompt
+            false => {
+                assert_eq!(cached, [0; 5], "{stats:?}");
+                assert_eq!(stats.followed, 0, "{stats:?}");
+                assert!(stats.prompt_tokens >= 4 * 100 + 40, "{stats:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_request_waits_for_a_snapshot_of_the_prompt_being_read_where_it_can_resume() {
+    // a model with state, a snapshot every 2 blocks: three prompts with the same first 100
+    // tokens. The last snapshot among the 12 blocks they share is at 96, where the others resume
+    let head = prompt(100, 2);
+    let prompts: Vec<Vec<u32>> = (0..3).map(|i| [&head[..], &prompt(9, 40 + i)[..]].concat()).collect();
+    // and with a prompt that shares 20 tokens with them: less than is worth waiting for
+    let short = [&head[..20], &prompt(30, 60)[..]].concat();
+    for exact in [false, true] {
+        let worker = Worker::spawn("batcher").unwrap();
+        let passes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let model = worker.own(move || Ok(Running { inside: false, prompt_passes: passes })).unwrap();
+        let release = hold(&worker);
+        let options = BatcherOptions {
+            step: ChunkSize::Fixed(16),
+            snapshot_every: Some(2),
+            exact_resume: exact,
+            blocks: 128,
+            ..small()
+        };
+        let handle = Batcher::spawn(&worker, model, options).unwrap();
+        let all: Vec<&Vec<u32>> = prompts.iter().chain([&short]).collect();
+        let mut generations: Vec<_> =
+            all.iter().map(|p| handle.submit(Request::new((*p).clone(), 3)).unwrap()).collect();
+        release();
+        for (tokens, generation) in all.iter().zip(&mut generations) {
+            assert_eq!(generation.map(|t| t.unwrap()).collect::<Vec<_>>(), expected(tokens, 3, None), "exact: {exact}");
+        }
+        let cached: Vec<usize> = generations.iter().map(|g| g.cached().unwrap()).collect();
+        let stats = settled(&handle);
+        assert_eq!(cached[..3], [0, 96, 96], "exact: {exact}: {stats:?}");
+        assert_eq!(stats.followed, 2, "exact: {exact}: {stats:?}");
+    }
+}
+
+#[test]
+fn requests_that_wait_for_a_prompt_whose_request_is_cancelled_are_answered() {
+    let head = prompt(160, 3);
+    let prompts: Vec<Vec<u32>> = (0..3).map(|i| [&head[..], &prompt(8, 70 + i)[..]].concat()).collect();
+    let worker = Worker::spawn("batcher").unwrap();
+    let model = worker.own(|| Ok(Slow)).unwrap();
+    let release = hold(&worker);
+    let options = BatcherOptions { step: ChunkSize::Fixed(8), blocks: 128, ..small() };
+    let handle = Batcher::spawn(&worker, model, options).unwrap();
+    let mut generations: Vec<_> = prompts.iter().map(|p| handle.submit(Request::new(p.clone(), 3)).unwrap()).collect();
+    release();
+    // the first, which the others wait for, is given up while it reads
+    std::thread::sleep(Duration::from_millis(20));
+    drop(generations.remove(0));
+    for (tokens, generation) in prompts[1..].iter().zip(&mut generations) {
+        assert_eq!(generation.map(|t| t.unwrap()).collect::<Vec<_>>(), expected(tokens, 3, None));
+    }
+    let stats = settled(&handle);
+    assert!(stats.followed >= 1, "{stats:?}");
+}
+
 /// [`Summing`] whose first step waits until the test lets it go: requests submitted meanwhile
 /// come after the first request's first piece was read.
 struct Held {
@@ -1174,6 +1287,44 @@ fn a_restore_reads_the_one_snapshot_it_resumes_from() {
     assert_eq!(disk.bytes_read(), 12 * block + 2 * snapshot);
     let stats = settled(&handle);
     assert_eq!(stats.restored_blocks, 12, "{stats:?}");
+}
+
+#[test]
+fn requests_that_arrive_together_read_the_files_of_the_prefix_they_share_once() {
+    // a prompt of 12 full blocks in the files, with a snapshot every 2 blocks
+    let tokens = prompt(100, 1);
+    let options = || BatcherOptions { snapshot_every: Some(2), blocks: 128, ..small() };
+    // four requests that go on from it, there at the first step of another batcher
+    let longer: Vec<Vec<u32>> = (0..4).map(|i| [&tokens[..], &prompt(5, 20 + i)[..]].concat()).collect();
+    for follow in [true, false] {
+        let dir = Scratch::new(if follow { "read-once" } else { "read-by-each" });
+        written_by_a_first_batcher(&dir, &tokens, options());
+        let (block, snapshot) = (dir.sizes(".block.safetensors")[0], dir.sizes(".snapshot.safetensors")[0]);
+        let disk = DiskTier::open(&dir.0, 1 << 24).unwrap();
+        let worker = Worker::spawn("batcher").unwrap();
+        let passes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let model = worker.own(move || Ok(Running { inside: false, prompt_passes: passes })).unwrap();
+        let release = hold(&worker);
+        let handle =
+            Batcher::spawn(&worker, model, BatcherOptions { disk: Some(disk.clone()), follow, ..options() }).unwrap();
+        let mut generations: Vec<_> =
+            longer.iter().map(|p| handle.submit(Request::new(p.clone(), 3)).unwrap()).collect();
+        release();
+        for (tokens, generation) in longer.iter().zip(&mut generations) {
+            assert_eq!(generation.map(|t| t.unwrap()).collect::<Vec<_>>(), expected(tokens, 3, None));
+            assert_eq!(generation.cached(), Some(96), "follow: {follow}");
+        }
+        let stats = settled(&handle);
+        match follow {
+            // the 12 blocks and the snapshot at the twelfth, once
+            true => {
+                assert_eq!(disk.bytes_read(), 12 * block + snapshot, "{stats:?}");
+                assert_eq!((stats.restored_blocks, stats.followed), (12, 3), "{stats:?}");
+            }
+            // every request reads them for itself
+            false => assert!(disk.bytes_read() > 12 * block + snapshot, "{} {stats:?}", disk.bytes_read()),
+        }
+    }
 }
 
 #[test]
