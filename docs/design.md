@@ -1645,13 +1645,12 @@ arguments, and writing files to memory and as `.npz`.
     (`synchronize`): Metal reports the work complete on a thread of its own, and until then its
     buffers count as active, so that the step would seem to keep them.
   - **Idle work** (`BatcherOptions::idle`, off by default). A model that has computed nothing for
-    a second or two answers its next request late: the first token comes 0.1 to 0.2 s later for
-    Qwen4-35B-A3B on an M3 Ultra, and on a 32 GB machine whose memory the system compresses while
-    the model rests, seconds later (docs/bench.md, "The first token after an idle time"). With the
-    option the batcher runs work of the caller's choice every given time while it has nothing
-    running, waiting, loading or submitted: tokens read by the model on a one-block cache of
-    their own (`IdleWork::Tokens`), which keeps the GPU and the weights warm, or a closure of its
-    own (`IdleWork::Run`). Nothing of the pools, the prefix cache or the requests' sampling is
+    a second or two answers its next request late: the first token comes 0.1 s later for
+    Qwen4-35B-A3B on an M3 Ultra and 0.14 s later on an M6 (docs/bench.md, "The first token after
+    an idle time"); the GPU slows down within half a second. With the option the batcher runs
+    work of the caller's choice every given time while it has nothing running, waiting, loading or
+    submitted: tokens read by the model on a one-block cache of their own (`IdleWork::Tokens`),
+    which keeps the GPU from slowing down, or a closure of its own (`IdleWork::Run`). Nothing of the pools, the prefix cache or the requests' sampling is
     touched; a request submitted while the work runs waits for the rest of that run. Its runs
     and their time are counted (`BatchStats::idle_runs`, `idle_micros`).
   - **In turn** (`BatcherOptions::in_turn`, off by default). Rows computed in one pass round

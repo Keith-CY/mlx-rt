@@ -6077,7 +6077,8 @@ Apple M3 Ultra 256 GB:
 
 | `--keep-alive-ms` | back to back | after 5 s | after 30 s | processor time in 30 s idle | a run |
 |---|---|---|---|---|---|
-FINAL_M3_ROWS
+| off | 68 [67..72] | 170 [163..183] | 173 [168..183] | 0.01 s | |
+| 1000 | 66 [66..67] | 91 [84..100] | 104 [82..114] | 2.07 s (6.9 %) | 63 ms |
 | off (earlier build) | 66 [65..67] | 169 [166..176] | 179 [176..189] | 0.02 s | |
 | off (earlier build) | 82 [81..193] | 201 [193..220] | 248 [179..255] | 0.01 s | |
 | 1000 (earlier build) | 66 [65..66] | 95 [93..99] | 105 [81..109] | 2.12 s (7.1 %) | 65 ms |
@@ -6085,10 +6086,10 @@ FINAL_M3_ROWS
 | 500 (earlier build) | 73 [67..101] | 98 [87..101] | 95 [95..96] | 2.49 s (8.3 %) | 33 ms |
 | 1000, 32 tokens a run (earlier build) | 72 [68..79] | 88 [85..100] | 92 [91..96] | 3.52 s (11.7 %) | 138 ms |
 
-The earlier build is the same batcher on the commit before the experts in files; its rows read
-other token ids. The idle work takes 75 to 80 % of the late first token away; 25 to 30 ms
-remain at both paces, and reading 32 tokens a time takes little more of it for 1.7 times the
-processor time. A run takes 62 to 65 ms a second apart and 33 ms half a second apart, where a
+The earlier build is the same batcher on the commit before the experts in files, reading token
+1000 in place of token 0 (and 32 tokens 37 apart in the last row). The idle work takes two
+thirds to four fifths of the late first token away; 25 to 38 ms remain at both paces, and
+reading 32 tokens a time takes little more of it for 1.7 times the processor time. A run takes 62 to 65 ms a second apart and 33 ms half a second apart, where a
 step of one token is about 10 ms back to back: the GPU slows down within half a second.
 
 Requests at random times, 0.2 to 2.5 s apart (40 short requests, 8 tokens; same machine and
@@ -6104,8 +6105,7 @@ request of the 40 took 199 ms with it, more than any without: a request that com
 is under way waits for the rest of it (47 ms a run here), and other work ran on the machine
 too; the two were not told apart.
 
-Apple M6 32 GB (MLX holds 18.5 GB of the model with the experts in memory; the earlier build on
-the commit of the experts in files, reading token 1000):
+Apple M6 32 GB (the earlier build, on the commit of the experts in files, reading token 1000):
 
 | experts, `--keep-alive-ms` | back to back | after 5 s | after 30 s | processor time in 30 s idle | a run |
 |---|---|---|---|---|---|
@@ -6115,11 +6115,17 @@ the commit of the experts in files, reading token 1000):
 | in files, 1000 | 115 [114..116] | 186 [176..199] | 187 [183..194] | 0.98 s (3.3 %) | 54 ms |
 
 With the experts in memory the idle work takes 90 % of the late first token away. With the
-experts in files (the process holds 4 GB) the first token after an idle time is late too, by
+experts in files (4.0 GB resident) the first token after an idle time is late too, by
 70 ms, and one token read a second does not change it. No stall of seconds was seen in these
 runs.
 
-The decoding rate is the same with and without (ANSWERS_AND_RATES).
+Decoding is not slower with the idle work: back to back, 54.7 [52.7..55.8] tokens/s without and
+55.0 [53.0..56.1] with it on the M6 (experts in memory), 39.4 and 43.7 with the experts in
+files; on the M3 Ultra, where other work ran beside these runs, 100.4 [88.2..102.0] without and
+118.3 [113.8..121.5] with it. The answers are the same: 24 requests 1.5 s apart (6 prompts in
+English, Chinese and code, at temperature 0 and seeded at 0.8 with top-p 0.9, each sent twice)
+to servers without, with `--keep-alive-ms 500` and without again give the same texts, token
+counts and cached prompt tokens, with Qwen4-35B-A3B and with Qwen3.5-9B (49 idle runs each).
 
 ## Qwen4's input embedding table left in the files
 

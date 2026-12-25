@@ -202,11 +202,11 @@
 //! `--keep-alive-ms <ms>` (off by default) has the model read one token, on a cache of its own,
 //! every `<ms>` while the server has no request ([`BatcherOptions::idle`], [`Idle`]). A model
 //! that has computed nothing for a second or two answers its next request late: the GPU has
-//! slowed down, and on a machine short of memory the system may have compressed or swapped the
-//! weights meanwhile. The reads keep both from happening. A request that comes while one runs
-//! waits for the rest of it; the prefix cache and the requests' sampling are not touched. It
-//! costs processor time and power while nobody asks anything (docs/bench.md, "The first token
-//! after an idle time"). `GET /v1/stats` counts the reads in `idle_runs` and their time in
+//! slowed down. With `--keep-alive-ms 1000` the first token after 5 or 30 s without a request
+//! came 0.08 s sooner for Qwen4-35B-A3B on an M3 Ultra and 0.12 s sooner on an M6, for 7 % and
+//! 3.5 % of a processor core while idle; with Qwen4's experts in files it did not come sooner. A
+//! request that comes while a read runs waits for the rest of it; the prefix cache and the
+//! requests' sampling are not touched (docs/bench.md, "The first token after an idle time"). `GET /v1/stats` counts the reads in `idle_runs` and their time in
 //! `idle_micros`.
 //!
 //! `--name` (or `--served-model-name`) is the id `/v1/models` lists and responses carry. With

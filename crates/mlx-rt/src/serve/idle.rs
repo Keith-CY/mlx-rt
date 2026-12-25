@@ -1,11 +1,9 @@
 //! What a batcher does while it has no request ([`BatcherOptions::idle`](super::BatcherOptions::idle)).
 //!
 //! A model that has computed nothing for a second or two answers its next request late: the GPU
-//! has slowed down, and on a machine short of memory the system may have compressed or swapped
-//! the weights meanwhile. A small piece of the model's own work at a regular pace keeps both from
-//! happening; a kernel that touches nothing of the model does not (docs/bench.md, "The first
-//! token after an idle time"). It costs processor time and power while nobody asks anything, so a
-//! batcher does nothing of the kind unless it is told to.
+//! has slowed down. A small piece of the model's own work at a regular pace keeps it from slowing
+//! down (docs/bench.md, "The first token after an idle time"). It costs processor time and power
+//! while nobody asks anything, so a batcher does nothing of the kind unless it is told to.
 //!
 //! The batcher runs the work itself, between steps, and only when it has nothing running,
 //! waiting, loading or submitted: a request never shares a step with it. A request submitted
