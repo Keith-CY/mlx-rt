@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 
 use common::{Alone, Names};
 use mlx_rt::serve::{
-    Ask, Batch, BatchHandle, BatchModel, BatchSequence, BatchStats, Batcher, BatcherOptions, HookRow, LogitsHook,
-    ModelProposer, PagedCache, Proposer, Request, Sampling, Speculation,
+    Ask, Batch, BatchHandle, BatchModel, BatchSequence, BatchStats, Batcher, BatcherOptions, FrequencyPenalty, HookRow,
+    LogitsHook, ModelProposer, PagedCache, Proposer, Request, Sampling, Speculation,
 };
 use mlx_rt::{eval_all, weights_fingerprint, Array, ChunkSize, Cx, Dtype, Result, Worker};
 use mlx_rt_models::qwen4::model::Model;
@@ -663,6 +663,70 @@ fn float32_tokens_under_a_hook_are_those_with_nothing_proposed() {
         if head {
             assert!(stats.accepted * 2 > stats.proposed && stats.verified > 0, "{stats:?}");
         }
+    }
+}
+
+/// In float32, on the real checkpoint, under each penalty: the greedy tokens with the head
+/// proposing are those without it, token for token. The frequency penalty (2.0 over the last
+/// 20 tokens) is the logits hook that checks proposed tokens, under which the head's proposals
+/// are picked too; the repetition (1.3) and presence (1.0) penalties are the request's sampling.
+/// Each penalty changes the answers. Prompts: the token lists of `MLX_RT_QWEN4_REFERENCE`'s
+/// `meta.json`.
+#[test]
+#[ignore = "needs a real checkpoint with a head and prompts: MLX_RT_QWEN4_MODEL, MLX_RT_QWEN4_REFERENCE"]
+fn float32_tokens_under_penalties_with_the_real_head_are_those_without() {
+    let dir = PathBuf::from(std::env::var("MLX_RT_QWEN4_MODEL").expect("set MLX_RT_QWEN4_MODEL"));
+    let reference = PathBuf::from(std::env::var("MLX_RT_QWEN4_REFERENCE").expect("set MLX_RT_QWEN4_REFERENCE"));
+    let meta: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(reference.join("meta.json")).unwrap()).unwrap();
+    let prompts: Vec<Vec<u32>> = meta["prompts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["tokens"].as_array().unwrap().iter().map(|t| t.as_u64().unwrap() as u32).collect())
+        .collect();
+    let count = 64u32;
+    let run = |head: bool, penalty: &str| -> (Vec<Vec<u32>>, BatchStats) {
+        let frequency = FrequencyPenalty::new(20);
+        let (worker, handle) = serve_real_hooked(&dir, head, Some(Box::new(frequency.clone())));
+        let out = prompts
+            .iter()
+            .map(|tokens| {
+                let mut request = Request::new(tokens.clone(), count);
+                request.speculate = head as u32;
+                request.sampling = match penalty {
+                    "repetition" => Sampling { repetition_penalty: Some(1.3), ..Sampling::greedy() },
+                    "presence" => Sampling { presence_penalty: Some(1.0), ..Sampling::greedy() },
+                    _ => Sampling::greedy(),
+                };
+                let penalty = (penalty == "frequency").then_some(2.0);
+                let (generation, ()) = frequency.submit(penalty, || Ok((handle.submit(request)?, ()))).unwrap();
+                generation.map(|t| t.unwrap()).collect::<Vec<u32>>()
+            })
+            .collect();
+        let stats = settled(&handle);
+        drop(handle);
+        drop(worker);
+        (out, stats)
+    };
+    let (free, _) = run(false, "none");
+    for penalty in ["frequency", "repetition", "presence"] {
+        let (plain, _) = run(false, penalty);
+        let (with_head, stats) = run(true, penalty);
+        println!(
+            "{penalty}: proposed {}, accepted {} ({:.1} %), over {} checked steps",
+            stats.proposed,
+            stats.accepted,
+            100.0 * stats.accepted as f64 / stats.proposed.max(1) as f64,
+            stats.verified
+        );
+        for (i, (a, b)) in plain.iter().zip(&with_head).enumerate() {
+            let same = a.iter().zip(b).take_while(|(x, y)| x == y).count();
+            println!("prompt {i} ({} tokens): {same} of {} tokens the same", prompts[i].len(), a.len());
+        }
+        assert_ne!(plain, free, "{penalty} changes no answer");
+        assert!(stats.accepted * 2 > stats.proposed, "{penalty}: the head's guesses hold less than half the time: {stats:?}");
+        assert_eq!(plain, with_head, "{penalty}");
     }
 }
 

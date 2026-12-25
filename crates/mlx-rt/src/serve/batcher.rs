@@ -388,7 +388,10 @@ pub struct HookRow {
 /// among those the row comes after, the hook [refuses](LogitsHook::admits) the proposed tokens
 /// its request cannot have, and a token the model itself proposes
 /// ([`ModelProposer`](super::ModelProposer)) is picked from scores the hook has seen, with the
-/// token it follows. The request gets the tokens it would get were none proposed.
+/// token it follows. The request gets the tokens it would get were none proposed, wherever the
+/// model's scores are the same: a step with proposed tokens has more rows, which a model may
+/// round otherwise, and where two tokens are that close under the hook the other can be picked
+/// ([`Speculation`]).
 ///
 /// The rows of a request the hook does not want are handed to it too, those of its proposed
 /// tokens included. Not those of a request that scores given tokens ([`BatchHandle::score`]),
