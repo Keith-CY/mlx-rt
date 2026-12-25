@@ -157,4 +157,11 @@ impl BatchModel for Served {
             .collect();
         self.model.draft(&asked, pick)
     }
+
+    /// Not with the experts in files ([`Model::load_mapped`]): there the first token after an
+    /// idle time was as late with a token read every second as without (docs/bench.md, "The
+    /// first token after an idle time").
+    fn idle_work_helps(&self) -> bool {
+        self.model.experts_pool.is_none()
+    }
 }

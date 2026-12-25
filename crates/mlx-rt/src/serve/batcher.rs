@@ -195,6 +195,17 @@ pub trait BatchModel: 'static {
         false
     }
 
+    /// Whether work done while the batcher has no request brings the next request's first token
+    /// sooner ([`BatcherOptions::idle`]): whether what makes the first token after an idle time
+    /// late is what a small pass at a regular pace prevents, the GPU slowing down. A model whose
+    /// first token after an idle time is late for a reason such a pass does not change (weights
+    /// read from files as a pass picks them) says no, and the batcher does not do the default
+    /// idle work for it ([`Idle::only_where_it_helps`]); work the caller chose is done anyway.
+    /// Asked once, when the batcher starts. True by default.
+    fn idle_work_helps(&self) -> bool {
+        true
+    }
+
     /// For a model that [`drafts`](BatchModel::drafts): called before a step is planned, once
     /// the step before has been read, where a [`Proposer`](super::Proposer) is asked. For each
     /// of `asks`, in order, the tokens expected to follow its sequence, up to [`Ask::most`], none
@@ -571,8 +582,10 @@ pub struct BatcherOptions {
     /// for none.
     pub together: Duration,
     /// Work the batcher does while it has no request, such as a token read by the model every
-    /// second so that the next request does not find the GPU and the weights gone cold
-    /// ([`Idle`]). `None` by default: an idle batcher computes nothing.
+    /// second so that the next request does not find the GPU slowed down ([`Idle`]). By default
+    /// [`Idle::default`]: one token a second for a minute after the batcher last had work, for a
+    /// model that says it helps ([`BatchModel::idle_work_helps`]). `None`: an idle batcher
+    /// computes nothing.
     pub idle: Option<Idle>,
     pub hook: Option<Box<dyn LogitsHook>>,
     /// The budget the pools, the cached prefixes and the weights are counted in. With one, the
@@ -803,7 +816,7 @@ impl Default for BatcherOptions {
             mixed: true,
             prompt_share: PromptShare::default(),
             together: Duration::from_millis(20),
-            idle: None,
+            idle: Some(Idle::default()),
             hook: None,
             exact_resume: false,
             point_spacing: 0,
@@ -1303,6 +1316,10 @@ pub struct BatchStats {
     /// all, in microseconds
     pub idle_runs: u64,
     pub idle_micros: u64,
+    /// Bytes the idle work's own cache holds ([`IdleWork::Tokens`](super::IdleWork::Tokens)):
+    /// one block and one row of state, from the first run of an idle time until the batcher has
+    /// work again or the window is over ([`Idle::window`]); 0 otherwise
+    pub idle_bytes: usize,
 }
 
 /// More counters of a batcher's proposed tokens than [`BatchStats`] has, as of its last step
@@ -2611,7 +2628,8 @@ impl Engine {
             mixed: options.mixed,
             prompt_share: options.prompt_share,
             together: options.together,
-            idle: options.idle.map(IdleState::new),
+            // the default idle work, only for a model it helps
+            idle: options.idle.filter(|idle| !idle.only_where_it_helps || model.idle_work_helps()).map(IdleState::new),
             hook: options.hook,
             hooked: false,
             fingerprint,
@@ -2895,6 +2913,10 @@ impl Engine {
                 self.stats.idle_micros += start.elapsed().as_micros() as u64;
                 self.publish(inbox);
                 return Ok(Step::More);
+            }
+            if self.stats.idle_bytes != self.idle.as_ref().map_or(0, IdleState::bytes) {
+                // the window is over and the work's cache let go of
+                self.publish(inbox);
             }
             let (wait, waker) = Wait::new();
             let mut state = inbox.lock();
@@ -6464,6 +6486,7 @@ impl Engine {
         self.stats.snapshots = self.snapshots.len();
         self.stats.snapshot_bytes = self.snapshots.values().map(|s| bytes_of(s)).sum();
         self.stats.spilling_bytes = self.spilling_bytes();
+        self.stats.idle_bytes = self.idle.as_ref().map_or(0, IdleState::bytes);
         *inbox.stats.lock().unwrap_or_else(PoisonError::into_inner) = self.stats.clone();
         *inbox.proposals.lock().unwrap_or_else(PoisonError::into_inner) = self.proposals.clone();
     }

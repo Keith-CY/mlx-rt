@@ -1656,15 +1656,29 @@ arguments, and writing files to memory and as `.npz`.
     With no step in flight, what a step kept is read once MLX has let go of what its work used
     (`synchronize`): Metal reports the work complete on a thread of its own, and until then its
     buffers count as active, so that the step would seem to keep them.
-  - **Idle work** (`BatcherOptions::idle`, off by default). A model that has computed nothing for
-    a second or two answers its next request late: the first token comes 0.1 s later for
-    Qwen4-35B-A3B on an M3 Ultra and 0.14 s later on an M6 (docs/bench.md, "The first token after
-    an idle time"); the GPU slows down within half a second. With the option the batcher runs
-    work of the caller's choice every given time while it has nothing running, waiting, loading or
-    submitted: tokens read by the model on a one-block cache of their own (`IdleWork::Tokens`),
-    which keeps the GPU from slowing down, or a closure of its own (`IdleWork::Run`). Nothing of the pools, the prefix cache or the requests' sampling is
-    touched; a request submitted while the work runs waits for the rest of that run. Its runs
-    and their time are counted (`BatchStats::idle_runs`, `idle_micros`).
+  - **Idle work** (`BatcherOptions::idle`, on by default for a minute after the last request).
+    A model that has computed nothing for a second or two answers its next request late: the
+    first token comes 0.1 s later for Qwen4-35B-A3B on an M3 Ultra and 0.14 s later on an M6
+    (docs/bench.md, "The first token after an idle time"); the GPU slows down within half a
+    second. The batcher runs work every given time while it has nothing running, waiting, loading
+    or submitted: tokens read by the model on a one-block cache of their own (`IdleWork::Tokens`),
+    which keeps the GPU from slowing down, or a closure of its own (`IdleWork::Run`). By default
+    (`Idle::default`) the model reads token 0 every second, for a window of a minute after the
+    batcher last had work: the runs cost processor time and power while they go on (7 % of a
+    core on the M3 Ultra), so they stop when the window is over, and the first request after it
+    is as late as without them; the next request starts the window again. The work's cache is
+    made at the first run of an idle time and let go of when the batcher has work again or the
+    window ends (`BatchStats::idle_bytes`). Nothing of the pools, the prefix cache or the
+    requests' sampling is touched; a request submitted while the work runs waits for the rest of
+    that run. Its runs and their time are counted (`BatchStats::idle_runs`, `idle_micros`).
+    A worker that gives MLX's cache back after an idle time longer than the pace
+    (`WorkerOptions::clear_cache_when_idle`) does so only once the window is over.
+    - The default work is done only for a model that says it helps (`BatchModel::idle_work_helps`,
+      true by default; `Idle::only_where_it_helps`). Qwen4 with its experts in files says no:
+      there the first token after an idle time was 70 ms late with a token read every second as
+      without, so the reads would cost power for nothing. The rule is the model's, not the
+      server's, so that every engine on the batcher gets it; work the caller chose
+      (`Idle::tokens`, or an `Idle` with `only_where_it_helps` false) is done for any model.
   - **In turn** (`BatcherOptions::in_turn`, off by default). Rows computed in one pass round
     differently in the last bits than each alone, and a model whose quantization leaves two tokens
     close answers differently in a batch than alone. With the option a step is for one sequence,

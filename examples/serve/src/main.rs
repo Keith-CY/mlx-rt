@@ -13,8 +13,9 @@
 //!              [--snapshot-every 16] [--snapshot-cache <GiB>] [--step-ms 300]
 //!              [--step-tokens <n>] [--alone-step-ms 1000] [--alone-step-tokens <n>]
 //!              [--fit-prompt-tokens <n> --fit-memory <GiB>]
-//!              [--prompt-share even] [--together-ms 20] [--keep-alive-ms off] [--kv-bits 8|4]
-//!              [--kv-group-size 64] [--key-bits 8|4] [--disk-cache <directory>]
+//!              [--prompt-share even] [--together-ms 20] [--keep-alive-ms 1000]
+//!              [--keep-alive-for-s 60] [--kv-bits 8|4] [--kv-group-size 64] [--key-bits 8|4]
+//!              [--disk-cache <directory>]
 //!              [--disk-cache-limit 16] [--disk-cache-write-budget <GiB>[/<hours>]]
 //!              [--lora-modules <name>=<directory> ...]
 //!              [--prompt-lookup on] [--num-draft-tokens 10] [--prompt-lookup-max 3]
@@ -227,15 +228,20 @@
 //! it; docs/bench.md). The pieces change the answers a little, as any change of what is computed
 //! together does. Off by default.
 //!
-//! `--keep-alive-ms <ms>` (off by default) has the model read one token, on a cache of its own,
-//! every `<ms>` while the server has no request ([`BatcherOptions::idle`], [`Idle`]). A model
-//! that has computed nothing for a second or two answers its next request late: the GPU has
-//! slowed down. With `--keep-alive-ms 1000` the first token after 5 or 30 s without a request
-//! came 0.08 s sooner for Qwen4-35B-A3B on an M3 Ultra and 0.12 s sooner on an M6, for 7 % and
-//! 3.5 % of a processor core while idle; with Qwen4's experts in files it did not come sooner. A
-//! request that comes while a read runs waits for the rest of it; the prefix cache and the
-//! requests' sampling are not touched (docs/bench.md, "The first token after an idle time"). `GET /v1/stats` counts the reads in `idle_runs` and their time in
-//! `idle_micros`.
+//! `--keep-alive-ms <ms>` (1000 by default, the batcher's default work, [`Idle::default`]) has
+//! the model read one token, on a cache of its own, every `<ms>` while the server has no request
+//! ([`BatcherOptions::idle`], [`Idle`]), for `--keep-alive-for-s <s>` (60 by default) after the
+//! last request; `--keep-alive-ms off` reads none, and `--keep-alive-for-s off` reads for as long
+//! as no request comes. A model that has computed nothing for a second or two answers its next
+//! request late: the GPU has slowed down. With a token a second the first token after 5 or 30 s
+//! without a request came 0.08 s sooner for Qwen4-35B-A3B on an M3 Ultra and 0.12 s sooner on an
+//! M6, for 7 % and 3.5 % of a processor core while the reads go on; after the window it is as late
+//! as without, and the reads cost nothing. With Qwen4's experts in files (`--experts-dir`) the
+//! reads did not bring the first token sooner, and none are made unless `--keep-alive-ms` is
+//! given ([`BatchModel::idle_work_helps`]). A request that comes while a read runs waits for the
+//! rest of it; the prefix cache and the requests' sampling are not touched (docs/bench.md, "The
+//! first token after an idle time"). `GET /v1/stats` counts the reads in `idle_runs`, their time
+//! in `idle_micros`, and the bytes of their cache in `idle_bytes`.
 //!
 //! `--name` (or `--served-model-name`) is the id `/v1/models` lists and responses carry. With
 //! `--api-key`, every endpoint but `/health` answers 401 unless the request has `Authorization:
@@ -399,6 +405,11 @@ struct Options {
     together: Duration,
     /// How often the model reads a token while the server has no request; `None` for never
     keep_alive: Option<Duration>,
+    /// `--keep-alive-ms` was given: the reads are made whatever the model says of them
+    keep_alive_given: bool,
+    /// For how long after the last request the model reads them; `None` for as long as no
+    /// request comes
+    keep_alive_for: Option<Duration>,
     /// The directory of the prefix cache's disk tier; `None` for no tier
     disk_cache: Option<PathBuf>,
     /// Bytes of its files
@@ -448,9 +459,6 @@ struct Options {
 }
 
 const GIB: f64 = (1u64 << 30) as f64;
-/// What the model reads while the server has no request, with `--keep-alive-ms`: one token, on a
-/// cache of its own (any id of a vocabulary)
-const KEEP_ALIVE: [u32; 1] = [0];
 /// The most tokens proposed for a request at a step, whatever `--num-draft-tokens` says
 const MAX_DRAFT_TOKENS: u32 = 16;
 /// The default of `--disk-cache-limit`
@@ -506,7 +514,9 @@ fn options() -> Result<Options, Failure> {
         kv_quantization: None,
         key_quantization: None,
         together: BatcherOptions::default().together,
-        keep_alive: None,
+        keep_alive: Some(Idle::default().every),
+        keep_alive_given: false,
+        keep_alive_for: Idle::default().window,
         disk_cache: None,
         disk_cache_limit: DISK_CACHE_LIMIT,
         disk_cache_write_budget: None,
@@ -700,6 +710,16 @@ fn options() -> Result<Options, Failure> {
                 parsed.keep_alive = match value()?.as_str() {
                     "off" => None,
                     every => Some(Duration::from_millis(every.parse()?)).filter(|every| !every.is_zero()),
+                };
+                parsed.keep_alive_given = true;
+            }
+            "--keep-alive-for-s" => {
+                parsed.keep_alive_for = match value()?.as_str() {
+                    "off" => None,
+                    seconds => match seconds.parse::<f64>() {
+                        Ok(s) if s >= 0.0 && s.is_finite() => Some(Duration::from_secs_f64(s)),
+                        _ => return Err("--keep-alive-for-s is a number of seconds, or off".into()),
+                    },
                 }
             }
             "--disk-cache" => parsed.disk_cache = Some(PathBuf::from(value()?)),
@@ -1060,14 +1080,17 @@ fn run() -> Result<(), Failure> {
         .spawn_task(Priority::Normal, move |cx| {
             let (served, vision, adapters) = models::load(&path, &adapter_dirs, &qwen4_options)?;
             let vision = vision.map(|vision| (cx.own(vision.encoder), vision.reader));
-            let proposes = (served.proposes(), served.drafts());
+            let proposes = (served.proposes(), served.drafts(), served.idle_work_helps());
             let layers = served.layers();
             Ok(Step::Done((cx.own(served), vision, adapters, proposes, layers)))
         })
         .wait();
     // the tokenizer's failure first, as when it was read first
     let text = text.join().map_err(|_| "the tokenizer's thread panicked")??;
-    let (model, vision, adapters, (proposes, drafts), layers) = loaded?;
+    let (model, vision, adapters, (proposes, drafts, idle_helps), layers) = loaded?;
+    if options.keep_alive.is_some() && !options.keep_alive_given && !idle_helps {
+        eprintln!("mlx-rt-serve: no reads while idle: they do not bring this model's first token sooner (--keep-alive-ms to have them)");
+    }
     match (drafts, &options.draft_model) {
         (true, _) => eprintln!("mlx-rt-serve: the draft model proposes tokens"),
         (false, Some(_)) => eprintln!("mlx-rt-serve: --draft-model, and the model takes no draft model"),
@@ -1161,7 +1184,14 @@ fn run() -> Result<(), Failure> {
             exact_resume: options.exact_resume,
             point_spacing: options.point_spacing,
             together: options.together,
-            idle: options.keep_alive.map(|every| Idle::tokens(every, KEEP_ALIVE.to_vec())),
+            // the library's default work, at the pace and for the time asked: for a model that
+            // says it helps, unless `--keep-alive-ms` was given
+            idle: options.keep_alive.map(|every| Idle {
+                every,
+                window: options.keep_alive_for,
+                only_where_it_helps: !options.keep_alive_given,
+                ..Idle::default()
+            }),
             disk: disk.clone(),
             speculation,
             ..Default::default()
@@ -1326,9 +1356,10 @@ impl Routes for Stats {
             // write for `--disk-cache-write-budget`
             counters["disk_written_bytes"] = json!(state.disk.as_ref().map(DiskTier::bytes_written));
             counters["disk_over_budget_files"] = json!(state.disk.as_ref().map(|disk| disk.over_budget().0));
-            // the idle work (`--keep-alive-ms`): its runs and their time
+            // the idle work (`--keep-alive-ms`): its runs, their time and their cache's bytes
             counters["idle_runs"] = json!(stats.idle_runs);
             counters["idle_micros"] = json!(stats.idle_micros);
+            counters["idle_bytes"] = json!(stats.idle_bytes);
             // the list of tokens the model's head scores (`--mtp-rows`)
             counters["mtp_rows"] = mtp_rows_use(&state.mtp_rows);
             // what the budget was counted for the steps, and what was given back for it

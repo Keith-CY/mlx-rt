@@ -887,8 +887,9 @@ fn an_adapter_that_does_not_fit_the_model_or_has_its_name_stops_the_start() {
     assert!(said.contains("which is the model's name"), "{said}");
 }
 
-/// `--keep-alive-ms`: the model reads a token at that pace while the server has no request, and
-/// the answers, their usage and what the prefix cache finds are those of a server without.
+/// `--keep-alive-ms`: the model reads a token at that pace while the server has no request (by
+/// default, one a second), and the answers, their usage and what the prefix cache finds are those
+/// of a server without.
 #[test]
 fn a_server_kept_warm_answers_as_one_that_is_not() {
     let prompt: String = (0..90).map(|i| char::from(b'a' + (i * 3 % 7) as u8)).collect();
@@ -909,13 +910,49 @@ fn a_server_kept_warm_answers_as_one_that_is_not() {
         let stats = stats_when(&server, |stats| stats["running"] == 0);
         (got, stats)
     };
-    let (plain, stats) = answers(&[]);
+    let (plain, stats) = answers(&["--keep-alive-ms", "off"]);
     assert_eq!(stats["idle_runs"], 0, "{stats}");
     let (warm, stats) = answers(&["--keep-alive-ms", "10"]);
     assert_eq!(warm, plain);
     assert!(stats["idle_runs"].as_u64() > Some(0), "{stats}");
-    let (_, stats) = answers(&["--keep-alive-ms", "off"]);
-    assert_eq!(stats["idle_runs"], 0, "{stats}");
+    let (by_default, _) = answers(&[]);
+    assert_eq!(by_default, plain);
+}
+
+/// `--keep-alive-for-s`: the reads stop that long after the last request, their cache is let go
+/// of, and they start again after the next request.
+#[test]
+fn the_reads_while_idle_stop_after_their_window() {
+    let server = start(&["--keep-alive-ms", "10", "--keep-alive-for-s", "0.3"]);
+    // runs, and a cache of their own while they go on
+    let stats =
+        stats_when(&server, |stats| stats["idle_runs"].as_u64() > Some(0) && stats["idle_bytes"].as_u64() > Some(0));
+    let bytes = stats["idle_bytes"].clone();
+    // then none for half a second, and no cache
+    let quiet = |server: &Server| {
+        let start = Instant::now();
+        let mut last = stats_when(server, |_| true);
+        let mut since = Instant::now();
+        while since.elapsed() < Duration::from_millis(500) {
+            assert!(start.elapsed() < Duration::from_secs(10), "the reads go on: {last}");
+            std::thread::sleep(Duration::from_millis(20));
+            let now = stats_when(server, |_| true);
+            if now["idle_runs"] != last["idle_runs"] {
+                (last, since) = (now, Instant::now());
+            }
+        }
+        assert_eq!(last["idle_bytes"], 0, "{last}");
+        last["idle_runs"].as_u64().unwrap()
+    };
+    let first = quiet(&server);
+    assert!(first <= 30, "{first} runs in a window of 30 periods");
+    let ask = json!({"prompt": "hello", "max_tokens": 4, "temperature": 0});
+    let (status, answer) = post(&server, "/v1/completions", ask);
+    assert_eq!(status, 200, "{answer}");
+    let stats = stats_when(&server, |stats| stats["idle_runs"].as_u64() > Some(first));
+    assert_eq!(stats["idle_bytes"], bytes, "{stats}");
+    let second = quiet(&server);
+    assert!(second - first <= 30, "{} runs in the second window", second - first);
 }
 
 /// `--experts-limit` bounds the experts left in files, so it needs their directory; and a model
