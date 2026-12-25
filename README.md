@@ -215,8 +215,9 @@ mlx-rt = { version = "0.3", features = ["prebuilt"] }
 MLX is built for macOS 14.0 unless `MACOSX_DEPLOYMENT_TARGET` names a later version. On Apple M5
 and later, build with `MACOSX_DEPLOYMENT_TARGET=26.2` (or later) and an SDK of 26.2 or later:
 only then does MLX include its kernels for the GPU's neural accelerators, which read a prompt
-about three times faster there. The program then starts only on macOS 26.2 or later. The
-prebuilt archives are built for 14.0.
+two to three times faster there. The program is then for macOS 26.2 or later only, which is
+why it is not the default. The prebuilt core comes built for both, and a build takes the one for
+its target ([docs/build.md](docs/build.md#the-deployment-target)).
 
 The prebuilt core in full, the cargo features (`cpu`, `coreml`, `embed-metallib`, `coreai` and
 the optional element types), and what leaving MLX's CPU backend out of an executable saves and

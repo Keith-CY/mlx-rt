@@ -8,6 +8,12 @@ include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
 #[cfg(feature = "embed-metallib")]
 pub static MLX_METALLIB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/lib/mlx.metallib"));
 
+/// The macOS the core linked into this build was built for, such as `14.0` or `26.2`: the
+/// build's `MACOSX_DEPLOYMENT_TARGET` when MLX is built from source (14.0 when that is unset or
+/// earlier), or what the prebuilt archive in use was built for. MLX has its kernels for the
+/// neural accelerators of the GPU (Apple M5 and later) only from 26.2 on.
+pub const CORE_MACOS_TARGET: &str = env!("MLX_RT_CORE_MACOS_TARGET");
+
 /// The commits of MLX and of mlx-c this crate builds its core from, 40 hexadecimal digits each:
 /// the `mlx` and `mlx-c` lines of the crate's `prebuilt.txt`, which CI checks against the
 /// submodules in `vendor/`.

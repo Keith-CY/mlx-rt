@@ -10,8 +10,9 @@
 //! The templated kernels are compiled from sources inside MLX's static library the first time
 //! each is used (MLX's `MLX_METAL_JIT`, on in this build), so they need no file either.
 //!
-//! Also here: what the GPU is ([`device_info`]), and recording its work for Xcode's Metal
-//! debugger ([`start_capture`], [`stop_capture`]).
+//! Also here: what the GPU is ([`device_info`]), the macOS the MLX in this program was built for
+//! ([`built_for`]), and recording the GPU's work for Xcode's Metal debugger ([`start_capture`],
+//! [`stop_capture`]).
 use std::ffi::{c_char, CStr};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
@@ -27,6 +28,17 @@ pub(crate) fn register_embedded() {
     let bytes = sys::MLX_METALLIB;
     // only stores the pointer: no error to report here, and the bytes are static
     unsafe { sys::mlx_rt_metal_set_library_data(bytes.as_ptr().cast(), bytes.len()) };
+}
+
+/// The macOS the MLX in this program was built for, such as `"14.0"` or `"26.2"`: the build's
+/// `MACOSX_DEPLOYMENT_TARGET` when MLX was built from source (14.0 when that was unset or
+/// earlier), or what the prebuilt core in use was built for.
+///
+/// MLX has its kernels for the neural accelerators of the GPU (Apple M5 and later) only when
+/// built for 26.2 or later: a program on such a chip that reports an earlier version here reads
+/// prompts two to three times slower than it could (`docs/build.md`).
+pub fn built_for() -> &'static str {
+    sys::CORE_MACOS_TARGET
 }
 
 /// The size in bytes of the shader library inside this program: 0 without the `embed-metallib`

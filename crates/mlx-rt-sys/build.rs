@@ -21,8 +21,11 @@
 //! system caches them, so the shader library built here stays small.
 //!
 //! The core can also come prebuilt, from the archives of a GitHub release or a directory: see
-//! `prebuilt.rs` for how they are named, where this script looks and when it builds from source
-//! instead.
+//! `prebuilt.rs` for how they are named, where this script looks, which of a release's archives
+//! (built for macOS 14.0 and for 26.2) a build takes, and when it builds from source instead.
+//!
+//! The macOS the core in use was built for is this crate's `CORE_MACOS_TARGET`
+//! (`MLX_RT_CORE_MACOS_TARGET` for rustc).
 //!
 //! MLX and mlx-c are built from copies with the patches of `patches/` applied, so that the
 //! submodules' working trees stay clean. The shader library (`mlx.metallib`) ends up in
@@ -47,6 +50,7 @@ fn main() {
     println!("cargo:rerun-if-env-changed=DOCS_RS");
     if env::var_os("DOCS_RS").is_some() {
         docs_rs(&manifest);
+        println!("cargo:rustc-env=MLX_RT_CORE_MACOS_TARGET=14.0");
         return;
     }
     // the directories the links lead to, for `cp` and `rerun-if-changed`
@@ -117,9 +121,13 @@ fn main() {
     std::fs::write(out.join("MANIFEST"), key.manifest()).unwrap();
     std::fs::write(out.join("ARCHIVE"), key.archive()).unwrap();
     std::fs::write(out.join("core-files.txt"), files).unwrap();
-    let prebuilt = prebuilt::find(&key, &table, jit);
+    let prebuilt = prebuilt::find(&key, &table, jit, sdk_version().and_then(|sdk| prebuilt::version(&sdk)));
+    // what the core in use is built for: the archive's macOS, or this build's from source
+    let built_for = prebuilt.as_ref().map_or(&deployment, |(_, built_for)| built_for);
+    println!("cargo:rustc-env=MLX_RT_CORE_MACOS_TARGET={built_for}");
+    let prebuilt = prebuilt.as_ref().map(|(dir, _)| dir);
 
-    let lib = match &prebuilt {
+    let lib = match prebuilt {
         Some(dir) => {
             // the shader library where the source build leaves it, for `MLX_METALLIB`
             std::fs::create_dir_all(out.join("lib")).unwrap();
@@ -173,7 +181,7 @@ fn main() {
 
     // the archive's bindings, made for the same headers and features, unless the Core AI bridge
     // adds its own (the archives are built without it)
-    if let (Some(dir), false) = (&prebuilt, coreai) {
+    if let (Some(dir), false) = (prebuilt, coreai) {
         std::fs::copy(dir.join("bindings.rs"), out.join("bindings.rs")).unwrap();
         return;
     }
@@ -279,16 +287,21 @@ fn compiler_runtime() {
     }
 }
 
-/// Stops the build unless the macOS SDK that `xcrun` finds is version `major` or later.
-fn require_sdk(major: u32) {
+/// The version of the macOS SDK that `xcrun` finds, such as `26.5`; `None` when `xcrun` fails.
+fn sdk_version() -> Option<String> {
     use std::process::Command;
     println!("cargo:rerun-if-env-changed=DEVELOPER_DIR");
     println!("cargo:rerun-if-env-changed=SDKROOT");
     let output = Command::new("xcrun").args(["--sdk", "macosx", "--show-sdk-version"]).output();
-    let version = match output {
-        Ok(output) if output.status.success() => String::from_utf8_lossy(&output.stdout).trim().to_string(),
-        _ => String::from("unknown (xcrun failed)"),
-    };
+    match output {
+        Ok(output) if output.status.success() => Some(String::from_utf8_lossy(&output.stdout).trim().to_string()),
+        _ => None,
+    }
+}
+
+/// Stops the build unless the macOS SDK that `xcrun` finds is version `major` or later.
+fn require_sdk(major: u32) {
+    let version = sdk_version().unwrap_or_else(|| String::from("unknown (xcrun failed)"));
     let found = version.split('.').next().and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
     if found < major {
         panic!(
@@ -298,24 +311,24 @@ fn require_sdk(major: u32) {
     }
 }
 
-/// The macOS MLX is built for: `MACOSX_DEPLOYMENT_TARGET` when it names 14.0 or later, 14.0
-/// otherwise.
+/// The macOS the build is for: `MACOSX_DEPLOYMENT_TARGET` when it names 14.0 or later, 14.0
+/// otherwise. MLX built from source is built for it; a prebuilt core is one built for it or for
+/// an earlier macOS (`prebuilt.rs`).
 ///
 /// MLX builds its kernels for the neural accelerators of the GPU (Apple M5 and later; MLX calls
 /// them NAX) only for a target of 26.2 or later, with an SDK of 26.2 or later: at 14.0 a large
-/// matrix product, and with it the reading of a prompt, runs on the GPU's ordinary cores, about
+/// matrix product, and with it the reading of a prompt, runs on the GPU's ordinary cores, two to
 /// three times slower on such a chip. A program built for 26.2 starts only on macOS 26.2 or later;
 /// on an older chip MLX picks the ordinary kernels at run time.
+///
+/// The variable is the one the linker reads for the program itself, so the core never asks for
+/// a later macOS than the program says it runs on (above this library's own floor of 14.0).
+/// Nothing else is looked at: not the macOS or the chip of the machine that builds, which is not
+/// where every program runs.
 fn deployment_target() -> String {
     println!("cargo:rerun-if-env-changed=MACOSX_DEPLOYMENT_TARGET");
     let asked = env::var("MACOSX_DEPLOYMENT_TARGET").unwrap_or_default();
-    let version = |text: &str| -> Option<(u32, u32)> {
-        let mut parts = text.trim().split('.');
-        let major = parts.next()?.parse().ok()?;
-        let minor = parts.next().map(|m| m.parse().ok()).unwrap_or(Some(0))?;
-        Some((major, minor))
-    };
-    match version(&asked) {
+    match prebuilt::version(&asked) {
         Some((major, minor)) if major >= 14 => format!("{major}.{minor}"),
         _ => "14.0".to_string(),
     }
