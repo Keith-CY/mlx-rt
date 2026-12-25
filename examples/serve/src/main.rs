@@ -202,14 +202,16 @@
 //! `--fit-prompt-tokens <n> --fit-memory <GiB>` (Qwen4) chooses the piece of a prompt read alone
 //! for the memory there is, to save memory: the longest with which a prompt of `n` tokens is
 //! predicted to keep the process within `--fit-memory` GiB while it is read
-//! ([`mlx_rt_models::fit`]), no longer than the pieces would be without it. The prediction
+//! ([`mlx_rt_models::fit`]), no longer than the pieces would be without it; the steps that read
+//! prompts beside others, a request's first piece among them, take no longer pieces. The prediction
 //! counts the weights from the estimate, the KV pools and the snapshots the options keep, MLX's
 //! free buffers under `--prompt-mlx-cache`, and the memory a step takes, as measured on
 //! Qwen4-35B-A3B with a margin of a tenth (`FIT_STEP_MARGIN`); the server says it and the piece
 //! chosen when it starts, and stops when not even pieces of 128 tokens are predicted to fit. On
-//! Qwen4-35B-A3B the prediction was 0.6 to 13 % over the peak measured for prompts of 5,000 to
-//! 20,000 tokens in pieces of 512 to 2,048 (docs/bench.md). The pieces change the answers a
-//! little, as any change of what is computed together does. Off by default.
+//! Qwen4-35B-A3B the prediction with that margin was 0.6 to 17.5 % over the peaks measured for
+//! prompts of 5,000 to 20,000 tokens in pieces of 512 to 2,048 (2.5 % under to 13.8 % over without
+//! it; docs/bench.md). The pieces change the answers a little, as any change of what is computed
+//! together does. Off by default.
 //!
 //! `--name` (or `--served-model-name`) is the id `/v1/models` lists and responses carry. With
 //! `--api-key`, every endpoint but `/health` answers 401 unless the request has `Authorization:
@@ -802,7 +804,7 @@ fn options() -> Result<Options, Failure> {
 
 /// The margin on the memory a step takes, in percent, when the piece of a prompt is chosen for
 /// the memory there is: with it the predictions were over the peaks measured on Qwen4-35B-A3B,
-/// without it up to 2.4 % under (docs/bench.md).
+/// without it up to 2.5 % under (docs/bench.md).
 const FIT_STEP_MARGIN: u32 = 10;
 
 /// The piece of a prompt read alone with which a prompt of `tokens` tokens is predicted to stay
@@ -815,7 +817,7 @@ fn fitted_piece(
     layers: &[LayerCache],
     tokens: usize,
     memory: u64,
-) -> Result<ChunkSize, Failure> {
+) -> Result<usize, Failure> {
     if !qwen4::MODEL_TYPES.contains(&estimate.model_type.as_str()) {
         return Err(format!(
             "--fit-prompt-tokens: no steps of {} models are measured to predict from",
@@ -856,13 +858,7 @@ fn fitted_piece(
                 parts(&peak),
                 gb(memory)
             );
-            // steps by time stay by time, up to the piece that fits
-            Ok(match options.alone.or(Some(options.step)) {
-                Some(ChunkSize::Target { step, min, .. }) => {
-                    ChunkSize::Target { step, min: min.min(piece), max: piece }
-                }
-                _ => ChunkSize::Fixed(piece),
-            })
+            Ok(piece)
         }
         Fit::TooLong { peak } => Err(format!(
             "a prompt of {tokens} tokens is predicted to peak at {} even in pieces of {}, over --fit-memory's {:.2} GB",
@@ -871,6 +867,14 @@ fn fitted_piece(
             gb(memory)
         )
         .into()),
+    }
+}
+
+/// `size` with no piece longer than `piece` tokens: steps by time stay by time.
+fn capped(size: ChunkSize, piece: usize) -> ChunkSize {
+    match size {
+        ChunkSize::Fixed(tokens) => ChunkSize::Fixed(tokens.min(piece)),
+        ChunkSize::Target { step, min, max } => ChunkSize::Target { step, min: min.min(piece), max: max.min(piece) },
     }
 }
 
@@ -1059,9 +1063,14 @@ fn run() -> Result<(), Failure> {
         Images::new(worker.clone(), eyes, reader, seen)
     });
     // the piece of a prompt read alone, where it is chosen for the memory there is
-    let alone = match options.fit_prompt {
-        Some((tokens, memory)) => Some(fitted_piece(&options, &estimate, &layers, tokens, memory)?),
-        None => options.alone,
+    // the pieces chosen for the memory there is: those of a prompt read alone, and those of the
+    // steps that read prompts beside others, of which a request's first piece is one
+    let (step, alone) = match options.fit_prompt {
+        Some((tokens, memory)) => {
+            let piece = fitted_piece(&options, &estimate, &layers, tokens, memory)?;
+            (capped(options.step, piece), options.alone.map(|alone| capped(alone, piece)))
+        }
+        None => (options.step, options.alone),
     };
     // the hook's own tokens: as many as a step reads
     let constraints = Constraints::new(options.format_proposals, usize::MAX);
@@ -1076,7 +1085,7 @@ fn run() -> Result<(), Failure> {
             cache_limit: options.prefix_cache,
             snapshot_every: options.snapshot_every,
             snapshot_limit: options.snapshot_cache,
-            step: options.step,
+            step,
             alone,
             prompt_share: options.prompt_share,
             kv_quantization: options.kv_quantization,
