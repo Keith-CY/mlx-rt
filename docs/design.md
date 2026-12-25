@@ -1663,7 +1663,11 @@ arguments, and writing files to memory and as `.npz`.
     store reads the bytes where MLX keeps them, checksums them and writes the files; snapshots
     are lent as they are. The memory on its way to the files is counted in the budget and bounded
     (`spill_limit`, 1 GiB by default): what leaves memory beyond it is dropped unwritten, as
-    without a tier, the heads of prefixes written first. Two safetensors files per block at most,
+    without a tier, the heads of prefixes written first. The tier counts the bytes it writes
+    (`DiskTier::bytes_written`) and may be given a write budget (`DiskTier::set_write_budget`,
+    so many bytes in a period, none by default) for a disk whose wear matters: a file that would
+    go over it is not written and is counted, and the batcher gathers no more than the budget
+    has left. Two safetensors files per block at most,
     `<name>.block.safetensors` with every layer's keys and values and, where a snapshot of the
     state was kept at the block's end, `<name>.snapshot.safetensors` with the state alone; each
     has the model fingerprint, the version of the format and a checksum in its metadata. Read

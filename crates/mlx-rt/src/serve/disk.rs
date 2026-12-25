@@ -12,6 +12,10 @@
 //! The directory has a size limit, the least recently used files going first, and its index is
 //! rebuilt from the file names when the tier is opened; the files of the first version of the
 //! format (`<name>.safetensors`, `<name>.state.safetensors`) are removed then.
+//!
+//! The tier counts the bytes it writes ([`DiskTier::bytes_written`]), and may be given the most
+//! to write in a period ([`WriteBudget`]): a file that would go over it is not written, and its
+//! block is recomputed when asked for again.
 use std::alloc::{alloc, dealloc, Layout};
 use std::collections::HashMap;
 use std::fs;
@@ -21,6 +25,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use crate::array::Array;
 use crate::dtype::Dtype;
@@ -37,6 +42,46 @@ pub trait BlockCodec: Send + Sync {
     fn seal(&self, bytes: Vec<u8>) -> Result<Vec<u8>>;
     /// The safetensors bytes of a block, from the bytes read. An error is a miss.
     fn open(&self, bytes: Vec<u8>) -> Result<Vec<u8>>;
+}
+
+/// The most bytes a disk tier writes in a period, for a caller who bounds the wear of the disk
+/// or what a background cache may write ([`DiskTier::set_write_budget`]). A period starts with
+/// the first file written after the one before it ended; a file that would take the bytes
+/// written in the period over `bytes` is not written, and is counted
+/// ([`DiskTier::over_budget`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WriteBudget {
+    pub bytes: u64,
+    pub period: Duration,
+}
+
+/// A tier's write budget and what is spent of it in the period that runs.
+#[derive(Default)]
+struct Spending {
+    budget: Option<WriteBudget>,
+    /// When the period started, and the bytes written in it
+    since: Option<Instant>,
+    spent: u64,
+}
+
+impl Spending {
+    /// The bytes that may still be written at `now`: `None` without a budget.
+    fn room(&mut self, now: Instant) -> Option<u64> {
+        let budget = self.budget?;
+        if self.since.is_some_and(|since| now.duration_since(since) >= budget.period) {
+            (self.since, self.spent) = (None, 0);
+        }
+        Some(budget.bytes.saturating_sub(self.spent))
+    }
+
+    /// Counts `bytes` as written at `now`, in the period that runs or in one that starts with
+    /// them.
+    fn spend(&mut self, bytes: u64, now: Instant) {
+        if self.room(now).is_some() {
+            self.since.get_or_insert(now);
+            self.spent += bytes;
+        }
+    }
 }
 
 const CHECKSUM_KEY: [u64; 2] = [0x6b62_6c6f_636b_2d31, 0x0000_6469_736b_2d74];
@@ -440,6 +485,12 @@ struct Shared {
     index: Mutex<Index>,
     /// Bytes of the files read so far
     read: AtomicU64,
+    /// Bytes of the files written so far
+    written: AtomicU64,
+    spending: Mutex<Spending>,
+    /// Files not written for the write budget, and their bytes
+    over_budget: AtomicU64,
+    over_budget_bytes: AtomicU64,
     /// Files that could not be written
     failed: AtomicU64,
     /// Files not written for being larger than the limit, and the bytes of the largest
@@ -450,6 +501,10 @@ struct Shared {
 impl Shared {
     fn index(&self) -> MutexGuard<'_, Index> {
         self.index.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn spending(&self) -> MutexGuard<'_, Spending> {
+        self.spending.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn path(&self, name: &BlockName, part: Part) -> PathBuf {
@@ -471,6 +526,11 @@ impl Shared {
             self.largest.fetch_max(size, Ordering::Relaxed);
             return Ok(());
         }
+        if self.spending().room(Instant::now()).is_some_and(|room| size > room) {
+            self.over_budget.fetch_add(1, Ordering::Relaxed);
+            self.over_budget_bytes.fetch_add(size, Ordering::Relaxed);
+            return Ok(());
+        }
         self.remove(name, part);
         let path = self.path(name, part);
         let partial = self.dir.join(format!("{}{}", name.hex(), part.partial()));
@@ -484,6 +544,8 @@ impl Shared {
             self.failed.fetch_add(1, Ordering::Relaxed);
             return Err(Error::new(format!("writing block file {}: {error}", name.hex())));
         }
+        self.written.fetch_add(size, Ordering::Relaxed);
+        self.spending().spend(size, Instant::now());
         let mut index = self.index();
         index.tick += 1;
         let tick = index.tick;
@@ -654,6 +716,10 @@ impl DiskTier {
             codec,
             index: Mutex::new(index),
             read: AtomicU64::new(0),
+            written: AtomicU64::new(0),
+            spending: Mutex::new(Spending::default()),
+            over_budget: AtomicU64::new(0),
+            over_budget_bytes: AtomicU64::new(0),
             failed: AtomicU64::new(0),
             too_large: AtomicU64::new(0),
             largest: AtomicU64::new(0),
@@ -732,6 +798,39 @@ impl DiskTier {
     /// The bytes of the files read back so far, the misses not counted.
     pub fn bytes_read(&self) -> u64 {
         self.shared.read.load(Ordering::Relaxed)
+    }
+
+    /// The bytes of the files written since the tier was opened, as they are on the disk (sealed,
+    /// with a codec), whether the files are still there or not: what the tier has cost the disk
+    /// in writes. Files that could not be written whole are not counted.
+    pub fn bytes_written(&self) -> u64 {
+        self.shared.written.load(Ordering::Relaxed)
+    }
+
+    /// Sets the most the tier writes in a period, or `None` (the default) for no bound. A file
+    /// that would go over it is not written: its block is recomputed when asked for again, as
+    /// one whose write failed, and [`DiskTier::over_budget`] counts it. The period that runs
+    /// goes on with what was written in it, under the new budget's bytes and length. The
+    /// batcher sends the tier no more than the budget has left, the blocks at the heads of
+    /// prefixes first.
+    pub fn set_write_budget(&self, budget: Option<WriteBudget>) {
+        self.shared.spending().budget = budget;
+    }
+
+    /// The write budget, if one is set.
+    pub fn write_budget(&self) -> Option<WriteBudget> {
+        self.shared.spending().budget
+    }
+
+    /// How many files were not written because the write budget had not their bytes left in its
+    /// period, and their bytes.
+    pub fn over_budget(&self) -> (u64, u64) {
+        (self.shared.over_budget.load(Ordering::Relaxed), self.shared.over_budget_bytes.load(Ordering::Relaxed))
+    }
+
+    /// The bytes the write budget has left in its period now: `None` without a budget.
+    pub(crate) fn write_room(&self) -> Option<u64> {
+        self.shared.spending().room(Instant::now())
     }
 
     /// The files that could not be written so far (the directory gone or read-only, the disk
@@ -970,6 +1069,102 @@ mod tests {
         assert_eq!((disk.len(), count, disk.write_failures()), (0, 1, 0));
         assert!(largest > 4096, "{largest}");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_bytes_written_are_counted_whatever_becomes_of_the_files() {
+        let dir = scratch("written");
+        let disk = DiskTier::open(&dir, 1 << 20).unwrap();
+        assert_eq!(disk.bytes_written(), 0);
+        let write = |n: u8| {
+            let name = BlockName([n; 16]);
+            disk.write_later(name, Part::Block, PRINT, vec![tensor("kv.0", Bytes::Owned(vec![n; 1000]))], None);
+            disk.flush();
+        };
+        write(1);
+        let one = disk.bytes();
+        assert!(one > 1000);
+        assert_eq!(disk.bytes_written(), one);
+        // written again, and a second file: three files' bytes written, two files there
+        write(1);
+        write(2);
+        assert_eq!((disk.len(), disk.bytes(), disk.bytes_written()), (2, 2 * one, 3 * one));
+        // a file that is too large, and one read back, are not writes
+        disk.write_later(
+            BlockName([3; 16]),
+            Part::Block,
+            PRINT,
+            vec![tensor("kv.0", Bytes::Owned(vec![0; 2 << 20]))],
+            None,
+        );
+        disk.flush();
+        assert!(disk.shared.read(&BlockName([2; 16]), Part::Block, PRINT).is_some());
+        assert_eq!(disk.bytes_written(), 3 * one);
+        // a new tier on the directory starts at nothing
+        drop(disk);
+        let disk = DiskTier::open(&dir, 1 << 20).unwrap();
+        assert_eq!((disk.len(), disk.bytes_written()), (2, 0));
+        drop(disk);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_write_budget_holds_what_a_period_writes() {
+        let dir = scratch("budget");
+        let disk = DiskTier::open(&dir, 1 << 20).unwrap();
+        assert_eq!((disk.write_budget(), disk.write_room()), (None, None));
+        let write = |n: u8| {
+            let name = BlockName([n; 16]);
+            disk.write_later(name, Part::Block, PRINT, vec![tensor("kv.0", Bytes::Owned(vec![n; 1000]))], None);
+            disk.flush();
+            disk.has(&name, Part::Block)
+        };
+        // without a budget everything is written
+        assert!(write(1));
+        let one = disk.bytes();
+        // room for two files and a half in a period that does not end here
+        let budget = WriteBudget { bytes: 2 * one + one / 2, period: Duration::from_secs(3600) };
+        disk.set_write_budget(Some(budget));
+        assert_eq!((disk.write_budget(), disk.write_room()), (Some(budget), Some(budget.bytes)));
+        assert!(write(2) && write(3));
+        assert_eq!(disk.write_room(), Some(one / 2));
+        // the third is not written, and is counted; what is there stays, and is read
+        assert!(!write(4));
+        assert!(!write(5));
+        assert_eq!(disk.over_budget(), (2, 2 * one));
+        assert_eq!((disk.len(), disk.bytes_written(), disk.write_failures()), (3, 3 * one, 0));
+        assert!(disk.shared.read(&BlockName([2; 16]), Part::Block, PRINT).is_some());
+        // a period that has ended: the next write starts another
+        disk.set_write_budget(Some(WriteBudget { period: Duration::ZERO, ..budget }));
+        assert!(write(4) && write(5) && write(6));
+        // and no budget again
+        disk.set_write_budget(None);
+        assert!(write(7));
+        assert_eq!(disk.over_budget(), (2, 2 * one));
+        drop(disk);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_period_of_a_write_budget_starts_with_its_first_write() {
+        let start = Instant::now();
+        let at = |seconds: u64| start + Duration::from_secs(seconds);
+        let mut spending = Spending::default();
+        assert_eq!(spending.room(at(0)), None);
+        spending.spend(1 << 40, at(0));
+        spending.budget = Some(WriteBudget { bytes: 100, period: Duration::from_secs(10) });
+        // what was written without a budget is not counted, and no period runs before a write,
+        // however long it has been
+        assert_eq!(spending.room(at(50)), Some(100));
+        spending.spend(60, at(50));
+        assert_eq!(spending.room(at(55)), Some(40));
+        spending.spend(40, at(59));
+        assert_eq!(spending.room(at(59)), Some(0));
+        // ten seconds after the first write of the period, not after the last
+        assert_eq!(spending.room(at(60)), Some(100));
+        spending.spend(100, at(75));
+        assert_eq!(spending.room(at(84)), Some(0));
+        assert_eq!(spending.room(at(85)), Some(100));
     }
 
     #[test]
