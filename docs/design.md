@@ -1605,6 +1605,27 @@ arguments, and writing files to memory and as `.npz`.
     its newest, where its newest snapshot used to go first. A snapshot that a request resumed
     from while a later one was kept is where prompts part (the end of a system prompt several
     conversations share): it is not given up this way.
+    The snapshots kept on the way through a prompt (every `n` blocks, not at its end and not at
+    a point the request named) are of use to a request that shares less of the prompt; the
+    requests that send it again, and the next turn of its conversation, resume at a later one.
+    So once a later snapshot of the prompt is kept, those on the way are the first to go, before
+    any cached block and before the snapshot at the end of any prompt, the least recently made
+    first and of whichever prompt, when they are enough. With a disk tier they go to its files
+    as the rest of what leaves memory does: a request that shares less of a prompt no longer in
+    memory resumes from them there. One that a request has resumed from is no longer on the way:
+    it is kept as the ones at the ends of prompts are. The last one of a prompt that is still
+    being read, or whose end has left memory, is where that prompt is resumed, and goes as any
+    other. Under a small limit the cache then holds the ends of prompts, where it held the
+    snapshots on the way through the most recent ones.
+    A request whose prompt starts as one that a running request is still reading does not read
+    that start a second time beside it (`BatcherOptions::follow`, on by default): it stays in
+    the waiting line, taking no place, until the running request has read what the two have in
+    common as far as the waiting one can resume (for a model with state, the last snapshot
+    point among the blocks they share), and is then admitted and finds the blocks, and the
+    snapshot, in the cache. It waits only for at least eight blocks more than memory and the
+    disk tier give it already; requests behind it are admitted past it; and when the running
+    request ends, is cancelled or is preempted first, it is admitted with what there is. Its
+    tokens are those of a request that comes after the other has finished.
   - **Memory accounting.** A `MemoryBudget` (`Send`, `Sync`) is shared by everything that holds
     memory on purpose: weights (counted once, from `held`), KV pools, state pools, the prefix
     cache. It has a limit and a low-water mark. A holder registers as a `Reclaim` with what it can
@@ -1705,11 +1726,15 @@ arguments, and writing files to memory and as `.npz`.
     back: before a request starts, the batcher takes a block for each block its prefix lacks in
     memory (the pools grow for them as for a running request), and reads only what got one, as
     far as the request can resume: for a model with state, as far as the last block with a
-    snapshot, and that one snapshot. The snapshots on the way stay in their files; a later
-    request that shares less of the prompt finds the blocks in memory and reads the one snapshot
-    it resumes from. The store's thread reads into page-aligned memory, and the worker wraps it
-    with `Array::from_external` (no copy, milestone 6) and scatters it into the pool in one write
-    per layer; the request waits as a `Step::Wait` meanwhile, and other sequences step. It has
+    snapshot, and that one snapshot. The other snapshots of the prefix stay in their files; a
+    later request that shares less of the prompt finds the blocks in memory and reads the one
+    snapshot it resumes from. The blocks and snapshots written to make room
+    for the read go to the store's thread after it: the thread does one thing at a time, in
+    order, the read does not need them, and the request waits for the read (a file the read
+    does need, such as a snapshot let go of for the room, is written first). The store's
+    thread reads into page-aligned memory, and the worker wraps it with `Array::from_external`
+    (no copy, milestone 6) and scatters it into the pool in one write per layer; the request
+    waits as a `Step::Wait` meanwhile, and other sequences step. It has
     one of the `max_sequences` places while its prefix is read, and runs as soon as the read is
     in, before the other waiting requests: what is read back is cached memory like any other,
     and a request left waiting for a sequence to end would find its blocks taken by the running

@@ -484,6 +484,15 @@ pub struct BatcherOptions {
     /// and given back with the cached blocks. A prompt of 8192 positions keeps 16 of them (about
     /// 800 MiB) while its blocks are cached. Set `None` to keep snapshots at the end of prompts
     /// only. Models without state keep none.
+    ///
+    /// The snapshots on the way through a prompt (not at its end, and not at a point the request
+    /// named with [`Request::snapshots`]) are kept for as long as there is room: once a later
+    /// snapshot of the prompt is kept, which the requests that send it again resume from, they
+    /// are the first to go when memory is asked for ([`BatcherOptions::cache_limit`],
+    /// [`BatcherOptions::snapshot_limit`], the budget), before any cached block and before the
+    /// snapshot at the end of any prompt; with a disk tier ([`BatcherOptions::disk`]) they go to
+    /// its files as everything that leaves memory does. One that a request has resumed from is
+    /// kept as those at the ends of prompts are.
     pub snapshot_every: Option<i32>,
     /// For models with per-sequence state: a request that resumes from a snapshot reads the rest
     /// of its prompt in the pieces it would have read it in from the start, so that it computes
@@ -561,6 +570,29 @@ pub struct BatcherOptions {
     /// the others came, does not decode in the steps that finish theirs. 20 ms by default; zero
     /// for none.
     pub together: Duration,
+    /// A request whose prompt starts as the prompt that a running request is still reading waits
+    /// for that request to read what the two have in common, and then finds it in the cache, in
+    /// place of reading it a second time beside it. Requests that arrive together with one long
+    /// start (a system prompt, a document, the turns of a conversation) then cost one reading of
+    /// it and their own ends, where each read all of it.
+    ///
+    /// A request waits only for what it would resume after: for a model with per-sequence state,
+    /// a point where the reading request keeps a snapshot ([`BatcherOptions::snapshot_every`],
+    /// [`Request::snapshots`]) and where it may resume itself
+    /// ([`BatcherOptions::exact_resume`]); and only when that is at least eight blocks more than
+    /// the cache and the disk tier give it now, and never for a request less urgent than itself.
+    /// It takes no place among the running requests
+    /// while it waits, and requests behind it in the waiting line are admitted past it. It is
+    /// admitted as soon as the reading request has passed the last such point, has ended, was
+    /// cancelled or was put back in the waiting line. Its tokens are those of a request that
+    /// comes after the other has finished.
+    ///
+    /// The same holds for what the disk tier has ([`BatcherOptions::disk`]): while the files of
+    /// a prefix are read for one request, the requests whose prompts start with blocks among
+    /// them wait for that read and find the blocks in memory, where each read the files for
+    /// itself. On by default; [`BatchStats::followed`] counts the
+    /// requests that waited.
+    pub follow: bool,
     /// Work the batcher does while it has no request, such as a token read by the model every
     /// second so that the next request does not find the GPU and the weights gone cold
     /// ([`Idle`]). `None` by default: an idle batcher computes nothing.
@@ -604,6 +636,11 @@ pub struct BatcherOptions {
     /// snapshot that fits. What this costs: the first request that leaves a prompt at a snapshot
     /// given up this way, nothing having resumed there before, resumes at an earlier snapshot or
     /// reads the prompt from its start.
+    ///
+    /// Before any of that, the snapshots kept on the way through prompts
+    /// ([`BatcherOptions::snapshot_every`]) that a later snapshot stands in for go, of whichever
+    /// prompt, the least recently made first, when they are enough: under a small limit what
+    /// stays is the snapshots at the ends of prompts, which the next turns resume from.
     ///
     /// Up to the limit the cached blocks are kept: when a request needs blocks and none is free,
     /// the pools grow (as far as [`BatcherOptions::max_blocks`] and the budget allow without
@@ -789,6 +826,7 @@ impl Default for BatcherOptions {
             mixed: true,
             prompt_share: PromptShare::default(),
             together: Duration::from_millis(20),
+            follow: true,
             idle: None,
             hook: None,
             exact_resume: false,
@@ -1210,6 +1248,9 @@ pub struct BatchStats {
     pub cached_tokens: u64,
     /// Sequences put back in the waiting line to make room
     pub preempted: u64,
+    /// Requests that waited for a running request to read the start of a prompt they share with
+    /// it ([`BatcherOptions::follow`])
+    pub followed: u64,
     /// With a budget: cached blocks let go of for it, the snapshots of state let go of for it
     /// (those of the blocks, and those that went alone, their blocks staying), and the bytes of
     /// both: when another holder or the system's memory pressure asked,
@@ -1550,6 +1591,10 @@ struct Sequence {
     passed_over: u32,
     /// Its prefix was looked for on the disk once already
     tried_disk: bool,
+    /// It has waited for a running request to read the start of its prompt
+    /// ([`BatcherOptions::follow`]), and does so now
+    followed: bool,
+    following: bool,
     /// Back from [`Engine::loading`] and not running yet: what was read for it is in memory, and
     /// the place kept for it while it was read is still its own
     loaded: bool,
@@ -1583,6 +1628,25 @@ struct Sequence {
     /// likely token ([`Proposer::model_further_from`](super::Proposer::model_further_from))
     held_chance: Option<f32>,
 }
+
+/// A prompt that a running request is reading, for the waiting requests that start as it does
+/// ([`Engine::follows`]).
+struct Reading {
+    /// The positions read so far
+    at: usize,
+    /// The line of its priority
+    line: usize,
+    /// The names of the prompt's full blocks, from its first
+    names: Vec<BlockName>,
+    /// Where the pieces end that it is read in ([`Engine::planned_cuts`])
+    cuts: Vec<usize>,
+    /// The positions after `at` where a snapshot of its state is kept, those at the end of a block
+    points: Vec<usize>,
+}
+
+/// The fewest blocks a waiting request must gain to wait for a running request's reading
+/// ([`BatcherOptions::follow`]): for less, it reads beside it.
+const FOLLOW_AT_LEAST: usize = 8;
 
 /// What a sequence of a scoring request scores: its tokens are the request's prompt and all but
 /// the last token of one of its continuations.
@@ -1645,6 +1709,8 @@ impl Sequence {
             read: false,
             passed_over: 0,
             tried_disk: false,
+            followed: false,
+            following: false,
             loaded: false,
             submitted,
             generated_snapshot: None,
@@ -1756,6 +1822,7 @@ struct Engine {
     mixed: bool,
     prompt_share: PromptShare,
     together: Duration,
+    follow: bool,
     idle: Option<IdleState>,
     hook: Option<Box<dyn LogitsHook>>,
     /// Whether the hook wants a request of the step's running set ([`Engine::ask_hook`])
@@ -1790,6 +1857,14 @@ struct Engine {
     snapshots: HashMap<BlockName, Vec<Array>>,
     /// When each snapshot was last made or used, in `ticks`
     snapshot_used: HashMap<BlockName, u64>,
+    /// The snapshots kept on the way through a prompt ([`BatcherOptions::snapshot_every`]) that no
+    /// request has resumed from: not at the end of a prompt and not at a point a request named.
+    /// While a later snapshot of the prompt stands in for them they are the first to go when
+    /// memory is asked for ([`Engine::stood_in_on_the_way`])
+    on_the_way: HashSet<BlockName>,
+    /// The blocks before the snapshots the step being built is about to keep, of the same
+    /// sequences: a snapshot on the way at one of them is stood in for once the step has run
+    standing: HashSet<BlockName>,
     /// The snapshots a request resumed from while a later snapshot of a prompt through them was
     /// kept: where prompts part, which no later snapshot stands in for ([`Engine::stood_in_for`])
     branched: HashSet<BlockName>,
@@ -1821,6 +1896,8 @@ struct Engine {
     /// The blocks and the snapshots in `spilling`, which the tier's index does not have yet
     sent_blocks: HashSet<BlockName>,
     sent_states: HashSet<BlockName>,
+    /// While a restore is started, the writes that make room for it, sent after its read
+    held_writes: Option<Vec<HeldWrite>>,
     /// Wakes the batcher when the tier's thread is done with a batch
     inbox: Weak<Inbox>,
     /// Waiting requests whose prefix is being read from the disk
@@ -2166,6 +2243,14 @@ struct Spilling {
     watch: LentWatch,
     blocks: Vec<BlockName>,
     states: Vec<BlockName>,
+}
+
+/// A write to the disk tier kept back while a restore is started (see `Engine::start_loading`).
+struct HeldWrite {
+    name: BlockName,
+    part: Part,
+    tensors: Vec<Tensor>,
+    lease: Arc<Lease>,
 }
 
 /// One array of a file to write, its bytes lent: `count` files' worth one after the other at
@@ -2579,6 +2664,7 @@ impl Engine {
             mixed: options.mixed,
             prompt_share: options.prompt_share,
             together: options.together,
+            follow: options.follow,
             idle: options.idle.map(IdleState::new),
             hook: options.hook,
             hooked: false,
@@ -2600,6 +2686,8 @@ impl Engine {
             free_slots: (0..slots).rev().collect(),
             snapshots: HashMap::new(),
             snapshot_used: HashMap::new(),
+            on_the_way: HashSet::new(),
+            standing: HashSet::new(),
             branched: HashSet::new(),
             parents: HashMap::new(),
             parents_checked: 0,
@@ -2620,6 +2708,7 @@ impl Engine {
             spilling: Vec::new(),
             sent_blocks: HashSet::new(),
             sent_states: HashSet::new(),
+            held_writes: None,
             inbox,
             loading: Vec::new(),
             ahead: None,
@@ -3782,15 +3871,31 @@ impl Engine {
         // those back from the disk first; stable: requests of one priority in the order they came
         self.waiting.sort_by_key(|s| (!s.loaded, s.priority.line()));
         let mut copies: Vec<(u32, Vec<Array>)> = Vec::new();
-        while self.running.len() + self.loading.len() < self.max_sequences && !self.waiting.is_empty() {
+        // the names of the running prompts' blocks, made when a waiting request is first held
+        // against them
+        let mut reading: Option<Vec<Reading>> = None;
+        // the waiting requests passed over: those that wait for a running request's reading
+        let mut passed = 0;
+        self.waiting.iter_mut().for_each(|s| s.following = false);
+        while self.running.len() + self.loading.len() < self.max_sequences && passed < self.waiting.len() {
+            if self.follows(passed, &mut reading) {
+                self.waiting[passed].following = true;
+                if !std::mem::replace(&mut self.waiting[passed].followed, true) {
+                    self.stats.followed += 1;
+                }
+                passed += 1;
+                continue;
+            }
             let Some(slot) = self.free_slots.pop() else { break };
-            let mut sequence = self.waiting.remove(0);
+            let mut sequence = self.waiting.remove(passed);
+            // what it reads is not among the running prompts yet
+            reading = None;
             if let Some(names) = self.disk_prefix(&mut sequence) {
                 self.free_slots.push(slot);
                 if let Some(sequence) = self.start_loading(sequence, names) {
                     // nothing to read after all: admitted at the next turn of this loop, without
                     // the disk
-                    self.waiting.insert(0, sequence);
+                    self.waiting.insert(passed, sequence);
                 }
                 continue;
             }
@@ -3832,6 +3937,79 @@ impl Engine {
                 }
             }
         }
+    }
+
+    /// Whether waiting request `index` waits for a request that is reading a prompt which
+    /// starts as its own ([`BatcherOptions::follow`]): a running request on its way to a place
+    /// where this one can resume, at least [`FOLLOW_AT_LEAST`] blocks after where memory and the
+    /// disk tier let it resume now; or a request whose prefix is being read from the disk tier,
+    /// with blocks of this one's prompt that memory lacks. `reading` is what the running requests are
+    /// reading, made here when it is first needed.
+    fn follows(&self, index: usize, reading: &mut Option<Vec<Reading>>) -> bool {
+        let sequence = &self.waiting[index];
+        if !self.follow || sequence.loaded || sequence.score.is_some() {
+            return false;
+        }
+        let size = self.block_size as usize;
+        let long = sequence.tokens.len() > FOLLOW_AT_LEAST * size
+            && self.running.iter().any(|r| r.cached + 1 < r.prompt_end());
+        if !long && self.loading.is_empty() {
+            return false;
+        }
+        let cuts = self.planned_cuts(sequence);
+        let names = self.chain(sequence, &cuts);
+        // blocks of its prompt that memory lacks are being read from the disk tier for another
+        // request: they are in memory when that read is in, and are not read a second time
+        let held = names.iter().take_while(|name| self.cache.contains(name)).count();
+        let shared = |other: &Loading| names.iter().zip(&other.names).take_while(|(a, b)| a == b).count();
+        if self.loading.iter().any(|other| shared(other) > held) {
+            return true;
+        }
+        if !long {
+            return false;
+        }
+        let reading = reading.get_or_insert_with(|| {
+            let prompts = self.running.iter().filter(|r| r.cached + 1 < r.prompt_end());
+            prompts
+                .map(|r| {
+                    let cuts = self.planned_cuts(r);
+                    let names = self.chain(r, &cuts);
+                    // where it keeps a snapshot of its state from here on, in blocks
+                    let points = match self.has_state && self.most_snapshots() > 0 {
+                        true => self.points_after(r, r.cached).into_iter().filter(|at| at % size == 0).collect(),
+                        false => Vec::new(),
+                    };
+                    Reading { at: r.cached, line: r.priority.line(), names, cuts, points }
+                })
+                .collect()
+        });
+        let have = match &self.disk {
+            Some(disk) if !sequence.tried_disk => self.restorable_prefix(&cuts, &names, disk),
+            _ => self.held_prefix(&cuts, &names),
+        };
+        // once it waits, it waits for all there is to gain: what it has grows as the other reads
+        let least = have + if sequence.followed { 1 } else { FOLLOW_AT_LEAST };
+        let line = sequence.priority.line();
+        reading.iter().any(|other| {
+            let common = names.iter().zip(&other.names).take_while(|(a, b)| a == b).count();
+            // not for a less urgent request, whose reading may be the last to have its turn
+            if common < least || other.line > line {
+                return false;
+            }
+            match self.has_state {
+                // a snapshot it will keep, among the blocks in common, where this one may resume
+                true => other.points.iter().any(|&at| {
+                    let blocks = at / size;
+                    at > other.at
+                        && blocks >= least
+                        && blocks <= common
+                        && self.resumes_after(&cuts, blocks)
+                        && self.resumes_after(&other.cuts, blocks)
+                }),
+                // the blocks in common it has not read yet
+                false => other.at < common * size,
+            }
+        })
     }
 
     /// For a sequence of a scoring request that starts at the end of the request's prompt
@@ -3906,6 +4084,8 @@ impl Engine {
                     let (Some(slot), snapshot) = (sequence.slot, snapshot.clone()) else { return };
                     self.ticks += 1;
                     self.snapshot_used.insert(name, self.ticks);
+                    // a request resumed here: kept from now on as those at the ends of prompts are
+                    self.on_the_way.remove(&name);
                     if self.has_later_snapshot(&name) {
                         self.branched.insert(name);
                     }
@@ -4073,8 +4253,31 @@ impl Engine {
     /// for a running request, without preempting anyone), and only what got a block is read, as
     /// far as the request can resume after it. Returns the sequence when there is nothing to read
     /// that would give it more than memory does.
-    fn start_loading(&mut self, sequence: Sequence, mut names: Vec<BlockName>) -> Option<Sequence> {
+    ///
+    /// The blocks and snapshots written to the disk tier to make room are written after the read:
+    /// the tier's thread does one thing at a time, in order, and the read, which the request
+    /// waits for, does not need them.
+    fn start_loading(&mut self, sequence: Sequence, names: Vec<BlockName>) -> Option<Sequence> {
         let Some(disk) = self.disk.clone() else { return Some(sequence) };
+        self.held_writes = Some(Vec::new());
+        let out = self.start_reading(&disk, sequence, names);
+        self.send_held_writes(&disk, |_, _| true);
+        out
+    }
+
+    /// Sends the writes held back that `send` picks, in the order they were made.
+    fn send_held_writes(&mut self, disk: &DiskTier, mut send: impl FnMut(&BlockName, Part) -> bool) {
+        let Some(held) = self.held_writes.take() else { return };
+        let (now, later): (Vec<HeldWrite>, Vec<HeldWrite>) = held.into_iter().partition(|w| send(&w.name, w.part));
+        for write in now {
+            disk.write_later(write.name, write.part, self.fingerprint, write.tensors, Some(write.lease));
+        }
+        if !later.is_empty() {
+            self.held_writes = Some(later);
+        }
+    }
+
+    fn start_reading(&mut self, disk: &DiskTier, sequence: Sequence, mut names: Vec<BlockName>) -> Option<Sequence> {
         let cuts = self.planned_cuts(&sequence);
         // what memory has is held first, so that the blocks made room for are not these
         let mut table: Vec<Option<u32>> = names.iter().map(|name| self.cache.lookup(name)).collect();
@@ -4087,7 +4290,7 @@ impl Engine {
         }
         // as far as there is a block for everything, and a place to resume in that
         let whole = table.iter().take_while(|block| block.is_some()).count();
-        let usable = self.restorable_prefix(&cuts, &names[..whole], &disk);
+        let usable = self.restorable_prefix(&cuts, &names[..whole], disk);
         if usable <= self.held_prefix(&cuts, &names) {
             for block in table.into_iter().flatten().rev() {
                 self.cache.release(block);
@@ -4101,8 +4304,14 @@ impl Engine {
         let table: Vec<u32> = table.into_iter().flatten().collect();
         let read: Vec<usize> = missing.into_iter().filter(|&i| i < usable).collect();
         let state = self.has_state && !self.snapshots.contains_key(&names[usable - 1]);
-        let blocks = read.iter().map(|&i| names[i]).collect();
-        let (reply, wait) = disk.read_later(blocks, state.then(|| names[usable - 1]), self.fingerprint);
+        let blocks: Vec<BlockName> = read.iter().map(|&i| names[i]).collect();
+        let last = state.then(|| names[usable - 1]);
+        // a file the read needs (a snapshot let go of to make room, say) is written before it
+        self.send_held_writes(disk, |name, part| match part {
+            Part::Block => blocks.contains(name),
+            Part::State => last.as_ref() == Some(name),
+        });
+        let (reply, wait) = disk.read_later(blocks, last, self.fingerprint);
         self.loading.push(Loading { sequence, names, table, read, state, reply, wait });
         None
     }
@@ -4301,6 +4510,7 @@ impl Engine {
         self.stats.restored_blocks += numbers.len() as u64;
         if let (false, Some(last)) = (snapshot.is_empty(), loading.names.last()) {
             self.snapshots.insert(*last, snapshot);
+            self.on_the_way.remove(last);
             self.ticks += 1;
             self.snapshot_used.insert(*last, self.ticks);
         }
@@ -4458,13 +4668,17 @@ impl Engine {
         let names: Vec<BlockName> = picked.iter().map(|&(_, name)| name).collect();
         let state_names: Vec<BlockName> = kept.iter().map(|(name, _)| *name).collect();
         self.spilling.push(Spilling { arrays, bytes, watch, blocks: names.clone(), states: state_names.clone() });
+        let mut write = |name: BlockName, part: Part, tensors: Vec<Tensor>| match &mut self.held_writes {
+            Some(held) => held.push(HeldWrite { name, part, tensors, lease: lease.clone() }),
+            None => disk.write_later(name, part, self.fingerprint, tensors, Some(lease.clone())),
+        };
         for (at, name) in names.iter().enumerate() {
             let tensors = of_blocks.iter().enumerate().map(|(i, lent)| tensor(format!("kv.{i}"), lent, at)).collect();
-            disk.write_later(*name, Part::Block, self.fingerprint, tensors, Some(lease.clone()));
+            write(*name, Part::Block, tensors);
         }
         for (name, lent) in state_names.iter().zip(&of_states) {
             let tensors = lent.iter().enumerate().map(|(i, lent)| tensor(format!("state.{i}"), lent, 0)).collect();
-            disk.write_later(*name, Part::State, self.fingerprint, tensors, Some(lease.clone()));
+            write(*name, Part::State, tensors);
         }
         drop(lease);
         self.stats.spilled_blocks += names.len() as u64;
@@ -4606,14 +4820,15 @@ impl Engine {
         // spans of one length next to each other
         pieces.sort_by_key(|p| p.tokens);
         let decoding: usize = pieces.iter().map(|p| p.tokens).sum();
-        // one request, reading its prompt, and nothing else: nobody waits for the step's end.
+        // one request, reading its prompt, and nothing else: nobody waits for the step's end
+        // but requests that wait for what it reads, which have it sooner the faster it is read.
         // Not for its first piece: those that arrive with it are not here yet
         self.lone_step = self.alone.is_some()
             && !self.in_turn
             && decoding == 0
             && self.running.len() == 1
             && self.running[0].read
-            && self.waiting.is_empty()
+            && self.waiting.iter().all(|s| s.following)
             && self.loading.is_empty();
         let size = match (self.lone_step, &self.alone) {
             (true, Some(alone)) => alone.size(),
@@ -5336,9 +5551,28 @@ impl Engine {
                 }
             }
         }
+        // one that requests resume from stays one, whoever passes it on the way afterwards
+        let resumed_from = self.snapshots.contains_key(&name) && !self.on_the_way.contains(&name);
+        match self.is_on_the_way(&self.running[index], at) && !resumed_from {
+            true => self.on_the_way.insert(name),
+            false => self.on_the_way.remove(&name),
+        };
         self.snapshots.insert(name, state);
         self.ticks += 1;
         self.snapshot_used.insert(name, self.ticks);
+    }
+
+    /// Whether a snapshot of the sequence's state at `at` is one kept on the way through its
+    /// prompt: at one of the regular points ([`BatcherOptions::snapshot_every`]), before the end
+    /// of the prompt's last full block, and not where the request asked for one
+    /// ([`Request::snapshots`]). A request that sends the prompt again, or the next turn of its
+    /// conversation, resumes at the others; one on the way is of use to a request that shares
+    /// less of the prompt, and to the request itself when it is put back in the waiting line.
+    fn is_on_the_way(&self, sequence: &Sequence, at: usize) -> bool {
+        let size = self.block_size as usize;
+        let prompt = sequence.prompt_end().min(sequence.tokens.len() - sequence.generated);
+        let last = (prompt.max(1) - 1) / size * size;
+        at < last && !sequence.snapshots.iter().any(|&asked| asked as usize / size * size == at)
     }
 
     /// How many snapshots the snapshot limit holds; no bound without one.
@@ -5932,6 +6166,10 @@ impl Engine {
             let snapshots = &self.snapshots;
             self.branched.retain(|name| snapshots.contains_key(name));
         }
+        if !self.on_the_way.is_empty() {
+            let snapshots = &self.snapshots;
+            self.on_the_way.retain(|name| snapshots.contains_key(name));
+        }
         if forgotten != self.parents_checked {
             let cache = &self.cache;
             self.parents.retain(|name, _| cache.contains(name));
@@ -5957,6 +6195,12 @@ impl Engine {
             return Ok(());
         }
         let count = making.len().min(self.most_snapshots());
+        // the snapshots on the way through these prompts are stood in for by the ones to come
+        let size = self.block_size as usize;
+        for &(index, at) in &making[..count] {
+            let before = self.running[index].names.iter().take((at / size).saturating_sub(1));
+            self.standing.extend(before.filter(|name| self.on_the_way.contains(*name)));
+        }
         // those in generated tokens are at the ends of pieces, the first ones taken
         for &(index, at) in &making[..count] {
             let s = &mut self.running[index];
@@ -5967,7 +6211,17 @@ impl Engine {
                 }
             }
         }
-        self.trim_with(count * self.cache.bytes_per_slot())
+        // and so are those the step takes on the way to a later one of its own: nothing goes
+        // for them here, and the trim after the step lets go of them first
+        let taken = &making[..count];
+        let passed = |&&(index, at): &&(usize, usize)| {
+            self.is_on_the_way(&self.running[index], at)
+                && taken.iter().any(|&(other, later)| other == index && later > at)
+        };
+        let room = (count - taken.iter().filter(passed).count()) * self.cache.bytes_per_slot();
+        let trimmed = self.trim_with(room);
+        self.standing.clear();
+        trimmed
     }
 
     /// Bytes kept for later requests: the cached blocks and the snapshots.
@@ -6001,6 +6255,13 @@ impl Engine {
         if let Some(limit) = self.cache_limit {
             let mut kept = self.kept_bytes() + incoming;
             while kept > limit {
+                // the snapshots on the way through prompts first, when they are enough
+                let on_the_way = self.give_on_the_way(kept - limit);
+                if !on_the_way.is_empty() {
+                    kept = kept.saturating_sub(on_the_way.iter().map(|(_, state)| bytes_of(state)).sum());
+                    states.extend(on_the_way);
+                    continue;
+                }
                 // before a cached block that ends at a snapshot, the snapshots that one stands
                 // in for, when they are enough
                 let stood_in_for = self.stood_in_for(kept - limit);
@@ -6042,6 +6303,12 @@ impl Engine {
             let (blocks_before, states_before) = (blocks.len(), states.len());
             // only the snapshots free memory at once; the blocks stay in the pools until they shrink
             while over > 0 {
+                let on_the_way = self.give_on_the_way(over);
+                if !on_the_way.is_empty() {
+                    over = over.saturating_sub(on_the_way.iter().map(|(_, state)| bytes_of(state)).sum());
+                    states.extend(on_the_way);
+                    continue;
+                }
                 match self.cache.evict(1).pop() {
                     Some((block, name)) => {
                         blocks.push((block, name));
@@ -6144,13 +6411,78 @@ impl Engine {
         }
     }
 
-    /// Lets go of the snapshot made or used least recently, whether its block is cached or held;
-    /// returns it, with the name of the block it ends.
+    /// Lets go of the snapshot made or used least recently, whether its block is cached or held,
+    /// those on the way through a prompt that a later one stands in for before the others
+    /// ([`Engine::stood_in_on_the_way`]); returns it, with the name of the block it ends.
     fn drop_oldest_snapshot(&mut self) -> Option<(BlockName, Vec<Array>)> {
-        let used = &self.snapshot_used;
-        let oldest = *self.snapshots.keys().min_by_key(|name| used.get(*name).copied().unwrap_or(0))?;
+        let oldest = match self.stood_in_on_the_way().first() {
+            Some(&(_, name, _)) => name,
+            None => {
+                let used = &self.snapshot_used;
+                *self.snapshots.keys().min_by_key(|name| used.get(*name).copied().unwrap_or(0))?
+            }
+        };
         self.snapshot_used.remove(&oldest);
         self.snapshots.remove(&oldest).map(|snapshot| (oldest, snapshot))
+    }
+
+    /// The snapshots kept on the way through a prompt that a later snapshot stands in for, the
+    /// least recently made first, with their bytes: those with a snapshot at a later block of a
+    /// prompt through theirs, every block between the two in memory, and those the step being
+    /// built is about to take such a snapshot for. A request that sends the prompt again, or the
+    /// next turn of its conversation, resumes at the later one, so these go before any cached
+    /// block and before any other snapshot. One a request has resumed from is not among them
+    /// (it is no longer on the way), nor is the last one of a prompt that is still being read
+    /// or whose end has left memory: that one is where the prompt is resumed.
+    fn stood_in_on_the_way(&self) -> Vec<(u64, BlockName, usize)> {
+        if self.on_the_way.is_empty() {
+            return Vec::new();
+        }
+        // the blocks with a snapshot after them, walked back from every snapshot once
+        let mut before: HashSet<BlockName> = HashSet::new();
+        for later in self.snapshots.keys() {
+            let mut block = *later;
+            while let Some(parent) = self.parents.get(&block) {
+                if !self.cache.contains(parent) || !before.insert(*parent) {
+                    break;
+                }
+                block = *parent;
+            }
+        }
+        let mut stood_in: Vec<(u64, BlockName, usize)> = Vec::new();
+        for name in &self.on_the_way {
+            if let (Some(snapshot), true) =
+                (self.snapshots.get(name), before.contains(name) || self.standing.contains(name))
+            {
+                stood_in.push((self.snapshot_used.get(name).copied().unwrap_or(0), *name, bytes_of(snapshot)));
+            }
+        }
+        stood_in.sort_unstable_by_key(|&(used, name, _)| (used, name));
+        stood_in
+    }
+
+    /// Lets go of snapshots on the way through prompts that later ones stand in for
+    /// ([`Engine::stood_in_on_the_way`]), the least recently made first, as many as make up
+    /// `bytes`; none when all of them together do not: what must then go besides may be the
+    /// snapshot that stands in for them, and they are where its prompt is resumed after that.
+    fn give_on_the_way(&mut self, bytes: usize) -> Vec<(BlockName, Vec<Array>)> {
+        let stood_in = self.stood_in_on_the_way();
+        if bytes == 0 || stood_in.iter().map(|&(_, _, size)| size).sum::<usize>() < bytes {
+            return Vec::new();
+        }
+        let mut given = 0;
+        let mut states = Vec::new();
+        for (_, name, size) in stood_in {
+            if given >= bytes {
+                break;
+            }
+            given += size;
+            self.snapshot_used.remove(&name);
+            if let Some(snapshot) = self.snapshots.remove(&name) {
+                states.push((name, snapshot));
+            }
+        }
+        states
     }
 
     /// Bytes the batcher holds on purpose: the pools, the snapshots, what is on its way to the
@@ -6175,8 +6507,9 @@ impl Engine {
         let mut freed = 0;
         // what leaves memory here, for the disk tier
         let mut blocks: Vec<(u32, BlockName)> = Vec::new();
-        let mut states: Vec<(BlockName, Vec<Array>)> = Vec::new();
-        for (block, name) in self.cache.evict(bytes.div_ceil(per_block)) {
+        let mut states: Vec<(BlockName, Vec<Array>)> = self.give_on_the_way(bytes);
+        freed += states.iter().map(|(_, state)| bytes_of(state)).sum::<usize>();
+        for (block, name) in self.cache.evict(bytes.saturating_sub(freed).div_ceil(per_block)) {
             freed += per_block;
             blocks.push((block, name));
             if let Some(snapshot) = self.snapshots.remove(&name) {
