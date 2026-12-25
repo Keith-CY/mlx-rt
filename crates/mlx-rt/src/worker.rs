@@ -255,6 +255,8 @@ where
                 Err(Error::new(format!("a task on worker {:?} panicked: {text}", shared.name)))
             }
         };
+        // counted before the result goes to the waiter: once `Task::wait` has returned, so has this
+        cx.count_step();
         self.end(outcome);
         Outcome::Ended
     }
@@ -1077,6 +1079,14 @@ fn release(shared: &Shared, table: &RefCell<Table>, slots: Vec<u64>, all: bool) 
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How long the worker thread waits once a step has returned, before it goes on with what
+    /// follows the step: a test's step sets it for the step it returns from, as if the thread were
+    /// descheduled there
+    static PAUSE_AFTER_STEP: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+}
+
 /// Runs one step of task `id` at nesting depth `depth`, letting in at its yield points only tasks
 /// of a line below `bound`. Then puts the task at the back of its line, or aside until the step
 /// that holds a value it asked for has returned, or ends it.
@@ -1094,15 +1104,26 @@ fn step(
         let _ = memory::reset_peak();
         active
     });
-    let mut cx = Cx { table, shared, flags, depth, bound, carried: 0, yielded: Duration::ZERO, sent: Vec::new() };
+    let mut cx = Cx {
+        table,
+        shared,
+        flags,
+        depth,
+        bound,
+        before,
+        counted: false,
+        carried: 0,
+        yielded: Duration::ZERO,
+        sent: Vec::new(),
+    };
     // on the GPU stream, also when let in at a yield point of a step inside `on_cpu`
     let outcome = crate::cpu::on_gpu(|| run.step(&mut cx));
-    let carried = cx.carried;
-    if !matches!(outcome, Outcome::Deferred(_)) {
-        flags.steps.fetch_add(1, Ordering::Relaxed);
-        if let Some(active) = before {
-            flags.note_memory(active, memory::peak().unwrap_or(0).max(carried));
-        }
+    #[cfg(test)]
+    thread::sleep(PAUSE_AFTER_STEP.with(Cell::take));
+    // A step that ended its task was counted by the task, before its waiter had the result; one
+    // set aside to run again is not a step, nor is an ended task's call that ran nothing.
+    if matches!(outcome, Outcome::More | Outcome::Wait(_)) {
+        cx.count_step();
     }
     let mut state = shared.lock();
     // what waited for a value this step held can have its turn again
@@ -1209,6 +1230,10 @@ pub struct Cx<'a> {
     depth: usize,
     /// A yield point of this step lets in tasks of a line below this one and below its own task's
     bound: usize,
+    /// The active memory before the step, on a worker that measures
+    before: Option<usize>,
+    /// Whether the step has been counted as one of its task's ([`Cx::count_step`])
+    counted: bool,
     /// The allocator's peak during the parts of the step before its yield points let others in,
     /// on a worker that measures
     carried: usize,
@@ -1497,6 +1522,19 @@ impl<'a> Cx<'a> {
         }
     }
 
+    /// Counts the step as one of its task's ([`TaskControl::steps`]) and, on a worker that
+    /// measures, takes in what the allocator showed during it ([`TaskControl::memory`]). Once a
+    /// step: a second call does nothing.
+    fn count_step(&mut self) {
+        if std::mem::replace(&mut self.counted, true) {
+            return;
+        }
+        self.flags.steps.fetch_add(1, Ordering::Relaxed);
+        if let Some(active) = self.before {
+            self.flags.note_memory(active, memory::peak().unwrap_or(0).max(self.carried));
+        }
+    }
+
     /// The line for which a step paused at a yield point asks for the token back: its own, or the
     /// most urgent if its task was cancelled, so that it ends soon.
     fn paused_line(&self) -> usize {
@@ -1697,13 +1735,14 @@ impl TaskControl {
         self.flags.priority()
     }
 
-    /// How many of the task's steps have run.
+    /// How many of the task's steps have run. Once [`Task::wait`] has returned, the last one is
+    /// counted.
     pub fn steps(&self) -> u64 {
         self.flags.steps.load(Ordering::Relaxed)
     }
 
     /// What the allocator showed during the task's steps so far; `None` before the first step and
-    /// on a worker that does not measure.
+    /// on a worker that does not measure. Once [`Task::wait`] has returned, the last step is in it.
     pub fn memory(&self) -> Option<TaskMemory> {
         if !self.flags.measured.load(Ordering::Acquire) {
             return None;
@@ -1895,6 +1934,46 @@ mod tests {
         let mut available = false;
         assert_eq!(unsafe { sys::_mlx_array_is_available(&mut available, array.raw) }, 0);
         available
+    }
+
+    #[test]
+    fn the_step_that_ends_a_task_is_counted_by_the_time_its_waiter_has_the_result() {
+        // each step here holds the worker thread after it returns, as if the thread were
+        // descheduled there: whatever is counted only after that is missing when `wait` returns
+        fn hold() {
+            PAUSE_AFTER_STEP.with(|pause| pause.set(Duration::from_millis(100)));
+        }
+        let worker = Worker::spawn_with("counted", WorkerOptions::new().measure_task_memory(true)).unwrap();
+        let mut wrong = Vec::new();
+        let mut check = |ended_with: &str, task: Task<()>, steps: u64| {
+            let control = task.control();
+            let _ = task.wait();
+            let (counted, measured) = (control.steps(), control.memory().is_some());
+            // and counted once: the same after the worker has gone on
+            worker.run(|| Ok(())).unwrap();
+            let later = control.steps();
+            if (counted, measured, later) != (steps, true, steps) {
+                wrong.push(format!("ended with {ended_with}: {counted} steps, measured {measured}, then {later} steps"));
+            }
+        };
+        let task = worker.spawn_task(Priority::Normal, |_| {
+            hold();
+            Ok(Step::Done(()))
+        });
+        check("a value", task, 1);
+        let task = worker.spawn_task(Priority::Normal, |_| {
+            hold();
+            Err(Error::new("the last step failed"))
+        });
+        check("an error", task, 1);
+        let mut step = 0;
+        let task = worker.spawn_task(Priority::Normal, move |_| {
+            step += 1;
+            hold();
+            Ok(if step == 2 { Step::Done(()) } else { Step::More })
+        });
+        check("a value after a step with more", task, 2);
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     #[test]
