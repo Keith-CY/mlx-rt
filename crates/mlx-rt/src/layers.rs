@@ -117,6 +117,20 @@ impl Matrix {
         dequantize(&self.weight.take(ids, 0)?, &p.scales.take(ids, 0)?, biases.as_ref(), p.scheme)
     }
 
+    /// The matrix of the rows `rows` alone, packed as this one is.
+    fn outputs(&self, rows: &Array) -> Result<Matrix> {
+        let packing = match &self.packing {
+            Some(p) => Some(Packing {
+                scales: p.scales.take(rows, 0)?,
+                biases: p.biases.as_ref().map(|biases| biases.take(rows, 0)).transpose()?,
+                global_scale: p.global_scale.clone(),
+                scheme: p.scheme,
+            }),
+            None => None,
+        };
+        Ok(Matrix { weight: self.weight.take(rows, 0)?, packing })
+    }
+
     pub(crate) fn scheme(&self) -> Option<Quantization> {
         self.packing.as_ref().map(|p| p.scheme)
     }
@@ -190,6 +204,18 @@ impl Linear {
             Some(bias) => product.add(bias),
             None => Ok(product),
         }
+    }
+
+    /// The layer of some of this layer's outputs: output `i` of the result is output `rows[i]`
+    /// of this one (`rows` is an array of indices of one axis). A packed matrix stays packed:
+    /// the rows are taken from its packed elements and from the scales and biases of their
+    /// groups, nothing is unpacked. The arrays of the result are not evaluated.
+    ///
+    /// For an output layer of which only some outputs are wanted, such as the scores of a few
+    /// tokens of a vocabulary.
+    pub fn outputs(&self, rows: &Array) -> Result<Linear> {
+        let bias = self.bias.as_ref().map(|bias| bias.take(rows, 0)).transpose()?;
+        Ok(Linear { matrix: self.matrix.outputs(rows)?, bias })
     }
 
     /// The arrays of a packed matrix as the checkpoint has them: the weight, the scales of its

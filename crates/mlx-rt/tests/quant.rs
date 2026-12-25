@@ -88,6 +88,33 @@ fn every_bit_width_and_group_size_multiplies_like_the_unpacked_matrix() {
     }
 }
 
+/// `Linear::outputs`: the layer of some outputs gives those outputs of the whole layer, packed
+/// or plain, with a bias vector or without, for rows in any order and repeated.
+#[test]
+fn a_layer_of_some_outputs_gives_those_outputs() {
+    let w = normal(&[40, 256], 5);
+    let bias = normal(&[40], 6);
+    let x = normal(&[3, 256], 7);
+    let rows = Array::from_i32(&[7, 0, 39, 7, 12, 3, 30, 21], &[8]).unwrap();
+    let scheme = Quantization::Affine { group_size: 64, bits: 8 };
+    let (packed, scales, biases) = quantize(&w, scheme).unwrap();
+    let layers = [
+        ("plain", Linear::new(w.clone(), None)),
+        ("plain with a bias", Linear::new(w.clone(), Some(bias.clone()))),
+        ("packed", Linear::quantized(packed.clone(), scales.clone(), biases.clone(), None, scheme).unwrap()),
+        ("packed with a bias", Linear::quantized(packed, scales, biases, Some(bias), scheme).unwrap()),
+    ];
+    for (what, layer) in layers {
+        let some = layer.outputs(&rows).unwrap();
+        assert_eq!(some.quantization(), layer.quantization(), "{what}");
+        let got = some.forward(&x).unwrap();
+        assert_eq!(got.shape(), vec![3, 8], "{what}");
+        let whole = layer.forward(&x).unwrap().take(&rows, 1).unwrap();
+        let off = worst(&got, &whole);
+        assert!(off <= 1e-5, "{what}: off by {off}");
+    }
+}
+
 #[test]
 fn what_mlx_does_not_pack_is_an_error() {
     let w = normal(&[2, 256], 1);
