@@ -35,6 +35,7 @@ mod batcher;
 mod blocks;
 mod budget;
 mod cache;
+mod crc;
 mod disk;
 mod idle;
 mod media;

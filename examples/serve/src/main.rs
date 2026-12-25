@@ -12,6 +12,7 @@
 //!              [--point-spacing 0] [--image-cache 0.125]
 //!              [--snapshot-every 16] [--snapshot-cache <GiB>] [--step-ms 300]
 //!              [--step-tokens <n>] [--alone-step-ms 1000] [--alone-step-tokens <n>]
+//!              [--fit-prompt-tokens <n> --fit-memory <GiB>]
 //!              [--prompt-share even] [--together-ms 20] [--keep-alive-ms off] [--kv-bits 8|4]
 //!              [--kv-group-size 64] [--key-bits 8|4] [--disk-cache <directory>]
 //!              [--disk-cache-limit 16] [--disk-cache-write-budget <GiB>[/<hours>]]
@@ -212,6 +213,19 @@
 //! ([`BatcherOptions::prompt_share`]): `even` (the default) or `shortest` (the shortest rest
 //! first). `--together-ms` is how close in time prompts submitted together are, to finish together
 //! ([`BatcherOptions::together`]; 0 for none).
+//! `--fit-prompt-tokens <n> --fit-memory <GiB>` (Qwen4) chooses the piece of a prompt read alone
+//! for the memory there is, to save memory: the longest with which a prompt of `n` tokens is
+//! predicted to keep the process within `--fit-memory` GiB while it is read
+//! ([`mlx_rt_models::fit`]), no longer than the pieces would be without it; the steps that read
+//! prompts beside others, a request's first piece among them, take no longer pieces. The prediction
+//! counts the weights from the estimate, the KV pools and the snapshots the options keep, MLX's
+//! free buffers under `--prompt-mlx-cache`, and the memory a step takes, as measured on
+//! Qwen4-35B-A3B with a margin of a tenth (`FIT_STEP_MARGIN`); the server says it and the piece
+//! chosen when it starts, and stops when not even pieces of 128 tokens are predicted to fit. On
+//! Qwen4-35B-A3B the prediction with that margin was 0.6 to 17.5 % over the peaks measured for
+//! prompts of 5,000 to 20,000 tokens in pieces of 512 to 2,048 (2.5 % under to 13.8 % over without
+//! it; docs/bench.md). The pieces change the answers a little, as any change of what is computed
+//! together does. Off by default.
 //!
 //! `--keep-alive-ms <ms>` (off by default) has the model read one token, on a cache of its own,
 //! every `<ms>` while the server has no request ([`BatcherOptions::idle`], [`Idle`]). A model
@@ -318,11 +332,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use mlx_rt::serve::{
-    BatchHandle, BatchModel, Batcher, BatcherOptions, DiskTier, Idle, MediaCache, MemoryBudget, ModelProposer,
-    PromptLookup, PromptShare, Proposer, Speculation, WriteBudget,
+    BatchHandle, BatchModel, Batcher, BatcherOptions, DiskTier, Idle, LayerCache, MediaCache, MemoryBudget,
+    ModelProposer, PromptLookup, PromptShare, Proposer, Speculation, WriteBudget,
 };
 use mlx_rt::{memory, ChunkSize, Priority, Quantization, Step, Worker};
-use mlx_rt_models::qwen4;
+use mlx_rt_models::fit::{CacheNeeds, Fit, Peak, Pieces, ReadNeeds};
+use mlx_rt_models::{qwen4, LoadEstimate};
 use serde_json::{json, Value};
 
 use mlx_rt_chat::held::Constraints;
@@ -360,6 +375,9 @@ struct Options {
     /// The steps' own memory counted to the budget: the bytes of a prompt step before one was
     /// measured; `None` for not counted
     step_reserve: Option<usize>,
+    /// The piece of a prompt read alone chosen so that a prompt of this many tokens stays within
+    /// this many bytes of process memory
+    fit_prompt: Option<(usize, u64)>,
     /// A prompt read in the same pieces whenever it is read
     exact_resume: bool,
     /// Whether a chat request names the positions where its conversation's requests part;
@@ -457,6 +475,7 @@ fn gib(flag: &str, value: &str) -> Result<Option<usize>, Failure> {
 }
 
 fn options() -> Result<Options, Failure> {
+    let (mut fit_tokens, mut fit_memory) = (None, None);
     let mut parsed = Options {
         model: PathBuf::new(),
         tokenizer: None,
@@ -475,6 +494,7 @@ fn options() -> Result<Options, Failure> {
         fit_weights: false,
         fit_steps: true,
         step_reserve: None,
+        fit_prompt: None,
         exact_resume: false,
         turn_points: None,
         point_spacing: 0,
@@ -602,6 +622,14 @@ fn options() -> Result<Options, Failure> {
                     "off" => Some(false),
                     _ => return Err("--turn-points is on or off".into()),
                 }
+            }
+            "--fit-prompt-tokens" => {
+                let tokens = value()?.parse::<usize>().ok().filter(|&tokens| tokens > 0);
+                fit_tokens = Some(tokens.ok_or("--fit-prompt-tokens is a number of tokens above 0")?);
+            }
+            "--fit-memory" => {
+                let memory = gib(&flag, &value()?)?.ok_or("--fit-memory is a number of GiB above 0")?;
+                fit_memory = Some(memory as u64);
             }
             "--snapshot-cache" => {
                 parsed.snapshot_cache = match value()?.as_str() {
@@ -814,6 +842,11 @@ fn options() -> Result<Options, Failure> {
         // no budget on a device that recommends none
         None => memory::recommended_working_set().ok().filter(|&bytes| bytes > 0),
     };
+    parsed.fit_prompt = match (fit_tokens, fit_memory) {
+        (Some(tokens), Some(memory)) => Some((tokens, memory)),
+        (None, None) => None,
+        _ => return Err("--fit-prompt-tokens and --fit-memory go together".into()),
+    };
     parsed.prefix_cache = match prefix {
         Some(given) => given,
         None => parsed.memory_budget.map(|budget| budget / PREFIX_CACHE_SHARE),
@@ -823,6 +856,82 @@ fn options() -> Result<Options, Failure> {
         None => parsed.memory_budget.map(|budget| budget / MLX_CACHE_SHARE),
     };
     Ok(parsed)
+}
+
+/// The margin on the memory a step takes, in percent, when the piece of a prompt is chosen for
+/// the memory there is: with it the predictions were over the peaks measured on Qwen4-35B-A3B,
+/// without it up to 2.5 % under (docs/bench.md).
+const FIT_STEP_MARGIN: u32 = 10;
+
+/// The piece of a prompt read alone with which a prompt of `tokens` tokens is predicted to stay
+/// within `memory` bytes of process memory ([`ReadNeeds::fit`]), said on standard error with the
+/// peak predicted; an error when not even the shortest piece is predicted to fit, or when the
+/// architecture has no measured steps to predict from.
+fn fitted_piece(
+    options: &Options,
+    estimate: &LoadEstimate,
+    layers: &[LayerCache],
+    tokens: usize,
+    memory: u64,
+) -> Result<usize, Failure> {
+    if !qwen4::MODEL_TYPES.contains(&estimate.model_type.as_str()) {
+        return Err(format!(
+            "--fit-prompt-tokens: no steps of {} models are measured to predict from",
+            estimate.model_type
+        )
+        .into());
+    }
+    let gb = |bytes: u64| bytes as f64 / 1e9;
+    let limits = [options.snapshot_cache, options.prefix_cache];
+    let needs = ReadNeeds {
+        blocks: BatcherOptions::default().blocks,
+        snapshot_every: options.snapshot_every.map(|blocks| blocks.max(1) as u32),
+        snapshot_limit: limits.into_iter().flatten().min().map(|bytes| bytes as u64),
+        mlx_cache: options.prompt_mlx_cache.map(|bytes| bytes as u64),
+        ..ReadNeeds::new(CacheNeeds::of(layers, options.block_size), qwen4::STEP_NEED.with_margin(FIT_STEP_MARGIN))
+    };
+    let parts = |peak: &Peak| {
+        format!(
+            "{:.2} GB (weights {:.2}, cache {:.2}, step {:.2}, MLX's free buffers {:.2}, the rest {:.2})",
+            gb(peak.total()),
+            gb(peak.weights),
+            gb(peak.cache),
+            gb(peak.step),
+            gb(peak.buffers),
+            gb(peak.overhead)
+        )
+    };
+    // no longer than the pieces would be without: the longest of steps by time, or the fixed one
+    let pieces = match options.alone.or(Some(options.step)) {
+        Some(ChunkSize::Fixed(most)) => Pieces { max: most, min: Pieces::default().min.min(most), ..Pieces::default() },
+        Some(ChunkSize::Target { max, min, .. }) => Pieces { max, min: min.min(max), ..Pieces::default() },
+        _ => Pieces::default(),
+    };
+    match needs.fit(estimate, tokens, memory, pieces) {
+        Fit::Fits { piece, peak } => {
+            eprintln!(
+                "mlx-rt-serve: a prompt of {tokens} tokens read alone in pieces of {piece} is predicted to peak at {}, within {:.2} GB",
+                parts(&peak),
+                gb(memory)
+            );
+            Ok(piece)
+        }
+        Fit::TooLong { peak } => Err(format!(
+            "a prompt of {tokens} tokens is predicted to peak at {} even in pieces of {}, over --fit-memory's {:.2} GB",
+            parts(&peak),
+            pieces.min,
+            gb(memory)
+        )
+        .into()),
+    }
+}
+
+/// `size` with no piece longer than `piece` tokens: steps by time stay by time.
+fn capped(size: ChunkSize, piece: usize) -> ChunkSize {
+    match size {
+        ChunkSize::Fixed(tokens) => ChunkSize::Fixed(tokens.min(piece)),
+        ChunkSize::Target { step, min, max } => ChunkSize::Target { step, min: min.min(piece), max: max.min(piece) },
+    }
 }
 
 /// What this server changes about how the library's serves requests: the key, whether chat
@@ -952,12 +1061,13 @@ fn run() -> Result<(), Failure> {
             let (served, vision, adapters) = models::load(&path, &adapter_dirs, &qwen4_options)?;
             let vision = vision.map(|vision| (cx.own(vision.encoder), vision.reader));
             let proposes = (served.proposes(), served.drafts());
-            Ok(Step::Done((cx.own(served), vision, adapters, proposes)))
+            let layers = served.layers();
+            Ok(Step::Done((cx.own(served), vision, adapters, proposes, layers)))
         })
         .wait();
     // the tokenizer's failure first, as when it was read first
     let text = text.join().map_err(|_| "the tokenizer's thread panicked")??;
-    let (model, vision, adapters, (proposes, drafts)) = loaded?;
+    let (model, vision, adapters, (proposes, drafts), layers) = loaded?;
     match (drafts, &options.draft_model) {
         (true, _) => eprintln!("mlx-rt-serve: the draft model proposes tokens"),
         (false, Some(_)) => eprintln!("mlx-rt-serve: --draft-model, and the model takes no draft model"),
@@ -1016,6 +1126,16 @@ fn run() -> Result<(), Failure> {
         };
         Images::new(worker.clone(), eyes, reader, seen)
     });
+    // the piece of a prompt read alone, where it is chosen for the memory there is
+    // the pieces chosen for the memory there is: those of a prompt read alone, and those of the
+    // steps that read prompts beside others, of which a request's first piece is one
+    let (step, alone) = match options.fit_prompt {
+        Some((tokens, memory)) => {
+            let piece = fitted_piece(&options, &estimate, &layers, tokens, memory)?;
+            (capped(options.step, piece), options.alone.map(|alone| capped(alone, piece)))
+        }
+        None => (options.step, options.alone),
+    };
     // the hook's own tokens: as many as a step reads
     let constraints = Constraints::new(options.format_proposals, usize::MAX);
     let batcher = Batcher::spawn(
@@ -1029,8 +1149,8 @@ fn run() -> Result<(), Failure> {
             cache_limit: options.prefix_cache,
             snapshot_every: options.snapshot_every,
             snapshot_limit: options.snapshot_cache,
-            step: options.step,
-            alone: options.alone,
+            step,
+            alone,
             prompt_share: options.prompt_share,
             kv_quantization: options.kv_quantization,
             key_quantization: options.key_quantization,
