@@ -6151,10 +6151,11 @@ with the step a tenth less.
 
 The prediction is 2.5 % under to 13.8 % over the peak (5 of 22 cells under, by 0.1 to 2.5 %);
 with the margin, 0.6 to 17.5 % over, none under. It is furthest over without snapshots inside
-the prompt: a step that keeps snapshots of the state at block boundaries inside its piece takes
-more than one that does not (the batcher measured 1.28 to 1.33 GB for a lone step of 1,024
-tokens with them, 0.84 GB without), and the coefficients were fitted on steps that kept none.
-Pieces of 512 take less than the formula (0.41 to 0.47 GB measured, 0.58 to 0.61 predicted).
+the prompt. The step's coefficients were fitted on the steps of the single-request example, and
+give 1.15 GB for a piece of 1,024 at 20,000 tokens; the server's steps take less without
+snapshots of the state inside the piece (the batcher measured 0.84 GB for a lone step of 1,024)
+and more with them (1.28 to 1.33 GB). Pieces of 512 take less than the formula (0.41 to 0.47 GB
+measured, 0.58 to 0.61 predicted).
 
 The piece the server chose, measured: the same server and prompt of 20,000 tokens, with
 `--fit-prompt-tokens 20000` and pieces of at most 2,048 (`--alone-step-tokens 2048 --step-tokens
