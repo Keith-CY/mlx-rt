@@ -1297,6 +1297,15 @@ impl Gate {
     }
 }
 
+/// Opens the gate when dropped.
+struct Opens(Arc<Gate>);
+
+impl Drop for Opens {
+    fn drop(&mut self) {
+        self.0.open();
+    }
+}
+
 struct Gated(Arc<Gate>);
 
 impl BlockCodec for Gated {
@@ -1434,6 +1443,8 @@ fn blocks_given_back_beyond_the_spill_limit_wait_in_memory_for_the_writes_on_the
     let options =
         BatcherOptions { cache_limit: Some(0), spill_limit: 3 * BLOCK_BYTES, disk: Some(disk.clone()), ..small() };
     let (_worker, handle) = start(options);
+    // dropped before the batcher, also when an assertion fails: its end waits for the writes
+    let _opens = Opens(gate.clone());
     // a prompt of 12 full blocks: as it ends, 3 go to the files, where they wait for the gate,
     // and the other 9 stay cached rather than being dropped
     let tokens = prompt(100, 1);
