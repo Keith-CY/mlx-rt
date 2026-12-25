@@ -1923,8 +1923,8 @@ struct Engine {
     /// for them and the batcher is idle (see `Engine::keep_beyond_room`): the next writes done
     /// let the batcher send more
     held_back: Vec<BlockName>,
-    /// The snapshots kept back so, kept with the others meanwhile
-    kept_states: HashSet<BlockName>,
+    /// The snapshots kept back so, apart from the others meanwhile
+    kept_states: HashMap<BlockName, Vec<Array>>,
     /// Wakes the batcher when the tier's thread is done with a batch
     inbox: Weak<Inbox>,
     /// Waiting requests whose prefix is being read from the disk
@@ -2738,7 +2738,7 @@ impl Engine {
             sent_states: HashSet::new(),
             held_writes: None,
             held_back: Vec::new(),
-            kept_states: HashSet::new(),
+            kept_states: HashMap::new(),
             inbox,
             loading: Vec::new(),
             ahead: None,
@@ -4464,6 +4464,9 @@ impl Engine {
     /// Lets go of the snapshots made or used least recently, about `bytes` of them, whether their
     /// blocks are cached or held (to the disk tier, if there is one), and tells the budget.
     fn drop_snapshots(&mut self, bytes: usize) -> Result<()> {
+        if bytes > 0 {
+            self.put_back_held();
+        }
         let mut freed = 0;
         let mut states: Vec<(BlockName, Vec<Array>)> = Vec::new();
         while freed < bytes {
@@ -6436,11 +6439,24 @@ impl Engine {
         self.cache.held().saturating_sub(self.held_back.len())
     }
 
-    /// Lets go of the blocks held back for the disk tier: cached again in their places, the
-    /// least recently used, for the next trim or allocation to take.
+    /// Bytes of the snapshots kept back for the disk tier.
+    fn kept_state_bytes(&self) -> usize {
+        self.kept_states.values().map(|state| bytes_of(state)).sum()
+    }
+
+    /// Lets go of what is kept back for the disk tier: the blocks cached again in their places,
+    /// the least recently used, and the snapshots of blocks the cache still has back with the
+    /// others, for the next trim or allocation to take. A snapshot whose block is gone is of no
+    /// use and is dropped.
     fn put_back_held(&mut self) {
         for name in std::mem::take(&mut self.held_back) {
             self.cache.put_back(&name);
+        }
+        for (name, state) in std::mem::take(&mut self.kept_states) {
+            match self.cache.contains(&name) {
+                true => drop(self.snapshots.insert(name, state)),
+                false => self.stats.unspilled += 1,
+            }
         }
     }
 
@@ -6450,59 +6466,36 @@ impl Engine {
     /// tier stay in memory, over the limit, until the writes on their way are done and the
     /// batcher is idle: the same choice of what is written now, the heads of prefixes first,
     /// nothing dropped, and no step that a request waits for made longer by what was kept
-    /// back. The blocks are held as by a sequence, which no trim goes through, until an
-    /// allocation finds no block free or the budget asks for memory: then they are cached again,
-    /// in their places, and taken first as without the tier. At most the limit's bytes are kept
-    /// back, the heads of prefixes first; not without a tier, nor when its write budget would not
-    /// write them however long they waited.
+    /// back. The blocks are held as by a sequence and the snapshots kept apart from the others,
+    /// so that no trim goes through them, until an allocation finds no block free or the budget
+    /// asks for memory: then they are cached again, in their places, and taken first as without
+    /// the tier. At most the limit's bytes are kept back, the heads of prefixes first, and a
+    /// snapshot only with its block still in memory; not without a tier, nor when its write
+    /// budget would not write them however long they waited.
     fn keep_beyond_room(
         &mut self,
         blocks: &mut Vec<(u32, BlockName)>,
         states: &mut Vec<(BlockName, Vec<Array>)>,
         limit_from: usize,
     ) {
-        let waiting = std::mem::take(&mut self.kept_states);
         let (Some(mut room), Some(disk)) = (self.sendable(), self.disk.clone()) else { return };
         let per_block = self.cache.bytes_per_block();
-        // what may be kept back besides what is already: the blocks, and while anyone waits the
-        // snapshots kept back before that no limit took this time
-        let still: Vec<BlockName> = match self.nothing_to_do() {
-            true => Vec::new(),
-            false => waiting.iter().filter(|name| self.snapshots.contains_key(*name)).copied().collect(),
-        };
-        let kept_bytes = self.held_back.len() * per_block
-            + still.iter().filter_map(|name| self.snapshots.get(name)).map(|state| bytes_of(state)).sum::<usize>();
-        self.kept_states.extend(still);
-        let mut spare = self.spill_limit.saturating_sub(kept_bytes);
-        // a snapshot kept back waits on while anyone does
-        let waits = |name: &BlockName| !self.nothing_to_do() && waiting.contains(name);
-        let mut keep = |bytes: usize| {
-            let kept = bytes <= spare;
-            if kept {
-                spare -= bytes;
-            }
-            kept
-        };
-        // as `lend` picks from what `spill_evicted` sends it: the blocks used last first
+        // what may be kept back besides what is already
+        let mut spare = self.spill_limit.saturating_sub(self.held_back.len() * per_block + self.kept_state_bytes());
+        // as `lend` picks from what `spill_evicted` sends it: the blocks used last first, and
+        // then the snapshots
         let mut back = vec![false; blocks.len()];
         for (i, (_, name)) in blocks.iter().enumerate().rev() {
             if self.sent_blocks.contains(name) || disk.has(name, Part::Block) {
                 continue;
             }
-            match per_block > room {
-                true => back[i] = keep(per_block),
-                false => room -= per_block,
-            }
-        }
-        let mut back_states = vec![false; states.len()];
-        for (i, (name, state)) in states.iter().enumerate() {
-            if state.is_empty() || self.sent_states.contains(name) || disk.has(name, Part::State) {
-                continue;
-            }
-            let bytes = bytes_of(state);
-            match waits(name) || bytes > room {
-                true => back_states[i] = i >= limit_from && keep(bytes),
-                false => room -= bytes,
+            match (per_block > room, per_block <= spare) {
+                (false, _) => room -= per_block,
+                (true, true) => {
+                    back[i] = true;
+                    spare -= per_block;
+                }
+                (true, false) => {}
             }
         }
         let mut i = 0;
@@ -6517,16 +6510,23 @@ impl Engine {
         });
         self.held_back.extend(held);
         let mut i = 0;
-        let mut kept = Vec::new();
         states.retain_mut(|(name, state)| {
             i += 1;
-            if back_states[i - 1] {
-                self.kept_states.insert(*name);
-                kept.push((*name, std::mem::take(state)));
+            if state.is_empty() || self.sent_states.contains(name) || disk.has(name, Part::State) {
+                return true;
             }
-            !back_states[i - 1]
+            let bytes = bytes_of(state);
+            if bytes <= room {
+                room -= bytes;
+                return true;
+            }
+            let back = i > limit_from && bytes <= spare && self.cache.contains(name);
+            if back {
+                spare -= bytes;
+                self.kept_states.insert(*name, std::mem::take(state));
+            }
+            !back
         });
-        self.snapshots.extend(kept);
     }
 
     /// Sends to the disk tier the blocks just evicted, which no allocation has taken yet, and the
@@ -6681,7 +6681,7 @@ impl Engine {
     /// Bytes the batcher holds on purpose: the pools, the snapshots, what is on its way to the
     /// disk tier, and what is counted for the step being run ([`BatcherOptions::step_reserve`]).
     fn held_bytes(&self) -> usize {
-        let snapshots: usize = self.snapshots.values().map(|s| bytes_of(s)).sum();
+        let snapshots: usize = self.snapshots.values().map(|s| bytes_of(s)).sum::<usize>() + self.kept_state_bytes();
         self.cache.bytes() + snapshots + self.spilling_bytes() + self.reserved
     }
 
@@ -6787,7 +6787,7 @@ impl Engine {
         if let Some(account) = &self.account {
             account.set(self.held_bytes());
             let per_block = self.cache.bytes_per_block();
-            let snapshots: usize = self.snapshots.values().map(|s| bytes_of(s)).sum();
+            let snapshots: usize = self.snapshots.values().map(|s| bytes_of(s)).sum::<usize>() + self.kept_state_bytes();
             self.asked.cached.store(self.cached_blocks() * per_block + snapshots, Ordering::SeqCst);
             // what is counted for a step goes back with the running work
             self.asked.running.store(self.held_blocks() * per_block + self.reserved, Ordering::SeqCst);
@@ -6799,8 +6799,8 @@ impl Engine {
         self.stats.held = self.held_blocks();
         self.stats.cached = self.cached_blocks();
         self.stats.bytes = self.cache.bytes();
-        self.stats.snapshots = self.snapshots.len();
-        self.stats.snapshot_bytes = self.snapshots.values().map(|s| bytes_of(s)).sum();
+        self.stats.snapshots = self.snapshots.len() + self.kept_states.len();
+        self.stats.snapshot_bytes = self.snapshots.values().map(|s| bytes_of(s)).sum::<usize>() + self.kept_state_bytes();
         self.stats.spilling_bytes = self.spilling_bytes();
         self.stats.idle_bytes = self.idle.as_ref().map_or(0, IdleState::bytes);
         *inbox.stats.lock().unwrap_or_else(PoisonError::into_inner) = self.stats.clone();

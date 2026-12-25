@@ -1734,10 +1734,10 @@ arguments, and writing files to memory and as `.npz`.
     over the limit, and is sent while the batcher is idle, as the writes before it are done (the
     tier's thread wakes the batcher as each batch is written): a prompt that leaves memory all at
     once as it ends, under a small limit, would otherwise lose its end. Its blocks are held
-    meanwhile as a sequence's are, so that no step a request waits for gathers them or goes
-    through them; an allocation that finds no block free, or the budget, takes them as cached
-    blocks, and what an allocation or the budget takes beyond the room is dropped unwritten, as
-    without a tier. The tier counts the bytes it writes
+    meanwhile as a sequence's are and its snapshots kept apart, up to another `spill_limit`, so
+    that no step a request waits for gathers them or goes through them; an allocation that finds
+    no block free, or the budget, takes them as cached blocks, and what an allocation or the
+    budget takes beyond the room is dropped unwritten, as without a tier. The tier counts the bytes it writes
     (`DiskTier::bytes_written`) and may be given a write budget (`DiskTier::set_write_budget`,
     so many bytes in a period, none by default) for a disk whose wear matters: a file that would
     go over it is not written and is counted, and the batcher gathers no more than the budget
