@@ -2975,6 +2975,17 @@ arguments, and writing files to memory and as `.npz`.
   reuse (`memory::cache`) depend on the requests: they are what the `MemoryBudget` accounts
   and bounds. Nor is the memory of the process that is no array: MLX and Metal themselves
   (see the footprint below).
+- The peak of a prompt read (`mlx_rt_models::fit`). What reading a prompt alone adds to the
+  weights is predicted from the estimate, with a rule for each kind: the KV pools, which grow by
+  a quarter at a time, and the snapshots the batcher's options keep (`CacheNeeds::of`, from the
+  model's layers); the memory a step takes while it runs, linear in the piece with a term for
+  the context (`StepNeed`: measured, not derived, per architecture, `qwen4::STEP_NEED`, or from a
+  step a batcher measured); MLX's free buffers during the step (`prompt_mlx_cache`, or as much
+  again as the step without it); and a constant for the process (`PROCESS_OVERHEAD`).
+  `ReadNeeds::fit` gives the longest piece predicted to keep a prompt of a given length within a
+  limit. The library predicts; choosing the piece by it is the program's (`examples/serve`
+  `--fit-prompt-tokens`, `--fit-memory`). Measured against the peaks of a server in
+  docs/bench.md ("The peak of a prompt read, predicted").
 
 - Promised. `resident_bytes` is within 0.5 % of what MLX holds for live arrays when the
   loader has returned (`memory::active`), for the architectures of `mlx-rt-models` in every

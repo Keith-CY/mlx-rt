@@ -12,6 +12,7 @@
 //!              [--point-spacing 0] [--image-cache 0.125]
 //!              [--snapshot-every 16] [--snapshot-cache <GiB>] [--step-ms 300]
 //!              [--step-tokens <n>] [--alone-step-ms 1000] [--alone-step-tokens <n>]
+//!              [--fit-prompt-tokens <n> --fit-memory <GiB>]
 //!              [--prompt-share even] [--together-ms 20] [--kv-bits 8|4]
 //!              [--kv-group-size 64] [--key-bits 8|4] [--disk-cache <directory>]
 //!              [--disk-cache-limit 16] [--lora-modules <name>=<directory> ...]
@@ -178,6 +179,17 @@
 //! ([`BatcherOptions::prompt_share`]): `even` (the default) or `shortest` (the shortest rest
 //! first). `--together-ms` is how close in time prompts submitted together are, to finish together
 //! ([`BatcherOptions::together`]; 0 for none).
+//! `--fit-prompt-tokens <n> --fit-memory <GiB>` (Qwen4) chooses the piece of a prompt read alone
+//! for the memory there is, to save memory: the longest with which a prompt of `n` tokens is
+//! predicted to keep the process within `--fit-memory` GiB while it is read
+//! ([`mlx_rt_models::fit`]), no longer than the pieces would be without it. The prediction
+//! counts the weights from the estimate, the KV pools and the snapshots the options keep, MLX's
+//! free buffers under `--prompt-mlx-cache`, and the memory a step takes, as measured on
+//! Qwen4-35B-A3B with a margin of a tenth (`FIT_STEP_MARGIN`); the server says it and the piece
+//! chosen when it starts, and stops when not even pieces of 128 tokens are predicted to fit. On
+//! Qwen4-35B-A3B the prediction was 0.6 to 13 % over the peak measured for prompts of 5,000 to
+//! 20,000 tokens in pieces of 512 to 2,048 (docs/bench.md). The pieces change the answers a
+//! little, as any change of what is computed together does. Off by default.
 //!
 //! `--name` (or `--served-model-name`) is the id `/v1/models` lists and responses carry. With
 //! `--api-key`, every endpoint but `/health` answers 401 unless the request has `Authorization:
@@ -743,6 +755,11 @@ fn options() -> Result<Options, Failure> {
     Ok(parsed)
 }
 
+/// The margin on the memory a step takes, in percent, when the piece of a prompt is chosen for
+/// the memory there is: with it the predictions were over the peaks measured on Qwen4-35B-A3B,
+/// without it up to 2.4 % under (docs/bench.md).
+const FIT_STEP_MARGIN: u32 = 10;
+
 /// The piece of a prompt read alone with which a prompt of `tokens` tokens is predicted to stay
 /// within `memory` bytes of process memory ([`ReadNeeds::fit`]), said on standard error with the
 /// peak predicted; an error when not even the shortest piece is predicted to fit, or when the
@@ -768,7 +785,7 @@ fn fitted_piece(
         snapshot_every: options.snapshot_every.map(|blocks| blocks.max(1) as u32),
         snapshot_limit: limits.into_iter().flatten().min().map(|bytes| bytes as u64),
         mlx_cache: options.prompt_mlx_cache.map(|bytes| bytes as u64),
-        ..ReadNeeds::new(CacheNeeds::of(layers, options.block_size), qwen4::STEP_NEED)
+        ..ReadNeeds::new(CacheNeeds::of(layers, options.block_size), qwen4::STEP_NEED.with_margin(FIT_STEP_MARGIN))
     };
     let parts = |peak: &Peak| {
         format!(
