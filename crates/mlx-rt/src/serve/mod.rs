@@ -54,7 +54,7 @@ pub use cache::{
     Attend, Batch, BatchSequence, CacheView, GroupRead, LayerCache, PagedCache, Placement, Selected, SelectedGroups,
     SelectedRead, Span,
 };
-pub use disk::{BlockCodec, DiskTier};
+pub use disk::{BlockCodec, DiskTier, WriteBudget};
 pub use idle::{Idle, IdleRun, IdleWork};
 pub use media::{MediaCache, MediaCacheStats};
 pub(crate) use name::siphash128;
