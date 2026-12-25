@@ -23,7 +23,7 @@ use crate::worker::{Cx, Owned, Priority, Step, Task, TaskControl, Worker};
 use super::adapt::{choose, Candidate, Costs, Record};
 use super::budget::{bounded, Account, Grant, Level, MemoryBudget, Reclaim};
 use super::cache::{Batch, BatchSequence, CacheView, LayerCache, PagedCache, Placement};
-use super::disk::{Bytes, DiskTier, Lease, Lent, LentWatch, Part, Reply, Restored, Tensor};
+use super::disk::{tensor_bytes, Bytes, DiskTier, Lease, Lent, LentWatch, Part, Reply, Restored, Tensor};
 use super::idle::{Idle, IdleState};
 use super::name::{build_fingerprint, siphash128, BlockName, NameKeys};
 use super::sample::{one, sample, Row, Sampling};
@@ -4589,8 +4589,11 @@ impl Engine {
     /// in `spilling` until it has.
     fn spill(&mut self, blocks: &[(u32, BlockName)], states: &[(BlockName, Vec<Array>)], room: usize) -> Result<()> {
         let Some(disk) = self.disk.clone() else { return Ok(()) };
-        // nor more than the tier's write budget has left: what it would not write is not gathered
-        let room = room.min(disk.write_room().map_or(usize::MAX, |left| left.min(usize::MAX as u64) as usize));
+        // nor more than the tier's write budget has left, less what is on its way there, sent or
+        // held back here: what it would not write is not gathered
+        let held: u64 = self.held_writes.iter().flatten().map(|write| tensor_bytes(&write.tensors)).sum();
+        let left = disk.write_room().map(|left| left.saturating_sub(held));
+        let room = room.min(left.map_or(usize::MAX, |left| left.min(usize::MAX as u64) as usize));
         let started = Instant::now();
         let out = self.lend(&disk, blocks, states, room);
         let took = started.elapsed().as_micros() as u64;
