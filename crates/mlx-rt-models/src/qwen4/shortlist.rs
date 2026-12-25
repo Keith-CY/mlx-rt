@@ -318,7 +318,31 @@ impl State {
 
 #[cfg(test)]
 mod tests {
+    use mlx_rt::serve::BatchSequence;
+
     use super::*;
+
+    const VOCABULARY: usize = 64;
+    const HIDDEN: i32 = 8;
+
+    /// A decoding step of one sequence at `position` whose last picked token is `token`.
+    fn picked(position: i32, token: u32) -> Batch {
+        let mut batch = Batch::new(16);
+        let tokens = [token];
+        let table: Vec<u32> = (0..position as u32 / 16 + 1).collect();
+        batch
+            .push(BatchSequence {
+                tokens: &tokens,
+                position,
+                table: &table,
+                slot: 0,
+                fresh: false,
+                sample: true,
+                bidirectional: &[],
+            })
+            .unwrap();
+        batch
+    }
 
     #[test]
     fn most_is_a_multiple_of_eight_within_the_vocabulary() {
@@ -326,5 +350,56 @@ mod tests {
         assert_eq!(Shortlist::new(1_000_003, 248_320, ShortlistUse::new()).most(), 248_320);
         assert_eq!(Shortlist::new(13, 100, ShortlistUse::new()).most(), 8);
         assert_eq!(Shortlist::new(3, 100, ShortlistUse::new()).most(), 8);
+    }
+
+    /// The vocabulary until a window of picks has been judged with a list there; then the list
+    /// alone, the others at minus infinity, while the picks are in it; the vocabulary again after
+    /// a window of picks outside it.
+    #[test]
+    fn the_list_is_scored_while_the_picks_are_in_it() {
+        let key = mlx_rt::random::key(3).unwrap();
+        let weight = mlx_rt::random::normal(&[VOCABULARY as i32, HIDDEN], Dtype::Float32, 0.0, 1.0, Some(&key)).unwrap();
+        let head = Linear::new(weight, None);
+        let stream = mlx_rt::random::normal(&[1, HIDDEN], Dtype::Float32, 0.0, 1.0, Some(&key)).unwrap();
+        let watch = ShortlistUse::new();
+        let list = Shortlist::new(16, VOCABULARY, watch.clone());
+        let whole = head.forward(&stream).unwrap().to_vec::<f32>().unwrap();
+        let mut position = 100;
+        let mut window = |tokens: &[u32]| {
+            for i in 0..WINDOW as usize {
+                list.read(&picked(position, tokens[i % tokens.len()]));
+                position += 1;
+                // a pass of the head after every step, some of whose inputs are kept
+                list.scores(&head, &stream).unwrap();
+            }
+        };
+        let scores = |list: &Shortlist| list.scores(&head, &stream).unwrap().to_vec::<f32>().unwrap();
+
+        // no list before the first window is judged, and none trusted after it: the vocabulary
+        window(&[3, 5, 7]);
+        assert_eq!(scores(&list), whole);
+        let used = watch.get();
+        assert_eq!((used.windows, used.trusted, used.picks, used.listed, used.short), (1, 0, 512, 0, 0));
+        assert_eq!((used.made, used.rows), (1, 16));
+
+        // every pick of the second window is in the list: the list alone from then on
+        window(&[3, 5, 7]);
+        let used = watch.get();
+        assert_eq!((used.windows, used.trusted, used.listed), (2, 1, 512));
+        let short = scores(&list);
+        let kept: Vec<usize> = (0..VOCABULARY).filter(|&id| short[id] != f32::NEG_INFINITY).collect();
+        assert_eq!(kept.len(), 16);
+        assert!([3, 5, 7].iter().all(|id| kept.contains(id)), "{kept:?}");
+        for &id in &kept {
+            assert!((short[id] - whole[id]).abs() <= 1e-5, "token {id}: {} against {}", short[id], whole[id]);
+        }
+        assert!(watch.get().short > 0);
+
+        // a window of which most picks are outside the list: the vocabulary again
+        let outside: Vec<u32> = (0..VOCABULARY as u32).filter(|id| !kept.contains(&(*id as usize))).collect();
+        window(&outside);
+        let used = watch.get();
+        assert_eq!((used.windows, used.trusted), (3, 1));
+        assert_eq!(scores(&list), whole);
     }
 }

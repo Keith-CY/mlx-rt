@@ -144,6 +144,16 @@
 //! hold falls below it. `--mtp off` leaves the head in the files; a checkpoint without one, and
 //! a model of another architecture, is served as with `off`.
 //!
+//! `--mtp-rows <n>` (Qwen4, with the head; `all`, the default, for the whole vocabulary) has the
+//! head score at most `n` tokens in place of the 248,320 of the vocabulary: those the model has
+//! read in prompts and picked, the most often first, then those the head has given the most
+//! probability, used while at least 85 % of the model's last 512 picks were in the list
+//! ([`qwen4::Options::mtp_rows`]). Every proposed token is checked by the model as before; a
+//! token the head cannot propose costs the step in which it would have held. Where the output
+//! layer is a large part of the head's pass, as on an Apple M6 32 GB, `--mtp-rows 65536` decodes
+//! new prompts 6 % faster; on an M3 Ultra it gives nothing (docs/qwen4-design.md, "The head's
+//! output layer on a list of tokens"). `GET /v1/stats` has its use in `mtp_rows`.
+//!
 //! `--draft-model <directory>` (Qwen4) is a DFlash2 draft model made for the checkpoint: a small
 //! model of its own files (about 0.8 GB for Qwen4-35B-A3B's) that guesses the next tokens of a
 //! request, 7 at once, from hidden states the model computes anyway; the model checks them in the
