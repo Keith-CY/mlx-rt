@@ -6,7 +6,7 @@
 //! ```sh
 //! cargo run --release -p mlx-rt-models --example inspect -- <checkpoint> [--arrays] [--load]
 //!       [--mtp] [--text-only] [--table-cache-rows <rows>] [--experts-dir <directory> [--experts-gb <GB>]]
-//!       [--draft-model <directory>] [--towers none|vision|all] [--speech]
+//!       [--embedding-in-files] [--draft-model <directory>] [--towers none|vision|all] [--speech]
 //! ```
 //!
 //! `--arrays` lists every array: name, element type, shape, bytes, file. The Qwen4 options are
@@ -53,6 +53,7 @@ fn options() -> Result<Options, String> {
             "--load" => parsed.load = true,
             "--mtp" => parsed.qwen4.mtp = true,
             "--text-only" => parsed.qwen4.text_only = true,
+            "--embedding-in-files" => parsed.qwen4.embedding_in_files = true,
             "--speech" => parsed.speech = true,
             "--table-cache-rows" => {
                 parsed.qwen4.table.cache_rows = value()?.parse().map_err(|e| format!("{flag}: {e}"))?

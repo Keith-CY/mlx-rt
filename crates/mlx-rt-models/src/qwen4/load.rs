@@ -14,6 +14,7 @@ use super::moe::{STACKS, STACK_NAMES};
 use super::mtp::Mtp;
 use super::ple::{Table, TableOptions};
 use super::served::Served;
+use super::shortlist::ShortlistUse;
 use super::vision::{Vision as Tower, VisionConfig};
 use crate::estimate::{is_under, CheckError, CheckpointFiles, Held, LoadEstimate, Part, PartKind};
 use crate::{Checkpoint, LoadOptions, Loaded, Vision};
@@ -124,6 +125,15 @@ pub struct Options {
     /// proposals ([`mlx_rt::serve::ModelProposer`]). The head's weights are in memory then
     /// (about 0.5 GB for Qwen4-35B-A3B), and the cache has three more entries. Off by default.
     pub mtp: bool,
+    /// With the head: the most tokens it scores, in place of the whole vocabulary: a list of
+    /// the tokens the model has read and picked, used while its picks are in it
+    /// ([`Model::shortlist_proposals`](super::model::Model::shortlist_proposals),
+    /// [`super::shortlist`]). What the model gives out is the same; the head's step is shorter
+    /// where the output layer is a large part of it. None, the default, for the whole vocabulary.
+    pub mtp_rows: Option<usize>,
+    /// Where the use of the head's list is counted ([`Options::mtp_rows`]), for whoever loads
+    /// the model to ask. None by default.
+    pub mtp_rows_watch: Option<ShortlistUse>,
     /// How the n-gram table is read from the files: its row cache, its readers, a file of
     /// records in place of the checkpoint's arrays.
     pub table: TableOptions,
@@ -163,6 +173,14 @@ pub struct Options {
     /// image is reduced. None, the default, leaves the checkpoint's own limit (16,384 tokens for
     /// Qwen4-35B-A3B).
     pub image_tokens: Option<usize>,
+    /// Leaves the input embedding table in the checkpoint's files and reads the rows of a
+    /// pass's tokens from them ([`Config::embedding_in_files`]), to save memory: the table is
+    /// not held (0.54 GB of Qwen4-35B-A3B packed in 4 bits). The same values bit for bit. A
+    /// pass costs a read of its tokens' rows, and a step that proposes a token with the
+    /// multi-token-prediction head is evaluated up to its token before the head is built:
+    /// 0.4 to 0.5 ms more a decoding step on that model (docs/bench.md). Not with a draft model
+    /// ([`Options::draft`]), which reads the table in memory. Off by default.
+    pub embedding_in_files: bool,
 }
 
 impl Options {
@@ -173,6 +191,19 @@ impl Options {
     /// With or without the multi-token-prediction head.
     pub fn mtp(mut self, mtp: bool) -> Options {
         self.mtp = mtp;
+        self
+    }
+
+    /// With the head: the most tokens it scores, or `None` for the whole vocabulary
+    /// ([`Options::mtp_rows`]).
+    pub fn mtp_rows(mut self, rows: Option<usize>) -> Options {
+        self.mtp_rows = rows;
+        self
+    }
+
+    /// Where the use of the head's list is counted ([`Options::mtp_rows_watch`]).
+    pub fn mtp_rows_watch(mut self, watch: Option<ShortlistUse>) -> Options {
+        self.mtp_rows_watch = watch;
         self
     }
 
@@ -232,6 +263,12 @@ impl Options {
         self
     }
 
+    /// With the input embedding table left in the files and read by row, or in memory.
+    pub fn embedding_in_files(mut self, in_files: bool) -> Options {
+        self.embedding_in_files = in_files;
+        self
+    }
+
     /// With the n-gram table read as `table` says.
     pub fn table(mut self, table: TableOptions) -> Options {
         self.table = table;
@@ -240,7 +277,12 @@ impl Options {
 }
 
 /// Why [`load_with`] refuses `options`, if it does.
-fn refused(options: &LoadOptions) -> Option<String> {
+fn refused(options: &LoadOptions, qwen4: &Options) -> Option<String> {
+    if qwen4.embedding_in_files && qwen4.draft.is_some() {
+        return Some(String::from(
+            "a draft model reads the embedding table in memory: not with the table left in the files",
+        ));
+    }
     let (name, _) = options.adapters.first()?;
     Some(format!("adapter {name}: adapters are not written for Qwen4"))
 }
@@ -257,7 +299,8 @@ pub fn estimate(files: &CheckpointFiles, options: &LoadOptions) -> std::result::
 /// What [`load_with`] of the checkpoint `files` with the same options holds, from the headers
 /// of its files ([`crate::estimate`]):
 ///
-/// - the text model in memory;
+/// - the text model in memory; with [`Options::embedding_in_files`] its input embedding table
+///   in the files ([`PartKind::RowTable`]), of which nothing is kept;
 /// - the n-gram tables in the files ([`PartKind::RowTable`]), of which the rows of their row
 ///   caches are kept: [`TableOptions::cache_rows`] rows a table, each with 12 bytes beside it;
 /// - the vision tower in memory, or unread with [`Options::text_only`] or without a vision
@@ -273,7 +316,8 @@ pub fn estimate(files: &CheckpointFiles, options: &LoadOptions) -> std::result::
 ///   ([`PartKind::DraftModel`]): [`Options::draft_bits`], which packs its matrices as they are
 ///   read, makes it less.
 ///
-/// Refused: what the loader refuses of the options, a checkpoint in neither layout of names,
+/// Refused: what the loader refuses of the options (adapters; a draft model with the embedding
+/// table in the files), a checkpoint in neither layout of names,
 /// tables that are not the configuration's, and with the experts in files a stack that is not
 /// packed with biases.
 pub fn estimate_with(
@@ -281,7 +325,7 @@ pub fn estimate_with(
     options: &LoadOptions,
     qwen4: &Options,
 ) -> std::result::Result<LoadEstimate, CheckError> {
-    if let Some(reason) = refused(options) {
+    if let Some(reason) = refused(options, qwen4) {
         return Err(CheckError::refused(reason));
     }
     let layout = Layout::of_names(|name| files.has(name)).map_err(|e| CheckError::refused(e.message()))?;
@@ -353,9 +397,13 @@ pub fn estimate_with(
         }
     }
 
+    // the input embedding table, when it is left in the files: none of its rows is kept
+    let embedding = format!("{model}.embed_tokens");
+    let embedding_in_files = |name: &str| qwen4.embedding_in_files && is_under(name, &embedding);
+
     let under = |name: &str, paths: &[String]| paths.iter().any(|path| is_under(name, path));
     let place = |name: &str| {
-        if under(name, &tables) {
+        if under(name, &tables) || embedding_in_files(name) {
             (PartKind::RowTable, Held::Files { kept: 0 })
         } else if under(name, &stacks) {
             (PartKind::Experts, Held::Files { kept: 0 })
@@ -369,11 +417,15 @@ pub fn estimate_with(
             (PartKind::Model, Held::Memory)
         }
     };
-    files.check_packed(|name| place(name).1 == Held::Memory)?;
-    files.check_embedding(&format!("{model}.embed_tokens"), config.vocab_size, config.hidden_size)?;
+    files.check_packed(|name| place(name).1 == Held::Memory || embedding_in_files(name))?;
+    files.check_embedding(&embedding, config.vocab_size, config.hidden_size)?;
     files.check_layers(&layers, config.layers as usize)?;
     let mut estimate = files.sorted(place);
-    estimate.keep(PartKind::RowTable, cached);
+    // of the part in the files the row caches of the n-gram tables are kept, all of a table
+    // shorter than its cache; none of the embedding's rows, which are in the same part
+    let table_bytes: u64 =
+        files.arrays.iter().filter(|array| under(&array.name, &tables)).map(|array| array.bytes).sum();
+    estimate.keep(PartKind::RowTable, cached.min(table_bytes));
     if let Some(experts) = &qwen4.experts {
         let bytes = estimate.part(PartKind::Experts, Held::Files { kept: 0 }).map_or(0, |part| part.bytes);
         let limit = match (experts.limit, config.experts_memory) {
@@ -402,7 +454,7 @@ pub fn load(checkpoint: Checkpoint, options: &LoadOptions) -> Result<Loaded> {
 /// [`load`] with Qwen4's own options: register it in a [`Registry`](crate::Registry) under
 /// [`MODEL_TYPES`] in place of [`load`] to serve the model with them.
 pub fn load_with(checkpoint: Checkpoint, options: &LoadOptions, qwen4: &Options) -> Result<Loaded> {
-    if let Some(reason) = refused(options) {
+    if let Some(reason) = refused(options, qwen4) {
         return Err(Error::new(reason));
     }
     let Checkpoint { path, config, params, .. } = checkpoint;
@@ -435,12 +487,16 @@ pub fn load_with(checkpoint: Checkpoint, options: &LoadOptions, qwen4: &Options)
     };
     let mut config = Config::from_json(&config)?;
     config.experts_slots = qwen4.experts_slots;
+    config.embedding_in_files = qwen4.embedding_in_files;
     if let Some(reading) = qwen4.experts_reading {
         config.experts_reading = reading;
     }
     let mut model = Model::load_mapped(&config, &params, &stored, qwen4.mtp, &qwen4.table, qwen4.experts.as_ref())?;
     params.finish()?;
     model.eval()?;
+    if let (Some(most), true) = (qwen4.mtp_rows, model.mtp.is_some()) {
+        model.shortlist_proposals(Some(most), qwen4.mtp_rows_watch.clone());
+    }
     if let Some(dir) = &qwen4.draft {
         let config = &model.config;
         let (layers, hidden, vocabulary) = (config.layers, config.hidden_size, config.vocab_size);
