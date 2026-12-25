@@ -1923,8 +1923,8 @@ struct Engine {
     /// for them and the batcher is idle (see `Engine::keep_beyond_room`): the next writes done
     /// let the batcher send more
     held_back: Vec<BlockName>,
-    /// The snapshots kept back so, apart from the others meanwhile
-    kept_states: HashMap<BlockName, Vec<Array>>,
+    /// The snapshots kept back so, apart from the others meanwhile, with their bytes
+    kept_states: HashMap<BlockName, (usize, Vec<Array>)>,
     /// Wakes the batcher when the tier's thread is done with a batch
     inbox: Weak<Inbox>,
     /// Waiting requests whose prefix is being read from the disk
@@ -6441,7 +6441,7 @@ impl Engine {
 
     /// Bytes of the snapshots kept back for the disk tier.
     fn kept_state_bytes(&self) -> usize {
-        self.kept_states.values().map(|state| bytes_of(state)).sum()
+        self.kept_states.values().map(|&(bytes, _)| bytes).sum()
     }
 
     /// Lets go of what is kept back for the disk tier: the blocks cached again in their places,
@@ -6452,7 +6452,7 @@ impl Engine {
         for name in std::mem::take(&mut self.held_back) {
             self.cache.put_back(&name);
         }
-        for (name, state) in std::mem::take(&mut self.kept_states) {
+        for (name, (_, state)) in std::mem::take(&mut self.kept_states) {
             match self.cache.contains(&name) {
                 true => drop(self.snapshots.insert(name, state)),
                 false => self.stats.unspilled += 1,
@@ -6478,6 +6478,9 @@ impl Engine {
         states: &mut Vec<(BlockName, Vec<Array>)>,
         limit_from: usize,
     ) {
+        if blocks.is_empty() && states.is_empty() {
+            return;
+        }
         let (Some(mut room), Some(disk)) = (self.sendable(), self.disk.clone()) else { return };
         let per_block = self.cache.bytes_per_block();
         // what may be kept back besides what is already
@@ -6523,7 +6526,7 @@ impl Engine {
             let back = i > limit_from && bytes <= spare && self.cache.contains(name);
             if back {
                 spare -= bytes;
-                self.kept_states.insert(*name, std::mem::take(state));
+                self.kept_states.insert(*name, (bytes, std::mem::take(state)));
             }
             !back
         });
