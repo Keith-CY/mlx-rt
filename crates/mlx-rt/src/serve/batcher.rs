@@ -6372,7 +6372,7 @@ impl Engine {
     /// tier go back where they were, cached, over the limit, until the writes on their way are
     /// done: the same choice of what is written now, the heads of prefixes first, and nothing
     /// dropped. Not without a tier, nor when its write budget would not write them however long
-    /// they waited. Whether anything went back.
+    /// they waited, nor what is larger than the limit. Whether anything went back.
     fn keep_beyond_room(
         &mut self,
         blocks: &mut Vec<(u32, BlockName)>,
@@ -6388,7 +6388,8 @@ impl Engine {
                 continue;
             }
             match per_block > room {
-                true => back[i] = true,
+                // what could never be sent goes as before
+                true => back[i] = per_block <= self.spill_limit,
                 false => room -= per_block,
             }
         }
@@ -6399,7 +6400,7 @@ impl Engine {
             }
             let bytes = bytes_of(state);
             match bytes > room {
-                true => back_states[i] = i >= limit_from,
+                true => back_states[i] = i >= limit_from && bytes <= self.spill_limit,
                 false => room -= bytes,
             }
         }
