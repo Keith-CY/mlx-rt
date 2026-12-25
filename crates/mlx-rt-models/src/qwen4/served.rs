@@ -5,6 +5,7 @@ use std::hash::{Hash, Hasher};
 use mlx_rt::serve::{Ask, Batch, BatchModel, CacheView, DraftRow, LayerCache, Pick};
 use mlx_rt::{memory, Array, Cx, Parameters, Result};
 
+use super::config::Config;
 use super::dflash::Drafted;
 use super::model::Model;
 
@@ -27,8 +28,10 @@ impl Served {
         let mut first = DefaultHasher::new();
         let mut second = DefaultHasher::new();
         second.write_u8(1);
+        // where the embedding table is held is no part of what the model computes
+        let config = Config { embedding_in_files: false, ..model.config.clone() };
         for hasher in [&mut first, &mut second] {
-            format!("{:?}", model.config).hash(hasher);
+            format!("{config:?}").hash(hasher);
             weights.hash(hasher);
         }
         // the embedding's arrays are the first of the model's
