@@ -24,7 +24,7 @@ use super::adapt::{choose, Candidate, Costs, Record};
 use super::budget::{bounded, Account, Grant, Level, MemoryBudget, Reclaim};
 use super::cache::{Batch, BatchSequence, CacheView, LayerCache, PagedCache, Placement};
 use super::disk::{Bytes, DiskTier, Lease, Lent, LentWatch, Part, Reply, Restored, Tensor};
-use super::name::{siphash128, BlockName, NameKeys};
+use super::name::{build_fingerprint, siphash128, BlockName, NameKeys};
 use super::sample::{one, sample, Row, Sampling};
 use super::speculate::{Ask, Speculation};
 
@@ -40,7 +40,9 @@ pub trait BatchModel: 'static {
     fn layers(&self) -> Vec<LayerCache>;
 
     /// Names the weights and the layout of the cache: blocks of one model are never taken for
-    /// blocks of another. Hashed into the name of every block.
+    /// blocks of another. Hashed into the name of every block, with the version of this library
+    /// and the commits of MLX and mlx-c it is built from: blocks that another build wrote to the
+    /// disk tier are not found, and their prefixes are read anew.
     fn fingerprint(&self) -> [u8; 16];
 
     /// Logits for [`Batch::sample_rows`], `[rows, vocabulary]`: one row per sequence that picks a
@@ -666,6 +668,17 @@ pub struct BatcherOptions {
     /// What the cache holds beyond that is buffers of shapes no longer run, such as the state of
     /// a batch before a sequence finished. Off by default: the cache limit is the program's.
     pub fit_mlx_cache: bool,
+    /// MLX's cache of free buffers bounded at this many bytes while a step reads prompts, to
+    /// save memory: the limit ([`memory::set_cache_limit`]) is set to it before a step that reads
+    /// prompt tokens, unless it is lower already, and put back when the step has run. A prompt
+    /// read layer by layer frees buffers of many shapes, which MLX otherwise keeps beside the
+    /// ones in use until the step's end: on Qwen4-35B-A3B, a prompt of 20,000 tokens read in
+    /// pieces of 1,024 peaks 0.7 GB lower with 64 MiB, read within 1 % as fast (docs/bench.md);
+    /// a lower bound has more of a layer's buffers made anew. The steps that only decode run
+    /// under the limit they had, and are as fast as without. The values computed are the same.
+    /// `Some(0)` keeps nothing during those steps. `None` (the default): the limit of the other
+    /// steps.
+    pub prompt_mlx_cache: Option<usize>,
     /// With a budget: a step that reads prompts reads no more tokens than the memory left under
     /// the budget's limit holds, at the bytes per token of the largest prompt step measured so
     /// far ([`BatchStats::prompt_token_bytes`]); at least 16. On by default; while the budget has
@@ -784,6 +797,7 @@ impl Default for BatcherOptions {
             key_quantization: None,
             snapshot_limit: None,
             fit_mlx_cache: false,
+            prompt_mlx_cache: None,
             fit_steps: true,
             step_reserve: None,
             speculation: None,
@@ -1804,6 +1818,8 @@ struct Engine {
     ahead: Option<Ahead>,
     budget: Option<MemoryBudget>,
     fit_mlx_cache: bool,
+    /// [`BatcherOptions::prompt_mlx_cache`]
+    prompt_mlx_cache: Option<usize>,
     fit_steps: bool,
     /// [`BatcherOptions::step_reserve`], with a budget
     step_reserve: Option<usize>,
@@ -2525,8 +2541,9 @@ impl Engine {
         let key_quantization = options.key_quantization.or(options.kv_quantization);
         let cache = PagedCache::new(layers, options.block_size, options.blocks, slots)?
             .with_quantizations(key_quantization, options.kv_quantization)?;
-        // blocks packed in another way are other blocks
-        let mut fingerprint = model.fingerprint();
+        // blocks another version of this library or of MLX computed are other blocks, and so are
+        // blocks packed in another way
+        let mut fingerprint = build_fingerprint(model.fingerprint());
         if let Some(Quantization::Affine { group_size, bits }) = options.kv_quantization {
             fingerprint[0] ^= bits as u8;
             fingerprint[1] ^= group_size as u8;
@@ -2596,6 +2613,7 @@ impl Engine {
             ahead: None,
             budget: options.budget.clone(),
             fit_mlx_cache: options.fit_mlx_cache,
+            prompt_mlx_cache: options.prompt_mlx_cache,
             fit_steps: options.fit_steps,
             step_reserve: options.step_reserve.filter(|_| options.budget.is_some()),
             reserved: 0,
@@ -2726,6 +2744,20 @@ impl Engine {
         Ok(())
     }
 
+    /// With [`BatcherOptions::prompt_mlx_cache`], before a step that reads prompts: MLX's cache
+    /// limit set to the option's bytes, where it is not lower already. Gives the limit to put
+    /// back after the step, if it changed.
+    fn bound_prompt_cache(&mut self) -> Result<Option<usize>> {
+        let reads = matches!(self.step_kind, Some(StepKind::Prompt | StepKind::Lone));
+        let Some(bound) = self.prompt_mlx_cache.filter(|_| reads) else { return Ok(None) };
+        let before = memory::set_cache_limit(bound)?;
+        if before <= bound {
+            memory::set_cache_limit(before)?;
+            return Ok(None);
+        }
+        Ok(Some(before))
+    }
+
     fn step_inner<M: BatchModel>(&mut self, model: &M, cx: &mut Cx<'_>, inbox: &Inbox) -> Result<Step<()>> {
         let handles = self.intake(inbox);
         self.drop_cancelled();
@@ -2846,7 +2878,11 @@ impl Engine {
             (_, false, _) => StepKind::Prompt,
             (_, true, _) => StepKind::Lone,
         })?;
+        let bounded = self.bound_prompt_cache()?;
         let outcome = self.run(model, cx, &pieces);
+        if let Some(limit) = bounded {
+            memory::set_cache_limit(limit)?;
+        }
         match outcome {
             Ok((tokens, kept)) => self.finish_step(&pieces, &tokens, kept)?,
             Err(error) if error.is_cancelled() => return Err(error),

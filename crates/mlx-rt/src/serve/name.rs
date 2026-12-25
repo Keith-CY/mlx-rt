@@ -87,6 +87,29 @@ fn name(parent: Option<BlockName>, tokens: &[u32], keys: &NameKeys<'_>) -> Block
     BlockName(siphash128(KEY, &bytes))
 }
 
+/// The key of [`build_fingerprint`]: another than the names' and the contents'.
+const BUILD_KEY: [u64; 2] = [0x6d6c_782d_7274_2d62, 0x7569_6c64_2d6b_6579];
+
+/// A model's fingerprint as the blocks of this build are named and written with it: the
+/// fingerprint with the version of this library and the commits of MLX and mlx-c it is built from
+/// hashed in. What a block holds depends on the code that computed it as well as on the weights,
+/// so a block another version wrote to the disk tier has another name and is never found: its
+/// prefix is read anew.
+pub(crate) fn build_fingerprint(fingerprint: [u8; 16]) -> [u8; 16] {
+    let (mlx, mlx_c) = mlx_rt_sys::pinned_commits();
+    fingerprint_of_build(fingerprint, env!("CARGO_PKG_VERSION"), mlx, mlx_c)
+}
+
+fn fingerprint_of_build(fingerprint: [u8; 16], version: &str, mlx: &str, mlx_c: &str) -> [u8; 16] {
+    let mut bytes = fingerprint.to_vec();
+    // each with its length before it, so that no two builds give the same bytes
+    for part in [version, mlx, mlx_c] {
+        bytes.extend_from_slice(&(part.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(part.as_bytes());
+    }
+    siphash128(BUILD_KEY, &bytes)
+}
+
 /// The key of [`content_hash`]: another than the names', so that no content is a block's name.
 const CONTENT_KEY: [u64; 2] = [0x6d6c_782d_7274_2d6d, 0x6564_6961_2d68_6173];
 
@@ -161,6 +184,36 @@ mod tests {
     fn reference_key() -> [u64; 2] {
         let bytes: Vec<u8> = (0..16).collect();
         [u64::from_le_bytes(bytes[..8].try_into().unwrap()), u64::from_le_bytes(bytes[8..].try_into().unwrap())]
+    }
+
+    #[test]
+    fn another_version_or_another_core_is_another_fingerprint() {
+        let print = [7u8; 16];
+        let of = |version: &str, mlx: &str, mlx_c: &str| fingerprint_of_build(print, version, mlx, mlx_c);
+        let this = of("0.3.3", "aaaa", "bbbb");
+        assert_eq!(this, of("0.3.3", "aaaa", "bbbb"));
+        assert_ne!(this, print);
+        assert_ne!(this, of("0.3.2", "aaaa", "bbbb"), "another version of the library");
+        assert_ne!(this, of("0.3.3", "aaab", "bbbb"), "another commit of MLX");
+        assert_ne!(this, of("0.3.3", "aaaa", "bbbc"), "another commit of mlx-c");
+        assert_ne!(this, of("0.3.3a", "aaa", "bbbb"), "the parts do not run together");
+        assert_ne!(this, fingerprint_of_build([8; 16], "0.3.3", "aaaa", "bbbb"), "another model");
+        // this build's: the same every time, and not the model's own
+        assert_eq!(build_fingerprint(print), build_fingerprint(print));
+        assert_ne!(build_fingerprint(print), print);
+        let (mlx, mlx_c) = mlx_rt_sys::pinned_commits();
+        assert_eq!(build_fingerprint(print), of(env!("CARGO_PKG_VERSION"), mlx, mlx_c));
+    }
+
+    /// A block's name under the fingerprint of one build is not its name under another's.
+    #[test]
+    fn a_block_has_another_name_in_another_build() {
+        let name_in = |version: &str| {
+            let fingerprint = fingerprint_of_build([1; 16], version, "aaaa", "bbbb");
+            name(None, &[1, 2, 3], &NameKeys { fingerprint, salt: None, media: &[], adapter: None })
+        };
+        assert_eq!(name_in("0.3.3"), name_in("0.3.3"));
+        assert_ne!(name_in("0.3.2"), name_in("0.3.3"));
     }
 
     #[test]

@@ -1564,8 +1564,10 @@ arguments, and writing files to memory and as `.npz`.
     with `take` and written back with `put_along_axis`. Sliding-window layers drop blocks older than
     the window from the sequence's table (the block is freed if no other sequence holds it).
   - **Prefix cache.** A full block is named by a 128-bit hash of its parent's name, its tokens and
-    extra keys: a fingerprint of the model's weights and cache layout, a salt the caller may give
-    per request (so that clients who must not share caches do not), and the hashes of images or
+    extra keys: a fingerprint of the model's weights and cache layout, hashed with the version
+    of this library and the commits of MLX and mlx-c it is built from (what a block holds depends
+    on the code that computed it: the files of the disk tier that another build wrote are never
+    found, and go as the directory's limit takes them), a salt the caller may give per request (so that clients who must not share caches do not), and the hashes of images or
     audio whose placeholder tokens the block contains. Shared blocks are counted; only full blocks
     are shared, and a sequence's last, partial block is its own, so a block is never written while
     shared and no copy-on-write is needed. A block whose count drops to zero keeps its name and
@@ -1607,7 +1609,10 @@ arguments, and writing files to memory and as `.npz`.
     `fit_mlx_cache` bounds it by what the batcher's steps take, measured by MLX's peak, per kind
     of step (decoding only, reading prompts, a prompt read alone): before each step the limit is
     the most a step of its kind or a smaller one has taken, so that between the steps that read
-    prompts the cache keeps what decoding takes, not what the largest lone step took. A step
+    prompts the cache keeps what decoding takes, not what the largest lone step took.
+    `prompt_mlx_cache` bounds it lower for the steps that read prompts alone, to save memory at
+    a long prompt's peak: the limit is set before such a step and put back after it, so that
+    decoding keeps its buffers (docs/bench.md, "MLX's cache bounded while a prompt is read"). A step
     that keeps snapshots of the state lets go first of what keeping them lets go of after it:
     the snapshot of generated tokens that each one replaces, and what the snapshot and prefix
     cache limits give back with the new ones counted. In a decoding step built on the tokens of
@@ -2105,16 +2110,16 @@ arguments, and writing files to memory and as `.npz`.
     scores are within three steps of bfloat16; by milestone 4's rule of one step, 4 bits fail
     by one prompt against either reference. In 8 bits the one difference is the bfloat16 tie
     of the gate, as without packing.
-  - **Perplexity: mlx-rt's packed cache loses what mlx-lm's loses.** WikiText-2's test text,
+  - **Perplexity: MLX RT's packed cache loses what mlx-lm's loses.** WikiText-2's test text,
     its first 131,072 tokens in windows of 2,048, 8,192 and 32,768 tokens, each read from an
     empty cache in pieces of 512 through the engine's own cache with every position scored, so
     that every read of attention is of the keys and values as the cache stores them, in both
     engines ([bench.md](bench.md#keys-and-values-in-4-and-8-bits-quality)). Perplexity; its
     change against the plain cache of the same engine, in perplexity and in the mean loss in
-    nats a token (standard error over windows); and mlx-rt's change of the mean loss less
+    nats a token (standard error over windows); and MLX RT's change of the mean loss less
     mlx-lm's, token by token (standard error over tokens):
 
-    | Window | Tokens scored | Setting | mlx-rt | change | mlx-lm | change | mlx-rt's change less mlx-lm's, nats a token |
+    | Window | Tokens scored | Setting | MLX RT | change | mlx-lm | change | MLX RT's change less mlx-lm's, nats a token |
     |---:|---:|---|---:|---:|---:|---:|---:|
     | 2,048 | 131,008 | bfloat16 | 8.7908 | – | 8.7908 | – | – |
     | | | 8 bits | 8.8011 | +0.12 %; +0.0012 ± 0.0004 | 8.8009 | +0.12 %; +0.0012 ± 0.0004 | +0.000019 ± 0.000014 |
@@ -2132,7 +2137,7 @@ arguments, and writing files to memory and as `.npz`.
     | | | keys 8, values 4 | 7.8964 | -0.08 %; -0.0008 ± 0.0013 | – | – | – |
 
     With the plain cache the engines give every token the same loss within 1e-6 nats. In 4
-    bits mlx-rt's mean loss rises by 0.000009, 0.000007 and 0.000001 nats a token more than
+    bits MLX RT's mean loss rises by 0.000009, 0.000007 and 0.000001 nats a token more than
     mlx-lm's, each within one standard error: the same, the difference under 0.2 % of the rise
     that 4 bits cause. 4 bits change the most likely next token at 4.0 to 4.3 % of the
     positions (a mean KL divergence of 0.020 to 0.029 nats from the plain cache's
