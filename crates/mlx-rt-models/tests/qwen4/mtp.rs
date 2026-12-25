@@ -132,6 +132,43 @@ fn the_heads_proposals_change_no_token() {
 }
 
 #[test]
+fn the_head_proposes_from_an_embedding_table_left_in_the_files() {
+    let dir = common::write_with("mtp-embedding-files", Dtype::Float32, Names::Vlm { separate: true }, true);
+    // the token a step picks is on the GPU when the head is built: its row is read from the files
+    for step in [512, 16] {
+        let worker = Worker::spawn("mtp").unwrap();
+        let path = dir.clone();
+        let model = worker
+            .own(move || {
+                let model = common::load_head_with(&path, |config| config.embedding_in_files = true)?;
+                assert!(model.input().in_memory().is_none());
+                Served::new(model, weights_fingerprint(&path)?)
+            })
+            .unwrap();
+        let options = BatcherOptions {
+            block_size: common::BLOCK,
+            step: ChunkSize::Fixed(step),
+            speculation: Some(Speculation { adaptive: false, ..Speculation::new(ModelProposer::new()) }),
+            ..BatcherOptions::default()
+        };
+        let handle = Batcher::spawn(&worker, model, options).unwrap();
+        let requests = requests();
+        let expected = expected(&worker, &dir, &requests);
+        for ((tokens, count), expected) in requests.iter().zip(&expected) {
+            let mut request = Request::new(tokens.clone(), *count as u32);
+            request.speculate = 2;
+            let got: Vec<u32> = handle.submit(request).unwrap().map(|t| t.unwrap()).collect();
+            assert_eq!(&got, expected, "a prompt of {} tokens, steps of {step}", tokens.len());
+        }
+        let stats = settled(&handle);
+        assert!(stats.verified > 40, "{stats:?}");
+        drop(handle);
+        drop(worker);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn accepted_proposals_leave_the_heads_cache_right() {
     // another proposer that knows the answers gives three tokens a step, all accepted: the head
     // then writes its entries behind spans of four tokens, and its own proposals, read where the

@@ -862,6 +862,37 @@ fn an_adapter_that_does_not_fit_the_model_or_has_its_name_stops_the_start() {
     assert!(said.contains("which is the model's name"), "{said}");
 }
 
+/// `--keep-alive-ms`: the model reads a token at that pace while the server has no request, and
+/// the answers, their usage and what the prefix cache finds are those of a server without.
+#[test]
+fn a_server_kept_warm_answers_as_one_that_is_not() {
+    let prompt: String = (0..90).map(|i| char::from(b'a' + (i * 3 % 7) as u8)).collect();
+    let asks = [
+        json!({"prompt": prompt, "max_tokens": 24, "temperature": 0, "ignore_eos": true}),
+        json!({"prompt": "hello", "max_tokens": 24, "temperature": 0.9, "seed": 5, "top_p": 0.9, "ignore_eos": true}),
+    ];
+    let answers = |extra: &[&str]| {
+        let server = start(extra);
+        let mut got = Vec::new();
+        // each twice: the second time its prefix is found in the cache
+        for ask in asks.iter().chain(&asks) {
+            let (status, answer) = post(&server, "/v1/completions", ask.clone());
+            assert_eq!(status, 200, "{extra:?}: {answer}");
+            got.push((answer["choices"][0]["text"].clone(), answer["usage"].clone()));
+            std::thread::sleep(Duration::from_millis(60));
+        }
+        let stats = stats_when(&server, |stats| stats["running"] == 0);
+        (got, stats)
+    };
+    let (plain, stats) = answers(&[]);
+    assert_eq!(stats["idle_runs"], 0, "{stats}");
+    let (warm, stats) = answers(&["--keep-alive-ms", "10"]);
+    assert_eq!(warm, plain);
+    assert!(stats["idle_runs"].as_u64() > Some(0), "{stats}");
+    let (_, stats) = answers(&["--keep-alive-ms", "off"]);
+    assert_eq!(stats["idle_runs"], 0, "{stats}");
+}
+
 /// `--experts-limit` bounds the experts left in files, so it needs their directory; and a model
 /// that has no experts is served as without the directory, which is not made.
 #[test]
