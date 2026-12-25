@@ -27,10 +27,10 @@ http = ["dep:tiny_http"]
 [dependencies]
 # without its default features: the engine picks MLX's CPU backend, Core ML and the embedded
 # shader library
-mlx-rt = { path = "../mlx-rt", version = "0.3.2", default-features = false }
+mlx-rt = { path = "../mlx-rt", version = "0.3.3", default-features = false }
 # the tokenizer, the chat template, requests to prompts, tokens to text, answers held to a format
-mlx-rt-chat = { path = "../mlx-rt-chat", version = "0.3.2", features = ["batcher"] }
+mlx-rt-chat = { path = "../mlx-rt-chat", version = "0.3.3", features = ["batcher"] }
 # how a model with a vision tower reads images, and adapters by name; no architecture
-mlx-rt-models = { path = "../mlx-rt-models", version = "0.3.2", default-features = false }
+mlx-rt-models = { path = "../mlx-rt-models", version = "0.3.3", default-features = false }
 serde_json = "1"
 tiny_http = { version = "0.12", optional = true }
