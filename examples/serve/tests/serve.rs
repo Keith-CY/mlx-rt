@@ -923,7 +923,7 @@ fn a_server_kept_warm_answers_as_one_that_is_not() {
 /// of, and they start again after the next request.
 #[test]
 fn the_reads_while_idle_stop_after_their_window() {
-    let server = start(&["--keep-alive-ms", "10", "--keep-alive-for-s", "0.3"]);
+    let server = start(&["--keep-alive-ms", "10", "--keep-alive-for-s", "1"]);
     // runs, and a cache of their own while they go on
     let stats =
         stats_when(&server, |stats| stats["idle_runs"].as_u64() > Some(0) && stats["idle_bytes"].as_u64() > Some(0));
@@ -945,14 +945,14 @@ fn the_reads_while_idle_stop_after_their_window() {
         last["idle_runs"].as_u64().unwrap()
     };
     let first = quiet(&server);
-    assert!(first <= 30, "{first} runs in a window of 30 periods");
+    assert!(first <= 100, "{first} runs in a window of 100 periods");
     let ask = json!({"prompt": "hello", "max_tokens": 4, "temperature": 0});
     let (status, answer) = post(&server, "/v1/completions", ask);
     assert_eq!(status, 200, "{answer}");
     let stats = stats_when(&server, |stats| stats["idle_runs"].as_u64() > Some(first));
     assert_eq!(stats["idle_bytes"], bytes, "{stats}");
     let second = quiet(&server);
-    assert!(second - first <= 30, "{} runs in the second window", second - first);
+    assert!(second - first <= 100, "{} runs in the second window", second - first);
 }
 
 /// `--experts-limit` bounds the experts left in files, so it needs their directory; and a model

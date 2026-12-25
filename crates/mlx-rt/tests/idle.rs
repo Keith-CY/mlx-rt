@@ -228,9 +228,10 @@ fn a_batcher_reads_a_token_every_second_for_a_minute_by_default() {
 #[test]
 fn the_idle_work_stops_when_its_window_is_over_and_starts_again_after_a_request() {
     let every = Duration::from_millis(10);
-    let window = Duration::from_millis(150);
+    let window = Duration::from_millis(500);
     let (_worker, handle, _passes) = start(Some(Idle { window: Some(window), ..Idle::tokens(every, IDLE.to_vec()) }));
-    // the runs stop: none for 200 ms
+    // the runs stop: none for 200 ms (after the first, which can be slow: it may be the first thing the
+    // process computes)
     let stopped = |handle: &BatchHandle| {
         let start = Instant::now();
         let mut last = handle.stats();
@@ -245,9 +246,10 @@ fn the_idle_work_stops_when_its_window_is_over_and_starts_again_after_a_request(
         assert!(since.elapsed() >= Duration::from_millis(200), "the idle work goes on: {last:?}");
         last
     };
+    until(&handle, |stats| stats.idle_runs > 0);
     let first = stopped(&handle);
     // at most one run per `every` within the window, and its cache let go of
-    assert!((1..=15).contains(&first.idle_runs), "{} runs in a window of 15 periods", first.idle_runs);
+    assert!((1..=50).contains(&first.idle_runs), "{} runs in a window of 50 periods", first.idle_runs);
     assert_eq!(first.idle_bytes, 0);
     // a request: the window starts again when it is answered
     let tokens = prompt(13, 3);
@@ -257,7 +259,7 @@ fn the_idle_work_stops_when_its_window_is_over_and_starts_again_after_a_request(
     assert!(again.idle_runs > first.idle_runs);
     let second = stopped(&handle);
     assert!(
-        second.idle_runs - first.idle_runs <= 15,
+        second.idle_runs - first.idle_runs <= 50,
         "{} runs in the second window",
         second.idle_runs - first.idle_runs
     );
@@ -266,8 +268,8 @@ fn the_idle_work_stops_when_its_window_is_over_and_starts_again_after_a_request(
 
 #[test]
 fn the_idle_cache_is_kept_until_the_window_is_over() {
-    let idle =
-        Idle { window: Some(Duration::from_millis(300)), ..Idle::tokens(Duration::from_millis(5), IDLE.to_vec()) };
+    // a window long enough for two runs when the first is slow (the first thing the process computes)
+    let idle = Idle { window: Some(Duration::from_secs(1)), ..Idle::tokens(Duration::from_millis(5), IDLE.to_vec()) };
     let (_worker, handle, _passes) = start(Some(idle));
     // one block of 8 positions of one attention layer: keys and values of 32 floats
     const BYTES: usize = 8 * 2 * 32 * 4;
