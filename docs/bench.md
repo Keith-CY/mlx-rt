@@ -5995,7 +5995,7 @@ cache limit to its bytes before a step that reads prompt tokens, where the limit
 already, and puts the limit back when the step has run: the steps that only decode run under
 the limit they had. Off by default.
 
-Measured with `examples/serve` at PROMPT_MLX_CACHE_COMMIT on an Apple M3 Ultra 256 GB: one cold
+Measured with `examples/serve` on an Apple M3 Ultra 256 GB: one cold
 request to a server started for it, a prompt of 20,000 token ids (synthetic prose, Chinese and
 code) to `/v1/completions`, 256 tokens out at temperature 0, `--memory-budget 21.3` (what a 32 GB
 machine recommends), prompts read in pieces of 1,024 tokens (`--step-tokens 1024
@@ -6026,9 +6026,7 @@ left to MLX's own limit: what bounds it there is that the step gives it back at 
 
 The answers are the same: the 256 pieces of the streamed answer, one a token, are identical in
 all 18 runs above, and in 2 runs each with and without `--prompt-mlx-cache 0.0625` on a second
-prompt of 20,000 tokens. QWEN35_ANSWERS
-
-DEFAULT_PIECES
+prompt of 20,000 tokens.
 
 ## Open questions
 
