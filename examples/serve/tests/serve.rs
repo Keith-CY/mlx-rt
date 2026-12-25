@@ -841,6 +841,31 @@ fn weights_estimated_over_the_budget_are_not_loaded_when_asked() {
     assert_eq!(status, 200, "{reply}");
 }
 
+/// `--fit-prompt-tokens` and `--fit-memory` go together, and the piece of a prompt is chosen for
+/// the memory only for an architecture whose steps were measured (Qwen4): the small Qwen3.5
+/// model stops the start, said, rather than being served with pieces chosen from no figures.
+#[test]
+fn a_piece_fitted_to_the_memory_needs_both_flags_and_measured_steps() {
+    let run = |extra: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_mlx-rt-serve"));
+        command.args(["--model", MODEL, "--tokenizer", TEXT, "--port", "0"]).args(extra);
+        let output = spawn(command.stdout(Stdio::piped()).stderr(Stdio::piped())).wait_with_output().unwrap();
+        assert!(!output.status.success());
+        String::from_utf8_lossy(&output.stderr).into_owned()
+    };
+    for alone in [&["--fit-prompt-tokens", "1000"][..], &["--fit-memory", "4"]] {
+        let said = run(alone);
+        assert!(said.contains("--fit-prompt-tokens and --fit-memory go together"), "{said}");
+    }
+    let said = run(&["--fit-prompt-tokens", "0", "--fit-memory", "4"]);
+    assert!(said.contains("--fit-prompt-tokens is a number of tokens above 0"), "{said}");
+    let said = run(&["--fit-prompt-tokens", "1000", "--fit-memory", "0"]);
+    assert!(said.contains("--fit-memory is a number of GiB above 0"), "{said}");
+    let said = run(&["--fit-prompt-tokens", "1000", "--fit-memory", "4"]);
+    assert!(said.contains("no steps of qwen3_5 models are measured"), "{said}");
+    assert!(!said.contains(" on http://"), "{said}");
+}
+
 #[test]
 fn an_adapter_that_does_not_fit_the_model_or_has_its_name_stops_the_start() {
     // one directory that is an adapter and one that is not there
