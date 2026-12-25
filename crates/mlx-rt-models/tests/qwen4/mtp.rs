@@ -725,7 +725,10 @@ fn float32_tokens_under_penalties_with_the_real_head_are_those_without() {
             println!("prompt {i} ({} tokens): {same} of {} tokens the same", prompts[i].len(), a.len());
         }
         assert_ne!(plain, free, "{penalty} changes no answer");
-        assert!(stats.accepted * 2 > stats.proposed, "{penalty}: the head's guesses hold less than half the time: {stats:?}");
+        assert!(
+            stats.accepted * 2 > stats.proposed,
+            "{penalty}: the head's guesses hold less than half the time: {stats:?}"
+        );
         assert_eq!(plain, with_head, "{penalty}");
     }
 }
