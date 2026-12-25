@@ -361,7 +361,12 @@ fn encode(name: &BlockName, fingerprint: [u8; 16], tensors: &[Tensor]) -> Result
 
 /// The arrays a header describes, checked against the name and fingerprint expected; the checksum
 /// is checked by the caller as it reads the data.
-fn parse_header(text: &[u8], name: &BlockName, fingerprint: [u8; 16], data_len: usize) -> Result<(Vec<Placed>, String)> {
+fn parse_header(
+    text: &[u8],
+    name: &BlockName,
+    fingerprint: [u8; 16],
+    data_len: usize,
+) -> Result<(Vec<Placed>, String)> {
     let bad = |what: &str| Error::new(format!("block file {}: {what}", name.hex()));
     let header: serde_json::Map<String, serde_json::Value> =
         serde_json::from_slice(text).map_err(|e| bad(&e.to_string()))?;
