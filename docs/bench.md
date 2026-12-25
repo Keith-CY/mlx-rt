@@ -6085,9 +6085,24 @@ of the answer takes 0.18 ms more (2 %), 0.4 ms a step: a step that proposes with
 evaluated up to its token, whose row is then read, before the head is built. The first run with
 the table in the files decoded at 11.3 ms a token.
 
+With the experts in files as well (`--experts-dir`, `--experts-limit 4`, the section above), and
+with MLX's cache bounded while the prompt is read:
+
+| `--prompt-mlx-cache` | table | at rest, GB | peak, GB | prompt, tokens/s | decoding, ms a token |
+|---|---|---:|---:|---:|---:|
+| off | in memory | 4.06 | 8.02 [8.01..8.03] | 1197 [1001..1202] | 16.6 [16.6..26.7] |
+| off | in the files | 3.52 | 7.40 [7.39..7.40] | 1187 [1104..1196] | 16.8 [16.7..17.2] |
+| 0.0625 | in memory | 4.06 | 6.72 [6.72..6.72] | 1089 [789..1103] | 17.9 [16.5..19.5] |
+| 0.0625 | in the files | 3.52 | 6.18 [6.17..6.19] | 901 [863..1096] | 16.8 [16.8..17.3] |
+
+The same 0.54 GB. The rates spread with the state of the system's file cache: in the last pair
+the prompt's median is 17 % lower with the table in the files, two runs of three near 880
+tokens/s and one at 1,096.
+
 The answers are the same: the 256 pieces of the streamed answer are identical with the table in
-memory and in the files in these six runs and in one run each on a second prompt of 20,000
-tokens, and the tests compare the scores bit for bit (`tests/qwen4/batch.rs`).
+memory and in the files in all the runs of each table above and in one run each on a second
+prompt of 20,000 tokens, with the experts in memory and in files, and the tests compare the
+scores bit for bit (`tests/qwen4/batch.rs`).
 
 ## Open questions
 
