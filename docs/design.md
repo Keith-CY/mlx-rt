@@ -1564,8 +1564,10 @@ arguments, and writing files to memory and as `.npz`.
     with `take` and written back with `put_along_axis`. Sliding-window layers drop blocks older than
     the window from the sequence's table (the block is freed if no other sequence holds it).
   - **Prefix cache.** A full block is named by a 128-bit hash of its parent's name, its tokens and
-    extra keys: a fingerprint of the model's weights and cache layout, a salt the caller may give
-    per request (so that clients who must not share caches do not), and the hashes of images or
+    extra keys: a fingerprint of the model's weights and cache layout, hashed with the version
+    of this library and the commits of MLX and mlx-c it is built from (what a block holds depends
+    on the code that computed it: the files of the disk tier that another build wrote are never
+    found, and go as the directory's limit takes them), a salt the caller may give per request (so that clients who must not share caches do not), and the hashes of images or
     audio whose placeholder tokens the block contains. Shared blocks are counted; only full blocks
     are shared, and a sequence's last, partial block is its own, so a block is never written while
     shared and no copy-on-write is needed. A block whose count drops to zero keeps its name and

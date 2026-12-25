@@ -24,7 +24,7 @@ use super::adapt::{choose, Candidate, Costs, Record};
 use super::budget::{bounded, Account, Grant, Level, MemoryBudget, Reclaim};
 use super::cache::{Batch, BatchSequence, CacheView, LayerCache, PagedCache, Placement};
 use super::disk::{Bytes, DiskTier, Lease, Lent, LentWatch, Part, Reply, Restored, Tensor};
-use super::name::{siphash128, BlockName, NameKeys};
+use super::name::{build_fingerprint, siphash128, BlockName, NameKeys};
 use super::sample::{one, sample, Row, Sampling};
 use super::speculate::{Ask, Speculation};
 
@@ -40,7 +40,9 @@ pub trait BatchModel: 'static {
     fn layers(&self) -> Vec<LayerCache>;
 
     /// Names the weights and the layout of the cache: blocks of one model are never taken for
-    /// blocks of another. Hashed into the name of every block.
+    /// blocks of another. Hashed into the name of every block, with the version of this library
+    /// and the commits of MLX and mlx-c it is built from: blocks that another build wrote to the
+    /// disk tier are not found, and their prefixes are read anew.
     fn fingerprint(&self) -> [u8; 16];
 
     /// Logits for [`Batch::sample_rows`], `[rows, vocabulary]`: one row per sequence that picks a
@@ -2523,8 +2525,9 @@ impl Engine {
         let key_quantization = options.key_quantization.or(options.kv_quantization);
         let cache = PagedCache::new(layers, options.block_size, options.blocks, slots)?
             .with_quantizations(key_quantization, options.kv_quantization)?;
-        // blocks packed in another way are other blocks
-        let mut fingerprint = model.fingerprint();
+        // blocks another version of this library or of MLX computed are other blocks, and so are
+        // blocks packed in another way
+        let mut fingerprint = build_fingerprint(model.fingerprint());
         if let Some(Quantization::Affine { group_size, bits }) = options.kv_quantization {
             fingerprint[0] ^= bits as u8;
             fingerprint[1] ^= group_size as u8;
