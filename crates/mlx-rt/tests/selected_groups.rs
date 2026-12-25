@@ -3,6 +3,7 @@
 //! by both kernels in several layouts, under a mask and gathered; with spans that read every
 //! position; with exact ties, groups that are not there, selections that cover everything or
 //! nothing, and groups at the edges of blocks.
+use mlx_rt::metal::device_info;
 use mlx_rt::random::{key, normal};
 use mlx_rt::serve::{
     selected_group_attention, selected_matrices_run, Attend, Batch, BatchSequence, GroupKernel, GroupLayout,
@@ -267,6 +268,28 @@ fn matrices(query_group: i32, simdgroups: i32, partitions: i32) -> GroupRead {
     GroupRead::InPlace(Some(GroupLayout { kernel: GroupKernel::Matrices, query_group, simdgroups, partitions }))
 }
 
+/// The system's version, as `(major, minor)`.
+fn system() -> (i32, i32) {
+    let out = std::process::Command::new("/usr/sbin/sysctl").args(["-n", "kern.osproductversion"]).output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut parts = text.trim().split('.').map(|part| part.parse::<i32>().unwrap_or(0));
+    (parts.next().unwrap_or(0), parts.next().unwrap_or(0))
+}
+
+#[test]
+fn the_kernel_by_matrices_runs_on_an_apple_gpu_from_macos_26_2_on() {
+    // `selected_matrices_run` runs the kernel to answer, so a kernel that stopped compiling would be
+    // left out of the tests here rather than fail them. On an Apple GPU of a system with the matrix
+    // primitive it has to run; a virtual GPU's compiler may not build the primitive.
+    let gpu = device_info().unwrap().name;
+    let (major, minor) = system();
+    let runs = selected_matrices_run();
+    println!("selected groups | {gpu}, macOS {major}.{minor}: the kernel by matrices runs: {runs}");
+    if (major, minor) >= (26, 2) && !gpu.to_lowercase().contains("virtual") {
+        assert!(runs, "the kernel by matrices does not run on {gpu}, macOS {major}.{minor}");
+    }
+}
+
 /// The ways to read a selection that every machine has.
 fn reads() -> Vec<GroupRead> {
     let mut reads = vec![
@@ -283,7 +306,7 @@ fn reads() -> Vec<GroupRead> {
     if selected_matrices_run() {
         reads.extend([matrices(4, 1, 1), matrices(2, 2, 1), matrices(1, 1, 2), matrices(4, 2, 3), matrices(4, 1, 9)]);
     } else {
-        println!("selected groups | the kernel by matrices is not run: the system has no matrix primitive");
+        println!("selected groups | the kernel by matrices is left out: it does not load or run on this machine");
     }
     reads
 }
