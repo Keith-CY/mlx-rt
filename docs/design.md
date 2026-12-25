@@ -1688,15 +1688,15 @@ arguments, and writing files to memory and as `.npz`.
     processor's CRC instructions (a table where there are none), and checked a megabyte at a
     time as the file is read, while the bytes are in the processor's cache: a changed byte, a
     cut file or a file of another length is found as before, at several times the speed of the
-    keyed hash of the version before. A file
-    that fails its checksum or fingerprint, or that an unknown version of the format wrote, is a
-    miss; the files of the version before are read and checked by their own checksum (the first
-    version's files are removed when the directory is opened). A request that
-    comes while its prefix is still on its way to the files does not find it. The directory has
-    a size limit, LRU by last use, a snapshot going with its block, and an index rebuilt from the
-    files at start. Prompts become files on disk, so the tier is off unless a directory is given
-    (`--disk-cache` in `examples/serve`), and a caller who needs the files sealed gives a
-    `BlockCodec` that transforms the bytes on their way out and in; the library chooses no key.
+    keyed hash (SipHash-2-4) of the version before. A file that fails its checksum or
+    fingerprint, or that another version of the format wrote (the version before included), is
+    a miss and is removed (the first version's files are removed when the directory is opened).
+    A request that comes while its prefix is still on its way to the files does not find it.
+    The directory has a size limit, LRU by last use, a snapshot going with its block, and an
+    index rebuilt from the files at start. Prompts become files on disk, so the tier is off
+    unless a directory is given (`--disk-cache` in `examples/serve`), and a caller who needs the
+    files sealed gives a `BlockCodec` that transforms the bytes on their way out and in; the
+    library chooses no key.
 
 - What a model implements:
 
