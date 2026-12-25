@@ -6100,6 +6100,77 @@ The answers are the same: the 256 pieces of the streamed answer are identical wi
 memory and in the files in every pair above, on a second prompt of 20,000 tokens, and with the
 head off on both prompts; the tests compare the scores bit for bit (`tests/qwen4/batch.rs`).
 
+## The peak of a prompt read, predicted
+
+`mlx_rt_models::fit` predicts the peak of the process's memory while a prompt is read alone, by
+part: the weights the process holds (the load estimate's bytes in memory and the row caches of
+tables read by row; not the pages of experts left in files, which are the system's), the KV
+pools, which grow by a quarter at a time from the 256 blocks they start with, the snapshots of
+the state the options keep, the memory a step takes while it runs, MLX's free buffers during
+the step (the `--prompt-mlx-cache` bound, or as much again as the step without one) and 0.35 GB
+for the process. The step's memory is measured, not derived: `qwen4::STEP_NEED`, 65 MB + 0.98 MB
+for each token of the piece + 4.1 bytes for each token of the piece and position before its end,
+fitted on the steps of the single-request example on Qwen4-35B-A3B. `examples/serve
+--fit-prompt-tokens <n> --fit-memory <GiB>` reads prompts in the longest pieces predicted to keep
+a prompt of `n` tokens within the limit, with a margin of 10 % on the step.
+
+Measured against the peaks of `examples/serve`: an Apple M3 Ultra 256 GB, one cold request to a
+server started for it, Qwen4-35B-A3B (`mlx-community/Qwen4-35B-A3B-oQ3e-mtp`) with the head
+proposing and its experts in files (`--experts-limit 4`), `--memory-budget 21.3` (a prefix cache
+of 0.67 GiB, ten snapshots of 66 MB), prompts of 5,000, 10,000 and 20,000 token ids in fixed
+pieces (`--alone-step-tokens` and `--step-tokens`) of 512, 1,024 and 2,048, 256 tokens out; with
+neither memory option, with both (`--prompt-mlx-cache 0.0625 --embedding-in-files on`), and with
+both and `--snapshot-every off`. One run a cell (the peak repeats within 0.01 GB, the sections
+above); the prediction is what the server says at its start, and without the margin the same
+with the step a tenth less.
+
+| options | prompt | piece | measured peak, GB | predicted | error | with the server's margin | error |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| neither | 5,000 | 512 | 6.28 | 6.58 | +4.7 % | 6.69 | +6.5 % |
+| neither | 5,000 | 1,024 | 7.71 | 7.61 | -1.3 % | 7.82 | +1.4 % |
+| neither | 5,000 | 2,048 | 9.20 | 9.67 | +5.1 % | 10.07 | +9.5 % |
+| neither | 10,000 | 512 | 6.23 | 6.65 | +6.8 % | 6.76 | +8.6 % |
+| neither | 10,000 | 1,024 | 7.75 | 7.69 | -0.8 % | 7.91 | +2.1 % |
+| neither | 10,000 | 2,048 | 9.79 | 9.78 | -0.1 % | 10.21 | +4.3 % |
+| neither | 20,000 | 512 | 6.44 | 6.93 | +7.5 % | 7.05 | +9.4 % |
+| neither | 20,000 | 1,024 | 8.03 | 8.02 | -0.1 % | 8.24 | +2.6 % |
+| neither | 20,000 | 2,048 | 10.05 | 10.18 | +1.3 % | 10.64 | +5.8 % |
+| both | 5,000 | 512 | 5.39 | 5.52 | +2.5 % | 5.58 | +3.6 % |
+| both | 5,000 | 1,024 | 5.99 | 6.04 | +0.8 % | 6.15 | +2.7 % |
+| both | 5,000 | 2,048 | 6.86 | 7.07 | +3.1 % | 7.27 | +6.0 % |
+| both | 10,000 | 512 | 5.36 | 5.58 | +4.1 % | 5.64 | +5.2 % |
+| both | 10,000 | 1,024 | 6.07 | 6.10 | +0.5 % | 6.22 | +2.5 % |
+| both | 10,000 | 2,048 | 7.33 | 7.14 | -2.5 % | 7.37 | +0.6 % |
+| both | 20,000 | 512 | 5.67 | 5.84 | +3.1 % | 5.90 | +4.1 % |
+| both | 20,000 | 1,024 | 6.18 | 6.38 | +3.3 % | 6.50 | +5.2 % |
+| both | 20,000 | 2,048 | 7.33 | 7.47 | +1.9 % | 7.70 | +5.1 % |
+| both, `--snapshot-every off` | 5,000 | 512 | 4.77 | 4.92 | +3.2 % | 4.99 | +4.6 % |
+| both, `--snapshot-every off` | 20,000 | 512 | 5.00 | 5.25 | +4.9 % | 5.31 | +6.1 % |
+| both, `--snapshot-every off` | 20,000 | 1,024 | 5.22 | 5.79 | +11.0 % | 5.91 | +13.2 % |
+| both, `--snapshot-every off` | 20,000 | 2,048 | 6.04 | 6.88 | +13.8 % | 7.10 | +17.5 % |
+
+The prediction is 2.5 % under to 13.8 % over the peak (5 of 22 cells under, by 0.1 to 2.5 %);
+with the margin, 0.6 to 17.5 % over, none under. It is furthest over without snapshots inside
+the prompt: a step that keeps snapshots of the state at block boundaries inside its piece takes
+more than one that does not (the batcher measured 1.28 to 1.33 GB for a lone step of 1,024
+tokens with them, 0.84 GB without), and the coefficients were fitted on steps that kept none.
+Pieces of 512 take less than the formula (0.41 to 0.47 GB measured, 0.58 to 0.61 predicted).
+
+The piece the server chose, measured: the same server and prompt of 20,000 tokens, with
+`--fit-prompt-tokens 20000` and pieces of at most 2,048 (`--alone-step-tokens 2048 --step-tokens
+2048`), one run each:
+
+| options | `--fit-memory` | piece chosen | predicted, GB | measured peak, GB | prompt, tok/s | decode, tok/s |
+|---|---:|---:|---:|---:|---:|---:|
+| both | 5.5 GiB (5.91 GB) | 512 | 5.90 | 5.67 | 567 | 53.5 |
+| neither | 7 GiB (7.52 GB) | 704 | 7.50 | 7.47 | 961 | 55.2 |
+
+Both stayed within the limit. The chosen piece bounds every step that reads prompts, not only
+those of a prompt read alone: a request's first piece is of the size of the steps beside others,
+and with only the pieces read alone bounded, the first piece of 2,048 took the first run to 6.05
+GB. The prompt is read at the speed of the piece chosen (the table above and the sections on
+pieces); the server is as fast as without the flags when the longest piece fits.
+
 ## Open questions
 
 - The size of a lone step by machine: the M3 Ultra reads fastest in pieces of 2048 tokens, the M6
