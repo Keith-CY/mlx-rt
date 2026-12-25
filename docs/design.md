@@ -1293,6 +1293,23 @@ What is left first is milestone 9's paged attention kernel. No item that Swift h
 forward; all are training, modules, or process-wide state. Size of 8d: S (the table, kept current
 by 10's upgrade job).
 
+`addmm` is the one of these that MLX 0.33.0 computes wrongly on the GPU, in cases the Python
+reference of that version has wrong too, so `tests/addmm.rs` checks it against the host instead.
+Two changes that MLX has taken after 0.33.0 are carried as patches until the pin has them:
+
+- `patches/mlx/0004-addmm-column-bias-stride.patch`: a matrix times a column read its bias with
+  the stride of the bias's last axis, where the bias changes along the rows. A column that is not
+  contiguous (a transposed row, a column sliced from a wider matrix), and one column for a whole
+  batch of products, gave values off by more than 1; a column as made for one product was right.
+- `patches/mlx/0005-addmm-alpha-beta-and-rows-past-the-end.patch`: a matrix times a matrix left
+  the bias out of the product for alpha 0 and beta 1 (the result was not the bias), read it for
+  alpha 1 and beta 0 (a bias of NaN made the result NaN), and read rows of it past the end of a
+  product with fewer rows than a block.
+
+No model of this library and nothing in its serving code calls `addmm` or reaches these kernels
+with a bias: a model's products are the plain ones, whose results the patches leave as they were
+(the same token ids from Qwen3.5 and Qwen4, and the same step time).
+
 **8e. Rows of a table that stays on disk.**
 
 - Goal. Some models have a table of many gigabytes of which a token uses a few rows (an embedding
