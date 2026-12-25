@@ -2921,7 +2921,7 @@ impl Engine {
         }
         self.install_loaded()?;
         self.give_back()?;
-        if self.kept_back() && self.idle() {
+        if self.kept_back() && self.nothing_to_do() {
             // what is kept beyond the limit goes while nobody waits, as far as the writes on
             // their way left room; woken again as more of them are done
             self.put_back_held();
@@ -6416,7 +6416,7 @@ impl Engine {
     }
 
     /// No sequence running, waiting or being read from the disk.
-    fn idle(&self) -> bool {
+    fn nothing_to_do(&self) -> bool {
         self.running.is_empty() && self.waiting.is_empty() && self.loading.is_empty()
     }
 
@@ -6466,7 +6466,7 @@ impl Engine {
         let per_block = self.cache.bytes_per_block();
         // what may be kept back besides what is already: the blocks, and while anyone waits the
         // snapshots kept back before that no limit took this time
-        let still: Vec<BlockName> = match self.idle() {
+        let still: Vec<BlockName> = match self.nothing_to_do() {
             true => Vec::new(),
             false => waiting.iter().filter(|name| self.snapshots.contains_key(*name)).copied().collect(),
         };
@@ -6475,7 +6475,7 @@ impl Engine {
         self.kept_states.extend(still);
         let mut spare = self.spill_limit.saturating_sub(kept_bytes);
         // a snapshot kept back waits on while anyone does
-        let waits = |name: &BlockName| !self.idle() && waiting.contains(name);
+        let waits = |name: &BlockName| !self.nothing_to_do() && waiting.contains(name);
         let mut keep = |bytes: usize| {
             let kept = bytes <= spare;
             if kept {
