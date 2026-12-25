@@ -8,6 +8,7 @@
 //!       [--sorted-from 8] [--stacked-upto 8] [--no-tiles] [--tiles-from 2] [--step-kernels-upto 8] [--no-step-mixed]
 //!       [--step-fused-upto 8] [--sent-every 1]
 //!       [--table-cache-rows 2097152] [--table-records <file>] [--write-table-records <file>]
+//!       [--embedding-in-files]
 //!       [--read-ahead] [--experts-dir <directory> [--experts-gb <GB> | --experts-memory-gb <GB> | --experts-no-limit] [--experts-slots | --experts-slots-copied]
 //!       [--experts-slots-from <tokens>] [--experts-count] [--experts-read-none | --experts-read-ahead] [--experts-read-taken]
 //!       [--experts-read-threads <n> [--experts-read-unmerged]] [--experts-read-with read|advise|willneed]
@@ -681,6 +682,8 @@ fn main() -> Result<()> {
     if let (Some(dir), Some(layers)) = (value("--experts-dir"), value("--experts-read-bench")) {
         return read_bench(&PathBuf::from(dir), layers.parse().expect("a number of layers"));
     }
+    // `--embedding-in-files`: the input embedding table left in the files, its rows read by token
+    config.embedding_in_files = args.iter().any(|arg| arg == "--embedding-in-files");
     let again = number("--again", 0);
     // the experts left in files of this directory and read where they lie, at most `--experts-gb`
     // of them in use
