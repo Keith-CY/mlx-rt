@@ -12,17 +12,18 @@
 //!              [--point-spacing 0] [--image-cache 0.125]
 //!              [--snapshot-every 16] [--snapshot-cache <GiB>] [--step-ms 300]
 //!              [--step-tokens <n>] [--alone-step-ms 1000] [--alone-step-tokens <n>]
-//!              [--prompt-share even] [--together-ms 20] [--kv-bits 8|4]
+//!              [--prompt-share even] [--together-ms 20] [--keep-alive-ms off] [--kv-bits 8|4]
 //!              [--kv-group-size 64] [--key-bits 8|4] [--disk-cache <directory>]
 //!              [--disk-cache-limit 16] [--lora-modules <name>=<directory> ...]
 //!              [--prompt-lookup on] [--num-draft-tokens 10] [--prompt-lookup-max 3]
 //!              [--prompt-lookup-min 3] [--draft-step-tokens 32]
 //!              [--speculation adaptive|always] [--mtp on|off] [--mtp-floor 0]
-//!              [--mtp-further-from 0.7] [--mtp-further-among 1]
+//!              [--mtp-further-from 0.7] [--mtp-further-among 1] [--mtp-rows all]
 //!              [--format-proposals on|off]
 //!              [--draft-model <directory>] [--drafter mtp|dflash2|both] [--draft-floor 0.15]
 //!              [--draft-rest 0.7] [--draft-bits 8|4|0]
 //!              [--table-records <file>] [--table-cache-rows 2097152] [--table-file-cache off]
+//!              [--embedding-in-files on]
 //!              [--experts-dir <directory>] [--experts-limit <GiB>]
 //! ```
 //!
@@ -144,6 +145,16 @@
 //! hold falls below it. `--mtp off` leaves the head in the files; a checkpoint without one, and
 //! a model of another architecture, is served as with `off`.
 //!
+//! `--mtp-rows <n>` (Qwen4, with the head; `all`, the default, for the whole vocabulary) has the
+//! head score at most `n` tokens in place of the 248,320 of the vocabulary: those the model has
+//! read in prompts and picked, the most often first, then those the head has given the most
+//! probability, used while at least 85 % of the model's last 512 picks were in the list
+//! ([`qwen4::Options::mtp_rows`]). Every proposed token is checked by the model as before; a
+//! token the head cannot propose costs the step in which it would have held. Where the output
+//! layer is a large part of the head's pass, as on an Apple M6 32 GB, `--mtp-rows 65536` decodes
+//! new prompts 6 % faster; on an M3 Ultra it gives nothing (docs/qwen4-design.md, "The head's
+//! output layer on a list of tokens"). `GET /v1/stats` has its use in `mtp_rows`.
+//!
 //! `--draft-model <directory>` (Qwen4) is a DFlash2 draft model made for the checkpoint: a small
 //! model of its own files (about 0.8 GB for Qwen4-35B-A3B's) that guesses the next tokens of a
 //! request, 7 at once, from hidden states the model computes anyway; the model checks them in the
@@ -168,6 +179,11 @@
 //! the row cache or from the disk. `GET /v1/stats` has the row cache's use in `table_rows`
 //! (`cached`, `read`, `cache_bytes`).
 //!
+//! `--embedding-in-files on` (Qwen4) leaves the input embedding table in the checkpoint's files
+//! too and reads the rows of each step's tokens from them, to save memory
+//! ([`qwen4::Options::embedding_in_files`]): 0.54 GB less held for Qwen4-35B-A3B, the same
+//! answers, and 0.4 to 0.5 ms more a decoding step with the head (docs/bench.md). Not with
+//! `--draft-model`. Off by default.
 //! `--experts-dir <directory>` (Qwen4) leaves the experts in files and reads them where they lie,
 //! to save memory ([`qwen4::Options::experts`], [`qwen4::ExpertFiles`]): the files of the
 //! directory, one a layer, are written at the first start (as large as the experts, 12.6 GB for
@@ -192,6 +208,16 @@
 //! ([`BatcherOptions::prompt_share`]): `even` (the default) or `shortest` (the shortest rest
 //! first). `--together-ms` is how close in time prompts submitted together are, to finish together
 //! ([`BatcherOptions::together`]; 0 for none).
+//!
+//! `--keep-alive-ms <ms>` (off by default) has the model read one token, on a cache of its own,
+//! every `<ms>` while the server has no request ([`BatcherOptions::idle`], [`Idle`]). A model
+//! that has computed nothing for a second or two answers its next request late: the GPU has
+//! slowed down. With `--keep-alive-ms 1000` the first token after 5 or 30 s without a request
+//! came 0.08 s sooner for Qwen4-35B-A3B on an M3 Ultra and 0.12 s sooner on an M6, for 7 % and
+//! 3.5 % of a processor core while idle; with Qwen4's experts in files it did not come sooner. A
+//! request that comes while a read runs waits for the rest of it; the prefix cache and the
+//! requests' sampling are not touched (docs/bench.md, "The first token after an idle time"). `GET /v1/stats` counts the reads in `idle_runs` and their time in
+//! `idle_micros`.
 //!
 //! `--name` (or `--served-model-name`) is the id `/v1/models` lists and responses carry. With
 //! `--api-key`, every endpoint but `/health` answers 401 unless the request has `Authorization:
@@ -288,8 +314,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use mlx_rt::serve::{
-    BatchHandle, BatchModel, Batcher, BatcherOptions, DiskTier, MediaCache, MemoryBudget, ModelProposer, PromptLookup,
-    PromptShare, Proposer, Speculation,
+    BatchHandle, BatchModel, Batcher, BatcherOptions, DiskTier, Idle, MediaCache, MemoryBudget, ModelProposer,
+    PromptLookup, PromptShare, Proposer, Speculation,
 };
 use mlx_rt::{memory, ChunkSize, Priority, Quantization, Step, Worker};
 use mlx_rt_models::qwen4;
@@ -349,6 +375,8 @@ struct Options {
     /// The keys packed in other bits than the values
     key_quantization: Option<Quantization>,
     together: Duration,
+    /// How often the model reads a token while the server has no request; `None` for never
+    keep_alive: Option<Duration>,
     /// The directory of the prefix cache's disk tier; `None` for no tier
     disk_cache: Option<PathBuf>,
     /// Bytes of its files
@@ -375,6 +403,8 @@ struct Options {
     /// The most requests held at once for the head to go on, 0 for however many; where it is
     /// not given, 1 with the head alone and 0 beside a prompt lookup or a draft model
     mtp_further_among: Option<usize>,
+    /// The most tokens the head scores; `None` for the whole vocabulary
+    mtp_rows: Option<usize>,
     /// Whether tokens are proposed to the requests held to a `response_format`
     format_proposals: bool,
     /// The directory of a DFlash2 draft model, where one proposes
@@ -386,6 +416,8 @@ struct Options {
     draft_bits: Option<i32>,
     /// How Qwen4's n-gram table is read
     table: qwen4::TableOptions,
+    /// Qwen4's input embedding table left in the files
+    embedding_in_files: bool,
     /// Qwen4's experts left in the files of a directory, and the most bytes of them in use
     experts: Option<qwen4::ExpertFiles>,
     /// Adapters to load beside the model: the name requests choose each by, and its directory
@@ -393,6 +425,9 @@ struct Options {
 }
 
 const GIB: f64 = (1u64 << 30) as f64;
+/// What the model reads while the server has no request, with `--keep-alive-ms`: one token, on a
+/// cache of its own (any id of a vocabulary)
+const KEEP_ALIVE: [u32; 1] = [0];
 /// The most tokens proposed for a request at a step, whatever `--num-draft-tokens` says
 const MAX_DRAFT_TOKENS: u32 = 16;
 /// The default of `--disk-cache-limit`
@@ -446,6 +481,7 @@ fn options() -> Result<Options, Failure> {
         kv_quantization: None,
         key_quantization: None,
         together: BatcherOptions::default().together,
+        keep_alive: None,
         disk_cache: None,
         disk_cache_limit: DISK_CACHE_LIMIT,
         prompt_lookup: None,
@@ -457,12 +493,14 @@ fn options() -> Result<Options, Failure> {
         mtp_floor: 0.0,
         mtp_further_from: None,
         mtp_further_among: None,
+        mtp_rows: None,
         format_proposals: true,
         draft_model: None,
         draft_floor: 0.15,
         draft_rest: 0.7,
         draft_bits: Some(8),
         table: qwen4::TableOptions::default(),
+        embedding_in_files: false,
         experts: None,
         adapters: Vec::new(),
     };
@@ -624,6 +662,12 @@ fn options() -> Result<Options, Failure> {
                     .ok_or("--kv-group-size is 32, 64 or 128")?
             }
             "--together-ms" => parsed.together = Duration::from_millis(value()?.parse()?),
+            "--keep-alive-ms" => {
+                parsed.keep_alive = match value()?.as_str() {
+                    "off" => None,
+                    every => Some(Duration::from_millis(every.parse()?)).filter(|every| !every.is_zero()),
+                }
+            }
             "--disk-cache" => parsed.disk_cache = Some(PathBuf::from(value()?)),
             "--prompt-lookup" => match value()?.as_str() {
                 "on" => lookup = true,
@@ -646,6 +690,13 @@ fn options() -> Result<Options, Failure> {
                 "off" => parsed.table.file_cache = false,
                 _ => return Err("--table-file-cache is on or off".into()),
             },
+            "--embedding-in-files" => {
+                parsed.embedding_in_files = match value()?.as_str() {
+                    "on" => true,
+                    "off" => false,
+                    _ => return Err("--embedding-in-files is on or off".into()),
+                }
+            }
             "--experts-dir" => experts_dir = Some(PathBuf::from(value()?)),
             "--experts-limit" => {
                 let limit = value()?.parse::<f64>().ok().filter(|gib| *gib > 0.0 && gib.is_finite());
@@ -670,6 +721,12 @@ fn options() -> Result<Options, Failure> {
                 parsed.mtp_further_from = Some(chance);
             }
             "--mtp-further-among" => parsed.mtp_further_among = Some(value()?.parse()?),
+            "--mtp-rows" => {
+                parsed.mtp_rows = match value()?.as_str() {
+                    "all" => None,
+                    rows => Some(rows.parse::<usize>()?).filter(|&rows| rows > 0),
+                }
+            }
             "--format-proposals" => match value()?.as_str() {
                 "on" => parsed.format_proposals = true,
                 "off" => parsed.format_proposals = false,
@@ -786,6 +843,8 @@ impl Policy for Served {
 struct Stats {
     /// The tables a model reads by row, for their row caches' use
     tables: qwen4::TableUse,
+    /// The list of tokens a model's head scores, for its use
+    mtp_rows: qwen4::ShortlistUse,
     batcher: BatchHandle,
     block_size: i32,
     budget: Option<MemoryBudget>,
@@ -838,9 +897,13 @@ fn run() -> Result<(), Failure> {
     let adapter_dirs = options.adapters.clone();
     let tables = qwen4::TableUse::new();
     let table = qwen4::TableOptions { watch: Some(tables.clone()), ..options.table.clone() };
+    let mtp_rows = qwen4::ShortlistUse::new();
     let qwen4_options = qwen4::Options::new()
         .mtp(options.mtp)
+        .mtp_rows(options.mtp_rows)
+        .mtp_rows_watch(Some(mtp_rows.clone()))
         .table(table)
+        .embedding_in_files(options.embedding_in_files)
         .experts(options.experts.clone())
         .draft(options.draft_model.clone())
         .draft_floor(options.draft_floor)
@@ -960,6 +1023,7 @@ fn run() -> Result<(), Failure> {
             exact_resume: options.exact_resume,
             point_spacing: options.point_spacing,
             together: options.together,
+            idle: options.keep_alive.map(|every| Idle::tokens(every, KEEP_ALIVE.to_vec())),
             disk: disk.clone(),
             speculation,
             ..Default::default()
@@ -983,7 +1047,7 @@ fn run() -> Result<(), Failure> {
             api_key: options.api_key.clone(),
             turn_points: options.turn_points.unwrap_or(options.exact_resume),
         });
-    let stats = Stats { tables, batcher, block_size: options.block_size, budget, disk, constraints };
+    let stats = Stats { tables, mtp_rows, batcher, block_size: options.block_size, budget, disk, constraints };
     let server = Server::bind(Arc::new(engine), &options.host, options.port)?.with_routes(stats);
     let engine = server.engine();
     // the port listened on: the one the system picked for `--port 0`
@@ -1122,6 +1186,11 @@ impl Routes for Stats {
             });
             // requests that waited for a running request to read the start of a prompt they share
             counters["followed"] = json!(stats.followed);
+            // the idle work (`--keep-alive-ms`): its runs and their time
+            counters["idle_runs"] = json!(stats.idle_runs);
+            counters["idle_micros"] = json!(stats.idle_micros);
+            // the list of tokens the model's head scores (`--mtp-rows`)
+            counters["mtp_rows"] = mtp_rows_use(&state.mtp_rows);
             // what the budget was counted for the steps, and what was given back for it
             counters["step_reserved_bytes"] = json!(stats.step_reserved);
             counters["step_reserve_short_bytes"] = json!(stats.step_reserve_short);
@@ -1142,6 +1211,15 @@ impl Routes for Stats {
         }
         None
     }
+}
+
+/// The use of the list of tokens a model's head scores (`--mtp-rows`).
+fn mtp_rows_use(list: &qwen4::ShortlistUse) -> Value {
+    let used = list.get();
+    json!({
+        "rows": used.rows, "made": used.made, "windows": used.windows, "trusted_windows": used.trusted,
+        "picks": used.picks, "listed_picks": used.listed, "short_passes": used.short, "whole_passes": used.whole,
+    })
 }
 
 /// The use of the row caches of a model's tables: rows asked for that were in them, rows read,

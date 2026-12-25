@@ -24,6 +24,7 @@ use super::adapt::{choose, Candidate, Costs, Record};
 use super::budget::{bounded, Account, Grant, Level, MemoryBudget, Reclaim};
 use super::cache::{Batch, BatchSequence, CacheView, LayerCache, PagedCache, Placement};
 use super::disk::{Bytes, DiskTier, Lease, Lent, LentWatch, Part, Reply, Restored, Tensor};
+use super::idle::{Idle, IdleState};
 use super::name::{build_fingerprint, siphash128, BlockName, NameKeys};
 use super::sample::{one, sample, Row, Sampling};
 use super::speculate::{Ask, Speculation};
@@ -583,6 +584,10 @@ pub struct BatcherOptions {
     /// itself. On by default; [`BatchStats::followed`] counts the
     /// requests that waited.
     pub follow: bool,
+    /// Work the batcher does while it has no request, such as a token read by the model every
+    /// second so that the next request does not find the GPU and the weights gone cold
+    /// ([`Idle`]). `None` by default: an idle batcher computes nothing.
+    pub idle: Option<Idle>,
     pub hook: Option<Box<dyn LogitsHook>>,
     /// The budget the pools, the cached prefixes and the weights are counted in. With one, the
     /// pools grow only as far as it grants, the batcher gives cached blocks back (and preempts, when
@@ -808,6 +813,7 @@ impl Default for BatcherOptions {
             prompt_share: PromptShare::default(),
             together: Duration::from_millis(20),
             follow: true,
+            idle: None,
             hook: None,
             exact_resume: false,
             point_spacing: 0,
@@ -1304,6 +1310,10 @@ pub struct BatchStats {
     pub verified: u64,
     pub proposed: u64,
     pub accepted: u64,
+    /// With [`BatcherOptions::idle`]: how many times the idle work ran, and the time it took in
+    /// all, in microseconds
+    pub idle_runs: u64,
+    pub idle_micros: u64,
 }
 
 /// More counters of a batcher's proposed tokens than [`BatchStats`] has, as of its last step
@@ -1797,6 +1807,7 @@ struct Engine {
     prompt_share: PromptShare,
     together: Duration,
     follow: bool,
+    idle: Option<IdleState>,
     hook: Option<Box<dyn LogitsHook>>,
     /// Whether the hook wants a request of the step's running set ([`Engine::ask_hook`])
     hooked: bool,
@@ -2620,6 +2631,7 @@ impl Engine {
             prompt_share: options.prompt_share,
             together: options.together,
             follow: options.follow,
+            idle: options.idle.map(IdleState::new),
             hook: options.hook,
             hooked: false,
             fingerprint,
@@ -2848,6 +2860,11 @@ impl Engine {
         self.propose(model, cx)?;
         self.ask_expected();
         let pieces = self.plan()?;
+        if !(pieces.is_empty() && self.running.is_empty() && self.waiting.is_empty() && self.loading.is_empty()) {
+            if let Some(idle) = &mut self.idle {
+                idle.busy();
+            }
+        }
         if pieces.is_empty() {
             self.done = None;
             // a step that runs no model is not measured, even when it read the tokens of one sent
@@ -2879,6 +2896,23 @@ impl Engine {
                 self.compact(floor)?;
                 self.publish(inbox);
             }
+            // the idle work, when it is due and nothing was submitted meanwhile: a request
+            // submitted while it runs is looked at by the step after it
+            let until_idle = self.idle.as_mut().and_then(IdleState::wait);
+            if until_idle == Some(Duration::ZERO) && inbox.lock().incoming.is_empty() {
+                let start = Instant::now();
+                let ran = self.idle.as_mut().map(|idle| idle.run(model, cx, self.block_size));
+                if let Some(Err(error)) = ran {
+                    if error.is_cancelled() {
+                        return Err(error);
+                    }
+                    self.idle = None;
+                }
+                self.stats.idle_runs += 1;
+                self.stats.idle_micros += start.elapsed().as_micros() as u64;
+                self.publish(inbox);
+                return Ok(Step::More);
+            }
             let (wait, waker) = Wait::new();
             let mut state = inbox.lock();
             // looked at under the lock that whoever wakes the batcher takes: a batch written
@@ -2887,7 +2921,10 @@ impl Engine {
                 return Ok(Step::More);
             }
             state.waker = Some(waker);
-            return Ok(Step::Wait(wait));
+            return Ok(Step::Wait(match until_idle {
+                Some(until) => bounded(&wait, until),
+                None => wait,
+            }));
         }
         if self.can_go_ahead(&pieces) {
             if self.step_reserve.is_some() {

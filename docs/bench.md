@@ -6060,8 +6060,119 @@ The streamed answer is the same in the six runs with the experts in files. It is
 experts in memory: the experts in files are computed by kernels of their own
 (`docs/qwen4-design.md`).
 
+## The first token after an idle time
+
+A model that has computed nothing for a second or two answers its next request late.
+`BatcherOptions::idle` (`--keep-alive-ms <ms>` of `examples/serve`, off by default) has the
+batcher run work while it has no request: with the flag, the model reads one token on a cache of
+its own every `<ms>`.
+
+Measured with `examples/serve` and Qwen4-35B-A3B (`mlx-community/Qwen4-35B-A3B-oQ3e-mtp`, the
+head proposing), one stream: a chat request of a prompt not seen before (about 35 tokens) and 160
+tokens at temperature 0, sent back to back, then each after 5 s and after 30 s without a request,
+3 requests each; then 30 s idle, in which the process's processor time is read. One start of the
+server per row; the time to the first token in ms, the median and the range.
+
+Apple M3 Ultra 256 GB:
+
+| `--keep-alive-ms` | back to back | after 5 s | after 30 s | processor time in 30 s idle | a run |
+|---|---|---|---|---|---|
+| off | 68 [67..72] | 170 [163..183] | 173 [168..183] | 0.01 s | |
+| 1000 | 66 [66..67] | 91 [84..100] | 104 [82..114] | 2.07 s (6.9 %) | 63 ms |
+| off (earlier build) | 66 [65..67] | 169 [166..176] | 179 [176..189] | 0.02 s | |
+| off (earlier build) | 82 [81..193] | 201 [193..220] | 248 [179..255] | 0.01 s | |
+| 1000 (earlier build) | 66 [65..66] | 95 [93..99] | 105 [81..109] | 2.12 s (7.1 %) | 65 ms |
+| 1000 (earlier build) | 75 [66..89] | 93 [87..94] | 92 [87..114] | 2.05 s (6.8 %) | 62 ms |
+| 500 (earlier build) | 73 [67..101] | 98 [87..101] | 95 [95..96] | 2.49 s (8.3 %) | 33 ms |
+| 1000, 32 tokens a run (earlier build) | 72 [68..79] | 88 [85..100] | 92 [91..96] | 3.52 s (11.7 %) | 138 ms |
+
+The earlier build is the same batcher on the commit before the experts in files, reading token
+1000 in place of token 0 (and 32 tokens 37 apart in the last row). The idle work takes two
+thirds to four fifths of the late first token away; 25 to 38 ms remain at both paces, and
+reading 32 tokens a time takes little more of it for 1.7 times the processor time. A run takes 62 to 65 ms a second apart and 33 ms half a second apart, where a
+step of one token is about 10 ms back to back: the GPU slows down within half a second.
+
+Requests at random times, 0.2 to 2.5 s apart (40 short requests, 8 tokens; same machine and
+model), time to the first token:
+
+| | all | gap under 1 s | 1 to 2 s | 2 s and more |
+|---|---|---|---|---|
+| off | 165 [57..233], 90 % under 169 | 72 (at most 81, 12 requests) | 166 (at most 233, 18) | 166 (at most 169, 10) |
+| 1000 | 83 [58..199], 90 % under 97 | 73 (at most 89) | 90 (at most 102) | 82 (at most 199) |
+
+The first token is late from a gap of one second on, and with the idle work it is not. One
+request of the 40 took 199 ms with it, more than any without: a request that comes while a run
+is under way waits for the rest of it (47 ms a run here), and other work ran on the machine
+too; the two were not told apart.
+
+Apple M6 32 GB (the earlier build, on the commit of the experts in files, reading token 1000):
+
+| experts, `--keep-alive-ms` | back to back | after 5 s | after 30 s | processor time in 30 s idle | a run |
+|---|---|---|---|---|---|
+| in memory, off | 117 [116..119] | 264 [262..271] | 255 [250..256] | 0.00 s | |
+| in memory, 1000 | 117 [116..118] | 132 [131..136] | 132 [132..132] | 1.04 s (3.5 %) | 46 ms |
+| in files (`--experts-dir`), off | 120 [115..124] | 193 [183..194] | 189 [181..191] | 0.01 s | |
+| in files, 1000 | 115 [114..116] | 186 [176..199] | 187 [183..194] | 0.98 s (3.3 %) | 54 ms |
+
+With the experts in memory the idle work takes 90 % of the late first token away. With the
+experts in files (4.0 GB resident) the first token after an idle time is late too, by
+70 ms, and one token read a second does not change it. No stall of seconds was seen in these
+runs.
+
+Decoding is not slower with the idle work: back to back, 54.7 [52.7..55.8] tokens/s without and
+55.0 [53.0..56.1] with it on the M6 (experts in memory), 39.4 and 43.7 with the experts in
+files; on the M3 Ultra, where other work ran beside these runs, 100.4 [88.2..102.0] without and
+118.3 [113.8..121.5] with it. The answers are the same: 24 requests 1.5 s apart (6 prompts in
+English, Chinese and code, at temperature 0 and seeded at 0.8 with top-p 0.9, each sent twice)
+to servers without, with `--keep-alive-ms 500` and without again give the same texts, token
+counts and cached prompt tokens, with Qwen4-35B-A3B and with Qwen3.5-9B (49 idle runs each).
+
+## Qwen4's input embedding table left in the files
+
+`qwen4::Options::embedding_in_files` (`--embedding-in-files on` of `examples/serve`,
+`--embedding-in-files` of `examples/qwen4` and of the `inspect` example) leaves the table that
+turns token ids into the first hidden states in the checkpoint's files: the rows of a pass's
+tokens are read from the files by the token ids on the host, and the table is not held. Off by
+default.
+
+Measured as the sections above: an Apple M3 Ultra 256 GB, `examples/serve`, one cold request to
+a server started for it, a prompt of 20,000 token ids, 256 tokens out at temperature 0,
+`--memory-budget 21.3`, pieces of 1,024 tokens, Qwen4-35B-A3B
+(`mlx-community/Qwen4-35B-A3B-oQ3e-mtp`) with the head proposing. Footprint of the process at
+rest after loading and at its highest; the decoding rate is that between two tokens of the
+answer as the client receives them, from the fourth to the last (a step with the head gives
+about 2.4 tokens here). Median of 3 runs with the lowest and the highest, the two tables in
+turns. Other builds ran on the machine at the same time: the decoding rates spread widely.
+
+| experts | table | at rest, GB | peak, GB | prompt, tokens/s | decoding, tokens/s |
+|---|---|---:|---:|---:|---:|
+| in memory | in memory | 18.16 | 21.92 [21.90..21.92] | 1977 [1953..2002] | 127.8 [93.8..127.8] |
+| in memory | in the files | 17.62 | 21.37 [21.37..21.38] | 1986 [1982..1989] | 124.5 [88.0..126.0] |
+| in files, `--experts-limit 4` | in memory | 4.06 | 8.03 [8.02..8.03] | 1135 [1008..1150] | 49.8 [23.1..56.2] |
+| in files, `--experts-limit 4` | in the files | 3.52 | 7.38 [7.38..7.39] | 1133 [1002..1171] | 55.1 [50.4..58.9] |
+
+0.54 GB less is held at rest (the table's 540,344,320 bytes), and 0.55 to 0.65 GB less at the
+peak. The prompt is read as fast. With the experts in memory, a token of the answer takes 0.21 ms
+more (7.82 against 8.03 ms, 2.7 %; medians, the fastest runs 7.82 and 7.93): a step that
+proposes with the head is evaluated up to its token, whose row is then read, before the head is
+built. With the head off (`--mtp off`, experts in files) the decoding rate is the same: 40.4
+against 40.5 tokens/s on two prompts. With the experts in files the cost is under the spread of
+the rates.
+
+With MLX's cache bounded while the prompt is read as well (`--prompt-mlx-cache 0.0625`, experts
+in files at 4 GiB), a build of this change together with that option measured a peak of 6.18
+[6.17..6.19] GB against 6.72 [6.72..6.72] with the table in memory (3 runs each).
+
+The answers are the same: the 256 pieces of the streamed answer are identical with the table in
+memory and in the files in every pair above, on a second prompt of 20,000 tokens, and with the
+head off on both prompts; the tests compare the scores bit for bit (`tests/qwen4/batch.rs`).
+
 ## Open questions
 
+- With Qwen4's experts in files, the first token after an idle time is 70 ms late on the M6 and
+  reading one token a second does not help (docs above, "The first token after an idle time");
+  whether the pages of the experts a request picks are what is lost, and whether reading more
+  tokens keeps them, is not looked into.
 - The size of a lone step by machine: the M3 Ultra reads fastest in pieces of 2048 tokens, the M6
   in pieces of about 512, and a step of 1000 ms is 1100 tokens on both. A size found from the
   rates the batcher measures, in place of a time, is not tried; nor are lone steps of 500 ms on
