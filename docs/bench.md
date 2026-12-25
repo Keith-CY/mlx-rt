@@ -6224,20 +6224,25 @@ snapshots of the state inside the piece (the batcher measured 0.84 GB for a lone
 and more with them (1.28 to 1.33 GB). Pieces of 512 take less than the formula (0.41 to 0.47 GB
 measured, 0.58 to 0.61 predicted).
 
-The piece the server chose, measured: the same server and prompt of 20,000 tokens, with
-`--fit-prompt-tokens 20000` and pieces of at most 2,048 (`--alone-step-tokens 2048 --step-tokens
-2048`), one run each:
+The piece the server chose, measured: the same server and prompt of 20,000 tokens, with pieces
+of at most 2,048 (`--alone-step-tokens 2048 --step-tokens 2048`), and with `--fit-prompt-tokens
+20000 --fit-memory` or without the fit flags; three runs each, in turns, median [range]:
 
-| options | `--fit-memory` | piece chosen | predicted, GB | measured peak, GB | prompt, tok/s | decode, tok/s |
+| options | `--fit-memory` | piece | predicted, GB | peak, GB | prompt, tok/s | decode, tok/s |
 |---|---:|---:|---:|---:|---:|---:|
-| both | 5.5 GiB (5.91 GB) | 512 | 5.90 | 5.67 | 567 | 53.5 |
-| neither | 7 GiB (7.52 GB) | 704 | 7.50 | 7.47 | 961 | 55.2 |
+| both | 5.5 GiB (5.91 GB) | 512 | 5.90 | 5.66 [5.66..5.67] | 819 [740..824] | 58.2 [57.8..58.3] |
+| both | without | 2,048 | | 7.33 [7.33..7.33] | 1375 [1373..1377] | 59.6 [59.3..59.7] |
+| neither | 7 GiB (7.52 GB) | 704 | 7.50 | 7.46 [7.45..7.46] | 1062 [1061..1064] | 59.1 [58.8..59.2] |
+| neither | without | 2,048 | | 10.08 [10.06..10.10] | 1422 [1421..1423] | 60.4 [60.3..60.4] |
 
-Both stayed within the limit. The chosen piece bounds every step that reads prompts, not only
-those of a prompt read alone: a request's first piece is of the size of the steps beside others,
-and with only the pieces read alone bounded, the first piece of 2,048 took the first run to 6.05
-GB. The prompt is read at the speed of the piece chosen (the table above and the sections on
-pieces); the server is as fast as without the flags when the longest piece fits.
+Both stayed within the limit, 1.67 and 2.62 GB below the peak without the flags, for a prompt
+read 40 % and 25 % slower in the shorter pieces; decoding is 2 % slower. The peaks without the
+flags are those of the table above within 0.3 %. The chosen piece bounds every step that reads
+prompts, not only those of a prompt read alone: a request's first piece is of the size of the
+steps beside others, and with only the pieces read alone bounded, the first piece of 2,048 took
+a first run to 6.05 GB. Without the flags nothing changes, and with them the server is as fast as
+without when the longest piece fits. The answers are the same run to run in each row, and change
+with the piece, as with any change of what is computed together.
 
 ## Open questions
 
