@@ -6060,8 +6060,73 @@ The streamed answer is the same in the six runs with the experts in files. It is
 experts in memory: the experts in files are computed by kernels of their own
 (`docs/qwen4-design.md`).
 
+## The first token after an idle time
+
+A model that has computed nothing for a second or two answers its next request late.
+`BatcherOptions::idle` (`--keep-alive-ms <ms>` of `examples/serve`, off by default) has the
+batcher run work while it has no request: with the flag, the model reads one token on a cache of
+its own every `<ms>`.
+
+Measured with `examples/serve` and Qwen4-35B-A3B (`mlx-community/Qwen4-35B-A3B-oQ3e-mtp`, the
+head proposing), one stream: a chat request of a prompt not seen before (about 35 tokens) and 160
+tokens at temperature 0, sent back to back, then each after 5 s and after 30 s without a request,
+3 requests each; then 30 s idle, in which the process's processor time is read. One start of the
+server per row; the time to the first token in ms, the median and the range.
+
+Apple M3 Ultra 256 GB:
+
+| `--keep-alive-ms` | back to back | after 5 s | after 30 s | processor time in 30 s idle | a run |
+|---|---|---|---|---|---|
+FINAL_M3_ROWS
+| off (earlier build) | 66 [65..67] | 169 [166..176] | 179 [176..189] | 0.02 s | |
+| off (earlier build) | 82 [81..193] | 201 [193..220] | 248 [179..255] | 0.01 s | |
+| 1000 (earlier build) | 66 [65..66] | 95 [93..99] | 105 [81..109] | 2.12 s (7.1 %) | 65 ms |
+| 1000 (earlier build) | 75 [66..89] | 93 [87..94] | 92 [87..114] | 2.05 s (6.8 %) | 62 ms |
+| 500 (earlier build) | 73 [67..101] | 98 [87..101] | 95 [95..96] | 2.49 s (8.3 %) | 33 ms |
+| 1000, 32 tokens a run (earlier build) | 72 [68..79] | 88 [85..100] | 92 [91..96] | 3.52 s (11.7 %) | 138 ms |
+
+The earlier build is the same batcher on the commit before the experts in files; its rows read
+other token ids. The idle work takes 75 to 80 % of the late first token away; 25 to 30 ms
+remain at both paces, and reading 32 tokens a time takes little more of it for 1.7 times the
+processor time. A run takes 62 to 65 ms a second apart and 33 ms half a second apart, where a
+step of one token is about 10 ms back to back: the GPU slows down within half a second.
+
+Requests at random times, 0.2 to 2.5 s apart (40 short requests, 8 tokens; same machine and
+model), time to the first token:
+
+| | all | gap under 1 s | 1 to 2 s | 2 s and more |
+|---|---|---|---|---|
+| off | 165 [57..233], 90 % under 169 | 72 (at most 81, 12 requests) | 166 (at most 233, 18) | 166 (at most 169, 10) |
+| 1000 | 83 [58..199], 90 % under 97 | 73 (at most 89) | 90 (at most 102) | 82 (at most 199) |
+
+The first token is late from a gap of one second on, and with the idle work it is not. One
+request of the 40 took 199 ms with it, more than any without: a request that comes while a run
+is under way waits for the rest of it (47 ms a run here), and other work ran on the machine
+too; the two were not told apart.
+
+Apple M6 32 GB (MLX holds 18.5 GB of the model with the experts in memory; the earlier build on
+the commit of the experts in files, reading token 1000):
+
+| experts, `--keep-alive-ms` | back to back | after 5 s | after 30 s | processor time in 30 s idle | a run |
+|---|---|---|---|---|---|
+| in memory, off | 117 [116..119] | 264 [262..271] | 255 [250..256] | 0.00 s | |
+| in memory, 1000 | 117 [116..118] | 132 [131..136] | 132 [132..132] | 1.04 s (3.5 %) | 46 ms |
+| in files (`--experts-dir`), off | 120 [115..124] | 193 [183..194] | 189 [181..191] | 0.01 s | |
+| in files, 1000 | 115 [114..116] | 186 [176..199] | 187 [183..194] | 0.98 s (3.3 %) | 54 ms |
+
+With the experts in memory the idle work takes 90 % of the late first token away. With the
+experts in files (the process holds 4 GB) the first token after an idle time is late too, by
+70 ms, and one token read a second does not change it. No stall of seconds was seen in these
+runs.
+
+The decoding rate is the same with and without (ANSWERS_AND_RATES).
+
 ## Open questions
 
+- With Qwen4's experts in files, the first token after an idle time is 70 ms late on the M6 and
+  reading one token a second does not help (docs above, "The first token after an idle time");
+  whether the pages of the experts a request picks are what is lost, and whether reading more
+  tokens keeps them, is not looked into.
 - The size of a lone step by machine: the M3 Ultra reads fastest in pieces of 2048 tokens, the M6
   in pieces of about 512, and a step of 1000 ms is 1100 tokens on both. A size found from the
   rates the batcher measures, in place of a time, is not tried; nor are lone steps of 500 ms on
