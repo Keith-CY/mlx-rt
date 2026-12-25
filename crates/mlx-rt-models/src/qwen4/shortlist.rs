@@ -358,7 +358,8 @@ mod tests {
     #[test]
     fn the_list_is_scored_while_the_picks_are_in_it() {
         let key = mlx_rt::random::key(3).unwrap();
-        let weight = mlx_rt::random::normal(&[VOCABULARY as i32, HIDDEN], Dtype::Float32, 0.0, 1.0, Some(&key)).unwrap();
+        let weight =
+            mlx_rt::random::normal(&[VOCABULARY as i32, HIDDEN], Dtype::Float32, 0.0, 1.0, Some(&key)).unwrap();
         let head = Linear::new(weight, None);
         let stream = mlx_rt::random::normal(&[1, HIDDEN], Dtype::Float32, 0.0, 1.0, Some(&key)).unwrap();
         let watch = ShortlistUse::new();
