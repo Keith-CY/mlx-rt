@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use mlx_rt::serve::{
     Attend, Batch, BatchHandle, BatchModel, Batcher, BatcherOptions, BlockCodec, BlockName, CacheView, DiskTier,
     Finish, Grant, HookRow, LayerCache, Level, LogitsHook, MediaCache, MemoryBudget, NameKeys, Next, Pressure,
-    PromptShare, Request, Sampling,
+    PromptShare, Request, Sampling, WriteBudget,
 };
 use mlx_rt::{concatenate, Array, ChunkSize, Cx, Dtype, Priority, Quantization, Result, Step, Worker};
 
@@ -930,7 +930,11 @@ fn blocks_that_leave_memory_come_back_from_the_disk() {
         run_together(&handle, &[(tokens.clone(), 5)]);
         run_together(&handle, &[(prompt(100, 1), 20)]);
         run_together(&handle, &[(prompt(100, 2), 20)]);
+        // the files are written on the tier's thread, after the blocks were sent to it: counted
+        // once those writes are done. Nothing was left unwritten
+        disk.flush();
         assert!(disk.len() >= 8, "{} files", disk.len());
+        assert_eq!(handle.stats().unspilled, 0);
         let mut generation = handle.submit(Request::new(longer.clone(), 6)).unwrap();
         let got: Vec<u32> = generation.by_ref().map(|t| t.unwrap()).collect();
         assert_eq!(got, expected(&longer, 6, None));
@@ -1015,7 +1019,10 @@ fn blocks_packed_in_4_bits_come_back_from_the_disk() {
             run_together(&handle, &[(tokens.clone(), 5)]);
             run_together(&handle, &[(prompt(100, 1), 20)]);
             run_together(&handle, &[(prompt(100, 2), 20)]);
+            // counted once the tier's thread has written what was sent to it
+            disk.flush();
             assert!(disk.len() >= 8, "{label}: {} files", disk.len());
+            assert_eq!(handle.stats().unspilled, 0, "{label}");
             let mut generation = handle.submit(Request::new(longer.clone(), 6)).unwrap();
             let got: Vec<u32> = generation.by_ref().map(|t| t.unwrap()).collect();
             assert_eq!(got, expected(&longer, 6, None), "{label}");
@@ -1322,6 +1329,52 @@ fn nothing_waits_for_the_disk_when_the_spill_limit_is_reached() {
     assert!(stats.unspilled > 0 && stats.spilled_blocks == 0 && stats.spilling_bytes == 0, "{stats:?}");
     assert!(disk.is_empty());
     assert_eq!(ask(&handle, &prompt(40, 0), 3), 0);
+}
+
+#[test]
+fn under_a_write_budget_what_the_tier_would_not_write_is_dropped() {
+    let dir = Scratch::new("write-budget");
+    let disk = DiskTier::open(&dir.0, 1 << 24).unwrap();
+    let options = || BatcherOptions { cache_limit: Some(4 * BLOCK_BYTES), disk: Some(disk.clone()), ..small() };
+    let lent_back = |handle: &BatchHandle| {
+        disk.flush();
+        let start = Instant::now();
+        while handle.stats().spilling_bytes > 0 {
+            assert!(start.elapsed() < Duration::from_secs(10), "still lent: {:?}", handle.stats());
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        settled(handle)
+    };
+    // without a budget, what five prompts of 5 blocks leave is all written, and counted
+    {
+        let (_worker, handle) = start(options());
+        for i in 0..5 {
+            assert_eq!(ask(&handle, &prompt(40, i), 3), 0);
+        }
+        let stats = lent_back(&handle);
+        assert!(stats.spilled_blocks >= 16 && stats.unspilled == 0, "{stats:?}");
+    }
+    let (files, written) = (disk.len() as u64, disk.bytes_written());
+    assert!(files >= 16 && written == disk.bytes(), "{files} files, {written} bytes written, {} there", disk.bytes());
+    assert_eq!(disk.over_budget(), (0, 0));
+    // with room for six more blocks in a period that does not end here: other prompts leave
+    // memory as before, six of their blocks are written and the rest dropped, counted by the
+    // batcher, which gathers no more than the tier will write
+    let block = written / files;
+    disk.set_write_budget(Some(WriteBudget { bytes: 6 * block + block / 2, period: Duration::from_secs(3600) }));
+    let (_worker, handle) = start(options());
+    for i in 10..15 {
+        assert_eq!(ask(&handle, &prompt(40, i), 3), 0);
+    }
+    let stats = lent_back(&handle);
+    assert_eq!(disk.bytes_written(), written + 6 * block, "{stats:?}");
+    assert_eq!(disk.len() as u64, files + 6);
+    assert!(stats.unspilled >= 10 && stats.spilled_blocks <= 8, "{stats:?}");
+    assert_eq!(disk.write_failures(), 0);
+    // what was written before the budget is read back; what was dropped is read as a prompt
+    assert_eq!(ask(&handle, &prompt(40, 0), 3), 32);
+    let dropped = (10..15).filter(|&i| ask(&handle, &prompt(40, i), 3) == 0).count();
+    assert!(dropped >= 1, "{dropped} of 5 prompts read anew");
 }
 
 /// A batcher with a hook that records at which step each request first sampled.

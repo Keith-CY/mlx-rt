@@ -325,6 +325,10 @@ fn a_prefix_that_left_memory_comes_back_from_the_disk_cache() {
     let stats = stats_when(&server, |stats| stats["running"] == 0);
     assert_eq!(stats["restored_blocks"], 6, "{stats}");
     assert!(stats["disk_read_bytes"].as_u64() > Some(0), "{stats}");
+    // every file written is still there: the bytes written are the bytes of the files
+    assert!(stats["disk_written_bytes"].as_u64() > Some(0), "{stats}");
+    assert_eq!(stats["disk_written_bytes"], stats["disk_bytes"], "{stats}");
+    assert_eq!(stats["disk_over_budget_files"], 0, "{stats}");
     drop(server);
     // and after a restart with the same directory
     let server = start(&options);
@@ -837,6 +841,31 @@ fn weights_estimated_over_the_budget_are_not_loaded_when_asked() {
     assert_eq!(status, 200, "{reply}");
 }
 
+/// `--fit-prompt-tokens` and `--fit-memory` go together, and the piece of a prompt is chosen for
+/// the memory only for an architecture whose steps were measured (Qwen4): the small Qwen3.5
+/// model stops the start, said, rather than being served with pieces chosen from no figures.
+#[test]
+fn a_piece_fitted_to_the_memory_needs_both_flags_and_measured_steps() {
+    let run = |extra: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_mlx-rt-serve"));
+        command.args(["--model", MODEL, "--tokenizer", TEXT, "--port", "0"]).args(extra);
+        let output = spawn(command.stdout(Stdio::piped()).stderr(Stdio::piped())).wait_with_output().unwrap();
+        assert!(!output.status.success());
+        String::from_utf8_lossy(&output.stderr).into_owned()
+    };
+    for alone in [&["--fit-prompt-tokens", "1000"][..], &["--fit-memory", "4"]] {
+        let said = run(alone);
+        assert!(said.contains("--fit-prompt-tokens and --fit-memory go together"), "{said}");
+    }
+    let said = run(&["--fit-prompt-tokens", "0", "--fit-memory", "4"]);
+    assert!(said.contains("--fit-prompt-tokens is a number of tokens above 0"), "{said}");
+    let said = run(&["--fit-prompt-tokens", "1000", "--fit-memory", "0"]);
+    assert!(said.contains("--fit-memory is a number of GiB above 0"), "{said}");
+    let said = run(&["--fit-prompt-tokens", "1000", "--fit-memory", "4"]);
+    assert!(said.contains("no steps of qwen3_5 models are measured"), "{said}");
+    assert!(!said.contains(" on http://"), "{said}");
+}
+
 #[test]
 fn an_adapter_that_does_not_fit_the_model_or_has_its_name_stops_the_start() {
     // one directory that is an adapter and one that is not there
@@ -856,6 +885,37 @@ fn an_adapter_that_does_not_fit_the_model_or_has_its_name_stops_the_start() {
     assert!(!output.status.success());
     let said = String::from_utf8_lossy(&output.stderr);
     assert!(said.contains("which is the model's name"), "{said}");
+}
+
+/// `--keep-alive-ms`: the model reads a token at that pace while the server has no request, and
+/// the answers, their usage and what the prefix cache finds are those of a server without.
+#[test]
+fn a_server_kept_warm_answers_as_one_that_is_not() {
+    let prompt: String = (0..90).map(|i| char::from(b'a' + (i * 3 % 7) as u8)).collect();
+    let asks = [
+        json!({"prompt": prompt, "max_tokens": 24, "temperature": 0, "ignore_eos": true}),
+        json!({"prompt": "hello", "max_tokens": 24, "temperature": 0.9, "seed": 5, "top_p": 0.9, "ignore_eos": true}),
+    ];
+    let answers = |extra: &[&str]| {
+        let server = start(extra);
+        let mut got = Vec::new();
+        // each twice: the second time its prefix is found in the cache
+        for ask in asks.iter().chain(&asks) {
+            let (status, answer) = post(&server, "/v1/completions", ask.clone());
+            assert_eq!(status, 200, "{extra:?}: {answer}");
+            got.push((answer["choices"][0]["text"].clone(), answer["usage"].clone()));
+            std::thread::sleep(Duration::from_millis(60));
+        }
+        let stats = stats_when(&server, |stats| stats["running"] == 0);
+        (got, stats)
+    };
+    let (plain, stats) = answers(&[]);
+    assert_eq!(stats["idle_runs"], 0, "{stats}");
+    let (warm, stats) = answers(&["--keep-alive-ms", "10"]);
+    assert_eq!(warm, plain);
+    assert!(stats["idle_runs"].as_u64() > Some(0), "{stats}");
+    let (_, stats) = answers(&["--keep-alive-ms", "off"]);
+    assert_eq!(stats["idle_runs"], 0, "{stats}");
 }
 
 /// `--experts-limit` bounds the experts left in files, so it needs their directory; and a model

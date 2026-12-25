@@ -9,9 +9,17 @@
 //! tier's thread the bytes where they are, and wraps the bytes read back as an array without
 //! copying them ([`Array::from_external`]). A file that fails its checksum or fingerprint, that
 //! the codec cannot open, or that another version of the format wrote, is a miss, and is removed.
+//!
+//! The checksum is CRC-32C over four lanes ([`super::crc`]), computed with the processor's
+//! instructions as the file is read, a part at a time. The files of the version before, whose
+//! checksum was SipHash-2-4, are misses like those of any other version.
 //! The directory has a size limit, the least recently used files going first, and its index is
 //! rebuilt from the file names when the tier is opened; the files of the first version of the
 //! format (`<name>.safetensors`, `<name>.state.safetensors`) are removed then.
+//!
+//! The tier counts the bytes it writes ([`DiskTier::bytes_written`]), and may be given the most
+//! to write in a period ([`WriteBudget`]): a file that would go over it is not written, and its
+//! block is recomputed when asked for again.
 use std::alloc::{alloc, dealloc, Layout};
 use std::collections::HashMap;
 use std::fs;
@@ -21,6 +29,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use crate::array::Array;
 use crate::dtype::Dtype;
@@ -28,7 +37,8 @@ use crate::error::{Error, Result};
 use crate::external::page_size;
 use crate::wait::{Wait, Waker};
 
-use super::name::{siphash128, BlockName};
+use super::crc::{self, Lanes};
+use super::name::BlockName;
 
 /// Transforms a block file's bytes on their way to the disk and back, for a caller who needs the
 /// files sealed (encrypted, signed, compressed). The library chooses no key: the codec holds it.
@@ -39,10 +49,52 @@ pub trait BlockCodec: Send + Sync {
     fn open(&self, bytes: Vec<u8>) -> Result<Vec<u8>>;
 }
 
-const CHECKSUM_KEY: [u64; 2] = [0x6b62_6c6f_636b_2d31, 0x0000_6469_736b_2d74];
+/// The most bytes a disk tier writes in a period, for a caller who bounds the wear of the disk
+/// or what a background cache may write ([`DiskTier::set_write_budget`]). A period starts with
+/// the first file written after the one before it ended; a file that would take the bytes
+/// written in the period over `bytes` is not written, and is counted
+/// ([`DiskTier::over_budget`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WriteBudget {
+    pub bytes: u64,
+    pub period: Duration,
+}
+
+/// A tier's write budget and what is spent of it in the period that runs.
+#[derive(Default)]
+struct Spending {
+    budget: Option<WriteBudget>,
+    /// When the period started, and the bytes written in it
+    since: Option<Instant>,
+    spent: u64,
+}
+
+impl Spending {
+    /// The bytes that may still be written at `now`: `None` without a budget.
+    fn room(&mut self, now: Instant) -> Option<u64> {
+        let budget = self.budget?;
+        if self.since.is_some_and(|since| now.duration_since(since) >= budget.period) {
+            (self.since, self.spent) = (None, 0);
+        }
+        Some(budget.bytes.saturating_sub(self.spent))
+    }
+
+    /// Counts `bytes` as written at `now`, in the period that runs or in one that starts with
+    /// them.
+    fn spend(&mut self, bytes: u64, now: Instant) {
+        if self.room(now).is_some() {
+            self.since.get_or_insert(now);
+            self.spent += bytes;
+        }
+    }
+}
 
 /// The version of the files' format, in their metadata: a file of another version is a miss.
-const FORMAT: &str = "2";
+/// Version 3 has the checksum CRC-32C over four lanes ([`super::crc`]); version 2 had SipHash-2-4.
+const FORMAT: &str = "3";
+
+/// The bytes read and checked at a time: what stays in the processor's cache between the two.
+const READ_PART: usize = 1 << 20;
 
 /// Which of a block's two files.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -293,7 +345,7 @@ fn encode(name: &BlockName, fingerprint: [u8; 16], tensors: &[Tensor]) -> Result
             "name": name.hex(),
             "format": FORMAT,
             "fingerprint": hex(&fingerprint),
-            "checksum": hex(&siphash128(CHECKSUM_KEY, &data)),
+            "checksum": hex(&crc::checksum(&data)),
         }),
     );
     let mut text = serde_json::to_vec(&header).map_err(|e| Error::new(e.to_string()))?;
@@ -308,7 +360,7 @@ fn encode(name: &BlockName, fingerprint: [u8; 16], tensors: &[Tensor]) -> Result
 }
 
 /// The arrays a header describes, checked against the name and fingerprint expected; the checksum
-/// is checked by the caller, once the data is read.
+/// is checked by the caller as it reads the data.
 fn parse_header(
     text: &[u8],
     name: &BlockName,
@@ -362,38 +414,47 @@ fn parse_header(
     Ok((tensors, checksum))
 }
 
-/// Reads a block file: the header and then the data straight into page-aligned memory, or, with a
-/// codec, the whole file opened by the codec and then copied there.
+/// Reads a block file: the header and then the data straight into page-aligned memory, checked
+/// a part at a time as it comes; or, with a codec, the whole file opened by the codec and then
+/// copied there.
 fn read_file(path: &Path, name: &BlockName, fingerprint: [u8; 16], codec: Option<&dyn BlockCodec>) -> Result<Loaded> {
-    let (text, data, len) = match codec {
+    let failed = |e: std::io::Error| Error::new(e.to_string());
+    let mismatch = || Error::new(format!("block file {}: the checksum does not match", name.hex()));
+    match codec {
         Some(codec) => {
-            let bytes = codec.open(fs::read(path).map_err(|e| Error::new(e.to_string()))?)?;
+            let bytes = codec.open(fs::read(path).map_err(failed)?)?;
             let size = header_size(&bytes)?;
             let body = bytes.get(8 + size..).ok_or_else(|| Error::new("a short block file"))?;
+            let (tensors, checksum) = parse_header(&bytes[8..8 + size], name, fingerprint, body.len())?;
+            if hex(&crc::checksum(body)) != checksum {
+                return Err(mismatch());
+            }
             let mut data = Aligned::new(body.len())?;
             data.slice_mut()[..body.len()].copy_from_slice(body);
-            (bytes[8..8 + size].to_vec(), data, body.len())
+            Ok(Loaded { data, len: body.len(), tensors })
         }
         None => {
-            let mut file = fs::File::open(path).map_err(|e| Error::new(e.to_string()))?;
-            let total = file.metadata().map_err(|e| Error::new(e.to_string()))?.len() as usize;
+            let mut file = fs::File::open(path).map_err(failed)?;
+            let total = file.metadata().map_err(failed)?.len() as usize;
             let mut first = [0u8; 8];
-            file.read_exact(&mut first).map_err(|e| Error::new(e.to_string()))?;
+            file.read_exact(&mut first).map_err(failed)?;
             let size = header_size(&first)?;
             let len = total.checked_sub(8 + size).ok_or_else(|| Error::new("a short block file"))?;
             let mut text = vec![0u8; size];
-            file.read_exact(&mut text).map_err(|e| Error::new(e.to_string()))?;
+            file.read_exact(&mut text).map_err(failed)?;
+            let (tensors, checksum) = parse_header(&text, name, fingerprint, len)?;
             let mut data = Aligned::new(len)?;
-            file.read_exact(&mut data.slice_mut()[..len]).map_err(|e| Error::new(e.to_string()))?;
-            (text, data, len)
+            let mut lanes = Lanes::new();
+            for part in data.slice_mut()[..len].chunks_mut(READ_PART) {
+                file.read_exact(part).map_err(failed)?;
+                lanes.update(part);
+            }
+            if hex(&lanes.finish()) != checksum {
+                return Err(mismatch());
+            }
+            Ok(Loaded { data, len, tensors })
         }
-    };
-    let (tensors, checksum) = parse_header(&text, name, fingerprint, len)?;
-    let read = unsafe { std::slice::from_raw_parts(data.ptr, len) };
-    if hex(&siphash128(CHECKSUM_KEY, read)) != checksum {
-        return Err(Error::new(format!("block file {}: the checksum does not match", name.hex())));
     }
-    Ok(Loaded { data, len, tensors })
 }
 
 fn header_size(bytes: &[u8]) -> Result<usize> {
@@ -440,6 +501,12 @@ struct Shared {
     index: Mutex<Index>,
     /// Bytes of the files read so far
     read: AtomicU64,
+    /// Bytes of the files written so far
+    written: AtomicU64,
+    spending: Mutex<Spending>,
+    /// Files not written for the write budget, and their bytes
+    over_budget: AtomicU64,
+    over_budget_bytes: AtomicU64,
     /// Files that could not be written
     failed: AtomicU64,
     /// Files not written for being larger than the limit, and the bytes of the largest
@@ -450,6 +517,10 @@ struct Shared {
 impl Shared {
     fn index(&self) -> MutexGuard<'_, Index> {
         self.index.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn spending(&self) -> MutexGuard<'_, Spending> {
+        self.spending.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn path(&self, name: &BlockName, part: Part) -> PathBuf {
@@ -471,6 +542,11 @@ impl Shared {
             self.largest.fetch_max(size, Ordering::Relaxed);
             return Ok(());
         }
+        if self.spending().room(Instant::now()).is_some_and(|room| size > room) {
+            self.over_budget.fetch_add(1, Ordering::Relaxed);
+            self.over_budget_bytes.fetch_add(size, Ordering::Relaxed);
+            return Ok(());
+        }
         self.remove(name, part);
         let path = self.path(name, part);
         let partial = self.dir.join(format!("{}{}", name.hex(), part.partial()));
@@ -484,6 +560,8 @@ impl Shared {
             self.failed.fetch_add(1, Ordering::Relaxed);
             return Err(Error::new(format!("writing block file {}: {error}", name.hex())));
         }
+        self.written.fetch_add(size, Ordering::Relaxed);
+        self.spending().spend(size, Instant::now());
         let mut index = self.index();
         index.tick += 1;
         let tick = index.tick;
@@ -654,6 +732,10 @@ impl DiskTier {
             codec,
             index: Mutex::new(index),
             read: AtomicU64::new(0),
+            written: AtomicU64::new(0),
+            spending: Mutex::new(Spending::default()),
+            over_budget: AtomicU64::new(0),
+            over_budget_bytes: AtomicU64::new(0),
             failed: AtomicU64::new(0),
             too_large: AtomicU64::new(0),
             largest: AtomicU64::new(0),
@@ -732,6 +814,39 @@ impl DiskTier {
     /// The bytes of the files read back so far, the misses not counted.
     pub fn bytes_read(&self) -> u64 {
         self.shared.read.load(Ordering::Relaxed)
+    }
+
+    /// The bytes of the files written since the tier was opened, as they are on the disk (sealed,
+    /// with a codec), whether the files are still there or not: what the tier has cost the disk
+    /// in writes. Files that could not be written whole are not counted.
+    pub fn bytes_written(&self) -> u64 {
+        self.shared.written.load(Ordering::Relaxed)
+    }
+
+    /// Sets the most the tier writes in a period, or `None` (the default) for no bound. A file
+    /// that would go over it is not written: its block is recomputed when asked for again, as
+    /// one whose write failed, and [`DiskTier::over_budget`] counts it. The period that runs
+    /// goes on with what was written in it, under the new budget's bytes and length. The
+    /// batcher sends the tier no more than the budget has left, the blocks at the heads of
+    /// prefixes first.
+    pub fn set_write_budget(&self, budget: Option<WriteBudget>) {
+        self.shared.spending().budget = budget;
+    }
+
+    /// The write budget, if one is set.
+    pub fn write_budget(&self) -> Option<WriteBudget> {
+        self.shared.spending().budget
+    }
+
+    /// How many files were not written because the write budget had not their bytes left in its
+    /// period, and their bytes.
+    pub fn over_budget(&self) -> (u64, u64) {
+        (self.shared.over_budget.load(Ordering::Relaxed), self.shared.over_budget_bytes.load(Ordering::Relaxed))
+    }
+
+    /// The bytes the write budget has left in its period now: `None` without a budget.
+    pub(crate) fn write_room(&self) -> Option<u64> {
+        self.shared.spending().room(Instant::now())
     }
 
     /// The files that could not be written so far (the directory gone or read-only, the disk
@@ -973,6 +1088,102 @@ mod tests {
     }
 
     #[test]
+    fn the_bytes_written_are_counted_whatever_becomes_of_the_files() {
+        let dir = scratch("written");
+        let disk = DiskTier::open(&dir, 1 << 20).unwrap();
+        assert_eq!(disk.bytes_written(), 0);
+        let write = |n: u8| {
+            let name = BlockName([n; 16]);
+            disk.write_later(name, Part::Block, PRINT, vec![tensor("kv.0", Bytes::Owned(vec![n; 1000]))], None);
+            disk.flush();
+        };
+        write(1);
+        let one = disk.bytes();
+        assert!(one > 1000);
+        assert_eq!(disk.bytes_written(), one);
+        // written again, and a second file: three files' bytes written, two files there
+        write(1);
+        write(2);
+        assert_eq!((disk.len(), disk.bytes(), disk.bytes_written()), (2, 2 * one, 3 * one));
+        // a file that is too large, and one read back, are not writes
+        disk.write_later(
+            BlockName([3; 16]),
+            Part::Block,
+            PRINT,
+            vec![tensor("kv.0", Bytes::Owned(vec![0; 2 << 20]))],
+            None,
+        );
+        disk.flush();
+        assert!(disk.shared.read(&BlockName([2; 16]), Part::Block, PRINT).is_some());
+        assert_eq!(disk.bytes_written(), 3 * one);
+        // a new tier on the directory starts at nothing
+        drop(disk);
+        let disk = DiskTier::open(&dir, 1 << 20).unwrap();
+        assert_eq!((disk.len(), disk.bytes_written()), (2, 0));
+        drop(disk);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_write_budget_holds_what_a_period_writes() {
+        let dir = scratch("budget");
+        let disk = DiskTier::open(&dir, 1 << 20).unwrap();
+        assert_eq!((disk.write_budget(), disk.write_room()), (None, None));
+        let write = |n: u8| {
+            let name = BlockName([n; 16]);
+            disk.write_later(name, Part::Block, PRINT, vec![tensor("kv.0", Bytes::Owned(vec![n; 1000]))], None);
+            disk.flush();
+            disk.has(&name, Part::Block)
+        };
+        // without a budget everything is written
+        assert!(write(1));
+        let one = disk.bytes();
+        // room for two files and a half in a period that does not end here
+        let budget = WriteBudget { bytes: 2 * one + one / 2, period: Duration::from_secs(3600) };
+        disk.set_write_budget(Some(budget));
+        assert_eq!((disk.write_budget(), disk.write_room()), (Some(budget), Some(budget.bytes)));
+        assert!(write(2) && write(3));
+        assert_eq!(disk.write_room(), Some(one / 2));
+        // the third is not written, and is counted; what is there stays, and is read
+        assert!(!write(4));
+        assert!(!write(5));
+        assert_eq!(disk.over_budget(), (2, 2 * one));
+        assert_eq!((disk.len(), disk.bytes_written(), disk.write_failures()), (3, 3 * one, 0));
+        assert!(disk.shared.read(&BlockName([2; 16]), Part::Block, PRINT).is_some());
+        // a period that has ended: the next write starts another
+        disk.set_write_budget(Some(WriteBudget { period: Duration::ZERO, ..budget }));
+        assert!(write(4) && write(5) && write(6));
+        // and no budget again
+        disk.set_write_budget(None);
+        assert!(write(7));
+        assert_eq!(disk.over_budget(), (2, 2 * one));
+        drop(disk);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_period_of_a_write_budget_starts_with_its_first_write() {
+        let start = Instant::now();
+        let at = |seconds: u64| start + Duration::from_secs(seconds);
+        let mut spending = Spending::default();
+        assert_eq!(spending.room(at(0)), None);
+        spending.spend(1 << 40, at(0));
+        spending.budget = Some(WriteBudget { bytes: 100, period: Duration::from_secs(10) });
+        // what was written without a budget is not counted, and no period runs before a write,
+        // however long it has been
+        assert_eq!(spending.room(at(50)), Some(100));
+        spending.spend(60, at(50));
+        assert_eq!(spending.room(at(55)), Some(40));
+        spending.spend(40, at(59));
+        assert_eq!(spending.room(at(59)), Some(0));
+        // ten seconds after the first write of the period, not after the last
+        assert_eq!(spending.room(at(60)), Some(100));
+        spending.spend(100, at(75));
+        assert_eq!(spending.room(at(84)), Some(0));
+        assert_eq!(spending.room(at(85)), Some(100));
+    }
+
+    #[test]
     fn a_file_that_cannot_be_written_is_counted() {
         let dir = scratch("failures");
         let disk = DiskTier::open(&dir, 1 << 20).unwrap();
@@ -1008,14 +1219,117 @@ mod tests {
         disk.flush();
         let path = disk.path(&name).unwrap();
         let mut bytes = fs::read(&path).unwrap();
-        let field = b"\"format\":\"2\"";
+        let field = b"\"format\":\"3\"";
         let at = bytes.windows(field.len()).position(|w| w == field).expect("the format is in the metadata");
-        bytes[at + field.len() - 2] = b'3';
+        bytes[at + field.len() - 2] = b'9';
         fs::write(&path, bytes).unwrap();
         let (reply, _) = disk.read_later(vec![name], None, PRINT);
         disk.flush();
         assert!(reply.lock().unwrap().take().unwrap().blocks[0].is_none());
         assert!(!path.exists() && disk.is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The bytes of a file as the version before (2) wrote it: the same file with that version in
+    /// its metadata and its checksum then, SipHash-2-4 of the data with this key.
+    fn as_the_version_before(bytes: &[u8]) -> Vec<u8> {
+        const KEY_BEFORE: [u64; 2] = [0x6b62_6c6f_636b_2d31, 0x0000_6469_736b_2d74];
+        let size = header_size(bytes).unwrap();
+        let (header, data) = bytes.split_at(8 + size);
+        let mut header = String::from_utf8(header[8..].to_vec()).unwrap();
+        let now = format!("\"format\":\"{FORMAT}\"");
+        assert!(header.contains(&now), "{header}");
+        header = header.replace(&now, "\"format\":\"2\"");
+        let (crc, sip) = (hex(&crc::checksum(data)), hex(&crate::serve::siphash128(KEY_BEFORE, data)));
+        assert!(header.contains(&crc) && crc.len() == sip.len(), "{header}");
+        header = header.replace(&crc, &sip);
+        let mut out = bytes[..8].to_vec();
+        out.extend_from_slice(header.as_bytes());
+        out.extend_from_slice(data);
+        assert_eq!(out.len(), bytes.len());
+        out
+    }
+
+    #[test]
+    fn files_of_the_version_before_are_misses_and_are_removed() {
+        let dir = scratch("before");
+        let disk = DiskTier::open(&dir, 1 << 20).unwrap();
+        let data: Vec<u8> = (0..3000u32).map(|i| (i * 31 % 251) as u8).collect();
+        let (first, second) = (BlockName([1; 16]), BlockName([2; 16]));
+        let write = |name: BlockName| {
+            disk.write_later(name, Part::Block, PRINT, vec![tensor("kv.0", Bytes::Owned(data.clone()))], None);
+            disk.flush();
+            disk.path(&name).unwrap()
+        };
+        // two blocks of a prefix, the first as the version before wrote it, whole, its checksum
+        // right: the prefix ends before it, and the old file is removed; the second stays
+        let path = write(first);
+        write(second);
+        fs::write(&path, as_the_version_before(&fs::read(&path).unwrap())).unwrap();
+        let (reply, _) = disk.read_later(vec![first, second], None, PRINT);
+        disk.flush();
+        let restored = reply.lock().unwrap().take().unwrap();
+        assert!(restored.blocks.iter().all(Option::is_none));
+        assert!(!path.exists());
+        assert_eq!((disk.len(), disk.contains(&first), disk.contains(&second)), (1, None, Some(false)));
+        // written again by this version, the prefix is read whole
+        write(first);
+        let (reply, _) = disk.read_later(vec![first, second], None, PRINT);
+        disk.flush();
+        let restored = reply.lock().unwrap().take().unwrap();
+        assert!(restored.blocks.iter().all(Option::is_some));
+        let read = restored.blocks[0].as_ref().unwrap();
+        assert_eq!(unsafe { std::slice::from_raw_parts(read.data.ptr, read.len) }, &data[..]);
+        drop(restored);
+        drop(disk);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_changed_byte_or_a_cut_anywhere_in_a_file_read_in_parts_is_a_miss() {
+        let dir = scratch("parts");
+        let disk = DiskTier::open(&dir, 1 << 24).unwrap();
+        // two parts and some: the checksum is taken as the parts are read
+        let len = 2 * READ_PART + 12345;
+        let data: Vec<u8> = (0..len).map(|i| (i.wrapping_mul(2654435761) >> 13) as u8).collect();
+        let name = BlockName([4; 16]);
+        let write = || {
+            disk.write_later(name, Part::Block, PRINT, vec![tensor("kv.0", Bytes::Owned(data.clone()))], None);
+            disk.flush();
+            disk.path(&name).unwrap()
+        };
+        let path = write();
+        let whole = fs::read(&path).unwrap();
+        let read = disk.shared.read(&name, Part::Block, PRINT).expect("the file as written is read");
+        assert_eq!(unsafe { std::slice::from_raw_parts(read.data.ptr, read.len) }, &data[..]);
+        drop(read);
+        let start = whole.len() - len;
+        let places = [0, 1, 31, 32, READ_PART - 1, READ_PART, READ_PART + 7, 2 * READ_PART + 5, len - 9, len - 1];
+        for at in places {
+            let mut bytes = whole.clone();
+            bytes[start + at] ^= 1 << (at % 8);
+            fs::write(&path, bytes).unwrap();
+            assert!(disk.shared.read(&name, Part::Block, PRINT).is_none(), "a bit changed in byte {at}");
+            assert!(!path.exists());
+            write();
+        }
+        for cut in [1, 8, 32, 4096, READ_PART + 3, len] {
+            fs::write(&path, &whole[..whole.len() - cut]).unwrap();
+            assert!(disk.shared.read(&name, Part::Block, PRINT).is_none(), "{cut} bytes cut off");
+            write();
+        }
+        // two bytes exchanged far apart, and a part of zeros where the data was
+        let mut bytes = whole.clone();
+        bytes.swap(start + 100, start + READ_PART + 100);
+        assert_ne!(bytes, whole);
+        fs::write(&path, bytes).unwrap();
+        assert!(disk.shared.read(&name, Part::Block, PRINT).is_none());
+        write();
+        let mut bytes = whole.clone();
+        bytes[start + 4096..start + 8192].fill(0);
+        fs::write(&path, bytes).unwrap();
+        assert!(disk.shared.read(&name, Part::Block, PRINT).is_none());
+        drop(disk);
         let _ = fs::remove_dir_all(&dir);
     }
 

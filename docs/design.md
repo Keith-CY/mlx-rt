@@ -1644,6 +1644,15 @@ arguments, and writing files to memory and as `.npz`.
     With no step in flight, what a step kept is read once MLX has let go of what its work used
     (`synchronize`): Metal reports the work complete on a thread of its own, and until then its
     buffers count as active, so that the step would seem to keep them.
+  - **Idle work** (`BatcherOptions::idle`, off by default). A model that has computed nothing for
+    a second or two answers its next request late: the first token comes 0.1 s later for
+    Qwen4-35B-A3B on an M3 Ultra and 0.14 s later on an M6 (docs/bench.md, "The first token after
+    an idle time"); the GPU slows down within half a second. With the option the batcher runs
+    work of the caller's choice every given time while it has nothing running, waiting, loading or
+    submitted: tokens read by the model on a one-block cache of their own (`IdleWork::Tokens`),
+    which keeps the GPU from slowing down, or a closure of its own (`IdleWork::Run`). Nothing of the pools, the prefix cache or the requests' sampling is
+    touched; a request submitted while the work runs waits for the rest of that run. Its runs
+    and their time are counted (`BatchStats::idle_runs`, `idle_micros`).
   - **In turn** (`BatcherOptions::in_turn`, off by default). Rows computed in one pass round
     differently in the last bits than each alone, and a model whose quantization leaves two tokens
     close answers differently in a batch than alone. With the option a step is for one sequence,
@@ -1685,7 +1694,11 @@ arguments, and writing files to memory and as `.npz`.
     store reads the bytes where MLX keeps them, checksums them and writes the files; snapshots
     are lent as they are. The memory on its way to the files is counted in the budget and bounded
     (`spill_limit`, 1 GiB by default): what leaves memory beyond it is dropped unwritten, as
-    without a tier, the heads of prefixes written first. Two safetensors files per block at most,
+    without a tier, the heads of prefixes written first. The tier counts the bytes it writes
+    (`DiskTier::bytes_written`) and may be given a write budget (`DiskTier::set_write_budget`,
+    so many bytes in a period, none by default) for a disk whose wear matters: a file that would
+    go over it is not written and is counted, and the batcher gathers no more than the budget
+    has left. Two safetensors files per block at most,
     `<name>.block.safetensors` with every layer's keys and values and, where a snapshot of the
     state was kept at the block's end, `<name>.snapshot.safetensors` with the state alone; each
     has the model fingerprint, the version of the format and a checksum in its metadata. Read
@@ -1701,14 +1714,20 @@ arguments, and writing files to memory and as `.npz`.
     in, before the other waiting requests: what is read back is cached memory like any other,
     and a request left waiting for a sequence to end would find its blocks taken by the running
     prompts, or its snapshot gone for the snapshot limit, and read its whole prompt after the
-    files were read for it. So no more prefixes are read at once than there are places. A file
-    that fails its checksum or fingerprint, or that another version of the format wrote, is a
-    miss (the first version's files are removed when the directory is opened). A request that
-    comes while its prefix is still on its way to the files does not find it. The directory has
-    a size limit, LRU by last use, a snapshot going with its block, and an index rebuilt from the
-    files at start. Prompts become files on disk, so the tier is off unless a directory is given
-    (`--disk-cache` in `examples/serve`), and a caller who needs the files sealed gives a
-    `BlockCodec` that transforms the bytes on their way out and in; the library chooses no key.
+    files were read for it. So no more prefixes are read at once than there are places. The
+    checksum is CRC-32C over the tensors' bytes, computed in four interleaved lanes with the
+    processor's CRC instructions (a table where there are none), and checked a megabyte at a
+    time as the file is read, while the bytes are in the processor's cache: a changed byte, a
+    cut file or a file of another length is found as before, at several times the speed of the
+    keyed hash (SipHash-2-4) of the version before. A file that fails its checksum or
+    fingerprint, or that another version of the format wrote (the version before included), is
+    a miss and is removed (the first version's files are removed when the directory is opened).
+    A request that comes while its prefix is still on its way to the files does not find it.
+    The directory has a size limit, LRU by last use, a snapshot going with its block, and an
+    index rebuilt from the files at start. Prompts become files on disk, so the tier is off
+    unless a directory is given (`--disk-cache` in `examples/serve`), and a caller who needs the
+    files sealed gives a `BlockCodec` that transforms the bytes on their way out and in; the
+    library chooses no key.
 
 - What a model implements:
 
@@ -2994,6 +3013,17 @@ arguments, and writing files to memory and as `.npz`.
   reuse (`memory::cache`) depend on the requests: they are what the `MemoryBudget` accounts
   and bounds. Nor is the memory of the process that is no array: MLX and Metal themselves
   (see the footprint below).
+- The peak of a prompt read (`mlx_rt_models::fit`). What reading a prompt alone adds to the
+  weights is predicted from the estimate, with a rule for each kind: the KV pools, which grow by
+  a quarter at a time, and the snapshots the batcher's options keep (`CacheNeeds::of`, from the
+  model's layers); the memory a step takes while it runs, linear in the piece with a term for
+  the context (`StepNeed`: measured, not derived, per architecture, `qwen4::STEP_NEED`, or from a
+  step a batcher measured); MLX's free buffers during the step (`prompt_mlx_cache`, or as much
+  again as the step without it); and a constant for the process (`PROCESS_OVERHEAD`).
+  `ReadNeeds::fit` gives the longest piece predicted to keep a prompt of a given length within a
+  limit. The library predicts; choosing the piece by it is the program's (`examples/serve`
+  `--fit-prompt-tokens`, `--fit-memory`). Measured against the peaks of a server in
+  docs/bench.md ("The peak of a prompt read, predicted").
 
 - Promised. `resident_bytes` is within 0.5 % of what MLX holds for live arrays when the
   loader has returned (`memory::active`), for the architectures of `mlx-rt-models` in every
@@ -3013,7 +3043,9 @@ arguments, and writing files to memory and as `.npz`.
   with no weights behind them. `tests/qwen4/estimate.rs`: the small Qwen4 in both layouts of
   names (within the vectors it makes when built), with and without its head, the row cache against what the table says its cache
   holds when full, the experts in files under limits from none to all against the model
-  loaded that way and its pool's limit.
+  loaded that way and its pool's limit, the input embedding table in the files
+  (`embedding_in_files`) with and without the head against the model loaded that way, and
+  refused with a draft model.
 
 - Done. As sketched. Measured on the checkpoints at hand (Apple M3 Ultra, 256 GB), each mode
   in a process of its own (`cargo run --release -p mlx-rt-models --example inspect --
@@ -3033,14 +3065,19 @@ arguments, and writing files to memory and as `.npz`.
   | Qwen4, text only, with the head | 17,161,956,504 | 17,164,353,854 | 17,164,356,470 | -0.014 % | 17,472,680,080 |
   | Qwen4, experts in files, limit 4 GiB | 3,476,980,728 | 3,480,007,902 | 3,480,010,350 | -0.087 % | 3,799,239,296 |
   | Qwen4, experts in files, text only, with the head | 3,069,095,064 | 3,071,492,414 | 3,071,495,030 | -0.078 % | 3,373,861,192 |
+  | Qwen4, embedding table in files | 17,029,497,848 | 17,032,525,022 | 17,032,527,470 | -0.018 % | 17,343,311,920 |
+  | Qwen4, embedding table in files, with the head | 17,514,754,680 | 17,517,869,406 | 17,517,872,022 | -0.018 % | 17,827,524,992 |
+  | Qwen4, experts and embedding table in files, limit 4 GiB | 2,936,636,408 | 2,939,663,582 | 2,939,666,030 | -0.103 % | 3,241,986,256 |
+  | Qwen4, experts and embedding table in files, with the head | 3,421,893,240 | 3,425,023,518 | 3,425,026,134 | -0.091 % | 3,728,509,472 |
+  | Qwen4, experts in files, with the head | 3,962,237,560 | 3,965,352,286 | 3,965,354,902 | -0.079 % | 4,269,706,144 |
 
   - **The estimate is under what MLX holds by the vectors the models make when they are
     built**: constants they compute, which are in no file, and for Qwen4 the weights of its
     norms, kept in float32 where the files have bfloat16. 12 KB for Qwen3.5-9B, 0.9 MB for
     EmbeddingGemma 2's audio tower, 2.3 to 3.1 MB for Qwen4, which is 0.017 % of the model in
-    memory at the most and 0.087 % of what is left of it with the experts in files. The
-    matrices take what the files have for them, packed as they are stored: the text encoder
-    alone, which computes nothing, is exact in its buffers.
+    memory at the most and 0.103 % of what is left of it with the experts and the embedding
+    table in files. The matrices take what the files have for them, packed as they are stored:
+    the text encoder alone, which computes nothing, is exact in its buffers.
   - **Left in the files.** Qwen4's n-gram table, 12,800,286,722 bytes, in every mode; its row
     cache is estimated at 192,937,984 bytes kept at most, which is what the table says its
     cache holds when full (184 MiB). With the experts in files, their stacks as well,
@@ -3048,14 +3085,16 @@ arguments, and writing files to memory and as `.npz`.
     and 64 steps the pool had 4,293,918,720 bytes of experts in use, and MLX 6.99 GB active
     with the cache of that sequence, under the 7.96 GB of `held_bytes`. The files the loader
     writes for the experts are 14,093,516,800 bytes: an expert padded to whole pages adds
-    0.005 %.
+    0.005 %. With the input embedding table in the files (`embedding_in_files`), its
+    540,344,320 bytes as well, none of them kept: every mode holds that much less, to the
+    byte.
   - **The footprint of the process grows by more than the weights, by a constant.** 0.29 to
-    0.32 GB over what MLX holds in eight of the ten runs, whatever the size of the model (5 %
-    of Qwen3.5-9B, 1.7 % of Qwen4, 9 % of Qwen4 with its experts in files), and 4 MB in the
-    two runs whose loader computes nothing (the text encoder alone and with its vision
-    tower). It is not weights and does not grow with them: it is there once a process has
-    computed something with MLX, and a program that compares the estimate with the memory
-    of the machine leaves room for it once, beside the room for what the requests need.
+    0.32 GB over what MLX holds in the runs whose loader computes something, whatever the size
+    of the model (5 % of Qwen3.5-9B, 1.7 % of Qwen4, 9 to 10 % of Qwen4 with its experts in
+    files), and 4 MB in the two runs whose loader computes nothing (the text encoder alone and
+    with its vision tower). It is not weights and does not grow with them: it is there once a
+    process has computed something with MLX, and a program that compares the estimate with the
+    memory of the machine leaves room for it once, beside the room for what the requests need.
   - **Not at hand.** No Gemma 4 or Qwen3-ASR checkpoint with its weights, and no draft model
     for Qwen4: those are compared on the small models of the tests only.
 

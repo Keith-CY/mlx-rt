@@ -99,6 +99,7 @@
 #[cfg(feature = "embedding_gemma2")]
 pub mod embedding_gemma2;
 pub mod estimate;
+pub mod fit;
 #[cfg(any(feature = "embedding_gemma2", feature = "qwen3_asr"))]
 mod fourier;
 #[cfg(feature = "gemma4")]

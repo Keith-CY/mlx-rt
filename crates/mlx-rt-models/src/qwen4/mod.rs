@@ -9,6 +9,7 @@
 //! - [`moe`]: the mixture of experts.
 //! - [`mapped`]: the experts left in files and read where they lie.
 //! - [`mtp`]: the multi-token-prediction head, with which the model proposes tokens.
+//! - [`shortlist`]: the tokens the head scores, when it scores fewer than the vocabulary.
 //! - [`dflash`]: a draft model of its own files that guesses several tokens from the model's
 //!   hidden states.
 //! - [`ple`] and [`hash`]: the n-gram layer, whose table stays in the checkpoint's files.
@@ -41,8 +42,17 @@ pub mod places;
 pub mod ple;
 pub mod qsa;
 pub mod served;
+pub mod shortlist;
 pub mod vision;
 
 pub use load::{estimate, estimate_with, load, load_with, Options, MODEL_TYPES};
+
+/// What a step that reads a piece of a prompt takes while it runs
+/// ([`fit::StepNeed`](crate::fit::StepNeed)), as measured on Qwen4-35B-A3B with its head
+/// (`docs/bench.md`): a model of other widths or depths takes other amounts, and measures its own
+/// ([`StepNeed::measured`](crate::fit::StepNeed::measured)).
+pub const STEP_NEED: crate::fit::StepNeed =
+    crate::fit::StepNeed { fixed: 65_000_000, per_token: 980_000, per_token_context: 4.1 };
 pub use mapped::ExpertFiles;
 pub use ple::{TableOptions, TableUse};
+pub use shortlist::{ShortlistStats, ShortlistUse};
