@@ -15,7 +15,8 @@
 //!              [--fit-prompt-tokens <n> --fit-memory <GiB>]
 //!              [--prompt-share even] [--together-ms 20] [--keep-alive-ms off] [--kv-bits 8|4]
 //!              [--kv-group-size 64] [--key-bits 8|4] [--disk-cache <directory>]
-//!              [--disk-cache-limit 16] [--lora-modules <name>=<directory> ...]
+//!              [--disk-cache-limit 16] [--disk-cache-write-budget <GiB>[/<hours>]]
+//!              [--lora-modules <name>=<directory> ...]
 //!              [--prompt-lookup on] [--num-draft-tokens 10] [--prompt-lookup-max 3]
 //!              [--prompt-lookup-min 3] [--draft-step-tokens 32]
 //!              [--speculation adaptive|always] [--mtp on|off] [--mtp-floor 0]
@@ -108,8 +109,11 @@
 //! `--disk-cache-limit` GiB of files are kept (16 by default), the least recently used removed
 //! first. The files are written by a thread of the tier, never by a step, and at most 1 GiB is on
 //! its way to them at once ([`BatcherOptions::spill_limit`]): what leaves memory beyond that is
-//! dropped as without the option. What is still in memory when the server is stopped is not
-//! written. Off by default: prompts become files, readable by whoever can read the directory.
+//! dropped as without the option. `--disk-cache-write-budget 20/24` bounds what the tier writes
+//! to 20 GiB in 24 hours (`5` alone: 5 GiB an hour), for a disk whose wear matters
+//! ([`DiskTier::set_write_budget`]): what would go over it is dropped too; unbounded by default.
+//! The counters have the bytes written (`disk_written_bytes`). What is still in memory when the
+//! server is stopped is not written. Off by default: prompts become files, readable by whoever can read the directory.
 //!
 //! Speculative decoding ([`BatcherOptions::speculation`]), off by default: tokens are proposed
 //! for a decoding request and checked by the model in one forward pass, which gives the request
@@ -329,7 +333,7 @@ use std::time::Duration;
 
 use mlx_rt::serve::{
     BatchHandle, BatchModel, Batcher, BatcherOptions, DiskTier, Idle, LayerCache, MediaCache, MemoryBudget,
-    ModelProposer, PromptLookup, PromptShare, Proposer, Speculation,
+    ModelProposer, PromptLookup, PromptShare, Proposer, Speculation, WriteBudget,
 };
 use mlx_rt::{memory, ChunkSize, Priority, Quantization, Step, Worker};
 use mlx_rt_models::fit::{CacheNeeds, Fit, Peak, Pieces, ReadNeeds};
@@ -399,6 +403,7 @@ struct Options {
     disk_cache: Option<PathBuf>,
     /// Bytes of its files
     disk_cache_limit: usize,
+    disk_cache_write_budget: Option<WriteBudget>,
     /// Tokens proposed from the request's own tokens, by its last `max` down to `min` tokens
     prompt_lookup: Option<PromptLookup>,
     /// Tokens proposed for a request at a step
@@ -504,6 +509,7 @@ fn options() -> Result<Options, Failure> {
         keep_alive: None,
         disk_cache: None,
         disk_cache_limit: DISK_CACHE_LIMIT,
+        disk_cache_write_budget: None,
         prompt_lookup: None,
         num_draft_tokens: 0,
         draft_step_tokens: 32,
@@ -777,6 +783,15 @@ fn options() -> Result<Options, Failure> {
             "--disk-cache-limit" => {
                 parsed.disk_cache_limit =
                     gib(&flag, &value()?)?.ok_or("--disk-cache-limit is a number of GiB above 0")?
+            }
+            "--disk-cache-write-budget" => {
+                let value = value()?;
+                let (bytes, hours) = value.split_once('/').unwrap_or((&value, "1"));
+                let wrong = "--disk-cache-write-budget is a number of GiB above 0, or GiB/hours";
+                let hours = hours.parse::<f64>().ok().filter(|hours| *hours > 0.0 && hours.is_finite()).ok_or(wrong)?;
+                let bytes = gib(&flag, bytes).ok().flatten().ok_or(wrong)? as u64;
+                parsed.disk_cache_write_budget =
+                    Some(WriteBudget { bytes, period: Duration::from_secs_f64(hours * 3600.0) });
             }
             other => return Err(format!("unknown argument {other}; see the top of src/main.rs").into()),
         }
@@ -1096,6 +1111,9 @@ fn run() -> Result<(), Failure> {
         Some(dir) => Some(DiskTier::open(dir, options.disk_cache_limit as u64)?),
         None => None,
     };
+    if let Some(disk) = &disk {
+        disk.set_write_budget(options.disk_cache_write_budget);
+    }
     let budget = options.memory_budget.map(MemoryBudget::new);
     // the budget follows the system's memory pressure for as long as the server runs
     let _pressure = budget.as_ref().map(MemoryBudget::watch_system_pressure).transpose()?;
@@ -1304,6 +1322,10 @@ impl Routes for Stats {
                 "verified": stats.verified, "proposed_tokens": stats.proposed,
                 "accepted_tokens": stats.accepted,
             });
+            // what the disk tier has written since the server started, and the files it did not
+            // write for `--disk-cache-write-budget`
+            counters["disk_written_bytes"] = json!(state.disk.as_ref().map(DiskTier::bytes_written));
+            counters["disk_over_budget_files"] = json!(state.disk.as_ref().map(|disk| disk.over_budget().0));
             // the idle work (`--keep-alive-ms`): its runs and their time
             counters["idle_runs"] = json!(stats.idle_runs);
             counters["idle_micros"] = json!(stats.idle_micros);
