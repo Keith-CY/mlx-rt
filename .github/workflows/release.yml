@@ -438,7 +438,10 @@ jobs:
           fi
           grep -q "cargo:rustc-env=MLX_RT_CORE_MACOS_TARGET=$TARGET\$" "$RUNNER_TEMP/build.txt" \
             || { echo "::error::the tests are not on the core built for macOS $TARGET"; exit 1; }
-          binary=$(find target/debug/deps -maxdepth 1 -type f -perm +111 -name 'metal-*' | head -1)
+          binary=$(cargo test -p mlx-rt --test metal --no-run --message-format=json \
+            | jq -r 'select(.executable != null) | .executable' | head -1)
+          test -f "$binary"
+          echo "$binary"
           vtool -show-build "$binary" | grep -E "minos|sdk"
           if [ "$TARGET" != 14.0 ]; then
             vtool -show-build "$binary" | grep -q "minos $TARGET"
