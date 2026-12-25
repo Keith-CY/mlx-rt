@@ -182,8 +182,12 @@ impl ReadNeeds {
             Some(every) => blocks / every.max(1) as u64 + u64::from(blocks % every.max(1) as u64 != 0),
             None => u64::from(blocks > 0),
         };
-        let bytes = count * self.cache.state_bytes;
-        self.snapshot_limit.map_or(bytes, |limit| bytes.min(limit))
+        // no more of them than the limit holds whole
+        let count = match (self.snapshot_limit, self.cache.state_bytes) {
+            (Some(limit), state) if state > 0 => count.min(limit / state),
+            _ => count,
+        };
+        count * self.cache.state_bytes
     }
 
     /// The peak of the process's memory while a prompt of `prompt` tokens is read alone in pieces
@@ -336,7 +340,7 @@ mod tests {
         assert_eq!(needs.snapshot_bytes(16 * 32), 4096);
         assert_eq!(needs.snapshot_bytes(20_000), 40 * 4096);
         needs.snapshot_limit = Some(10_000);
-        assert_eq!(needs.snapshot_bytes(20_000), 10_000);
+        assert_eq!(needs.snapshot_bytes(20_000), 2 * 4096);
         needs.snapshot_every = None;
         assert_eq!(needs.snapshot_bytes(20_000), 4096);
     }
@@ -363,7 +367,10 @@ mod tests {
         // the longest piece under a budget: the peak grows with the piece
         let pieces = Pieces::default();
         let all = needs.peak(&loaded, 20_000, 2048).total();
-        assert_eq!(needs.fit(&loaded, 20_000, all, pieces), Fit::Fits { piece: 2048, peak: needs.peak(&loaded, 20_000, 2048) });
+        assert_eq!(
+            needs.fit(&loaded, 20_000, all, pieces),
+            Fit::Fits { piece: 2048, peak: needs.peak(&loaded, 20_000, 2048) }
+        );
         let Fit::Fits { piece, peak } = needs.fit(&loaded, 20_000, all - 1, pieces) else { panic!("fits") };
         assert_eq!((piece, peak), (1984, needs.peak(&loaded, 20_000, 1984)));
         let Fit::Fits { piece, peak } = needs.fit(&loaded, 20_000, bounded.total(), pieces) else { panic!("fits") };
