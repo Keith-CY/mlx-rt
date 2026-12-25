@@ -1749,7 +1749,9 @@ arguments, and writing files to memory and as `.npz`.
 
   Sampling runs batched on the worker over the step's logits, one row per sequence with its own
   settings: greedy, temperature, top-k, top-p, min-p, repetition and presence penalties, a seed per
-  request; a `LogitsHook` lets an engine mask logits (grammar-constrained output) without the
+  request. The rows that draw are one chain over `[rows, vocabulary]`: their scores are sorted
+  once, for top-k and top-p both, and filtered, given their noise and picked together; a row's
+  token is the one it would get alone, scores equal to the k-th best all kept. A `LogitsHook` lets an engine mask logits (grammar-constrained output) without the
   library knowing grammars ([structured-output.md](structured-output.md) says what a hook is asked
   and what it must bring; `examples/grammar` is one written with the public items alone). The token ids reach the host once per step, which is the step's
   synchronisation point; the next step's graph is built while the GPU finishes, as mlx-lm's
