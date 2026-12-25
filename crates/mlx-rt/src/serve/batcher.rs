@@ -3144,7 +3144,12 @@ impl Engine {
         // too, which the step then counts again, and they are sized in blocks of 16: one pass
         // can leave the step short still, so it gives until the step fits or nothing is left
         loop {
-            let (short, kept) = (all(self, tokens).saturating_sub(left(self)), self.kept_bytes());
+            let short = all(self, tokens).saturating_sub(left(self));
+            if short > 0 {
+                // the blocks held back for the disk tier are cached ones here
+                self.put_back_held();
+            }
+            let kept = self.kept_bytes();
             if short == 0 || kept == 0 {
                 break;
             }

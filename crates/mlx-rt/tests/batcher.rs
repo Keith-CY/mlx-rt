@@ -1590,20 +1590,21 @@ fn blocks_given_back_beyond_the_spill_limit_wait_in_memory_for_the_writes_on_the
     let dir = Scratch::new("spill-wait");
     let gate = Arc::new(Gate::default());
     let disk = DiskTier::with_codec(&dir.0, 1 << 24, Arc::new(Gated(gate.clone()))).unwrap();
-    // nothing kept in memory for later requests, and room for 3 blocks on their way to the files
+    // nothing kept in memory for later requests, and room for 4 blocks on their way to the files
     let options =
-        BatcherOptions { cache_limit: Some(0), spill_limit: 3 * BLOCK_BYTES, disk: Some(disk.clone()), ..small() };
+        BatcherOptions { cache_limit: Some(0), spill_limit: 4 * BLOCK_BYTES, disk: Some(disk.clone()), ..small() };
     let (_worker, handle) = start(options);
     // dropped before the batcher, also when an assertion fails: its end waits for the writes
     let _opens = Opens(gate.clone());
-    // a prompt of 12 full blocks: as it ends, 3 go to the files, where they wait for the gate,
-    // and the other 9 stay cached rather than being dropped
+    // a prompt of 12 full blocks: as it ends, the 4 at its head go to the files, where they wait
+    // for the gate, the next 4 stay in memory rather than being dropped, and the last 4, beyond
+    // what may wait besides what is on its way, are dropped
     let tokens = prompt(100, 1);
     assert_eq!(ask(&handle, &tokens, 3), 0);
     let stats = settled(&handle);
-    assert_eq!((stats.spilled_blocks, stats.unspilled, stats.cached), (3, 0, 9), "{stats:?}");
+    assert_eq!((stats.spilled_blocks, stats.unspilled, stats.cached), (4, 4, 4), "{stats:?}");
     assert!(disk.is_empty());
-    // as the writes are done the batcher, idle, is woken and sends the rest, 3 at a time
+    // as the writes are done the batcher, idle, is woken and sends the rest
     gate.open();
     let start = Instant::now();
     while handle.stats().cached > 0 || handle.stats().spilling_bytes > 0 {
@@ -1612,11 +1613,49 @@ fn blocks_given_back_beyond_the_spill_limit_wait_in_memory_for_the_writes_on_the
     }
     disk.flush();
     let stats = settled(&handle);
-    assert_eq!((stats.spilled_blocks, stats.unspilled), (12, 0), "{stats:?}");
-    assert_eq!(disk.len(), 12);
-    // the whole prompt comes back from the files
-    assert_eq!(ask(&handle, &[&tokens[..], &prompt(5, 2)[..]].concat(), 3), 96);
-    assert_eq!(settled(&handle).restored_blocks, 12);
+    assert_eq!((stats.spilled_blocks, stats.unspilled), (8, 4), "{stats:?}");
+    assert_eq!(disk.len(), 8);
+    // the prompt's head comes back from the files
+    assert_eq!(ask(&handle, &[&tokens[..], &prompt(5, 2)[..]].concat(), 3), 64);
+    assert_eq!(settled(&handle).restored_blocks, 8);
+}
+
+#[test]
+fn blocks_waiting_in_memory_for_the_disk_tier_are_taken_when_no_block_is_free() {
+    let dir = Scratch::new("spill-wait-taken");
+    let gate = Arc::new(Gate::default());
+    let disk = DiskTier::with_codec(&dir.0, 1 << 24, Arc::new(Gated(gate.clone()))).unwrap();
+    // pools of 16 blocks that cannot grow, nothing kept for later requests, and room for 4 blocks
+    // on their way to the files
+    let options = BatcherOptions {
+        max_blocks: 16,
+        cache_limit: Some(0),
+        spill_limit: 4 * BLOCK_BYTES,
+        disk: Some(disk.clone()),
+        ..small()
+    };
+    let (_worker, handle) = start(options);
+    let _opens = Opens(gate.clone());
+    // 4 blocks of the first prompt on their way to the files, 4 waiting in memory for them
+    let tokens = prompt(100, 1);
+    assert_eq!(ask(&handle, &tokens, 3), 0);
+    assert_eq!(settled(&handle).cached, 4);
+    // a prompt of 14 blocks finds 12 free and takes 2 of those waiting, as it would take cached
+    // blocks without the tier, rather than waiting for them: dropped, and the pools as they were
+    let before = settled(&handle).unspilled;
+    assert_eq!(ask(&handle, &prompt(105, 2), 3), 0);
+    let stats = settled(&handle);
+    assert_eq!(stats.blocks, 16, "{stats:?}");
+    assert!(stats.unspilled >= before + 2, "{stats:?}");
+    gate.open();
+    let start = Instant::now();
+    while handle.stats().cached > 0 || handle.stats().spilling_bytes > 0 {
+        assert!(start.elapsed() < Duration::from_secs(10), "still in memory: {:?}", handle.stats());
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    // the first prompt's head, written first, comes back from the files
+    disk.flush();
+    assert!(ask(&handle, &[&tokens[..], &prompt(5, 3)[..]].concat(), 3) >= 32);
 }
 
 #[test]
