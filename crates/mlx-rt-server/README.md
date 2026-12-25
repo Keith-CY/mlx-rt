@@ -1,7 +1,7 @@
 # mlx-rt-server
 
 An OpenAI-compatible server on [mlx-rt](https://crates.io/crates/mlx-rt)'s batcher, as a library: what
-an engine built on mlx-rt needs between a request in the OpenAI interface's shape and the batcher. It
+an engine built on MLX RT needs between a request in the OpenAI interface's shape and the batcher. It
 loads no model: the model, its batcher and its options are the engine's.
 
 It comes in layers that are taken separately.

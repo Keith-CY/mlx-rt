@@ -4,7 +4,7 @@
 milestone 6 in [design.md](design.md)). This guide is about what an engine puts around that: preparing a model
 for the Neural Engine, shipping it apart from the engine as a directory of data, checking that directory before
 use, running it beside a language model on the GPU, comparing its answers with the MLX path, and going back to
-MLX when anything is wrong. mlx-rt defines no package format and has no code that reads one: the manifest and
+MLX when anything is wrong. MLX RT defines no package format and has no code that reads one: the manifest and
 the checks below are an example to adapt. The Rust shown here was compiled and run against the library, with a
 test model too small to reach the Neural Engine; it is not part of the crate.
 
