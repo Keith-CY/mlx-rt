@@ -2,6 +2,7 @@
 //! and MLX's cache sized by them ([`BatcherOptions::fit_mlx_cache`]). In a process of their own:
 //! MLX's peak is the process's, and another batcher's steps beside these would be counted in
 //! theirs.
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -452,9 +453,14 @@ fn a_prompt_ends_with_an_error_when_the_room_for_its_steps_is_taken_while_it_is_
     // steps of 32 tokens and 32 MiB, long enough to be met on its way
     let mut generation = handle.submit(Request::new(tokens_of(64_000), 4)).unwrap();
     assert_eq!(generation.next_within(Duration::from_millis(50)).unwrap(), Next::Pending);
-    // another part of the program takes all but 4 MiB and cannot give it back
+    // another part of the program takes all but 4 MiB beside the batcher's blocks, and cannot
+    // give it back. What the batcher counts for the step it is running is not left out: it gives
+    // that back to size its next step. It is taken from the blocks the stats say, not from the
+    // budget's count less the step's: the budget counts a step's need from the step's start, the
+    // stats once it has run, and read in between the two differ by a step's need, which was then
+    // left over (as when the second step, the first with a measured need, is running)
     let other = budget.account("other");
-    other.set(budget.limit() - budget.held() + handle.stats().step_reserved - (4 << 20));
+    other.set(budget.limit() - handle.stats().bytes - (4 << 20));
     let start = Instant::now();
     let error = loop {
         match generation.next_within(Duration::from_millis(100)) {
@@ -468,6 +474,64 @@ fn a_prompt_ends_with_an_error_when_the_room_for_its_steps_is_taken_while_it_is_
     drop(other);
     let got: Vec<u32> = handle.submit(Request::new(tokens_of(40), 4)).unwrap().map(|t| t.unwrap()).collect();
     assert_eq!(got.len(), 4);
+}
+
+/// [`Wide`] with its second step half a second long: the first whose need is measured, and so
+/// counted to the budget for as long as it runs before the stats have it.
+struct SlowSecond(AtomicUsize);
+
+impl BatchModel for SlowSecond {
+    fn layers(&self) -> Vec<LayerCache> {
+        vec![attention()]
+    }
+
+    fn fingerprint(&self) -> [u8; 16] {
+        [13; 16]
+    }
+
+    fn forward(&self, cx: &mut Cx<'_>, batch: &Batch, cache: &mut CacheView<'_>) -> Result<Array> {
+        if self.0.fetch_add(1, Ordering::SeqCst) == 1 {
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        Wide.forward(cx, batch, cache)
+    }
+}
+
+#[test]
+fn a_prompt_ends_with_an_error_when_the_room_is_taken_while_its_first_measured_step_runs() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let worker = Worker::spawn("batcher").unwrap();
+    let model = worker.own(|| Ok(SlowSecond(AtomicUsize::new(0)))).unwrap();
+    let budget = MemoryBudget::new(96 << 20);
+    let options = BatcherOptions {
+        block_size: 8,
+        blocks: 32,
+        step: ChunkSize::Fixed(32),
+        budget: Some(budget.clone()),
+        step_reserve: Some(0),
+        ..BatcherOptions::default()
+    };
+    let handle = Batcher::spawn(&worker, model, options).unwrap();
+    let mut generation = handle.submit(Request::new(tokens_of(64_000), 4)).unwrap();
+    // the first step has run, of which nothing was known: the second is running
+    let start = Instant::now();
+    while handle.stats().steps == 0 {
+        assert!(start.elapsed() < Duration::from_secs(10), "{:?}", handle.stats());
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let other = budget.account("other");
+    other.set(budget.limit() - handle.stats().bytes - (4 << 20));
+    let start = Instant::now();
+    let error = loop {
+        match generation.next_within(Duration::from_millis(100)) {
+            Ok(Next::Pending) => assert!(start.elapsed() < Duration::from_secs(20), "{:?}", handle.stats()),
+            Ok(other) => panic!("{other:?}"),
+            Err(error) => break error,
+        }
+    };
+    assert!(error.is_no_room(), "{error}");
+    // the step that was running when the room was taken, and none after it
+    assert_eq!(handle.stats().steps, 2, "{:?}", handle.stats());
 }
 
 /// A [`Shaped`] model on a worker of its own, in a batcher that reads prompts in whole pieces of
