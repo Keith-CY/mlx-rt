@@ -1107,10 +1107,16 @@ fn a_prefix_that_cannot_be_installed_is_not_read() {
 #[test]
 fn a_restore_reads_the_one_snapshot_it_resumes_from() {
     let dir = Scratch::new("one-snapshot");
-    // a snapshot every 2 blocks: 6 in the prompt's 12 full blocks
+    // a snapshot every 2 blocks, at points the request names: 6 in the prompt's 12 full blocks
     let tokens = prompt(100, 1);
     let options = || BatcherOptions { snapshot_every: Some(2), ..small() };
-    written_by_a_first_batcher(&dir, &tokens, options());
+    {
+        let disk = DiskTier::open(&dir.0, 1 << 24).unwrap();
+        let (_worker, handle) = start_running(BatcherOptions { disk: Some(disk), ..options() });
+        let request = Request { snapshots: vec![16, 32, 48, 64, 80], ..Request::new(tokens.clone(), 3) };
+        let got: Vec<u32> = handle.submit(request).unwrap().map(|t| t.unwrap()).collect();
+        assert_eq!(got, expected(&tokens, 3, None));
+    }
     let (blocks, snapshots) = (dir.sizes(".block.safetensors"), dir.sizes(".snapshot.safetensors"));
     assert!(blocks.len() >= 12 && snapshots.len() >= 6, "{} blocks, {} snapshots", blocks.len(), snapshots.len());
     // files of one kind are of one size
@@ -1129,6 +1135,36 @@ fn a_restore_reads_the_one_snapshot_it_resumes_from() {
     assert_eq!(disk.bytes_read(), 12 * block + 2 * snapshot);
     let stats = settled(&handle);
     assert_eq!(stats.restored_blocks, 12, "{stats:?}");
+}
+
+/// The snapshots kept on the way through a prompt serve from memory and stay out of the files:
+/// the files have the one at the prompt's end, and the one a request resumed from.
+#[test]
+fn the_snapshots_on_the_way_through_a_prompt_are_not_written() {
+    let dir = Scratch::new("on-the-way");
+    // a snapshot every 2 blocks: 5 on the way through the prompt's 12 full blocks, one at its end
+    let tokens = prompt(100, 1);
+    let options = || BatcherOptions { snapshot_every: Some(2), ..small() };
+    let shares = |tokens: &[u32], shared: usize, seed: u32| [&tokens[..shared], &prompt(9, seed)[..]].concat();
+    {
+        let disk = DiskTier::open(&dir.0, 1 << 24).unwrap();
+        let (_worker, handle) = start_running(BatcherOptions { disk: Some(disk), ..options() });
+        assert_eq!(ask(&handle, &tokens, 3), 0);
+        assert_eq!(settled(&handle).snapshots, 6);
+        // in memory, a prompt that shares its first 20 tokens resumes at the one at 16
+        assert_eq!(ask(&handle, &shares(&tokens, 20, 5), 3), 16);
+    }
+    // written as the batcher ended: the end of the prompt (96), the one resumed from (16), and
+    // the end of the prompt that resumed there (24); not those at 32, 48, 64 and 80
+    assert_eq!(dir.sizes(".snapshot.safetensors").len(), 3);
+    assert!(dir.sizes(".block.safetensors").len() >= 12);
+    let disk = DiskTier::open(&dir.0, 1 << 24).unwrap();
+    let (_worker, handle) = start_running(BatcherOptions { disk: Some(disk.clone()), ..options() });
+    // a later batcher: the whole prompt resumes at its end, a prompt that leaves it after 70
+    // tokens where one resumed before, and one that leaves it before that reads from its start
+    assert_eq!(ask(&handle, &[&tokens[..], &prompt(5, 6)[..]].concat(), 3), 96);
+    assert_eq!(ask(&handle, &shares(&tokens, 70, 7), 3), 16);
+    assert_eq!(ask(&handle, &shares(&tokens, 12, 8), 3), 0);
 }
 
 #[test]
@@ -2112,6 +2148,41 @@ fn a_conversation_under_a_full_prefix_cache_keeps_resuming_at_its_newest_turn() 
 }
 
 #[test]
+fn under_a_full_prefix_cache_the_snapshots_on_the_way_go_before_the_ends_of_other_prompts() {
+    // prompts of 49 tokens with a snapshot every 2 blocks: 6 blocks, two snapshots on the way (16
+    // and 32) and one at the end (48), 18 blocks' bytes each, 10 with the one at the end alone.
+    // The limit holds the three prompts with the snapshots at their ends, not with the others
+    let limit = 31 * BLOCK_BYTES;
+    for exact in [true, false] {
+        // and the pools have a free block for every block read: nothing is taken for one
+        let options = BatcherOptions {
+            cache_limit: Some(limit),
+            snapshot_every: Some(2),
+            exact_resume: exact,
+            blocks: 64,
+            ..small()
+        };
+        let (worker, handle) = tally(options);
+        let prompts: Vec<Vec<u32>> = (1..=3).map(|seed| prompt(49, seed)).collect();
+        assert_eq!(resumed_at(&handle, &prompts[0], Vec::new()), 0);
+        // while there is room the ones on the way are kept
+        assert_eq!(handle.stats().snapshots, 3, "exact: {exact}");
+        for (at, tokens) in prompts.iter().enumerate().skip(1) {
+            assert_eq!(resumed_at(&handle, tokens, Vec::new()), 0, "exact: {exact}, prompt {at}");
+            assert!(kept(&handle) <= limit, "exact: {exact}, prompt {at}: {:?}", handle.stats());
+        }
+        // every prompt still resumes at its end, the least recently used one too
+        for (at, tokens) in prompts.iter().enumerate() {
+            let longer = [&tokens[..], &prompt(4, 20 + at as u32)[..]].concat();
+            assert_eq!(resumed_at(&handle, &longer, Vec::new()), 48, "exact: {exact}, prompt {at}");
+            assert!(kept(&handle) <= limit, "exact: {exact}, prompt {at}: {:?}", handle.stats());
+        }
+        drop(handle);
+        drop(worker);
+    }
+}
+
+#[test]
 fn a_snapshot_other_prompts_branch_off_at_is_not_given_up_for_a_later_one() {
     // a head of 16 tokens that every prompt starts with, a snapshot at its end; a conversation
     // that grows by 16 tokens a turn, and between its turns other prompts of 33 tokens that
@@ -2145,15 +2216,16 @@ fn a_snapshot_other_prompts_branch_off_at_is_not_given_up_for_a_later_one() {
 #[test]
 fn a_prompt_larger_than_the_prefix_cache_is_shortened_to_the_last_snapshot_that_fits() {
     // 12 blocks with a snapshot every 4, each as large as 4 blocks: 24 blocks' bytes, under a
-    // limit of 14. The two earlier snapshots are not enough to keep the last block, so the prompt
-    // is shortened from its end as far as the eighth block, where the snapshot at the fourth is
-    // enough: 8 blocks and the snapshot at the eighth stay
+    // limit of 14. The two earlier snapshots, on the way through the prompt, are not enough to
+    // keep the last block, so the prompt is shortened from its end, and they stay until the one
+    // at the fourth block is enough: 10 blocks and the snapshot at the eighth stay, where the
+    // prompt is resumed
     let limit = 14 * BLOCK_BYTES;
     let (worker, handle) = tally(BatcherOptions { cache_limit: Some(limit), snapshot_every: Some(4), ..small() });
     let tokens = prompt(97, 5);
     assert_eq!(resumed_at(&handle, &tokens, Vec::new()), 0);
     let stats = handle.stats();
-    assert_eq!((stats.cached, stats.snapshots), (8, 1), "{stats:?}");
+    assert_eq!((stats.cached, stats.snapshots), (10, 1), "{stats:?}");
     assert_eq!(resumed_at(&handle, &tokens, Vec::new()), 64);
     // a prompt that leaves it before the eighth block finds no snapshot to resume from
     let other = [&tokens[..40], &prompt(9, 6)[..]].concat();
