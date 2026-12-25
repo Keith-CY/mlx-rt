@@ -1626,7 +1626,10 @@ arguments, and writing files to memory and as `.npz`.
     `fit_mlx_cache` bounds it by what the batcher's steps take, measured by MLX's peak, per kind
     of step (decoding only, reading prompts, a prompt read alone): before each step the limit is
     the most a step of its kind or a smaller one has taken, so that between the steps that read
-    prompts the cache keeps what decoding takes, not what the largest lone step took. A step
+    prompts the cache keeps what decoding takes, not what the largest lone step took.
+    `prompt_mlx_cache` bounds it lower for the steps that read prompts alone, to save memory at
+    a long prompt's peak: the limit is set before such a step and put back after it, so that
+    decoding keeps its buffers (docs/bench.md, "MLX's cache bounded while a prompt is read"). A step
     that keeps snapshots of the state lets go first of what keeping them lets go of after it:
     the snapshot of generated tokens that each one replaces, and what the snapshot and prefix
     cache limits give back with the new ones counted. In a decoding step built on the tokens of
@@ -1749,7 +1752,9 @@ arguments, and writing files to memory and as `.npz`.
 
   Sampling runs batched on the worker over the step's logits, one row per sequence with its own
   settings: greedy, temperature, top-k, top-p, min-p, repetition and presence penalties, a seed per
-  request; a `LogitsHook` lets an engine mask logits (grammar-constrained output) without the
+  request. The rows that draw are one chain over `[rows, vocabulary]`: their scores are sorted
+  once, for top-k and top-p both, and filtered, given their noise and picked together; a row's
+  token is the one it would get alone, scores equal to the k-th best all kept. A `LogitsHook` lets an engine mask logits (grammar-constrained output) without the
   library knowing grammars ([structured-output.md](structured-output.md) says what a hook is asked
   and what it must bring; `examples/grammar` is one written with the public items alone). The token ids reach the host once per step, which is the step's
   synchronisation point; the next step's graph is built while the GPU finishes, as mlx-lm's
