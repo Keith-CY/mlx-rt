@@ -685,26 +685,24 @@ proposed token differ from those with two (above).
 Measured with `examples/serve`, one stream, temperature 0, 256 tokens a request: 24 chat prompts
 (8 in English, 8 in Chinese, 8 asking for code) read first, then 24 others not seen before,
 then (on the M6) those 24 again; one start of the server per measurement, the list and the whole
-vocabulary in turns, the same build. Decoding tokens/s, the median of 3 starts on the M6 and of
-2 on the M3 Ultra, with the range:
+vocabulary in turns, the same build. Decoding tokens/s, the median of 3 starts with the range:
 
 | | M6, whole vocabulary | M6, `--mtp-rows 65536` | M3 Ultra, whole vocabulary | M3 Ultra, `--mtp-rows 65536` |
 |---|---|---|---|---|
-| The first 24 prompts | 62.97 [62.91..62.98] | 65.04 [64.97..65.07] | 119.5 [119.2..119.8] | 133.8 [130.1..137.5] |
-| 24 new prompts | 62.78 [62.73..62.87] | 66.72 [66.67..66.79] | 130.3 [128.5..132.2] | 130.0 [127.7..132.2] |
+| The first 24 prompts | 62.97 [62.91..62.98] | 65.04 [64.97..65.07] | 119.8 [119.2..138.1] | 137.3 [130.1..137.5] |
+| 24 new prompts | 62.78 [62.73..62.87] | 66.72 [66.67..66.79] | 132.2 [128.5..132.2] | 132.1 [127.7..132.2] |
 | Tokens a step, new prompts | 2.108 | 2.030 | 2.073 | 1.998 |
-| A step, new prompts | 33.6 ms | 30.4 ms | 15.7, 16.1 ms | 15.6, 15.1 ms |
+| A step, new prompts | 33.6 ms | 30.4 ms | 15.7 ms | 15.1 ms |
 | Proposals that held, new prompts | 67.3 % | 62.8 % | 65.1 % | 60.8 % |
 | The 24 new prompts again | 64.33 [64.17..64.33] | 71.75 [71.65..71.77] | | |
 
-On the M6 the list makes new prompts 6.3 % faster and prompts it has seen 11.5 %; the list was
-used in 91 % of the head's passes on the new prompts, with 93 % of the picks in it. On the M3
-Ultra it gives nothing beyond the spread of its runs (the whole vocabulary's first prompts ran
-beside other work there): what the shorter product saves is about what the proposals that no
-longer hold cost. The answers: 71 of 72 the same as with the whole vocabulary on the M6 in each
-of the 3 pairs, 46 of 48 on the M3 Ultra in each of 2; every server repeated the answers of the
-other servers of its kind. Hence off by default, for machines whose output layer is a large part
-of the head's pass.
+On the M6 the list makes new prompts 6.3 % faster and prompts it has seen 11.5 %; it was used in
+91 % of the head's passes on the new prompts, with 93 % of the picks in it. On the M3 Ultra it
+gives nothing: the step is 0.56 ms shorter and holds 3.6 % fewer tokens, which cancel (two of the
+whole vocabulary's three runs of the first prompts ran beside other work there). The answers: 71
+of 72 the same as with the whole vocabulary on the M6, 46 of 48 on the M3 Ultra, in each pair;
+every server repeated the answers of the other servers of its kind. Hence off by default, for
+machines whose output layer is a large part of the head's pass.
 
 How the size and the share were chosen (M6, one start each, the new prompts): 32,768 tokens and
 96 %: never used (86 % of the picks were in the list), as fast as the whole vocabulary; 65,536
