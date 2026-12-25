@@ -6063,46 +6063,42 @@ experts in memory: the experts in files are computed by kernels of their own
 ## Qwen4's input embedding table left in the files
 
 `qwen4::Options::embedding_in_files` (`--embedding-in-files on` of `examples/serve`,
-`--embedding-in-files` of `examples/qwen4`) leaves the table that turns token ids into the first
-hidden states in the checkpoint's files: the rows of a pass's tokens are read from the files,
-and the table is not held. Off by default.
+`--embedding-in-files` of `examples/qwen4` and of the `inspect` example) leaves the table that
+turns token ids into the first hidden states in the checkpoint's files: the rows of a pass's
+tokens are read from the files by the token ids on the host, and the table is not held. Off by
+default.
 
-Measured as the section above: an Apple M3 Ultra 256 GB, `examples/serve`, one cold request to a
-server started for it, a prompt of 20,000 token ids, 256 tokens out at temperature 0,
+Measured as the sections above: an Apple M3 Ultra 256 GB, `examples/serve`, one cold request to
+a server started for it, a prompt of 20,000 token ids, 256 tokens out at temperature 0,
 `--memory-budget 21.3`, pieces of 1,024 tokens, Qwen4-35B-A3B
-(`mlx-community/Qwen4-35B-A3B-oQ3e-mtp`) with the head proposing and the experts in memory.
-Footprint of the process at rest after loading and at its highest; the decoding time is that
-between two tokens of the answer as the client receives them, from the fourth to the last (a
-step with the head gives 2.4 tokens here). Median of 3 runs with the lowest and the highest.
+(`mlx-community/Qwen4-35B-A3B-oQ3e-mtp`) with the head proposing. Footprint of the process at
+rest after loading and at its highest; the decoding rate is that between two tokens of the
+answer as the client receives them, from the fourth to the last (a step with the head gives
+about 2.4 tokens here). Median of 3 runs with the lowest and the highest, the two tables in
+turns. Other builds ran on the machine at the same time: the decoding rates spread widely.
 
-| table | at rest, GB | peak, GB | prompt, tokens/s | decoding, ms a token |
-|---|---:|---:|---:|---:|
-| in memory | 18.16 | 21.92 [21.91..21.92] | 2004 [1980..2005] | 7.75 [7.61..7.77] |
-| in the files | 17.62 | 21.37 [21.36..21.37] | 1983 [1924..1985] | 7.93 [7.83..11.28] |
-
-0.54 GB less is held, at rest and at the peak. The prompt is read 1 % more slowly, and a token
-of the answer takes 0.18 ms more (2 %), 0.4 ms a step: a step that proposes with the head is
-evaluated up to its token, whose row is then read, before the head is built. The first run with
-the table in the files decoded at 11.3 ms a token.
-
-With the experts in files as well (`--experts-dir`, `--experts-limit 4`, the section above), and
-with MLX's cache bounded while the prompt is read:
-
-| `--prompt-mlx-cache` | table | at rest, GB | peak, GB | prompt, tokens/s | decoding, ms a token |
+| experts | table | at rest, GB | peak, GB | prompt, tokens/s | decoding, tokens/s |
 |---|---|---:|---:|---:|---:|
-| off | in memory | 4.06 | 8.02 [8.01..8.03] | 1197 [1001..1202] | 16.6 [16.6..26.7] |
-| off | in the files | 3.52 | 7.40 [7.39..7.40] | 1187 [1104..1196] | 16.8 [16.7..17.2] |
-| 0.0625 | in memory | 4.06 | 6.72 [6.72..6.72] | 1089 [789..1103] | 17.9 [16.5..19.5] |
-| 0.0625 | in the files | 3.52 | 6.18 [6.17..6.19] | 901 [863..1096] | 16.8 [16.8..17.3] |
+| in memory | in memory | 18.16 | 21.92 [21.90..21.92] | 1977 [1953..2002] | 127.8 [93.8..127.8] |
+| in memory | in the files | 17.62 | 21.37 [21.37..21.38] | 1986 [1982..1989] | 124.5 [88.0..126.0] |
+| in files, `--experts-limit 4` | in memory | 4.06 | 8.03 [8.02..8.03] | 1135 [1008..1150] | 49.8 [23.1..56.2] |
+| in files, `--experts-limit 4` | in the files | 3.52 | 7.38 [7.38..7.39] | 1133 [1002..1171] | 55.1 [50.4..58.9] |
 
-The same 0.54 GB. The rates spread with the state of the system's file cache: in the last pair
-the prompt's median is 17 % lower with the table in the files, two runs of three near 880
-tokens/s and one at 1,096.
+0.54 GB less is held at rest (the table's 540,344,320 bytes), and 0.55 to 0.65 GB less at the
+peak. The prompt is read as fast. With the experts in memory, a token of the answer takes 0.21 ms
+more (7.82 against 8.03 ms, 2.7 %; medians, the fastest runs 7.82 and 7.93): a step that
+proposes with the head is evaluated up to its token, whose row is then read, before the head is
+built. With the head off (`--mtp off`, experts in files) the decoding rate is the same: 40.4
+against 40.5 tokens/s on two prompts. With the experts in files the cost is under the spread of
+the rates.
+
+With MLX's cache bounded while the prompt is read as well (`--prompt-mlx-cache 0.0625`, experts
+in files at 4 GiB), a build of this change together with that option measured a peak of 6.18
+[6.17..6.19] GB against 6.72 [6.72..6.72] with the table in memory (3 runs each).
 
 The answers are the same: the 256 pieces of the streamed answer are identical with the table in
-memory and in the files in all the runs of each table above and in one run each on a second
-prompt of 20,000 tokens, with the experts in memory and in files, and the tests compare the
-scores bit for bit (`tests/qwen4/batch.rs`).
+memory and in the files in every pair above, on a second prompt of 20,000 tokens, and with the
+head off on both prompts; the tests compare the scores bit for bit (`tests/qwen4/batch.rs`).
 
 ## Open questions
 
