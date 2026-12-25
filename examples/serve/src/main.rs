@@ -176,9 +176,10 @@
 //! memory while they are in use and not counted as memory of the process. `--experts-limit <GiB>`
 //! is the most of them in use at once, the least recently used let go first; without it the
 //! limit is chosen for the machine's memory: none where the experts take at most half of it,
-//! three quarters of it otherwise ([`qwen4::ExpertFiles::limit_for`]). The answers are the same;
-//! steps are slower by what the experts picked cost to find and, when the system has dropped
-//! their pages, to read (docs/bench.md). Off by default: the experts are read into memory.
+//! three quarters of it otherwise ([`qwen4::ExpertFiles::limit_for`]). The experts in files are
+//! computed by kernels of their own, so an answer is not bit for bit that of the experts in
+//! memory; steps are slower by what the experts picked cost to find and, when the system has
+//! dropped their pages, to read (docs/bench.md). Off by default: the experts are read into memory.
 //!
 //! `--step-ms` is the time a step that reads prompts aims at (the batcher's
 //! [`ChunkSize::Target`]): what a decoding sequence waits for its next token while prompts are
