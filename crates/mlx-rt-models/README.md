@@ -2,7 +2,7 @@
 
 Language models on [mlx-rt](https://crates.io/crates/mlx-rt), for inference engines to depend on.
 Each architecture reads a checkpoint in MLX's format, quantized or plain, and runs its forward pass over
-the paged cache of mlx-rt's batcher (`mlx_rt::serve`). One is an encoder, which the batcher does not run: rows of
+the paged cache of MLX RT's batcher (`mlx_rt::serve`). One is an encoder, which the batcher does not run: rows of
 token ids or an image in, one normalized vector for each out. One hears: samples of sound in, text out.
 
 | Feature | Architecture | `model_type` |
@@ -13,12 +13,12 @@ token ids or an image in, one normalized vector for each out. One hears: samples
 | `qwen3_asr` | Qwen3-ASR, speech to text: log-mel features from samples, the audio tower, and the text decoder, which the batcher runs with the tower's rows as a request's media. The registry loads the decoder; `qwen3_asr::open` gives the tower with it | `qwen3_asr` |
 | `embedding_gemma2` (turns `gemma4` on) | EmbeddingGemma 2, the encoder of texts, images and sounds: `embedding_gemma2::Model::embed_tokens`, `embed_image` and `embed_audio`, not through the registry | `embedding_gemma2` |
 
-These architectures are what there is; another one is written on mlx-rt, in your crate or here.
+These architectures are what there is; another one is written on MLX RT, in your crate or here.
 The crate is at 0.3: a new minor version may change the interface.
 
 ## Use
 
-Apple silicon, macOS 14 or later, and what mlx-rt's build needs. The architectures are on by default;
+Apple silicon, macOS 14 or later, and what MLX RT's build needs. The architectures are on by default;
 an engine that ships some of them compiles only those:
 
 ```toml

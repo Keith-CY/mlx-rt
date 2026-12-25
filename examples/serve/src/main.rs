@@ -7,6 +7,7 @@
 //! mlx-rt-serve --model <directory> [--host 127.0.0.1] [--port 8080] [--name <model id>]
 //!              [--api-key <key>] [--max-sequences 16] [--block-size 32]
 //!              [--memory-budget <GiB>] [--fit-weights off] [--prefix-cache <GiB>] [--mlx-cache steps]
+//!              [--prompt-mlx-cache off]
 //!              [--step-reserve off] [--exact-resume off] [--turn-points on|off]
 //!              [--point-spacing 0] [--image-cache 0.125]
 //!              [--snapshot-every 16] [--snapshot-cache <GiB>] [--step-ms 300]
@@ -55,6 +56,11 @@
 //! has needed, a decoding step's between the steps that read prompts
 //! ([`BatcherOptions::fit_mlx_cache`]; a 32nd of the budget until a step has run), `--mlx-cache`
 //! GiB of them for a fixed limit, `off` for MLX's own limit.
+//! `--prompt-mlx-cache <GiB>` (`0` for none kept) bounds them lower while a step reads prompts,
+//! to save memory ([`BatcherOptions::prompt_mlx_cache`]): a long prompt peaks lower, the
+//! decoding steps run under the limit above as without it, and the
+//! answers are the same. `--prompt-mlx-cache 0.0625` took 0.7 GB off the peak of a 20,000-token
+//! prompt on Qwen4-35B-A3B and read it within 1 % as fast (docs/bench.md). Off by default.
 //! Before anything is loaded the server says what the weights will take, told from the
 //! checkpoint's configuration and the headers of its files ([`mlx_rt_models::estimate`]), and
 //! stops at a checkpoint its loader would not read. Weights estimated over the budget are said
@@ -314,6 +320,8 @@ struct Options {
     mlx_cache: Option<usize>,
     /// MLX's cache bounded by what the batcher's steps need (`--mlx-cache steps`, the default)
     mlx_cache_steps: bool,
+    /// Bytes of MLX's cache while a step reads prompts; `None` for the limit of the other steps
+    prompt_mlx_cache: Option<usize>,
     /// A model whose weights are estimated over the budget is not loaded
     fit_weights: bool,
     /// Prompt steps cut to what the budget has left
@@ -422,6 +430,7 @@ fn options() -> Result<Options, Failure> {
         image_cache: Some(IMAGE_CACHE),
         mlx_cache: None,
         mlx_cache_steps: true,
+        prompt_mlx_cache: None,
         fit_weights: false,
         fit_steps: true,
         step_reserve: None,
@@ -508,6 +517,12 @@ fn options() -> Result<Options, Failure> {
                     mlx_cache = Some(gib(&flag, given)?);
                 }
             },
+            "--prompt-mlx-cache" => {
+                parsed.prompt_mlx_cache = match value()?.as_str() {
+                    "0" => Some(0),
+                    given => gib(&flag, given)?,
+                }
+            }
             "--fit-weights" => {
                 parsed.fit_weights = match value()?.as_str() {
                     "on" => true,
@@ -938,6 +953,7 @@ fn run() -> Result<(), Failure> {
             kv_quantization: options.kv_quantization,
             key_quantization: options.key_quantization,
             fit_mlx_cache: options.mlx_cache_steps,
+            prompt_mlx_cache: options.prompt_mlx_cache,
             fit_steps: options.fit_steps,
             step_reserve: options.step_reserve,
             exact_resume: options.exact_resume,
@@ -981,7 +997,7 @@ fn run() -> Result<(), Failure> {
         );
     }
     eprintln!(
-        "mlx-rt-serve: {} on http://{}:{} (memory budget {}, prefix cache {}, MLX's cache {}{})",
+        "mlx-rt-serve: {} on http://{}:{} (memory budget {}, prefix cache {}, MLX's cache {}{}{})",
         engine.name(),
         options.host,
         port,
@@ -990,6 +1006,10 @@ fn run() -> Result<(), Failure> {
         match options.mlx_cache_steps {
             true => format!("{} until fitted to the steps", shown(options.mlx_cache)),
             false => shown(options.mlx_cache),
+        },
+        match options.prompt_mlx_cache {
+            Some(bytes) => format!(", {:.0} MiB while prompts are read", bytes as f64 / (1 << 20) as f64),
+            None => String::new(),
         },
         match &options.disk_cache {
             Some(dir) => format!(", disk cache {} in {}", shown(Some(options.disk_cache_limit)), dir.display()),
