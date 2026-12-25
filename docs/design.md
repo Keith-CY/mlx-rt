@@ -1729,8 +1729,15 @@ arguments, and writing files to memory and as `.npz`.
     into a buffer of their own on the GPU (the pools go on being written), and a thread of the
     store reads the bytes where MLX keeps them, checksums them and writes the files; snapshots
     are lent as they are. The memory on its way to the files is counted in the budget and bounded
-    (`spill_limit`, 1 GiB by default): what leaves memory beyond it is dropped unwritten, as
-    without a tier, the heads of prefixes written first. The tier counts the bytes it writes
+    (`spill_limit`, 1 GiB by default); of what leaves memory beyond it the heads of prefixes are
+    written first. The rest of what is given back for the prefix-cache limit stays in memory,
+    over the limit, and is sent while the batcher is idle, as the writes before it are done (the
+    tier's thread wakes the batcher as each batch is written): a prompt that leaves memory all at
+    once as it ends, under a small limit, would otherwise lose its end. Its blocks are held
+    meanwhile as a sequence's are and its snapshots kept apart, up to another `spill_limit`, so
+    that no step a request waits for gathers them or goes through them; an allocation that finds
+    no block free, or the budget, takes them as cached blocks, and what an allocation or the
+    budget takes beyond the room is dropped unwritten, as without a tier. The tier counts the bytes it writes
     (`DiskTier::bytes_written`) and may be given a write budget (`DiskTier::set_write_budget`,
     so many bytes in a period, none by default) for a disk whose wear matters: a file that would
     go over it is not written and is counted, and the batcher gathers no more than the budget

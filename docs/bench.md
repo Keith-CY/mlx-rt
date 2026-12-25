@@ -2546,6 +2546,104 @@ Not measured: a prompt that arrives while its prefix is still on its way to the 
 and is read in full), several restores at once, a directory at its size limit, and a disk slower
 than this machine's.
 
+## The disk tier: a long prompt that leaves memory all at once
+
+With `--prefix-cache 0` (nothing kept in memory for later requests) and the disk tier, all of a
+prompt's blocks leave memory when its request ends. At most `spill_limit` (1 GiB) is on its way
+to the tier at once. Of the rest, the heads of prefixes are written first. Before this change,
+the batcher dropped what did not fit, unwritten. Now it keeps it in memory, up to another
+`spill_limit`: the blocks held as a running sequence's are, the snapshots apart from the others.
+It sends them while the batcher is idle, as the writes before them are done.
+
+Setup: Apple M3 Ultra 256 GB, Qwen4-35B-A3B (`mlx-community/Qwen4-35B-A3B-oQ3e-mtp`), and
+`examples/serve --exact-resume on --alone-step-ms 0 --prefix-cache 0 --disk-cache <directory>
+--disk-cache-limit 64`. The runs, all synthetic text with 8 tokens out:
+
+1. a prompt of 2,000 tokens;
+2. a prompt of 65,566 tokens, read cold;
+3. four times, a second apart: a prompt of 2,030 tokens ("next" the first time), then the long
+   prompt's first 65,536 tokens with another ending ("again").
+
+Main is 89c1781; the change is on it. Three runs of each, alternating, in one hold of the GPU,
+and a fourth of each with the server's counters read every 50 ms.
+
+When the blocks were dropped, from those counters, on main:
+
+- none while the long prompt was read. Its snapshots on the way, 66 MB each, went to the files
+  as it was read;
+- in the step after the prompt ended, 1,444 of its 2,048 blocks were sent (1,024 MiB), and 604
+  were dropped, with 3 or 4 snapshots;
+- those writes were done 1.2 s later.
+
+With the change, the 604 blocks and 4 snapshots (0.71 GB) wait in memory. The next request was
+sent at once and read in 1.1 s; what waited went in the idle step after it ended and was written
+1.7 s after the long prompt ended, before the prefix was asked for again.
+
+| | cold, s | first again: cached tokens | first again, s | later agains, s | next request, s | dropped |
+|---|---:|---:|---:|---:|---:|---:|
+| main | 37.403–37.409 | 46,080 | 12.083–12.518 | 0.875–0.948 | 1.064–1.066 | 604 blocks, 4 snapshots |
+| this change | 37.325–37.406 | 65,536 | 0.932–0.986 | 0.909–0.954 | 1.063–1.066 | 3 or 4 snapshots |
+
+The fourth runs: first again 12.046 s (46,080 cached) on main, 0.958 s (65,536) with the change;
+the next request 1.067 and 1.063 s. The peaks were the same, reached while the long prompt is
+read: MLX peak 21.79 GB in both, resident 20.39 and 20.46 GB at the most, the pools 1.97 GB.
+The answers were the same in all 40 requests of each.
+
+The snapshots dropped with the change are the next request's: the limit took them while its
+read had no room on the way to the files, and its blocks were written without them when it
+ended. Main drops the same ones at once.
+
+The later agains read the whole prefix from the files on both, with nothing waiting: medians
+0.929 s with the change and 0.913 on main, the ranges overlapping; the pools were 0.19 GB before
+each and grew to 1.97 GB for it on both. With the change at an earlier commit, against main at
+8a36628 (before the idle reads were on by default), they took 0.990–1.065 s against
+0.971–1.052 (medians 1.035 and 1.032).
+
+The next request with 256 tokens out, the server timing its steps, two runs of each: first
+token 1.064 and 1.074 s against 1.064 and 1.068, all 256 tokens 2.763 and 2.840 s against 2.763
+and 2.776. Its trims took 0.18 and 0.39 ms in all, against 0.21 and 2.01 ms on main. The slower
+run with the change was slower in all its requests, also the later ones that nothing waited
+beside (2.910, 2.437 and 2.080 s against 2.884, 2.421 and 2.022).
+
+A prompt of 16,384 tokens leaves 380 MB, within the limit, and nothing waits. With a prefix of
+16,400 tokens, 16 past a block's end, and endings of 60 tokens (two runs of each): first again
+0.429 and 0.473 s against 0.471 and 0.456, later agains 0.369–0.430 against 0.362–0.419, the
+next request 0.330–0.332 against 0.331–0.334. With the change at the earlier commit against main
+at 8a36628, the prompt of 16,384 tokens (one run of each, four agains) took 0.382–0.469 s against
+0.406–0.424, and the prefix of 16,400 (three runs of each) 0.439–0.463 for the first again against
+0.425–0.464, 0.440–0.542 for the later ones against 0.446–0.519. All restored the whole prefix,
+with the same answers.
+
+The workload of "Snapshots on the way through a prompt, under a small prefix cache" below, with
+the disk tier, 0.5 GiB in memory and the server started again for a ninth turn of each
+conversation; the change at the earlier commit against main at 8a36628 (nothing waited in these
+runs, as main dropped nothing), six runs of each, alternating, in two holds:
+
+| | wall, s | first tokens, s | after the restart, s |
+|---|---:|---:|---:|
+| main | 40.830 [40.723..41.340] | 18.211 [18.142..18.725] | 8.176 [8.163..8.202] |
+| this change | 40.685 [40.671..41.951] | 18.095 [18.079..18.958] | 8.185 [8.136..8.223] |
+
+The same 657 blocks and 90 snapshots were written in every run, none dropped, and the answers
+were the same. The slowest run with the change was the first of its hold.
+
+Other designs, measured with the same 64k run (one to three runs each):
+
+- the step that ends the request waits until the tier has room for everything: all restored,
+  but a step of 622 ms, and the next request's first token at 1.688 s;
+- what waits cached again in its place and sent as writes are done: it was gathered and sent
+  during the next request's read, 1.091–1.111 s;
+- the same, sent only while idle: every trim of the next request evicted the blocks that wait
+  and cached them again, 0.26 to 7.7 ms a trim where main took 0.03 ms or less but one of
+  1.9 ms, and the next request took 1.088–1.091 s;
+- the blocks held as a sequence's but the snapshots with the others: every trim dropped the
+  snapshots that wait and kept them again, 0.01 to 0.11 ms, and with 256 tokens out the next
+  request took 2.816 s against 2.780 (one run).
+
+Not measured: writing the blocks earlier, while the prompt is read (with a positive prefix cache
+it writes blocks that may never leave memory), a prompt longer than twice `spill_limit` (its end
+is still dropped), a disk slower than this machine's, and a memory budget that takes what waits.
+
 ## Keys and values in 4 bits
 
 `--kv-bits 4` packs the keys and values of the batcher's cache in 4 bits where `--kv-bits 8`

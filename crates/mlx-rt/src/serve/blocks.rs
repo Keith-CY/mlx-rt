@@ -199,6 +199,35 @@ impl Blocks {
         evicted
     }
 
+    /// Takes back a block [`Blocks::evict`] freed, under its name, held once as by a sequence
+    /// until [`Blocks::put_back`]: no eviction or allocation takes it meanwhile, and a sequence
+    /// that looks the name up shares it. False, and nothing changes, when it was taken since or
+    /// its name given to another block.
+    pub fn hold_back(&mut self, block: u32, name: BlockName) -> bool {
+        let at = block as usize;
+        if self.refs.get(at) != Some(&0) || self.names[at].is_some() || self.by_name.contains_key(&name) {
+            return false;
+        }
+        let Some(free) = self.free.iter().rposition(|&b| b == block) else { return false };
+        self.free.remove(free);
+        self.names[at] = Some(name);
+        self.by_name.insert(name, block);
+        self.refs[at] = 1;
+        true
+    }
+
+    /// Lets go of the block of that name [`Blocks::hold_back`] held: cached in the place it had
+    /// among the cached blocks when it was evicted, unless a sequence holds it too.
+    pub fn put_back(&mut self, name: &BlockName) {
+        let Some(&block) = self.by_name.get(name) else { return };
+        let at = block as usize;
+        debug_assert!(self.refs[at] > 0, "block {block} put back but not held");
+        self.refs[at] = self.refs[at].saturating_sub(1);
+        if self.refs[at] == 0 {
+            self.cached.insert(self.tick_of[at], block);
+        }
+    }
+
     /// The cached blocks that would be evicted first, without evicting them.
     pub fn oldest_cached(&self, count: usize) -> Vec<(u32, BlockName)> {
         self.cached.values().take(count).filter_map(|&block| Some((block, self.names[block as usize]?))).collect()
@@ -273,6 +302,42 @@ mod tests {
         assert_eq!(blocks.allocate(), Some(1));
         assert!(blocks.contains(&name(0)));
         assert!(!blocks.contains(&name(1)));
+    }
+
+    #[test]
+    fn an_evicted_block_held_back_is_cached_again_in_its_place() {
+        let mut blocks = Blocks::new(4);
+        for n in 0..3 {
+            let block = blocks.allocate().unwrap();
+            blocks.set_name(block, name(n as u8));
+        }
+        for block in [0, 1, 2] {
+            blocks.release(block);
+        }
+        let evicted = blocks.evict(2);
+        assert_eq!(evicted, vec![(0, name(0)), (1, name(1))]);
+        // held: neither evicted nor allocated, but shared by a sequence that looks it up
+        assert!(blocks.hold_back(0, name(0)));
+        assert_eq!(blocks.oldest_cached(3), vec![(2, name(2))]);
+        assert_eq!((blocks.cached(), blocks.available(), blocks.held()), (1, 3, 1));
+        assert_eq!(blocks.lookup(&name(0)), Some(0));
+        blocks.put_back(&name(0));
+        assert_eq!(blocks.cached(), 1);
+        // the sequence that shared it lets go of it last: used the most recently
+        blocks.release(0);
+        assert_eq!(blocks.oldest_cached(3), vec![(2, name(2)), (0, name(0))]);
+        // let go of when nobody else holds it, back in its place: the older first again
+        assert!(blocks.hold_back(1, name(1)));
+        blocks.put_back(&name(1));
+        assert_eq!(blocks.oldest_cached(3), vec![(1, name(1)), (2, name(2)), (0, name(0))]);
+        // not once taken, nor under a name another block has
+        assert_eq!(blocks.evict(1), vec![(1, name(1))]);
+        assert_eq!(blocks.allocate(), Some(1));
+        assert!(!blocks.hold_back(1, name(1)));
+        assert_eq!(blocks.allocate(), Some(3));
+        blocks.release(3);
+        assert!(!blocks.hold_back(3, name(0)));
+        assert_eq!(blocks.cached(), 2);
     }
 
     #[test]

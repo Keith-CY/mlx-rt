@@ -109,8 +109,10 @@
 //! reading its prompt again, also after a restart with the same model. At most
 //! `--disk-cache-limit` GiB of files are kept (16 by default), the least recently used removed
 //! first. The files are written by a thread of the tier, never by a step, and at most 1 GiB is on
-//! its way to them at once ([`BatcherOptions::spill_limit`]): what leaves memory beyond that is
-//! dropped as without the option. `--disk-cache-write-budget 20/24` bounds what the tier writes
+//! its way to them at once ([`BatcherOptions::spill_limit`]): what leaves memory for
+//! `--prefix-cache` beyond that waits in memory and is written while the server is idle, and what
+//! is taken for another request or the budget beyond it is dropped as without the option.
+//! `--disk-cache-write-budget 20/24` bounds what the tier writes
 //! to 20 GiB in 24 hours (`5` alone: 5 GiB an hour), for a disk whose wear matters
 //! ([`DiskTier::set_write_budget`]): what would go over it is dropped too; unbounded by default.
 //! The counters have the bytes written (`disk_written_bytes`). What is still in memory when the
