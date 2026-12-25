@@ -3,7 +3,8 @@
 # `mlx` and `mlx-c` are the commits of vendor/mlx and vendor/mlx-c: they are part of the digest
 # that names the core's archives, and CI checks that they are the submodules'.
 #
-# Below them, one line for each archive of the core this source builds:
+# Below them, one line for each archive of the core this source builds: with the Core ML bridge
+# and without, each built for macOS 14.0 and for macOS 26.2, four in all:
 #
 #   <SHA-256>  <archive's name>  <address it is downloaded from>
 #

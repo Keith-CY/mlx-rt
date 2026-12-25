@@ -33,20 +33,23 @@ fn main() {
     println!("release core-{}", &digest[..12]);
     println!("mlx {}", table.mlx_commit);
     println!("mlx-c {}", table.mlx_c_commit);
-    // what a release has: with and without the Core ML bridge, with the CPU backend, for macOS 14.0
-    for coreml in [true, false] {
-        let key = prebuilt::Key {
-            mlx_commit: table.mlx_commit.clone(),
-            mlx_c_commit: table.mlx_c_commit.clone(),
-            coreml,
-            cpu: true,
-            digest: digest.clone(),
-            deployment: "14.0".to_string(),
-        };
-        let name = key.archive();
-        match table.archive(&name) {
-            Some(listed) => println!("archive {name} {} {}", listed.sha256, listed.url),
-            None => println!("archive {name} - -"),
+    // what a release has: built for each macOS of `RELEASED`, with and without the Core ML bridge,
+    // with the CPU backend
+    for deployment in prebuilt::RELEASED {
+        for coreml in [true, false] {
+            let key = prebuilt::Key {
+                mlx_commit: table.mlx_commit.clone(),
+                mlx_c_commit: table.mlx_c_commit.clone(),
+                coreml,
+                cpu: true,
+                digest: digest.clone(),
+                deployment: deployment.to_string(),
+            };
+            let name = key.archive();
+            match table.archive(&name) {
+                Some(listed) => println!("archive {name} {} {}", listed.sha256, listed.url),
+                None => println!("archive {name} - -"),
+            }
         }
     }
 }

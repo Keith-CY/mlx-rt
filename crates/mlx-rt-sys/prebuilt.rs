@@ -6,10 +6,21 @@
 //! `bindings.rs` and `MANIFEST`. It is named by what it is built from, not by this library's
 //! version: `mlx-rt-core-3f2a9c81d0b7-coreml-macos14.0-arm64.tar.gz` is the first 12 digits of
 //! the core's digest ([`core_digest`]: the pinned commits of MLX and mlx-c, `patches/`,
-//! `runtime/` and the build scripts), the features it was built with, and the deployment target
-//! (14.0 unless `MACOSX_DEPLOYMENT_TARGET` says otherwise). A change to any of those gives
-//! another name; versions of this library with the same core use the same archives. Its
-//! `MANIFEST` has the whole digest, which must equal that of the source being built.
+//! `runtime/` and the build scripts), the features it was built with, and the macOS it was
+//! built for. A change to any of those gives another name; versions of this library with the
+//! same core use the same archives. Its `MANIFEST` has the whole digest, which must equal that
+//! of the source being built.
+//!
+//! A release has each core built for the versions of macOS in [`RELEASED`]: 14.0, which runs
+//! everywhere this library does, and 26.2, the first for which MLX builds its kernels for the
+//! neural accelerators of the GPU (Apple M5 and later), where a prompt is read two to three
+//! times faster. A program linked with the core for 26.2 starts only on macOS 26.2 or later, so
+//! which one a build takes follows the one thing that already says where the program must run,
+//! `MACOSX_DEPLOYMENT_TARGET`, which the linker reads too: the archive built for the latest
+//! macOS that is not later than the target (14.0 when it is unset or below 26.2, 26.2 from there
+//! on), and never one built for a later macOS than the SDK that links it. The machine the build
+//! runs on does not decide: a program built on macOS 26 without a target is still one that may
+//! be shipped to macOS 14. See `docs/build.md`.
 //!
 //! The archives of one core are attached to a GitHub release of their own, `core-3f2a9c81d0b7`,
 //! made once and not changed afterwards. `prebuilt.txt` lists, for each archive, its SHA-256 and
@@ -17,7 +28,8 @@
 //! commit whose `prebuilt.txt` already lists the archives of its core (`docs/release.md`).
 //!
 //! Where the build script looks, in this order:
-//! 1. `MLX_RT_PREBUILT_DIR`: a directory with an archive's contents (unpacked).
+//! 1. `MLX_RT_PREBUILT_DIR`: a directory with an archive's contents (unpacked), of this source's
+//!    core and features and built for the build's target or an earlier macOS.
 //! 2. With the `prebuilt` feature: the archive, downloaded once into
 //!    `$CARGO_HOME/mlx-rt-prebuilt` and checked against the SHA-256 recorded for its name in
 //!    `prebuilt.txt`. It is downloaded from the address recorded there, or from
@@ -44,8 +56,22 @@ pub struct Key {
     pub cpu: bool,
     /// [`core_digest`]
     pub digest: String,
-    /// The macOS the core is built for, such as `14.0`
+    /// The macOS the build is for, such as `14.0`: what a core built from source is built for,
+    /// and the latest macOS a prebuilt one may be built for
     pub deployment: String,
+}
+
+/// The versions of macOS a release has the archives of a core built for (`docs/release.md`),
+/// earliest first.
+#[allow(dead_code)]
+pub const RELEASED: [&str; 2] = ["14.0", "26.2"];
+
+/// `14`, `14.0` or `26.2.1` as (major, minor).
+pub fn version(text: &str) -> Option<(u32, u32)> {
+    let mut parts = text.trim().split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next().map(|m| m.parse().ok()).unwrap_or(Some(0))?;
+    Some((major, minor))
 }
 
 impl Key {
@@ -74,6 +100,47 @@ impl Key {
     /// The archive's file name.
     pub fn archive(&self) -> String {
         format!("mlx-rt-core-{}-{}-{}.tar.gz", self.core(), self.features(), self.target())
+    }
+
+    /// This key for a core built for the macOS `deployment`.
+    pub fn built_for(&self, deployment: &str) -> Key {
+        Key {
+            mlx_commit: self.mlx_commit.clone(),
+            mlx_c_commit: self.mlx_c_commit.clone(),
+            coreml: self.coreml,
+            cpu: self.cpu,
+            digest: self.digest.clone(),
+            deployment: deployment.to_string(),
+        }
+    }
+
+    /// The macOS an archive of this key's core and features named `name` is built for:
+    /// `26.2` of `mlx-rt-core-<core>-<features>-macos26.2-arm64.tar.gz`. `None` for the name of
+    /// another core or of other features.
+    pub fn built_for_in(&self, name: &str) -> Option<String> {
+        let prefix = format!("mlx-rt-core-{}-{}-macos", self.core(), self.features());
+        let deployment = name.strip_prefix(&prefix)?.strip_suffix("-arm64.tar.gz")?;
+        version(deployment).map(|_| deployment.to_string())
+    }
+
+    /// Whether a core built for the macOS `deployment` can be linked into this build: not later
+    /// than the build's target, where the program must start, and not later than the SDK
+    /// (`sdk`, `None` when it is not known), which must have what the core calls.
+    pub fn takes(&self, deployment: &str, sdk: Option<(u32, u32)>) -> Result<(), String> {
+        let built_for = version(deployment).ok_or_else(|| format!("`{deployment}` is not a version of macOS"))?;
+        let target = version(&self.deployment).unwrap_or((14, 0));
+        if built_for > target {
+            return Err(format!(
+                "it is built for macOS {deployment}, and this build is for {} (MACOSX_DEPLOYMENT_TARGET)",
+                self.deployment
+            ));
+        }
+        match sdk {
+            Some(sdk) if built_for > sdk => {
+                Err(format!("it is built for macOS {deployment}, and the SDK is {}.{}", sdk.0, sdk.1))
+            }
+            _ => Ok(()),
+        }
     }
 
     /// The archive's `MANIFEST`, one `name value` per line.
@@ -152,13 +219,41 @@ impl Table {
     }
 
     /// The line of the archive named `name`.
+    #[allow(dead_code)]
     pub fn archive(&self, name: &str) -> Option<&Archive> {
         self.archives.iter().find(|a| a.name == name)
     }
+
+    /// The listed archive `key`'s build takes: of its core and features, built for the latest
+    /// macOS that [`Key::takes`] allows, with that macOS. `Err` says why none is taken.
+    pub fn archive_for(&self, key: &Key, sdk: Option<(u32, u32)>) -> Result<(&Archive, String), String> {
+        let mut best: Option<(&Archive, String)> = None;
+        let mut refused = Vec::new();
+        for archive in &self.archives {
+            let Some(deployment) = key.built_for_in(&archive.name) else { continue };
+            match key.takes(&deployment, sdk) {
+                Ok(()) if best.as_ref().is_none_or(|(_, held)| version(held) < version(&deployment)) => {
+                    best = Some((archive, deployment))
+                }
+                Ok(()) => {}
+                Err(why) => refused.push(format!("{}: {why}", archive.name)),
+            }
+        }
+        best.ok_or_else(|| match refused.is_empty() {
+            true => format!(
+                "prebuilt.txt lists no archive of the core {} with the features `{}`",
+                key.core(),
+                key.features()
+            ),
+            false => refused.join("; "),
+        })
+    }
 }
 
-/// The directory of a usable prebuilt core for `key`, or `None` to build from source.
-pub fn find(key: &Key, table: &Table, jit: bool) -> Option<PathBuf> {
+/// The directory of a usable prebuilt core for `key` and the macOS it is built for, or `None` to
+/// build from source. `sdk` is the version of the macOS SDK the program is linked with, `None`
+/// when it is not known.
+pub fn find(key: &Key, table: &Table, jit: bool, sdk: Option<(u32, u32)>) -> Option<(PathBuf, String)> {
     println!("cargo:rerun-if-env-changed=MLX_RT_PREBUILT_DIR");
     println!("cargo:rerun-if-env-changed=MLX_RT_PREBUILT_URL");
     let dir = env::var_os("MLX_RT_PREBUILT_DIR").filter(|d| !d.is_empty()).map(PathBuf::from);
@@ -171,15 +266,15 @@ pub fn find(key: &Key, table: &Table, jit: bool) -> Option<PathBuf> {
         return None;
     }
     if let Some(dir) = dir {
-        match check_dir(&dir, key) {
-            Ok(()) => return Some(dir),
+        match check_dir(&dir, key, sdk) {
+            Ok(deployment) => return Some((dir, deployment)),
             Err(why) => warn(&format!("MLX_RT_PREBUILT_DIR={} is not used: {why}", dir.display())),
         }
     }
     if feature {
-        match download(key, table) {
-            Ok(dir) => return Some(dir),
-            Err(why) => warn(&format!("the prebuilt core {} is not used: {why}", key.archive())),
+        match download(key, table, sdk) {
+            Ok(found) => return Some(found),
+            Err(why) => warn(&format!("the prebuilt core is not used: {why}")),
         }
     }
     warn("building MLX from source (several minutes)");
@@ -190,15 +285,22 @@ fn warn(message: &str) {
     println!("cargo:warning={message}");
 }
 
-/// That `dir` has every file of an archive and that its `MANIFEST` is `key`'s.
-fn check_dir(dir: &Path, key: &Key) -> Result<(), String> {
+/// That `dir` has every file of an archive, that its `MANIFEST` is `key`'s but for the macOS it
+/// is built for, and that `key`'s build takes a core built for that macOS, which is returned.
+fn check_dir(dir: &Path, key: &Key, sdk: Option<(u32, u32)>) -> Result<String, String> {
     for file in ["lib/libmlx.a", "lib/libmlxc.a", "lib/mlx.metallib", "bindings.rs", "MANIFEST"] {
         if !dir.join(file).is_file() {
             return Err(format!("{file} is missing"));
         }
     }
     let found = std::fs::read_to_string(dir.join("MANIFEST")).map_err(|e| format!("MANIFEST: {e}"))?;
-    let wanted = key.manifest();
+    // `target macos14.0-arm64`
+    let deployment = found
+        .lines()
+        .find_map(|line| line.strip_prefix("target macos")?.strip_suffix("-arm64"))
+        .ok_or("its MANIFEST names no target")?
+        .to_string();
+    let wanted = key.built_for(&deployment).manifest();
     if found != wanted {
         let differs: Vec<&str> = found
             .lines()
@@ -208,17 +310,20 @@ fn check_dir(dir: &Path, key: &Key) -> Result<(), String> {
             .collect();
         return Err(format!("its MANIFEST differs from this build's in: {}", differs.join(", ")));
     }
-    Ok(())
+    key.takes(&deployment, sdk)?;
+    Ok(deployment)
 }
 
 /// Where the SHA-256 of the archive an unpacked directory came from is kept, beside its files.
 const UNPACKED_FROM: &str = "ARCHIVE-SHA256";
 
-/// The unpacked archive in Cargo's home, downloaded and checked first if it is not there yet.
-/// One that is there is used only if it was unpacked from the archive the table lists.
-fn download(key: &Key, table: &Table) -> Result<PathBuf, String> {
-    let name = key.archive();
-    let listed = table.archive(&name).ok_or_else(|| format!("prebuilt.txt does not list {name}"))?;
+/// The archive the table lists for `key`'s build ([`Table::archive_for`]), unpacked in Cargo's
+/// home, downloaded and checked first if it is not there yet, and the macOS it is built for. One
+/// that is there is used only if it was unpacked from the archive the table lists.
+fn download(key: &Key, table: &Table, sdk: Option<(u32, u32)>) -> Result<(PathBuf, String), String> {
+    let (listed, deployment) = table.archive_for(key, sdk)?;
+    let name = listed.name.clone();
+    let key = &key.built_for(&deployment);
     let hash = listed.sha256.as_str();
     let home = env::var_os("CARGO_HOME")
         .map(PathBuf::from)
@@ -227,8 +332,8 @@ fn download(key: &Key, table: &Table) -> Result<PathBuf, String> {
     let cache = home.join("mlx-rt-prebuilt");
     let dir = cache.join(name.trim_end_matches(".tar.gz"));
     let from = |dir: &Path| std::fs::read_to_string(dir.join(UNPACKED_FROM)).unwrap_or_default();
-    if check_dir(&dir, key).is_ok() && from(&dir).trim() == hash {
-        return Ok(dir);
+    if check_dir(&dir, key, sdk).is_ok() && from(&dir).trim() == hash {
+        return Ok((dir, deployment));
     }
     std::fs::create_dir_all(&cache).map_err(|e| format!("{}: {e}", cache.display()))?;
     let url = match env::var("MLX_RT_PREBUILT_URL").ok().filter(|u| !u.is_empty()) {
@@ -249,7 +354,7 @@ fn download(key: &Key, table: &Table) -> Result<PathBuf, String> {
     let got = sha256(&file)?;
     if got != hash {
         let _ = std::fs::remove_file(&file);
-        return Err(format!("its SHA-256 is {got}, where prebuilt.txt has {hash}"));
+        return Err(format!("{name}: its SHA-256 is {got}, where prebuilt.txt has {hash}"));
     }
     let staging = cache.join(format!("{}.unpacking", name.trim_end_matches(".tar.gz")));
     let _ = std::fs::remove_dir_all(&staging);
@@ -259,13 +364,13 @@ fn download(key: &Key, table: &Table) -> Result<PathBuf, String> {
     let _ = std::fs::remove_file(&file);
     if !unpacked.success() {
         let _ = std::fs::remove_dir_all(&staging);
-        return Err("unpacking it failed".into());
+        return Err(format!("unpacking {name} failed"));
     }
-    check_dir(&staging, key)?;
+    check_dir(&staging, key, sdk)?;
     std::fs::write(staging.join(UNPACKED_FROM), format!("{hash}\n")).map_err(|e| format!("{UNPACKED_FROM}: {e}"))?;
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::rename(&staging, &dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    Ok(dir)
+    Ok((dir, deployment))
 }
 
 /// The SHA-256 of a file, by the system's `shasum`, in lower-case hex.
