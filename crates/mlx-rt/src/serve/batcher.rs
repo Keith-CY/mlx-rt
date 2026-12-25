@@ -6790,7 +6790,8 @@ impl Engine {
         if let Some(account) = &self.account {
             account.set(self.held_bytes());
             let per_block = self.cache.bytes_per_block();
-            let snapshots: usize = self.snapshots.values().map(|s| bytes_of(s)).sum::<usize>() + self.kept_state_bytes();
+            let snapshots: usize =
+                self.snapshots.values().map(|s| bytes_of(s)).sum::<usize>() + self.kept_state_bytes();
             self.asked.cached.store(self.cached_blocks() * per_block + snapshots, Ordering::SeqCst);
             // what is counted for a step goes back with the running work
             self.asked.running.store(self.held_blocks() * per_block + self.reserved, Ordering::SeqCst);
@@ -6803,7 +6804,8 @@ impl Engine {
         self.stats.cached = self.cached_blocks();
         self.stats.bytes = self.cache.bytes();
         self.stats.snapshots = self.snapshots.len() + self.kept_states.len();
-        self.stats.snapshot_bytes = self.snapshots.values().map(|s| bytes_of(s)).sum::<usize>() + self.kept_state_bytes();
+        self.stats.snapshot_bytes =
+            self.snapshots.values().map(|s| bytes_of(s)).sum::<usize>() + self.kept_state_bytes();
         self.stats.spilling_bytes = self.spilling_bytes();
         self.stats.idle_bytes = self.idle.as_ref().map_or(0, IdleState::bytes);
         *inbox.stats.lock().unwrap_or_else(PoisonError::into_inner) = self.stats.clone();
