@@ -1202,6 +1202,12 @@ impl PagedCache {
         self.blocks.forgotten()
     }
 
+    /// Takes back a block [`PagedCache::evict`] freed, cached again under its name and in its
+    /// place, its keys and values as they were. False when it was taken since.
+    pub fn recache(&mut self, block: u32, name: BlockName) -> bool {
+        self.blocks.recache(block, name)
+    }
+
     /// The cached blocks that would be evicted first.
     pub fn oldest_cached(&self, count: usize) -> Vec<(u32, BlockName)> {
         self.blocks.oldest_cached(count)

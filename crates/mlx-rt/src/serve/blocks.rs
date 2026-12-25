@@ -199,6 +199,22 @@ impl Blocks {
         evicted
     }
 
+    /// Takes back a block [`Blocks::evict`] freed, cached again under its name and in its place
+    /// among the cached blocks. False, and nothing changes, when it was taken since or its name
+    /// given to another block.
+    pub fn recache(&mut self, block: u32, name: BlockName) -> bool {
+        let at = block as usize;
+        if self.refs.get(at) != Some(&0) || self.names[at].is_some() || self.by_name.contains_key(&name) {
+            return false;
+        }
+        let Some(free) = self.free.iter().rposition(|&b| b == block) else { return false };
+        self.free.remove(free);
+        self.names[at] = Some(name);
+        self.by_name.insert(name, block);
+        self.cached.insert(self.tick_of[at], block);
+        true
+    }
+
     /// The cached blocks that would be evicted first, without evicting them.
     pub fn oldest_cached(&self, count: usize) -> Vec<(u32, BlockName)> {
         self.cached.values().take(count).filter_map(|&block| Some((block, self.names[block as usize]?))).collect()
@@ -273,6 +289,32 @@ mod tests {
         assert_eq!(blocks.allocate(), Some(1));
         assert!(blocks.contains(&name(0)));
         assert!(!blocks.contains(&name(1)));
+    }
+
+    #[test]
+    fn an_evicted_block_is_cached_again_in_its_place() {
+        let mut blocks = Blocks::new(4);
+        for n in 0..3 {
+            let block = blocks.allocate().unwrap();
+            blocks.set_name(block, name(n as u8));
+        }
+        for block in [0, 1, 2] {
+            blocks.release(block);
+        }
+        let evicted = blocks.evict(2);
+        assert_eq!(evicted, vec![(0, name(0)), (1, name(1))]);
+        // back, the older first again
+        assert!(blocks.recache(0, name(0)));
+        assert_eq!(blocks.oldest_cached(3), vec![(0, name(0)), (2, name(2))]);
+        assert_eq!(blocks.lookup(&name(0)), Some(0));
+        // not once taken, nor under a name another block has
+        assert_eq!(blocks.allocate(), Some(1));
+        assert!(!blocks.recache(1, name(1)));
+        assert_eq!(blocks.allocate(), Some(3));
+        blocks.release(3);
+        assert!(!blocks.recache(3, name(0)));
+        blocks.release(0);
+        assert_eq!(blocks.cached(), 2);
     }
 
     #[test]
