@@ -1290,6 +1290,10 @@ impl Gate {
         *self.open.lock().unwrap() = true;
         self.opened.notify_all();
     }
+
+    fn close(&self) {
+        *self.open.lock().unwrap() = false;
+    }
 }
 
 struct Gated(Arc<Gate>);
@@ -1306,6 +1310,66 @@ impl BlockCodec for Gated {
     fn open(&self, bytes: Vec<u8>) -> Result<Vec<u8>> {
         Ok(bytes)
     }
+}
+
+/// Writes wait for the gate, as with [`Gated`]; the files read are counted, and apart those read
+/// while it was shut.
+struct GatedReads {
+    gate: Arc<Gate>,
+    reads: Mutex<(usize, usize)>,
+    read: Condvar,
+}
+
+impl BlockCodec for GatedReads {
+    fn seal(&self, bytes: Vec<u8>) -> Result<Vec<u8>> {
+        Gated(self.gate.clone()).seal(bytes)
+    }
+
+    fn open(&self, bytes: Vec<u8>) -> Result<Vec<u8>> {
+        let shut = !*self.gate.open.lock().unwrap();
+        let mut reads = self.reads.lock().unwrap();
+        reads.0 += 1;
+        reads.1 += shut as usize;
+        self.read.notify_all();
+        Ok(bytes)
+    }
+}
+
+#[test]
+fn a_restore_is_read_before_the_blocks_that_make_room_for_it_are_written() {
+    let dir = Scratch::new("read-first");
+    let gate = Arc::new(Gate::default());
+    gate.open();
+    let codec = Arc::new(GatedReads { gate: gate.clone(), reads: Mutex::new((0, 0)), read: Condvar::new() });
+    let disk = DiskTier::with_codec(&dir.0, 1 << 24, codec.clone()).unwrap();
+    // pools of 16 blocks; the prompts of 100 tokens push what came before them to the disk
+    let options = BatcherOptions { max_blocks: 16, disk: Some(disk.clone()), ..small() };
+    let (_worker, handle) = start(options);
+    let tokens = prompt(70, 5);
+    assert_eq!(ask(&handle, &tokens, 5), 0);
+    assert_eq!(ask(&handle, &prompt(100, 1), 20), 0);
+    assert_eq!(ask(&handle, &prompt(100, 2), 20), 0);
+    disk.flush();
+    let before = settled(&handle).spilled_blocks;
+    // from here on the writes wait: the blocks of the last prompt, which the restore takes once the
+    // free ones are used up, go to the disk after its read, which is not kept behind them
+    gate.close();
+    let opener = {
+        let codec = codec.clone();
+        std::thread::spawn(move || {
+            let reads = codec.reads.lock().unwrap();
+            let (reads, _) = codec.read.wait_timeout_while(reads, Duration::from_secs(10), |r| r.0 == 0).unwrap();
+            drop(reads);
+            codec.gate.open();
+        })
+    };
+    let longer = [&tokens[..], &prompt(20, 9)[..]].concat();
+    assert_eq!(ask(&handle, &longer, 6), 64);
+    opener.join().unwrap();
+    let stats = settled(&handle);
+    let (reads, shut) = *codec.reads.lock().unwrap();
+    assert!(stats.spilled_blocks > before, "{stats:?}");
+    assert!(reads >= 8 && shut > 0, "{reads} files read, {shut} of them while the writes waited");
 }
 
 #[test]
