@@ -12,6 +12,7 @@ use super::mapped::{MappedSource, MappedStacks};
 
 use super::config::Config;
 use super::experts_kernel::stacked;
+use super::experts_tiles;
 use super::hyper::{fused, Fused};
 use super::moe_kernel;
 use crate::profile::mark;
@@ -57,6 +58,28 @@ fn stacked_views(stacks: &[SwitchLinear; 3], per: i32, dtype: Dtype) -> Result<O
     }
     let Ok([gate, up, down]) = <[stacked::Stack; 3]>::try_from(views) else { return Ok(None) };
     Ok(stacked::fit(&gate, &up, &down, per, dtype).then_some([gate, up, down]))
+}
+
+/// Where a layer's `mlp` has the stacks of its experts, and the stacks' names: what can be left
+/// in files ([`super::mapped`]).
+pub(crate) const STACKS: &str = "switch_mlp";
+pub(crate) const STACK_NAMES: [&str; 3] = ["gate_proj", "up_proj", "down_proj"];
+
+/// The stacks `gate_proj`, `up_proj` and `down_proj` as [`experts_tiles`]' kernels read them, if
+/// they compute them for the element type `dtype`.
+fn tiled_views(stacks: &[SwitchLinear; 3], dtype: Dtype) -> Result<Option<[experts_tiles::Stack; 3]>> {
+    let mut views = Vec::with_capacity(3);
+    for stack in stacks {
+        let (Some((weight, scales, Some(biases))), Some(scheme)) = (stack.packed(), stack.quantization()) else {
+            return Ok(None);
+        };
+        match experts_tiles::Stack::of(weight, scales, biases, scheme)? {
+            Some(view) => views.push(view),
+            None => return Ok(None),
+        }
+    }
+    let Ok([gate, up, down]) = <[experts_tiles::Stack; 3]>::try_from(views) else { return Ok(None) };
+    Ok(experts_tiles::fit(&gate, &up, &down, dtype).then_some([gate, up, down]))
 }
 
 /// The matrices of the shared expert as [`stacked::gate_up_single`] and [`stacked::down_gated`]
@@ -113,6 +136,11 @@ pub struct Experts {
     /// The stacks as the kernels for a step of a few tokens read them, where they compute them,
     /// and up to how many tokens they do ([`Config::experts_stacked_upto`])
     stacked: Option<([stacked::Stack; 3], i32)>,
+    /// The stacks as the kernels for the sorted pairs of a piece of a prompt read them, where
+    /// they compute them ([`Config::experts_tiles`])
+    tiled: Option<[experts_tiles::Stack; 3]>,
+    /// From how many pairs an expert the tiles are taken ([`Config::experts_tiles_from`])
+    tiles_from: i32,
     /// The shared expert's matrices as [`stacked::gate_up_single`] and [`stacked::down_gated`]
     /// read them, where they compute them, and up to how many tokens they do
     /// ([`Config::step_kernels_upto`])
@@ -146,9 +174,9 @@ impl Experts {
         fused: &Fused,
         mapped: Option<(&MappedSource, usize)>,
     ) -> Result<Experts> {
-        let stacks = params.sub("switch_mlp");
+        let stacks = params.sub(STACKS);
         let shared = params.sub("shared_expert");
-        const NAMES: [&str; 3] = ["gate_proj", "up_proj", "down_proj"];
+        const NAMES: [&str; 3] = STACK_NAMES;
         let (in_memory, mapped) = match mapped {
             Some((source, layer)) => (None, Some(source.open(&stacks, &NAMES, layer, config)?)),
             None => {
@@ -160,6 +188,10 @@ impl Experts {
             (Some(stacks), upto) if upto > 0 => {
                 stacked_views(stacks, config.experts_per_token, dtype)?.map(|views| (views, upto))
             }
+            _ => None,
+        };
+        let tiled = match (&in_memory, config.experts_tiles && config.experts_kernel) {
+            (Some(stacks), true) => tiled_views(stacks, dtype)?,
             _ => None,
         };
         let shared_mlp = Mlp {
@@ -194,6 +226,8 @@ impl Experts {
             router,
             stacks: in_memory,
             stacked,
+            tiled,
+            tiles_from: config.experts_tiles_from,
             first,
             mapped,
             shared: shared_mlp,
@@ -343,6 +377,28 @@ impl Experts {
         // in the order of the pairs
         let (outputs, place) = if x.shape()[0] >= self.sorted_from {
             let sorted = sort_by_expert(&experts)?;
+            // the kernels for the tiles of each expert's pairs: where MLX would take its own, and
+            // from `tiles_from` pairs an expert on
+            let tiled = self.tiled.as_ref().filter(|[gate, ..]| {
+                self.kernel
+                    && self.mapped.is_none()
+                    && x.ndim() == 2
+                    && x.dtype() == Some(self.dtype)
+                    && (experts_tiles::follows(pairs, gate.experts())
+                        || (experts_tiles::runs()
+                            && pairs >= 16
+                            && pairs / gate.experts().max(1) as usize >= self.tiles_from.max(0) as usize))
+            });
+            if let Some([gate, up, down]) = tiled {
+                let offsets = experts_tiles::offsets(&sorted.experts, gate.experts())?;
+                let inner = experts_tiles::gate_up(x, &sorted.order, &offsets, self.per_token, gate, up)?;
+                mark("experts: gate and up", &inner)?;
+                let down = experts_tiles::down(&inner, &sorted.experts, &offsets, down)?;
+                mark("experts: down_proj", &down)?;
+                let picked = moe_kernel::weighted_sum(&down, &weights, Some(&sorted.inverse), hidden)?;
+                mark("experts: weighted sum", &picked)?;
+                return self.shared_added(x, Some(&picked), started);
+            }
             let rows = sorted.rows(&wide)?;
             mark("experts: sorted rows", &rows)?;
             let gated = gate.forward(&rows, &sorted.experts, in_order)?;

@@ -162,6 +162,10 @@ jobs:
           cargo clippy -p mlx-rt-models --no-default-features --features embedding_gemma2 -- -D warnings
           cargo clippy -p mlx-rt-models --no-default-features --features qwen3_asr -- -D warnings
 
+      # The server crate without its HTTP layer, as an engine with an HTTP stack of its own builds it
+      - name: The server crate without HTTP
+        run: cargo clippy -p mlx-rt-server --no-default-features --all-targets -- -D warnings
+
       # The `coreai` feature needs the macOS 27 SDK, which this runner does not have: the build must
       # stop at once and say so, not link wrongly
       - name: Core AI without its SDK

@@ -1,4 +1,4 @@
-# Benchmarks: an OpenAI-compatible server on mlx-rt against mlx-lm and mlx-swift
+# Benchmarks: an OpenAI-compatible server on MLX RT against mlx-lm and mlx-swift
 
 Milestone 11 of [design.md](design.md): `examples/serve` (an OpenAI-compatible local server on the
 batcher of milestone 9) against the server of mlx-lm and a server over mlx-swift-lm, on the same
@@ -26,7 +26,7 @@ The same server as one engine under a third-party benchmark, SiliconBench, besid
 
   | Server | Version | Command |
   |---|---|---|
-  | serve | mlx-rt 5fd7fe6 with the size and memory changes below (MLX 0.32.5), the `size` profile without MLX's CPU backend, Xcode 26.5, Rust 1.97.1, `MACOSX_DEPLOYMENT_TARGET=26.2` (see below); earlier runs 53e44e6, Xcode 27.2, Rust 1.100.1 | `mlx-rt-serve --model <dir> --port <port>` (its defaults on this machine: memory budget 25.0 GiB, prefix cache and MLX's cache 0.78 GiB each; earlier runs 3.1 GiB of prefix cache and MLX's cache not limited) |
+  | serve | MLX RT 5fd7fe6 with the size and memory changes below (MLX 0.32.5), the `size` profile without MLX's CPU backend, Xcode 26.5, Rust 1.97.1, `MACOSX_DEPLOYMENT_TARGET=26.2` (see below); earlier runs 53e44e6, Xcode 27.2, Rust 1.100.1 | `mlx-rt-serve --model <dir> --port <port>` (its defaults on this machine: memory budget 25.0 GiB, prefix cache and MLX's cache 0.78 GiB each; earlier runs 3.1 GiB of prefix cache and MLX's cache not limited) |
   | mlx-lm | mlx-lm 0.32.2, mlx 0.32.5, Python 3.12.16 | `python -m mlx_lm server --model <dir> --port <port> --decode-concurrency 32 --prompt-concurrency 8` |
   | swift | mlx-swift-lm 3.33.0, mlx-swift 0.33.0, swift-transformers 1.4.0 | `swift-server --model <dir> --port <port>` (`tools/bench/swift-server`, Release build with Xcode) |
 
@@ -39,7 +39,7 @@ The same server as one engine under a third-party benchmark, SiliconBench, besid
 
   | Server | Version on 2026-12-09 |
   |---|---|
-  | serve | mlx-rt e69110b (main; MLX 0.32.5 at its pinned commit cfc675e with the patches of `patches/`), the `size` profile without MLX's CPU backend, `MACOSX_DEPLOYMENT_TARGET=26.2`, Xcode 26.5, Rust 1.97.1; the same executable on both machines |
+  | serve | MLX RT e69110b (main; MLX 0.32.5 at its pinned commit cfc675e with the patches of `patches/`), the `size` profile without MLX's CPU backend, `MACOSX_DEPLOYMENT_TARGET=26.2`, Xcode 26.5, Rust 1.97.1; the same executable on both machines |
   | mlx-lm | mlx-lm 0.32.2, mlx 0.32.5 (no newer release of either), Python 3.12, in a new environment |
   | swift | mlx-swift-lm 3.33.0 (no newer release), mlx-swift 0.33.1, swift-transformers 1.4.0, swift-huggingface 1.0.2, each pinned exactly in `tools/bench/swift-server/Package.swift`; built on each machine with its Xcode (27.2 and 26.5) |
   | mlx-vlm (workload 5) | mlx-vlm 0.8.4, mlx 0.32.5, in a new environment |
@@ -728,7 +728,7 @@ link-arg=-Wl,-map,<file>`):
 |---|---:|---:|
 | C++ of the core (MLX, mlx-c, the runtime layer) | 14,268,690 | 3,661,582 |
 | MLX's shader library, embedded | 3,802,792 | 3,802,792 |
-| Rust (serve, mlx-rt, tokenizers, minijinja, the HTTP server) | 3,709,162 | 3,709,474 |
+| Rust (serve, MLX RT, tokenizers, minijinja, the HTTP server) | 3,709,162 | 3,709,474 |
 | Oniguruma (the tokenizer's regular expressions) | 472,280 | 472,280 |
 | system stubs, load commands, alignment | 448,004 | 286,816 |
 | **executable** | **22,700,928** | **11,932,944** |
@@ -2546,6 +2546,104 @@ Not measured: a prompt that arrives while its prefix is still on its way to the 
 and is read in full), several restores at once, a directory at its size limit, and a disk slower
 than this machine's.
 
+## The disk tier: a long prompt that leaves memory all at once
+
+With `--prefix-cache 0` (nothing kept in memory for later requests) and the disk tier, all of a
+prompt's blocks leave memory when its request ends. At most `spill_limit` (1 GiB) is on its way
+to the tier at once. Of the rest, the heads of prefixes are written first. Before this change,
+the batcher dropped what did not fit, unwritten. Now it keeps it in memory, up to another
+`spill_limit`: the blocks held as a running sequence's are, the snapshots apart from the others.
+It sends them while the batcher is idle, as the writes before them are done.
+
+Setup: Apple M3 Ultra 256 GB, Qwen4-35B-A3B (`mlx-community/Qwen4-35B-A3B-oQ3e-mtp`), and
+`examples/serve --exact-resume on --alone-step-ms 0 --prefix-cache 0 --disk-cache <directory>
+--disk-cache-limit 64`. The runs, all synthetic text with 8 tokens out:
+
+1. a prompt of 2,000 tokens;
+2. a prompt of 65,566 tokens, read cold;
+3. four times, a second apart: a prompt of 2,030 tokens ("next" the first time), then the long
+   prompt's first 65,536 tokens with another ending ("again").
+
+Main is 89c1781; the change is on it. Three runs of each, alternating, in one hold of the GPU,
+and a fourth of each with the server's counters read every 50 ms.
+
+When the blocks were dropped, from those counters, on main:
+
+- none while the long prompt was read. Its snapshots on the way, 66 MB each, went to the files
+  as it was read;
+- in the step after the prompt ended, 1,444 of its 2,048 blocks were sent (1,024 MiB), and 604
+  were dropped, with 3 or 4 snapshots;
+- those writes were done 1.2 s later.
+
+With the change, the 604 blocks and 4 snapshots (0.71 GB) wait in memory. The next request was
+sent at once and read in 1.1 s; what waited went in the idle step after it ended and was written
+1.7 s after the long prompt ended, before the prefix was asked for again.
+
+| | cold, s | first again: cached tokens | first again, s | later agains, s | next request, s | dropped |
+|---|---:|---:|---:|---:|---:|---:|
+| main | 37.403–37.409 | 46,080 | 12.083–12.518 | 0.875–0.948 | 1.064–1.066 | 604 blocks, 4 snapshots |
+| this change | 37.325–37.406 | 65,536 | 0.932–0.986 | 0.909–0.954 | 1.063–1.066 | 3 or 4 snapshots |
+
+The fourth runs: first again 12.046 s (46,080 cached) on main, 0.958 s (65,536) with the change;
+the next request 1.067 and 1.063 s. The peaks were the same, reached while the long prompt is
+read: MLX peak 21.79 GB in both, resident 20.39 and 20.46 GB at the most, the pools 1.97 GB.
+The answers were the same in all 40 requests of each.
+
+The snapshots dropped with the change are the next request's: the limit took them while its
+read had no room on the way to the files, and its blocks were written without them when it
+ended. Main drops the same ones at once.
+
+The later agains read the whole prefix from the files on both, with nothing waiting: medians
+0.929 s with the change and 0.913 on main, the ranges overlapping; the pools were 0.19 GB before
+each and grew to 1.97 GB for it on both. With the change at an earlier commit, against main at
+8a36628 (before the idle reads were on by default), they took 0.990–1.065 s against
+0.971–1.052 (medians 1.035 and 1.032).
+
+The next request with 256 tokens out, the server timing its steps, two runs of each: first
+token 1.064 and 1.074 s against 1.064 and 1.068, all 256 tokens 2.763 and 2.840 s against 2.763
+and 2.776. Its trims took 0.18 and 0.39 ms in all, against 0.21 and 2.01 ms on main. The slower
+run with the change was slower in all its requests, also the later ones that nothing waited
+beside (2.910, 2.437 and 2.080 s against 2.884, 2.421 and 2.022).
+
+A prompt of 16,384 tokens leaves 380 MB, within the limit, and nothing waits. With a prefix of
+16,400 tokens, 16 past a block's end, and endings of 60 tokens (two runs of each): first again
+0.429 and 0.473 s against 0.471 and 0.456, later agains 0.369–0.430 against 0.362–0.419, the
+next request 0.330–0.332 against 0.331–0.334. With the change at the earlier commit against main
+at 8a36628, the prompt of 16,384 tokens (one run of each, four agains) took 0.382–0.469 s against
+0.406–0.424, and the prefix of 16,400 (three runs of each) 0.439–0.463 for the first again against
+0.425–0.464, 0.440–0.542 for the later ones against 0.446–0.519. All restored the whole prefix,
+with the same answers.
+
+The workload of "Snapshots on the way through a prompt, under a small prefix cache" below, with
+the disk tier, 0.5 GiB in memory and the server started again for a ninth turn of each
+conversation; the change at the earlier commit against main at 8a36628 (nothing waited in these
+runs, as main dropped nothing), six runs of each, alternating, in two holds:
+
+| | wall, s | first tokens, s | after the restart, s |
+|---|---:|---:|---:|
+| main | 40.830 [40.723..41.340] | 18.211 [18.142..18.725] | 8.176 [8.163..8.202] |
+| this change | 40.685 [40.671..41.951] | 18.095 [18.079..18.958] | 8.185 [8.136..8.223] |
+
+The same 657 blocks and 90 snapshots were written in every run, none dropped, and the answers
+were the same. The slowest run with the change was the first of its hold.
+
+Other designs, measured with the same 64k run (one to three runs each):
+
+- the step that ends the request waits until the tier has room for everything: all restored,
+  but a step of 622 ms, and the next request's first token at 1.688 s;
+- what waits cached again in its place and sent as writes are done: it was gathered and sent
+  during the next request's read, 1.091–1.111 s;
+- the same, sent only while idle: every trim of the next request evicted the blocks that wait
+  and cached them again, 0.26 to 7.7 ms a trim where main took 0.03 ms or less but one of
+  1.9 ms, and the next request took 1.088–1.091 s;
+- the blocks held as a sequence's but the snapshots with the others: every trim dropped the
+  snapshots that wait and kept them again, 0.01 to 0.11 ms, and with 256 tokens out the next
+  request took 2.816 s against 2.780 (one run).
+
+Not measured: writing the blocks earlier, while the prompt is read (with a positive prefix cache
+it writes blocks that may never leave memory), a prompt longer than twice `spill_limit` (its end
+is still dropped), a disk slower than this machine's, and a memory budget that takes what waits.
+
 ## Keys and values in 4 bits
 
 `--kv-bits 4` packs the keys and values of the batcher's cache in 4 bits where `--kv-bits 8`
@@ -2704,21 +2802,21 @@ python -m mlx_lm server --model <dir> --port <port> --kv-bits 4 --kv-group-size 
 ## Keys and values in 4 and 8 bits: quality
 
 What [`--kv-bits`](#keys-and-values-in-4-bits) costs in the model's predictions, measured as
-perplexity on a public text: the keys and values plain and packed, in mlx-rt and in mlx-lm, each
+perplexity on a public text: the keys and values plain and packed, in MLX RT and in mlx-lm, each
 against its own plain cache, with the packed cache read the way serve reads it. The gate of that
 section compared 32 greedy tokens of three prompts; this scores every token of the first 131,072
 tokens of WikiText-2's test text, at windows of 2,048, 8,192 and 32,768 tokens.
 
 Apple M3 Ultra 256 GB, macOS 26.4.1, 2026-12-11 between 07:00 and 08:56 in holds of the
 machine's GPU, one engine at a time; other users' programs ran on the machine, at load averages
-of 0.8 to 2.9 at the runs' starts and ends. mlx-rt's `--bin perplexity` of `examples/qwen35`
+of 0.8 to 2.9 at the runs' starts and ends. MLX RT's `--bin perplexity` of `examples/qwen35`
 built with `--release` on the prebuilt core of main (MLX 0.32.5 at cfc675e with `patches/`), at
 2979428 (the windows of 2,048 tokens at 386e828, which scores the same way and writes no
 divergence files); mlx-lm 0.32.2 with mlx 0.32.5, Python 3.14; `mlx-community/Qwen3.5-9B-4bit`,
 the model directory of [Setup](#setup).
 
-**mlx-rt's 4 bits lose what mlx-lm's lose.** Over the same tokens, the rise of the mean loss with
-4 bits is larger in mlx-rt than in mlx-lm by 0.000009 nats a token at windows of 2,048 (standard
+**MLX RT's 4 bits lose what mlx-lm's lose.** Over the same tokens, the rise of the mean loss with
+4 bits is larger in MLX RT than in mlx-lm by 0.000009 nats a token at windows of 2,048 (standard
 error 0.000014), 0.000007 at 8,192 (0.000013) and 0.000001 at 32,768 (0.000003): about
 0.001 % of perplexity, less than one standard error each time, and under 0.2 % of the rise that
 4 bits cause. In 8 bits the difference is 0.000019 (0.000014), 0.000001 (0.000010) and 0.000002
@@ -2732,9 +2830,9 @@ Perplexity, and against the plain cache of the same engine: the change of perple
 mean loss in nats per token, with its standard error over tokens and, in brackets, over windows
 (64, 16 and 4 of them; neighbouring tokens are not independent, so the first understates the
 uncertainty, and the second rests on few windows at the longer lengths). The last column is the
-change in mlx-rt less the change in mlx-lm, token by token.
+change in MLX RT less the change in mlx-lm, token by token.
 
-| Window | Setting | Tokens scored | mlx-rt | against plain | mlx-lm | against plain | mlx-rt's change less mlx-lm's, nats |
+| Window | Setting | Tokens scored | MLX RT | against plain | mlx-lm | against plain | MLX RT's change less mlx-lm's, nats |
 |---:|---|---:|---:|---|---:|---|---:|
 | 2048 | plain | 131008 | 8.7908 | – | 8.7908 | – | – |
 | 2048 | kv8-g64 | 131008 | 8.8011 | +0.117 %; +0.00117 ± 0.00032 (0.00040) | 8.8009 | +0.115 %; +0.00115 ± 0.00032 (0.00040) | +0.000019 ± 0.000014 (0.000016) |
@@ -2755,7 +2853,7 @@ The next token's distribution with a packed cache against the plain cache's of t
 token by token: the Kullback-Leibler divergence `sum(p_plain * (log p_plain - log p_packed))` in
 nats, and how often the most likely token is the same.
 
-| Window | Setting | mlx-rt: mean KL | median | 99th percentile | same top token | mlx-lm: mean KL | median | 99th percentile | same top token |
+| Window | Setting | MLX RT: mean KL | median | 99th percentile | same top token | mlx-lm: mean KL | median | 99th percentile | same top token |
 |---:|---|---:|---:|---:|---:|---:|---:|---:|---:|
 | 2048 | kv8-g64 | 0.00259 | 0.00048 | 0.0064 | 98.62 % | 0.00261 | 0.00048 | 0.0064 | 98.62 % |
 | 2048 | kv4-g64 | 0.02008 | 0.00393 | 0.0853 | 95.68 % | 0.02008 | 0.00393 | 0.0853 | 95.68 % |
@@ -2780,7 +2878,7 @@ What the tables say:
 - **8 bits** move it by 0.0026 to 0.0043 nats, change the most likely token at 1.4 % of the
   positions, and raise perplexity by 0.12 %, 0.07 % and 0.05 % in both engines, each within
   three standard errors over windows of none.
-- **Keys in 8 bits and values in 4** (mlx-rt only; mlx-lm has no such setting) are halfway:
+- **Keys in 8 bits and values in 4** (MLX RT only; mlx-lm has no such setting) are halfway:
   0.010, 0.014 and 0.012 nats, the most likely token changed at 2.8 to 3.1 %, perplexity
   +0.37 %, +0.17 % and -0.08 %.
 - **Groups of 32, 64 and 128 features** in 4 bits, at windows of 2,048: the divergence grows with
@@ -2794,27 +2892,27 @@ What the tables say:
 
 The tail: tokens whose loss moved by more than 5 nats, their part of the change of the mean loss,
 the change without them, and the share of the mean KL in the 0.1 % of tokens with the largest
-(the divergence files of the windows of 2,048 tokens in mlx-rt were not written):
+(the divergence files of the windows of 2,048 tokens in MLX RT were not written):
 
 | Window | Setting | Engine | tokens moved by > 5 nats | their part of the loss's change | change of the mean loss without them, nats | share of the mean KL in the top 0.1 % |
 |---:|---|---|---:|---:|---:|---:|
-| 2048 | kv8-g64 | mlx-rt | 10 | 0.46 | +0.00064 ± 0.00022 | – |
+| 2048 | kv8-g64 | MLX RT | 10 | 0.46 | +0.00064 ± 0.00022 | – |
 | 2048 | kv8-g64 | mlx-lm | 10 | 0.46 | +0.00062 ± 0.00022 | 0.62 |
-| 2048 | kv4-g64 | mlx-rt | 73 | 0.01 | +0.00591 ± 0.00055 | – |
+| 2048 | kv4-g64 | MLX RT | 73 | 0.01 | +0.00591 ± 0.00055 | – |
 | 2048 | kv4-g64 | mlx-lm | 73 | 0.01 | +0.00590 ± 0.00055 | 0.46 |
-| 2048 | k8v4-g64 | mlx-rt | 43 | 0.08 | +0.00341 ± 0.00040 | – |
-| 2048 | kv4-g32 | mlx-rt | 61 | 0.19 | +0.00320 ± 0.00050 | – |
-| 2048 | kv4-g128 | mlx-rt | 84 | -0.21 | +0.00259 ± 0.00059 | – |
-| 8192 | kv8-g64 | mlx-rt | 15 | 0.07 | +0.00061 ± 0.00028 | 0.68 |
+| 2048 | k8v4-g64 | MLX RT | 43 | 0.08 | +0.00341 ± 0.00040 | – |
+| 2048 | kv4-g32 | MLX RT | 61 | 0.19 | +0.00320 ± 0.00050 | – |
+| 2048 | kv4-g128 | MLX RT | 84 | -0.21 | +0.00259 ± 0.00059 | – |
+| 8192 | kv8-g64 | MLX RT | 15 | 0.07 | +0.00061 ± 0.00028 | 0.68 |
 | 8192 | kv8-g64 | mlx-lm | 15 | 0.07 | +0.00061 ± 0.00028 | 0.68 |
-| 8192 | kv4-g64 | mlx-rt | 150 | -0.34 | +0.00496 ± 0.00063 | 0.42 |
+| 8192 | kv4-g64 | MLX RT | 150 | -0.34 | +0.00496 ± 0.00063 | 0.42 |
 | 8192 | kv4-g64 | mlx-lm | 149 | -0.35 | +0.00499 ± 0.00063 | 0.42 |
-| 8192 | k8v4-g64 | mlx-rt | 63 | 0.06 | +0.00157 ± 0.00047 | 0.56 |
-| 32768 | kv8-g64 | mlx-rt | 20 | -0.20 | +0.00057 ± 0.00027 | 0.71 |
+| 8192 | k8v4-g64 | MLX RT | 63 | 0.06 | +0.00157 ± 0.00047 | 0.56 |
+| 32768 | kv8-g64 | MLX RT | 20 | -0.20 | +0.00057 ± 0.00027 | 0.71 |
 | 32768 | kv8-g64 | mlx-lm | 20 | -0.20 | +0.00057 ± 0.00028 | 0.71 |
-| 32768 | kv4-g64 | mlx-rt | 129 | 0.42 | -0.00243 ± 0.00059 | 0.48 |
+| 32768 | kv4-g64 | MLX RT | 129 | 0.42 | -0.00243 ± 0.00059 | 0.48 |
 | 32768 | kv4-g64 | mlx-lm | 129 | 0.42 | -0.00244 ± 0.00059 | 0.48 |
-| 32768 | k8v4-g64 | mlx-rt | 56 | 0.27 | -0.00058 ± 0.00044 | 0.59 |
+| 32768 | k8v4-g64 | MLX RT | 56 | 0.27 | -0.00058 ± 0.00044 | 0.59 |
 
 - Most of the divergence is in a few tokens: the 0.1 % with the largest hold 42 to 71 % of it.
   The losses of a few tokens jump by more than 5 nats, up or down, the same tokens in both
@@ -2830,13 +2928,13 @@ the change without them, and the share of the mean KL in the 0.1 % of tokens wit
 
 The scoring itself, against two other ways of reading the same text:
 
-| Window | mlx-rt | mlx-lm | `mlx_lm.perplexity.eval_ppl`, one pass | token losses apart, plain: largest | in 8 bits | in 4 bits |
+| Window | MLX RT | mlx-lm | `mlx_lm.perplexity.eval_ppl`, one pass | token losses apart, plain: largest | in 8 bits | in 4 bits |
 |---:|---:|---:|---:|---:|---:|---:|
 | 2048 | 8.790761 | 8.790761 | 8.794516 | 4.8e-07 (mean 3e-10) | 1.2 (mean 0.0002) | 1 (mean 0.0002) |
 | 8192 | 8.363629 | 8.363629 | – | 9.5e-07 (mean 3e-10) | 0.99 (mean 5e-05) | 1.5 (mean 5e-05) |
 | 32768 | 7.902675 | 7.902675 | – | 9.5e-07 (mean 3e-10) | 0.18 (mean 1e-05) | 0.17 (mean 1e-05) |
 
-mlx-rt, one token per step (the paged decode kernel) against pieces of 512, over the first two
+MLX RT, one token per step (the paged decode kernel) against pieces of 512, over the first two
 windows of 2,048 tokens:
 
 | Setting | Tokens | perplexity, one per step | in pieces of 512 | mean loss, one per step less pieces, nats | token losses apart: largest | mean |
@@ -2848,7 +2946,7 @@ windows of 2,048 tokens:
 - With the plain cache, mlx-lm's own `mlx_lm.perplexity.eval_ppl` (one pass per window, no
   cache, batch size 1) gives 8.794516 for the windows of 2,048 tokens, 0.04 % above the 8.790761
   of reading them in pieces through the cache, in both engines.
-- One token per step, mlx-rt reads the cache with the paged decode kernel instead of gathering
+- One token per step, MLX RT reads the cache with the paged decode kernel instead of gathering
   the blocks; over the first two windows of 2,048 tokens that moves a token's loss by 0.024 nats
   on average with the plain cache, about as much as 8 bits move it (0.024), and the mean loss by
   0.0022 ± 0.0012 nats. Over the same packed numbers the two ways differ by 0.027 nats a token
@@ -2876,7 +2974,7 @@ windows of 2,048 tokens:
   position of a piece is scored. That is how a server reads a long prompt, and it puts most of
   what a query reads in the cache, written by earlier pieces. A piece's own keys and values are
   read as the cache stores them too, in both engines:
-  - mlx-rt, `--bin perplexity` of `examples/qwen35` (`qwen35::score`): the batched pass the
+  - MLX RT, `--bin perplexity` of `examples/qwen35` (`qwen35::score`): the batched pass the
     batcher runs, over a `PagedCache` made as the batcher makes one (blocks of 32 positions, the
     layers the model declares, `with_quantizations` as `--kv-bits`, `--key-bits` and
     `--kv-group-size` set it). `CacheView::attend` writes a step's keys and values into the pools
@@ -2904,7 +3002,7 @@ windows of 2,048 tokens:
   4 key heads of 256 features, so four groups of 64, each with a scale and a bias, per head and
   position). The 24 gated delta layers keep a state per sequence in float32 instead, which
   `--kv-bits` does not touch.
-- The settings: mlx-rt plain (bfloat16, the default), `--kv-bits 8`, `--kv-bits 4` and
+- The settings: MLX RT plain (bfloat16, the default), `--kv-bits 8`, `--kv-bits 4` and
   `--kv-bits 4 --key-bits 8`, in groups of 64, and at windows of 2,048 `--kv-bits 4` in groups of
   32 and of 128 as well; mlx-lm plain and `QuantizedKVCache` with `bits` 8 and 4 in groups of 64.
 - mlx-lm ships a perplexity script, `mlx_lm.perplexity`: one forward pass per sequence without a
@@ -2921,7 +3019,7 @@ windows of 2,048 tokens:
 What this says: on this text the rounding of 4 bits costs Qwen3.5-9B about 0.6 % of perplexity
 at windows of 2,048 tokens, less or not measurably at longer ones, and moves its next-token
 distribution by 0.02 to 0.03 nats with the most likely token changed at one position in 25; 8
-bits cost a fifth of that in perplexity and about an eighth in divergence. mlx-rt's packed cache,
+bits cost a fifth of that in perplexity and about an eighth in divergence. MLX RT's packed cache,
 read the way serve reads it, costs what mlx-lm's costs read the same way, to within 2e-5 nats a
 token. That the gate's answers changed in 4 bits fits: with the most likely token changed at one
 position in 25, three answers of 32 tokens in four would change somewhere (fewer if the model's
@@ -5984,8 +6082,426 @@ continuations of one token in one request), and the others differ as mlx-lm's ow
 models in float32 hold the computation itself: within 1.4e-6 of mlx-lm for Qwen3.5 and 1.5e-5 for
 Gemma 4.
 
+## MLX's cache bounded while a prompt is read
+
+A step that reads a piece of a prompt is evaluated layer by layer, and the buffers each layer
+frees go to MLX's cache of free buffers, of which the next layer reuses those of its own shapes;
+the batcher gives the cache back at the step's end. In between it holds what no later layer of
+the step took, beside the buffers in use: memory of the process at its peak.
+`BatcherOptions::prompt_mlx_cache` (`--prompt-mlx-cache <GiB>` of `examples/serve`) sets MLX's
+cache limit to its bytes before a step that reads prompt tokens, where the limit is not lower
+already, and puts the limit back when the step has run: the steps that only decode run under
+the limit they had. Off by default.
+
+Measured with `examples/serve` on an Apple M3 Ultra 256 GB: one cold
+request to a server started for it, a prompt of 20,000 token ids (synthetic prose, Chinese and
+code) to `/v1/completions`, 256 tokens out at temperature 0, `--memory-budget 21.3` (what a 32 GB
+machine recommends), prompts read in pieces of 1,024 tokens (`--step-tokens 1024
+--alone-step-tokens 1024`) so that the pieces are the same in every run. The peak is the
+highest footprint of the process over its life (`ri_lifetime_max_phys_footprint`), given as
+what it adds to the footprint of the loaded server at rest; the prompt's rate is that of the
+steps that read it (`prompt_tokens` over `prompt_micros` of `/v1/stats`); the decoding rate is
+that of the answer's tokens from the fourth to the last as the client receives them. Median of 3
+runs, with the lowest and the highest.
+
+Qwen4-35B-A3B (`mlx-community/Qwen4-35B-A3B-oQ3e-mtp`, the experts in memory, the head
+proposing: 18.16 GB at rest):
+
+| `--prompt-mlx-cache` | peak over rest, GB | prompt, tokens/s | decoding, tokens/s |
+|---|---:|---:|---:|
+| off (`--mlx-cache steps`, the default) | 3.76 [3.75..3.76] | 2008 [1760..2014] | 132.8 [128.4..132.9] |
+| 0.25 (256 MiB) | 3.03 [3.01..3.18] | 1968 [1965..1969] | 132.2 [132.1..132.6] |
+| 0.0625 (64 MiB) | 3.07 [3.03..3.07] | 2000 [1998..2010] | 132.5 [132.5..132.6] |
+| 0 | 2.93 [2.89..2.94] | 1994 [1991..1996] | 132.0 [131.6..132.4] |
+| off, with `--mlx-cache off` | 3.76 [3.75..3.76] | 2018 [2012..2018] | 132.8 [132.7..132.9] |
+| 0.0625, with `--mlx-cache off` | 3.02 [2.95..3.04] | 2002 [2000..2002] | 132.8 [132.5..132.9] |
+
+With 64 MiB the request peaks 0.69 GB lower; the prompt is read 0.4 % more slowly, which is
+inside the spread of the runs, and the decoding steps as fast as without (the first run of the
+first row read the checkpoint's files from the disk). Nothing kept at all takes another
+0.14 GB. Without the option the peak is the same whether the cache is fitted to the steps or
+left to MLX's own limit: what bounds it there is that the step gives it back at its end.
+
+The answers are the same: the 256 pieces of the streamed answer, one a token, are identical in
+all 18 runs above, and in 2 runs each with and without `--prompt-mlx-cache 0.0625` on a second
+prompt of 20,000 tokens.
+
+## A server with Qwen4's experts in files
+
+`examples/serve` takes `--experts-dir <directory>` and `--experts-limit <GiB>`
+(`qwen4::Options::experts`): the experts of a Qwen4 checkpoint stay in files that are mapped, and
+the pages of those in use are the system's copy of the files, not memory of the process.
+
+Measured as the section above: an Apple M3 Ultra 256 GB, one cold request to a server started
+for it, the same prompt of 20,000 token ids, 256 tokens out at temperature 0,
+`--memory-budget 21.3`, pieces of 1,024 tokens, Qwen4-35B-A3B
+(`mlx-community/Qwen4-35B-A3B-oQ3e-mtp`) with the head proposing; the experts' files written by
+a start before those measured. Footprint of the process at rest after loading and at its
+highest; median of 3 runs with the lowest and the highest (the experts in memory: the first row
+of the section above).
+
+| experts | `--prompt-mlx-cache` | at rest, GB | peak, GB | prompt, tokens/s | decoding, tokens/s |
+|---|---|---:|---:|---:|---:|
+| in memory | off | 18.16 | 21.92 [21.91..21.92] | 2008 [1760..2014] | 132.8 [128.4..132.9] |
+| in files, `--experts-limit 4` | off | 4.06 | 8.02 [8.01..8.03] | 1197 [1001..1202] | 60.1 [37.4..60.1] |
+| in files, `--experts-limit 4` | 0.0625 | 4.06 | 6.72 [6.72..6.72] | 1089 [789..1103] | 55.8 [51.3..60.8] |
+
+With the experts in files the process holds 14.1 GB less at rest and 13.9 GB less at its peak;
+the prompt is read at 60 % of the speed and the answer decoded at 45 %, on a machine whose
+memory would hold the experts: the limit of 4 GiB lets go of experts that the next steps pick
+again. The rates spread more than with the experts in memory, with the state of the system's
+file cache. MLX's cache bounded to 64 MiB while the prompt is read takes another 1.30 GB off the
+peak here, more than the 0.69 GB with the experts in memory, and the prompt is read 9 % more
+slowly (medians; the ranges overlap).
+
+The streamed answer is the same in the six runs with the experts in files. It is not that of the
+experts in memory: the experts in files are computed by kernels of their own
+(`docs/qwen4-design.md`).
+
+## The first token after an idle time
+
+A model that has computed nothing for a second or two answers its next request late.
+`BatcherOptions::idle` (`--keep-alive-ms <ms>` of `examples/serve`) has the batcher run work
+while it has no request: the model reads one token on a cache of its own every `<ms>`. It is on by
+default, a token a second for a minute after the last request (`--keep-alive-for-s`), where the
+model says it helps; the tables below up to "On by default" were measured before it was, with the
+flag given and no window.
+
+Measured with `examples/serve` and Qwen4-35B-A3B (`mlx-community/Qwen4-35B-A3B-oQ3e-mtp`, the
+head proposing), one stream: a chat request of a prompt not seen before (about 35 tokens) and 160
+tokens at temperature 0, sent back to back, then each after 5 s and after 30 s without a request,
+3 requests each; then 30 s idle, in which the process's processor time is read. One start of the
+server per row; the time to the first token in ms, the median and the range.
+
+Apple M3 Ultra 256 GB:
+
+| `--keep-alive-ms` | back to back | after 5 s | after 30 s | processor time in 30 s idle | a run |
+|---|---|---|---|---|---|
+| off | 68 [67..72] | 170 [163..183] | 173 [168..183] | 0.01 s | |
+| 1000 | 66 [66..67] | 91 [84..100] | 104 [82..114] | 2.07 s (6.9 %) | 63 ms |
+| off (earlier build) | 66 [65..67] | 169 [166..176] | 179 [176..189] | 0.02 s | |
+| off (earlier build) | 82 [81..193] | 201 [193..220] | 248 [179..255] | 0.01 s | |
+| 1000 (earlier build) | 66 [65..66] | 95 [93..99] | 105 [81..109] | 2.12 s (7.1 %) | 65 ms |
+| 1000 (earlier build) | 75 [66..89] | 93 [87..94] | 92 [87..114] | 2.05 s (6.8 %) | 62 ms |
+| 500 (earlier build) | 73 [67..101] | 98 [87..101] | 95 [95..96] | 2.49 s (8.3 %) | 33 ms |
+| 1000, 32 tokens a run (earlier build) | 72 [68..79] | 88 [85..100] | 92 [91..96] | 3.52 s (11.7 %) | 138 ms |
+
+The earlier build is the same batcher on the commit before the experts in files, reading token
+1000 in place of token 0 (and 32 tokens 37 apart in the last row). The idle work takes two
+thirds to four fifths of the late first token away; 25 to 38 ms remain at both paces, and
+reading 32 tokens a time takes little more of it for 1.7 times the processor time. A run takes 62 to 65 ms a second apart and 33 ms half a second apart, where a
+step of one token is about 10 ms back to back: the GPU slows down within half a second.
+
+Requests at random times, 0.2 to 2.5 s apart (40 short requests, 8 tokens; same machine and
+model), time to the first token:
+
+| | all | gap under 1 s | 1 to 2 s | 2 s and more |
+|---|---|---|---|---|
+| off | 165 [57..233], 90 % under 169 | 72 (at most 81, 12 requests) | 166 (at most 233, 18) | 166 (at most 169, 10) |
+| 1000 | 83 [58..199], 90 % under 97 | 73 (at most 89) | 90 (at most 102) | 82 (at most 199) |
+
+The first token is late from a gap of one second on, and with the idle work it is not. One
+request of the 40 took 199 ms with it, more than any without: a request that comes while a run
+is under way waits for the rest of it (47 ms a run here), and other work ran on the machine
+too; the two were not told apart.
+
+Apple M6 32 GB (the earlier build, on the commit of the experts in files, reading token 1000):
+
+| experts, `--keep-alive-ms` | back to back | after 5 s | after 30 s | processor time in 30 s idle | a run |
+|---|---|---|---|---|---|
+| in memory, off | 117 [116..119] | 264 [262..271] | 255 [250..256] | 0.00 s | |
+| in memory, 1000 | 117 [116..118] | 132 [131..136] | 132 [132..132] | 1.04 s (3.5 %) | 46 ms |
+| in files (`--experts-dir`), off | 120 [115..124] | 193 [183..194] | 189 [181..191] | 0.01 s | |
+| in files, 1000 | 115 [114..116] | 186 [176..199] | 187 [183..194] | 0.98 s (3.3 %) | 54 ms |
+
+With the experts in memory the idle work takes 90 % of the late first token away. With the
+experts in files (4.0 GB resident) the first token after an idle time is late too, by
+70 ms, and one token read a second does not change it. No stall of seconds was seen in these
+runs.
+
+Decoding is not slower with the idle work: back to back, 54.7 [52.7..55.8] tokens/s without and
+55.0 [53.0..56.1] with it on the M6 (experts in memory), 39.4 and 43.7 with the experts in
+files; on the M3 Ultra, where other work ran beside these runs, 100.4 [88.2..102.0] without and
+118.3 [113.8..121.5] with it. The answers are the same: 24 requests 1.5 s apart (6 prompts in
+English, Chinese and code, at temperature 0 and seeded at 0.8 with top-p 0.9, each sent twice)
+to servers without, with `--keep-alive-ms 500` and without again give the same texts, token
+counts and cached prompt tokens, with Qwen4-35B-A3B and with Qwen3.5-9B (49 idle runs each).
+
+### On by default, for a minute
+
+By default (`Idle::default`, `examples/serve` without a flag) the model reads token 0 every
+second for 60 s after the batcher last had work, and then nothing until the next request, which
+starts the window again (`--keep-alive-for-s <s>|off`); the work's cache is let go of when the
+window is over. Qwen4 with its experts in files says the reads do not help it
+(`BatchModel::idle_work_helps`): none are made there unless `--keep-alive-ms` is given.
+
+Measured as above: the same requests, back to back, then 3 each after 5, 30 and 90 s without a
+request; one start of the server per row, started in the order default, default, off, no window,
+default, off (the first no-window row is from an earlier round). Apple M3 Ultra 256 GB, Qwen4-35B-A3B with its experts in memory, the head
+proposing; the time to the first token in ms, the median and the range. The reads every second
+without a window, as they were before (`--keep-alive-ms 1000` of the build before this one), are
+the last rows:
+
+| reads | back to back | after 5 s | after 30 s | after 90 s | runs |
+|---|---|---|---|---|---|
+| off | 65.5 [65.4..66.4] | 162.1 [159.7..163.0] | 163.9 [162.9..164.1] | 161.0 [159.5..163.7] | 0 |
+| off | 65.6 [65.4..66.5] | 179.5 [178.6..189.3] | 179.6 [179.4..181.9] | 180.6 [178.7..181.2] | 0 |
+| default | 65.4 [65.3..66.2] | 102.9 [99.0..113.9] | 102.1 [98.1..154.8] | 166.6 [163.6..166.8] | 261 |
+| default | 65.7 [65.4..66.5] | 95.3 [88.4..102.8] | 103.3 [99.3..105.7] | 165.1 [164.0..168.8] | 264 |
+| default | 65.5 [65.4..66.5] | 96.2 [94.4..102.2] | 113.0 [97.6..163.2] | 172.0 [165.9..208.6] | 262 |
+| every second, no window | 66.0 [65.4..66.5] | 87.1 [85.5..96.2] | 96.5 [93.2..99.0] | 105.7 [105.6..157.0] | 345 |
+| every second, no window | 65.6 [65.4..66.4] | 99.0 [98.7..106.3] | 108.8 [81.4..118.2] | 103.1 [90.5..106.0] | 347 |
+
+After 5 and 30 s the default is as soon as the reads without a window: 99.0 and 103.3 ms at the
+median of its 9 requests against 97.5 and 97.8 of their 6; in one hold of the machine, the two
+servers in turns, 5 requests each 5 s apart twice (100.6 [89.5..112.6] against 98.2
+[84.8..109.1]) and 4 each 30 s apart twice (93.1 [84.1..157.5] against 98.0 [73.6..137.8]).
+After 90 s, past the window, it is as late as without the reads (166.6 against 171.2 at the
+median; how late a server without the reads is changed from one start to the next, 161 to 181).
+Single requests now and then are as late as without the reads (155 to 163 ms after 30 s with
+the default, 137.8 after 30 s and 157.0 after 90 s with the reads without a window); a request
+that comes while a read runs waits for the rest of it, about 60 ms at most.
+
+After one request, the process's processor time (`ps`) and the energy impact `top` reports for it
+(its `POWER` column, a score and not watts; one sample a second, 56 a phase, the median) in the
+minute after it and in the minute after that; then the decoding speed back to back (4 requests of
+256 tokens, the median and the range):
+
+| `--keep-alive-ms` | 0 to 60 s: processor time | runs | a run | `POWER` | 60 to 120 s: processor time | runs | `POWER` | tokens/s |
+|---|---|---|---|---|---|---|---|---|
+| off | 0.05 s (0.08 %) | 0 | | 0.0 | 0.04 s (0.07 %) | 0 | 0.0 | 117.1 [112.9..119.2] |
+| default | 4.09 s (6.8 %) | 56 | 60 ms | 4.5 | 0.05 s (0.08 %) | 0 | 0.0 | 116.7 [112.7..118.9] |
+
+The reads' cache, one block of 32 positions and one row of state, is 66,763,008 bytes for
+Qwen4-35B-A3B (`idle_bytes` of `/v1/stats`), nearly all of it the state of the 30 linear
+attention layers. It is held from the first read until the window is over, through the requests
+that come within it: 30 s after a request MLX's active memory was 66,778,624 bytes more than at
+90 s, and with the reads off the same at both.
+
+The answers are the same with the reads on by default as with them off: the 24 requests 1.5 s
+apart described above give the same texts, token counts and cached prompt tokens, with
+Qwen4-35B-A3B (2,202 tokens, 24 reads between them) and with Qwen3.5-9B (2,140 tokens, 24 reads;
+its cache for the reads is 53,739,520 bytes).
+
+With Qwen4's experts in files (`--experts-dir`) and no flag, the server says at its start that it
+makes no reads, and `idle_runs` is 0 five seconds after a request; with `--keep-alive-ms 1000` it
+reads (4 runs in those 5 s).
+
+## Qwen4's input embedding table left in the files
+
+`qwen4::Options::embedding_in_files` (`--embedding-in-files on` of `examples/serve`,
+`--embedding-in-files` of `examples/qwen4` and of the `inspect` example) leaves the table that
+turns token ids into the first hidden states in the checkpoint's files: the rows of a pass's
+tokens are read from the files by the token ids on the host, and the table is not held. Off by
+default.
+
+Measured as the sections above: an Apple M3 Ultra 256 GB, `examples/serve`, one cold request to
+a server started for it, a prompt of 20,000 token ids, 256 tokens out at temperature 0,
+`--memory-budget 21.3`, pieces of 1,024 tokens, Qwen4-35B-A3B
+(`mlx-community/Qwen4-35B-A3B-oQ3e-mtp`) with the head proposing. Footprint of the process at
+rest after loading and at its highest; the decoding rate is that between two tokens of the
+answer as the client receives them, from the fourth to the last (a step with the head gives
+about 2.4 tokens here). Median of 3 runs with the lowest and the highest, the two tables in
+turns. Other builds ran on the machine at the same time: the decoding rates spread widely.
+
+| experts | table | at rest, GB | peak, GB | prompt, tokens/s | decoding, tokens/s |
+|---|---|---:|---:|---:|---:|
+| in memory | in memory | 18.16 | 21.92 [21.90..21.92] | 1977 [1953..2002] | 127.8 [93.8..127.8] |
+| in memory | in the files | 17.62 | 21.37 [21.37..21.38] | 1986 [1982..1989] | 124.5 [88.0..126.0] |
+| in files, `--experts-limit 4` | in memory | 4.06 | 8.03 [8.02..8.03] | 1135 [1008..1150] | 49.8 [23.1..56.2] |
+| in files, `--experts-limit 4` | in the files | 3.52 | 7.38 [7.38..7.39] | 1133 [1002..1171] | 55.1 [50.4..58.9] |
+
+0.54 GB less is held at rest (the table's 540,344,320 bytes), and 0.55 to 0.65 GB less at the
+peak. The prompt is read as fast. With the experts in memory, a token of the answer takes 0.21 ms
+more (7.82 against 8.03 ms, 2.7 %; medians, the fastest runs 7.82 and 7.93): a step that
+proposes with the head is evaluated up to its token, whose row is then read, before the head is
+built. With the head off (`--mtp off`, experts in files) the decoding rate is the same: 40.4
+against 40.5 tokens/s on two prompts. With the experts in files the cost is under the spread of
+the rates.
+
+With MLX's cache bounded while the prompt is read as well (`--prompt-mlx-cache 0.0625`, experts
+in files at 4 GiB), a build of this change together with that option measured a peak of 6.18
+[6.17..6.19] GB against 6.72 [6.72..6.72] with the table in memory (3 runs each).
+
+The answers are the same: the 256 pieces of the streamed answer are identical with the table in
+memory and in the files in every pair above, on a second prompt of 20,000 tokens, and with the
+head off on both prompts; the tests compare the scores bit for bit (`tests/qwen4/batch.rs`).
+
+## The peak of a prompt read, predicted
+
+`mlx_rt_models::fit` predicts the peak of the process's memory while a prompt is read alone, by
+part: the weights the process holds (the load estimate's bytes in memory and the row caches of
+tables read by row; not the pages of experts left in files, which are the system's), the KV
+pools, which grow by a quarter at a time from the 256 blocks they start with, the snapshots of
+the state the options keep, the memory a step takes while it runs, MLX's free buffers during
+the step (the `--prompt-mlx-cache` bound, or as much again as the step without one) and 0.35 GB
+for the process. The step's memory is measured, not derived: `qwen4::STEP_NEED`, 65 MB + 0.98 MB
+for each token of the piece + 4.1 bytes for each token of the piece and position before its end,
+fitted on the steps of the single-request example on Qwen4-35B-A3B. `examples/serve
+--fit-prompt-tokens <n> --fit-memory <GiB>` reads prompts in the longest pieces predicted to keep
+a prompt of `n` tokens within the limit, with a margin of 10 % on the step.
+
+Measured against the peaks of `examples/serve`: an Apple M3 Ultra 256 GB, one cold request to a
+server started for it, Qwen4-35B-A3B (`mlx-community/Qwen4-35B-A3B-oQ3e-mtp`) with the head
+proposing and its experts in files (`--experts-limit 4`), `--memory-budget 21.3` (a prefix cache
+of 0.67 GiB, ten snapshots of 66 MB), prompts of 5,000, 10,000 and 20,000 token ids in fixed
+pieces (`--alone-step-tokens` and `--step-tokens`) of 512, 1,024 and 2,048, 256 tokens out; with
+neither memory option, with both (`--prompt-mlx-cache 0.0625 --embedding-in-files on`), and with
+both and `--snapshot-every off`. One run a cell (the peak repeats within 0.01 GB, the sections
+above); the prediction is what the server says at its start, and without the margin the same
+with the step a tenth less.
+
+| options | prompt | piece | measured peak, GB | predicted | error | with the server's margin | error |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| neither | 5,000 | 512 | 6.28 | 6.58 | +4.7 % | 6.69 | +6.5 % |
+| neither | 5,000 | 1,024 | 7.71 | 7.61 | -1.3 % | 7.82 | +1.4 % |
+| neither | 5,000 | 2,048 | 9.20 | 9.67 | +5.1 % | 10.07 | +9.5 % |
+| neither | 10,000 | 512 | 6.23 | 6.65 | +6.8 % | 6.76 | +8.6 % |
+| neither | 10,000 | 1,024 | 7.75 | 7.69 | -0.8 % | 7.91 | +2.1 % |
+| neither | 10,000 | 2,048 | 9.79 | 9.78 | -0.1 % | 10.21 | +4.3 % |
+| neither | 20,000 | 512 | 6.44 | 6.93 | +7.5 % | 7.05 | +9.4 % |
+| neither | 20,000 | 1,024 | 8.03 | 8.02 | -0.1 % | 8.24 | +2.6 % |
+| neither | 20,000 | 2,048 | 10.05 | 10.18 | +1.3 % | 10.64 | +5.8 % |
+| both | 5,000 | 512 | 5.39 | 5.52 | +2.5 % | 5.58 | +3.6 % |
+| both | 5,000 | 1,024 | 5.99 | 6.04 | +0.8 % | 6.15 | +2.7 % |
+| both | 5,000 | 2,048 | 6.86 | 7.07 | +3.1 % | 7.27 | +6.0 % |
+| both | 10,000 | 512 | 5.36 | 5.58 | +4.1 % | 5.64 | +5.2 % |
+| both | 10,000 | 1,024 | 6.07 | 6.10 | +0.5 % | 6.22 | +2.5 % |
+| both | 10,000 | 2,048 | 7.33 | 7.14 | -2.5 % | 7.37 | +0.6 % |
+| both | 20,000 | 512 | 5.67 | 5.84 | +3.1 % | 5.90 | +4.1 % |
+| both | 20,000 | 1,024 | 6.18 | 6.38 | +3.3 % | 6.50 | +5.2 % |
+| both | 20,000 | 2,048 | 7.33 | 7.47 | +1.9 % | 7.70 | +5.1 % |
+| both, `--snapshot-every off` | 5,000 | 512 | 4.77 | 4.92 | +3.2 % | 4.99 | +4.6 % |
+| both, `--snapshot-every off` | 20,000 | 512 | 5.00 | 5.25 | +4.9 % | 5.31 | +6.1 % |
+| both, `--snapshot-every off` | 20,000 | 1,024 | 5.22 | 5.79 | +11.0 % | 5.91 | +13.2 % |
+| both, `--snapshot-every off` | 20,000 | 2,048 | 6.04 | 6.88 | +13.8 % | 7.10 | +17.5 % |
+
+The prediction is 2.5 % under to 13.8 % over the peak (5 of 22 cells under, by 0.1 to 2.5 %);
+with the margin, 0.6 to 17.5 % over, none under. It is furthest over without snapshots inside
+the prompt. The step's coefficients were fitted on the steps of the single-request example, and
+give 1.15 GB for a piece of 1,024 at 20,000 tokens; the server's steps take less without
+snapshots of the state inside the piece (the batcher measured 0.84 GB for a lone step of 1,024)
+and more with them (1.28 to 1.33 GB). Pieces of 512 take less than the formula (0.41 to 0.47 GB
+measured, 0.58 to 0.61 predicted).
+
+The piece the server chose, measured: the same server and prompt of 20,000 tokens, with pieces
+of at most 2,048 (`--alone-step-tokens 2048 --step-tokens 2048`), and with `--fit-prompt-tokens
+20000 --fit-memory` or without the fit flags; three runs each, in turns, median [range]:
+
+| options | `--fit-memory` | piece | predicted, GB | peak, GB | prompt, tok/s | decode, tok/s |
+|---|---:|---:|---:|---:|---:|---:|
+| both | 5.5 GiB (5.91 GB) | 512 | 5.90 | 5.66 [5.66..5.67] | 819 [740..824] | 58.2 [57.8..58.3] |
+| both | without | 2,048 | | 7.33 [7.33..7.33] | 1375 [1373..1377] | 59.6 [59.3..59.7] |
+| neither | 7 GiB (7.52 GB) | 704 | 7.50 | 7.46 [7.45..7.46] | 1062 [1061..1064] | 59.1 [58.8..59.2] |
+| neither | without | 2,048 | | 10.08 [10.06..10.10] | 1422 [1421..1423] | 60.4 [60.3..60.4] |
+
+Both stayed within the limit, 1.67 and 2.62 GB below the peak without the flags, for a prompt
+read 40 % and 25 % slower in the shorter pieces; decoding is 2 % slower. The peaks without the
+flags are those of the table above within 0.3 %. The chosen piece bounds every step that reads
+prompts, not only those of a prompt read alone: a request's first piece is of the size of the
+steps beside others, and with only the pieces read alone bounded, the first piece of 2,048 took
+a first run to 6.05 GB. Without the flags nothing changes, and with them the server is as fast as
+without when the longest piece fits. The answers are the same run to run in each row, and change
+with the piece, as with any change of what is computed together.
+
+## Snapshots on the way through a prompt, under a small prefix cache
+
+The snapshots of a model with state kept every `snapshot_every` blocks on the way through a
+prompt go first when the prefix cache is full, once a later snapshot of the prompt is kept
+(`docs/design.md`). With a disk tier they go to its files when they leave memory, as before; and
+the batcher now sends a restore's read to the tier's thread before the writes that make room for
+it.
+
+Measured with `examples/serve` on an Apple M3 Ultra 256 GB: six conversations of eight turns,
+asked in turns round-robin, one request at a time (48 requests): a system prompt of 1,200 words
+that all share, a context of 600 words for each conversation and 120 more words a turn, answers
+of up to 96 tokens at temperature 0. The answers of a first run are replayed into the histories,
+so that every build reads the same prompts (197,120 prompt tokens with Qwen4, 197,993 with
+Qwen3.5); Qwen4-35B-A3B (`mlx-community/Qwen4-35B-A3B-oQ3e-mtp`) and Qwen3.5-9B in 4 bits.
+`--exact-resume on --alone-step-ms 0` and `--prefix-cache` of 0.5 or 8 GiB (8 GiB is what the
+server takes on this machine). Reuse is the cached prompt tokens over the prompt tokens; the wall
+time is that of the 48 requests; the time to first token is summed over them. Median of 3 runs
+with the lowest and the highest, the builds in turns, unless the count says otherwise.
+
+| model | prefix cache | reuse, main | reuse, change | wall s, main | wall s, change | first token, s, main | first token, s, change |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Qwen4, head proposing | 0.5 GiB (4 runs of main) | 15.3 % | 40.2 % | 127.0 [125.3..127.7] | 103.2 [96.9..104.5] | 101.4 [100.1..103.3] | 75.6 [74.1..76.1] |
+| Qwen4, head off | 0.5 GiB (1 run each) | 12.5 % | 34.5 % | 147.5 | 111.6 | 101.1 | 76.8 |
+| Qwen4, head proposing | 8 GiB | 88.5 % | 88.5 % | 40.6 [39.5..43.6] | 39.6 [39.5..40.1] | 16.2 [16.1..16.4] | 16.2 [16.1..16.4] |
+| Qwen3.5 | 0.5 GiB | 21.0 % | 40.0 % | 178.6 [176.1..181.0] | 144.3 [143.1..145.9] | 144.9 [143.9..145.7] | 111.2 [110.8..111.5] |
+| Qwen3.5 | 8 GiB | 88.1 % | 88.1 % | 59.9 [59.5..59.9] | 59.6 [59.6..60.7] | 23.6 [23.6..23.8] | 23.6 [23.6..23.6] |
+
+Under 0.5 GiB the cache held the snapshots on the way through the most recent prompts, and
+each turn of a conversation found its last prompt's end gone; it now holds the ends of prompts,
+and reuse goes from 15 to 40 % (21 to 40 % with Qwen3.5): the 48 requests take 19 to 24 % less
+time. With 8 GiB nothing has to go and the times are the same. Main at e365bd5 against the change
+on it; the first two rows are of builds of main at d04273c and of an earlier commit of the
+change, and at e365bd5 one run each gave the same reuse, 15.3 against 40.2 %, and 123.1 against
+104.0 s.
+
+With the disk tier (`--disk-cache`, limit 64 GiB) and 0.5 GiB in memory, Qwen4, and the server
+started again after the session for a ninth turn of each conversation; main at 5edd552 against
+the change on it, 3 runs each:
+
+| | main | change |
+|---|---:|---:|
+| files written in the session | 657 blocks, 90 snapshots: 6.43 GB | 657 blocks, 90 snapshots: 6.43 GB |
+| read back in the session | 4.74 GB | 4.74 GB |
+| reuse in the session; after the restart | 88.5 %; 77.7 % | 88.5 %; 77.7 % |
+| wall s, 48 requests | 43.45 [43.30..44.88] | 43.47 [43.23..52.60] |
+| first token, s, summed | 20.86 [20.71..21.33] | 20.83 [20.70..23.22] |
+| ninth turns after the restart, wall s | 8.58 [8.57..8.61] | 8.50 [8.48..8.88] |
+| on the disk after the ninth turns | 7.00 GB | 7.06 GB |
+
+The same files are written and read back, and the times are the same. In the slowest run of the
+change, the first, the decoding of the 48 answers alone took 29.4 s against 22.5 to 23.5 s in
+the others: other work on the machine.
+
+A prompt of 16,384 tokens read cold with `--prefix-cache 0` (nothing kept in memory, everything
+from the files), then 4 times another prompt of 2,030 tokens and the first one's prefix with
+another ending (`--exact-resume on`, 8 tokens out); the prefix either a whole number of blocks
+(16,384 tokens and an ending of 30) or not (16,400 and an ending of 60). Time to first token, s,
+median [range] of the 4 reads of each prefix and of the 6 reads of the other prompt after its
+first in each run:
+
+| | main | change |
+|---|---:|---:|
+| the prefix on a block boundary (16,384 restored) | 0.585 [0.581..0.594], 3 reads | 0.583 [0.570..0.650] |
+| the prefix off one (16,384 restored) | 0.645 [0.630..0.684] | 0.641 [0.614..0.701] |
+| the other prompt (1,536 restored) | 0.369 [0.362..0.701] | 0.364 [0.362..0.378] |
+
+The first read of main's prefix on a block boundary resumed only 512 tokens and took 8.8 s, in
+the run that also read the cold prompt more slowly; it is left out.
+
+An earlier version of the change did not write the snapshots on the way to the files: 44 % fewer
+bytes in the session above (657 blocks and 47 snapshots, 3.59 GB), and the same reuse there. But
+a prompt that shares only part of one that has left memory then found no snapshot to resume
+from: the prefix off a block boundary was read from its start every time, 9.3 to 9.5 s against
+0.62 to 0.67 s for main, and the other prompt took 1.05 to 1.13 s against 0.37 s. Keeping the
+snapshot where a second prompt parts from blocks read before restored the prefix from its second
+read on and the other prompt from its third, not from the first. The snapshots on the way are
+written as before.
+
+The read of a restore going before the writes made for its room was measured on that earlier
+version: under 0.5 GiB the end of the previous prompt, a block and its snapshot of 66 MB, was
+written just before each read, and the tier's thread does one thing at a time. Over 6 runs each
+of main at e365bd5 and of the change without that, the summed time to first token was 21.3
+[20.4..21.8] s against 22.4 [21.8..24.4] s, and builds that timed each read put the median wait
+for one at 113 ms against 87 ms for main; with it, over 6 runs each against main at 43d8cbf,
+21.68 [21.30..23.03] s against 21.90 [20.54..23.31] s.
+
+The answers are the same: the 48 answers of every run above (3,125 tokens with Qwen4, 3,590
+with Qwen3.5) are identical to those of main, with the head proposing and with it off, and the
+six answers after the restart too; and the answers to the reads of the prefixes above are
+those of main, but for one of main's answers to the cold prompt (the slower run).
+
 ## Open questions
 
+- With Qwen4's experts in files, the first token after an idle time is 70 ms late on the M6 and
+  reading one token a second does not help (docs above, "The first token after an idle time");
+  whether the pages of the experts a request picks are what is lost, and whether reading more
+  tokens keeps them, is not looked into. Until then the reads are not made there by default
+  (`BatchModel::idle_work_helps`).
 - The size of a lone step by machine: the M3 Ultra reads fastest in pieces of 2048 tokens, the M6
   in pieces of about 512, and a step of 1000 ms is 1100 tokens on both. A size found from the
   rates the batcher measures, in place of a time, is not tried; nor are lone steps of 500 ms on

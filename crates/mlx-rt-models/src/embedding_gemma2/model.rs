@@ -74,6 +74,12 @@ impl Default for Towers {
     }
 }
 
+/// The vision tower and its projection.
+pub(crate) const VISION: &[&str] = &["vision_tower", "embed_vision"];
+
+/// The audio tower and its projection.
+pub(crate) const AUDIO: &[&str] = &["audio_tower", "embed_audio"];
+
 /// The most soft tokens of one image the checkpoint's processor can be asked for: the sizes an
 /// image is resized for ([`Model::image_options`]).
 pub const IMAGE_BUDGETS: [usize; 5] = [70, 140, 280, 560, 1120];
@@ -586,12 +592,14 @@ impl Model {
             }
         }
         if vision.is_none() {
-            params.ignore("vision_tower");
-            params.ignore("embed_vision");
+            for path in VISION {
+                params.ignore(path);
+            }
         }
         if audio.is_none() {
-            params.ignore("audio_tower");
-            params.ignore("embed_audio");
+            for path in AUDIO {
+                params.ignore(path);
+            }
         }
         params.finish()?;
         model.eval()?;

@@ -462,6 +462,9 @@ Issues other projects hit, and what is done about each here:
        one model across predictions on short-lived workers again, on the CPU in CI and on the
        Neural Engine by hand. A long-lived worker that predicts in a loop holds one prediction's
        inputs too many, which is harmless.
+   - A guide to what an engine puts around this, shipping a model for the Neural Engine as a package of
+     data that is verified before use and falls back to MLX:
+     [guide-neural-engine-packages.md](guide-neural-engine-packages.md).
    - Next, in this order: IOSurface-backed Float16 buffers (`MLMultiArray(pixelBuffer:shape:)`,
      `kCVPixelFormatType_OneComponent16Half`) as inputs and output backings, wrapped by MLX at the
      surface's base address, kept only if the measurement shows that they beat page-aligned host
@@ -1290,6 +1293,23 @@ What is left first is milestone 9's paged attention kernel. No item that Swift h
 forward; all are training, modules, or process-wide state. Size of 8d: S (the table, kept current
 by 10's upgrade job).
 
+`addmm` is the one of these that MLX 0.33.0 computes wrongly on the GPU, in cases the Python
+reference of that version has wrong too, so `tests/addmm.rs` checks it against the host instead.
+Two changes that MLX has taken after 0.33.0 are carried as patches until the pin has them:
+
+- `patches/mlx/0004-addmm-column-bias-stride.patch`: a matrix times a column read its bias with
+  the stride of the bias's last axis, where the bias changes along the rows. A column that is not
+  contiguous (a transposed row, a column sliced from a wider matrix), and one column for a whole
+  batch of products, gave values off by more than 1; a column as made for one product was right.
+- `patches/mlx/0005-addmm-alpha-beta-and-rows-past-the-end.patch`: a matrix times a matrix left
+  the bias out of the product for alpha 0 and beta 1 (the result was not the bias), read it for
+  alpha 1 and beta 0 (a bias of NaN made the result NaN), and read rows of it past the end of a
+  product with fewer rows than a block.
+
+No model of this library and nothing in its serving code calls `addmm` or reaches these kernels
+with a bias: a model's products are the plain ones, whose results the patches leave as they were
+(the same token ids from Qwen3.5 and Qwen4, and the same step time).
+
 **8e. Rows of a table that stays on disk.**
 
 - Goal. Some models have a table of many gigabytes of which a token uses a few rows (an embedding
@@ -1561,8 +1581,10 @@ arguments, and writing files to memory and as `.npz`.
     with `take` and written back with `put_along_axis`. Sliding-window layers drop blocks older than
     the window from the sequence's table (the block is freed if no other sequence holds it).
   - **Prefix cache.** A full block is named by a 128-bit hash of its parent's name, its tokens and
-    extra keys: a fingerprint of the model's weights and cache layout, a salt the caller may give
-    per request (so that clients who must not share caches do not), and the hashes of images or
+    extra keys: a fingerprint of the model's weights and cache layout, hashed with the version
+    of this library and the commits of MLX and mlx-c it is built from (what a block holds depends
+    on the code that computed it: the files of the disk tier that another build wrote are never
+    found, and go as the directory's limit takes them), a salt the caller may give per request (so that clients who must not share caches do not), and the hashes of images or
     audio whose placeholder tokens the block contains. Shared blocks are counted; only full blocks
     are shared, and a sequence's last, partial block is its own, so a block is never written while
     shared and no copy-on-write is needed. A block whose count drops to zero keeps its name and
@@ -1583,6 +1605,27 @@ arguments, and writing files to memory and as `.npz`.
     its newest, where its newest snapshot used to go first. A snapshot that a request resumed
     from while a later one was kept is where prompts part (the end of a system prompt several
     conversations share): it is not given up this way.
+    The snapshots kept on the way through a prompt (every `n` blocks, not at its end and not at
+    a point the request named) are of use to a request that shares less of the prompt; the
+    requests that send it again, and the next turn of its conversation, resume at a later one.
+    So once a later snapshot of the prompt is kept, those on the way are the first to go, before
+    any cached block and before the snapshot at the end of any prompt, the least recently made
+    first and of whichever prompt, when they are enough. With a disk tier they go to its files
+    as the rest of what leaves memory does: a request that shares less of a prompt no longer in
+    memory resumes from them there. One that a request has resumed from is no longer on the way:
+    it is kept as the ones at the ends of prompts are. The last one of a prompt that is still
+    being read, or whose end has left memory, is where that prompt is resumed, and goes as any
+    other. Under a small limit the cache then holds the ends of prompts, where it held the
+    snapshots on the way through the most recent ones.
+    A request whose prompt starts as one that a running request is still reading does not read
+    that start a second time beside it (`BatcherOptions::follow`, on by default): it stays in
+    the waiting line, taking no place, until the running request has read what the two have in
+    common as far as the waiting one can resume (for a model with state, the last snapshot
+    point among the blocks they share), and is then admitted and finds the blocks, and the
+    snapshot, in the cache. It waits only for at least eight blocks more than memory and the
+    disk tier give it already; requests behind it are admitted past it; and when the running
+    request ends, is cancelled or is preempted first, it is admitted with what there is. Its
+    tokens are those of a request that comes after the other has finished.
   - **Memory accounting.** A `MemoryBudget` (`Send`, `Sync`) is shared by everything that holds
     memory on purpose: weights (counted once, from `held`), KV pools, state pools, the prefix
     cache. It has a limit and a low-water mark. A holder registers as a `Reclaim` with what it can
@@ -1604,7 +1647,10 @@ arguments, and writing files to memory and as `.npz`.
     `fit_mlx_cache` bounds it by what the batcher's steps take, measured by MLX's peak, per kind
     of step (decoding only, reading prompts, a prompt read alone): before each step the limit is
     the most a step of its kind or a smaller one has taken, so that between the steps that read
-    prompts the cache keeps what decoding takes, not what the largest lone step took. A step
+    prompts the cache keeps what decoding takes, not what the largest lone step took.
+    `prompt_mlx_cache` bounds it lower for the steps that read prompts alone, to save memory at
+    a long prompt's peak: the limit is set before such a step and put back after it, so that
+    decoding keeps its buffers (docs/bench.md, "MLX's cache bounded while a prompt is read"). A step
     that keeps snapshots of the state lets go first of what keeping them lets go of after it:
     the snapshot of generated tokens that each one replaces, and what the snapshot and prefix
     cache limits give back with the new ones counted. In a decoding step built on the tokens of
@@ -1619,6 +1665,30 @@ arguments, and writing files to memory and as `.npz`.
     With no step in flight, what a step kept is read once MLX has let go of what its work used
     (`synchronize`): Metal reports the work complete on a thread of its own, and until then its
     buffers count as active, so that the step would seem to keep them.
+  - **Idle work** (`BatcherOptions::idle`, on by default for a minute after the last request).
+    A model that has computed nothing for a second or two answers its next request late: the
+    first token comes 0.1 s later for Qwen4-35B-A3B on an M3 Ultra and 0.14 s later on an M6
+    (docs/bench.md, "The first token after an idle time"); the GPU slows down within half a
+    second. The batcher runs work every given time while it has nothing running, waiting, loading
+    or submitted: tokens read by the model on a one-block cache of their own (`IdleWork::Tokens`),
+    which keeps the GPU from slowing down, or a closure of its own (`IdleWork::Run`). By default
+    (`Idle::default`) the model reads token 0 every second, for a window of a minute after the
+    batcher last had work: the runs cost processor time and power while they go on (7 % of a
+    core on the M3 Ultra), so they stop when the window is over, and the first request after it
+    is as late as without them; the next request starts the window again. The work's cache is
+    made at its first run and kept until the window is over, through the requests within it
+    (`BatchStats::idle_bytes`): made anew at the end of each request instead, the first token 5 s
+    after a request came 7 ms later on the M3 Ultra. Nothing of the pools, the prefix cache or the
+    requests' sampling is touched; a request submitted while the work runs waits for the rest of
+    that run. Its runs and their time are counted (`BatchStats::idle_runs`, `idle_micros`).
+    A worker that gives MLX's cache back after an idle time longer than the pace
+    (`WorkerOptions::clear_cache_when_idle`) does so only once the window is over.
+    - The default work is done only for a model that says it helps (`BatchModel::idle_work_helps`,
+      true by default; `Idle::only_where_it_helps`). Qwen4 with its experts in files says no:
+      there the first token after an idle time was 70 ms late with a token read every second as
+      without, so the reads would cost power for nothing. The rule is the model's, not the
+      server's, so that every engine on the batcher gets it; work the caller chose
+      (`Idle::tokens`, or an `Idle` with `only_where_it_helps` false) is done for any model.
   - **In turn** (`BatcherOptions::in_turn`, off by default). Rows computed in one pass round
     differently in the last bits than each alone, and a model whose quantization leaves two tokens
     close answers differently in a batch than alone. With the option a step is for one sequence,
@@ -1634,7 +1704,19 @@ arguments, and writing files to memory and as `.npz`.
     ends there (also for a model that keeps its state inside a piece, and whatever the step has
     left), a request resumes only at one of its own points, and only what was read as a prompt
     is found again (the blocks and the state of generated tokens are not kept for later
-    requests). The engine names the same points for the same start of a prompt. Measured with
+    requests). The engine names the same points for the same start of a prompt
+    (`mlx_rt_chat::Text::turn_points` finds them for a chat request: the end of the system
+    message, the start of each assistant message, where the answer starts). The name of a block
+    tells the pieces its positions were read in beside their tokens, so a request finds a block
+    only if it would read the same tokens in the same pieces from its start: two requests whose
+    points differ share the blocks up to the last piece they have in common, and a snapshot is
+    never resumed after blocks that another partition of the prompt left under the same tokens
+    (before, a prompt that ended inside a piece of a longer one left blocks that the longer
+    one's later readers mixed with its own, and answered differently with the cache than
+    without). `BatcherOptions::point_spacing` passes over the points that lie closer than a
+    number of blocks to the end of the piece before them, the same way in every request: a
+    pass has a fixed cost (docs/qwen4-design.md), so two points a few blocks apart cost more as
+    two pieces than the blocks between them cost to read again. Measured with
     Qwen4-35B-A3B-oQ3e: the same request streamed and not, a prompt with the cache on and off,
     and three rounds of tool calls with the cache on and off gave the same text three times out
     of three, where each differed without the option. Requests read in one step with others
@@ -1647,31 +1729,52 @@ arguments, and writing files to memory and as `.npz`.
     into a buffer of their own on the GPU (the pools go on being written), and a thread of the
     store reads the bytes where MLX keeps them, checksums them and writes the files; snapshots
     are lent as they are. The memory on its way to the files is counted in the budget and bounded
-    (`spill_limit`, 1 GiB by default): what leaves memory beyond it is dropped unwritten, as
-    without a tier, the heads of prefixes written first. Two safetensors files per block at most,
+    (`spill_limit`, 1 GiB by default); of what leaves memory beyond it the heads of prefixes are
+    written first. The rest of what is given back for the prefix-cache limit stays in memory,
+    over the limit, and is sent while the batcher is idle, as the writes before it are done (the
+    tier's thread wakes the batcher as each batch is written): a prompt that leaves memory all at
+    once as it ends, under a small limit, would otherwise lose its end. Its blocks are held
+    meanwhile as a sequence's are and its snapshots kept apart, up to another `spill_limit`, so
+    that no step a request waits for gathers them or goes through them; an allocation that finds
+    no block free, or the budget, takes them as cached blocks, and what an allocation or the
+    budget takes beyond the room is dropped unwritten, as without a tier. The tier counts the bytes it writes
+    (`DiskTier::bytes_written`) and may be given a write budget (`DiskTier::set_write_budget`,
+    so many bytes in a period, none by default) for a disk whose wear matters: a file that would
+    go over it is not written and is counted, and the batcher gathers no more than the budget
+    has left less what it has sent that is not written yet. Two safetensors files per block at most,
     `<name>.block.safetensors` with every layer's keys and values and, where a snapshot of the
     state was kept at the block's end, `<name>.snapshot.safetensors` with the state alone; each
     has the model fingerprint, the version of the format and a checksum in its metadata. Read
     back: before a request starts, the batcher takes a block for each block its prefix lacks in
     memory (the pools grow for them as for a running request), and reads only what got one, as
     far as the request can resume: for a model with state, as far as the last block with a
-    snapshot, and that one snapshot. The snapshots on the way stay in their files; a later
-    request that shares less of the prompt finds the blocks in memory and reads the one snapshot
-    it resumes from. The store's thread reads into page-aligned memory, and the worker wraps it
-    with `Array::from_external` (no copy, milestone 6) and scatters it into the pool in one write
-    per layer; the request waits as a `Step::Wait` meanwhile, and other sequences step. It has
+    snapshot, and that one snapshot. The other snapshots of the prefix stay in their files; a
+    later request that shares less of the prompt finds the blocks in memory and reads the one
+    snapshot it resumes from. The blocks and snapshots written to make room
+    for the read go to the store's thread after it: the thread does one thing at a time, in
+    order, the read does not need them, and the request waits for the read (a file the read
+    does need, such as a snapshot let go of for the room, is written first). The store's
+    thread reads into page-aligned memory, and the worker wraps it with `Array::from_external`
+    (no copy, milestone 6) and scatters it into the pool in one write per layer; the request
+    waits as a `Step::Wait` meanwhile, and other sequences step. It has
     one of the `max_sequences` places while its prefix is read, and runs as soon as the read is
     in, before the other waiting requests: what is read back is cached memory like any other,
     and a request left waiting for a sequence to end would find its blocks taken by the running
     prompts, or its snapshot gone for the snapshot limit, and read its whole prompt after the
-    files were read for it. So no more prefixes are read at once than there are places. A file
-    that fails its checksum or fingerprint, or that another version of the format wrote, is a
-    miss (the first version's files are removed when the directory is opened). A request that
-    comes while its prefix is still on its way to the files does not find it. The directory has
-    a size limit, LRU by last use, a snapshot going with its block, and an index rebuilt from the
-    files at start. Prompts become files on disk, so the tier is off unless a directory is given
-    (`--disk-cache` in `examples/serve`), and a caller who needs the files sealed gives a
-    `BlockCodec` that transforms the bytes on their way out and in; the library chooses no key.
+    files were read for it. So no more prefixes are read at once than there are places. The
+    checksum is CRC-32C over the tensors' bytes, computed in four interleaved lanes with the
+    processor's CRC instructions (a table where there are none), and checked a megabyte at a
+    time as the file is read, while the bytes are in the processor's cache: a changed byte, a
+    cut file or a file of another length is found as before, at several times the speed of the
+    keyed hash (SipHash-2-4) of the version before. A file that fails its checksum or
+    fingerprint, or that another version of the format wrote (the version before included), is
+    a miss and is removed (the first version's files are removed when the directory is opened).
+    A request that comes while its prefix is still on its way to the files does not find it.
+    The directory has a size limit, LRU by last use, a snapshot going with its block, and an
+    index rebuilt from the files at start. Prompts become files on disk, so the tier is off
+    unless a directory is given (`--disk-cache` in `examples/serve`), and a caller who needs the
+    files sealed gives a `BlockCodec` that transforms the bytes on their way out and in; the
+    library chooses no key.
 
 - What a model implements:
 
@@ -1715,7 +1818,9 @@ arguments, and writing files to memory and as `.npz`.
 
   Sampling runs batched on the worker over the step's logits, one row per sequence with its own
   settings: greedy, temperature, top-k, top-p, min-p, repetition and presence penalties, a seed per
-  request; a `LogitsHook` lets an engine mask logits (grammar-constrained output) without the
+  request. The rows that draw are one chain over `[rows, vocabulary]`: their scores are sorted
+  once, for top-k and top-p both, and filtered, given their noise and picked together; a row's
+  token is the one it would get alone, scores equal to the k-th best all kept. A `LogitsHook` lets an engine mask logits (grammar-constrained output) without the
   library knowing grammars ([structured-output.md](structured-output.md) says what a hook is asked
   and what it must bring; `examples/grammar` is one written with the public items alone). The token ids reach the host once per step, which is the step's
   synchronisation point; the next step's graph is built while the GPU finishes, as mlx-lm's
@@ -2086,16 +2191,16 @@ arguments, and writing files to memory and as `.npz`.
     scores are within three steps of bfloat16; by milestone 4's rule of one step, 4 bits fail
     by one prompt against either reference. In 8 bits the one difference is the bfloat16 tie
     of the gate, as without packing.
-  - **Perplexity: mlx-rt's packed cache loses what mlx-lm's loses.** WikiText-2's test text,
+  - **Perplexity: MLX RT's packed cache loses what mlx-lm's loses.** WikiText-2's test text,
     its first 131,072 tokens in windows of 2,048, 8,192 and 32,768 tokens, each read from an
     empty cache in pieces of 512 through the engine's own cache with every position scored, so
     that every read of attention is of the keys and values as the cache stores them, in both
     engines ([bench.md](bench.md#keys-and-values-in-4-and-8-bits-quality)). Perplexity; its
     change against the plain cache of the same engine, in perplexity and in the mean loss in
-    nats a token (standard error over windows); and mlx-rt's change of the mean loss less
+    nats a token (standard error over windows); and MLX RT's change of the mean loss less
     mlx-lm's, token by token (standard error over tokens):
 
-    | Window | Tokens scored | Setting | mlx-rt | change | mlx-lm | change | mlx-rt's change less mlx-lm's, nats a token |
+    | Window | Tokens scored | Setting | MLX RT | change | mlx-lm | change | MLX RT's change less mlx-lm's, nats a token |
     |---:|---:|---|---:|---:|---:|---:|---:|
     | 2,048 | 131,008 | bfloat16 | 8.7908 | – | 8.7908 | – | – |
     | | | 8 bits | 8.8011 | +0.12 %; +0.0012 ± 0.0004 | 8.8009 | +0.12 %; +0.0012 ± 0.0004 | +0.000019 ± 0.000014 |
@@ -2113,7 +2218,7 @@ arguments, and writing files to memory and as `.npz`.
     | | | keys 8, values 4 | 7.8964 | -0.08 %; -0.0008 ± 0.0013 | – | – | – |
 
     With the plain cache the engines give every token the same loss within 1e-6 nats. In 4
-    bits mlx-rt's mean loss rises by 0.000009, 0.000007 and 0.000001 nats a token more than
+    bits MLX RT's mean loss rises by 0.000009, 0.000007 and 0.000001 nats a token more than
     mlx-lm's, each within one standard error: the same, the difference under 0.2 % of the rise
     that 4 bits cause. 4 bits change the most likely next token at 4.0 to 4.3 % of the
     positions (a mean KL divergence of 0.020 to 0.029 nats from the plain cache's
@@ -2902,6 +3007,143 @@ arguments, and writing files to memory and as `.npz`.
     LoRA adapter that answer was mlx-lm's at d3dc608: one adapter's products round otherwise
     now). All pass under milestone 4's rule, in both runs.
 
+
+**9e. What a checkpoint holds, told before it is loaded.**
+
+- Goals. An engine refuses a model that will not fit before it reads the first weight, not
+  halfway through loading it; and it says of a checkpoint its loader would not read what is
+  wrong with it, as an error it can match on. Both from `config.json` and the headers of the
+  `.safetensors` files alone: milliseconds for a checkpoint of 30 GB, on any thread, with
+  nothing computed. Only the library knows what each architecture does with its files, so
+  the answer is the library's, per `model_type`, with the options that change it.
+
+- The design chosen.
+  - **The headers** (`mlx-rt`). `safetensors_headers` gives, for one file or the files of a
+    directory in the order they are loaded, each array's name, element type, shape and place,
+    and the file it is in. It opens the files and reads the headers with the reader that
+    `StoredArrays` and `weights_fingerprint` use, so what it refuses is what loading refuses.
+    `Dtype::from_safetensors` is the element type a header names, for those that are read.
+    `Quantization::stored_fault` is the check a packed layer is loaded with (`Linear::load`),
+    on a header's element types and shapes instead of on arrays; the loader calls the same
+    function.
+  - **The estimate** (`mlx-rt-models`, `estimate`). `CheckpointFiles::open` is a checkpoint as
+    its configuration and headers describe it. An architecture's estimator sorts every array
+    into a part (`Part`: the model, a tower, the experts, a table of rows, a head that
+    proposes, a draft model, adapters) held one of three ways (`Held`): in memory once the
+    loader returns; in the files and read by parts when used, with the most that is then kept
+    in memory (the rows of a table's row cache, the experts in use under their limit); or
+    unread. `LoadEstimate` adds them up: `resident_bytes`, `in_files_bytes` and `kept_bytes`,
+    `unread_bytes`, and `held_bytes`, the most the weights hold.
+  - **By `model_type`.** The `Registry` has an estimator beside each loader
+    (`Registry::estimate`, `register_estimator`). The architectures with options of their own
+    have a function that takes them, beside the loader that does: `qwen4::estimate_with` with
+    `qwen4::Options` (the multi-token-prediction head read or not, the vision tower read or
+    not, the experts in memory or in files under a limit, the rows the table's cache keeps, a
+    draft model), `embedding_gemma2::estimate_with` with the towers to build,
+    `qwen3_asr::estimate_speech` for the decoder with its audio tower. A program that
+    registers a loader with options registers the estimator with the same options. What a
+    loader leaves in the files is said once, in a constant or a function that the loader and
+    the estimator both read: the paths left unread, where the table and the stacks of the
+    experts are, where a head is found, which layout of names a checkpoint is in.
+  - **The check.** The estimator's error is a `CheckError`: a `model_type` without a loader
+    (or with a loader and no estimator), files that are not read, an element type that is not
+    read, a quantized layer whose declared scheme is not read or whose arrays are not packed
+    that way, an embedding table or a number of layers that is not the configuration's,
+    arrays the loader has no use for, and what a loader refuses for its own reasons (adapters
+    for an architecture that takes none, a Qwen4 table that is not the configuration's).
+  - **No policy.** The library reports. Whether a model is loaded is the program's decision:
+    `examples/serve` says the estimate before it loads and, with `--fit-weights on`, stops
+    when the estimate is over its memory budget.
+
+- What is not counted. The estimate is of weights. The blocks of the KV cache and the states
+  of the sequences, the memory a step needs while it runs, and the buffers MLX keeps for
+  reuse (`memory::cache`) depend on the requests: they are what the `MemoryBudget` accounts
+  and bounds. Nor is the memory of the process that is no array: MLX and Metal themselves
+  (see the footprint below).
+- The peak of a prompt read (`mlx_rt_models::fit`). What reading a prompt alone adds to the
+  weights is predicted from the estimate, with a rule for each kind: the KV pools, which grow by
+  a quarter at a time, and the snapshots the batcher's options keep (`CacheNeeds::of`, from the
+  model's layers); the memory a step takes while it runs, linear in the piece with a term for
+  the context (`StepNeed`: measured, not derived, per architecture, `qwen4::STEP_NEED`, or from a
+  step a batcher measured); MLX's free buffers during the step (`prompt_mlx_cache`, or as much
+  again as the step without it); and a constant for the process (`PROCESS_OVERHEAD`).
+  `ReadNeeds::fit` gives the longest piece predicted to keep a prompt of a given length within a
+  limit. The library predicts; choosing the piece by it is the program's (`examples/serve`
+  `--fit-prompt-tokens`, `--fit-memory`). Measured against the peaks of a server in
+  docs/bench.md ("The peak of a prompt read, predicted").
+
+- Promised. `resident_bytes` is within 0.5 % of what MLX holds for live arrays when the
+  loader has returned (`memory::active`), for the architectures of `mlx-rt-models` in every
+  mode of their loaders, or within 8 MiB for a model so small that its constants weigh more.
+  What a table or experts left in files keep in memory stays under `kept_bytes`.
+- Not promised. That a checkpoint the check accepts loads: an array missing inside a layer is
+  found by the loader. The footprint of the process. The draft model's bytes when it is
+  packed as it is read (`Options::draft_bits`): the estimate is of the draft as stored.
+
+- Tests. `crates/mlx-rt/tests/layout.rs`: the headers of a directory, the element types by
+  name, the checks of packed arrays. `crates/mlx-rt-models/tests/estimate.rs`: on the small
+  models of the repository, the estimate against the bytes of the arrays of the model built
+  from the same file (Qwen3.5 plain, tied and with adapters, Gemma 4 with and without its
+  tower, Qwen3-ASR with and without its audio tower, EmbeddingGemma 2 with each choice of
+  towers), equal to the byte but for the constants a Qwen3.5 layer computes when it is built,
+  which are counted apart; and every error of the check, on checkpoints written as headers
+  with no weights behind them. `tests/qwen4/estimate.rs`: the small Qwen4 in both layouts of
+  names (within the vectors it makes when built), with and without its head, the row cache against what the table says its cache
+  holds when full, the experts in files under limits from none to all against the model
+  loaded that way and its pool's limit, the input embedding table in the files
+  (`embedding_in_files`) with and without the head against the model loaded that way, and
+  refused with a draft model.
+
+- Done. As sketched. Measured on the checkpoints at hand (Apple M3 Ultra, 256 GB), each mode
+  in a process of its own (`cargo run --release -p mlx-rt-models --example inspect --
+  <checkpoint> --load`): the estimate's bytes in memory; the bytes of the buffers of the
+  model's arrays (`weight_bytes`); what MLX holds for live arrays after the load; and how
+  much the footprint of the process grew.
+
+  | checkpoint, mode | estimate, bytes | buffers | MLX active | estimate against active | footprint grew |
+  |---|---:|---:|---:|---:|---:|
+  | Qwen3.5-9B-4bit | 5,038,041,600 | 5,038,053,936 | 5,038,053,936 | -0.0002 % | 5,333,487,264 |
+  | EmbeddingGemma 2 (bf16), text alone | 542,005,296 | 542,005,296 | 542,006,832 | -0.0003 % | 545,866,136 |
+  | EmbeddingGemma 2, with the vision tower | 877,520,944 | 877,520,944 | 877,522,480 | -0.0002 % | 882,049,672 |
+  | EmbeddingGemma 2, with both towers | 1,488,743,984 | 1,488,752,176 | 1,489,609,044 | -0.058 % | 1,779,958,984 |
+  | Qwen4-35B-A3B-oQ3e-mtp, as `load` | 17,569,842,168 | 17,572,869,342 | 17,572,871,790 | -0.017 % | 17,881,117,128 |
+  | Qwen4, with the head | 18,055,099,000 | 18,058,213,726 | 18,058,216,342 | -0.017 % | 18,366,952,192 |
+  | Qwen4, text only | 16,676,699,672 | 16,679,009,470 | 16,679,011,918 | -0.014 % | 16,984,928,064 |
+  | Qwen4, text only, with the head | 17,161,956,504 | 17,164,353,854 | 17,164,356,470 | -0.014 % | 17,472,680,080 |
+  | Qwen4, experts in files, limit 4 GiB | 3,476,980,728 | 3,480,007,902 | 3,480,010,350 | -0.087 % | 3,799,239,296 |
+  | Qwen4, experts in files, text only, with the head | 3,069,095,064 | 3,071,492,414 | 3,071,495,030 | -0.078 % | 3,373,861,192 |
+  | Qwen4, embedding table in files | 17,029,497,848 | 17,032,525,022 | 17,032,527,470 | -0.018 % | 17,343,311,920 |
+  | Qwen4, embedding table in files, with the head | 17,514,754,680 | 17,517,869,406 | 17,517,872,022 | -0.018 % | 17,827,524,992 |
+  | Qwen4, experts and embedding table in files, limit 4 GiB | 2,936,636,408 | 2,939,663,582 | 2,939,666,030 | -0.103 % | 3,241,986,256 |
+  | Qwen4, experts and embedding table in files, with the head | 3,421,893,240 | 3,425,023,518 | 3,425,026,134 | -0.091 % | 3,728,509,472 |
+  | Qwen4, experts in files, with the head | 3,962,237,560 | 3,965,352,286 | 3,965,354,902 | -0.079 % | 4,269,706,144 |
+
+  - **The estimate is under what MLX holds by the vectors the models make when they are
+    built**: constants they compute, which are in no file, and for Qwen4 the weights of its
+    norms, kept in float32 where the files have bfloat16. 12 KB for Qwen3.5-9B, 0.9 MB for
+    EmbeddingGemma 2's audio tower, 2.3 to 3.1 MB for Qwen4, which is 0.017 % of the model in
+    memory at the most and 0.103 % of what is left of it with the experts and the embedding
+    table in files. The matrices take what the files have for them, packed as they are stored:
+    the text encoder alone, which computes nothing, is exact in its buffers.
+  - **Left in the files.** Qwen4's n-gram table, 12,800,286,722 bytes, in every mode; its row
+    cache is estimated at 192,937,984 bytes kept at most, which is what the table says its
+    cache holds when full (184 MiB). With the experts in files, their stacks as well,
+    14,092,861,440 bytes, of which the limit's 4 GiB are kept: after a prompt of 2,048 tokens
+    and 64 steps the pool had 4,293,918,720 bytes of experts in use, and MLX 6.99 GB active
+    with the cache of that sequence, under the 7.96 GB of `held_bytes`. The files the loader
+    writes for the experts are 14,093,516,800 bytes: an expert padded to whole pages adds
+    0.005 %. With the input embedding table in the files (`embedding_in_files`), its
+    540,344,320 bytes as well, none of them kept: every mode holds that much less, to the
+    byte.
+  - **The footprint of the process grows by more than the weights, by a constant.** 0.29 to
+    0.32 GB over what MLX holds in the runs whose loader computes something, whatever the size
+    of the model (5 % of Qwen3.5-9B, 1.7 % of Qwen4, 9 to 10 % of Qwen4 with its experts in
+    files), and 4 MB in the two runs whose loader computes nothing (the text encoder alone and
+    with its vision tower). It is not weights and does not grow with them: it is there once a
+    process has computed something with MLX, and a program that compares the estimate with the
+    memory of the machine leaves room for it once, beside the room for what the requests need.
+  - **Not at hand.** No Gemma 4 or Qwen3-ASR checkpoint with its weights, and no draft model
+    for Qwen4: those are compared on the small models of the tests only.
 
 ### 10. Shipping form
 

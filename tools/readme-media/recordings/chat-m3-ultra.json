@@ -1,0 +1,4281 @@
+{
+ "what": "chat",
+ "machine": "Apple M3 Ultra 256 GB, macOS 26.4.1",
+ "model": "Qwen4-35B-A3B-oQ3e-mtp",
+ "command": "src/target/size/mlx-rt-serve --model {model} --port {port}",
+ "version": "mlx-rt 4869fbc, the size profile",
+ "ready_s": 0.5533,
+ "peak_footprint_bytes": 19307902680,
+ "runs": [
+  {
+   "request": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "Why do we see lightning before we hear thunder, and how can I tell how far away a storm is? Answer in two short paragraphs."
+     }
+    ],
+    "temperature": 0,
+    "stream": true,
+    "stream_options": {
+     "include_usage": true
+    },
+    "max_tokens": 300,
+    "chat_template_kwargs": {
+     "enable_thinking": false
+    }
+   },
+   "first_token_s": 0.1608,
+   "error": null,
+   "usage": {
+    "completion_tokens": 177,
+    "prompt_tokens": 51,
+    "prompt_tokens_details": {
+     "cached_tokens": 0
+    },
+    "total_tokens": 228
+   },
+   "pieces": [
+    [
+     0.1608,
+     "content",
+     "Light"
+    ],
+    [
+     0.1749,
+     "content",
+     " travels"
+    ],
+    [
+     0.1889,
+     "content",
+     " at"
+    ],
+    [
+     0.2029,
+     "content",
+     " approximately"
+    ],
+    [
+     0.2162,
+     "content",
+     " 3"
+    ],
+    [
+     0.2162,
+     "content",
+     "0"
+    ],
+    [
+     0.2294,
+     "content",
+     "0"
+    ],
+    [
+     0.2294,
+     "content",
+     ","
+    ],
+    [
+     0.2428,
+     "content",
+     "0"
+    ],
+    [
+     0.2428,
+     "content",
+     "0"
+    ],
+    [
+     0.2559,
+     "content",
+     "0"
+    ],
+    [
+     0.2559,
+     "content",
+     " kilometers"
+    ],
+    [
+     0.2692,
+     "content",
+     " per"
+    ],
+    [
+     0.2693,
+     "content",
+     " second"
+    ],
+    [
+     0.2841,
+     "content",
+     ","
+    ],
+    [
+     0.2841,
+     "content",
+     " while"
+    ],
+    [
+     0.2975,
+     "content",
+     " sound"
+    ],
+    [
+     0.2975,
+     "content",
+     " travels"
+    ],
+    [
+     0.3107,
+     "content",
+     " at"
+    ],
+    [
+     0.3246,
+     "content",
+     " only"
+    ],
+    [
+     0.3246,
+     "content",
+     " about"
+    ],
+    [
+     0.3379,
+     "content",
+     " 3"
+    ],
+    [
+     0.3511,
+     "content",
+     "4"
+    ],
+    [
+     0.3512,
+     "content",
+     "3"
+    ],
+    [
+     0.3644,
+     "content",
+     " meters"
+    ],
+    [
+     0.3644,
+     "content",
+     " per"
+    ],
+    [
+     0.3777,
+     "content",
+     " second"
+    ],
+    [
+     0.3777,
+     "content",
+     " in"
+    ],
+    [
+     0.3909,
+     "content",
+     " air"
+    ],
+    [
+     0.3909,
+     "content",
+     "."
+    ],
+    [
+     0.4043,
+     "content",
+     " This"
+    ],
+    [
+     0.4043,
+     "content",
+     " enormous"
+    ],
+    [
+     0.4175,
+     "content",
+     " difference"
+    ],
+    [
+     0.4175,
+     "content",
+     " means"
+    ],
+    [
+     0.4308,
+     "content",
+     " that"
+    ],
+    [
+     0.4308,
+     "content",
+     " the"
+    ],
+    [
+     0.4441,
+     "content",
+     " light"
+    ],
+    [
+     0.4441,
+     "content",
+     " from"
+    ],
+    [
+     0.4574,
+     "content",
+     " a"
+    ],
+    [
+     0.4574,
+     "content",
+     " lightning"
+    ],
+    [
+     0.4706,
+     "content",
+     " bolt"
+    ],
+    [
+     0.4845,
+     "content",
+     " reaches"
+    ],
+    [
+     0.4845,
+     "content",
+     " your"
+    ],
+    [
+     0.4978,
+     "content",
+     " eyes"
+    ],
+    [
+     0.4979,
+     "content",
+     " almost"
+    ],
+    [
+     0.5132,
+     "content",
+     " instantly"
+    ],
+    [
+     0.5133,
+     "content",
+     ","
+    ],
+    [
+     0.5265,
+     "content",
+     " but"
+    ],
+    [
+     0.5266,
+     "content",
+     " the"
+    ],
+    [
+     0.5398,
+     "content",
+     " sound"
+    ],
+    [
+     0.5398,
+     "content",
+     " of"
+    ],
+    [
+     0.5532,
+     "content",
+     " thunder"
+    ],
+    [
+     0.5532,
+     "content",
+     " takes"
+    ],
+    [
+     0.5664,
+     "content",
+     " noticeably"
+    ],
+    [
+     0.5805,
+     "content",
+     " longer"
+    ],
+    [
+     0.5805,
+     "content",
+     " to"
+    ],
+    [
+     0.5937,
+     "content",
+     " reach"
+    ],
+    [
+     0.6077,
+     "content",
+     " your"
+    ],
+    [
+     0.6077,
+     "content",
+     " ears"
+    ],
+    [
+     0.621,
+     "content",
+     "."
+    ],
+    [
+     0.621,
+     "content",
+     " For"
+    ],
+    [
+     0.6343,
+     "content",
+     " every"
+    ],
+    [
+     0.6483,
+     "content",
+     " kilometer"
+    ],
+    [
+     0.6623,
+     "content",
+     " of"
+    ],
+    [
+     0.6762,
+     "content",
+     " distance"
+    ],
+    [
+     0.6762,
+     "content",
+     " between"
+    ],
+    [
+     0.6895,
+     "content",
+     " you"
+    ],
+    [
+     0.7035,
+     "content",
+     " and"
+    ],
+    [
+     0.7035,
+     "content",
+     " the"
+    ],
+    [
+     0.7167,
+     "content",
+     " storm"
+    ],
+    [
+     0.7167,
+     "content",
+     ","
+    ],
+    [
+     0.7301,
+     "content",
+     " the"
+    ],
+    [
+     0.7301,
+     "content",
+     " sound"
+    ],
+    [
+     0.7432,
+     "content",
+     " arrives"
+    ],
+    [
+     0.7572,
+     "content",
+     " roughly"
+    ],
+    [
+     0.7711,
+     "content",
+     " 3"
+    ],
+    [
+     0.7711,
+     "content",
+     " seconds"
+    ],
+    [
+     0.7844,
+     "content",
+     " after"
+    ],
+    [
+     0.7984,
+     "content",
+     " the"
+    ],
+    [
+     0.7984,
+     "content",
+     " flash"
+    ],
+    [
+     0.8116,
+     "content",
+     "."
+    ],
+    [
+     0.8251,
+     "content",
+     "\n\nTo"
+    ],
+    [
+     0.8392,
+     "content",
+     " estimate"
+    ],
+    [
+     0.8392,
+     "content",
+     " how"
+    ],
+    [
+     0.8525,
+     "content",
+     " far"
+    ],
+    [
+     0.8525,
+     "content",
+     " away"
+    ],
+    [
+     0.8657,
+     "content",
+     " a"
+    ],
+    [
+     0.8658,
+     "content",
+     " storm"
+    ],
+    [
+     0.879,
+     "content",
+     " is"
+    ],
+    [
+     0.8791,
+     "content",
+     ","
+    ],
+    [
+     0.8923,
+     "content",
+     " count"
+    ],
+    [
+     0.8923,
+     "content",
+     " the"
+    ],
+    [
+     0.9058,
+     "content",
+     " number"
+    ],
+    [
+     0.9058,
+     "content",
+     " of"
+    ],
+    [
+     0.9191,
+     "content",
+     " seconds"
+    ],
+    [
+     0.9192,
+     "content",
+     " between"
+    ],
+    [
+     0.9325,
+     "content",
+     " seeing"
+    ],
+    [
+     0.9465,
+     "content",
+     " the"
+    ],
+    [
+     0.9466,
+     "content",
+     " lightning"
+    ],
+    [
+     0.9598,
+     "content",
+     " flash"
+    ],
+    [
+     0.9599,
+     "content",
+     " and"
+    ],
+    [
+     0.9733,
+     "content",
+     " hearing"
+    ],
+    [
+     0.9734,
+     "content",
+     " the"
+    ],
+    [
+     0.9866,
+     "content",
+     " thunder"
+    ],
+    [
+     0.9866,
+     "content",
+     ","
+    ],
+    [
+     1.0,
+     "content",
+     " then"
+    ],
+    [
+     1.0,
+     "content",
+     " divide"
+    ],
+    [
+     1.0149,
+     "content",
+     " by"
+    ],
+    [
+     1.0291,
+     "content",
+     " 3"
+    ],
+    [
+     1.0423,
+     "content",
+     " to"
+    ],
+    [
+     1.0424,
+     "content",
+     " get"
+    ],
+    [
+     1.0559,
+     "content",
+     " the"
+    ],
+    [
+     1.0559,
+     "content",
+     " distance"
+    ],
+    [
+     1.0693,
+     "content",
+     " in"
+    ],
+    [
+     1.0693,
+     "content",
+     " kilometers"
+    ],
+    [
+     1.0827,
+     "content",
+     " ("
+    ],
+    [
+     1.0967,
+     "content",
+     "or"
+    ],
+    [
+     1.0967,
+     "content",
+     " divide"
+    ],
+    [
+     1.1099,
+     "content",
+     " by"
+    ],
+    [
+     1.1233,
+     "content",
+     " 5"
+    ],
+    [
+     1.1234,
+     "content",
+     " for"
+    ],
+    [
+     1.1366,
+     "content",
+     " miles"
+    ],
+    [
+     1.1367,
+     "content",
+     ")."
+    ],
+    [
+     1.15,
+     "content",
+     " For"
+    ],
+    [
+     1.164,
+     "content",
+     " example"
+    ],
+    [
+     1.1641,
+     "content",
+     ","
+    ],
+    [
+     1.1774,
+     "content",
+     " a"
+    ],
+    [
+     1.1914,
+     "content",
+     " 1"
+    ],
+    [
+     1.2047,
+     "content",
+     "0"
+    ],
+    [
+     1.2048,
+     "content",
+     "-second"
+    ],
+    [
+     1.2181,
+     "content",
+     " gap"
+    ],
+    [
+     1.2182,
+     "content",
+     " means"
+    ],
+    [
+     1.2314,
+     "content",
+     " the"
+    ],
+    [
+     1.2315,
+     "content",
+     " strike"
+    ],
+    [
+     1.2449,
+     "content",
+     " was"
+    ],
+    [
+     1.245,
+     "content",
+     " about"
+    ],
+    [
+     1.2589,
+     "content",
+     " 3"
+    ],
+    [
+     1.2724,
+     "content",
+     "."
+    ],
+    [
+     1.2725,
+     "content",
+     "3"
+    ],
+    [
+     1.2858,
+     "content",
+     " km"
+    ],
+    [
+     1.2998,
+     "content",
+     " away"
+    ],
+    [
+     1.2999,
+     "content",
+     "."
+    ],
+    [
+     1.3131,
+     "content",
+     " A"
+    ],
+    [
+     1.327,
+     "content",
+     " shorter"
+    ],
+    [
+     1.3411,
+     "content",
+     " gap"
+    ],
+    [
+     1.3551,
+     "content",
+     " means"
+    ],
+    [
+     1.3551,
+     "content",
+     " the"
+    ],
+    [
+     1.3684,
+     "content",
+     " storm"
+    ],
+    [
+     1.3684,
+     "content",
+     " is"
+    ],
+    [
+     1.3817,
+     "content",
+     " closer"
+    ],
+    [
+     1.3818,
+     "content",
+     ","
+    ],
+    [
+     1.395,
+     "content",
+     " so"
+    ],
+    [
+     1.3951,
+     "content",
+     " it"
+    ],
+    [
+     1.4085,
+     "content",
+     "'s"
+    ],
+    [
+     1.4086,
+     "content",
+     " wise"
+    ],
+    [
+     1.4218,
+     "content",
+     " to"
+    ],
+    [
+     1.4218,
+     "content",
+     " seek"
+    ],
+    [
+     1.4354,
+     "content",
+     " shelter"
+    ],
+    [
+     1.4354,
+     "content",
+     " when"
+    ],
+    [
+     1.4487,
+     "content",
+     " the"
+    ],
+    [
+     1.4487,
+     "content",
+     " count"
+    ],
+    [
+     1.4621,
+     "content",
+     " drops"
+    ],
+    [
+     1.4622,
+     "content",
+     " below"
+    ],
+    [
+     1.4895,
+     "content",
+     " 3"
+    ],
+    [
+     1.5035,
+     "content",
+     "0"
+    ],
+    [
+     1.5036,
+     "content",
+     " seconds"
+    ],
+    [
+     1.5175,
+     "content",
+     "."
+    ]
+   ]
+  },
+  {
+   "request": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "Why do we see lightning before we hear thunder, and how can I tell how far away a storm is? Answer in two short paragraphs."
+     }
+    ],
+    "temperature": 0,
+    "stream": true,
+    "stream_options": {
+     "include_usage": true
+    },
+    "max_tokens": 300,
+    "chat_template_kwargs": {
+     "enable_thinking": false
+    }
+   },
+   "first_token_s": 0.1477,
+   "error": null,
+   "usage": {
+    "completion_tokens": 171,
+    "prompt_tokens": 51,
+    "prompt_tokens_details": {
+     "cached_tokens": 32
+    },
+    "total_tokens": 222
+   },
+   "pieces": [
+    [
+     0.1477,
+     "content",
+     "Light"
+    ],
+    [
+     0.1672,
+     "content",
+     " travels"
+    ],
+    [
+     0.181,
+     "content",
+     " at"
+    ],
+    [
+     0.1947,
+     "content",
+     " approximately"
+    ],
+    [
+     0.208,
+     "content",
+     " 3"
+    ],
+    [
+     0.208,
+     "content",
+     "0"
+    ],
+    [
+     0.2211,
+     "content",
+     "0"
+    ],
+    [
+     0.2211,
+     "content",
+     ","
+    ],
+    [
+     0.2343,
+     "content",
+     "0"
+    ],
+    [
+     0.2343,
+     "content",
+     "0"
+    ],
+    [
+     0.2475,
+     "content",
+     "0"
+    ],
+    [
+     0.2475,
+     "content",
+     " kilometers"
+    ],
+    [
+     0.2609,
+     "content",
+     " per"
+    ],
+    [
+     0.2609,
+     "content",
+     " second"
+    ],
+    [
+     0.2758,
+     "content",
+     ","
+    ],
+    [
+     0.2759,
+     "content",
+     " while"
+    ],
+    [
+     0.2891,
+     "content",
+     " sound"
+    ],
+    [
+     0.2892,
+     "content",
+     " travels"
+    ],
+    [
+     0.3023,
+     "content",
+     " at"
+    ],
+    [
+     0.3162,
+     "content",
+     " only"
+    ],
+    [
+     0.3162,
+     "content",
+     " about"
+    ],
+    [
+     0.3294,
+     "content",
+     " 3"
+    ],
+    [
+     0.3427,
+     "content",
+     "4"
+    ],
+    [
+     0.3427,
+     "content",
+     "3"
+    ],
+    [
+     0.3558,
+     "content",
+     " meters"
+    ],
+    [
+     0.3559,
+     "content",
+     " per"
+    ],
+    [
+     0.3691,
+     "content",
+     " second"
+    ],
+    [
+     0.3692,
+     "content",
+     " in"
+    ],
+    [
+     0.3823,
+     "content",
+     " air"
+    ],
+    [
+     0.3824,
+     "content",
+     "."
+    ],
+    [
+     0.3956,
+     "content",
+     " Because"
+    ],
+    [
+     0.4095,
+     "content",
+     " light"
+    ],
+    [
+     0.4233,
+     "content",
+     " moves"
+    ],
+    [
+     0.4371,
+     "content",
+     " roughly"
+    ],
+    [
+     0.4511,
+     "content",
+     " a"
+    ],
+    [
+     0.465,
+     "content",
+     " million"
+    ],
+    [
+     0.4651,
+     "content",
+     " times"
+    ],
+    [
+     0.4782,
+     "content",
+     " faster"
+    ],
+    [
+     0.4783,
+     "content",
+     " than"
+    ],
+    [
+     0.4916,
+     "content",
+     " sound"
+    ],
+    [
+     0.4916,
+     "content",
+     ","
+    ],
+    [
+     0.5048,
+     "content",
+     " the"
+    ],
+    [
+     0.5048,
+     "content",
+     " flash"
+    ],
+    [
+     0.5181,
+     "content",
+     " of"
+    ],
+    [
+     0.5181,
+     "content",
+     " lightning"
+    ],
+    [
+     0.5331,
+     "content",
+     " reaches"
+    ],
+    [
+     0.5331,
+     "content",
+     " your"
+    ],
+    [
+     0.5465,
+     "content",
+     " eyes"
+    ],
+    [
+     0.5465,
+     "content",
+     " almost"
+    ],
+    [
+     0.5596,
+     "content",
+     " instantly"
+    ],
+    [
+     0.5597,
+     "content",
+     ","
+    ],
+    [
+     0.573,
+     "content",
+     " but"
+    ],
+    [
+     0.573,
+     "content",
+     " the"
+    ],
+    [
+     0.5861,
+     "content",
+     " thunder"
+    ],
+    [
+     0.5862,
+     "content",
+     " it"
+    ],
+    [
+     0.5994,
+     "content",
+     " produces"
+    ],
+    [
+     0.5995,
+     "content",
+     " takes"
+    ],
+    [
+     0.6127,
+     "content",
+     " noticeably"
+    ],
+    [
+     0.6266,
+     "content",
+     " longer"
+    ],
+    [
+     0.6267,
+     "content",
+     " to"
+    ],
+    [
+     0.6398,
+     "content",
+     " reach"
+    ],
+    [
+     0.6537,
+     "content",
+     " your"
+    ],
+    [
+     0.6537,
+     "content",
+     " ears"
+    ],
+    [
+     0.667,
+     "content",
+     "."
+    ],
+    [
+     0.667,
+     "content",
+     " This"
+    ],
+    [
+     0.6802,
+     "content",
+     " is"
+    ],
+    [
+     0.6802,
+     "content",
+     " the"
+    ],
+    [
+     0.6935,
+     "content",
+     " same"
+    ],
+    [
+     0.6935,
+     "content",
+     " reason"
+    ],
+    [
+     0.7068,
+     "content",
+     " you"
+    ],
+    [
+     0.7068,
+     "content",
+     " see"
+    ],
+    [
+     0.7201,
+     "content",
+     " a"
+    ],
+    [
+     0.7201,
+     "content",
+     " distant"
+    ],
+    [
+     0.7333,
+     "content",
+     " hammer"
+    ],
+    [
+     0.7474,
+     "content",
+     " strike"
+    ],
+    [
+     0.7615,
+     "content",
+     " before"
+    ],
+    [
+     0.7762,
+     "content",
+     " you"
+    ],
+    [
+     0.7901,
+     "content",
+     " hear"
+    ],
+    [
+     0.7901,
+     "content",
+     " the"
+    ],
+    [
+     0.8034,
+     "content",
+     " impact"
+    ],
+    [
+     0.8035,
+     "content",
+     "."
+    ],
+    [
+     0.8167,
+     "content",
+     "\n\nTo"
+    ],
+    [
+     0.83,
+     "content",
+     " estimate"
+    ],
+    [
+     0.83,
+     "content",
+     " a"
+    ],
+    [
+     0.8432,
+     "content",
+     " storm"
+    ],
+    [
+     0.8433,
+     "content",
+     "'s"
+    ],
+    [
+     0.8568,
+     "content",
+     " distance"
+    ],
+    [
+     0.8568,
+     "content",
+     ","
+    ],
+    [
+     0.87,
+     "content",
+     " count"
+    ],
+    [
+     0.87,
+     "content",
+     " the"
+    ],
+    [
+     0.8833,
+     "content",
+     " seconds"
+    ],
+    [
+     0.8833,
+     "content",
+     " between"
+    ],
+    [
+     0.8965,
+     "content",
+     " the"
+    ],
+    [
+     0.9105,
+     "content",
+     " lightning"
+    ],
+    [
+     0.9106,
+     "content",
+     " flash"
+    ],
+    [
+     0.9237,
+     "content",
+     " and"
+    ],
+    [
+     0.9238,
+     "content",
+     " the"
+    ],
+    [
+     0.937,
+     "content",
+     " thunder"
+    ],
+    [
+     0.9371,
+     "content",
+     "cl"
+    ],
+    [
+     0.9503,
+     "content",
+     "ap"
+    ],
+    [
+     0.9504,
+     "content",
+     ","
+    ],
+    [
+     0.9636,
+     "content",
+     " then"
+    ],
+    [
+     0.9637,
+     "content",
+     " divide"
+    ],
+    [
+     0.9769,
+     "content",
+     " by"
+    ],
+    [
+     0.9909,
+     "content",
+     " three"
+    ],
+    [
+     1.0049,
+     "content",
+     " to"
+    ],
+    [
+     1.0187,
+     "content",
+     " get"
+    ],
+    [
+     1.0188,
+     "content",
+     " the"
+    ],
+    [
+     1.0336,
+     "content",
+     " distance"
+    ],
+    [
+     1.0336,
+     "content",
+     " in"
+    ],
+    [
+     1.0469,
+     "content",
+     " kilometers"
+    ],
+    [
+     1.047,
+     "content",
+     " ("
+    ],
+    [
+     1.0601,
+     "content",
+     "or"
+    ],
+    [
+     1.0602,
+     "content",
+     " divide"
+    ],
+    [
+     1.0735,
+     "content",
+     " by"
+    ],
+    [
+     1.0736,
+     "content",
+     " five"
+    ],
+    [
+     1.0868,
+     "content",
+     " for"
+    ],
+    [
+     1.0868,
+     "content",
+     " miles"
+    ],
+    [
+     1.1002,
+     "content",
+     ")."
+    ],
+    [
+     1.1003,
+     "content",
+     " For"
+    ],
+    [
+     1.1135,
+     "content",
+     " example"
+    ],
+    [
+     1.1135,
+     "content",
+     ","
+    ],
+    [
+     1.1267,
+     "content",
+     " a"
+    ],
+    [
+     1.1408,
+     "content",
+     " 1"
+    ],
+    [
+     1.1541,
+     "content",
+     "0"
+    ],
+    [
+     1.1541,
+     "content",
+     "-second"
+    ],
+    [
+     1.1673,
+     "content",
+     " gap"
+    ],
+    [
+     1.1673,
+     "content",
+     " means"
+    ],
+    [
+     1.1806,
+     "content",
+     " the"
+    ],
+    [
+     1.1807,
+     "content",
+     " storm"
+    ],
+    [
+     1.1939,
+     "content",
+     " is"
+    ],
+    [
+     1.1939,
+     "content",
+     " about"
+    ],
+    [
+     1.2073,
+     "content",
+     " 3"
+    ],
+    [
+     1.2205,
+     "content",
+     "."
+    ],
+    [
+     1.2206,
+     "content",
+     "3"
+    ],
+    [
+     1.2339,
+     "content",
+     " km"
+    ],
+    [
+     1.2479,
+     "content",
+     " away"
+    ],
+    [
+     1.2479,
+     "content",
+     "."
+    ],
+    [
+     1.2618,
+     "content",
+     " If"
+    ],
+    [
+     1.2618,
+     "content",
+     " the"
+    ],
+    [
+     1.2752,
+     "content",
+     " gap"
+    ],
+    [
+     1.2753,
+     "content",
+     " is"
+    ],
+    [
+     1.2885,
+     "content",
+     " under"
+    ],
+    [
+     1.3026,
+     "content",
+     " 3"
+    ],
+    [
+     1.3158,
+     "content",
+     "0"
+    ],
+    [
+     1.3159,
+     "content",
+     " seconds"
+    ],
+    [
+     1.3292,
+     "content",
+     ","
+    ],
+    [
+     1.3292,
+     "content",
+     " the"
+    ],
+    [
+     1.3425,
+     "content",
+     " storm"
+    ],
+    [
+     1.3425,
+     "content",
+     " is"
+    ],
+    [
+     1.3558,
+     "content",
+     " close"
+    ],
+    [
+     1.3559,
+     "content",
+     " enough"
+    ],
+    [
+     1.3692,
+     "content",
+     " to"
+    ],
+    [
+     1.3692,
+     "content",
+     " be"
+    ],
+    [
+     1.3825,
+     "content",
+     " dangerous"
+    ],
+    [
+     1.3826,
+     "content",
+     ","
+    ],
+    [
+     1.3958,
+     "content",
+     " so"
+    ],
+    [
+     1.3959,
+     "content",
+     " it"
+    ],
+    [
+     1.4091,
+     "content",
+     "'s"
+    ],
+    [
+     1.4092,
+     "content",
+     " wise"
+    ],
+    [
+     1.4223,
+     "content",
+     " to"
+    ],
+    [
+     1.4224,
+     "content",
+     " seek"
+    ],
+    [
+     1.4357,
+     "content",
+     " shelter"
+    ],
+    [
+     1.4358,
+     "content",
+     "."
+    ]
+   ]
+  },
+  {
+   "request": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "Why do we see lightning before we hear thunder, and how can I tell how far away a storm is? Answer in two short paragraphs."
+     }
+    ],
+    "temperature": 0,
+    "stream": true,
+    "stream_options": {
+     "include_usage": true
+    },
+    "max_tokens": 300,
+    "chat_template_kwargs": {
+     "enable_thinking": false
+    }
+   },
+   "first_token_s": 0.1495,
+   "error": null,
+   "usage": {
+    "completion_tokens": 171,
+    "prompt_tokens": 51,
+    "prompt_tokens_details": {
+     "cached_tokens": 32
+    },
+    "total_tokens": 222
+   },
+   "pieces": [
+    [
+     0.1495,
+     "content",
+     "Light"
+    ],
+    [
+     0.171,
+     "content",
+     " travels"
+    ],
+    [
+     0.1849,
+     "content",
+     " at"
+    ],
+    [
+     0.1987,
+     "content",
+     " approximately"
+    ],
+    [
+     0.212,
+     "content",
+     " 3"
+    ],
+    [
+     0.212,
+     "content",
+     "0"
+    ],
+    [
+     0.2251,
+     "content",
+     "0"
+    ],
+    [
+     0.2251,
+     "content",
+     ","
+    ],
+    [
+     0.2383,
+     "content",
+     "0"
+    ],
+    [
+     0.2383,
+     "content",
+     "0"
+    ],
+    [
+     0.2515,
+     "content",
+     "0"
+    ],
+    [
+     0.2515,
+     "content",
+     " kilometers"
+    ],
+    [
+     0.2648,
+     "content",
+     " per"
+    ],
+    [
+     0.2649,
+     "content",
+     " second"
+    ],
+    [
+     0.2798,
+     "content",
+     ","
+    ],
+    [
+     0.2798,
+     "content",
+     " while"
+    ],
+    [
+     0.2931,
+     "content",
+     " sound"
+    ],
+    [
+     0.2931,
+     "content",
+     " travels"
+    ],
+    [
+     0.3062,
+     "content",
+     " at"
+    ],
+    [
+     0.3202,
+     "content",
+     " only"
+    ],
+    [
+     0.3203,
+     "content",
+     " about"
+    ],
+    [
+     0.3334,
+     "content",
+     " 3"
+    ],
+    [
+     0.3468,
+     "content",
+     "4"
+    ],
+    [
+     0.3468,
+     "content",
+     "3"
+    ],
+    [
+     0.3599,
+     "content",
+     " meters"
+    ],
+    [
+     0.36,
+     "content",
+     " per"
+    ],
+    [
+     0.3732,
+     "content",
+     " second"
+    ],
+    [
+     0.3732,
+     "content",
+     " in"
+    ],
+    [
+     0.3866,
+     "content",
+     " air"
+    ],
+    [
+     0.3866,
+     "content",
+     "."
+    ],
+    [
+     0.3999,
+     "content",
+     " Because"
+    ],
+    [
+     0.414,
+     "content",
+     " light"
+    ],
+    [
+     0.4278,
+     "content",
+     " moves"
+    ],
+    [
+     0.4416,
+     "content",
+     " roughly"
+    ],
+    [
+     0.4555,
+     "content",
+     " a"
+    ],
+    [
+     0.4694,
+     "content",
+     " million"
+    ],
+    [
+     0.4695,
+     "content",
+     " times"
+    ],
+    [
+     0.4826,
+     "content",
+     " faster"
+    ],
+    [
+     0.4827,
+     "content",
+     " than"
+    ],
+    [
+     0.4959,
+     "content",
+     " sound"
+    ],
+    [
+     0.4959,
+     "content",
+     ","
+    ],
+    [
+     0.509,
+     "content",
+     " the"
+    ],
+    [
+     0.5091,
+     "content",
+     " flash"
+    ],
+    [
+     0.5224,
+     "content",
+     " of"
+    ],
+    [
+     0.5224,
+     "content",
+     " lightning"
+    ],
+    [
+     0.5373,
+     "content",
+     " reaches"
+    ],
+    [
+     0.5373,
+     "content",
+     " your"
+    ],
+    [
+     0.5507,
+     "content",
+     " eyes"
+    ],
+    [
+     0.5507,
+     "content",
+     " almost"
+    ],
+    [
+     0.5638,
+     "content",
+     " instantly"
+    ],
+    [
+     0.5639,
+     "content",
+     ","
+    ],
+    [
+     0.5771,
+     "content",
+     " but"
+    ],
+    [
+     0.5772,
+     "content",
+     " the"
+    ],
+    [
+     0.5903,
+     "content",
+     " thunder"
+    ],
+    [
+     0.5904,
+     "content",
+     " it"
+    ],
+    [
+     0.6036,
+     "content",
+     " produces"
+    ],
+    [
+     0.6037,
+     "content",
+     " takes"
+    ],
+    [
+     0.6168,
+     "content",
+     " noticeably"
+    ],
+    [
+     0.6308,
+     "content",
+     " longer"
+    ],
+    [
+     0.6308,
+     "content",
+     " to"
+    ],
+    [
+     0.644,
+     "content",
+     " reach"
+    ],
+    [
+     0.6579,
+     "content",
+     " your"
+    ],
+    [
+     0.6579,
+     "content",
+     " ears"
+    ],
+    [
+     0.6711,
+     "content",
+     "."
+    ],
+    [
+     0.6712,
+     "content",
+     " This"
+    ],
+    [
+     0.6845,
+     "content",
+     " is"
+    ],
+    [
+     0.6846,
+     "content",
+     " the"
+    ],
+    [
+     0.6978,
+     "content",
+     " same"
+    ],
+    [
+     0.6979,
+     "content",
+     " reason"
+    ],
+    [
+     0.7111,
+     "content",
+     " you"
+    ],
+    [
+     0.7111,
+     "content",
+     " see"
+    ],
+    [
+     0.7244,
+     "content",
+     " a"
+    ],
+    [
+     0.7245,
+     "content",
+     " distant"
+    ],
+    [
+     0.7376,
+     "content",
+     " hammer"
+    ],
+    [
+     0.7516,
+     "content",
+     " strike"
+    ],
+    [
+     0.7655,
+     "content",
+     " before"
+    ],
+    [
+     0.7798,
+     "content",
+     " you"
+    ],
+    [
+     0.7936,
+     "content",
+     " hear"
+    ],
+    [
+     0.7937,
+     "content",
+     " the"
+    ],
+    [
+     0.8071,
+     "content",
+     " impact"
+    ],
+    [
+     0.8072,
+     "content",
+     "."
+    ],
+    [
+     0.8203,
+     "content",
+     "\n\nTo"
+    ],
+    [
+     0.8336,
+     "content",
+     " estimate"
+    ],
+    [
+     0.8337,
+     "content",
+     " a"
+    ],
+    [
+     0.847,
+     "content",
+     " storm"
+    ],
+    [
+     0.847,
+     "content",
+     "'s"
+    ],
+    [
+     0.8604,
+     "content",
+     " distance"
+    ],
+    [
+     0.8604,
+     "content",
+     ","
+    ],
+    [
+     0.8736,
+     "content",
+     " count"
+    ],
+    [
+     0.8736,
+     "content",
+     " the"
+    ],
+    [
+     0.8869,
+     "content",
+     " seconds"
+    ],
+    [
+     0.887,
+     "content",
+     " between"
+    ],
+    [
+     0.9001,
+     "content",
+     " the"
+    ],
+    [
+     0.9141,
+     "content",
+     " lightning"
+    ],
+    [
+     0.9142,
+     "content",
+     " flash"
+    ],
+    [
+     0.9274,
+     "content",
+     " and"
+    ],
+    [
+     0.9274,
+     "content",
+     " the"
+    ],
+    [
+     0.9408,
+     "content",
+     " thunder"
+    ],
+    [
+     0.9409,
+     "content",
+     "cl"
+    ],
+    [
+     0.954,
+     "content",
+     "ap"
+    ],
+    [
+     0.9541,
+     "content",
+     ","
+    ],
+    [
+     0.9673,
+     "content",
+     " then"
+    ],
+    [
+     0.9674,
+     "content",
+     " divide"
+    ],
+    [
+     0.9806,
+     "content",
+     " by"
+    ],
+    [
+     0.9946,
+     "content",
+     " three"
+    ],
+    [
+     1.0086,
+     "content",
+     " to"
+    ],
+    [
+     1.0225,
+     "content",
+     " get"
+    ],
+    [
+     1.0225,
+     "content",
+     " the"
+    ],
+    [
+     1.0374,
+     "content",
+     " distance"
+    ],
+    [
+     1.0374,
+     "content",
+     " in"
+    ],
+    [
+     1.0508,
+     "content",
+     " kilometers"
+    ],
+    [
+     1.0508,
+     "content",
+     " ("
+    ],
+    [
+     1.064,
+     "content",
+     "or"
+    ],
+    [
+     1.0641,
+     "content",
+     " divide"
+    ],
+    [
+     1.0774,
+     "content",
+     " by"
+    ],
+    [
+     1.0774,
+     "content",
+     " five"
+    ],
+    [
+     1.0906,
+     "content",
+     " for"
+    ],
+    [
+     1.0906,
+     "content",
+     " miles"
+    ],
+    [
+     1.1039,
+     "content",
+     ")."
+    ],
+    [
+     1.104,
+     "content",
+     " For"
+    ],
+    [
+     1.1172,
+     "content",
+     " example"
+    ],
+    [
+     1.1173,
+     "content",
+     ","
+    ],
+    [
+     1.1307,
+     "content",
+     " a"
+    ],
+    [
+     1.1447,
+     "content",
+     " 1"
+    ],
+    [
+     1.158,
+     "content",
+     "0"
+    ],
+    [
+     1.158,
+     "content",
+     "-second"
+    ],
+    [
+     1.1712,
+     "content",
+     " gap"
+    ],
+    [
+     1.1713,
+     "content",
+     " means"
+    ],
+    [
+     1.1846,
+     "content",
+     " the"
+    ],
+    [
+     1.1846,
+     "content",
+     " storm"
+    ],
+    [
+     1.198,
+     "content",
+     " is"
+    ],
+    [
+     1.198,
+     "content",
+     " about"
+    ],
+    [
+     1.2114,
+     "content",
+     " 3"
+    ],
+    [
+     1.2246,
+     "content",
+     "."
+    ],
+    [
+     1.2246,
+     "content",
+     "3"
+    ],
+    [
+     1.2379,
+     "content",
+     " km"
+    ],
+    [
+     1.252,
+     "content",
+     " away"
+    ],
+    [
+     1.252,
+     "content",
+     "."
+    ],
+    [
+     1.2664,
+     "content",
+     " If"
+    ],
+    [
+     1.2665,
+     "content",
+     " the"
+    ],
+    [
+     1.2799,
+     "content",
+     " gap"
+    ],
+    [
+     1.2799,
+     "content",
+     " is"
+    ],
+    [
+     1.2931,
+     "content",
+     " under"
+    ],
+    [
+     1.3072,
+     "content",
+     " 3"
+    ],
+    [
+     1.3204,
+     "content",
+     "0"
+    ],
+    [
+     1.3204,
+     "content",
+     " seconds"
+    ],
+    [
+     1.3337,
+     "content",
+     ","
+    ],
+    [
+     1.3338,
+     "content",
+     " the"
+    ],
+    [
+     1.347,
+     "content",
+     " storm"
+    ],
+    [
+     1.3471,
+     "content",
+     " is"
+    ],
+    [
+     1.3604,
+     "content",
+     " close"
+    ],
+    [
+     1.3605,
+     "content",
+     " enough"
+    ],
+    [
+     1.3738,
+     "content",
+     " to"
+    ],
+    [
+     1.3739,
+     "content",
+     " be"
+    ],
+    [
+     1.3871,
+     "content",
+     " dangerous"
+    ],
+    [
+     1.3872,
+     "content",
+     ","
+    ],
+    [
+     1.4005,
+     "content",
+     " so"
+    ],
+    [
+     1.4005,
+     "content",
+     " it"
+    ],
+    [
+     1.4139,
+     "content",
+     "'s"
+    ],
+    [
+     1.4139,
+     "content",
+     " wise"
+    ],
+    [
+     1.4271,
+     "content",
+     " to"
+    ],
+    [
+     1.4272,
+     "content",
+     " seek"
+    ],
+    [
+     1.4405,
+     "content",
+     " shelter"
+    ],
+    [
+     1.4405,
+     "content",
+     "."
+    ]
+   ]
+  },
+  {
+   "request": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "Why do we see lightning before we hear thunder, and how can I tell how far away a storm is? Answer in two short paragraphs."
+     }
+    ],
+    "temperature": 0,
+    "stream": true,
+    "stream_options": {
+     "include_usage": true
+    },
+    "max_tokens": 300,
+    "chat_template_kwargs": {
+     "enable_thinking": false
+    }
+   },
+   "first_token_s": 0.1487,
+   "error": null,
+   "usage": {
+    "completion_tokens": 171,
+    "prompt_tokens": 51,
+    "prompt_tokens_details": {
+     "cached_tokens": 32
+    },
+    "total_tokens": 222
+   },
+   "pieces": [
+    [
+     0.1487,
+     "content",
+     "Light"
+    ],
+    [
+     0.171,
+     "content",
+     " travels"
+    ],
+    [
+     0.1849,
+     "content",
+     " at"
+    ],
+    [
+     0.1986,
+     "content",
+     " approximately"
+    ],
+    [
+     0.2119,
+     "content",
+     " 3"
+    ],
+    [
+     0.2119,
+     "content",
+     "0"
+    ],
+    [
+     0.225,
+     "content",
+     "0"
+    ],
+    [
+     0.225,
+     "content",
+     ","
+    ],
+    [
+     0.2382,
+     "content",
+     "0"
+    ],
+    [
+     0.2383,
+     "content",
+     "0"
+    ],
+    [
+     0.2514,
+     "content",
+     "0"
+    ],
+    [
+     0.2514,
+     "content",
+     " kilometers"
+    ],
+    [
+     0.2647,
+     "content",
+     " per"
+    ],
+    [
+     0.2648,
+     "content",
+     " second"
+    ],
+    [
+     0.2796,
+     "content",
+     ","
+    ],
+    [
+     0.2797,
+     "content",
+     " while"
+    ],
+    [
+     0.2929,
+     "content",
+     " sound"
+    ],
+    [
+     0.2929,
+     "content",
+     " travels"
+    ],
+    [
+     0.306,
+     "content",
+     " at"
+    ],
+    [
+     0.3199,
+     "content",
+     " only"
+    ],
+    [
+     0.32,
+     "content",
+     " about"
+    ],
+    [
+     0.3332,
+     "content",
+     " 3"
+    ],
+    [
+     0.3465,
+     "content",
+     "4"
+    ],
+    [
+     0.3465,
+     "content",
+     "3"
+    ],
+    [
+     0.3597,
+     "content",
+     " meters"
+    ],
+    [
+     0.3597,
+     "content",
+     " per"
+    ],
+    [
+     0.3729,
+     "content",
+     " second"
+    ],
+    [
+     0.373,
+     "content",
+     " in"
+    ],
+    [
+     0.3862,
+     "content",
+     " air"
+    ],
+    [
+     0.3862,
+     "content",
+     "."
+    ],
+    [
+     0.3995,
+     "content",
+     " Because"
+    ],
+    [
+     0.4133,
+     "content",
+     " light"
+    ],
+    [
+     0.4271,
+     "content",
+     " moves"
+    ],
+    [
+     0.4409,
+     "content",
+     " roughly"
+    ],
+    [
+     0.4549,
+     "content",
+     " a"
+    ],
+    [
+     0.4688,
+     "content",
+     " million"
+    ],
+    [
+     0.4688,
+     "content",
+     " times"
+    ],
+    [
+     0.4819,
+     "content",
+     " faster"
+    ],
+    [
+     0.482,
+     "content",
+     " than"
+    ],
+    [
+     0.4952,
+     "content",
+     " sound"
+    ],
+    [
+     0.4953,
+     "content",
+     ","
+    ],
+    [
+     0.5084,
+     "content",
+     " the"
+    ],
+    [
+     0.5084,
+     "content",
+     " flash"
+    ],
+    [
+     0.5217,
+     "content",
+     " of"
+    ],
+    [
+     0.5217,
+     "content",
+     " lightning"
+    ],
+    [
+     0.5366,
+     "content",
+     " reaches"
+    ],
+    [
+     0.5367,
+     "content",
+     " your"
+    ],
+    [
+     0.55,
+     "content",
+     " eyes"
+    ],
+    [
+     0.55,
+     "content",
+     " almost"
+    ],
+    [
+     0.5631,
+     "content",
+     " instantly"
+    ],
+    [
+     0.5632,
+     "content",
+     ","
+    ],
+    [
+     0.5765,
+     "content",
+     " but"
+    ],
+    [
+     0.5766,
+     "content",
+     " the"
+    ],
+    [
+     0.5897,
+     "content",
+     " thunder"
+    ],
+    [
+     0.5898,
+     "content",
+     " it"
+    ],
+    [
+     0.603,
+     "content",
+     " produces"
+    ],
+    [
+     0.6031,
+     "content",
+     " takes"
+    ],
+    [
+     0.6162,
+     "content",
+     " noticeably"
+    ],
+    [
+     0.6301,
+     "content",
+     " longer"
+    ],
+    [
+     0.6301,
+     "content",
+     " to"
+    ],
+    [
+     0.6434,
+     "content",
+     " reach"
+    ],
+    [
+     0.6572,
+     "content",
+     " your"
+    ],
+    [
+     0.6572,
+     "content",
+     " ears"
+    ],
+    [
+     0.6705,
+     "content",
+     "."
+    ],
+    [
+     0.6706,
+     "content",
+     " This"
+    ],
+    [
+     0.6838,
+     "content",
+     " is"
+    ],
+    [
+     0.6838,
+     "content",
+     " the"
+    ],
+    [
+     0.697,
+     "content",
+     " same"
+    ],
+    [
+     0.6971,
+     "content",
+     " reason"
+    ],
+    [
+     0.7102,
+     "content",
+     " you"
+    ],
+    [
+     0.7103,
+     "content",
+     " see"
+    ],
+    [
+     0.7235,
+     "content",
+     " a"
+    ],
+    [
+     0.7236,
+     "content",
+     " distant"
+    ],
+    [
+     0.7367,
+     "content",
+     " hammer"
+    ],
+    [
+     0.7507,
+     "content",
+     " strike"
+    ],
+    [
+     0.7646,
+     "content",
+     " before"
+    ],
+    [
+     0.7791,
+     "content",
+     " you"
+    ],
+    [
+     0.7929,
+     "content",
+     " hear"
+    ],
+    [
+     0.7929,
+     "content",
+     " the"
+    ],
+    [
+     0.8062,
+     "content",
+     " impact"
+    ],
+    [
+     0.8062,
+     "content",
+     "."
+    ],
+    [
+     0.8195,
+     "content",
+     "\n\nTo"
+    ],
+    [
+     0.8328,
+     "content",
+     " estimate"
+    ],
+    [
+     0.8329,
+     "content",
+     " a"
+    ],
+    [
+     0.8461,
+     "content",
+     " storm"
+    ],
+    [
+     0.8462,
+     "content",
+     "'s"
+    ],
+    [
+     0.8595,
+     "content",
+     " distance"
+    ],
+    [
+     0.8595,
+     "content",
+     ","
+    ],
+    [
+     0.8727,
+     "content",
+     " count"
+    ],
+    [
+     0.8728,
+     "content",
+     " the"
+    ],
+    [
+     0.886,
+     "content",
+     " seconds"
+    ],
+    [
+     0.8861,
+     "content",
+     " between"
+    ],
+    [
+     0.8993,
+     "content",
+     " the"
+    ],
+    [
+     0.9134,
+     "content",
+     " lightning"
+    ],
+    [
+     0.9135,
+     "content",
+     " flash"
+    ],
+    [
+     0.9267,
+     "content",
+     " and"
+    ],
+    [
+     0.9267,
+     "content",
+     " the"
+    ],
+    [
+     0.94,
+     "content",
+     " thunder"
+    ],
+    [
+     0.9401,
+     "content",
+     "cl"
+    ],
+    [
+     0.9533,
+     "content",
+     "ap"
+    ],
+    [
+     0.9534,
+     "content",
+     ","
+    ],
+    [
+     0.9667,
+     "content",
+     " then"
+    ],
+    [
+     0.9667,
+     "content",
+     " divide"
+    ],
+    [
+     0.98,
+     "content",
+     " by"
+    ],
+    [
+     0.9939,
+     "content",
+     " three"
+    ],
+    [
+     1.0078,
+     "content",
+     " to"
+    ],
+    [
+     1.0218,
+     "content",
+     " get"
+    ],
+    [
+     1.0218,
+     "content",
+     " the"
+    ],
+    [
+     1.0367,
+     "content",
+     " distance"
+    ],
+    [
+     1.0367,
+     "content",
+     " in"
+    ],
+    [
+     1.0501,
+     "content",
+     " kilometers"
+    ],
+    [
+     1.0502,
+     "content",
+     " ("
+    ],
+    [
+     1.0633,
+     "content",
+     "or"
+    ],
+    [
+     1.0634,
+     "content",
+     " divide"
+    ],
+    [
+     1.0767,
+     "content",
+     " by"
+    ],
+    [
+     1.0768,
+     "content",
+     " five"
+    ],
+    [
+     1.09,
+     "content",
+     " for"
+    ],
+    [
+     1.09,
+     "content",
+     " miles"
+    ],
+    [
+     1.1033,
+     "content",
+     ")."
+    ],
+    [
+     1.1033,
+     "content",
+     " For"
+    ],
+    [
+     1.1166,
+     "content",
+     " example"
+    ],
+    [
+     1.1167,
+     "content",
+     ","
+    ],
+    [
+     1.13,
+     "content",
+     " a"
+    ],
+    [
+     1.1439,
+     "content",
+     " 1"
+    ],
+    [
+     1.1572,
+     "content",
+     "0"
+    ],
+    [
+     1.1573,
+     "content",
+     "-second"
+    ],
+    [
+     1.1705,
+     "content",
+     " gap"
+    ],
+    [
+     1.1705,
+     "content",
+     " means"
+    ],
+    [
+     1.1839,
+     "content",
+     " the"
+    ],
+    [
+     1.1839,
+     "content",
+     " storm"
+    ],
+    [
+     1.1971,
+     "content",
+     " is"
+    ],
+    [
+     1.1972,
+     "content",
+     " about"
+    ],
+    [
+     1.2106,
+     "content",
+     " 3"
+    ],
+    [
+     1.2237,
+     "content",
+     "."
+    ],
+    [
+     1.2238,
+     "content",
+     "3"
+    ],
+    [
+     1.2371,
+     "content",
+     " km"
+    ],
+    [
+     1.2511,
+     "content",
+     " away"
+    ],
+    [
+     1.2512,
+     "content",
+     "."
+    ],
+    [
+     1.2658,
+     "content",
+     " If"
+    ],
+    [
+     1.2658,
+     "content",
+     " the"
+    ],
+    [
+     1.2792,
+     "content",
+     " gap"
+    ],
+    [
+     1.2792,
+     "content",
+     " is"
+    ],
+    [
+     1.2924,
+     "content",
+     " under"
+    ],
+    [
+     1.3064,
+     "content",
+     " 3"
+    ],
+    [
+     1.3197,
+     "content",
+     "0"
+    ],
+    [
+     1.3197,
+     "content",
+     " seconds"
+    ],
+    [
+     1.333,
+     "content",
+     ","
+    ],
+    [
+     1.3331,
+     "content",
+     " the"
+    ],
+    [
+     1.3463,
+     "content",
+     " storm"
+    ],
+    [
+     1.3464,
+     "content",
+     " is"
+    ],
+    [
+     1.3597,
+     "content",
+     " close"
+    ],
+    [
+     1.3597,
+     "content",
+     " enough"
+    ],
+    [
+     1.3729,
+     "content",
+     " to"
+    ],
+    [
+     1.373,
+     "content",
+     " be"
+    ],
+    [
+     1.3863,
+     "content",
+     " dangerous"
+    ],
+    [
+     1.3864,
+     "content",
+     ","
+    ],
+    [
+     1.3996,
+     "content",
+     " so"
+    ],
+    [
+     1.3996,
+     "content",
+     " it"
+    ],
+    [
+     1.413,
+     "content",
+     "'s"
+    ],
+    [
+     1.413,
+     "content",
+     " wise"
+    ],
+    [
+     1.4263,
+     "content",
+     " to"
+    ],
+    [
+     1.4263,
+     "content",
+     " seek"
+    ],
+    [
+     1.4396,
+     "content",
+     " shelter"
+    ],
+    [
+     1.4397,
+     "content",
+     "."
+    ]
+   ]
+  },
+  {
+   "request": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "Why do we see lightning before we hear thunder, and how can I tell how far away a storm is? Answer in two short paragraphs."
+     }
+    ],
+    "temperature": 0,
+    "stream": true,
+    "stream_options": {
+     "include_usage": true
+    },
+    "max_tokens": 300,
+    "chat_template_kwargs": {
+     "enable_thinking": false
+    }
+   },
+   "first_token_s": 0.1508,
+   "error": null,
+   "usage": {
+    "completion_tokens": 171,
+    "prompt_tokens": 51,
+    "prompt_tokens_details": {
+     "cached_tokens": 32
+    },
+    "total_tokens": 222
+   },
+   "pieces": [
+    [
+     0.1508,
+     "content",
+     "Light"
+    ],
+    [
+     0.1736,
+     "content",
+     " travels"
+    ],
+    [
+     0.1875,
+     "content",
+     " at"
+    ],
+    [
+     0.2012,
+     "content",
+     " approximately"
+    ],
+    [
+     0.2145,
+     "content",
+     " 3"
+    ],
+    [
+     0.2146,
+     "content",
+     "0"
+    ],
+    [
+     0.2276,
+     "content",
+     "0"
+    ],
+    [
+     0.2276,
+     "content",
+     ","
+    ],
+    [
+     0.2408,
+     "content",
+     "0"
+    ],
+    [
+     0.2409,
+     "content",
+     "0"
+    ],
+    [
+     0.2541,
+     "content",
+     "0"
+    ],
+    [
+     0.2541,
+     "content",
+     " kilometers"
+    ],
+    [
+     0.2672,
+     "content",
+     " per"
+    ],
+    [
+     0.2673,
+     "content",
+     " second"
+    ],
+    [
+     0.2821,
+     "content",
+     ","
+    ],
+    [
+     0.2822,
+     "content",
+     " while"
+    ],
+    [
+     0.2954,
+     "content",
+     " sound"
+    ],
+    [
+     0.2954,
+     "content",
+     " travels"
+    ],
+    [
+     0.3085,
+     "content",
+     " at"
+    ],
+    [
+     0.3225,
+     "content",
+     " only"
+    ],
+    [
+     0.3225,
+     "content",
+     " about"
+    ],
+    [
+     0.3357,
+     "content",
+     " 3"
+    ],
+    [
+     0.3489,
+     "content",
+     "4"
+    ],
+    [
+     0.349,
+     "content",
+     "3"
+    ],
+    [
+     0.362,
+     "content",
+     " meters"
+    ],
+    [
+     0.3621,
+     "content",
+     " per"
+    ],
+    [
+     0.3753,
+     "content",
+     " second"
+    ],
+    [
+     0.3754,
+     "content",
+     " in"
+    ],
+    [
+     0.3885,
+     "content",
+     " air"
+    ],
+    [
+     0.3886,
+     "content",
+     "."
+    ],
+    [
+     0.4018,
+     "content",
+     " Because"
+    ],
+    [
+     0.4157,
+     "content",
+     " light"
+    ],
+    [
+     0.4295,
+     "content",
+     " moves"
+    ],
+    [
+     0.4433,
+     "content",
+     " roughly"
+    ],
+    [
+     0.4573,
+     "content",
+     " a"
+    ],
+    [
+     0.4711,
+     "content",
+     " million"
+    ],
+    [
+     0.4712,
+     "content",
+     " times"
+    ],
+    [
+     0.4843,
+     "content",
+     " faster"
+    ],
+    [
+     0.4844,
+     "content",
+     " than"
+    ],
+    [
+     0.4975,
+     "content",
+     " sound"
+    ],
+    [
+     0.4976,
+     "content",
+     ","
+    ],
+    [
+     0.5107,
+     "content",
+     " the"
+    ],
+    [
+     0.5107,
+     "content",
+     " flash"
+    ],
+    [
+     0.524,
+     "content",
+     " of"
+    ],
+    [
+     0.5241,
+     "content",
+     " lightning"
+    ],
+    [
+     0.5389,
+     "content",
+     " reaches"
+    ],
+    [
+     0.539,
+     "content",
+     " your"
+    ],
+    [
+     0.5524,
+     "content",
+     " eyes"
+    ],
+    [
+     0.5525,
+     "content",
+     " almost"
+    ],
+    [
+     0.5656,
+     "content",
+     " instantly"
+    ],
+    [
+     0.5656,
+     "content",
+     ","
+    ],
+    [
+     0.5789,
+     "content",
+     " but"
+    ],
+    [
+     0.5789,
+     "content",
+     " the"
+    ],
+    [
+     0.5921,
+     "content",
+     " thunder"
+    ],
+    [
+     0.5921,
+     "content",
+     " it"
+    ],
+    [
+     0.6054,
+     "content",
+     " produces"
+    ],
+    [
+     0.6054,
+     "content",
+     " takes"
+    ],
+    [
+     0.6187,
+     "content",
+     " noticeably"
+    ],
+    [
+     0.6326,
+     "content",
+     " longer"
+    ],
+    [
+     0.6326,
+     "content",
+     " to"
+    ],
+    [
+     0.6459,
+     "content",
+     " reach"
+    ],
+    [
+     0.6597,
+     "content",
+     " your"
+    ],
+    [
+     0.6597,
+     "content",
+     " ears"
+    ],
+    [
+     0.673,
+     "content",
+     "."
+    ],
+    [
+     0.673,
+     "content",
+     " This"
+    ],
+    [
+     0.6863,
+     "content",
+     " is"
+    ],
+    [
+     0.6863,
+     "content",
+     " the"
+    ],
+    [
+     0.6995,
+     "content",
+     " same"
+    ],
+    [
+     0.6996,
+     "content",
+     " reason"
+    ],
+    [
+     0.7127,
+     "content",
+     " you"
+    ],
+    [
+     0.7128,
+     "content",
+     " see"
+    ],
+    [
+     0.726,
+     "content",
+     " a"
+    ],
+    [
+     0.7261,
+     "content",
+     " distant"
+    ],
+    [
+     0.7392,
+     "content",
+     " hammer"
+    ],
+    [
+     0.7532,
+     "content",
+     " strike"
+    ],
+    [
+     0.767,
+     "content",
+     " before"
+    ],
+    [
+     0.7815,
+     "content",
+     " you"
+    ],
+    [
+     0.7954,
+     "content",
+     " hear"
+    ],
+    [
+     0.7954,
+     "content",
+     " the"
+    ],
+    [
+     0.8087,
+     "content",
+     " impact"
+    ],
+    [
+     0.8087,
+     "content",
+     "."
+    ],
+    [
+     0.822,
+     "content",
+     "\n\nTo"
+    ],
+    [
+     0.8352,
+     "content",
+     " estimate"
+    ],
+    [
+     0.8352,
+     "content",
+     " a"
+    ],
+    [
+     0.8484,
+     "content",
+     " storm"
+    ],
+    [
+     0.8484,
+     "content",
+     "'s"
+    ],
+    [
+     0.8617,
+     "content",
+     " distance"
+    ],
+    [
+     0.8618,
+     "content",
+     ","
+    ],
+    [
+     0.8749,
+     "content",
+     " count"
+    ],
+    [
+     0.8749,
+     "content",
+     " the"
+    ],
+    [
+     0.8882,
+     "content",
+     " seconds"
+    ],
+    [
+     0.8882,
+     "content",
+     " between"
+    ],
+    [
+     0.9014,
+     "content",
+     " the"
+    ],
+    [
+     0.9154,
+     "content",
+     " lightning"
+    ],
+    [
+     0.9154,
+     "content",
+     " flash"
+    ],
+    [
+     0.9286,
+     "content",
+     " and"
+    ],
+    [
+     0.9286,
+     "content",
+     " the"
+    ],
+    [
+     0.9419,
+     "content",
+     " thunder"
+    ],
+    [
+     0.942,
+     "content",
+     "cl"
+    ],
+    [
+     0.9552,
+     "content",
+     "ap"
+    ],
+    [
+     0.9552,
+     "content",
+     ","
+    ],
+    [
+     0.9685,
+     "content",
+     " then"
+    ],
+    [
+     0.9685,
+     "content",
+     " divide"
+    ],
+    [
+     0.9817,
+     "content",
+     " by"
+    ],
+    [
+     0.9956,
+     "content",
+     " three"
+    ],
+    [
+     1.0096,
+     "content",
+     " to"
+    ],
+    [
+     1.0236,
+     "content",
+     " get"
+    ],
+    [
+     1.0237,
+     "content",
+     " the"
+    ],
+    [
+     1.0384,
+     "content",
+     " distance"
+    ],
+    [
+     1.0385,
+     "content",
+     " in"
+    ],
+    [
+     1.0518,
+     "content",
+     " kilometers"
+    ],
+    [
+     1.0519,
+     "content",
+     " ("
+    ],
+    [
+     1.065,
+     "content",
+     "or"
+    ],
+    [
+     1.0651,
+     "content",
+     " divide"
+    ],
+    [
+     1.0783,
+     "content",
+     " by"
+    ],
+    [
+     1.0784,
+     "content",
+     " five"
+    ],
+    [
+     1.0917,
+     "content",
+     " for"
+    ],
+    [
+     1.0917,
+     "content",
+     " miles"
+    ],
+    [
+     1.1051,
+     "content",
+     ")."
+    ],
+    [
+     1.1051,
+     "content",
+     " For"
+    ],
+    [
+     1.1183,
+     "content",
+     " example"
+    ],
+    [
+     1.1183,
+     "content",
+     ","
+    ],
+    [
+     1.1317,
+     "content",
+     " a"
+    ],
+    [
+     1.1457,
+     "content",
+     " 1"
+    ],
+    [
+     1.1591,
+     "content",
+     "0"
+    ],
+    [
+     1.1592,
+     "content",
+     "-second"
+    ],
+    [
+     1.1724,
+     "content",
+     " gap"
+    ],
+    [
+     1.1724,
+     "content",
+     " means"
+    ],
+    [
+     1.1858,
+     "content",
+     " the"
+    ],
+    [
+     1.1859,
+     "content",
+     " storm"
+    ],
+    [
+     1.1991,
+     "content",
+     " is"
+    ],
+    [
+     1.1991,
+     "content",
+     " about"
+    ],
+    [
+     1.2125,
+     "content",
+     " 3"
+    ],
+    [
+     1.2257,
+     "content",
+     "."
+    ],
+    [
+     1.2258,
+     "content",
+     "3"
+    ],
+    [
+     1.2391,
+     "content",
+     " km"
+    ],
+    [
+     1.2532,
+     "content",
+     " away"
+    ],
+    [
+     1.2533,
+     "content",
+     "."
+    ],
+    [
+     1.2678,
+     "content",
+     " If"
+    ],
+    [
+     1.2678,
+     "content",
+     " the"
+    ],
+    [
+     1.2812,
+     "content",
+     " gap"
+    ],
+    [
+     1.2813,
+     "content",
+     " is"
+    ],
+    [
+     1.2945,
+     "content",
+     " under"
+    ],
+    [
+     1.3085,
+     "content",
+     " 3"
+    ],
+    [
+     1.3218,
+     "content",
+     "0"
+    ],
+    [
+     1.3218,
+     "content",
+     " seconds"
+    ],
+    [
+     1.3351,
+     "content",
+     ","
+    ],
+    [
+     1.3351,
+     "content",
+     " the"
+    ],
+    [
+     1.3483,
+     "content",
+     " storm"
+    ],
+    [
+     1.3484,
+     "content",
+     " is"
+    ],
+    [
+     1.3617,
+     "content",
+     " close"
+    ],
+    [
+     1.3617,
+     "content",
+     " enough"
+    ],
+    [
+     1.3749,
+     "content",
+     " to"
+    ],
+    [
+     1.3749,
+     "content",
+     " be"
+    ],
+    [
+     1.3883,
+     "content",
+     " dangerous"
+    ],
+    [
+     1.3883,
+     "content",
+     ","
+    ],
+    [
+     1.4016,
+     "content",
+     " so"
+    ],
+    [
+     1.4016,
+     "content",
+     " it"
+    ],
+    [
+     1.4149,
+     "content",
+     "'s"
+    ],
+    [
+     1.415,
+     "content",
+     " wise"
+    ],
+    [
+     1.4282,
+     "content",
+     " to"
+    ],
+    [
+     1.4283,
+     "content",
+     " seek"
+    ],
+    [
+     1.4415,
+     "content",
+     " shelter"
+    ],
+    [
+     1.4415,
+     "content",
+     "."
+    ]
+   ]
+  }
+ ]
+}

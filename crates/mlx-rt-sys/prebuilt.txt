@@ -3,7 +3,8 @@
 # `mlx` and `mlx-c` are the commits of vendor/mlx and vendor/mlx-c: they are part of the digest
 # that names the core's archives, and CI checks that they are the submodules'.
 #
-# Below them, one line for each archive of the core this source builds:
+# Below them, one line for each archive of the core this source builds: with the Core ML bridge
+# and without, each built for macOS 14.0 and for macOS 26.2, four in all:
 #
 #   <SHA-256>  <archive's name>  <address it is downloaded from>
 #
@@ -12,5 +13,3 @@
 # Lines of an earlier core, whose names this source no longer asks for, are not used: delete them.
 mlx e3bfb83227c593f289824ee011d1e13e1f44ceb7
 mlx-c a26f2d584a14ec619ae8db9a09be03becd47598a
-70f0b5149c5075e12d2b9b13493ae3d983a45a8320a036a9cb8aeaf87c6ece1b  mlx-rt-core-f858ae2f49e0-coreml-macos14.0-arm64.tar.gz  https://github.com/Keith-CY/mlx-rt/releases/download/core-f858ae2f49e0/mlx-rt-core-f858ae2f49e0-coreml-macos14.0-arm64.tar.gz
-2eb1b2a18b9d3839062c4cfb716ecb59fd322e9c4596ada843f5333c9af6a43a  mlx-rt-core-f858ae2f49e0-nocoreml-macos14.0-arm64.tar.gz  https://github.com/Keith-CY/mlx-rt/releases/download/core-f858ae2f49e0/mlx-rt-core-f858ae2f49e0-nocoreml-macos14.0-arm64.tar.gz

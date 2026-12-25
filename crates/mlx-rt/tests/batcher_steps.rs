@@ -2,6 +2,7 @@
 //! and MLX's cache sized by them ([`BatcherOptions::fit_mlx_cache`]). In a process of their own:
 //! MLX's peak is the process's, and another batcher's steps beside these would be counted in
 //! theirs.
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -452,9 +453,14 @@ fn a_prompt_ends_with_an_error_when_the_room_for_its_steps_is_taken_while_it_is_
     // steps of 32 tokens and 32 MiB, long enough to be met on its way
     let mut generation = handle.submit(Request::new(tokens_of(64_000), 4)).unwrap();
     assert_eq!(generation.next_within(Duration::from_millis(50)).unwrap(), Next::Pending);
-    // another part of the program takes all but 4 MiB and cannot give it back
+    // another part of the program takes all but 4 MiB beside the batcher's blocks, and cannot
+    // give it back. What the batcher counts for the step it is running is not left out: it gives
+    // that back to size its next step. It is taken from the blocks the stats say, not from the
+    // budget's count less the step's: the budget counts a step's need from the step's start, the
+    // stats once it has run, and read in between the two differ by a step's need, which was then
+    // left over (as when the second step, the first with a measured need, is running)
     let other = budget.account("other");
-    other.set(budget.limit() - budget.held() + handle.stats().step_reserved - (4 << 20));
+    other.set(budget.limit() - handle.stats().bytes - (4 << 20));
     let start = Instant::now();
     let error = loop {
         match generation.next_within(Duration::from_millis(100)) {
@@ -468,6 +474,66 @@ fn a_prompt_ends_with_an_error_when_the_room_for_its_steps_is_taken_while_it_is_
     drop(other);
     let got: Vec<u32> = handle.submit(Request::new(tokens_of(40), 4)).unwrap().map(|t| t.unwrap()).collect();
     assert_eq!(got.len(), 4);
+}
+
+/// [`Wide`] with its second step half a second long: the first whose need is measured, and so
+/// counted to the budget for as long as it runs before the stats have it.
+struct SlowSecond(AtomicUsize);
+
+impl BatchModel for SlowSecond {
+    fn layers(&self) -> Vec<LayerCache> {
+        vec![attention()]
+    }
+
+    fn fingerprint(&self) -> [u8; 16] {
+        [13; 16]
+    }
+
+    fn forward(&self, cx: &mut Cx<'_>, batch: &Batch, cache: &mut CacheView<'_>) -> Result<Array> {
+        if self.0.fetch_add(1, Ordering::SeqCst) == 1 {
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        Wide.forward(cx, batch, cache)
+    }
+}
+
+#[test]
+fn a_prompt_ends_with_an_error_when_the_room_is_taken_while_its_first_measured_step_runs() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let worker = Worker::spawn("batcher").unwrap();
+    let model = worker.own(|| Ok(SlowSecond(AtomicUsize::new(0)))).unwrap();
+    let budget = MemoryBudget::new(96 << 20);
+    let options = BatcherOptions {
+        block_size: 8,
+        blocks: 32,
+        step: ChunkSize::Fixed(32),
+        budget: Some(budget.clone()),
+        step_reserve: Some(0),
+        ..BatcherOptions::default()
+    };
+    let handle = Batcher::spawn(&worker, model, options).unwrap();
+    let mut generation = handle.submit(Request::new(tokens_of(64_000), 4)).unwrap();
+    // the first step has run, of which nothing was known, and the second is running with its
+    // need counted: the budget holds it, the stats do not
+    let start = Instant::now();
+    while handle.stats().steps == 0 || budget.held() < handle.stats().bytes + (16 << 20) {
+        assert!(start.elapsed() < Duration::from_secs(10), "{:?}", handle.stats());
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(handle.stats().step_reserved, 0, "{:?}", handle.stats());
+    let other = budget.account("other");
+    other.set(budget.limit() - handle.stats().bytes - (4 << 20));
+    let start = Instant::now();
+    let error = loop {
+        match generation.next_within(Duration::from_millis(100)) {
+            Ok(Next::Pending) => assert!(start.elapsed() < Duration::from_secs(20), "{:?}", handle.stats()),
+            Ok(other) => panic!("{other:?}"),
+            Err(error) => break error,
+        }
+    };
+    assert!(error.is_no_room(), "{error}");
+    // the step that was running when the room was taken, and none after it
+    assert_eq!(handle.stats().steps, 2, "{:?}", handle.stats());
 }
 
 /// A [`Shaped`] model on a worker of its own, in a batcher that reads prompts in whole pieces of
@@ -773,4 +839,107 @@ fn a_piece_not_read_for_want_of_room_refuses_the_next_request_before_it_is_read(
     let shorter: Vec<u32> = tokens_of(576).into_iter().map(|t| (t + 20) % VOCABULARY as u32).collect();
     assert_eq!(answer(ask(shorter)), 2);
     assert!(budget.held() <= budget.limit(), "{budget:?}");
+}
+
+/// [`Wide`], noting MLX's cache limit in every step: whether the step reads a prompt, and the
+/// limit while it is built.
+struct Limited {
+    limits: Arc<Mutex<Vec<(bool, usize)>>>,
+}
+
+impl BatchModel for Limited {
+    fn layers(&self) -> Vec<LayerCache> {
+        vec![attention()]
+    }
+
+    fn fingerprint(&self) -> [u8; 16] {
+        [15; 16]
+    }
+
+    fn forward(&self, cx: &mut Cx<'_>, batch: &Batch, cache: &mut CacheView<'_>) -> Result<Array> {
+        // the limit is read by setting it: to what it is, at the second call
+        let limit = mlx_rt::memory::set_cache_limit(0)?;
+        mlx_rt::memory::set_cache_limit(limit)?;
+        self.limits.lock().unwrap_or_else(|e| e.into_inner()).push((batch.has_prompt(), limit));
+        Wide.forward(cx, batch, cache)
+    }
+}
+
+/// The limits [`Limited`] noted with `options`, over a prompt of 100 tokens read in steps of 8
+/// and of 64 and 40 tokens decoded, with MLX's cache limit at `outside` before; and the limit
+/// after the request.
+fn limits_noted(outside: usize, options: BatcherOptions) -> (Vec<(bool, usize)>, usize) {
+    mlx_rt::memory::set_cache_limit(outside).unwrap();
+    let limits = Arc::new(Mutex::new(Vec::new()));
+    let worker = Worker::spawn("batcher").unwrap();
+    let noted = limits.clone();
+    let model = worker.own(move || Ok(Limited { limits: noted })).unwrap();
+    let options = BatcherOptions {
+        block_size: 8,
+        blocks: 32,
+        step: ChunkSize::Fixed(8),
+        alone: Some(ChunkSize::Fixed(64)),
+        hook: Some(Box::new(Unchanged)),
+        ..options
+    };
+    let handle = Batcher::spawn(&worker, model, options).unwrap();
+    let tokens: Vec<u32> = (0..100u32).map(|i| (i * 7 + 3) % VOCABULARY as u32).collect();
+    let got: Vec<u32> = handle.submit(Request::new(tokens, 40)).unwrap().map(|t| t.unwrap()).collect();
+    assert_eq!(got.len(), 40);
+    settled(&handle);
+    drop(handle);
+    drop(worker);
+    let after = mlx_rt::memory::set_cache_limit(outside).unwrap();
+    let limits = limits.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    (limits, after)
+}
+
+#[test]
+fn mlx_cache_is_bounded_while_a_prompt_is_read_and_put_back() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let outside = 1 << 30;
+    // without the option: the program's limit in every step
+    let (limits, after) = limits_noted(outside, BatcherOptions::default());
+    assert!(limits.iter().any(|&(prompt, _)| prompt) && limits.iter().any(|&(prompt, _)| !prompt), "{limits:?}");
+    assert!(limits.iter().all(|&(_, limit)| limit == outside), "{limits:?}");
+    assert_eq!(after, outside);
+    // with it: its bytes in the steps that read the prompt, the program's limit in the others
+    // and afterwards; and nothing kept during those steps with 0
+    for bound in [4 << 20, 0] {
+        let options = BatcherOptions { prompt_mlx_cache: Some(bound), ..BatcherOptions::default() };
+        let (limits, after) = limits_noted(outside, options);
+        let reading: Vec<usize> = limits.iter().filter(|&&(prompt, _)| prompt).map(|&(_, limit)| limit).collect();
+        let decoding: Vec<usize> = limits.iter().filter(|&&(prompt, _)| !prompt).map(|&(_, limit)| limit).collect();
+        assert!(reading.len() >= 3 && reading.iter().all(|&limit| limit == bound), "{bound}: {limits:?}");
+        assert!(decoding.len() >= 39 && decoding.iter().all(|&limit| limit == outside), "{bound}: {limits:?}");
+        assert_eq!(after, outside, "{bound}");
+    }
+    // a limit that is lower already stays
+    let options = BatcherOptions { prompt_mlx_cache: Some(8 << 20), ..BatcherOptions::default() };
+    let (limits, after) = limits_noted(1 << 20, options);
+    assert!(limits.iter().all(|&(_, limit)| limit == 1 << 20), "{limits:?}");
+    assert_eq!(after, 1 << 20);
+    mlx_rt::memory::set_cache_limit(outside).unwrap();
+}
+
+#[test]
+fn the_prompt_bound_and_the_cache_fitted_to_the_steps_take_the_lower() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let outside = 1 << 30;
+    // the cache fitted to the steps: a lone step of 64 tokens takes 64 MiB, so the second lone
+    // step would run under at least that; bounded at 4 MiB it runs under 4 MiB, and the decoding
+    // steps under what they were fitted to (16 MiB)
+    let options = BatcherOptions { fit_mlx_cache: true, prompt_mlx_cache: Some(4 << 20), ..BatcherOptions::default() };
+    let (limits, _) = limits_noted(outside, options);
+    let reading: Vec<usize> = limits.iter().filter(|&&(prompt, _)| prompt).map(|&(_, limit)| limit).collect();
+    assert!(reading.len() >= 3 && reading.iter().all(|&limit| limit == 4 << 20), "{limits:?}");
+    let last = limits.last().copied();
+    assert_eq!(last, Some((false, 16 << 20)), "{limits:?}");
+    // and a bound above what the steps were fitted to leaves the fitted limit
+    let options = BatcherOptions { fit_mlx_cache: true, prompt_mlx_cache: Some(1 << 29), ..BatcherOptions::default() };
+    let (limits, _) = limits_noted(outside, options);
+    let reading: Vec<usize> = limits.iter().filter(|&&(prompt, _)| prompt).map(|&(_, limit)| limit).collect();
+    assert!(reading.iter().all(|&limit| limit <= 1 << 29), "{limits:?}");
+    assert!(reading.last().is_some_and(|&limit| limit < 1 << 29), "{limits:?}");
+    mlx_rt::memory::set_cache_limit(outside).unwrap();
 }

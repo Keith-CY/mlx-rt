@@ -73,6 +73,6 @@ pub mod served;
 
 pub use audio::{AudioConfig, Encoder};
 pub use features::{Extractor, FeatureOptions, Features};
-pub use load::{from_checkpoint, load, open, Speech, MODEL_TYPES};
+pub use load::{estimate, estimate_speech, from_checkpoint, load, open, Speech, MODEL_TYPES};
 pub use model::{Config, Model};
 pub use served::Served;

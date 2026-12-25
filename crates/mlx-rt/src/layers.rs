@@ -40,29 +40,11 @@ impl Matrix {
         scheme: Quantization,
         what: &str,
     ) -> Result<Matrix> {
-        let wrong = |why: String| Error::new(format!("{what} is not packed as {scheme:?}: {why}"));
-        if weight.dtype() != Some(Dtype::Uint32) {
-            return Err(wrong(format!("its weight has elements of {:?}, not packed uint32", weight.dtype())));
-        }
-        let affine = matches!(scheme, Quantization::Affine { .. });
-        // only the affine scheme keeps its scales as floats; the float formats keep one byte each
-        let bytes = scales.dtype() == Some(Dtype::Uint8);
-        if affine == bytes {
-            return Err(wrong(format!("its scales have elements of {:?}", scales.dtype())));
-        }
-        if affine != biases.is_some() {
-            return Err(wrong(String::from(if affine { "it has no biases" } else { "it has biases" })));
-        }
-        // Both arrays say how many elements a row has. A config entry that is missing or wrong
-        // for this layer shows here, unless it is wrong by the same factor in both numbers.
-        let (packed, groups) = (last(&weight), last(&scales));
-        if packed * 32 != groups * scheme.group_size() as i64 * scheme.bits() as i64 {
-            return Err(wrong(format!(
-                "a weight of shape {:?} and scales of shape {:?} do not have rows of the same length under it; \
-                 does config.json give this layer's group size and bits?",
-                weight.shape(),
-                scales.shape()
-            )));
+        let shape = |array: &Array| array.shape().iter().map(|&n| n as i64).collect::<Vec<_>>();
+        let fault =
+            scheme.fault((weight.dtype(), &shape(&weight)), (scales.dtype(), &shape(&scales)), biases.is_some());
+        if let Some(why) = fault {
+            return Err(Error::new(format!("{what} is not packed as {scheme:?}: {why}")));
         }
         Ok(Matrix { weight, packing: Some(Packing { scales, biases, global_scale: None, scheme }) })
     }
@@ -135,14 +117,23 @@ impl Matrix {
         dequantize(&self.weight.take(ids, 0)?, &p.scales.take(ids, 0)?, biases.as_ref(), p.scheme)
     }
 
+    /// The matrix of the rows `rows` alone, packed as this one is.
+    fn outputs(&self, rows: &Array) -> Result<Matrix> {
+        let packing = match &self.packing {
+            Some(p) => Some(Packing {
+                scales: p.scales.take(rows, 0)?,
+                biases: p.biases.as_ref().map(|biases| biases.take(rows, 0)).transpose()?,
+                global_scale: p.global_scale.clone(),
+                scheme: p.scheme,
+            }),
+            None => None,
+        };
+        Ok(Matrix { weight: self.weight.take(rows, 0)?, packing })
+    }
+
     pub(crate) fn scheme(&self) -> Option<Quantization> {
         self.packing.as_ref().map(|p| p.scheme)
     }
-}
-
-/// The length of the last axis; 0 for an array without axes.
-fn last(array: &Array) -> i64 {
-    array.shape().last().map_or(0, |&n| n as i64)
 }
 
 impl Parameters for Matrix {
@@ -213,6 +204,18 @@ impl Linear {
             Some(bias) => product.add(bias),
             None => Ok(product),
         }
+    }
+
+    /// The layer of some of this layer's outputs: output `i` of the result is output `rows[i]`
+    /// of this one (`rows` is an array of indices of one axis). A packed matrix stays packed:
+    /// the rows are taken from its packed elements and from the scales and biases of their
+    /// groups, nothing is unpacked. The arrays of the result are not evaluated.
+    ///
+    /// For an output layer of which only some outputs are wanted, such as the scores of a few
+    /// tokens of a vocabulary.
+    pub fn outputs(&self, rows: &Array) -> Result<Linear> {
+        let bias = self.bias.as_ref().map(|bias| bias.take(rows, 0)).transpose()?;
+        Ok(Linear { matrix: self.matrix.outputs(rows)?, bias })
     }
 
     /// The arrays of a packed matrix as the checkpoint has them: the weight, the scales of its

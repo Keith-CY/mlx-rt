@@ -26,8 +26,8 @@ ids it makes and gives back the ids it reads.
   `$ref`; a keyword that restricts and is not read (`pattern`, `multipleOf`, the bounds of a `number`
   ...) is refused, not ignored, and `format` holds a string to nothing. What is read and its limits:
   [docs/structured-output.md](https://github.com/Keith-CY/mlx-rt/blob/main/docs/structured-output.md).
-- With the cargo feature `batcher` (the one part that depends on mlx-rt), `held`: the logits hook
-  that holds the requests of mlx-rt's batcher to their formats, checks the tokens proposed to them
+- With the cargo feature `batcher` (the one part that depends on MLX RT), `held`: the logits hook
+  that holds the requests of MLX RT's batcher to their formats, checks the tokens proposed to them
   and proposes the tokens the grammar leaves no choice of. A format can be held to one line, with
   `Squeeze` for the white space that is left.
 - Which of a conversation's oldest turns to leave out when it is longer than the context, cut by
@@ -35,7 +35,7 @@ ids it makes and gives back the ids it reads.
 - A tokenizer's control markers and text from outside made unable to write them, and the text of
   each token of a sequence (`markers`).
 
-Status: early.
+The crate is at 0.3: a new minor version may change the interface.
 
 ## Use
 

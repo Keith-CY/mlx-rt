@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/mlx-rt-sys", "crates/mlx-rt", "crates/mlx-rt-models", "crates/mlx-rt-chat", "examples/qwen35", "examples/gemma4", "examples/qwen4", "examples/qwen3_asr", "examples/size", "examples/serve", "examples/grammar"]
+members = ["crates/mlx-rt-sys", "crates/mlx-rt", "crates/mlx-rt-models", "crates/mlx-rt-chat", "crates/mlx-rt-server", "examples/qwen35", "examples/gemma4", "examples/qwen4", "examples/qwen3_asr", "examples/size", "examples/serve", "examples/grammar"]
 
 [workspace.package]
 version = "0.3.3"

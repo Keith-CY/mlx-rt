@@ -92,6 +92,28 @@ pub struct Table {
 }
 
 impl Table {
+    /// The parts the table under `path` is stored in, and the rows of each: equal parts
+    /// (`shards.{i}`), or in the layout of mlx-lm one part per hash head (`{head}`).
+    pub(crate) fn parts(
+        path: &str,
+        config: &Config,
+        hash: &NgramHash,
+        layout: Layout,
+    ) -> Result<(Vec<String>, Vec<u64>)> {
+        Ok(match layout {
+            Layout::Vlm => {
+                let divisor = config.ngram_vocab_divisor as u64;
+                let total = hash.rows().div_ceil(divisor) * divisor;
+                let parts = config.ngram_parts as u64;
+                if parts > total {
+                    return Err(Error::new("config.json: more parts than the n-gram table has rows"));
+                }
+                (0..parts).map(|i| (format!("{path}.shards.{i}"), total / parts + u64::from(i < total % parts))).unzip()
+            }
+            Layout::Lm => hash.sizes().iter().enumerate().map(|(head, &rows)| (format!("{path}.{head}"), rows)).unzip(),
+        })
+    }
+
     /// The `order`-th table of the model, stored under `path` in `stored`: in equal parts
     /// (`shards.{i}`), or in the layout of mlx-lm one part per hash head (`{head}`), whose rows
     /// are as many as the head's prime. `params` is the checkpoint, for how the table is packed.
@@ -106,18 +128,7 @@ impl Table {
     ) -> Result<Table> {
         let hash = NgramHash::new(config, order);
         let width = config.table_embed_dim / config.table_heads();
-        let (names, expected): (Vec<String>, Vec<u64>) = match layout {
-            Layout::Vlm => {
-                let divisor = config.ngram_vocab_divisor as u64;
-                let total = hash.rows().div_ceil(divisor) * divisor;
-                let parts = config.ngram_parts as u64;
-                if parts > total {
-                    return Err(Error::new("config.json: more parts than the n-gram table has rows"));
-                }
-                (0..parts).map(|i| (format!("{path}.shards.{i}"), total / parts + u64::from(i < total % parts))).unzip()
-            }
-            Layout::Lm => hash.sizes().iter().enumerate().map(|(head, &rows)| (format!("{path}.{head}"), rows)).unzip(),
-        };
+        let (names, expected) = Table::parts(path, config, &hash, layout)?;
         for (name, rows) in names.iter().zip(&expected) {
             match stored.describe(&format!("{name}.weight")) {
                 Some((_, shape)) if shape.first() == Some(&(*rows as usize)) => {}

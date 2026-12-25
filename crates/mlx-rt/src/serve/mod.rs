@@ -35,7 +35,9 @@ mod batcher;
 mod blocks;
 mod budget;
 mod cache;
+mod crc;
 mod disk;
+mod idle;
 mod media;
 mod name;
 mod paged;
@@ -53,10 +55,11 @@ pub use cache::{
     Attend, Batch, BatchSequence, CacheView, GroupRead, LayerCache, PagedCache, Placement, Selected, SelectedGroups,
     SelectedRead, Span,
 };
-pub use disk::{BlockCodec, DiskTier};
+pub use disk::{BlockCodec, DiskTier, WriteBudget};
+pub use idle::{Idle, IdleRun, IdleWork};
 pub use media::{MediaCache, MediaCacheStats};
 pub(crate) use name::siphash128;
-pub use name::{BlockName, NameKeys};
+pub use name::{content_hash, BlockName, NameKeys};
 pub use paged::{
     paged_attention, paged_attention_kv, supports as paged_supports, supports_packed as paged_supports_packed,
     supports_packed_bits as paged_supports_packed_bits, PagedKv, PagedOptions,

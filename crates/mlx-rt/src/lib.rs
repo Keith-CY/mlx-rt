@@ -155,7 +155,8 @@ pub use io::{
 };
 pub use layers::{Embedding, Linear};
 pub use layout::{
-    safetensors_dir_bytes, safetensors_dir_layout, safetensors_layout, LayoutError, LayoutFault, SafetensorsEntry,
+    safetensors_dir_bytes, safetensors_dir_layout, safetensors_headers, safetensors_layout, LayoutError, LayoutFault,
+    SafetensorsEntry, SafetensorsFile,
 };
 pub use mapped::{
     MappedBringing, MappedPool, MappedReadWith, MappedReading, MappedReads, MappedRows, MappedSlots, MappedUse,

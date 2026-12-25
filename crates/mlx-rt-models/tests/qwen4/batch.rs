@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use common::{Alone, Names};
 use mlx_rt::serve::{BatchHandle, BatchModel, Batcher, BatcherOptions, HookRow, LogitsHook, Request};
-use mlx_rt::{weights_fingerprint, Array, ChunkSize, Dtype, Result, Worker};
+use mlx_rt::{weights_fingerprint, Array, ChunkSize, Dtype, Parameters, Result, Worker};
 use mlx_rt_models::qwen4::served::Served;
 
 /// The scores of every row, by request and index.
@@ -264,4 +264,58 @@ fn snapshots_kept_inside_a_chunk_resume_prompts() {
     drop(handle);
     drop(worker);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The bytes of the arrays of `value`, by their shapes and types: not those of the buffers that
+/// hold them, which MLX can give larger than asked when it gives one freed before.
+fn array_bytes<P: Parameters + ?Sized>(value: &P) -> usize {
+    let bytes = |a: &&Array| a.dtype().map_or(0, Dtype::size) * a.shape().iter().product::<i32>() as usize;
+    value.arrays().iter().map(bytes).sum()
+}
+
+#[test]
+fn an_embedding_table_left_in_the_files_gives_the_same_scores() {
+    for dtype in [Dtype::Float32, Dtype::Bfloat16] {
+        let dir = common::write(&format!("embedding-files-{dtype:?}"), dtype, Names::Vlm { separate: true });
+        let worker = Worker::spawn("batch").unwrap();
+        let path = dir.clone();
+        worker
+            .run(move || {
+                let memory = common::load(&path)?;
+                let files = common::load_with(&path, |config| config.embedding_in_files = true)?;
+                let table = array_bytes(memory.input().in_memory().expect("the table in memory"));
+                assert!(files.input().in_memory().is_none() && table > 0);
+                // the files' model has every array but the table
+                assert_eq!(array_bytes(&memory) - array_bytes(&files), table);
+                // prompts in one piece and in pieces of 16, then greedy steps: the same tokens
+                // from the same scores, bit for bit
+                for (i, length) in [1usize, 5, 33, 100].into_iter().enumerate() {
+                    let prompt = common::prompt(length, i as u32);
+                    for piece in [length, 16] {
+                        let (tokens, scores) = Alone::greedy(&memory, &prompt, piece, 12)?;
+                        let (from_files, their_scores) = Alone::greedy(&files, &prompt, piece, 12)?;
+                        assert_eq!(tokens, from_files, "{dtype:?}: {length} tokens in pieces of {piece}");
+                        let same = scores
+                            .iter()
+                            .flatten()
+                            .map(|s| s.to_bits())
+                            .eq(their_scores.iter().flatten().map(|s| s.to_bits()));
+                        assert!(same, "{dtype:?}: {length} tokens in pieces of {piece}");
+                    }
+                }
+                // the table is not held, and the model is the same one to the cache
+                let weights = weights_fingerprint(&path)?;
+                let (memory, files) = (Served::new(memory, weights)?, Served::new(files, weights)?);
+                assert_eq!(memory.fingerprint(), files.fingerprint());
+                // its rows are read by the ids on the host, with or without an n-gram table
+                assert!(files.reads_token_ids());
+                // and it is held without the table: by its buffers, which can be larger than their
+                // arrays where MLX gives one freed before, as by tests that run beside this one
+                assert!(files.weight_bytes() < memory.weight_bytes());
+                Ok(())
+            })
+            .unwrap();
+        drop(worker);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

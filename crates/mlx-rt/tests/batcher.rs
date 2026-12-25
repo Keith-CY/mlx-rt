@@ -8,8 +8,9 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use mlx_rt::serve::{
-    Attend, Batch, BatchHandle, BatchModel, Batcher, BatcherOptions, BlockCodec, CacheView, DiskTier, Finish, Grant,
-    HookRow, LayerCache, Level, LogitsHook, MediaCache, MemoryBudget, Next, Pressure, PromptShare, Request, Sampling,
+    Attend, Batch, BatchHandle, BatchModel, Batcher, BatcherOptions, BlockCodec, BlockName, CacheView, DiskTier,
+    Finish, Grant, HookRow, LayerCache, Level, LogitsHook, MediaCache, MemoryBudget, NameKeys, Next, Pressure,
+    PromptShare, Request, Sampling, WriteBudget,
 };
 use mlx_rt::{concatenate, Array, ChunkSize, Cx, Dtype, Priority, Quantization, Result, Step, Worker};
 
@@ -181,6 +182,31 @@ fn eviction_and_preemption_with_a_budget_of_a_few_blocks() {
 }
 
 #[test]
+fn under_a_cache_limit_the_pools_grow_before_cached_blocks_are_taken() {
+    // pools of 16 blocks of 8 positions; a block is its keys and its values, 32 float32 each
+    let per_block = 2 * 8 * DIM as usize * 4;
+    for limited in [false, true] {
+        let (worker, handle) = start(BatcherOptions { cache_limit: limited.then_some(64 * per_block), ..small() });
+        // four prompts of 41 tokens, each of which leaves five full blocks: 20 blocks to keep
+        let prompts: Vec<Vec<u32>> = (1..=4).map(|seed| prompt(41, seed)).collect();
+        for tokens in &prompts {
+            let got: Vec<u32> = handle.submit(Request::new(tokens.clone(), 2)).unwrap().map(|t| t.unwrap()).collect();
+            assert_eq!(got, expected(tokens, 2, None), "limited: {limited}");
+        }
+        let stats = settled(&handle);
+        // with room under the limit the pools grew for them; without a limit the fourth prompt
+        // took the blocks of the first
+        assert_eq!(stats.blocks > 16, limited, "{stats:?}");
+        assert_eq!(stats.cached, if limited { 20 } else { 15 }, "{stats:?}");
+        let mut again = handle.submit(Request::new(prompts[0].clone(), 2)).unwrap();
+        assert_eq!(again.by_ref().map(|t| t.unwrap()).collect::<Vec<_>>(), expected(&prompts[0], 2, None));
+        assert_eq!(again.cached(), Some(if limited { 40 } else { 0 }), "limited: {limited}");
+        drop(handle);
+        drop(worker);
+    }
+}
+
+#[test]
 fn a_dropped_generation_lets_go_of_its_blocks() {
     let (_worker, handle) = start(small());
     let mut generation = handle.submit(Request::new(prompt(40, 1), 1000)).unwrap();
@@ -265,6 +291,14 @@ fn a_request_is_cancelled_from_another_thread_while_its_prompt_is_read() {
     // a second to read, and the thread that reads the tokens waits for the first one
     let mut generation = handle.submit(Request::new(prompt(1600, 1), 4)).unwrap();
     let canceller = generation.canceller();
+    // timed once the read is under way: the request's admission and first steps are the first
+    // computation of the process, and take what the system takes to make its kernels ready (up to
+    // seconds), which is not what this test is about
+    let start = Instant::now();
+    while handle.stats().steps < 3 {
+        assert!(start.elapsed() < Duration::from_secs(60), "the read does not start: {:?}", handle.stats());
+        std::thread::sleep(Duration::from_millis(1));
+    }
     let start = Instant::now();
     let other = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(60));
@@ -471,6 +505,119 @@ fn prompts_that_arrive_together_are_read_together() {
             PromptShare::ShortestFirst => assert!(steps.windows(2).all(|w| w[0] < w[1]), "{steps:?}"),
         }
     }
+}
+
+/// Holds `worker` until the returned closure is called, so that every request submitted
+/// meanwhile is there at the batcher's first step.
+fn hold(worker: &Worker) -> impl FnOnce() {
+    let gate = Arc::new(std::sync::Barrier::new(2));
+    let (held, release) = (gate.clone(), Arc::new(std::sync::Barrier::new(2)));
+    let released = release.clone();
+    let blocker = worker.spawn_task(Priority::Interactive, move |_| {
+        held.wait();
+        released.wait();
+        Ok(Step::Done(()))
+    });
+    gate.wait();
+    move || {
+        release.wait();
+        blocker.wait().unwrap();
+    }
+}
+
+#[test]
+fn requests_that_start_as_a_prompt_being_read_wait_for_it_and_read_their_own_ends() {
+    // four prompts with the same first 96 tokens (12 blocks) and 8 tokens of their own, and one
+    // that shares nothing, all there at the first step
+    let head = prompt(96, 1);
+    let mut prompts: Vec<Vec<u32>> = (0..4).map(|i| [&head[..], &prompt(8, 30 + i)[..]].concat()).collect();
+    prompts.push(prompt(40, 50));
+    for follow in [true, false] {
+        let worker = Worker::spawn("batcher").unwrap();
+        let model = worker.own(|| Ok(Summing { peaked: true })).unwrap();
+        let release = hold(&worker);
+        let options = BatcherOptions { step: ChunkSize::Fixed(16), follow, blocks: 128, ..small() };
+        let handle = Batcher::spawn(&worker, model, options).unwrap();
+        let mut generations: Vec<_> =
+            prompts.iter().map(|p| handle.submit(Request::new(p.clone(), 3)).unwrap()).collect();
+        release();
+        for (tokens, generation) in prompts.iter().zip(&mut generations) {
+            assert_eq!(generation.map(|t| t.unwrap()).collect::<Vec<_>>(), expected(tokens, 3, None));
+        }
+        let cached: Vec<usize> = generations.iter().map(|g| g.cached().unwrap()).collect();
+        let stats = settled(&handle);
+        match follow {
+            // the first reads the 96 tokens, the three others wait for it and read 8 each; the
+            // one that shares nothing waits for nobody
+            true => {
+                assert_eq!(cached, [0, 96, 96, 96, 0], "{stats:?}");
+                assert_eq!(stats.followed, 3, "{stats:?}");
+                assert!(stats.prompt_tokens <= 104 + 3 * 8 + 40, "{stats:?}");
+            }
+            // all five read beside each other, each all of its prompt
+            false => {
+                assert_eq!(cached, [0; 5], "{stats:?}");
+                assert_eq!(stats.followed, 0, "{stats:?}");
+                assert!(stats.prompt_tokens >= 4 * 100 + 40, "{stats:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_request_waits_for_a_snapshot_of_the_prompt_being_read_where_it_can_resume() {
+    // a model with state, a snapshot every 2 blocks: three prompts with the same first 100
+    // tokens. The last snapshot among the 12 blocks they share is at 96, where the others resume
+    let head = prompt(100, 2);
+    let prompts: Vec<Vec<u32>> = (0..3).map(|i| [&head[..], &prompt(9, 40 + i)[..]].concat()).collect();
+    // and with a prompt that shares 20 tokens with them: less than is worth waiting for
+    let short = [&head[..20], &prompt(30, 60)[..]].concat();
+    for exact in [false, true] {
+        let worker = Worker::spawn("batcher").unwrap();
+        let passes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let model = worker.own(move || Ok(Running { inside: false, prompt_passes: passes })).unwrap();
+        let release = hold(&worker);
+        let options = BatcherOptions {
+            step: ChunkSize::Fixed(16),
+            snapshot_every: Some(2),
+            exact_resume: exact,
+            blocks: 128,
+            ..small()
+        };
+        let handle = Batcher::spawn(&worker, model, options).unwrap();
+        let all: Vec<&Vec<u32>> = prompts.iter().chain([&short]).collect();
+        let mut generations: Vec<_> =
+            all.iter().map(|p| handle.submit(Request::new((*p).clone(), 3)).unwrap()).collect();
+        release();
+        for (tokens, generation) in all.iter().zip(&mut generations) {
+            assert_eq!(generation.map(|t| t.unwrap()).collect::<Vec<_>>(), expected(tokens, 3, None), "exact: {exact}");
+        }
+        let cached: Vec<usize> = generations.iter().map(|g| g.cached().unwrap()).collect();
+        let stats = settled(&handle);
+        assert_eq!(cached[..3], [0, 96, 96], "exact: {exact}: {stats:?}");
+        assert_eq!(stats.followed, 2, "exact: {exact}: {stats:?}");
+    }
+}
+
+#[test]
+fn requests_that_wait_for_a_prompt_whose_request_is_cancelled_are_answered() {
+    let head = prompt(160, 3);
+    let prompts: Vec<Vec<u32>> = (0..3).map(|i| [&head[..], &prompt(8, 70 + i)[..]].concat()).collect();
+    let worker = Worker::spawn("batcher").unwrap();
+    let model = worker.own(|| Ok(Slow)).unwrap();
+    let release = hold(&worker);
+    let options = BatcherOptions { step: ChunkSize::Fixed(8), blocks: 128, ..small() };
+    let handle = Batcher::spawn(&worker, model, options).unwrap();
+    let mut generations: Vec<_> = prompts.iter().map(|p| handle.submit(Request::new(p.clone(), 3)).unwrap()).collect();
+    release();
+    // the first, which the others wait for, is given up while it reads
+    std::thread::sleep(Duration::from_millis(20));
+    drop(generations.remove(0));
+    for (tokens, generation) in prompts[1..].iter().zip(&mut generations) {
+        assert_eq!(generation.map(|t| t.unwrap()).collect::<Vec<_>>(), expected(tokens, 3, None));
+    }
+    let stats = settled(&handle);
+    assert!(stats.followed >= 1, "{stats:?}");
 }
 
 /// [`Summing`] whose first step waits until the test lets it go: requests submitted meanwhile
@@ -904,7 +1051,11 @@ fn blocks_that_leave_memory_come_back_from_the_disk() {
         run_together(&handle, &[(tokens.clone(), 5)]);
         run_together(&handle, &[(prompt(100, 1), 20)]);
         run_together(&handle, &[(prompt(100, 2), 20)]);
+        // the files are written on the tier's thread, after the blocks were sent to it: counted
+        // once those writes are done. Nothing was left unwritten
+        disk.flush();
         assert!(disk.len() >= 8, "{} files", disk.len());
+        assert_eq!(handle.stats().unspilled, 0);
         let mut generation = handle.submit(Request::new(longer.clone(), 6)).unwrap();
         let got: Vec<u32> = generation.by_ref().map(|t| t.unwrap()).collect();
         assert_eq!(got, expected(&longer, 6, None));
@@ -923,6 +1074,50 @@ fn blocks_that_leave_memory_come_back_from_the_disk() {
     assert!(cached >= 64 && cached % 8 == 0, "{cached} cached");
     drop(handle);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Files in the tier's directory under the names another build of the library gave them: here
+/// those of a build that named blocks by the model's fingerprint alone, as releases up to 0.3.2
+/// did. This build names its blocks by the fingerprint with its own version and its commits of
+/// MLX hashed in, so it finds none of them: the prompt is read in full, nothing is read from the
+/// files, no request fails, and the blocks it writes itself come back in a later batcher.
+#[test]
+fn the_files_of_another_build_are_not_read() {
+    let dir = Scratch::new("other-build");
+    let tokens = prompt(70, 5);
+    {
+        let disk = DiskTier::open(&dir.0, 1 << 24).unwrap();
+        let keys = NameKeys { fingerprint: Summing { peaked: true }.fingerprint(), ..NameKeys::default() };
+        let mut parent = None;
+        for block in tokens.chunks_exact(8) {
+            let name = BlockName::new(parent, block, &keys);
+            // what would give other tokens if it were taken for the block's keys and values
+            let stale = Array::from_f32(&[1e6; 8 * DIM as usize], &[8, 1, DIM]).unwrap();
+            disk.save(&name, keys.fingerprint, &[stale.clone(), stale]).unwrap();
+            parent = Some(name);
+        }
+        assert_eq!(disk.len(), 8);
+    }
+    let stale = dir.sizes(".block.safetensors").len();
+    {
+        let disk = DiskTier::open(&dir.0, 1 << 24).unwrap();
+        let (_worker, handle) = start(BatcherOptions { disk: Some(disk.clone()), ..small() });
+        let mut generation = handle.submit(Request::new(tokens.clone(), 6)).unwrap();
+        let got: Vec<u32> = generation.by_ref().map(|t| t.unwrap()).collect();
+        assert_eq!(got, expected(&tokens, 6, None));
+        assert_eq!(generation.cached(), Some(0));
+        assert_eq!(disk.bytes_read(), 0);
+        assert_eq!(settled(&handle).restored_blocks, 0);
+    }
+    // the other build's files are still there, beside this build's
+    assert!(dir.sizes(".block.safetensors").len() >= stale + 8);
+    let disk = DiskTier::open(&dir.0, 1 << 24).unwrap();
+    let (_worker, handle) = start(BatcherOptions { disk: Some(disk.clone()), ..small() });
+    let mut generation = handle.submit(Request::new(tokens.clone(), 6)).unwrap();
+    let got: Vec<u32> = generation.by_ref().map(|t| t.unwrap()).collect();
+    assert_eq!(got, expected(&tokens, 6, None));
+    assert_eq!(generation.cached(), Some(64));
+    assert!(disk.bytes_read() > 0);
 }
 
 /// The blocks of [`blocks_that_leave_memory_come_back_from_the_disk`] packed in 4 bits (and the
@@ -945,7 +1140,10 @@ fn blocks_packed_in_4_bits_come_back_from_the_disk() {
             run_together(&handle, &[(tokens.clone(), 5)]);
             run_together(&handle, &[(prompt(100, 1), 20)]);
             run_together(&handle, &[(prompt(100, 2), 20)]);
+            // counted once the tier's thread has written what was sent to it
+            disk.flush();
             assert!(disk.len() >= 8, "{label}: {} files", disk.len());
+            assert_eq!(handle.stats().unspilled, 0, "{label}");
             let mut generation = handle.submit(Request::new(longer.clone(), 6)).unwrap();
             let got: Vec<u32> = generation.by_ref().map(|t| t.unwrap()).collect();
             assert_eq!(got, expected(&longer, 6, None), "{label}");
@@ -1106,6 +1304,74 @@ fn a_restore_reads_the_one_snapshot_it_resumes_from() {
     assert_eq!(stats.restored_blocks, 12, "{stats:?}");
 }
 
+/// The snapshots kept on the way through a prompt go to the files with the rest of what leaves
+/// memory: a later batcher resumes a prompt that shares part of it at the last one in that part.
+#[test]
+fn the_snapshots_on_the_way_through_a_prompt_go_to_the_files_with_the_rest() {
+    let dir = Scratch::new("on-the-way");
+    // a snapshot every 2 blocks: 5 on the way through the prompt's 12 full blocks, one at its end
+    let tokens = prompt(100, 1);
+    let options = || BatcherOptions { snapshot_every: Some(2), ..small() };
+    let shares = |tokens: &[u32], shared: usize, seed: u32| [&tokens[..shared], &prompt(9, seed)[..]].concat();
+    {
+        let disk = DiskTier::open(&dir.0, 1 << 24).unwrap();
+        let (_worker, handle) = start_running(BatcherOptions { disk: Some(disk), ..options() });
+        assert_eq!(ask(&handle, &tokens, 3), 0);
+        assert_eq!(settled(&handle).snapshots, 6);
+        // in memory, a prompt that shares its first 20 tokens resumes at the one at 16
+        assert_eq!(ask(&handle, &shares(&tokens, 20, 5), 3), 16);
+    }
+    // written as the batcher ended: the prompt's six (16 to 96) and the end of the prompt that
+    // resumed at 16 (24)
+    assert_eq!(dir.sizes(".snapshot.safetensors").len(), 7);
+    assert!(dir.sizes(".block.safetensors").len() >= 12);
+    let disk = DiskTier::open(&dir.0, 1 << 24).unwrap();
+    let (_worker, handle) = start_running(BatcherOptions { disk: Some(disk.clone()), ..options() });
+    // a later batcher: the whole prompt resumes at its end, a prompt that leaves it after 70
+    // tokens at 64, and one that leaves it before the first snapshot reads from its start
+    assert_eq!(ask(&handle, &[&tokens[..], &prompt(5, 6)[..]].concat(), 3), 96);
+    assert_eq!(ask(&handle, &shares(&tokens, 70, 7), 3), 64);
+    assert_eq!(ask(&handle, &shares(&tokens, 12, 8), 3), 0);
+}
+
+#[test]
+fn requests_that_arrive_together_read_the_files_of_the_prefix_they_share_once() {
+    // a prompt of 12 full blocks in the files, with a snapshot every 2 blocks
+    let tokens = prompt(100, 1);
+    let options = || BatcherOptions { snapshot_every: Some(2), blocks: 128, ..small() };
+    // four requests that go on from it, there at the first step of another batcher
+    let longer: Vec<Vec<u32>> = (0..4).map(|i| [&tokens[..], &prompt(5, 20 + i)[..]].concat()).collect();
+    for follow in [true, false] {
+        let dir = Scratch::new(if follow { "read-once" } else { "read-by-each" });
+        written_by_a_first_batcher(&dir, &tokens, options());
+        let (block, snapshot) = (dir.sizes(".block.safetensors")[0], dir.sizes(".snapshot.safetensors")[0]);
+        let disk = DiskTier::open(&dir.0, 1 << 24).unwrap();
+        let worker = Worker::spawn("batcher").unwrap();
+        let passes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let model = worker.own(move || Ok(Running { inside: false, prompt_passes: passes })).unwrap();
+        let release = hold(&worker);
+        let handle =
+            Batcher::spawn(&worker, model, BatcherOptions { disk: Some(disk.clone()), follow, ..options() }).unwrap();
+        let mut generations: Vec<_> =
+            longer.iter().map(|p| handle.submit(Request::new(p.clone(), 3)).unwrap()).collect();
+        release();
+        for (tokens, generation) in longer.iter().zip(&mut generations) {
+            assert_eq!(generation.map(|t| t.unwrap()).collect::<Vec<_>>(), expected(tokens, 3, None));
+            assert_eq!(generation.cached(), Some(96), "follow: {follow}");
+        }
+        let stats = settled(&handle);
+        match follow {
+            // the 12 blocks and the snapshot at the twelfth, once
+            true => {
+                assert_eq!(disk.bytes_read(), 12 * block + snapshot, "{stats:?}");
+                assert_eq!((stats.restored_blocks, stats.followed), (12, 3), "{stats:?}");
+            }
+            // every request reads them for itself
+            false => assert!(disk.bytes_read() > 12 * block + snapshot, "{} {stats:?}", disk.bytes_read()),
+        }
+    }
+}
+
 #[test]
 fn a_prefix_read_from_the_disk_is_resumed_by_a_request_that_waited_for_a_place() {
     let dir = Scratch::new("places");
@@ -1184,6 +1450,19 @@ impl Gate {
         *self.open.lock().unwrap() = true;
         self.opened.notify_all();
     }
+
+    fn close(&self) {
+        *self.open.lock().unwrap() = false;
+    }
+}
+
+/// Opens the gate when dropped.
+struct Opens(Arc<Gate>);
+
+impl Drop for Opens {
+    fn drop(&mut self) {
+        self.0.open();
+    }
 }
 
 struct Gated(Arc<Gate>);
@@ -1200,6 +1479,66 @@ impl BlockCodec for Gated {
     fn open(&self, bytes: Vec<u8>) -> Result<Vec<u8>> {
         Ok(bytes)
     }
+}
+
+/// Writes wait for the gate, as with [`Gated`]; the files read are counted, and apart those read
+/// while it was shut.
+struct GatedReads {
+    gate: Arc<Gate>,
+    reads: Mutex<(usize, usize)>,
+    read: Condvar,
+}
+
+impl BlockCodec for GatedReads {
+    fn seal(&self, bytes: Vec<u8>) -> Result<Vec<u8>> {
+        Gated(self.gate.clone()).seal(bytes)
+    }
+
+    fn open(&self, bytes: Vec<u8>) -> Result<Vec<u8>> {
+        let shut = !*self.gate.open.lock().unwrap();
+        let mut reads = self.reads.lock().unwrap();
+        reads.0 += 1;
+        reads.1 += shut as usize;
+        self.read.notify_all();
+        Ok(bytes)
+    }
+}
+
+#[test]
+fn a_restore_is_read_before_the_blocks_that_make_room_for_it_are_written() {
+    let dir = Scratch::new("read-first");
+    let gate = Arc::new(Gate::default());
+    gate.open();
+    let codec = Arc::new(GatedReads { gate: gate.clone(), reads: Mutex::new((0, 0)), read: Condvar::new() });
+    let disk = DiskTier::with_codec(&dir.0, 1 << 24, codec.clone()).unwrap();
+    // pools of 16 blocks; the prompts of 100 tokens push what came before them to the disk
+    let options = BatcherOptions { max_blocks: 16, disk: Some(disk.clone()), ..small() };
+    let (_worker, handle) = start(options);
+    let tokens = prompt(70, 5);
+    assert_eq!(ask(&handle, &tokens, 5), 0);
+    assert_eq!(ask(&handle, &prompt(100, 1), 20), 0);
+    assert_eq!(ask(&handle, &prompt(100, 2), 20), 0);
+    disk.flush();
+    let before = settled(&handle).spilled_blocks;
+    // from here on the writes wait: the blocks of the last prompt, which the restore takes once the
+    // free ones are used up, go to the disk after its read, which is not kept behind them
+    gate.close();
+    let opener = {
+        let codec = codec.clone();
+        std::thread::spawn(move || {
+            let reads = codec.reads.lock().unwrap();
+            let (reads, _) = codec.read.wait_timeout_while(reads, Duration::from_secs(10), |r| r.0 == 0).unwrap();
+            drop(reads);
+            codec.gate.open();
+        })
+    };
+    let longer = [&tokens[..], &prompt(20, 9)[..]].concat();
+    assert_eq!(ask(&handle, &longer, 6), 64);
+    opener.join().unwrap();
+    let stats = settled(&handle);
+    let (reads, shut) = *codec.reads.lock().unwrap();
+    assert!(stats.spilled_blocks > before, "{stats:?}");
+    assert!(reads >= 8 && shut > 0, "{reads} files read, {shut} of them while the writes waited");
 }
 
 #[test]
@@ -1252,6 +1591,155 @@ fn nothing_waits_for_the_disk_when_the_spill_limit_is_reached() {
     assert!(stats.unspilled > 0 && stats.spilled_blocks == 0 && stats.spilling_bytes == 0, "{stats:?}");
     assert!(disk.is_empty());
     assert_eq!(ask(&handle, &prompt(40, 0), 3), 0);
+}
+
+#[test]
+fn blocks_given_back_beyond_the_spill_limit_wait_in_memory_for_the_writes_on_their_way() {
+    let dir = Scratch::new("spill-wait");
+    let gate = Arc::new(Gate::default());
+    let disk = DiskTier::with_codec(&dir.0, 1 << 24, Arc::new(Gated(gate.clone()))).unwrap();
+    // nothing kept in memory for later requests, and room for 4 blocks on their way to the files
+    let options =
+        BatcherOptions { cache_limit: Some(0), spill_limit: 4 * BLOCK_BYTES, disk: Some(disk.clone()), ..small() };
+    let (_worker, handle) = start(options);
+    // dropped before the batcher, also when an assertion fails: its end waits for the writes
+    let _opens = Opens(gate.clone());
+    // a prompt of 12 full blocks: as it ends, the 4 at its head go to the files, where they wait
+    // for the gate, the next 4 stay in memory rather than being dropped, and the last 4, beyond
+    // what may wait besides what is on its way, are dropped
+    let tokens = prompt(100, 1);
+    assert_eq!(ask(&handle, &tokens, 3), 0);
+    let stats = settled(&handle);
+    assert_eq!((stats.spilled_blocks, stats.unspilled, stats.cached), (4, 4, 4), "{stats:?}");
+    assert!(disk.is_empty());
+    // as the writes are done the batcher, idle, is woken and sends the rest
+    gate.open();
+    let start = Instant::now();
+    while handle.stats().cached > 0 || handle.stats().spilling_bytes > 0 {
+        assert!(start.elapsed() < Duration::from_secs(10), "still in memory: {:?}", handle.stats());
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    disk.flush();
+    let stats = settled(&handle);
+    assert_eq!((stats.spilled_blocks, stats.unspilled), (8, 4), "{stats:?}");
+    assert_eq!(disk.len(), 8);
+    // the prompt's head comes back from the files
+    assert_eq!(ask(&handle, &[&tokens[..], &prompt(5, 2)[..]].concat(), 3), 64);
+    assert_eq!(settled(&handle).restored_blocks, 8);
+}
+
+#[test]
+fn blocks_waiting_in_memory_for_the_disk_tier_are_taken_when_no_block_is_free() {
+    let dir = Scratch::new("spill-wait-taken");
+    let gate = Arc::new(Gate::default());
+    let disk = DiskTier::with_codec(&dir.0, 1 << 24, Arc::new(Gated(gate.clone()))).unwrap();
+    // pools of 16 blocks that cannot grow, nothing kept for later requests, and room for 4 blocks
+    // on their way to the files
+    let options = BatcherOptions {
+        max_blocks: 16,
+        cache_limit: Some(0),
+        spill_limit: 4 * BLOCK_BYTES,
+        disk: Some(disk.clone()),
+        ..small()
+    };
+    let (_worker, handle) = start(options);
+    let _opens = Opens(gate.clone());
+    // 4 blocks of the first prompt on their way to the files, 4 waiting in memory for them
+    let tokens = prompt(100, 1);
+    assert_eq!(ask(&handle, &tokens, 3), 0);
+    assert_eq!(settled(&handle).cached, 4);
+    // a prompt of 14 blocks finds 12 free and takes 2 of those waiting, as it would take cached
+    // blocks without the tier, rather than waiting for them: dropped, and the pools as they were
+    let before = settled(&handle).unspilled;
+    assert_eq!(ask(&handle, &prompt(105, 2), 3), 0);
+    let stats = settled(&handle);
+    assert_eq!(stats.blocks, 16, "{stats:?}");
+    assert!(stats.unspilled >= before + 2, "{stats:?}");
+    gate.open();
+    let start = Instant::now();
+    while handle.stats().cached > 0 || handle.stats().spilling_bytes > 0 {
+        assert!(start.elapsed() < Duration::from_secs(10), "still in memory: {:?}", handle.stats());
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    // the first prompt's head, written first, comes back from the files
+    disk.flush();
+    assert!(ask(&handle, &[&tokens[..], &prompt(5, 3)[..]].concat(), 3) >= 32);
+}
+
+#[test]
+fn under_a_write_budget_what_the_tier_would_not_write_is_dropped() {
+    let dir = Scratch::new("write-budget");
+    let disk = DiskTier::open(&dir.0, 1 << 24).unwrap();
+    let options = || BatcherOptions { cache_limit: Some(4 * BLOCK_BYTES), disk: Some(disk.clone()), ..small() };
+    let lent_back = |handle: &BatchHandle| {
+        disk.flush();
+        let start = Instant::now();
+        while handle.stats().spilling_bytes > 0 {
+            assert!(start.elapsed() < Duration::from_secs(10), "still lent: {:?}", handle.stats());
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        settled(handle)
+    };
+    // without a budget, what five prompts of 5 blocks leave is all written, and counted
+    {
+        let (_worker, handle) = start(options());
+        for i in 0..5 {
+            assert_eq!(ask(&handle, &prompt(40, i), 3), 0);
+        }
+        let stats = lent_back(&handle);
+        assert!(stats.spilled_blocks >= 16 && stats.unspilled == 0, "{stats:?}");
+    }
+    let (files, written) = (disk.len() as u64, disk.bytes_written());
+    assert!(files >= 16 && written == disk.bytes(), "{files} files, {written} bytes written, {} there", disk.bytes());
+    assert_eq!(disk.over_budget(), (0, 0));
+    // with room for six more blocks in a period that does not end here: other prompts leave
+    // memory as before, six of their blocks are written and the rest dropped, counted by the
+    // batcher, which gathers no more than the budget's bytes, however late the tier writes
+    let block = written / files;
+    let budget = 6 * block + block / 2;
+    disk.set_write_budget(Some(WriteBudget { bytes: budget, period: Duration::from_secs(3600) }));
+    let (_worker, handle) = start(options());
+    for i in 10..15 {
+        assert_eq!(ask(&handle, &prompt(40, i), 3), 0);
+    }
+    let stats = lent_back(&handle);
+    assert_eq!(disk.bytes_written(), written + 6 * block, "{stats:?}");
+    assert_eq!(disk.len() as u64, files + 6);
+    assert!(stats.unspilled >= 10 && stats.spilled_blocks * BLOCK_BYTES as u64 <= budget, "{stats:?}");
+    assert_eq!(disk.write_failures(), 0);
+    // what was written before the budget is read back; what was dropped is read as a prompt
+    assert_eq!(ask(&handle, &prompt(40, 0), 3), 32);
+    let dropped = (10..15).filter(|&i| ask(&handle, &prompt(40, i), 3) == 0).count();
+    assert!(dropped >= 1, "{dropped} of 5 prompts read anew");
+}
+
+#[test]
+fn what_is_on_its_way_to_the_files_takes_from_the_write_budget() {
+    let dir = Scratch::new("write-budget-on-the-way");
+    let gate = Arc::new(Gate::default());
+    let disk = DiskTier::with_codec(&dir.0, 1 << 24, Arc::new(Gated(gate.clone()))).unwrap();
+    // room for six blocks and a half by their bytes in memory, the files a header more
+    let budget = (6 * BLOCK_BYTES + BLOCK_BYTES / 2) as u64;
+    disk.set_write_budget(Some(WriteBudget { bytes: budget, period: Duration::from_secs(3600) }));
+    let options = BatcherOptions { cache_limit: Some(4 * BLOCK_BYTES), disk: Some(disk.clone()), ..small() };
+    let (_worker, handle) = start(options);
+    let _opens = Opens(gate.clone());
+    // five prompts of 5 blocks leave memory while nothing is written: what the batcher sends
+    // takes from the budget's room as it goes, not once it is written
+    for i in 0..5 {
+        assert_eq!(ask(&handle, &prompt(40, i), 3), 0);
+    }
+    let stats = settled(&handle);
+    assert!(stats.spilled_blocks * BLOCK_BYTES as u64 <= budget && stats.unspilled >= 10, "{stats:?}");
+    assert_eq!(disk.bytes_written(), 0);
+    // once the tier writes, as many files as the budget holds are written, and the rest of what
+    // was sent is counted as over it
+    gate.open();
+    disk.flush();
+    let stats = settled(&handle);
+    let (files, bytes) = (disk.len() as u64, disk.bytes());
+    assert!(files > 0 && bytes <= budget && bytes + bytes / files > budget, "{files} files, {bytes} bytes");
+    assert_eq!(files + disk.over_budget().0, stats.spilled_blocks + stats.spilled_snapshots, "{stats:?}");
 }
 
 /// A batcher with a hook that records at which step each request first sampled.
@@ -1565,19 +2053,193 @@ fn with_exact_resume_a_prompt_is_read_in_the_same_pieces_from_any_of_its_points(
         let longer = [&first[..], &prompt(14, 6)[..]].concat();
         assert_eq!(ask(&longer, vec![16]), if exact { 16 } else { 32 }, "exact: {exact}");
         assert_eq!(read(), if exact { 2 } else { 1 }, "exact: {exact}");
-        // one that names 32 resumes there
+        // one that names 32 as well resumes there: with `exact_resume` it names 16 too, since
+        // the blocks before 32 were read in a piece that ends at 16
         let other = [&first[..], &prompt(14, 7)[..]].concat();
-        assert_eq!(ask(&other, vec![32]), 32, "exact: {exact}");
+        assert_eq!(ask(&other, vec![16, 32]), 32, "exact: {exact}");
         assert_eq!(read(), if exact { 2 } else { 1 }, "exact: {exact}");
         // and the same prompt again resumes at its last full block
-        assert_eq!(ask(&other, Vec::new()), 48, "exact: {exact}");
+        assert_eq!(ask(&other, vec![16, 32]), 48, "exact: {exact}");
         assert_eq!(read(), 1, "exact: {exact}");
         // the next turn: the prompt, the three tokens of its answer and more, naming where the
         // prompt before it ended. The answer's blocks and state are found again, or only what was
         // read as a prompt
         let answer = expected(&other, 3, None);
         let next = [&other[..], &answer[..], &prompt(10, 8)[..]].concat();
-        assert_eq!(ask(&next, vec![48]), if exact { 48 } else { 56 }, "exact: {exact}");
+        assert_eq!(ask(&next, vec![16, 32, 48]), if exact { 48 } else { 56 }, "exact: {exact}");
+        drop(handle);
+        drop(worker);
+    }
+}
+
+/// A model whose answer tells the pieces its prompt was read in: beside its token, every
+/// position keeps how many positions of its sequence the pass that read it had, and the next
+/// token is the sum of both over the sequence, plus the sum of the tokens as the state has it,
+/// modulo the vocabulary. So a request gives the tokens it gives when read from its start only
+/// if every block it finds was read in the pieces it would have read it in, and the state it
+/// resumes from is the one after those blocks. Counts its passes over prompts.
+struct Pieces {
+    prompt_passes: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl BatchModel for Pieces {
+    fn layers(&self) -> Vec<LayerCache> {
+        let mut layers = Summing { peaked: true }.layers();
+        layers.push(LayerCache::State { shapes: vec![vec![1]], dtype: Dtype::Float32 });
+        layers
+    }
+
+    fn fingerprint(&self) -> [u8; 16] {
+        [11; 16]
+    }
+
+    fn forward(&self, _cx: &mut Cx<'_>, batch: &Batch, cache: &mut CacheView<'_>) -> Result<Array> {
+        if batch.has_prompt() {
+            self.prompt_passes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        let count = batch.len() as i32;
+        let ids = batch.tokens()?.astype(Dtype::Float32)?;
+        // the token in the first feature, the length of the position's piece in the second
+        let rows: Vec<f32> =
+            batch.spans().iter().flat_map(|span| std::iter::repeat_n(span.len as f32, span.len)).collect();
+        let unit = |at: i32| -> Result<Array> {
+            let mask: Vec<f32> = (0..DIM).map(|i| if i == at { 1.0 } else { 0.0 }).collect();
+            Array::from_f32(&mask, &[1, 1, DIM])
+        };
+        let values = ids.reshape(&[count, 1, 1])?.mul(&unit(0)?)?;
+        let values = values.add(&Array::from_f32(&rows, &[count, 1, 1])?.mul(&unit(1)?)?)?;
+        let queries = Array::zeros(&[count, 1, DIM], Dtype::Float32)?;
+        let mean = cache.attend(0, &queries, &values, &values, &Attend::new(1.0))?;
+        let positions = batch.positions()?.astype(Dtype::Float32)?.add_scalar(1.0)?;
+        let both = mean.reshape(&[count, DIM])?.range(1, 0..2)?.sum(Some(1), false)?;
+        let read = both.mul(&positions)?.round(0)?.take(batch.sample_rows()?, 0)?;
+        // the state: the sum of the sequence's tokens so far
+        let [state]: [Array; 1] = cache.state(1)?.try_into().unwrap();
+        let (mut sums, mut samples) = (Vec::new(), Vec::new());
+        for (i, span) in batch.spans().iter().enumerate() {
+            let row = state.range(0, i as i32..i as i32 + 1)?;
+            let start = span.start as i32;
+            sums.push(row.add(&ids.range(0, start..start + span.len as i32)?.sum(None, false)?.reshape(&[1, 1])?)?);
+            if span.sample {
+                samples.push(i as i32);
+            }
+        }
+        let sums = concatenate(&sums.iter().collect::<Vec<_>>(), 0)?;
+        cache.set_state(1, vec![sums.clone()])?;
+        let kept = sums.take(&Array::from_i32(&samples, &[samples.len() as i32])?, 0)?.reshape(&[-1])?;
+        let next = read.add(&kept)?.reshape(&[-1, 1])?;
+        let next = next.sub(&next.div(&Array::scalar(VOCABULARY as f32)?)?.floor()?.mul_scalar(VOCABULARY as f32)?)?;
+        let ids = Array::arange(0.0, VOCABULARY as f64, 1.0, Dtype::Float32)?.reshape(&[1, VOCABULARY])?;
+        ids.eq(&next)?.astype(Dtype::Float32)?.mul_scalar(30.0)
+    }
+}
+
+/// A batcher on [`Pieces`], with the count of its passes over prompts.
+fn start_pieces(options: BatcherOptions) -> (Worker, BatchHandle, Arc<std::sync::atomic::AtomicUsize>) {
+    let worker = Worker::spawn("batcher").unwrap();
+    let passes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = passes.clone();
+    let model = worker.own(move || Ok(Pieces { prompt_passes: counted })).unwrap();
+    let handle = Batcher::spawn(&worker, model, options).unwrap();
+    (worker, handle, passes)
+}
+
+/// The tokens a request gets and how many of its prompt's tokens were found in the cache.
+fn answer(handle: &BatchHandle, tokens: &[u32], snapshots: &[u32]) -> (Vec<u32>, usize) {
+    let request = Request { snapshots: snapshots.to_vec(), ..Request::new(tokens.to_vec(), 3) };
+    let mut generation = handle.submit(request).unwrap();
+    let got: Vec<u32> = generation.by_ref().map(|t| t.unwrap()).collect();
+    (got, generation.cached().unwrap())
+}
+
+#[test]
+fn with_exact_resume_blocks_read_in_other_pieces_are_not_found() {
+    // blocks of 8, steps of 64, snapshots where a request asks and at a prompt's last full block
+    let options = || BatcherOptions {
+        step: ChunkSize::Fixed(64),
+        blocks: 64,
+        snapshot_every: None,
+        exact_resume: true,
+        ..small()
+    };
+    let first = prompt(40, 1);
+    let longer = [&first[..], &prompt(32, 6)[..]].concat();
+    let other = [&longer[..56], &prompt(20, 9)[..]].concat();
+    // read from its start by a batcher that has seen nothing: pieces of 48, of 24 to the last
+    // full block, and the rest
+    let (worker, handle, _) = start_pieces(options());
+    let (alone, cached) = answer(&handle, &other, &[48]);
+    assert_eq!(cached, 0);
+    drop(handle);
+    drop(worker);
+
+    let (worker, handle, _) = start_pieces(options());
+    // 40 tokens: a piece of 32, to the last full block, whose four blocks stay in the cache
+    assert_eq!(answer(&handle, &first, &[]).1, 0);
+    // 72 tokens that start with those and name 48: 32 is not a point of this prompt, so it is
+    // read from its start in a piece of 48, which computes the first four blocks again, in
+    // another piece than the cached ones were read in, and leaves a snapshot at 48
+    assert_eq!(answer(&handle, &longer, &[48]).1, 0);
+    // a prompt that shares 56 tokens with it and names 48 resumes there, after the blocks of
+    // the piece of 48 and not after those of the piece of 32, and gives what it gives alone
+    let (resumed, cached) = answer(&handle, &other, &[48]);
+    assert_eq!(cached, 48);
+    assert_eq!(resumed, alone);
+    // the first prompt again still finds its own blocks
+    assert_eq!(answer(&handle, &first, &[]).1, 32);
+    drop(handle);
+    drop(worker);
+}
+
+#[test]
+fn points_closer_than_the_spacing_are_passed_over_by_every_request_alike() {
+    // blocks of 8, steps of 64, regular snapshots every 64 positions; points less than 3 blocks
+    // after the end of the piece before them are passed over
+    let options = |spacing: i32| BatcherOptions {
+        step: ChunkSize::Fixed(64),
+        blocks: 64,
+        snapshot_every: Some(8),
+        exact_resume: true,
+        point_spacing: spacing,
+        ..small()
+    };
+    let first = prompt(110, 2);
+    let next = [&first[..], &prompt(30, 5)[..]].concat();
+    for spacing in [0, 3] {
+        // the answers of a batcher that has seen nothing
+        let alone: Vec<Vec<u32>> = [(&first, vec![40u32, 48, 104]), (&next, vec![40, 48, 104, 109, 110])]
+            .into_iter()
+            .map(|(tokens, points)| {
+                let (worker, handle, _) = start_pieces(options(spacing));
+                let (got, cached) = answer(&handle, tokens, &points);
+                assert_eq!(cached, 0);
+                drop(handle);
+                drop(worker);
+                got
+            })
+            .collect();
+        let (worker, handle, passes) = start_pieces(options(spacing));
+        let read = || passes.swap(0, std::sync::atomic::Ordering::SeqCst);
+        // 110 tokens with points at 40, 48 and 104, the regular one at 64 and the last full
+        // block at 104: pieces to each of them and the rest, or 48 passed over (8 after 40)
+        let (got, _) = answer(&handle, &first, &[40, 48, 104]);
+        assert_eq!(got, alone[0], "spacing {spacing}");
+        assert_eq!(read(), if spacing == 0 { 5 } else { 4 }, "spacing {spacing}");
+        // the same again resumes at its last full block
+        let (got, cached) = answer(&handle, &first, &[40, 48, 104]);
+        assert_eq!((got, cached), (alone[0].clone(), 104), "spacing {spacing}");
+        assert_eq!(read(), 1, "spacing {spacing}");
+        // the next turn names where the first ended, and resumes at 104: the piece that ends
+        // there is the first request's. It reads on to the regular point at 128, to its own
+        // last full block at 136, which is passed over 8 after 128, and to its end
+        let (got, cached) = answer(&handle, &next, &[40, 48, 104, 109, 110]);
+        assert_eq!((got, cached), (alone[1].clone(), 104), "spacing {spacing}");
+        assert_eq!(read(), if spacing == 0 { 3 } else { 2 }, "spacing {spacing}");
+        // a request that shares 60 tokens and names the same points resumes at 48, or at 40
+        // where 48 is passed over
+        let other = [&first[..60], &prompt(12, 8)[..]].concat();
+        let (_, cached) = answer(&handle, &other, &[40, 48]);
+        assert_eq!(cached, if spacing == 0 { 48 } else { 40 }, "spacing {spacing}");
         drop(handle);
         drop(worker);
     }
@@ -1913,6 +2575,41 @@ fn a_conversation_under_a_full_prefix_cache_keeps_resuming_at_its_newest_turn() 
 }
 
 #[test]
+fn under_a_full_prefix_cache_the_snapshots_on_the_way_go_before_the_ends_of_other_prompts() {
+    // prompts of 49 tokens with a snapshot every 2 blocks: 6 blocks, two snapshots on the way (16
+    // and 32) and one at the end (48), 18 blocks' bytes each, 10 with the one at the end alone.
+    // The limit holds the three prompts with the snapshots at their ends, not with the others
+    let limit = 31 * BLOCK_BYTES;
+    for exact in [true, false] {
+        // and the pools have a free block for every block read: nothing is taken for one
+        let options = BatcherOptions {
+            cache_limit: Some(limit),
+            snapshot_every: Some(2),
+            exact_resume: exact,
+            blocks: 64,
+            ..small()
+        };
+        let (worker, handle) = tally(options);
+        let prompts: Vec<Vec<u32>> = (1..=3).map(|seed| prompt(49, seed)).collect();
+        assert_eq!(resumed_at(&handle, &prompts[0], Vec::new()), 0);
+        // while there is room the ones on the way are kept
+        assert_eq!(handle.stats().snapshots, 3, "exact: {exact}");
+        for (at, tokens) in prompts.iter().enumerate().skip(1) {
+            assert_eq!(resumed_at(&handle, tokens, Vec::new()), 0, "exact: {exact}, prompt {at}");
+            assert!(kept(&handle) <= limit, "exact: {exact}, prompt {at}: {:?}", handle.stats());
+        }
+        // every prompt still resumes at its end, the least recently used one too
+        for (at, tokens) in prompts.iter().enumerate() {
+            let longer = [&tokens[..], &prompt(4, 20 + at as u32)[..]].concat();
+            assert_eq!(resumed_at(&handle, &longer, Vec::new()), 48, "exact: {exact}, prompt {at}");
+            assert!(kept(&handle) <= limit, "exact: {exact}, prompt {at}: {:?}", handle.stats());
+        }
+        drop(handle);
+        drop(worker);
+    }
+}
+
+#[test]
 fn a_snapshot_other_prompts_branch_off_at_is_not_given_up_for_a_later_one() {
     // a head of 16 tokens that every prompt starts with, a snapshot at its end; a conversation
     // that grows by 16 tokens a turn, and between its turns other prompts of 33 tokens that
@@ -1946,15 +2643,16 @@ fn a_snapshot_other_prompts_branch_off_at_is_not_given_up_for_a_later_one() {
 #[test]
 fn a_prompt_larger_than_the_prefix_cache_is_shortened_to_the_last_snapshot_that_fits() {
     // 12 blocks with a snapshot every 4, each as large as 4 blocks: 24 blocks' bytes, under a
-    // limit of 14. The two earlier snapshots are not enough to keep the last block, so the prompt
-    // is shortened from its end as far as the eighth block, where the snapshot at the fourth is
-    // enough: 8 blocks and the snapshot at the eighth stay
+    // limit of 14. The two earlier snapshots, on the way through the prompt, are not enough to
+    // keep the last block, so the prompt is shortened from its end, and they stay until the one
+    // at the fourth block is enough: 10 blocks and the snapshot at the eighth stay, where the
+    // prompt is resumed
     let limit = 14 * BLOCK_BYTES;
     let (worker, handle) = tally(BatcherOptions { cache_limit: Some(limit), snapshot_every: Some(4), ..small() });
     let tokens = prompt(97, 5);
     assert_eq!(resumed_at(&handle, &tokens, Vec::new()), 0);
     let stats = handle.stats();
-    assert_eq!((stats.cached, stats.snapshots), (8, 1), "{stats:?}");
+    assert_eq!((stats.cached, stats.snapshots), (10, 1), "{stats:?}");
     assert_eq!(resumed_at(&handle, &tokens, Vec::new()), 64);
     // a prompt that leaves it before the eighth block finds no snapshot to resume from
     let other = [&tokens[..40], &prompt(9, 6)[..]].concat();

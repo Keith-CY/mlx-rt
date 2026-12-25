@@ -4,9 +4,11 @@
 //! ```text
 //! qwen4 --model <directory> [--ids <JSON list of token ids>] [--tokens 2048] [--chunk 2048]
 //!       [--steps 64] [--rows 1] [--same] [--mtp] [--draft <directory> [--guesses 7] [--draft-bits 8]]
-//!       [--profile [--detail] | --prefix | --shared] [--restore] [--sorted-from 8] [--stacked-upto 8] [--step-kernels-upto 8]
+//!       [--profile [--detail] | --prefix | --prefix-prompt <passes> [--detail] | --shared] [--restore]
+//!       [--sorted-from 8] [--stacked-upto 8] [--no-tiles] [--tiles-from 2] [--step-kernels-upto 8] [--no-step-mixed]
 //!       [--step-fused-upto 8] [--sent-every 1]
 //!       [--table-cache-rows 2097152] [--table-records <file>] [--write-table-records <file>]
+//!       [--embedding-in-files]
 //!       [--read-ahead] [--experts-dir <directory> [--experts-gb <GB> | --experts-memory-gb <GB> | --experts-no-limit] [--experts-slots | --experts-slots-copied]
 //!       [--experts-slots-from <tokens>] [--experts-count] [--experts-read-none | --experts-read-ahead] [--experts-read-taken]
 //!       [--experts-read-threads <n> [--experts-read-unmerged]] [--experts-read-with read|advise|willneed]
@@ -32,6 +34,12 @@
 //! steps that stopped at each part; `--steps` should be several times the number of parts,
 //! about 290).
 //!
+//! `--prefix-prompt n` times a chunk of the prompt that way and ends: the prompt is read `n`
+//! times, each on a sequence of its own, and the last of its chunks is built whole and evaluated
+//! up to one of its parts, the passes taking the parts in turn (about 245 parts, about 935 with
+//! `--detail`). `--tokens` and `--chunk` say which chunk that is: `--tokens 1024 --chunk 512`
+//! for one of 512 tokens after 512.
+//!
 //! `--rows n` has every decode step read `n` tokens as a step with proposed tokens does: the
 //! token picked and `n - 1` after it, sampled at every one, the state kept after each. The
 //! tokens are those the model picks itself one at a time, found by a first pass that is not
@@ -42,8 +50,13 @@
 //! compute the state as it was halfway through it, as a step whose later proposed tokens did not
 //! hold does. `--sorted-from n` sets from how many tokens the
 //! experts' pairs are computed in the order of their experts. `--stacked-upto n` sets up to how many tokens
-//! the experts in memory are computed by two kernels a layer (0: never). `--step-kernels-upto n` sets up to how many
+//! the experts in memory are computed by two kernels a layer (0: never). `--no-tiles` leaves the experts of a
+//! piece of a prompt to MLX's kernel for sorted pairs (`Config::experts_tiles`), and `--tiles-from n` sets from how
+//! many pairs an expert the model's kernels compute them (`Config::experts_tiles_from`; 4 for MLX's values).
+//! `--step-kernels-upto n` sets up to how many
 //! tokens the hyper-connections and the shared expert compute their products by the model's own kernels (0: never).
+//! `--no-step-mixed` leaves the hyper-connections whose projections are packed differently out of those kernels
+//! (`Config::step_kernels_mixed`).
 //! `--step-fused-upto n` sets up to how many tokens a layer's experts are four kernels (0: the kernels above
 //! alone). `--sent-every n` sends a decode step to the device every `n` layers while the next are built (0: the
 //! whole step at once). `--mtp` loads the checkpoint's multi-token-prediction head, which then
@@ -160,6 +173,9 @@ struct Picked {
     again: usize,
     of: usize,
 }
+
+/// A part of a pass: its name, the array it built, and the layer it is in.
+type Marked = (&'static str, Array, usize);
 
 /// The seconds of each part, in the order first seen.
 #[derive(Default)]
@@ -361,12 +377,20 @@ impl Sequence {
             }
             Timing::Prefix { cut, seen } => {
                 // the parts of the step and the layer each is in, nothing evaluated
-                let layer = Cell::new(0usize);
-                let mut marks: Vec<(&'static str, Array, usize)> = Vec::new();
+                let layer = Rc::new(Cell::new(0usize));
+                let marks: Rc<RefCell<Vec<Marked>>> = Rc::default();
+                // with `detail`, the parts inside the mixers and the experts as well
+                let (inner_marks, inner_layer) = (marks.clone(), layer.clone());
+                mlx_rt_models::profile::set(self.detail.then(|| -> mlx_rt_models::profile::Hook {
+                    Box::new(move |name, built| {
+                        inner_marks.borrow_mut().push((name, built.clone(), inner_layer.get()));
+                        Ok(())
+                    })
+                }));
                 let mut view = self.cache.view(&batch)?;
                 let hidden = {
                     let mut mark = |name: &'static str, built: &Array| -> Result<()> {
-                        marks.push((name, built.clone(), layer.get()));
+                        marks.borrow_mut().push((name, built.clone(), layer.get()));
                         Ok(())
                     };
                     let mut visit =
@@ -375,8 +399,11 @@ impl Sequence {
                             layer.set(index + 1);
                             Ok(h)
                         };
-                    model.hidden_layerwise(&batch, &mut view, &mut visit, Some(&mut mark), true)?
+                    model.hidden_layerwise(&batch, &mut view, &mut visit, Some(&mut mark), true)
                 };
+                mlx_rt_models::profile::set(None);
+                let hidden = hidden?;
+                let mut marks = marks.take();
                 let layers = model.layers.len();
                 let (mixed, logits) = model.final_parts(&hidden.take(batch.sample_rows()?, 0)?)?;
                 marks.push(("final mix", mixed, layers));
@@ -544,6 +571,27 @@ fn read_bench(dir: &std::path::Path, layers: usize) -> Result<()> {
     Ok(())
 }
 
+/// With the passes that stopped at each part: what each part adds to the one evaluation of a
+/// pass, the median up to it less the median up to the part before, summed by part over the
+/// layers.
+fn added(names: &[&'static str], up_to: &mut [Vec<f64>], title: &str) {
+    let median = |times: &mut Vec<f64>| -> Option<f64> {
+        times.sort_by(f64::total_cmp);
+        times.get(times.len() / 2).copied()
+    };
+    let mut parts = Parts::default();
+    let (mut before, mut reached) = (0.0, 0);
+    for (name, times) in names.iter().zip(up_to.iter_mut()) {
+        if let Some(now) = median(times) {
+            parts.add(name, now - before);
+            before = now;
+            reached += 1;
+        }
+    }
+    println!("{reached} of {} parts were stopped at; the last evaluation is {:.2} ms", names.len(), 1e3 * before);
+    parts.print(&format!("{title}, by what each part adds to one evaluation"), 1, before);
+}
+
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let value = |name: &str| args.iter().position(|arg| arg == name).and_then(|at| args.get(at + 1)).cloned();
@@ -567,6 +615,9 @@ fn main() -> Result<()> {
     let mut config = Config::from_json(&config)?;
     config.experts_sorted_from = number("--sorted-from", config.experts_sorted_from as usize) as i32;
     config.experts_stacked_upto = number("--stacked-upto", config.experts_stacked_upto as usize) as i32;
+    config.experts_tiles = !args.iter().any(|arg| arg == "--no-tiles");
+    config.step_kernels_mixed = !args.iter().any(|arg| arg == "--no-step-mixed");
+    config.experts_tiles_from = number("--tiles-from", config.experts_tiles_from as usize) as i32;
     config.step_kernels_upto = number("--step-kernels-upto", config.step_kernels_upto as usize) as i32;
     config.step_fused_upto = number("--step-fused-upto", config.step_fused_upto as usize) as i32;
     config.step_sent_every = number("--sent-every", config.step_sent_every as usize) as i32;
@@ -631,6 +682,8 @@ fn main() -> Result<()> {
     if let (Some(dir), Some(layers)) = (value("--experts-dir"), value("--experts-read-bench")) {
         return read_bench(&PathBuf::from(dir), layers.parse().expect("a number of layers"));
     }
+    // `--embedding-in-files`: the input embedding table left in the files, its rows read by token
+    config.embedding_in_files = args.iter().any(|arg| arg == "--embedding-in-files");
     let again = number("--again", 0);
     // the experts left in files of this directory and read where they lie, at most `--experts-gb`
     // of them in use
@@ -725,6 +778,31 @@ fn main() -> Result<()> {
     memory::clear_cache()?;
     memory::reset_peak()?;
 
+    // `--prefix-prompt n`: the prompt read `n` times, each on a sequence of its own, its last
+    // chunk built whole and evaluated up to one of its parts, the passes taking the parts in turn
+    if let Some(passes) = value("--prefix-prompt") {
+        let passes: usize = passes.parse().expect("a number of passes");
+        let mut names: Vec<&'static str> = Vec::new();
+        let mut up_to: Vec<Vec<f64>> = Vec::new();
+        let chunks: Vec<&[u32]> = ids.chunks(chunk).collect();
+        for pass in 0..passes {
+            let mut sequence = new(blocks)?;
+            sequence.detail = detail;
+            let mut seen = (Vec::new(), 0.0);
+            for (i, tokens) in chunks.iter().enumerate() {
+                let timing = match i + 1 == chunks.len() {
+                    true => Timing::Prefix { cut: pass, seen: &mut seen },
+                    false => Timing::Whole,
+                };
+                sequence.read(&model, tokens, false, timing)?;
+            }
+            up_to.resize(seen.0.len(), Vec::new());
+            up_to[pass % seen.0.len()].push(seen.1);
+            names = seen.0;
+        }
+        added(&names, &mut up_to, &format!("the last chunk ({} tokens)", chunks.last().map_or(0, |c| c.len())));
+        return Ok(());
+    }
     let start = Instant::now();
     if args.iter().any(|arg| arg == "--read-ahead") {
         model.read_ahead(&ids, 0);
@@ -915,23 +993,7 @@ fn main() -> Result<()> {
         step_parts.print("a decode step", steps.max(1), times.iter().sum::<f64>() / steps.max(1) as f64);
     }
     if prefix && !names.is_empty() {
-        // what each part adds to the one evaluation of a step: the median up to it less the
-        // median up to the part before
-        let median = |times: &mut Vec<f64>| -> Option<f64> {
-            times.sort_by(f64::total_cmp);
-            times.get(times.len() / 2).copied()
-        };
-        let mut parts = Parts::default();
-        let (mut before, mut reached) = (0.0, 0);
-        for (name, times) in names.iter().zip(up_to.iter_mut()) {
-            if let Some(now) = median(times) {
-                parts.add(name, now - before);
-                before = now;
-                reached += 1;
-            }
-        }
-        println!("{reached} of {} parts were stopped at; the last evaluation is {:.2} ms", names.len(), 1e3 * before);
-        parts.print("a decode step, by what each part adds to one evaluation", 1, before);
+        added(&names, &mut up_to, "a decode step");
     }
     for (table, used) in model.table_cache_use().iter().enumerate() {
         let asked = (used.hits + used.misses).max(1);

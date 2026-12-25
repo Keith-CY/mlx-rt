@@ -5,11 +5,12 @@
 //! - [`delta_kernel`]: the gated delta recurrence with mlx-lm's own Metal kernels.
 //! - [`conv_step`]: one decoding step of the gated delta layers' convolution as one kernel.
 //! - [`served`]: the model served to many sequences at once by the library's batcher.
-//! - [`load()`]: the loader of the [`Registry`](crate::Registry), with the adapters asked for.
+//! - [`load()`]: the loader of the [`Registry`](crate::Registry), with the adapters asked for;
+//!   [`estimate()`]: what it holds, told from the headers of the files.
 pub mod conv_step;
 pub mod delta_kernel;
 mod load;
 pub mod model;
 pub mod served;
 
-pub use load::{load, MODEL_TYPES};
+pub use load::{estimate, load, MODEL_TYPES};

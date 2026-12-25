@@ -10,8 +10,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use mlx_rt::serve::{
-    Ask, Attend, Batch, BatchHandle, BatchModel, BatchStats, Batcher, BatcherOptions, CacheView, DraftRow, HookRow,
-    LayerCache, LogitsHook, ModelProposer, Pick, PromptLookup, Request, Sampling, Speculation,
+    Ask, Attend, Batch, BatchHandle, BatchModel, BatchStats, Batcher, BatcherOptions, CacheView, DraftRow,
+    FrequencyPenalty, HookRow, LayerCache, LogitsHook, ModelProposer, Pick, PromptLookup, Request, Sampling,
+    Speculation,
 };
 use mlx_rt::{Array, ChunkSize, Cx, Dtype, Result, Worker};
 
@@ -493,6 +494,76 @@ fn the_models_proposal_is_picked_under_the_hook() {
     assert!(stats.accepted == stats.proposed && stats.proposed >= 36 && stats.steps <= 24, "{stats:?}");
 }
 
+/// What the model gives with every token that stands among the last 20 of the sequence (the
+/// prompt included) losing `frequency` for each time it is there, and every token seen at all
+/// losing `presence`: at each place the token with the highest score (30 for the running sum's
+/// token, 0 for the others, less those), the lowest of equal ones.
+fn penalised(prompt: &[u32], count: usize, frequency: f32, presence: f32) -> Vec<u32> {
+    let mut seen = prompt.to_vec();
+    for _ in 0..count {
+        let next = expected(&seen, 1)[0];
+        let recent = &seen[seen.len().saturating_sub(20)..];
+        let score = |token: u32| {
+            let times = recent.iter().filter(|&&t| t == token).count() as f32;
+            let present = if seen.contains(&token) { presence } else { 0.0 };
+            let score = if token == next { 30.0 } else { 0.0 };
+            score - frequency * times - present
+        };
+        let best = (1..VOCABULARY as u32).fold(0, |best, token| if score(token) > score(best) { token } else { best });
+        seen.push(best);
+    }
+    seen.split_off(prompt.len())
+}
+
+/// Under the frequency penalty, which checks proposed tokens, and under a presence penalty, the
+/// model's proposals change no token: a request gets the tokens it gets without them. Each
+/// penalty is above the model's score, so the model's token gives way to another wherever it
+/// was seen (22 and 34 of the 48 tokens). Under the frequency
+/// penalty the head's scores are the hook's to change, with the picked token among those the
+/// row comes after, so the head that knows the model's next token proposes the token the
+/// request gets, at every step.
+#[test]
+fn the_models_proposals_change_no_token_under_penalties() {
+    let tokens = prompt(14, 3);
+    let frequency = FrequencyPenalty::new(20);
+    let reference = penalised(&tokens, 48, 31.0, 0.0);
+    assert_ne!(reference, expected(&tokens, 48), "the penalty changes nothing");
+    for (head, speculation) in [(Head::None, None), (Head::Right, always(ModelProposer::new()))]
+        .into_iter()
+        .chain([Head::Wrong, Head::Mixed].map(|head| (head, always(ModelProposer::new()))))
+    {
+        let rig = rig_hooked(head, speculation, Some(Box::new(frequency.clone())));
+        let mut request = Request::new(tokens.clone(), 48);
+        request.speculate = 1;
+        let (generation, ()) = frequency.submit(Some(31.0), || Ok((rig.handle.submit(request)?, ()))).unwrap();
+        assert_eq!(generation.map(|t| t.unwrap()).collect::<Vec<u32>>(), reference, "{head:?}");
+        let stats = rig.settled();
+        match head {
+            Head::None => assert_eq!(stats.proposed, 0, "{stats:?}"),
+            Head::Right => assert!(stats.accepted == stats.proposed && stats.proposed >= 23, "{stats:?}"),
+            Head::Wrong => assert!(stats.proposed >= 40 && stats.accepted < stats.proposed, "{stats:?}"),
+            _ => assert!(stats.proposed > 0, "{stats:?}"),
+        }
+    }
+
+    let reference = penalised(&tokens, 48, 0.0, 31.0);
+    assert_ne!(reference, expected(&tokens, 48), "the penalty changes nothing");
+    for head in [Head::None, Head::Right, Head::Wrong, Head::Mixed] {
+        let speculation = match head {
+            Head::None => None,
+            _ => always(ModelProposer::new()),
+        };
+        let rig = rig(head, speculation);
+        let mut request = Request::new(tokens.clone(), 48);
+        request.sampling = Sampling { presence_penalty: Some(31.0), ..Sampling::greedy() };
+        request.speculate = 1;
+        let out: Vec<u32> = rig.handle.submit(request).unwrap().map(|t| t.unwrap()).collect();
+        assert_eq!(out, reference, "{head:?}");
+        let stats = rig.settled();
+        assert_eq!(stats.proposed > 0, head != Head::None, "{head:?}: {stats:?}");
+    }
+}
+
 /// A model's draft of several tokens is proposed like any tokens: without a hook all of it is
 /// read and holds; under a hook that checks proposed tokens only the tokens the hook admits, one
 /// after the other, are read, each row is the hook's to change, and the request gets what it
@@ -678,6 +749,66 @@ fn a_floor_ends_the_models_proposal() {
         assert_eq!(stats.proposed > 10, proposes, "a floor of {floor}: {stats:?}");
         assert_eq!(rig.seen.further.load(Ordering::SeqCst), 0);
     }
+}
+
+/// With [`ModelProposer::further_from`] the head goes on only from a token it gave that chance:
+/// of tokens at 0.7 each, it goes on from a chance of 0.6 and proposes its one token from 0.8.
+/// The request's tokens are the same either way.
+#[test]
+fn a_head_goes_on_only_from_a_likely_token() {
+    let tokens = prompt(13, 2);
+    for (from, goes_on) in [(0.0f32, true), (0.6, true), (0.8, false)] {
+        let rig = rig(Head::Unsure, always(ModelProposer::new().with_further_from(from)));
+        assert_eq!(rig.run(&tokens, 81, 4), expected(&tokens, 81), "going on from {from}");
+        let stats = rig.settled();
+        assert_eq!(stats.accepted, stats.proposed, "going on from {from}: {stats:?}");
+        match goes_on {
+            // one and four proposed a step, but for the request's last steps
+            true => assert!(stats.proposed + 4 >= 4 * stats.verified, "going on from {from}: {stats:?}"),
+            // the head's one token at every step
+            false => {
+                assert!(stats.proposed > 30 && stats.proposed == stats.verified, "going on from {from}: {stats:?}")
+            }
+        }
+        assert_eq!(rig.seen.further.load(Ordering::SeqCst) > 0, goes_on, "going on from {from}");
+    }
+    // a head that is sure goes on from any chance asked for
+    let rig = rig(Head::Further, always(ModelProposer::new().with_further_from(0.9)));
+    assert_eq!(rig.run(&tokens, 81, 4), expected(&tokens, 81));
+    let stats = rig.settled();
+    assert!(stats.accepted == stats.proposed && stats.proposed + 4 >= 4 * stats.verified, "{stats:?}");
+}
+
+/// With [`ModelProposer::further_among`] the head goes on while the batcher holds no more
+/// requests than that: one request alone is given four tokens a step, and requests held together
+/// get their own tokens whether the head went on for them or not.
+#[test]
+fn a_head_goes_on_among_few_requests() {
+    let rig = rig(Head::Further, always(ModelProposer::new().with_further_among(1)));
+    let tokens = prompt(13, 2);
+    assert_eq!(rig.run(&tokens, 81, 4), expected(&tokens, 81));
+    let alone = rig.settled();
+    assert!(alone.accepted == alone.proposed && alone.proposed + 4 >= 4 * alone.verified, "{alone:?}");
+    let calls = rig.seen.further.load(Ordering::SeqCst);
+    assert!(calls >= 14);
+    let asked = [(prompt(12, 3), 60u32), (prompt(14, 4), 60), (prompt(9, 5), 60)];
+    let streams: Vec<_> = asked
+        .iter()
+        .map(|(tokens, count)| {
+            let mut request = Request::new(tokens.clone(), *count);
+            request.speculate = 4;
+            rig.handle.submit(request).unwrap()
+        })
+        .collect();
+    for (stream, (tokens, count)) in streams.into_iter().zip(&asked) {
+        let got: Vec<u32> = stream.map(|t| t.unwrap()).collect();
+        assert_eq!(got, expected(tokens, *count as usize));
+    }
+    let stats = rig.settled();
+    assert_eq!((stats.running, stats.waiting, stats.held), (0, 0, 0), "{stats:?}");
+    // together the head's one token a step, but for the steps one of them was alone at
+    let together = rig.seen.further.load(Ordering::SeqCst) - calls;
+    assert!(together < 40, "the head went on {together} times for three requests held together");
 }
 
 /// Under a hook, and with penalties, a request is given the head's one token: the head does not

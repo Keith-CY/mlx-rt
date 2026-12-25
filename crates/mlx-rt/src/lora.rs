@@ -47,7 +47,7 @@
 //! ```
 use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, HashMap};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
@@ -113,6 +113,10 @@ fn floating(tensor: &str, array: &Array) -> Result<()> {
     }
 }
 
+/// The file of an adapter's arrays as mlx-lm writes it, and as PEFT does.
+const MLX_LM_FILE: &str = "adapters.safetensors";
+const PEFT_FILE: &str = "adapter_model.safetensors";
+
 impl Adapter {
     /// An adapter without layers, to be given them with [`Adapter::lora`] and [`Adapter::dora`].
     /// `key` names the values: it is hashed into the names of the cache blocks of requests that
@@ -166,15 +170,22 @@ impl Adapter {
     /// `adapter_model.safetensors` ([`Adapter::from_peft_dir`]).
     pub fn from_dir(dir: impl AsRef<Path>) -> Result<Adapter> {
         let dir = dir.as_ref();
-        if dir.join("adapters.safetensors").exists() {
-            Adapter::from_mlx_lm_dir(dir)
-        } else if dir.join("adapter_model.safetensors").exists() {
-            Adapter::from_peft_dir(dir)
-        } else {
-            Err(Error::new(format!(
-                "{} has neither adapters.safetensors (mlx-lm) nor adapter_model.safetensors (PEFT)",
-                dir.display()
-            )))
+        match Adapter::weights_file(dir)?.ends_with(MLX_LM_FILE) {
+            true => Adapter::from_mlx_lm_dir(dir),
+            false => Adapter::from_peft_dir(dir),
+        }
+    }
+
+    /// The file [`Adapter::from_dir`] reads the arrays of the adapter of a directory from:
+    /// `adapters.safetensors` if the directory has one, `adapter_model.safetensors` otherwise;
+    /// an error if it has neither.
+    pub fn weights_file(dir: impl AsRef<Path>) -> Result<PathBuf> {
+        let dir = dir.as_ref();
+        match [MLX_LM_FILE, PEFT_FILE].iter().map(|name| dir.join(name)).find(|file| file.exists()) {
+            Some(file) => Ok(file),
+            None => {
+                Err(Error::new(format!("{} has neither {MLX_LM_FILE} (mlx-lm) nor {PEFT_FILE} (PEFT)", dir.display())))
+            }
         }
     }
 
@@ -216,7 +227,7 @@ impl Adapter {
                 Error::new(format!("{}: adapter_config.json has no lora_parameters.scale", dir.display()))
             })? as f32;
         let rank = parameters.and_then(|p| p.get("rank")).and_then(|r| r.as_i64());
-        let file = dir.join("adapters.safetensors");
+        let file = dir.join(MLX_LM_FILE);
         let mut parts: BTreeMap<String, [Option<Array>; 3]> = BTreeMap::new();
         for (name, array) in load_safetensors(&file)?.0 {
             let (module, leaf) = name.rsplit_once('.').unwrap_or(("", name.as_str()));
@@ -306,7 +317,7 @@ impl Adapter {
             Some(entries) => entries.iter().filter_map(|(k, v)| Some((k.clone(), v.as_f64()?))).collect(),
             None => Vec::new(),
         };
-        let file = dir.join("adapter_model.safetensors");
+        let file = dir.join(PEFT_FILE);
         let mut parts: BTreeMap<String, [Option<Array>; 3]> = BTreeMap::new();
         for (name, array) in load_safetensors(&file)?.0 {
             let path = name.strip_prefix("base_model.model.").unwrap_or(&name);

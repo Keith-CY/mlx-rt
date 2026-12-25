@@ -57,6 +57,13 @@ name = "registry"
 path = "tests/registry.rs"
 required-features = ["qwen35", "gemma4"]
 
+# What a checkpoint holds once loaded, told from the headers of its files, against the models the
+# loaders build
+[[test]]
+name = "estimate"
+path = "tests/estimate.rs"
+required-features = ["qwen35", "gemma4", "embedding_gemma2", "qwen3_asr"]
+
 [[test]]
 name = "qwen35_adapters"
 path = "tests/qwen35/adapters.rs"
@@ -156,6 +163,11 @@ path = "tests/qwen4/model.rs"
 required-features = ["qwen4"]
 
 [[test]]
+name = "qwen4_estimate"
+path = "tests/qwen4/estimate.rs"
+required-features = ["qwen4"]
+
+[[test]]
 name = "qwen4_places"
 path = "tests/qwen4/places.rs"
 required-features = ["qwen4"]
@@ -209,3 +221,15 @@ required-features = ["qwen4"]
 name = "qwen4_experts_kernel"
 path = "tests/qwen4/experts_kernel.rs"
 required-features = ["qwen4"]
+
+[[test]]
+name = "qwen4_experts_tiles"
+path = "tests/qwen4/experts_tiles.rs"
+required-features = ["qwen4"]
+
+# What a checkpoint's files hold and what loading them takes: the estimate of the headers, and
+# with --load the model loaded and measured beside it
+[[example]]
+name = "inspect"
+path = "examples/inspect.rs"
+required-features = ["qwen35", "gemma4", "qwen4", "embedding_gemma2", "qwen3_asr"]

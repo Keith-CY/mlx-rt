@@ -10,6 +10,8 @@ use mlx_rt::serve::{Ask, Batch, BatchModel, CacheView, DraftRow, LayerCache, Med
 use mlx_rt::{load_safetensors, Array, Cx, Error, Params, QuantizationConfig, Result};
 use serde_json::Value;
 
+use crate::estimate::{CheckError, CheckpointFiles, LoadEstimate};
+
 /// A checkpoint as a loader reads it. Its arrays are not read from the disk until they are
 /// evaluated ([`Params`]), and they stay on the thread that opened it.
 pub struct Checkpoint {
@@ -172,6 +174,10 @@ impl BatchModel for AnyModel {
     fn draft(&self, cx: &mut Cx<'_>, asks: &[Ask<'_>], rows: &[DraftRow], pick: Pick<'_>) -> Result<Vec<Vec<u32>>> {
         self.0.draft(cx, asks, rows, pick)
     }
+
+    fn idle_work_helps(&self) -> bool {
+        self.0.idle_work_helps()
+    }
 }
 
 /// The tokens that stand for an image in a prompt. The chat template writes `image` once where an
@@ -232,10 +238,17 @@ pub struct Vision {
 /// [`mlx_rt::Worker`]).
 pub type Loader = Arc<dyn Fn(Checkpoint, &LoadOptions) -> Result<Loaded> + Send + Sync>;
 
-/// A loader for each `model_type`. See the crate's documentation.
+/// Tells what a loader would hold of a checkpoint, from the headers of its files
+/// ([`crate::estimate`]): on any thread, without MLX.
+pub type Estimator =
+    Arc<dyn Fn(&CheckpointFiles, &LoadOptions) -> std::result::Result<LoadEstimate, CheckError> + Send + Sync>;
+
+/// A loader for each `model_type`, and an estimator of what the loader holds. See the crate's
+/// documentation.
 #[derive(Clone, Default)]
 pub struct Registry {
     loaders: BTreeMap<String, Loader>,
+    estimators: BTreeMap<String, Estimator>,
 }
 
 impl Registry {
@@ -254,24 +267,93 @@ impl Registry {
         #[cfg(feature = "qwen35")]
         for model_type in crate::qwen35::MODEL_TYPES {
             registry.register(*model_type, crate::qwen35::load);
+            registry.register_estimator(*model_type, crate::qwen35::estimate);
         }
         #[cfg(feature = "qwen4")]
         for model_type in crate::qwen4::MODEL_TYPES {
             registry.register(*model_type, crate::qwen4::load);
+            registry.register_estimator(*model_type, crate::qwen4::estimate);
         }
         #[cfg(feature = "gemma4")]
         for model_type in crate::gemma4::MODEL_TYPES {
             registry.register(*model_type, crate::gemma4::load);
+            registry.register_estimator(*model_type, crate::gemma4::estimate);
         }
         #[cfg(feature = "embedding_gemma2")]
         for model_type in crate::embedding_gemma2::MODEL_TYPES {
             registry.register(*model_type, crate::embedding_gemma2::load);
+            registry.register_estimator(*model_type, crate::embedding_gemma2::estimate);
         }
         #[cfg(feature = "qwen3_asr")]
         for model_type in crate::qwen3_asr::MODEL_TYPES {
             registry.register(*model_type, crate::qwen3_asr::load);
+            registry.register_estimator(*model_type, crate::qwen3_asr::estimate);
         }
         registry
+    }
+
+    /// Makes `estimator` the one for checkpoints of `model_type`, and returns the one it
+    /// replaces. A program that registers a loader with options of its own registers the
+    /// estimator with the same options beside it, so that the two agree:
+    ///
+    /// ```
+    /// # #[cfg(feature = "qwen4")] {
+    /// use mlx_rt_models::{qwen4, LoadOptions, Registry};
+    ///
+    /// let options = qwen4::Options::new().mtp(true).text_only(true);
+    /// let mut registry = Registry::builtin();
+    /// for model_type in qwen4::MODEL_TYPES {
+    ///     let (load, estimate) = (options.clone(), options.clone());
+    ///     registry.register(*model_type, move |checkpoint, o: &LoadOptions| qwen4::load_with(checkpoint, o, &load));
+    ///     registry.register_estimator(*model_type, move |files, o| qwen4::estimate_with(files, o, &estimate));
+    /// }
+    /// # }
+    /// ```
+    pub fn register_estimator<F>(&mut self, model_type: impl Into<String>, estimator: F) -> Option<Estimator>
+    where
+        F: Fn(&CheckpointFiles, &LoadOptions) -> std::result::Result<LoadEstimate, CheckError> + Send + Sync + 'static,
+    {
+        self.estimators.insert(model_type.into(), Arc::new(estimator))
+    }
+
+    /// The estimator for checkpoints of `model_type`.
+    pub fn estimator(&self, model_type: &str) -> Option<&Estimator> {
+        self.estimators.get(model_type)
+    }
+
+    /// What loading the checkpoint `files` with `options` would hold, by the estimator of its
+    /// `model_type`; an error for a checkpoint the loader would refuse or misread
+    /// ([`crate::estimate`]). A `model_type` nothing was registered for is
+    /// [`CheckError::UnknownModelType`]; one with a loader alone, [`CheckError::NoEstimator`].
+    pub fn estimate_files(
+        &self,
+        files: &CheckpointFiles,
+        options: &LoadOptions,
+    ) -> std::result::Result<LoadEstimate, CheckError> {
+        let model_type = files.model_type.as_str();
+        match self.estimators.get(model_type) {
+            Some(estimator) => estimator(files, options),
+            None if model_type.is_empty() => Err(CheckError::NoModelType),
+            None if self.loaders.contains_key(model_type) => {
+                Err(CheckError::NoEstimator { model_type: model_type.to_string() })
+            }
+            None => Err(CheckError::UnknownModelType {
+                model_type: model_type.to_string(),
+                known: self.model_types().map(String::from).collect(),
+            }),
+        }
+    }
+
+    /// [`Registry::estimate_files`] of a checkpoint directory or file
+    /// ([`CheckpointFiles::open`]): what [`Registry::load`] of the same path with the same
+    /// options would hold, told from the configuration and the headers of the weight files. On
+    /// any thread; no weight is read.
+    pub fn estimate(
+        &self,
+        path: impl AsRef<Path>,
+        options: &LoadOptions,
+    ) -> std::result::Result<LoadEstimate, CheckError> {
+        self.estimate_files(&CheckpointFiles::open(path)?, options)
     }
 
     /// Makes `loader` the one for checkpoints of `model_type`, and returns the one it replaces.

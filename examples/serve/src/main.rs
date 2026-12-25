@@ -1,23 +1,33 @@
 //! An OpenAI-compatible local server on the library's batcher ([`mlx_rt::serve`]): what an engine
 //! built on mlx-rt looks like, and the reference engine of the benchmarks (`tools/bench`).
+//! The endpoints are those of `mlx-rt-server` ([`mlx_rt_server`]); what is here is the command
+//! line, the model and its batcher, and the counters of `/v1/stats`.
 //!
 //! ```text
 //! mlx-rt-serve --model <directory> [--host 127.0.0.1] [--port 8080] [--name <model id>]
 //!              [--api-key <key>] [--max-sequences 16] [--block-size 32]
-//!              [--memory-budget <GiB>] [--prefix-cache <GiB>] [--mlx-cache steps]
-//!              [--step-reserve off] [--exact-resume off] [--image-cache 0.125]
+//!              [--memory-budget <GiB>] [--fit-weights off] [--prefix-cache <GiB>] [--mlx-cache steps]
+//!              [--prompt-mlx-cache off]
+//!              [--step-reserve off] [--exact-resume off] [--turn-points on|off]
+//!              [--point-spacing 0] [--image-cache 0.125]
 //!              [--snapshot-every 16] [--snapshot-cache <GiB>] [--step-ms 300]
 //!              [--step-tokens <n>] [--alone-step-ms 1000] [--alone-step-tokens <n>]
-//!              [--prompt-share even] [--together-ms 20] [--kv-bits 8|4]
-//!              [--kv-group-size 64] [--key-bits 8|4] [--disk-cache <directory>]
-//!              [--disk-cache-limit 16] [--lora-modules <name>=<directory> ...]
+//!              [--fit-prompt-tokens <n> --fit-memory <GiB>]
+//!              [--prompt-share even] [--together-ms 20] [--keep-alive-ms 1000]
+//!              [--keep-alive-for-s 60] [--kv-bits 8|4] [--kv-group-size 64] [--key-bits 8|4]
+//!              [--disk-cache <directory>]
+//!              [--disk-cache-limit 16] [--disk-cache-write-budget <GiB>[/<hours>]]
+//!              [--lora-modules <name>=<directory> ...]
 //!              [--prompt-lookup on] [--num-draft-tokens 10] [--prompt-lookup-max 3]
 //!              [--prompt-lookup-min 3] [--draft-step-tokens 32]
 //!              [--speculation adaptive|always] [--mtp on|off] [--mtp-floor 0]
+//!              [--mtp-further-from 0.7] [--mtp-further-among 1] [--mtp-rows all]
 //!              [--format-proposals on|off]
 //!              [--draft-model <directory>] [--drafter mtp|dflash2|both] [--draft-floor 0.15]
 //!              [--draft-rest 0.7] [--draft-bits 8|4|0]
 //!              [--table-records <file>] [--table-cache-rows 2097152] [--table-file-cache off]
+//!              [--embedding-in-files on]
+//!              [--experts-dir <directory>] [--experts-limit <GiB>]
 //! ```
 //!
 //! The model directory is a checkpoint in MLX's format: `config.json`, the `.safetensors` files,
@@ -38,7 +48,8 @@
 //! memory pressure; `off` sets none. Of it, at most `--prefix-cache` GiB (by default a 32nd of
 //! the budget) is kept for later requests: blocks of finished requests and snapshots of the
 //! state, the least recently used given back first; `off` keeps them until the budget needs
-//! them. `--snapshot-every` is the batcher's [`BatcherOptions::snapshot_every`]: the blocks
+//! them, and `0` keeps nothing: every request reads its prompt from its start.
+//! `--snapshot-every` is the batcher's [`BatcherOptions::snapshot_every`]: the blocks
 //! between two snapshots of the state inside a prompt, `off` for snapshots at prompt ends only.
 //! `--snapshot-cache` bounds the snapshots alone, those of running requests' prompts included
 //! ([`BatcherOptions::snapshot_limit`]; a snapshot of Qwen3.5-9B is 50 MiB, and under one, `0`
@@ -49,6 +60,16 @@
 //! has needed, a decoding step's between the steps that read prompts
 //! ([`BatcherOptions::fit_mlx_cache`]; a 32nd of the budget until a step has run), `--mlx-cache`
 //! GiB of them for a fixed limit, `off` for MLX's own limit.
+//! `--prompt-mlx-cache <GiB>` (`0` for none kept) bounds them lower while a step reads prompts,
+//! to save memory ([`BatcherOptions::prompt_mlx_cache`]): a long prompt peaks lower, the
+//! decoding steps run under the limit above as without it, and the
+//! answers are the same. `--prompt-mlx-cache 0.0625` took 0.7 GB off the peak of a 20,000-token
+//! prompt on Qwen4-35B-A3B and read it within 1 % as fast (docs/bench.md). Off by default.
+//! Before anything is loaded the server says what the weights will take, told from the
+//! checkpoint's configuration and the headers of its files ([`mlx_rt_models::estimate`]), and
+//! stops at a checkpoint its loader would not read. Weights estimated over the budget are said
+//! too; with `--fit-weights on` the server then stops instead of loading them (off by default:
+//! the model is loaded, and its requests are refused for want of room).
 //! `--fit-steps off` lets a step read its full share of prompt tokens even when the budget has
 //! less room left than it needs ([`BatcherOptions::fit_steps`], on by default).
 //! `--step-reserve on` counts the memory the batcher's steps need while they run to the budget
@@ -60,6 +81,15 @@
 //! from a snapshot of an earlier request, so that an answer is the same with a prefix in the
 //! cache as without ([`BatcherOptions::exact_resume`]); `--step-tokens` and `--alone-step-tokens`
 //! of one number keep the pieces the same between requests. Off by default.
+//! `--turn-points on` (the default with `--exact-resume on`, off otherwise) names for every chat
+//! request without images the positions where the requests of its conversation part
+//! ([`Text::turn_points`]: the end of a leading system message, the start of each assistant
+//! message, where the answer starts) as the positions of its prompt where the batcher keeps a
+//! snapshot of the state ([`mlx_rt::serve::Request::snapshots`]): the next request of the conversation resumes
+//! where this one ended, and one with the same instructions where they end.
+//! `--point-spacing <blocks>` passes over the points that lie closer than that to the end of the
+//! piece before them ([`BatcherOptions::point_spacing`]): fewer passes over a prompt with many
+//! turns, and at most that many blocks read again by the request that would have resumed there.
 //! When the budget asks
 //! for cached memory, the batcher's cached prefixes go before the embeddings of images
 //! ([`BatcherOptions::reclaim_order`], [`MediaCache::with_order`]).
@@ -79,9 +109,14 @@
 //! reading its prompt again, also after a restart with the same model. At most
 //! `--disk-cache-limit` GiB of files are kept (16 by default), the least recently used removed
 //! first. The files are written by a thread of the tier, never by a step, and at most 1 GiB is on
-//! its way to them at once ([`BatcherOptions::spill_limit`]): what leaves memory beyond that is
-//! dropped as without the option. What is still in memory when the server is stopped is not
-//! written. Off by default: prompts become files, readable by whoever can read the directory.
+//! its way to them at once ([`BatcherOptions::spill_limit`]): what leaves memory for
+//! `--prefix-cache` beyond that waits in memory and is written while the server is idle, and what
+//! is taken for another request or the budget beyond it is dropped as without the option.
+//! `--disk-cache-write-budget 20/24` bounds what the tier writes
+//! to 20 GiB in 24 hours (`5` alone: 5 GiB an hour), for a disk whose wear matters
+//! ([`DiskTier::set_write_budget`]): what would go over it is dropped too; unbounded by default.
+//! The counters have the bytes written (`disk_written_bytes`). What is still in memory when the
+//! server is stopped is not written. Off by default: prompts become files, readable by whoever can read the directory.
 //!
 //! Speculative decoding ([`BatcherOptions::speculation`]), off by default: tokens are proposed
 //! for a decoding request and checked by the model in one forward pass, which gives the request
@@ -106,13 +141,27 @@
 //! head is loaded with the model, about 0.5 GB more for Qwen4-35B-A3B, and proposes one token
 //! for every step of a request ([`ModelProposer`]): a step whose proposal holds gives two
 //! tokens. With `--prompt-lookup on` as well, a request reads the lookup's tokens where it finds
-//! at least two, and the head's otherwise. `--num-draft-tokens` is 1 by default with the head
-//! alone. With more, the head goes on from its own token to the one after, and so on up to that
+//! at least two, and the head's otherwise. `--num-draft-tokens` is 2 by default with the head
+//! alone. Above 1, the head goes on from its own token to the one after, and so on up to that
 //! many, in one evaluation of the head between two steps: every further token holds less often
-//! than the one before it, and is a row of the next step whether it holds or not. `--mtp-floor
-//! <0..1>` (0, for none) ends the head's tokens where its own chance that they all hold falls
-//! below it. `--mtp off` leaves the head in the files; a checkpoint without one, and a model of
-//! another architecture, is served as with `off`.
+//! than the one before it, and is a row of the next step whether it holds or not. So the head
+//! goes on only from a token it gave a chance of at least `--mtp-further-from <0..1>` (0.7; 0
+//! for any), and only while the server holds at most `--mtp-further-among <n>` requests (1; 0
+//! for however many): otherwise a step checks the head's one token, as with
+//! `--num-draft-tokens 1`. Beside a prompt lookup or a draft model both are 0 unless given.
+//! `--mtp-floor <0..1>` (0, for none) ends the head's tokens where its own chance that they all
+//! hold falls below it. `--mtp off` leaves the head in the files; a checkpoint without one, and
+//! a model of another architecture, is served as with `off`.
+//!
+//! `--mtp-rows <n>` (Qwen4, with the head; `all`, the default, for the whole vocabulary) has the
+//! head score at most `n` tokens in place of the 248,320 of the vocabulary: those the model has
+//! read in prompts and picked, the most often first, then those the head has given the most
+//! probability, used while at least 85 % of the model's last 512 picks were in the list
+//! ([`qwen4::Options::mtp_rows`]). Every proposed token is checked by the model as before; a
+//! token the head cannot propose costs the step in which it would have held. Where the output
+//! layer is a large part of the head's pass, as on an Apple M6 32 GB, `--mtp-rows 65536` decodes
+//! new prompts 6 % faster; on an M3 Ultra it gives nothing (docs/qwen4-design.md, "The head's
+//! output layer on a list of tokens"). `GET /v1/stats` has its use in `mtp_rows`.
 //!
 //! `--draft-model <directory>` (Qwen4) is a DFlash2 draft model made for the checkpoint: a small
 //! model of its own files (about 0.8 GB for Qwen4-35B-A3B's) that guesses the next tokens of a
@@ -138,6 +187,24 @@
 //! the row cache or from the disk. `GET /v1/stats` has the row cache's use in `table_rows`
 //! (`cached`, `read`, `cache_bytes`).
 //!
+//! `--embedding-in-files on` (Qwen4) leaves the input embedding table in the checkpoint's files
+//! too and reads the rows of each step's tokens from them, to save memory
+//! ([`qwen4::Options::embedding_in_files`]): 0.54 GB less held for Qwen4-35B-A3B, the same
+//! answers, and 0.4 to 0.5 ms more a decoding step with the head (docs/bench.md). Not with
+//! `--draft-model`. Off by default.
+//! `--experts-dir <directory>` (Qwen4) leaves the experts in files and reads them where they lie,
+//! to save memory ([`qwen4::Options::experts`], [`qwen4::ExpertFiles`]): the files of the
+//! directory, one a layer, are written at the first start (as large as the experts, 12.6 GB for
+//! Qwen4-35B-A3B packed in 3 bits) and mapped at the later ones, and only the rest of the model is
+//! read into memory. The pages of the experts in use are the system's copy of the files, kept in
+//! memory while they are in use and not counted as memory of the process. `--experts-limit <GiB>`
+//! is the most of them in use at once, the least recently used let go first; without it the
+//! limit is chosen for the machine's memory: none where the experts take at most half of it,
+//! three quarters of it otherwise ([`qwen4::ExpertFiles::limit_for`]). The experts in files are
+//! computed by kernels of their own, so an answer is not bit for bit that of the experts in
+//! memory; steps are slower by what the experts picked cost to find and, when the system has
+//! dropped their pages, to read (docs/bench.md). Off by default: the experts are read into memory.
+//!
 //! `--step-ms` is the time a step that reads prompts aims at (the batcher's
 //! [`ChunkSize::Target`]): what a decoding sequence waits for its next token while prompts are
 //! read beside it. `--alone-step-ms` is the time a step aims at while one request is all there is
@@ -149,6 +216,34 @@
 //! ([`BatcherOptions::prompt_share`]): `even` (the default) or `shortest` (the shortest rest
 //! first). `--together-ms` is how close in time prompts submitted together are, to finish together
 //! ([`BatcherOptions::together`]; 0 for none).
+//! `--fit-prompt-tokens <n> --fit-memory <GiB>` (Qwen4) chooses the piece of a prompt read alone
+//! for the memory there is, to save memory: the longest with which a prompt of `n` tokens is
+//! predicted to keep the process within `--fit-memory` GiB while it is read
+//! ([`mlx_rt_models::fit`]), no longer than the pieces would be without it; the steps that read
+//! prompts beside others, a request's first piece among them, take no longer pieces. The prediction
+//! counts the weights from the estimate, the KV pools and the snapshots the options keep, MLX's
+//! free buffers under `--prompt-mlx-cache`, and the memory a step takes, as measured on
+//! Qwen4-35B-A3B with a margin of a tenth (`FIT_STEP_MARGIN`); the server says it and the piece
+//! chosen when it starts, and stops when not even pieces of 128 tokens are predicted to fit. On
+//! Qwen4-35B-A3B the prediction with that margin was 0.6 to 17.5 % over the peaks measured for
+//! prompts of 5,000 to 20,000 tokens in pieces of 512 to 2,048 (2.5 % under to 13.8 % over without
+//! it; docs/bench.md). The pieces change the answers a little, as any change of what is computed
+//! together does. Off by default.
+//!
+//! `--keep-alive-ms <ms>` (1000 by default, the batcher's default work, [`Idle::default`]) has
+//! the model read one token, on a cache of its own, every `<ms>` while the server has no request
+//! ([`BatcherOptions::idle`], [`Idle`]), for `--keep-alive-for-s <s>` (60 by default) after the
+//! last request; `--keep-alive-ms off` reads none, and `--keep-alive-for-s off` reads for as long
+//! as no request comes. A model that has computed nothing for a second or two answers its next
+//! request late: the GPU has slowed down. With a token a second the first token after 5 or 30 s
+//! without a request came 0.07 s sooner for Qwen4-35B-A3B on an M3 Ultra and 0.12 s sooner on an
+//! M6, for 7 % and 3.5 % of a processor core while the reads go on; after the window it is as late
+//! as without, and the reads cost nothing. With Qwen4's experts in files (`--experts-dir`) the
+//! reads did not bring the first token sooner, and none are made unless `--keep-alive-ms` is
+//! given ([`BatchModel::idle_work_helps`]). A request that comes while a read runs waits for the
+//! rest of it; the prefix cache and the requests' sampling are not touched (docs/bench.md, "The
+//! first token after an idle time"). `GET /v1/stats` counts the reads in `idle_runs`, their time
+//! in `idle_micros`, and the bytes of their cache in `idle_bytes`.
 //!
 //! `--name` (or `--served-model-name`) is the id `/v1/models` lists and responses carry. With
 //! `--api-key`, every endpoint but `/health` answers 401 unless the request has `Authorization:
@@ -238,28 +333,26 @@
 //! `n` > 1; log probabilities; images by `http` URL or file path; audio and video.
 mod models;
 
-use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
-use mlx_rt::lora::AdapterRef;
 use mlx_rt::serve::{
-    BatchHandle, BatchModel, Batcher, BatcherOptions, DiskTier, Finish, Media, MediaCache, MemoryBudget, ModelProposer,
-    Next, PromptLookup, PromptShare, Proposer, Request as Generate, Sampling, Speculation,
+    BatchHandle, BatchModel, Batcher, BatcherOptions, DiskTier, Idle, LayerCache, MediaCache, MemoryBudget,
+    ModelProposer, PromptLookup, PromptShare, Proposer, Speculation, WriteBudget,
 };
-use mlx_rt::{memory, Array, ChunkSize, Error, Owned, Priority, Quantization, Step, Worker};
-use mlx_rt_models::{qwen4, ImageEncoder, ImageReader, ImageTokens, NamedAdapter, PreparedImage};
+use mlx_rt::{memory, ChunkSize, Priority, Quantization, Step, Worker};
+use mlx_rt_models::fit::{CacheNeeds, Fit, Peak, Pieces, ReadNeeds};
+use mlx_rt_models::{qwen4, LoadEstimate};
 use serde_json::{json, Value};
-use tiny_http::{Header, Method, Request, Response, Server};
 
-use mlx_rt_chat::json::Grammar;
-use mlx_rt_chat::qwen4::{Reasoning, ToolCall, ToolCalls};
-use mlx_rt_chat::{data_url, Detokenizer, Failure, Json, Text};
+use mlx_rt_chat::held::Constraints;
+use mlx_rt_chat::{Failure, Json, Text};
 
-use mlx_rt_chat::held::{Constraints, Format};
+use mlx_rt_server::http::{self, Method, Request, Routes, Server};
+use mlx_rt_server::{bearer, error_body, Engine, Images, Policy};
 
 struct Options {
     model: PathBuf,
@@ -281,13 +374,25 @@ struct Options {
     mlx_cache: Option<usize>,
     /// MLX's cache bounded by what the batcher's steps need (`--mlx-cache steps`, the default)
     mlx_cache_steps: bool,
+    /// Bytes of MLX's cache while a step reads prompts; `None` for the limit of the other steps
+    prompt_mlx_cache: Option<usize>,
+    /// A model whose weights are estimated over the budget is not loaded
+    fit_weights: bool,
     /// Prompt steps cut to what the budget has left
     fit_steps: bool,
     /// The steps' own memory counted to the budget: the bytes of a prompt step before one was
     /// measured; `None` for not counted
     step_reserve: Option<usize>,
+    /// The piece of a prompt read alone chosen so that a prompt of this many tokens stays within
+    /// this many bytes of process memory
+    fit_prompt: Option<(usize, u64)>,
     /// A prompt read in the same pieces whenever it is read
     exact_resume: bool,
+    /// Whether a chat request names the positions where its conversation's requests part;
+    /// `None` for as `exact_resume`
+    turn_points: Option<bool>,
+    /// Blocks a snapshot point lies after the piece before it at the least, or it is passed over
+    point_spacing: i32,
     /// Blocks between snapshots of the state inside a prompt; `None` for prompt ends only
     snapshot_every: Option<i32>,
     /// Bytes of snapshots of the state; `None` for no limit of their own
@@ -300,10 +405,18 @@ struct Options {
     /// The keys packed in other bits than the values
     key_quantization: Option<Quantization>,
     together: Duration,
+    /// How often the model reads a token while the server has no request; `None` for never
+    keep_alive: Option<Duration>,
+    /// `--keep-alive-ms` was given: the reads are made whatever the model says of them
+    keep_alive_given: bool,
+    /// For how long after the last request the model reads them; `None` for as long as no
+    /// request comes
+    keep_alive_for: Option<Duration>,
     /// The directory of the prefix cache's disk tier; `None` for no tier
     disk_cache: Option<PathBuf>,
     /// Bytes of its files
     disk_cache_limit: usize,
+    disk_cache_write_budget: Option<WriteBudget>,
     /// Tokens proposed from the request's own tokens, by its last `max` down to `min` tokens
     prompt_lookup: Option<PromptLookup>,
     /// Tokens proposed for a request at a step
@@ -319,6 +432,15 @@ struct Options {
     mtp_given: bool,
     /// The chance its tokens all hold below which the head's proposal ends; 0 for no floor
     mtp_floor: f32,
+    /// The chance of its own token from which the head goes on to the one after, 0 for any
+    /// chance; where it is not given, 0.7 with the head alone and 0 beside a prompt lookup or a
+    /// draft model
+    mtp_further_from: Option<f32>,
+    /// The most requests held at once for the head to go on, 0 for however many; where it is
+    /// not given, 1 with the head alone and 0 beside a prompt lookup or a draft model
+    mtp_further_among: Option<usize>,
+    /// The most tokens the head scores; `None` for the whole vocabulary
+    mtp_rows: Option<usize>,
     /// Whether tokens are proposed to the requests held to a `response_format`
     format_proposals: bool,
     /// The directory of a DFlash2 draft model, where one proposes
@@ -330,6 +452,10 @@ struct Options {
     draft_bits: Option<i32>,
     /// How Qwen4's n-gram table is read
     table: qwen4::TableOptions,
+    /// Qwen4's input embedding table left in the files
+    embedding_in_files: bool,
+    /// Qwen4's experts left in the files of a directory, and the most bytes of them in use
+    experts: Option<qwen4::ExpertFiles>,
     /// Adapters to load beside the model: the name requests choose each by, and its directory
     adapters: Vec<(String, PathBuf)>,
 }
@@ -359,6 +485,7 @@ fn gib(flag: &str, value: &str) -> Result<Option<usize>, Failure> {
 }
 
 fn options() -> Result<Options, Failure> {
+    let (mut fit_tokens, mut fit_memory) = (None, None);
     let mut parsed = Options {
         model: PathBuf::new(),
         tokenizer: None,
@@ -373,9 +500,14 @@ fn options() -> Result<Options, Failure> {
         image_cache: Some(IMAGE_CACHE),
         mlx_cache: None,
         mlx_cache_steps: true,
+        prompt_mlx_cache: None,
+        fit_weights: false,
         fit_steps: true,
         step_reserve: None,
+        fit_prompt: None,
         exact_resume: false,
+        turn_points: None,
+        point_spacing: 0,
         snapshot_every: BatcherOptions::default().snapshot_every,
         snapshot_cache: None,
         step: ChunkSize::default(),
@@ -384,8 +516,12 @@ fn options() -> Result<Options, Failure> {
         kv_quantization: None,
         key_quantization: None,
         together: BatcherOptions::default().together,
+        keep_alive: Some(Idle::default().every),
+        keep_alive_given: false,
+        keep_alive_for: Idle::default().window,
         disk_cache: None,
         disk_cache_limit: DISK_CACHE_LIMIT,
+        disk_cache_write_budget: None,
         prompt_lookup: None,
         num_draft_tokens: 0,
         draft_step_tokens: 32,
@@ -393,12 +529,17 @@ fn options() -> Result<Options, Failure> {
         mtp: true,
         mtp_given: false,
         mtp_floor: 0.0,
+        mtp_further_from: None,
+        mtp_further_among: None,
+        mtp_rows: None,
         format_proposals: true,
         draft_model: None,
         draft_floor: 0.15,
         draft_rest: 0.7,
         draft_bits: Some(8),
         table: qwen4::TableOptions::default(),
+        embedding_in_files: false,
+        experts: None,
         adapters: Vec::new(),
     };
     let (mut lookup, mut lookup_sizes, mut draft_tokens) = (false, PromptLookup::default(), None);
@@ -406,6 +547,7 @@ fn options() -> Result<Options, Failure> {
     let mut rest_given = false;
     let (mut kv_bits, mut key_bits, mut kv_group_size) = (None, None, 64);
     let (mut budget, mut prefix, mut mlx_cache) = (None, None, None);
+    let (mut experts_dir, mut experts_limit) = (None, None);
     let mut args = std::env::args().skip(1).peekable();
     while let Some(flag) = args.next() {
         if flag == "--lora-modules" {
@@ -437,7 +579,12 @@ fn options() -> Result<Options, Failure> {
             "--max-sequences" => parsed.max_sequences = value()?.parse()?,
             "--block-size" => parsed.block_size = value()?.parse()?,
             "--memory-budget" => budget = Some(gib(&flag, &value()?)?),
-            "--prefix-cache" => prefix = Some(gib(&flag, &value()?)?),
+            "--prefix-cache" => {
+                prefix = Some(match value()?.as_str() {
+                    "0" => Some(0),
+                    given => gib(&flag, given)?,
+                })
+            }
             "--image-cache" => parsed.image_cache = gib(&flag, &value()?)?,
             "--mlx-cache" => match value()?.as_str() {
                 // a 32nd of the budget until a step has been measured
@@ -447,6 +594,19 @@ fn options() -> Result<Options, Failure> {
                     mlx_cache = Some(gib(&flag, given)?);
                 }
             },
+            "--prompt-mlx-cache" => {
+                parsed.prompt_mlx_cache = match value()?.as_str() {
+                    "0" => Some(0),
+                    given => gib(&flag, given)?,
+                }
+            }
+            "--fit-weights" => {
+                parsed.fit_weights = match value()?.as_str() {
+                    "on" => true,
+                    "off" => false,
+                    _ => return Err("--fit-weights is on or off".into()),
+                }
+            }
             "--fit-steps" => {
                 parsed.fit_steps = match value()?.as_str() {
                     "on" => true,
@@ -466,6 +626,22 @@ fn options() -> Result<Options, Failure> {
                     "off" => false,
                     _ => return Err("--exact-resume is on or off".into()),
                 }
+            }
+            "--point-spacing" => parsed.point_spacing = value()?.parse()?,
+            "--turn-points" => {
+                parsed.turn_points = match value()?.as_str() {
+                    "on" => Some(true),
+                    "off" => Some(false),
+                    _ => return Err("--turn-points is on or off".into()),
+                }
+            }
+            "--fit-prompt-tokens" => {
+                let tokens = value()?.parse::<usize>().ok().filter(|&tokens| tokens > 0);
+                fit_tokens = Some(tokens.ok_or("--fit-prompt-tokens is a number of tokens above 0")?);
+            }
+            "--fit-memory" => {
+                let memory = gib(&flag, &value()?)?.ok_or("--fit-memory is a number of GiB above 0")?;
+                fit_memory = Some(memory as u64);
             }
             "--snapshot-cache" => {
                 parsed.snapshot_cache = match value()?.as_str() {
@@ -532,6 +708,22 @@ fn options() -> Result<Options, Failure> {
                     .ok_or("--kv-group-size is 32, 64 or 128")?
             }
             "--together-ms" => parsed.together = Duration::from_millis(value()?.parse()?),
+            "--keep-alive-ms" => {
+                parsed.keep_alive = match value()?.as_str() {
+                    "off" => None,
+                    every => Some(Duration::from_millis(every.parse()?)).filter(|every| !every.is_zero()),
+                };
+                parsed.keep_alive_given = true;
+            }
+            "--keep-alive-for-s" => {
+                parsed.keep_alive_for = match value()?.as_str() {
+                    "off" => None,
+                    seconds => match seconds.parse::<f64>() {
+                        Ok(s) if s >= 0.0 && s.is_finite() => Some(Duration::from_secs_f64(s)),
+                        _ => return Err("--keep-alive-for-s is a number of seconds, or off".into()),
+                    },
+                }
+            }
             "--disk-cache" => parsed.disk_cache = Some(PathBuf::from(value()?)),
             "--prompt-lookup" => match value()?.as_str() {
                 "on" => lookup = true,
@@ -554,6 +746,18 @@ fn options() -> Result<Options, Failure> {
                 "off" => parsed.table.file_cache = false,
                 _ => return Err("--table-file-cache is on or off".into()),
             },
+            "--embedding-in-files" => {
+                parsed.embedding_in_files = match value()?.as_str() {
+                    "on" => true,
+                    "off" => false,
+                    _ => return Err("--embedding-in-files is on or off".into()),
+                }
+            }
+            "--experts-dir" => experts_dir = Some(PathBuf::from(value()?)),
+            "--experts-limit" => {
+                let limit = value()?.parse::<f64>().ok().filter(|gib| *gib > 0.0 && gib.is_finite());
+                experts_limit = Some((limit.ok_or("--experts-limit is a number of GiB above 0")? * GIB) as usize);
+            }
             "--mtp" => match value()?.as_str() {
                 "on" => (parsed.mtp, parsed.mtp_given) = (true, true),
                 "off" => (parsed.mtp, parsed.mtp_given) = (false, true),
@@ -563,6 +767,20 @@ fn options() -> Result<Options, Failure> {
                 parsed.mtp_floor = value()?.parse()?;
                 if !(0.0..=1.0).contains(&parsed.mtp_floor) {
                     return Err("--mtp-floor is between 0 and 1".into());
+                }
+            }
+            "--mtp-further-from" => {
+                let chance: f32 = value()?.parse()?;
+                if !(0.0..=1.0).contains(&chance) {
+                    return Err("--mtp-further-from is between 0 and 1".into());
+                }
+                parsed.mtp_further_from = Some(chance);
+            }
+            "--mtp-further-among" => parsed.mtp_further_among = Some(value()?.parse()?),
+            "--mtp-rows" => {
+                parsed.mtp_rows = match value()?.as_str() {
+                    "all" => None,
+                    rows => Some(rows.parse::<usize>()?).filter(|&rows| rows > 0),
                 }
             }
             "--format-proposals" => match value()?.as_str() {
@@ -588,6 +806,15 @@ fn options() -> Result<Options, Failure> {
                 parsed.disk_cache_limit =
                     gib(&flag, &value()?)?.ok_or("--disk-cache-limit is a number of GiB above 0")?
             }
+            "--disk-cache-write-budget" => {
+                let value = value()?;
+                let (bytes, hours) = value.split_once('/').unwrap_or((&value, "1"));
+                let wrong = "--disk-cache-write-budget is a number of GiB above 0, or GiB/hours";
+                let hours = hours.parse::<f64>().ok().filter(|hours| *hours > 0.0 && hours.is_finite()).ok_or(wrong)?;
+                let bytes = gib(&flag, bytes).ok().flatten().ok_or(wrong)? as u64;
+                parsed.disk_cache_write_budget =
+                    Some(WriteBudget { bytes, period: Duration::from_secs_f64(hours * 3600.0) });
+            }
             other => return Err(format!("unknown argument {other}; see the top of src/main.rs").into()),
         }
     }
@@ -597,6 +824,12 @@ fn options() -> Result<Options, Failure> {
     if key_bits.is_some() && kv_bits.is_none() {
         return Err("--key-bits needs --kv-bits".into());
     }
+    parsed.experts = match (experts_dir, experts_limit) {
+        // without a limit of its own, the one chosen for the machine
+        (Some(dir), limit) => Some(qwen4::ExpertFiles { dir, limit: limit.map_or(u64::MAX, |bytes| bytes as u64) }),
+        (None, Some(_)) => return Err("--experts-limit needs --experts-dir".into()),
+        (None, None) => None,
+    };
     match (drafter.as_deref(), draft_model) {
         (Some("dflash2"), Some(dir)) => {
             (parsed.draft_model, parsed.mtp) = (Some(dir), false);
@@ -622,7 +855,7 @@ fn options() -> Result<Options, Failure> {
     } else if parsed.draft_model.is_some() {
         parsed.num_draft_tokens = draft_tokens.unwrap_or(7).min(MAX_DRAFT_TOKENS);
     } else if parsed.mtp {
-        parsed.num_draft_tokens = draft_tokens.unwrap_or(1).min(MAX_DRAFT_TOKENS);
+        parsed.num_draft_tokens = draft_tokens.unwrap_or(2).min(MAX_DRAFT_TOKENS);
     }
     parsed.kv_quantization = kv_bits.map(|bits| Quantization::Affine { group_size: kv_group_size, bits });
     parsed.key_quantization = key_bits.map(|bits| Quantization::Affine { group_size: kv_group_size, bits });
@@ -630,6 +863,11 @@ fn options() -> Result<Options, Failure> {
         Some(given) => given,
         // no budget on a device that recommends none
         None => memory::recommended_working_set().ok().filter(|&bytes| bytes > 0),
+    };
+    parsed.fit_prompt = match (fit_tokens, fit_memory) {
+        (Some(tokens), Some(memory)) => Some((tokens, memory)),
+        (None, None) => None,
+        _ => return Err("--fit-prompt-tokens and --fit-memory go together".into()),
     };
     parsed.prefix_cache = match prefix {
         Some(given) => given,
@@ -642,36 +880,123 @@ fn options() -> Result<Options, Failure> {
     Ok(parsed)
 }
 
-/// The vision tower on the worker, and how images are read elsewhere.
-struct Vision {
-    eyes: Owned<Box<dyn ImageEncoder>>,
-    reader: Arc<dyn ImageReader>,
-    /// The embeddings of the images last shown, by the hash of their pixels
-    seen: MediaCache<[u8; 16], Owned<Array>>,
+/// The margin on the memory a step takes, in percent, when the piece of a prompt is chosen for
+/// the memory there is: with it the predictions were over the peaks measured on Qwen4-35B-A3B,
+/// without it up to 2.5 % under (docs/bench.md).
+const FIT_STEP_MARGIN: u32 = 10;
+
+/// The piece of a prompt read alone with which a prompt of `tokens` tokens is predicted to stay
+/// within `memory` bytes of process memory ([`ReadNeeds::fit`]), said on standard error with the
+/// peak predicted; an error when not even the shortest piece is predicted to fit, or when the
+/// architecture has no measured steps to predict from.
+fn fitted_piece(
+    options: &Options,
+    estimate: &LoadEstimate,
+    layers: &[LayerCache],
+    tokens: usize,
+    memory: u64,
+) -> Result<usize, Failure> {
+    if !qwen4::MODEL_TYPES.contains(&estimate.model_type.as_str()) {
+        return Err(format!(
+            "--fit-prompt-tokens: no steps of {} models are measured to predict from",
+            estimate.model_type
+        )
+        .into());
+    }
+    let gb = |bytes: u64| bytes as f64 / 1e9;
+    let limits = [options.snapshot_cache, options.prefix_cache];
+    let needs = ReadNeeds {
+        blocks: BatcherOptions::default().blocks,
+        snapshot_every: options.snapshot_every.map(|blocks| blocks.max(1) as u32),
+        snapshot_limit: limits.into_iter().flatten().min().map(|bytes| bytes as u64),
+        mlx_cache: options.prompt_mlx_cache.map(|bytes| bytes as u64),
+        ..ReadNeeds::new(CacheNeeds::of(layers, options.block_size), qwen4::STEP_NEED.with_margin(FIT_STEP_MARGIN))
+    };
+    let parts = |peak: &Peak| {
+        format!(
+            "{:.2} GB (weights {:.2}, cache {:.2}, step {:.2}, MLX's free buffers {:.2}, the rest {:.2})",
+            gb(peak.total()),
+            gb(peak.weights),
+            gb(peak.cache),
+            gb(peak.step),
+            gb(peak.buffers),
+            gb(peak.overhead)
+        )
+    };
+    // no longer than the pieces would be without: the longest of steps by time, or the fixed one
+    let pieces = match options.alone.or(Some(options.step)) {
+        Some(ChunkSize::Fixed(most)) => Pieces { max: most, min: Pieces::default().min.min(most), ..Pieces::default() },
+        Some(ChunkSize::Target { max, min, .. }) => Pieces { max, min: min.min(max), ..Pieces::default() },
+        _ => Pieces::default(),
+    };
+    match needs.fit(estimate, tokens, memory, pieces) {
+        Fit::Fits { piece, peak } => {
+            eprintln!(
+                "mlx-rt-serve: a prompt of {tokens} tokens read alone in pieces of {piece} is predicted to peak at {}, within {:.2} GB",
+                parts(&peak),
+                gb(memory)
+            );
+            Ok(piece)
+        }
+        Fit::TooLong { peak } => Err(format!(
+            "a prompt of {tokens} tokens is predicted to peak at {} even in pieces of {}, over --fit-memory's {:.2} GB",
+            parts(&peak),
+            pieces.min,
+            gb(memory)
+        )
+        .into()),
+    }
 }
 
-struct State {
+/// `size` with no piece longer than `piece` tokens: steps by time stay by time.
+fn capped(size: ChunkSize, piece: usize) -> ChunkSize {
+    match size {
+        ChunkSize::Fixed(tokens) => ChunkSize::Fixed(tokens.min(piece)),
+        ChunkSize::Target { step, min, max } => ChunkSize::Target { step, min: min.min(piece), max: max.min(piece) },
+    }
+}
+
+/// What this server changes about how the library's serves requests: the key, whether chat
+/// requests name their turn points, and the lines on standard error.
+struct Served {
+    /// What `Authorization: Bearer` must carry; `None` for no check
+    api_key: Option<String>,
+    /// Whether chat requests name their turn points to the batcher (`--turn-points`)
+    turn_points: bool,
+}
+
+impl Policy for Served {
+    /// Whether a request may be served: it asks for `/health`, no key was set, or it carries
+    /// the key.
+    fn authorized(&self, path: &str, authorization: Option<&str>) -> bool {
+        let Some(key) = &self.api_key else { return true };
+        path == "/health" || bearer(authorization, key)
+    }
+
+    fn snapshot_points(&self, text: &Text, request: &Json, prompt: &[u32]) -> Vec<u32> {
+        match self.turn_points {
+            true => text.turn_points(request, prompt),
+            false => Vec::new(),
+        }
+    }
+
+    fn failed(&self, endpoint: &str, status: &str, model: &str, message: &str) {
+        failed(endpoint, status, model, message)
+    }
+}
+
+/// `GET /v1/stats` and `POST /v1/stats/reset-peak`: what they report.
+struct Stats {
     /// The tables a model reads by row, for their row caches' use
     tables: qwen4::TableUse,
+    /// The list of tokens a model's head scores, for its use
+    mtp_rows: qwen4::ShortlistUse,
     batcher: BatchHandle,
     block_size: i32,
-    text: Text,
-    name: String,
-    api_key: Option<String>,
-    created: u64,
     budget: Option<MemoryBudget>,
-    worker: Worker,
-    vision: Option<Vision>,
     disk: Option<DiskTier>,
-    /// Tokens proposed for a request at a step, unless it asks for fewer; 0 without speculation
-    num_draft_tokens: u32,
-    adapters: Vec<NamedAdapter>,
     /// The requests whose answers are held to a `response_format`
     constraints: Constraints,
-}
-
-fn now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
 /// Set by SIGTERM and SIGINT: the server stops.
@@ -713,29 +1038,61 @@ fn run() -> Result<(), Failure> {
     if let Some(bytes) = options.mlx_cache {
         memory::set_cache_limit(bytes)?;
     }
-    let worker = Worker::spawn("serve")?;
+    let worker = Arc::new(Worker::spawn("serve")?);
     let path = options.model.clone();
     let adapter_dirs = options.adapters.clone();
     let tables = qwen4::TableUse::new();
     let table = qwen4::TableOptions { watch: Some(tables.clone()), ..options.table.clone() };
+    let mtp_rows = qwen4::ShortlistUse::new();
     let qwen4_options = qwen4::Options::new()
         .mtp(options.mtp)
+        .mtp_rows(options.mtp_rows)
+        .mtp_rows_watch(Some(mtp_rows.clone()))
         .table(table)
+        .embedding_in_files(options.embedding_in_files)
+        .experts(options.experts.clone())
         .draft(options.draft_model.clone())
         .draft_floor(options.draft_floor)
         .draft_rest(options.draft_rest)
         .draft_bits(options.draft_bits);
+    // what the weights will take, from the headers of the files: said before any of them is
+    // read, and a checkpoint the loader would refuse stops the start here
+    let estimate = match models::estimate(&path, &adapter_dirs, &qwen4_options) {
+        Ok(estimate) => estimate,
+        Err(error) => {
+            // the tokenizer's failure first, as when the loader was what refused the checkpoint
+            text.join().map_err(|_| "the tokenizer's thread panicked")??;
+            return Err(error.into());
+        }
+    };
+    eprintln!("mlx-rt-serve: {estimate}");
+    if let Some(budget) = options.memory_budget.filter(|&budget| estimate.held_bytes() > budget as u64) {
+        let gib = |bytes: u64| bytes as f64 / (1u64 << 30) as f64;
+        let over = format!(
+            "the weights are estimated at {:.2} GiB, over the memory budget of {:.2} GiB",
+            gib(estimate.held_bytes()),
+            gib(budget as u64)
+        );
+        if options.fit_weights {
+            return Err(format!("{over}: not loaded (--fit-weights on)").into());
+        }
+        eprintln!("mlx-rt-serve: {over}");
+    }
     let loaded = worker
         .spawn_task(Priority::Normal, move |cx| {
             let (served, vision, adapters) = models::load(&path, &adapter_dirs, &qwen4_options)?;
             let vision = vision.map(|vision| (cx.own(vision.encoder), vision.reader));
-            let proposes = (served.proposes(), served.drafts());
-            Ok(Step::Done((cx.own(served), vision, adapters, proposes)))
+            let proposes = (served.proposes(), served.drafts(), served.idle_work_helps());
+            let layers = served.layers();
+            Ok(Step::Done((cx.own(served), vision, adapters, proposes, layers)))
         })
         .wait();
     // the tokenizer's failure first, as when it was read first
     let text = text.join().map_err(|_| "the tokenizer's thread panicked")??;
-    let (model, vision, adapters, (proposes, drafts)) = loaded?;
+    let (model, vision, adapters, (proposes, drafts, idle_helps), layers) = loaded?;
+    if options.keep_alive.is_some() && !options.keep_alive_given && !idle_helps {
+        eprintln!("mlx-rt-serve: no reads while idle: they do not bring this model's first token sooner (--keep-alive-ms to have them)");
+    }
     match (drafts, &options.draft_model) {
         (true, _) => eprintln!("mlx-rt-serve: the draft model proposes tokens"),
         (false, Some(_)) => eprintln!("mlx-rt-serve: --draft-model, and the model takes no draft model"),
@@ -746,9 +1103,19 @@ fn run() -> Result<(), Failure> {
         (false, true) => eprintln!("mlx-rt-serve: --mtp on, and the checkpoint has no multi-token-prediction head"),
         (false, false) => {}
     }
+    // the head alone goes on where that was measured to pay: from a likely token, for one request
+    let alone = options.prompt_lookup.is_none() && !drafts;
+    let further_from = options.mtp_further_from.unwrap_or(if alone { 0.7 } else { 0.0 });
+    let further_among = match options.mtp_further_among.unwrap_or(usize::from(alone)) {
+        0 => usize::MAX,
+        requests => requests,
+    };
+    let with_model = |proposer: ModelProposer| {
+        proposer.with_floor(options.mtp_floor).with_further_from(further_from).with_further_among(further_among)
+    };
     let proposer: Option<Box<dyn Proposer>> = match (options.prompt_lookup.clone(), proposes || drafts) {
-        (Some(lookup), true) => Some(Box::new(ModelProposer::with(lookup).with_floor(options.mtp_floor))),
-        (None, true) => Some(Box::new(ModelProposer::new().with_floor(options.mtp_floor))),
+        (Some(lookup), true) => Some(Box::new(with_model(ModelProposer::with(lookup)))),
+        (None, true) => Some(Box::new(with_model(ModelProposer::new()))),
         (Some(lookup), false) => Some(Box::new(lookup)),
         (None, false) => None,
     };
@@ -769,6 +1136,9 @@ fn run() -> Result<(), Failure> {
         Some(dir) => Some(DiskTier::open(dir, options.disk_cache_limit as u64)?),
         None => None,
     };
+    if let Some(disk) = &disk {
+        disk.set_write_budget(options.disk_cache_write_budget);
+    }
     let budget = options.memory_budget.map(MemoryBudget::new);
     // the budget follows the system's memory pressure for as long as the server runs
     let _pressure = budget.as_ref().map(MemoryBudget::watch_system_pressure).transpose()?;
@@ -779,8 +1149,18 @@ fn run() -> Result<(), Failure> {
             Some(budget) => seen.with_budget(budget, "image embeddings").with_order(1),
             None => seen,
         };
-        Vision { eyes, reader, seen }
+        Images::new(worker.clone(), eyes, reader, seen)
     });
+    // the piece of a prompt read alone, where it is chosen for the memory there is
+    // the pieces chosen for the memory there is: those of a prompt read alone, and those of the
+    // steps that read prompts beside others, of which a request's first piece is one
+    let (step, alone) = match options.fit_prompt {
+        Some((tokens, memory)) => {
+            let piece = fitted_piece(&options, &estimate, &layers, tokens, memory)?;
+            (capped(options.step, piece), options.alone.map(|alone| capped(alone, piece)))
+        }
+        None => (options.step, options.alone),
+    };
     // the hook's own tokens: as many as a step reads
     let constraints = Constraints::new(options.format_proposals, usize::MAX);
     let batcher = Batcher::spawn(
@@ -794,16 +1174,26 @@ fn run() -> Result<(), Failure> {
             cache_limit: options.prefix_cache,
             snapshot_every: options.snapshot_every,
             snapshot_limit: options.snapshot_cache,
-            step: options.step,
-            alone: options.alone,
+            step,
+            alone,
             prompt_share: options.prompt_share,
             kv_quantization: options.kv_quantization,
             key_quantization: options.key_quantization,
             fit_mlx_cache: options.mlx_cache_steps,
+            prompt_mlx_cache: options.prompt_mlx_cache,
             fit_steps: options.fit_steps,
             step_reserve: options.step_reserve,
             exact_resume: options.exact_resume,
+            point_spacing: options.point_spacing,
             together: options.together,
+            // the library's default work, at the pace and for the time asked: for a model that
+            // says it helps, unless `--keep-alive-ms` was given
+            idle: options.keep_alive.map(|every| Idle {
+                every,
+                window: options.keep_alive_for,
+                only_where_it_helps: !options.keep_alive_given,
+                ..Idle::default()
+            }),
             disk: disk.clone(),
             speculation,
             ..Default::default()
@@ -818,27 +1208,22 @@ fn run() -> Result<(), Failure> {
     if adapters.iter().any(|adapter| adapter.name == name) {
         return Err(format!("--lora-modules names an adapter {name}, which is the model's name").into());
     }
-    let state = Arc::new(State {
-        tables,
-        batcher,
-        block_size: options.block_size,
-        text,
-        name,
-        api_key: options.api_key.clone(),
-        created: now(),
-        budget,
-        worker,
-        vision,
-        disk,
-        num_draft_tokens,
-        adapters,
-        constraints,
-    });
-    let server = Server::http((options.host.as_str(), options.port)).map_err(|e| format!("listening: {e}"))?;
+    let engine = Engine::new(batcher.clone(), text, name)
+        .with_constraints(constraints.clone())
+        .with_images(vision)
+        .with_adapters(adapters)
+        .with_num_draft_tokens(num_draft_tokens)
+        .with_policy(Served {
+            api_key: options.api_key.clone(),
+            turn_points: options.turn_points.unwrap_or(options.exact_resume),
+        });
+    let stats = Stats { tables, mtp_rows, batcher, block_size: options.block_size, budget, disk, constraints };
+    let server = Server::bind(Arc::new(engine), &options.host, options.port)?.with_routes(stats);
+    let engine = server.engine();
     // the port listened on: the one the system picked for `--port 0`
-    let port = server.server_addr().to_ip().map_or(options.port, |address| address.port());
+    let port = server.port().unwrap_or(options.port);
     let shown = |bytes: Option<usize>| bytes.map_or("off".to_string(), |b| format!("{:.1} GiB", b as f64 / GIB));
-    for adapter in &state.adapters {
+    for adapter in engine.adapters() {
         eprintln!(
             "mlx-rt-serve: adapter {} from {} ({:.1} MiB)",
             adapter.name,
@@ -847,8 +1232,8 @@ fn run() -> Result<(), Failure> {
         );
     }
     eprintln!(
-        "mlx-rt-serve: {} on http://{}:{} (memory budget {}, prefix cache {}, MLX's cache {}{})",
-        state.name,
+        "mlx-rt-serve: {} on http://{}:{} (memory budget {}, prefix cache {}, MLX's cache {}{}{})",
+        engine.name(),
         options.host,
         port,
         shown(options.memory_budget),
@@ -857,6 +1242,10 @@ fn run() -> Result<(), Failure> {
             true => format!("{} until fitted to the steps", shown(options.mlx_cache)),
             false => shown(options.mlx_cache),
         },
+        match options.prompt_mlx_cache {
+            Some(bytes) => format!(", {:.0} MiB while prompts are read", bytes as f64 / (1 << 20) as f64),
+            None => String::new(),
+        },
         match &options.disk_cache {
             Some(dir) => format!(", disk cache {} in {}", shown(Some(options.disk_cache_limit)), dir.display()),
             None => String::new(),
@@ -864,10 +1253,7 @@ fn run() -> Result<(), Failure> {
     );
     while !STOP.load(Ordering::SeqCst) {
         // a request wakes this at once; the time is how often the signal's flag is looked at
-        if let Some(request) = server.recv_timeout(Duration::from_millis(50))? {
-            let state = state.clone();
-            std::thread::spawn(move || handle(&state, request));
-        }
+        server.poll(Duration::from_millis(50))?;
     }
     eprintln!("mlx-rt-serve: stopped by a signal");
     // Without the destructors of the process's statics: the worker and the requests' threads are
@@ -875,16 +1261,6 @@ fn run() -> Result<(), Failure> {
     // and the socket back.
     // SAFETY: ends the process; nothing after it runs
     unsafe { _exit(0) }
-}
-
-fn json_response(status: u16, body: &Value) -> Response<std::io::Cursor<Vec<u8>>> {
-    Response::from_data(body.to_string().into_bytes())
-        .with_status_code(status)
-        .with_header(Header::from_bytes("Content-Type", "application/json").unwrap())
-}
-
-fn error_body(message: &str, kind: &str) -> Value {
-    json!({"error": {"message": message, "type": kind}})
 }
 
 /// The line on standard error for an answer the server failed with: a 5xx, or `stream` for a
@@ -896,38 +1272,31 @@ fn failed(endpoint: &str, status: &str, model: &str, message: &str) {
     eprintln!("mlx-rt-serve: {endpoint} {status} ({model}): {message}");
 }
 
-/// The model a request names, and its adapter if it names one. With adapters loaded, a name that
-/// is neither the model's nor an adapter's is answered as vLLM answers it: 404, with this body.
-fn chosen(state: &State, body: &Value) -> Result<(String, Option<AdapterRef>), Value> {
-    let asked = match body.get("model").and_then(Value::as_str) {
-        Some(asked) if !state.adapters.is_empty() && asked != state.name => asked,
-        _ => return Ok((state.name.clone(), None)),
-    };
-    match state.adapters.iter().find(|adapter| adapter.name == asked) {
-        Some(adapter) => Ok((adapter.name.clone(), Some(adapter.adapter.clone()))),
-        None => Err(json!({"error": {
-            "message": format!("The model `{asked}` does not exist."),
-            "type": "NotFoundError", "param": "model", "code": 404,
-        }})),
-    }
-}
-
-fn handle(state: &State, mut request: Request) {
-    let url = request.url().split('?').next().unwrap_or("").to_string();
-    let method = request.method().clone();
-    let reply = |request: Request, status: u16, body: Value| {
-        let _ = request.respond(json_response(status, &body));
-    };
-    if url != "/health" && !authorized(state, &request) {
-        let body = error_body("a valid API key is needed: Authorization: Bearer <key>", "authentication_error");
-        let response = json_response(401, &body).with_header(Header::from_bytes("WWW-Authenticate", "Bearer").unwrap());
-        let _ = request.respond(response);
-        return;
-    }
-    match (method, url.as_str()) {
-        (Method::Get, "/health") => reply(request, 200, json!({"status": "ok"})),
+impl Routes for Stats {
+    fn route(&self, engine: &Engine, request: Request) -> Option<Request> {
+        let path = http::path(&request);
+        let reads = *request.method() == Method::Get && path == "/v1/stats";
+        let resets = *request.method() == Method::Post && path == "/v1/stats/reset-peak";
+        if !reads && !resets {
+            return Some(request);
+        }
+        // MLX's peak of active memory starts again from what is active now (not an OpenAI endpoint)
+        if resets {
+            match memory::reset_peak() {
+                Ok(()) => {
+                    self.batcher.reset_peak();
+                    http::reply(request, 200, &json!({"status": "ok"}))
+                }
+                Err(e) => {
+                    failed("/v1/stats/reset-peak", "500", engine.name(), &e.to_string());
+                    http::reply(request, 500, &error_body(&e.to_string(), "server_error"))
+                }
+            }
+            return None;
+        }
         // the batcher's counters as of its last step (not an OpenAI endpoint)
-        (Method::Get, "/v1/stats") => {
+        let (state, adapters) = (self, engine.adapters());
+        {
             let stats = state.batcher.stats();
             let held = state.constraints.counts();
             // answers held to a `response_format`: masks built and the time it took, rows
@@ -969,8 +1338,8 @@ fn handle(state: &State, mut request: Request) {
                 // the row caches of a model's tables read by row: rows asked for that were in
                 // them, rows read, and their memory when full
                 "table_rows": table_use(&state.tables),
-                "adapters": state.adapters.len(),
-                "adapter_bytes": state.adapters.iter().map(|adapter| adapter.bytes).sum::<usize>(),
+                "adapters": adapters.len(),
+                "adapter_bytes": adapters.iter().map(|adapter| adapter.bytes).sum::<usize>(),
                 // the disk tier (`--disk-cache`): its files; what was sent to it, dropped
                 // unwritten and read back; what is on its way; the worker's time sending
                 "disk_files": state.disk.as_ref().map(DiskTier::len),
@@ -985,9 +1354,25 @@ fn handle(state: &State, mut request: Request) {
                 "verified": stats.verified, "proposed_tokens": stats.proposed,
                 "accepted_tokens": stats.accepted,
             });
+            // requests that waited for a running request to read the start of a prompt they share
+            counters["followed"] = json!(stats.followed);
+            // what the disk tier has written since the server started, and the files it did not
+            // write for `--disk-cache-write-budget`
+            counters["disk_written_bytes"] = json!(state.disk.as_ref().map(DiskTier::bytes_written));
+            counters["disk_over_budget_files"] = json!(state.disk.as_ref().map(|disk| disk.over_budget().0));
+            // the idle work (`--keep-alive-ms`): its runs, their time and their cache's bytes
+            counters["idle_runs"] = json!(stats.idle_runs);
+            counters["idle_micros"] = json!(stats.idle_micros);
+            counters["idle_bytes"] = json!(stats.idle_bytes);
+            // the list of tokens the model's head scores (`--mtp-rows`)
+            counters["mtp_rows"] = mtp_rows_use(&state.mtp_rows);
             // what the budget was counted for the steps, and what was given back for it
             counters["step_reserved_bytes"] = json!(stats.step_reserved);
             counters["step_reserve_short_bytes"] = json!(stats.step_reserve_short);
+            // the steps that read prompts, their tokens and their time
+            counters["prompt_steps"] = json!(stats.prompt_steps);
+            counters["prompt_tokens"] = json!(stats.prompt_tokens);
+            counters["prompt_micros"] = json!(stats.prompt_micros);
             counters["reclaimed_blocks"] = json!(stats.reclaimed_blocks);
             counters["reclaimed_snapshots"] = json!(stats.reclaimed_snapshots);
             counters["reclaimed_bytes"] = json!(stats.reclaimed_bytes);
@@ -997,266 +1382,18 @@ fn handle(state: &State, mut request: Request) {
             let proposals = state.batcher.proposal_stats();
             counters["accepted_by"] = json!(proposals.accepted_by);
             counters["proposing_micros"] = json!(proposals.proposing_micros);
-            reply(request, 200, counters)
+            http::reply(request, 200, &counters);
         }
-        // MLX's peak of active memory starts again from what is active now (not an OpenAI endpoint)
-        (Method::Post, "/v1/stats/reset-peak") => match memory::reset_peak() {
-            Ok(()) => {
-                state.batcher.reset_peak();
-                reply(request, 200, json!({"status": "ok"}))
-            }
-            Err(e) => {
-                failed("/v1/stats/reset-peak", "500", &state.name, &e.to_string());
-                reply(request, 500, error_body(&e.to_string(), "server_error"))
-            }
-        },
-        // the model, and every adapter as a model whose parent it is
-        (Method::Get, "/v1/models") => {
-            let mut models =
-                vec![json!({"id": state.name, "object": "model", "created": state.created, "owned_by": "mlx-rt"})];
-            models.extend(state.adapters.iter().map(|adapter| {
-                json!({
-                    "id": adapter.name, "object": "model", "created": state.created, "owned_by": "mlx-rt",
-                    "root": adapter.dir.to_string_lossy(), "parent": state.name,
-                })
-            }));
-            reply(request, 200, json!({"object": "list", "data": models}))
-        }
-        (Method::Post, "/v1/completions") | (Method::Post, "/v1/chat/completions") | (Method::Post, "/tokenize") => {
-            let mut text = String::new();
-            if let Err(e) = request.as_reader().read_to_string(&mut text) {
-                return reply(request, 400, error_body(&format!("reading the body: {e}"), "invalid_request_error"));
-            }
-            let body: Value = match serde_json::from_str(&text) {
-                Ok(v) => v,
-                Err(e) => {
-                    return reply(
-                        request,
-                        400,
-                        error_body(&format!("the body is not JSON: {e}"), "invalid_request_error"),
-                    )
-                }
-            };
-            // the model or adapter a generation names (404 for neither); the tokens of a prompt
-            // do not depend on it
-            let (model, adapter) = match url.as_str() {
-                "/tokenize" => (state.name.clone(), None),
-                _ => match chosen(state, &body) {
-                    Ok(chosen) => chosen,
-                    Err(body) => return reply(request, 404, body),
-                },
-            };
-            // the prompt of a chat request, when it has `messages`; of a completion otherwise
-            let chat = match url.as_str() {
-                "/tokenize" => body.get("messages").is_some(),
-                _ => url.ends_with("chat/completions"),
-            };
-            match prepare(state, &body, &text, chat) {
-                Ok(job) if url == "/tokenize" => {
-                    reply(request, 200, json!({"count": job.prompt.len(), "tokens": job.prompt}))
-                }
-                Ok(job) => generate(state, request, Job { model, adapter, ..job }),
-                Err(e) => reply(request, 400, error_body(&e.to_string(), "invalid_request_error")),
-            }
-        }
-        _ => reply(request, 404, error_body("not found", "not_found_error")),
+        None
     }
 }
 
-/// Whether a request may be served: no key was set, or it carries the key.
-fn authorized(state: &State, request: &Request) -> bool {
-    let Some(key) = &state.api_key else { return true };
-    request.headers().iter().any(|header| {
-        header.field.equiv("Authorization")
-            && header.value.as_str().strip_prefix("Bearer ").is_some_and(|given| given.trim() == key)
-    })
-}
-
-/// Images, each with the index in the prompt of its first soft token.
-type Placed = Vec<(usize, PreparedImage)>;
-
-/// A request read and checked, ready to be submitted.
-struct Job {
-    chat: bool,
-    /// For a chat request whose answer starts with the model's reasoning or may: whether it
-    /// does; the answer's reasoning then goes in `reasoning_content`, apart from its content
-    reasoning: Option<bool>,
-    /// For a chat request of a model whose calls of tools are read out of its answer: the
-    /// request's `tools`
-    tools: Option<Option<Json>>,
-    stream: bool,
-    /// The usage on a chunk of its own, after the one with the finish reason
-    usage_chunk: bool,
-    prompt: Vec<u32>,
-    max_tokens: u32,
-    stops: Vec<String>,
-    sampling: Sampling,
-    stop_ids: Vec<u32>,
-    images: Placed,
-    /// Tokens proposed for it at a step
-    num_draft_tokens: u32,
-    /// The name the request chose its model by, and the adapter if it is one's
-    model: String,
-    adapter: Option<AdapterRef>,
-    /// What the answer is held to: the request's `response_format`
-    format: Option<Format>,
-}
-
-/// The prompt with each image's placeholder replaced by its soft tokens between the begin and end
-/// tokens, and each image with the index of its first soft token.
-fn expand_images(
-    prompt: Vec<u32>,
-    images: Vec<PreparedImage>,
-    tokens: ImageTokens,
-) -> Result<(Vec<u32>, Placed), Failure> {
-    let placeholders = prompt.iter().filter(|&&id| id == tokens.image).count();
-    if placeholders != images.len() {
-        return Err(format!("{} images and {placeholders} places for them in the prompt", images.len()).into());
-    }
-    let mut images = images.into_iter();
-    let mut expanded = Vec::with_capacity(prompt.len());
-    let mut placed = Vec::new();
-    let mut rest = prompt.into_iter().peekable();
-    while let Some(id) = rest.next() {
-        if id != tokens.image {
-            expanded.push(id);
-            continue;
-        }
-        let image = images.next().ok_or("more places than images")?;
-        // a template may have written the begin and end tokens itself
-        if expanded.last() != Some(&tokens.begin) {
-            expanded.push(tokens.begin);
-        }
-        let soft_tokens = image.soft_tokens;
-        placed.push((expanded.len(), image));
-        expanded.extend(std::iter::repeat_n(tokens.image, soft_tokens));
-        if rest.peek() != Some(&tokens.end) {
-            expanded.push(tokens.end);
-        }
-    }
-    Ok((expanded, placed))
-}
-
-/// `text` is the body as it came: what goes to the chat template is read from it again with the
-/// keys of its objects in their order.
-fn prepare(state: &State, body: &Value, text: &str, chat: bool) -> Result<Job, Failure> {
-    let mut images = Vec::new();
-    let mut tools = None;
-    let prompt = if chat {
-        let request = Json::parse(text)?;
-        if state.text.is_qwen4() {
-            tools = Some(request.get("tools").cloned());
-        }
-        let (prompt, urls) = state.text.request_prompt(&request)?;
-        if urls.is_empty() {
-            prompt
-        } else {
-            let vision = state.vision.as_ref().ok_or("the model reads no images")?;
-            let mut read = Vec::with_capacity(urls.len());
-            for url in &urls {
-                read.push(vision.reader.prepare(&data_url(url)?)?);
-            }
-            let (prompt, placed) = expand_images(prompt, read, vision.reader.tokens())?;
-            images = placed;
-            prompt
-        }
-    } else {
-        match body.get("prompt") {
-            Some(Value::String(prompt)) => state.text.encode(prompt)?,
-            Some(Value::Array(ids)) if ids.iter().all(Value::is_u64) => {
-                ids.iter().map(|v| v.as_u64().unwrap() as u32).collect()
-            }
-            Some(Value::Array(list)) if list.len() == 1 && list[0].is_string() => {
-                state.text.encode(list[0].as_str().unwrap())?
-            }
-            _ => return Err("`prompt` is a string or a list of token ids".into()),
-        }
-    };
-    if prompt.is_empty() {
-        return Err("the prompt is empty".into());
-    }
-    let number = |key: &str| body.get(key).and_then(Value::as_f64);
-    let max_tokens = number("max_completion_tokens").or(number("max_tokens")).unwrap_or(256.0);
-    if !(1.0..=1e6).contains(&max_tokens) {
-        return Err("`max_tokens` is between 1 and 1000000".into());
-    }
-    if body.get("n").and_then(Value::as_u64).is_some_and(|n| n != 1) {
-        return Err("only `n` = 1 is served".into());
-    }
-    let stops = match body.get("stop") {
-        None | Some(Value::Null) => Vec::new(),
-        Some(Value::String(s)) => vec![s.clone()],
-        Some(Value::Array(list)) => list.iter().filter_map(Value::as_str).map(str::to_string).collect(),
-        _ => return Err("`stop` is a string or a list of strings".into()),
-    };
-    let temperature = number("temperature").unwrap_or(1.0) as f32;
-    let sampling = Sampling {
-        temperature,
-        top_k: body.get("top_k").and_then(Value::as_u64).filter(|&k| k > 0).map(|k| k as u32),
-        top_p: number("top_p").filter(|&p| p < 1.0).map(|p| p as f32),
-        min_p: number("min_p").filter(|&p| p > 0.0).map(|p| p as f32),
-        repetition_penalty: number("repetition_penalty").filter(|&p| p != 1.0).map(|p| p as f32),
-        presence_penalty: number("presence_penalty").filter(|&p| p != 0.0).map(|p| p as f32),
-        seed: body.get("seed").and_then(Value::as_u64).unwrap_or_else(now),
-    };
-    let ignore_eos = body.get("ignore_eos").and_then(Value::as_bool).unwrap_or(false);
-    let stop_ids = if ignore_eos { Vec::new() } else { state.text.stop_ids.clone() };
-    let reasoning = (chat && state.text.is_qwen4()).then(|| state.text.opens_reasoning(&prompt));
-    // a format is built once for the requests that ask for the same
-    let schema = match body.get("response_format") {
-        None | Some(Value::Null) => None,
-        Some(format) => match format.get("type").and_then(Value::as_str) {
-            Some("text") => None,
-            Some("json_object") => {
-                Some(("object".to_string(), state.constraints.schema("object", || Ok::<_, String>(Grammar::object()))?))
-            }
-            Some("json_schema") => {
-                let schema =
-                    format.pointer("/json_schema/schema").ok_or("`response_format.json_schema.schema` is missing")?;
-                let build = || Grammar::from_schema(schema).map_err(|e| format!("`response_format`: {e}"));
-                let key = format!("schema {schema}");
-                let built = state.constraints.schema(&key, build)?;
-                Some((key, built))
-            }
-            _ => return Err("`response_format.type` is `text`, `json_object` or `json_schema`".into()),
-        },
-    };
-    let format = schema.map(|(key, schema)| Format {
-        schema,
-        after: state.text.closes_reasoning().filter(|_| reasoning == Some(true)),
-        stops: stop_ids.clone(),
-        compact: false,
-        // the answers to one format tell the next what stands between its values
-        task: state.constraints.task(&key),
-    });
-    Ok(Job {
-        chat,
-        reasoning,
-        tools,
-        stream: body.get("stream").and_then(Value::as_bool).unwrap_or(false),
-        usage_chunk: body.pointer("/stream_options/include_usage").and_then(Value::as_bool).unwrap_or(false),
-        prompt,
-        max_tokens: max_tokens as u32,
-        stops,
-        sampling,
-        stop_ids,
-        images,
-        num_draft_tokens: body
-            .get("num_draft_tokens")
-            .and_then(Value::as_u64)
-            .map_or(state.num_draft_tokens, |n| (n as u32).min(state.num_draft_tokens)),
-        model: state.name.clone(),
-        adapter: None,
-        format,
-    })
-}
-
-fn usage(prompt: usize, completion: usize, cached: usize) -> Value {
+/// The use of the list of tokens a model's head scores (`--mtp-rows`).
+fn mtp_rows_use(list: &qwen4::ShortlistUse) -> Value {
+    let used = list.get();
     json!({
-        "prompt_tokens": prompt,
-        "completion_tokens": completion,
-        "total_tokens": prompt + completion,
-        "prompt_tokens_details": {"cached_tokens": cached},
+        "rows": used.rows, "made": used.made, "windows": used.windows, "trusted_windows": used.trusted,
+        "picks": used.picks, "listed_picks": used.listed, "short_passes": used.short, "whole_passes": used.whole,
     })
 }
 
@@ -1269,297 +1406,4 @@ fn table_use(tables: &qwen4::TableUse) -> Value {
         "read": used.iter().map(|used| used.misses).sum::<u64>(),
         "cache_bytes": used.iter().map(|used| used.bytes).sum::<usize>(),
     })
-}
-
-/// One piece of output in the shape of the endpoint: a chunk when streaming, the whole answer
-/// otherwise.
-fn shaped(
-    job: &Job,
-    id: &str,
-    (reasoning, piece): (&str, &str),
-    calls: &[(usize, ToolCall)],
-    finish: Option<&str>,
-    usage: Option<Value>,
-    stream: bool,
-) -> Value {
-    let created = now();
-    let mut said = json!({"role": "assistant", "content": piece});
-    if !reasoning.is_empty() {
-        said["reasoning_content"] = json!(reasoning);
-    }
-    if !calls.is_empty() {
-        // as the OpenAI interface has them: whole in a message, and in a stream each call whole
-        // in one delta, with its index among the answer's calls
-        let calls: Vec<Value> = calls
-            .iter()
-            .map(|(index, call)| {
-                let mut value = json!({
-                    "id": format!("call_{id}_{index}"),
-                    "type": "function",
-                    "function": {"name": call.name, "arguments": call.arguments},
-                });
-                if stream {
-                    value["index"] = json!(index);
-                }
-                value
-            })
-            .collect();
-        said["tool_calls"] = json!(calls);
-        if !stream && piece.is_empty() {
-            said["content"] = Value::Null;
-        }
-    }
-    let choice = match (job.chat, stream) {
-        (true, true) => json!({"index": 0, "delta": said, "finish_reason": finish}),
-        (true, false) => json!({"index": 0, "message": said, "finish_reason": finish}),
-        (false, _) => json!({"index": 0, "text": piece, "finish_reason": finish, "logprobs": null}),
-    };
-    let object = match (job.chat, stream) {
-        (true, true) => "chat.completion.chunk",
-        (true, false) => "chat.completion",
-        (false, _) => "text_completion",
-    };
-    let mut value = json!({"id": id, "object": object, "created": created, "model": job.model, "choices": [choice]});
-    if let Some(usage) = usage {
-        value["usage"] = usage;
-    }
-    value
-}
-
-/// The embeddings of an image, made on the batcher's worker and kept there, as a request's media.
-fn media(state: &State, start: usize, image: PreparedImage) -> mlx_rt::Result<Media> {
-    let vision = state.vision.as_ref().ok_or_else(|| Error::new("the model reads no images"))?;
-    let hash = models::image_hash(&image);
-    let len = image.soft_tokens as u32;
-    let (places, bidirectional) = (image.places.clone(), vision.reader.bidirectional());
-    let embeddings = match vision.seen.get(&hash) {
-        Some(seen) => seen,
-        None => {
-            let eyes = vision.eyes.clone();
-            let mut image = Some(image);
-            let (embeddings, bytes) = state
-                .worker
-                .spawn_task(Priority::Normal, move |cx| {
-                    let eyes = cx.borrow(&eyes)?;
-                    let image = image.take().ok_or_else(|| Error::new("an image encoded twice"))?;
-                    let embeddings = eyes.encode(&image)?;
-                    drop(eyes);
-                    // computed now: what is kept is the numbers, not a graph that holds the pixels
-                    embeddings.eval()?;
-                    let bytes = embeddings.len() * embeddings.dtype().map_or(4, |dtype| dtype.size());
-                    Ok(Step::Done((cx.own(embeddings), bytes)))
-                })
-                .wait()?;
-            vision.seen.insert(hash, embeddings.clone(), bytes);
-            embeddings
-        }
-    };
-    Ok(Media { hash, start: start as u32, len, embeddings, bidirectional, places })
-}
-
-/// How long a streamed answer waits for a token before it writes a comment to its client, to
-/// find out whether the client is still there.
-const STREAM_PROBE: Duration = Duration::from_secs(1);
-
-fn generate(state: &State, request: Request, mut job: Job) {
-    let endpoint = if job.chat { "/v1/chat/completions" } else { "/v1/completions" };
-    let prompt_tokens = job.prompt.len();
-    let mut submit = Generate::new(job.prompt.clone(), job.max_tokens);
-    submit.sampling = job.sampling.clone();
-    submit.stop = job.stop_ids.iter().map(|&id| vec![id]).collect();
-    submit.priority = Priority::Normal;
-    submit.speculate = job.num_draft_tokens;
-    submit.adapter = job.adapter.clone();
-    for (start, image) in std::mem::take(&mut job.images) {
-        match media(state, start, image) {
-            Ok(media) => submit.media.push(media),
-            Err(e) => {
-                failed(endpoint, "500", &job.model, &e.to_string());
-                let _ = request.respond(json_response(500, &error_body(&e.to_string(), "server_error")));
-                return;
-            }
-        }
-    }
-    let submitted = state.constraints.submit(&state.batcher, submit, job.format.take(), || state.text.token_bytes());
-    // the answer is held to its format until this function returns
-    let (mut generation, mut hold) = match submitted {
-        Ok(g) => g,
-        Err(e) => {
-            failed(endpoint, "503", &job.model, &e.to_string());
-            let _ = request.respond(json_response(503, &error_body(&e.to_string(), "server_error")));
-            return;
-        }
-    };
-    let id = format!("{}-{}", if job.chat { "chatcmpl" } else { "cmpl" }, generation.id());
-    let mut detok = Detokenizer::new(job.stops.clone());
-    let mut completion = 0usize;
-    // the answer's reasoning apart from its content, where the model writes one
-    let mut split = job.reasoning.map(Reasoning::new);
-    // the calls of tools the model writes in its content, apart from the content
-    let mut tools = job.tools.take().map(|tools| ToolCalls::new(tools.as_ref()));
-    let mut called = 0usize;
-    let mut cut = move |piece: String, last: bool| -> (String, String, Vec<(usize, ToolCall)>) {
-        let (mut reasoning, mut content) = match split.as_mut() {
-            Some(split) => split.push(&piece),
-            None => (String::new(), piece),
-        };
-        if let (Some(split), true) = (split.as_mut(), last) {
-            let rest = split.finish();
-            reasoning.push_str(&rest.0);
-            content.push_str(&rest.1);
-        }
-        let Some(tools) = tools.as_mut() else { return (reasoning, content, Vec::new()) };
-        let (mut text, mut calls) = tools.push(&content);
-        if last {
-            let rest = tools.finish();
-            text.push_str(&rest.0);
-            calls.extend(rest.1);
-        }
-        let calls: Vec<(usize, ToolCall)> = calls.into_iter().enumerate().map(|(i, call)| (called + i, call)).collect();
-        called += calls.len();
-        (reasoning, text, calls)
-    };
-
-    // an answer held to a format, ended by the server where nothing can follow it
-    let mut ended = false;
-    if !job.stream {
-        let (mut thought, mut out, mut calls) = (String::new(), String::new(), Vec::new());
-        let mut add = |(reasoning, content, called): (String, String, Vec<(usize, ToolCall)>)| {
-            thought.push_str(&reasoning);
-            out.push_str(&content);
-            calls.extend(called);
-        };
-        let mut failure = None;
-        for token in generation.by_ref() {
-            match token {
-                Ok(token) => {
-                    if hold.as_mut().is_some_and(|hold| hold.ended_before(token)) {
-                        ended = true;
-                        break;
-                    }
-                    completion += 1;
-                    if job.stop_ids.contains(&token) {
-                        continue;
-                    }
-                    match detok.push(&state.text, token) {
-                        Ok(piece) => add(cut(piece, false)),
-                        Err(e) => failure = Some(e.to_string()),
-                    }
-                    if detok.stopped || failure.is_some() {
-                        break;
-                    }
-                }
-                Err(e) => {
-                    failure = Some(e.to_string());
-                    break;
-                }
-            }
-        }
-        if let Some(message) = failure {
-            failed(endpoint, "500", &job.model, &message);
-            let _ = request.respond(json_response(500, &error_body(&message, "server_error")));
-            return;
-        }
-        add(cut(detok.finish(&state.text).unwrap_or_default(), true));
-        let finish =
-            if ended || detok.stopped || generation.finish() == Some(&Finish::Stop) { "stop" } else { "length" };
-        let finish = if finish == "stop" && !calls.is_empty() { "tool_calls" } else { finish };
-        let cached = generation.cached().unwrap_or(0);
-        let usage = usage(prompt_tokens, completion, cached);
-        let body = shaped(&job, &id, (&thought, &out), &calls, Some(finish), Some(usage), false);
-        let _ = request.respond(json_response(200, &body));
-        return;
-    }
-
-    // Server-sent events, written on the connection itself in chunks (chunked transfer encoding),
-    // one per event, flushed at once; a write that fails (the client went away) ends the request
-    let writer = std::cell::RefCell::new(request.into_writer());
-    let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
-    let chunk = |data: &[u8]| -> bool {
-        let mut writer = writer.borrow_mut();
-        let framed = [format!("{:x}\r\n", data.len()).as_bytes(), data, b"\r\n"].concat();
-        writer.write_all(&framed).and_then(|_| writer.flush()).is_ok()
-    };
-    if writer.borrow_mut().write_all(head.as_bytes()).is_err() || writer.borrow_mut().flush().is_err() {
-        return;
-    }
-    let send = |value: &Value| -> bool { chunk(format!("data: {value}\n\n").as_bytes()) };
-    if job.chat && !send(&shaped(&job, &id, ("", ""), &[], None, None, true)) {
-        return;
-    }
-    let mut failure = None;
-    let mut any_calls = false;
-    loop {
-        let token = match generation.next_within(STREAM_PROBE) {
-            Ok(Next::Token(token)) => Ok(token),
-            Ok(Next::Ended) => break,
-            Ok(Next::Pending) => {
-                // no token for a while (a long prompt is being read): a comment, which a client
-                // of server-sent events skips, tells whether the client is still there
-                if !chunk(b": waiting\n\n") {
-                    return; // the generation is dropped: the batcher cancels it
-                }
-                continue;
-            }
-            Err(e) => Err(e),
-        };
-        match token {
-            Ok(token) => {
-                if hold.as_mut().is_some_and(|hold| hold.ended_before(token)) {
-                    ended = true;
-                    break;
-                }
-                completion += 1;
-                if job.stop_ids.contains(&token) {
-                    continue;
-                }
-                let piece = match detok.push(&state.text, token) {
-                    Ok(piece) => piece,
-                    Err(e) => {
-                        failure = Some(e.to_string());
-                        break;
-                    }
-                };
-                // a chunk per token, even an empty one, so that clients count tokens as they come
-                let (reasoning, piece, calls) = cut(piece, false);
-                any_calls |= !calls.is_empty();
-                if !send(&shaped(&job, &id, (&reasoning, &piece), &calls, None, None, true)) {
-                    return; // the generation is dropped: the batcher cancels it
-                }
-                if detok.stopped {
-                    break;
-                }
-            }
-            Err(e) => {
-                failure = Some(e.to_string());
-                break;
-            }
-        }
-    }
-    if let Some(message) = failure {
-        failed(endpoint, "stream", &job.model, &message);
-        if send(&error_body(&message, "server_error")) {
-            chunk(b"");
-        }
-        return;
-    }
-    let (reasoning, rest, calls) = cut(detok.finish(&state.text).unwrap_or_default(), true);
-    any_calls |= !calls.is_empty();
-    let rest = (reasoning.as_str(), rest.as_str());
-    let finish = if ended || detok.stopped || generation.finish() == Some(&Finish::Stop) { "stop" } else { "length" };
-    let finish = if finish == "stop" && any_calls { "tool_calls" } else { finish };
-    let cached = generation.cached().unwrap_or(0);
-    let usage = usage(prompt_tokens, completion, cached);
-    let sent = if job.usage_chunk {
-        // as the OpenAI interface has it with `include_usage`: the usage alone, with no choices
-        let mut alone = shaped(&job, &id, ("", ""), &[], None, Some(usage), true);
-        alone["choices"] = json!([]);
-        send(&shaped(&job, &id, rest, &calls, Some(finish), None, true)) && send(&alone)
-    } else {
-        send(&shaped(&job, &id, rest, &calls, Some(finish), Some(usage), true))
-    };
-    if sent && chunk(b"data: [DONE]\n\n") {
-        // the last chunk: an empty one
-        chunk(b"");
-    }
 }
