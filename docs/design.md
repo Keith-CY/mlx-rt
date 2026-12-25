@@ -1293,6 +1293,23 @@ What is left first is milestone 9's paged attention kernel. No item that Swift h
 forward; all are training, modules, or process-wide state. Size of 8d: S (the table, kept current
 by 10's upgrade job).
 
+`addmm` is the one of these that MLX 0.33.0 computes wrongly on the GPU, in cases the Python
+reference of that version has wrong too, so `tests/addmm.rs` checks it against the host instead.
+Two changes that MLX has taken after 0.33.0 are carried as patches until the pin has them:
+
+- `patches/mlx/0004-addmm-column-bias-stride.patch`: a matrix times a column read its bias with
+  the stride of the bias's last axis, where the bias changes along the rows. A column that is not
+  contiguous (a transposed row, a column sliced from a wider matrix), and one column for a whole
+  batch of products, gave values off by more than 1; a column as made for one product was right.
+- `patches/mlx/0005-addmm-alpha-beta-and-rows-past-the-end.patch`: a matrix times a matrix left
+  the bias out of the product for alpha 0 and beta 1 (the result was not the bias), read it for
+  alpha 1 and beta 0 (a bias of NaN made the result NaN), and read rows of it past the end of a
+  product with fewer rows than a block.
+
+No model of this library and nothing in its serving code calls `addmm` or reaches these kernels
+with a bias: a model's products are the plain ones, whose results the patches leave as they were
+(the same token ids from Qwen3.5 and Qwen4, and the same step time).
+
 **8e. Rows of a table that stays on disk.**
 
 - Goal. Some models have a table of many gigabytes of which a token uses a few rows (an embedding
@@ -1627,6 +1644,15 @@ arguments, and writing files to memory and as `.npz`.
     With no step in flight, what a step kept is read once MLX has let go of what its work used
     (`synchronize`): Metal reports the work complete on a thread of its own, and until then its
     buffers count as active, so that the step would seem to keep them.
+  - **Idle work** (`BatcherOptions::idle`, off by default). A model that has computed nothing for
+    a second or two answers its next request late: the first token comes 0.1 s later for
+    Qwen4-35B-A3B on an M3 Ultra and 0.14 s later on an M6 (docs/bench.md, "The first token after
+    an idle time"); the GPU slows down within half a second. With the option the batcher runs
+    work of the caller's choice every given time while it has nothing running, waiting, loading or
+    submitted: tokens read by the model on a one-block cache of their own (`IdleWork::Tokens`),
+    which keeps the GPU from slowing down, or a closure of its own (`IdleWork::Run`). Nothing of the pools, the prefix cache or the requests' sampling is
+    touched; a request submitted while the work runs waits for the rest of that run. Its runs
+    and their time are counted (`BatchStats::idle_runs`, `idle_micros`).
   - **In turn** (`BatcherOptions::in_turn`, off by default). Rows computed in one pass round
     differently in the last bits than each alone, and a model whose quantization leaves two tokens
     close answers differently in a batch than alone. With the option a step is for one sequence,
@@ -3006,7 +3032,9 @@ arguments, and writing files to memory and as `.npz`.
   with no weights behind them. `tests/qwen4/estimate.rs`: the small Qwen4 in both layouts of
   names (within the vectors it makes when built), with and without its head, the row cache against what the table says its cache
   holds when full, the experts in files under limits from none to all against the model
-  loaded that way and its pool's limit.
+  loaded that way and its pool's limit, the input embedding table in the files
+  (`embedding_in_files`) with and without the head against the model loaded that way, and
+  refused with a draft model.
 
 - Done. As sketched. Measured on the checkpoints at hand (Apple M3 Ultra, 256 GB), each mode
   in a process of its own (`cargo run --release -p mlx-rt-models --example inspect --
@@ -3026,14 +3054,19 @@ arguments, and writing files to memory and as `.npz`.
   | Qwen4, text only, with the head | 17,161,956,504 | 17,164,353,854 | 17,164,356,470 | -0.014 % | 17,472,680,080 |
   | Qwen4, experts in files, limit 4 GiB | 3,476,980,728 | 3,480,007,902 | 3,480,010,350 | -0.087 % | 3,799,239,296 |
   | Qwen4, experts in files, text only, with the head | 3,069,095,064 | 3,071,492,414 | 3,071,495,030 | -0.078 % | 3,373,861,192 |
+  | Qwen4, embedding table in files | 17,029,497,848 | 17,032,525,022 | 17,032,527,470 | -0.018 % | 17,343,311,920 |
+  | Qwen4, embedding table in files, with the head | 17,514,754,680 | 17,517,869,406 | 17,517,872,022 | -0.018 % | 17,827,524,992 |
+  | Qwen4, experts and embedding table in files, limit 4 GiB | 2,936,636,408 | 2,939,663,582 | 2,939,666,030 | -0.103 % | 3,241,986,256 |
+  | Qwen4, experts and embedding table in files, with the head | 3,421,893,240 | 3,425,023,518 | 3,425,026,134 | -0.091 % | 3,728,509,472 |
+  | Qwen4, experts in files, with the head | 3,962,237,560 | 3,965,352,286 | 3,965,354,902 | -0.079 % | 4,269,706,144 |
 
   - **The estimate is under what MLX holds by the vectors the models make when they are
     built**: constants they compute, which are in no file, and for Qwen4 the weights of its
     norms, kept in float32 where the files have bfloat16. 12 KB for Qwen3.5-9B, 0.9 MB for
     EmbeddingGemma 2's audio tower, 2.3 to 3.1 MB for Qwen4, which is 0.017 % of the model in
-    memory at the most and 0.087 % of what is left of it with the experts in files. The
-    matrices take what the files have for them, packed as they are stored: the text encoder
-    alone, which computes nothing, is exact in its buffers.
+    memory at the most and 0.103 % of what is left of it with the experts and the embedding
+    table in files. The matrices take what the files have for them, packed as they are stored:
+    the text encoder alone, which computes nothing, is exact in its buffers.
   - **Left in the files.** Qwen4's n-gram table, 12,800,286,722 bytes, in every mode; its row
     cache is estimated at 192,937,984 bytes kept at most, which is what the table says its
     cache holds when full (184 MiB). With the experts in files, their stacks as well,
@@ -3041,14 +3074,16 @@ arguments, and writing files to memory and as `.npz`.
     and 64 steps the pool had 4,293,918,720 bytes of experts in use, and MLX 6.99 GB active
     with the cache of that sequence, under the 7.96 GB of `held_bytes`. The files the loader
     writes for the experts are 14,093,516,800 bytes: an expert padded to whole pages adds
-    0.005 %.
+    0.005 %. With the input embedding table in the files (`embedding_in_files`), its
+    540,344,320 bytes as well, none of them kept: every mode holds that much less, to the
+    byte.
   - **The footprint of the process grows by more than the weights, by a constant.** 0.29 to
-    0.32 GB over what MLX holds in eight of the ten runs, whatever the size of the model (5 %
-    of Qwen3.5-9B, 1.7 % of Qwen4, 9 % of Qwen4 with its experts in files), and 4 MB in the
-    two runs whose loader computes nothing (the text encoder alone and with its vision
-    tower). It is not weights and does not grow with them: it is there once a process has
-    computed something with MLX, and a program that compares the estimate with the memory
-    of the machine leaves room for it once, beside the room for what the requests need.
+    0.32 GB over what MLX holds in the runs whose loader computes something, whatever the size
+    of the model (5 % of Qwen3.5-9B, 1.7 % of Qwen4, 9 to 10 % of Qwen4 with its experts in
+    files), and 4 MB in the two runs whose loader computes nothing (the text encoder alone and
+    with its vision tower). It is not weights and does not grow with them: it is there once a
+    process has computed something with MLX, and a program that compares the estimate with the
+    memory of the machine leaves room for it once, beside the room for what the requests need.
   - **Not at hand.** No Gemma 4 or Qwen3-ASR checkpoint with its weights, and no draft model
     for Qwen4: those are compared on the small models of the tests only.
 

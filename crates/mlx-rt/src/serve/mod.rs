@@ -37,6 +37,7 @@ mod budget;
 mod cache;
 mod crc;
 mod disk;
+mod idle;
 mod media;
 mod name;
 mod paged;
@@ -55,6 +56,7 @@ pub use cache::{
     SelectedRead, Span,
 };
 pub use disk::{BlockCodec, DiskTier, WriteBudget};
+pub use idle::{Idle, IdleRun, IdleWork};
 pub use media::{MediaCache, MediaCacheStats};
 pub(crate) use name::siphash128;
 pub use name::{content_hash, BlockName, NameKeys};
