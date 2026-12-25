@@ -1620,7 +1620,10 @@ arguments, and writing files to memory and as `.npz`.
     `fit_mlx_cache` bounds it by what the batcher's steps take, measured by MLX's peak, per kind
     of step (decoding only, reading prompts, a prompt read alone): before each step the limit is
     the most a step of its kind or a smaller one has taken, so that between the steps that read
-    prompts the cache keeps what decoding takes, not what the largest lone step took. A step
+    prompts the cache keeps what decoding takes, not what the largest lone step took.
+    `prompt_mlx_cache` bounds it lower for the steps that read prompts alone, to save memory at
+    a long prompt's peak: the limit is set before such a step and put back after it, so that
+    decoding keeps its buffers (docs/bench.md, "MLX's cache bounded while a prompt is read"). A step
     that keeps snapshots of the state lets go first of what keeping them lets go of after it:
     the snapshot of generated tokens that each one replaces, and what the snapshot and prefix
     cache limits give back with the new ones counted. In a decoding step built on the tokens of
