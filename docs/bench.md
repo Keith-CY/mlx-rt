@@ -6306,11 +6306,11 @@ first in each run:
 
 | | main | change |
 |---|---:|---:|
-| the prefix on a block boundary (16,384 restored) | 0.585 [0.581..0.594] (3) | 0.583 [0.570..0.650] |
+| the prefix on a block boundary (16,384 restored) | 0.585 [0.581..0.594], 3 reads | 0.583 [0.570..0.650] |
 | the prefix off one (16,384 restored) | 0.645 [0.630..0.684] | 0.641 [0.614..0.701] |
 | the other prompt (1,536 restored) | 0.369 [0.362..0.701] | 0.364 [0.362..0.378] |
 
-(3) The first read of main's prefix on a block boundary resumed only 512 tokens and took 8.8 s, in
+The first read of main's prefix on a block boundary resumed only 512 tokens and took 8.8 s, in
 the run that also read the cold prompt more slowly; it is left out.
 
 An earlier version of the change did not write the snapshots on the way to the files: 44 % fewer
