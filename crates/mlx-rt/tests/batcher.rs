@@ -1426,6 +1426,38 @@ fn nothing_waits_for_the_disk_when_the_spill_limit_is_reached() {
 }
 
 #[test]
+fn blocks_given_back_beyond_the_spill_limit_wait_in_memory_for_the_writes_on_their_way() {
+    let dir = Scratch::new("spill-wait");
+    let gate = Arc::new(Gate::default());
+    let disk = DiskTier::with_codec(&dir.0, 1 << 24, Arc::new(Gated(gate.clone()))).unwrap();
+    // nothing kept in memory for later requests, and room for 3 blocks on their way to the files
+    let options =
+        BatcherOptions { cache_limit: Some(0), spill_limit: 3 * BLOCK_BYTES, disk: Some(disk.clone()), ..small() };
+    let (_worker, handle) = start(options);
+    // a prompt of 12 full blocks: as it ends, 3 go to the files, where they wait for the gate,
+    // and the other 9 stay cached rather than being dropped
+    let tokens = prompt(100, 1);
+    assert_eq!(ask(&handle, &tokens, 3), 0);
+    let stats = settled(&handle);
+    assert_eq!((stats.spilled_blocks, stats.unspilled, stats.cached), (3, 0, 9), "{stats:?}");
+    assert!(disk.is_empty());
+    // as the writes are done the batcher, idle, is woken and sends the rest, 3 at a time
+    gate.open();
+    let start = Instant::now();
+    while handle.stats().cached > 0 || handle.stats().spilling_bytes > 0 {
+        assert!(start.elapsed() < Duration::from_secs(10), "still in memory: {:?}", handle.stats());
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    disk.flush();
+    let stats = settled(&handle);
+    assert_eq!((stats.spilled_blocks, stats.unspilled), (12, 0), "{stats:?}");
+    assert_eq!(disk.len(), 12);
+    // the whole prompt comes back from the files
+    assert_eq!(ask(&handle, &[&tokens[..], &prompt(5, 2)[..]].concat(), 3), 96);
+    assert_eq!(settled(&handle).restored_blocks, 12);
+}
+
+#[test]
 fn under_a_write_budget_what_the_tier_would_not_write_is_dropped() {
     let dir = Scratch::new("write-budget");
     let disk = DiskTier::open(&dir.0, 1 << 24).unwrap();

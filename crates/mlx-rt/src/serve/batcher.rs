@@ -651,10 +651,13 @@ pub struct BatcherOptions {
     /// waits for a sequence to end while what was read for it leaves memory again.
     pub disk: Option<DiskTier>,
     /// With a disk tier: the most bytes on their way to it at once, the gathered blocks and the
-    /// snapshots whose files are not written yet. What a step lets go of beyond that is dropped
-    /// without being written, as without a tier, the blocks at the heads of prefixes written
-    /// first: a step never waits for the disk. 1 GiB by default; counted in the budget. The
-    /// blocks still cached when the batcher ends are all written, a part at a time.
+    /// snapshots whose files are not written yet; a step never waits for the disk. The cached
+    /// blocks given back for [`BatcherOptions::cache_limit`] beyond that stay cached, over the
+    /// limit, and are sent as the writes on their way are done (the batcher is woken for it when
+    /// idle): the end of a long prompt is not lost when it leaves memory all at once. What an
+    /// allocation or the budget takes beyond it is dropped without being written, as without a
+    /// tier, the blocks at the heads of prefixes written first. 1 GiB by default; counted in the
+    /// budget. The blocks still cached when the batcher ends are all written, a part at a time.
     pub spill_limit: usize,
     /// Keys and values packed in 8 or 4 bits (`Quantization::Affine { group_size, bits }`, group
     /// sizes 32, 64 or 128), about a half or a quarter of the bytes of bfloat16: see
@@ -4395,6 +4398,27 @@ impl Engine {
         self.spill_limit.saturating_sub(self.spilling_bytes())
     }
 
+    /// With a disk tier, [`Engine::spill_room`] when what is given back for the prefix-cache
+    /// limit beyond it may wait in memory for the writes on their way: `None` without a tier, and
+    /// when the tier's write budget has less left than the limit, whose files would not be
+    /// written however long they waited.
+    fn sendable(&self) -> Option<usize> {
+        let disk = self.disk.as_ref()?;
+        match disk.write_room() {
+            Some(left) if left < self.spill_limit as u64 => None,
+            _ => Some(self.spill_room()),
+        }
+    }
+
+    /// The bytes a snapshot takes on its way to the disk tier: none when the tier has it or it is
+    /// on its way already.
+    fn state_cost(&self, disk: &DiskTier, name: &BlockName, state: &[Array]) -> usize {
+        match state.is_empty() || self.sent_states.contains(name) || disk.has(name, Part::State) {
+            true => 0,
+            false => bytes_of(state),
+        }
+    }
+
     /// Lets go of the arrays whose files the disk tier's thread has written (or given up on).
     fn settle_spills(&mut self) {
         let mut i = 0;
@@ -6110,11 +6134,24 @@ impl Engine {
         }
         if let Some(limit) = self.cache_limit {
             let mut kept = self.kept_bytes() + incoming;
+            // with a disk tier, the bytes that may still be sent to it in this trim: a cached
+            // block that would go beyond them stays, over the limit, until the writes on their
+            // way are done (see `spill_limit`), rather than being dropped unwritten
+            let mut sendable = self.sendable().map(|room| {
+                let disk = self.disk.as_ref().expect("sendable with a tier");
+                let sent: usize = states.iter().map(|(name, state)| self.state_cost(disk, name, state)).sum();
+                room.saturating_sub(sent)
+            });
             while kept > limit {
                 // the snapshots on the way through prompts first, when they are enough
                 let on_the_way = self.give_on_the_way(kept - limit);
                 if !on_the_way.is_empty() {
                     kept = kept.saturating_sub(on_the_way.iter().map(|(_, state)| bytes_of(state)).sum());
+                    if let (Some(room), Some(disk)) = (sendable.as_mut(), &self.disk) {
+                        let cost: usize =
+                            on_the_way.iter().map(|(name, state)| self.state_cost(disk, name, state)).sum();
+                        *room = room.saturating_sub(cost);
+                    }
                     states.extend(on_the_way);
                     continue;
                 }
@@ -6126,10 +6163,28 @@ impl Engine {
                         self.snapshot_used.remove(&name);
                         if let Some(snapshot) = self.snapshots.remove(&name) {
                             kept = kept.saturating_sub(bytes_of(&snapshot));
+                            if let (Some(room), Some(disk)) = (sendable.as_mut(), &self.disk) {
+                                *room = room.saturating_sub(self.state_cost(disk, &name, &snapshot));
+                            }
                             states.push((name, snapshot));
                         }
                     }
                     continue;
+                }
+                if let (Some(room), Some(disk), Some(&(_, name))) =
+                    (sendable.as_mut(), &self.disk, self.cache.oldest_cached(1).first())
+                {
+                    let block = match self.sent_blocks.contains(&name) || disk.has(&name, Part::Block) {
+                        true => 0,
+                        false => per_block,
+                    };
+                    let state = self.snapshots.get(&name).map_or(0, |state| self.state_cost(disk, &name, state));
+                    let cost = block + state;
+                    // what could never be sent goes as before
+                    if cost > *room && cost <= self.spill_limit {
+                        break;
+                    }
+                    *room = room.saturating_sub(cost);
                 }
                 // cached blocks first, with their snapshots; then the snapshots of blocks that
                 // running sequences hold, which are kept for later requests too
