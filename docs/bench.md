@@ -6028,6 +6028,38 @@ The answers are the same: the 256 pieces of the streamed answer, one a token, ar
 all 18 runs above, and in 2 runs each with and without `--prompt-mlx-cache 0.0625` on a second
 prompt of 20,000 tokens.
 
+## A server with Qwen4's experts in files
+
+`examples/serve` takes `--experts-dir <directory>` and `--experts-limit <GiB>`
+(`qwen4::Options::experts`): the experts of a Qwen4 checkpoint stay in files that are mapped, and
+the pages of those in use are the system's copy of the files, not memory of the process.
+
+Measured as the section above: an Apple M3 Ultra 256 GB, one cold request to a server started
+for it, the same prompt of 20,000 token ids, 256 tokens out at temperature 0,
+`--memory-budget 21.3`, pieces of 1,024 tokens, Qwen4-35B-A3B
+(`mlx-community/Qwen4-35B-A3B-oQ3e-mtp`) with the head proposing; the experts' files written by
+a start before those measured. Footprint of the process at rest after loading and at its
+highest; median of 3 runs with the lowest and the highest (the experts in memory: the first row
+of the section above).
+
+| experts | `--prompt-mlx-cache` | at rest, GB | peak, GB | prompt, tokens/s | decoding, tokens/s |
+|---|---|---:|---:|---:|---:|
+| in memory | off | 18.16 | 21.92 [21.91..21.92] | 2008 [1760..2014] | 132.8 [128.4..132.9] |
+| in files, `--experts-limit 4` | off | 4.06 | 8.02 [8.01..8.03] | 1197 [1001..1202] | 60.1 [37.4..60.1] |
+| in files, `--experts-limit 4` | 0.0625 | 4.06 | 6.72 [6.72..6.72] | 1089 [789..1103] | 55.8 [51.3..60.8] |
+
+With the experts in files the process holds 14.1 GB less at rest and 13.9 GB less at its peak;
+the prompt is read at 60 % of the speed and the answer decoded at 45 %, on a machine whose
+memory would hold the experts: the limit of 4 GiB lets go of experts that the next steps pick
+again. The rates spread more than with the experts in memory, with the state of the system's
+file cache. MLX's cache bounded to 64 MiB while the prompt is read takes another 1.30 GB off the
+peak here, more than the 0.69 GB with the experts in memory, and the prompt is read 9 % more
+slowly (medians; the ranges overlap).
+
+The streamed answer is the same in the six runs with the experts in files. It is not that of the
+experts in memory: the experts in files are computed by kernels of their own
+(`docs/qwen4-design.md`).
+
 ## Qwen4's input embedding table left in the files
 
 `qwen4::Options::embedding_in_files` (`--embedding-in-files on` of `examples/serve`,

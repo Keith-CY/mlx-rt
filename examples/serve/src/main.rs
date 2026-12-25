@@ -24,6 +24,7 @@
 //!              [--draft-rest 0.7] [--draft-bits 8|4|0]
 //!              [--table-records <file>] [--table-cache-rows 2097152] [--table-file-cache off]
 //!              [--embedding-in-files on]
+//!              [--experts-dir <directory>] [--experts-limit <GiB>]
 //! ```
 //!
 //! The model directory is a checkpoint in MLX's format: `config.json`, the `.safetensors` files,
@@ -173,6 +174,18 @@
 //! ([`qwen4::Options::embedding_in_files`]): 0.54 GB less held for Qwen4-35B-A3B, the same
 //! answers, and about 0.4 ms more a decoding step with the head (docs/bench.md). Not with
 //! `--draft-model`. Off by default.
+//! `--experts-dir <directory>` (Qwen4) leaves the experts in files and reads them where they lie,
+//! to save memory ([`qwen4::Options::experts`], [`qwen4::ExpertFiles`]): the files of the
+//! directory, one a layer, are written at the first start (as large as the experts, 12.6 GB for
+//! Qwen4-35B-A3B packed in 3 bits) and mapped at the later ones, and only the rest of the model is
+//! read into memory. The pages of the experts in use are the system's copy of the files, kept in
+//! memory while they are in use and not counted as memory of the process. `--experts-limit <GiB>`
+//! is the most of them in use at once, the least recently used let go first; without it the
+//! limit is chosen for the machine's memory: none where the experts take at most half of it,
+//! three quarters of it otherwise ([`qwen4::ExpertFiles::limit_for`]). The experts in files are
+//! computed by kernels of their own, so an answer is not bit for bit that of the experts in
+//! memory; steps are slower by what the experts picked cost to find and, when the system has
+//! dropped their pages, to read (docs/bench.md). Off by default: the experts are read into memory.
 //!
 //! `--step-ms` is the time a step that reads prompts aims at (the batcher's
 //! [`ChunkSize::Target`]): what a decoding sequence waits for its next token while prompts are
@@ -381,6 +394,8 @@ struct Options {
     table: qwen4::TableOptions,
     /// Qwen4's input embedding table left in the files
     embedding_in_files: bool,
+    /// Qwen4's experts left in the files of a directory, and the most bytes of them in use
+    experts: Option<qwen4::ExpertFiles>,
     /// Adapters to load beside the model: the name requests choose each by, and its directory
     adapters: Vec<(String, PathBuf)>,
 }
@@ -457,6 +472,7 @@ fn options() -> Result<Options, Failure> {
         draft_bits: Some(8),
         table: qwen4::TableOptions::default(),
         embedding_in_files: false,
+        experts: None,
         adapters: Vec::new(),
     };
     let (mut lookup, mut lookup_sizes, mut draft_tokens) = (false, PromptLookup::default(), None);
@@ -464,6 +480,7 @@ fn options() -> Result<Options, Failure> {
     let mut rest_given = false;
     let (mut kv_bits, mut key_bits, mut kv_group_size) = (None, None, 64);
     let (mut budget, mut prefix, mut mlx_cache) = (None, None, None);
+    let (mut experts_dir, mut experts_limit) = (None, None);
     let mut args = std::env::args().skip(1).peekable();
     while let Some(flag) = args.next() {
         if flag == "--lora-modules" {
@@ -645,6 +662,11 @@ fn options() -> Result<Options, Failure> {
                     _ => return Err("--embedding-in-files is on or off".into()),
                 }
             }
+            "--experts-dir" => experts_dir = Some(PathBuf::from(value()?)),
+            "--experts-limit" => {
+                let limit = value()?.parse::<f64>().ok().filter(|gib| *gib > 0.0 && gib.is_finite());
+                experts_limit = Some((limit.ok_or("--experts-limit is a number of GiB above 0")? * GIB) as usize);
+            }
             "--mtp" => match value()?.as_str() {
                 "on" => (parsed.mtp, parsed.mtp_given) = (true, true),
                 "off" => (parsed.mtp, parsed.mtp_given) = (false, true),
@@ -696,6 +718,12 @@ fn options() -> Result<Options, Failure> {
     if key_bits.is_some() && kv_bits.is_none() {
         return Err("--key-bits needs --kv-bits".into());
     }
+    parsed.experts = match (experts_dir, experts_limit) {
+        // without a limit of its own, the one chosen for the machine
+        (Some(dir), limit) => Some(qwen4::ExpertFiles { dir, limit: limit.map_or(u64::MAX, |bytes| bytes as u64) }),
+        (None, Some(_)) => return Err("--experts-limit needs --experts-dir".into()),
+        (None, None) => None,
+    };
     match (drafter.as_deref(), draft_model) {
         (Some("dflash2"), Some(dir)) => {
             (parsed.draft_model, parsed.mtp) = (Some(dir), false);
@@ -830,6 +858,7 @@ fn run() -> Result<(), Failure> {
         .mtp(options.mtp)
         .table(table)
         .embedding_in_files(options.embedding_in_files)
+        .experts(options.experts.clone())
         .draft(options.draft_model.clone())
         .draft_floor(options.draft_floor)
         .draft_rest(options.draft_rest)
