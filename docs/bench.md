@@ -6167,6 +6167,73 @@ The answers are the same: the 256 pieces of the streamed answer are identical wi
 memory and in the files in every pair above, on a second prompt of 20,000 tokens, and with the
 head off on both prompts; the tests compare the scores bit for bit (`tests/qwen4/batch.rs`).
 
+## Snapshots on the way through a prompt, under a small prefix cache
+
+The snapshots of a model with state kept every `snapshot_every` blocks on the way through a
+prompt go first when the prefix cache is full, once a later snapshot of the prompt is kept, and
+they are not written to the disk tier (`docs/design.md`).
+
+Measured with `examples/serve` on an Apple M3 Ultra 256 GB: six conversations of eight turns,
+asked in turns round-robin, one request at a time (48 requests): a system prompt of 1,200 words
+that all share, a context of 600 words for each conversation and 120 more words a turn, answers
+of up to 96 tokens at temperature 0. The answers of a first run are replayed into the histories,
+so that every build reads the same prompts (197,120 prompt tokens with Qwen4, 197,993 with
+Qwen3.5); Qwen4-35B-A3B (`mlx-community/Qwen4-35B-A3B-oQ3e-mtp`) and Qwen3.5-9B in 4 bits.
+`--exact-resume on --alone-step-ms 0` and `--prefix-cache` of 0.5 or 8 GiB (8 GiB
+is what the server takes on this machine). Reuse is the cached prompt tokens over the prompt
+tokens; the wall time is that of the 48 requests; the time to first token is summed over them.
+Median of 3 runs with the lowest and the highest, the builds in turns, unless the count says
+otherwise.
+
+| model | prefix cache | reuse, main | reuse, change | wall s, main | wall s, change | first token, s, main | first token, s, change |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Qwen4, head proposing | 0.5 GiB (4 runs of main) | 15.3 % | 40.2 % | 127.0 [125.3..127.7] | 103.2 [96.9..104.5] | 101.4 [100.1..103.3] | 75.6 [74.1..76.1] |
+| Qwen4, head off | 0.5 GiB (1 run each) | 12.5 % | 34.5 % | 147.5 | 111.6 | 101.1 | 76.8 |
+| Qwen4, head proposing | 8 GiB | 88.5 % | 88.5 % | 40.6 [39.5..43.6] | 39.6 [39.5..40.1] | 16.2 [16.1..16.4] | 16.2 [16.1..16.4] |
+| Qwen3.5 | 0.5 GiB | 21.0 % | 40.0 % | 178.6 [176.1..181.0] | 144.3 [143.1..145.9] | 144.9 [143.9..145.7] | 111.2 [110.8..111.5] |
+| Qwen3.5 | 8 GiB | 88.1 % | 88.1 % | 59.9 [59.5..59.9] | 59.6 [59.6..60.7] | 23.6 [23.6..23.8] | 23.6 [23.6..23.6] |
+
+Under 0.5 GiB the cache held the snapshots on the way through the most recent prompts, and
+each turn of a conversation found its last prompt's end gone; it now holds the ends of prompts,
+and reuse goes from 15 to 40 % (21 to 40 % with Qwen3.5): the 48 requests take 19 to 24 % less
+time. With 8 GiB nothing has to go and the times are the same. The first two rows are of builds
+of main at d04273c and of an earlier commit of the change; at e365bd5 and the change on it, one
+run each gave the same reuse, 15.3 against 40.2 %, and 123.1 against 104.0 s.
+
+With the disk tier (`--disk-cache`, limit 64 GiB) and 0.5 GiB in memory, Qwen4, and the server
+started again after the session for a ninth turn of each conversation; builds of main at 43d8cbf
+and of the change on it, 6 runs each, the builds in turns:
+
+| | main | change |
+|---|---:|---:|
+| files written in the session | 657 blocks, 90 snapshots: 6.43 GB | 657 blocks, 47 snapshots: 3.59 GB |
+| on the disk after the ninth turns | 7.00 [6.93..7.95] GB | 4.07 [4.02..4.33] GB |
+| read back in the session | 4.74 GB | 4.74 GB |
+| reuse in the session; after the restart | 88.5 %; 77.7 % | 88.5 %; 77.7 % |
+| wall s, 48 requests | 48.5 [43.2..52.6] | 48.3 [45.1..55.3] |
+| first token, s, summed | 21.90 [20.54..23.31] | 21.68 [21.30..23.03] |
+| ninth turns after the restart, wall s | 8.8 [6.0..11.3] | 9.1 [8.5..11.4] |
+
+44 % fewer bytes are written, and the same bytes are read back: no snapshot on the way was read
+in the session. The times are the same within their spread, which the machine's other work
+made wide (the 48 answers' decoding alone took 22.5 to 32.2 s). In one run of each build the
+second request did not find the first one's system prompt in memory (87.0 % reuse in the
+session), and in one run of main the first request after the restart resumed 4,800 tokens where
+the others resumed none: the files written, the bytes read and the reuse in the table are those
+of the other runs, the bytes on the disk and the times are of all six.
+
+Without the commit that sends the read first, the request whose prefix was read from the files
+waited for the writes that made room for it: under the small limit the end of the previous
+prompt, a block and its snapshot of 66 MB, was written just before each read, and the tier's
+thread does one thing at a time. Over 6 runs each of main at e365bd5 and of the change without
+that commit, the summed time to first token was 21.3 [20.4..21.8] s against 22.4 [21.8..24.4] s;
+builds that timed each read put the median wait for one at 113 ms against 87 ms for main (42 and
+41 reads). The read now goes before those writes.
+
+The answers are the same: the 48 answers of every run above (3,125 tokens with Qwen4, 3,590
+with Qwen3.5) are identical to those of main, with the head proposing and with it off, and
+the six answers after the restart too.
+
 ## Open questions
 
 - With Qwen4's experts in files, the first token after an idle time is 70 ms late on the M6 and

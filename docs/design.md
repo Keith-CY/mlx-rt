@@ -1717,9 +1717,13 @@ arguments, and writing files to memory and as `.npz`.
     snapshot it resumes from. The files have the snapshots at the ends of prompts, at the
     points requests named and where a request resumed; those kept on the way through a prompt
     are not written (in a workload of six conversations of eight turns they were nearly half of
-    the bytes written, and none was read back). The store's thread reads into page-aligned memory, and the worker wraps it
-    with `Array::from_external` (no copy, milestone 6) and scatters it into the pool in one write
-    per layer; the request waits as a `Step::Wait` meanwhile, and other sequences step. It has
+    the bytes written, and none was read back). The blocks and snapshots written to make room
+    for the read go to the store's thread after it: the thread does one thing at a time, in
+    order, the read does not need them, and the request waits for the read (a file the read
+    does need, such as a snapshot let go of for the room, is written first). The store's
+    thread reads into page-aligned memory, and the worker wraps it with `Array::from_external`
+    (no copy, milestone 6) and scatters it into the pool in one write per layer; the request
+    waits as a `Step::Wait` meanwhile, and other sequences step. It has
     one of the `max_sequences` places while its prefix is read, and runs as soon as the read is
     in, before the other waiting requests: what is read back is cached memory like any other,
     and a request left waiting for a sequence to end would find its blocks taken by the running
