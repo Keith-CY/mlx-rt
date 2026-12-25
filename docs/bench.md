@@ -5984,6 +5984,52 @@ continuations of one token in one request), and the others differ as mlx-lm's ow
 models in float32 hold the computation itself: within 1.4e-6 of mlx-lm for Qwen3.5 and 1.5e-5 for
 Gemma 4.
 
+## MLX's cache bounded while a prompt is read
+
+A step that reads a piece of a prompt is evaluated layer by layer, and the buffers each layer
+frees go to MLX's cache of free buffers, of which the next layer reuses those of its own shapes;
+the batcher gives the cache back at the step's end. In between it holds what no later layer of
+the step took, beside the buffers in use: memory of the process at its peak.
+`BatcherOptions::prompt_mlx_cache` (`--prompt-mlx-cache <GiB>` of `examples/serve`) sets MLX's
+cache limit to its bytes before a step that reads prompt tokens, where the limit is not lower
+already, and puts the limit back when the step has run: the steps that only decode run under
+the limit they had. Off by default.
+
+Measured with `examples/serve` at PROMPT_MLX_CACHE_COMMIT on an Apple M3 Ultra 256 GB: one cold
+request to a server started for it, a prompt of 20,000 token ids (synthetic prose, Chinese and
+code) to `/v1/completions`, 256 tokens out at temperature 0, `--memory-budget 21.3` (what a 32 GB
+machine recommends), prompts read in pieces of 1,024 tokens (`--step-tokens 1024
+--alone-step-tokens 1024`) so that the pieces are the same in every run. The peak is the
+highest footprint of the process over its life (`ri_lifetime_max_phys_footprint`), given as
+what it adds to the footprint of the loaded server at rest; the prompt's rate is that of the
+steps that read it (`prompt_tokens` over `prompt_micros` of `/v1/stats`); the decoding rate is
+that of the answer's tokens from the fourth to the last as the client receives them. Median of 3
+runs, with the lowest and the highest.
+
+Qwen4-35B-A3B (`mlx-community/Qwen4-35B-A3B-oQ3e-mtp`, the experts in memory, the head
+proposing: 18.16 GB at rest):
+
+| `--prompt-mlx-cache` | peak over rest, GB | prompt, tokens/s | decoding, tokens/s |
+|---|---:|---:|---:|
+| off (`--mlx-cache steps`, the default) | 3.76 [3.75..3.76] | 2008 [1760..2014] | 132.8 [128.4..132.9] |
+| 0.25 (256 MiB) | 3.03 [3.01..3.18] | 1968 [1965..1969] | 132.2 [132.1..132.6] |
+| 0.0625 (64 MiB) | 3.07 [3.03..3.07] | 2000 [1998..2010] | 132.5 [132.5..132.6] |
+| 0 | 2.93 [2.89..2.94] | 1994 [1991..1996] | 132.0 [131.6..132.4] |
+| off, with `--mlx-cache off` | 3.76 [3.75..3.76] | 2018 [2012..2018] | 132.8 [132.7..132.9] |
+| 0.0625, with `--mlx-cache off` | 3.02 [2.95..3.04] | 2002 [2000..2002] | 132.8 [132.5..132.9] |
+
+With 64 MiB the request peaks 0.69 GB lower; the prompt is read 0.4 % more slowly, which is
+inside the spread of the runs, and the decoding steps as fast as without (the first run of the
+first row read the checkpoint's files from the disk). Nothing kept at all takes another
+0.14 GB. Without the option the peak is the same whether the cache is fitted to the steps or
+left to MLX's own limit: what bounds it there is that the step gives it back at its end.
+
+The answers are the same: the 256 pieces of the streamed answer, one a token, are identical in
+all 18 runs above, and in 2 runs each with and without `--prompt-mlx-cache 0.0625` on a second
+prompt of 20,000 tokens. QWEN35_ANSWERS
+
+DEFAULT_PIECES
+
 ## Open questions
 
 - The size of a lone step by machine: the M3 Ultra reads fastest in pieces of 2048 tokens, the M6
