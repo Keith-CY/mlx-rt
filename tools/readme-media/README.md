@@ -53,7 +53,7 @@ What is recorded and what is drawn:
 - **Rows of one animation** are recordings made one after the other, on two machines and, for the
   short request, of three servers on each; they are drawn from the moment each request was sent.
 - **The faster clock** in `short-request.gif`: the first three seconds, the time in which
-  mlx-rt's answers arrive and the second around every first token are played in real time. The
+  MLX RT's answers arrive and the second around every first token are played in real time. The
   waits between are played 8 times faster, with `×8` beside the clock; later tokens of the other
   servers' answers that arrive during them are drawn at the clock's time.
 - **Tokens a second** in `qwen4.gif` is the pieces that have arrived divided by the seconds since
@@ -62,7 +62,7 @@ What is recorded and what is drawn:
 
 ## The recordings here
 
-mlx-rt 4869fbc (the `size` profile, `MACOSX_DEPLOYMENT_TARGET=26.2`, Xcode 26.5, Rust 1.97.1, one
+MLX RT 4869fbc (the `size` profile, `MACOSX_DEPLOYMENT_TARGET=26.2`, Xcode 26.5, Rust 1.97.1, one
 executable run on both machines); mlx-lm 0.32.2 with mlx 0.32.5; `tools/bench/swift-server` on
 mlx-swift-lm 3.33.0, mlx-swift 0.33.1, swift-transformers 1.4.0 and swift-huggingface 1.0.2, with
 the other packages at the versions of `docs/bench/latest-releases/*/environment/swift-Package.resolved`,
@@ -81,16 +81,16 @@ the percentiles over more requests. Time to first token, s:
 
 | | Run 1 | Run 2 | Run 3 | Drawn |
 |---|---|---|---|---|
-| M6, mlx-rt: the first of the run | 0.426 | 0.624 | 0.584 | run 3 |
+| M6, MLX RT: the first of the run | 0.426 | 0.624 | 0.584 | run 3 |
 | M6, mlx-lm: the first of the run | 26.390 | 26.905 | 26.657 | run 3 |
 | M6, mlx-swift-lm: the first of the run | 26.278 | 26.412 | 26.335 | run 3 |
-| M6, mlx-rt: all ten of the run, lowest to highest | 0.147 to 0.576 | 0.127 to 0.624 | 0.155 to 0.585 | |
+| M6, MLX RT: all ten of the run, lowest to highest | 0.147 to 0.576 | 0.127 to 0.624 | 0.155 to 0.585 | |
 | M6, mlx-lm: all ten of the run, lowest to highest | 0.617 to 27.428 | 0.553 to 27.346 | 0.618 to 27.637 | |
 | M6, mlx-swift-lm: all ten of the run, lowest to highest | 26.278 to 29.959 | 26.412 to 28.627 | 26.335 to 28.523 | |
-| M3 Ultra, mlx-rt: the first of the run | 0.376 | 0.389 | 0.608 | run 2 |
+| M3 Ultra, MLX RT: the first of the run | 0.376 | 0.389 | 0.608 | run 2 |
 | M3 Ultra, mlx-lm: the first of the run | 20.869 | 18.000 | 18.129 | run 3 |
 | M3 Ultra, mlx-swift-lm: the first of the run | 21.756 | 21.560 | 21.657 | run 3 |
-| M3 Ultra, mlx-rt: all ten of the run, lowest to highest | 0.116 to 0.634 | 0.109 to 0.554 | 0.119 to 0.608 | |
+| M3 Ultra, MLX RT: all ten of the run, lowest to highest | 0.116 to 0.634 | 0.109 to 0.554 | 0.119 to 0.608 | |
 | M3 Ultra, mlx-lm: all ten of the run, lowest to highest | 0.509 to 20.869 | 0.484 to 18.383 | 0.366 to 18.428 | |
 | M3 Ultra, mlx-swift-lm: all ten of the run, lowest to highest | 15.592 to 23.361 | 15.601 to 23.358 | 15.599 to 23.366 | |
 
@@ -133,4 +133,4 @@ the server's process after the runs: 19.05 GB on the M6 32 GB (the checkpoint's 
 30.9 GB; the n-gram table stays in them and is read by row), 19.31 GB on the M3 Ultra.
 
 mlx-lm 0.32.2 does not load this checkpoint (`ValueError: Model type qwen4_moe not supported.`),
-so mlx-rt is drawn alone.
+so MLX RT is drawn alone.
