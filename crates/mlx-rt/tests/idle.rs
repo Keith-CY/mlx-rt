@@ -265,19 +265,23 @@ fn the_idle_work_stops_when_its_window_is_over_and_starts_again_after_a_request(
 }
 
 #[test]
-fn the_idle_cache_is_held_only_while_the_work_can_run() {
-    let (_worker, handle, _passes) =
-        start(Some(Idle { window: None, ..Idle::tokens(Duration::from_millis(5), IDLE.to_vec()) }));
+fn the_idle_cache_is_kept_until_the_window_is_over() {
+    let idle = Idle { window: Some(Duration::from_millis(300)), ..Idle::tokens(Duration::from_millis(5), IDLE.to_vec()) };
+    let (_worker, handle, _passes) = start(Some(idle));
     // one block of 8 positions of one attention layer: keys and values of 32 floats
+    const BYTES: usize = 8 * 2 * 32 * 4;
     let stats = until(&handle, |stats| stats.idle_runs >= 2);
-    assert_eq!(stats.idle_bytes, 8 * 2 * 32 * 4);
-    // let go of while a request runs
+    assert_eq!(stats.idle_bytes, BYTES);
+    // kept while a request runs within the window
     let tokens = prompt(20, 1);
     let generation = handle.submit(Request::new(tokens.clone(), 400)).unwrap();
-    let busy = until(&handle, |stats| stats.running > 0 && stats.idle_bytes == 0);
-    assert_eq!((busy.running, busy.idle_bytes), (1, 0), "{busy:?}");
+    let busy = until(&handle, |stats| stats.running > 0);
+    assert_eq!((busy.running, busy.idle_bytes), (1, BYTES), "{busy:?}");
     let got: Vec<u32> = generation.map(|t| t.unwrap()).collect();
     assert_eq!(got, expected(&tokens, 400));
+    // and let go of when the window after the request is over
+    let over = until(&handle, |stats| stats.idle_bytes == 0);
+    assert_eq!(over.idle_bytes, 0, "{over:?}");
 }
 
 #[test]

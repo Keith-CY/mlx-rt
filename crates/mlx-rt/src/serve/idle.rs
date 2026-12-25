@@ -18,9 +18,10 @@
 //! work's own: no block of the batcher's pools is read or written, no prefix is looked up or
 //! kept, nothing is drawn, and no request is counted. The pass is row 0 of that cache: a model
 //! that keeps something per row outside the cache it is given (a draft model's context) sees it
-//! as a sequence of row 0 that started over. The cache is made at the first run of each idle
-//! time and let go of when the batcher has work again or the window is over: it is held only
-//! while the work can run ([`BatchStats::idle_bytes`](super::BatchStats::idle_bytes)).
+//! as a sequence of row 0 that started over. The cache is made at the first run and kept, across
+//! the requests that come within the window too, until the window is over: none is held once the
+//! work has stopped ([`BatchStats::idle_bytes`](super::BatchStats::idle_bytes)). Made anew at each
+//! request's end instead, the first token 5 s after a request came 8 ms later on an M3 Ultra.
 use std::time::{Duration, Instant};
 
 use crate::array::Array;
@@ -103,10 +104,9 @@ impl IdleState {
         IdleState { every: idle.every, window: idle.window, work: Some(idle.work), since: None, due: None, cache: None }
     }
 
-    /// The batcher has work: the time and the window start again when it has none, and the
-    /// work's cache is let go of until then.
+    /// The batcher has work: the time and the window start again when it has none.
     pub(crate) fn busy(&mut self) {
-        (self.since, self.due, self.cache) = (None, None, None);
+        (self.since, self.due) = (None, None);
     }
 
     /// How long until the work runs, the batcher having nothing to do now; zero when it is due.
@@ -124,8 +124,8 @@ impl IdleState {
         Some(due.saturating_duration_since(now))
     }
 
-    /// Bytes the work's cache holds now: none before the first run of an idle time, and none
-    /// once the batcher has work again or the window is over.
+    /// Bytes the work's cache holds now: none before the first run, and none once the window is
+    /// over, until the next run.
     pub(crate) fn bytes(&self) -> usize {
         self.cache.as_ref().map_or(0, PagedCache::bytes)
     }

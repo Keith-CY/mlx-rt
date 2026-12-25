@@ -1344,8 +1344,8 @@ pub struct BatchStats {
     pub idle_runs: u64,
     pub idle_micros: u64,
     /// Bytes the idle work's own cache holds ([`IdleWork::Tokens`](super::IdleWork::Tokens)):
-    /// one block and one row of state, from the first run of an idle time until the batcher has
-    /// work again or the window is over ([`Idle::window`]); 0 otherwise
+    /// one block and one row of state, from the work's first run until its window is over
+    /// ([`Idle::window`]), the requests that come meanwhile included; 0 otherwise
     pub idle_bytes: usize,
 }
 
