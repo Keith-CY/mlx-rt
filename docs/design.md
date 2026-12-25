@@ -1716,9 +1716,10 @@ arguments, and writing files to memory and as `.npz`.
     are lent as they are. The memory on its way to the files is counted in the budget and bounded
     (`spill_limit`, 1 GiB by default); of what leaves memory beyond it the heads of prefixes are
     written first. The rest of what is given back for the prefix-cache limit goes back where it
-    was, cached, over the limit, and is sent as the writes before it are done (the tier's thread
-    wakes the batcher as each batch is written): a prompt that leaves memory all at once as it
-    ends, under a small limit, would otherwise lose its end. The rest of what an allocation or
+    was, cached, over the limit, and is sent while the batcher is idle, as the writes before it
+    are done (the tier's thread wakes the batcher as each batch is written), so that no step a
+    request waits for gathers it: a prompt that leaves memory all at once as it ends, under a
+    small limit, would otherwise lose its end. The rest of what an allocation or
     the budget takes is dropped unwritten, as without a tier. The tier counts the bytes it writes
     (`DiskTier::bytes_written`) and may be given a write budget (`DiskTier::set_write_budget`,
     so many bytes in a period, none by default) for a disk whose wear matters: a file that would
