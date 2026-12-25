@@ -1,4 +1,4 @@
-# mlx-rt
+# MLX RT
 
 MLX for people who build inference engines, in Rust.
 

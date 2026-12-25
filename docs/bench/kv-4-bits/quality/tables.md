@@ -1,7 +1,7 @@
 Perplexity, and against the plain cache of the same engine (the change of perplexity, and of the mean
 loss in nats per token with its standard error over tokens and, in brackets, over windows):
 
-| Window | Setting | Tokens scored | mlx-rt | against plain | mlx-lm | against plain | mlx-rt's change less mlx-lm's, nats |
+| Window | Setting | Tokens scored | MLX RT | against plain | mlx-lm | against plain | MLX RT's change less mlx-lm's, nats |
 |---:|---|---:|---:|---|---:|---|---:|
 | 2048 | plain | 131008 | 8.7908 | – | 8.7908 | – | – |
 | 2048 | kv8-g64 | 131008 | 8.8011 | +0.117 %; +0.00117 ± 0.00032 (0.00040) | 8.8009 | +0.115 %; +0.00115 ± 0.00032 (0.00040) | +0.000019 ± 0.000014 (0.000016) |
@@ -21,7 +21,7 @@ loss in nats per token with its standard error over tokens and, in brackets, ove
 The next token's distribution against the plain cache's, token by token (KL divergence in nats; how
 often the most likely token is the same):
 
-| Window | Setting | mlx-rt: mean KL | median | 99th percentile | same top token | mlx-lm: mean KL | median | 99th percentile | same top token |
+| Window | Setting | MLX RT: mean KL | median | 99th percentile | same top token | mlx-lm: mean KL | median | 99th percentile | same top token |
 |---:|---|---:|---:|---:|---:|---:|---:|---:|---:|
 | 2048 | kv8-g64 | 0.00259 | 0.00048 | 0.0064 | 98.62 % | 0.00261 | 0.00048 | 0.0064 | 98.62 % |
 | 2048 | kv4-g64 | 0.02008 | 0.00393 | 0.0853 | 95.68 % | 0.02008 | 0.00393 | 0.0853 | 95.68 % |
@@ -40,33 +40,33 @@ share of the mean KL in the 0.1 % of tokens with the largest:
 
 | Window | Setting | Engine | tokens moved by > 5 nats | their part of the loss's change | change of the mean loss without them, nats | share of the mean KL in the top 0.1 % |
 |---:|---|---|---:|---:|---:|---:|
-| 2048 | kv8-g64 | mlx-rt | 10 | 0.46 | +0.00064 ± 0.00022 | – |
+| 2048 | kv8-g64 | MLX RT | 10 | 0.46 | +0.00064 ± 0.00022 | – |
 | 2048 | kv8-g64 | mlx-lm | 10 | 0.46 | +0.00062 ± 0.00022 | 0.62 |
-| 2048 | kv4-g64 | mlx-rt | 73 | 0.01 | +0.00591 ± 0.00055 | – |
+| 2048 | kv4-g64 | MLX RT | 73 | 0.01 | +0.00591 ± 0.00055 | – |
 | 2048 | kv4-g64 | mlx-lm | 73 | 0.01 | +0.00590 ± 0.00055 | 0.46 |
-| 2048 | k8v4-g64 | mlx-rt | 43 | 0.08 | +0.00341 ± 0.00040 | – |
-| 2048 | kv4-g32 | mlx-rt | 61 | 0.19 | +0.00320 ± 0.00050 | – |
-| 2048 | kv4-g128 | mlx-rt | 84 | -0.21 | +0.00259 ± 0.00059 | – |
-| 8192 | kv8-g64 | mlx-rt | 15 | 0.07 | +0.00061 ± 0.00028 | 0.68 |
+| 2048 | k8v4-g64 | MLX RT | 43 | 0.08 | +0.00341 ± 0.00040 | – |
+| 2048 | kv4-g32 | MLX RT | 61 | 0.19 | +0.00320 ± 0.00050 | – |
+| 2048 | kv4-g128 | MLX RT | 84 | -0.21 | +0.00259 ± 0.00059 | – |
+| 8192 | kv8-g64 | MLX RT | 15 | 0.07 | +0.00061 ± 0.00028 | 0.68 |
 | 8192 | kv8-g64 | mlx-lm | 15 | 0.07 | +0.00061 ± 0.00028 | 0.68 |
-| 8192 | kv4-g64 | mlx-rt | 150 | -0.34 | +0.00496 ± 0.00063 | 0.42 |
+| 8192 | kv4-g64 | MLX RT | 150 | -0.34 | +0.00496 ± 0.00063 | 0.42 |
 | 8192 | kv4-g64 | mlx-lm | 149 | -0.35 | +0.00499 ± 0.00063 | 0.42 |
-| 8192 | k8v4-g64 | mlx-rt | 63 | 0.06 | +0.00157 ± 0.00047 | 0.56 |
-| 32768 | kv8-g64 | mlx-rt | 20 | -0.20 | +0.00057 ± 0.00027 | 0.71 |
+| 8192 | k8v4-g64 | MLX RT | 63 | 0.06 | +0.00157 ± 0.00047 | 0.56 |
+| 32768 | kv8-g64 | MLX RT | 20 | -0.20 | +0.00057 ± 0.00027 | 0.71 |
 | 32768 | kv8-g64 | mlx-lm | 20 | -0.20 | +0.00057 ± 0.00028 | 0.71 |
-| 32768 | kv4-g64 | mlx-rt | 129 | 0.42 | -0.00243 ± 0.00059 | 0.48 |
+| 32768 | kv4-g64 | MLX RT | 129 | 0.42 | -0.00243 ± 0.00059 | 0.48 |
 | 32768 | kv4-g64 | mlx-lm | 129 | 0.42 | -0.00244 ± 0.00059 | 0.48 |
-| 32768 | k8v4-g64 | mlx-rt | 56 | 0.27 | -0.00058 ± 0.00044 | 0.59 |
+| 32768 | k8v4-g64 | MLX RT | 56 | 0.27 | -0.00058 ± 0.00044 | 0.59 |
 
 The plain cache, between the engines, and mlx-lm's own script in one pass without a cache:
 
-| Window | mlx-rt | mlx-lm | `mlx_lm.perplexity.eval_ppl`, one pass | token losses apart, plain: largest | in 8 bits | in 4 bits |
+| Window | MLX RT | mlx-lm | `mlx_lm.perplexity.eval_ppl`, one pass | token losses apart, plain: largest | in 8 bits | in 4 bits |
 |---:|---:|---:|---:|---:|---:|---:|
 | 2048 | 8.790761 | 8.790761 | 8.794516 | 4.8e-07 (mean 3e-10) | 1.2 (mean 0.0002) | 1 (mean 0.0002) |
 | 8192 | 8.363629 | 8.363629 | – | 9.5e-07 (mean 3e-10) | 0.99 (mean 5e-05) | 1.5 (mean 5e-05) |
 | 32768 | 7.902675 | 7.902675 | – | 9.5e-07 (mean 3e-10) | 0.18 (mean 1e-05) | 0.17 (mean 1e-05) |
 
-mlx-rt, one token per step (the paged decode kernel) against pieces of 512 (gathered blocks), the same tokens:
+MLX RT, one token per step (the paged decode kernel) against pieces of 512 (gathered blocks), the same tokens:
 
 | Setting | Tokens | perplexity, one per step | in pieces of 512 | mean loss, one per step less pieces, nats | token losses apart: largest | mean |
 |---|---:|---:|---:|---:|---:|---:|
