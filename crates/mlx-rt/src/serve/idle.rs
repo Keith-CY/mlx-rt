@@ -21,7 +21,7 @@
 //! as a sequence of row 0 that started over. The cache is made at the first run and kept, across
 //! the requests that come within the window too, until the window is over: none is held once the
 //! work has stopped ([`BatchStats::idle_bytes`](super::BatchStats::idle_bytes)). Made anew at each
-//! request's end instead, the first token 5 s after a request came 8 ms later on an M3 Ultra.
+//! request's end instead, the first token 5 s after a request came 7 ms later on an M3 Ultra.
 use std::time::{Duration, Instant};
 
 use crate::array::Array;
@@ -59,8 +59,8 @@ impl Idle {
 impl Default for Idle {
     /// What a batcher does by default ([`BatcherOptions::idle`](super::BatcherOptions::idle)):
     /// the model reads token 0 every second, for a minute after the batcher last had work, where
-    /// the model says it helps. On an M3 Ultra a run of Qwen4-35B-A3B took about 63 ms and the
-    /// runs 7 % of a processor core; the first token after 5 or 30 s without a request came 0.08 s
+    /// the model says it helps. On an M3 Ultra a run of Qwen4-35B-A3B took about 60 ms and the
+    /// runs 7 % of a processor core; the first token after 5 or 30 s without a request came 0.07 s
     /// sooner, and after more than the window as late as without (docs/bench.md).
     fn default() -> Idle {
         Idle {

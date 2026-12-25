@@ -1676,8 +1676,9 @@ arguments, and writing files to memory and as `.npz`.
     batcher last had work: the runs cost processor time and power while they go on (7 % of a
     core on the M3 Ultra), so they stop when the window is over, and the first request after it
     is as late as without them; the next request starts the window again. The work's cache is
-    made at the first run of an idle time and let go of when the batcher has work again or the
-    window ends (`BatchStats::idle_bytes`). Nothing of the pools, the prefix cache or the
+    made at its first run and kept until the window is over, through the requests within it
+    (`BatchStats::idle_bytes`): made anew at the end of each request instead, the first token 5 s
+    after a request came 7 ms later on the M3 Ultra. Nothing of the pools, the prefix cache or the
     requests' sampling is touched; a request submitted while the work runs waits for the rest of
     that run. Its runs and their time are counted (`BatchStats::idle_runs`, `idle_micros`).
     A worker that gives MLX's cache back after an idle time longer than the pace

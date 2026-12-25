@@ -234,7 +234,7 @@
 //! last request; `--keep-alive-ms off` reads none, and `--keep-alive-for-s off` reads for as long
 //! as no request comes. A model that has computed nothing for a second or two answers its next
 //! request late: the GPU has slowed down. With a token a second the first token after 5 or 30 s
-//! without a request came 0.08 s sooner for Qwen4-35B-A3B on an M3 Ultra and 0.12 s sooner on an
+//! without a request came 0.07 s sooner for Qwen4-35B-A3B on an M3 Ultra and 0.12 s sooner on an
 //! M6, for 7 % and 3.5 % of a processor core while the reads go on; after the window it is as late
 //! as without, and the reads cost nothing. With Qwen4's experts in files (`--experts-dir`) the
 //! reads did not bring the first token sooner, and none are made unless `--keep-alive-ms` is

@@ -266,7 +266,8 @@ fn the_idle_work_stops_when_its_window_is_over_and_starts_again_after_a_request(
 
 #[test]
 fn the_idle_cache_is_kept_until_the_window_is_over() {
-    let idle = Idle { window: Some(Duration::from_millis(300)), ..Idle::tokens(Duration::from_millis(5), IDLE.to_vec()) };
+    let idle =
+        Idle { window: Some(Duration::from_millis(300)), ..Idle::tokens(Duration::from_millis(5), IDLE.to_vec()) };
     let (_worker, handle, _passes) = start(Some(idle));
     // one block of 8 positions of one attention layer: keys and values of 32 floats
     const BYTES: usize = 8 * 2 * 32 * 4;

@@ -6063,9 +6063,11 @@ experts in memory: the experts in files are computed by kernels of their own
 ## The first token after an idle time
 
 A model that has computed nothing for a second or two answers its next request late.
-`BatcherOptions::idle` (`--keep-alive-ms <ms>` of `examples/serve`, off by default) has the
-batcher run work while it has no request: with the flag, the model reads one token on a cache of
-its own every `<ms>`.
+`BatcherOptions::idle` (`--keep-alive-ms <ms>` of `examples/serve`) has the batcher run work
+while it has no request: the model reads one token on a cache of its own every `<ms>`. It is on by
+default, a token a second for a minute after the last request (`--keep-alive-for-s`), where the
+model says it helps; the tables below up to "On by default" were measured before it was, with the
+flag given and no window.
 
 Measured with `examples/serve` and Qwen4-35B-A3B (`mlx-community/Qwen4-35B-A3B-oQ3e-mtp`, the
 head proposing), one stream: a chat request of a prompt not seen before (about 35 tokens) and 160
@@ -6126,6 +6128,66 @@ files; on the M3 Ultra, where other work ran beside these runs, 100.4 [88.2..102
 English, Chinese and code, at temperature 0 and seeded at 0.8 with top-p 0.9, each sent twice)
 to servers without, with `--keep-alive-ms 500` and without again give the same texts, token
 counts and cached prompt tokens, with Qwen4-35B-A3B and with Qwen3.5-9B (49 idle runs each).
+
+### On by default, for a minute
+
+By default (`Idle::default`, `examples/serve` without a flag) the model reads token 0 every
+second for 60 s after the batcher last had work, and then nothing until the next request, which
+starts the window again (`--keep-alive-for-s <s>|off`); the work's cache is let go of when the
+window is over. Qwen4 with its experts in files says the reads do not help it
+(`BatchModel::idle_work_helps`): none are made there unless `--keep-alive-ms` is given.
+
+Measured as above: the same requests, back to back, then 3 each after 5, 30 and 90 s without a
+request; one start of the server per row, started in the order default, default, off, no window,
+default, off (the first no-window row is from an earlier round). Apple M3 Ultra 256 GB, Qwen4-35B-A3B with its experts in memory, the head
+proposing; the time to the first token in ms, the median and the range. The reads every second
+without a window, as they were before (`--keep-alive-ms 1000` of the build before this one), are
+the last rows:
+
+| reads | back to back | after 5 s | after 30 s | after 90 s | runs |
+|---|---|---|---|---|---|
+| off | 65.5 [65.4..66.4] | 162.1 [159.7..163.0] | 163.9 [162.9..164.1] | 161.0 [159.5..163.7] | 0 |
+| off | 65.6 [65.4..66.5] | 179.5 [178.6..189.3] | 179.6 [179.4..181.9] | 180.6 [178.7..181.2] | 0 |
+| default | 65.4 [65.3..66.2] | 102.9 [99.0..113.9] | 102.1 [98.1..154.8] | 166.6 [163.6..166.8] | 261 |
+| default | 65.7 [65.4..66.5] | 95.3 [88.4..102.8] | 103.3 [99.3..105.7] | 165.1 [164.0..168.8] | 264 |
+| default | 65.5 [65.4..66.5] | 96.2 [94.4..102.2] | 113.0 [97.6..163.2] | 172.0 [165.9..208.6] | 262 |
+| every second, no window | 66.0 [65.4..66.5] | 87.1 [85.5..96.2] | 96.5 [93.2..99.0] | 105.7 [105.6..157.0] | 345 |
+| every second, no window | 65.6 [65.4..66.4] | 99.0 [98.7..106.3] | 108.8 [81.4..118.2] | 103.1 [90.5..106.0] | 347 |
+
+After 5 and 30 s the default is as soon as the reads without a window: 99.0 and 103.3 ms at the
+median of its 9 requests against 97.5 and 97.8 of their 6; in one hold of the machine, the two
+servers in turns, 5 requests each 5 s apart twice (100.6 [89.5..112.6] against 98.2
+[84.8..109.1]) and 4 each 30 s apart twice (93.1 [84.1..157.5] against 98.0 [73.6..137.8]).
+After 90 s, past the window, it is as late as without the reads (166.6 against 171.2 at the
+median; how late a server without the reads is changed from one start to the next, 161 to 181).
+Single requests now and then are as late as without the reads (155 to 163 ms after 30 s with
+the default, 137.8 after 30 s and 157.0 after 90 s with the reads without a window); a request
+that comes while a read runs waits for the rest of it, about 60 ms at most.
+
+After one request, the process's processor time (`ps`) and the energy impact `top` reports for it
+(its `POWER` column, a score and not watts; one sample a second, 56 a phase, the median) in the
+minute after it and in the minute after that; then the decoding speed back to back (4 requests of
+256 tokens, the median and the range):
+
+| `--keep-alive-ms` | 0 to 60 s: processor time | runs | a run | `POWER` | 60 to 120 s: processor time | runs | `POWER` | tokens/s |
+|---|---|---|---|---|---|---|---|---|
+| off | 0.05 s (0.08 %) | 0 | | 0.0 | 0.04 s (0.07 %) | 0 | 0.0 | 117.1 [112.9..119.2] |
+| default | 4.09 s (6.8 %) | 56 | 60 ms | 4.5 | 0.05 s (0.08 %) | 0 | 0.0 | 116.7 [112.7..118.9] |
+
+The reads' cache, one block of 32 positions and one row of state, is 66,763,008 bytes for
+Qwen4-35B-A3B (`idle_bytes` of `/v1/stats`), nearly all of it the state of the 30 linear
+attention layers. It is held from the first read until the window is over, through the requests
+that come within it: 30 s after a request MLX's active memory was 66,778,624 bytes more than at
+90 s, and with the reads off the same at both.
+
+The answers are the same with the reads on by default as with them off: the 24 requests 1.5 s
+apart described above give the same texts, token counts and cached prompt tokens, with
+Qwen4-35B-A3B (2,202 tokens, 24 reads between them) and with Qwen3.5-9B (2,140 tokens, 24 reads;
+its cache for the reads is 53,739,520 bytes).
+
+With Qwen4's experts in files (`--experts-dir`) and no flag, the server says at its start that it
+makes no reads, and `idle_runs` is 0 five seconds after a request; with `--keep-alive-ms 1000` it
+reads (4 runs in those 5 s).
 
 ## Qwen4's input embedding table left in the files
 
@@ -6340,7 +6402,8 @@ those of main, but for one of main's answers to the cold prompt (the slower run)
 - With Qwen4's experts in files, the first token after an idle time is 70 ms late on the M6 and
   reading one token a second does not help (docs above, "The first token after an idle time");
   whether the pages of the experts a request picks are what is lost, and whether reading more
-  tokens keeps them, is not looked into.
+  tokens keeps them, is not looked into. Until then the reads are not made there by default
+  (`BatchModel::idle_work_helps`).
 - The size of a lone step by machine: the M3 Ultra reads fastest in pieces of 2048 tokens, the M6
   in pieces of about 512, and a step of 1000 ms is 1100 tokens on both. A size found from the
   rates the batcher measures, in place of a time, is not tried; nor are lone steps of 500 ms on
