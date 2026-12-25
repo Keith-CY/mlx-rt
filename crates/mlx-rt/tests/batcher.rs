@@ -1159,16 +1159,10 @@ fn a_prefix_that_cannot_be_installed_is_not_read() {
 #[test]
 fn a_restore_reads_the_one_snapshot_it_resumes_from() {
     let dir = Scratch::new("one-snapshot");
-    // a snapshot every 2 blocks, at points the request names: 6 in the prompt's 12 full blocks
+    // a snapshot every 2 blocks: 6 in the prompt's 12 full blocks
     let tokens = prompt(100, 1);
     let options = || BatcherOptions { snapshot_every: Some(2), ..small() };
-    {
-        let disk = DiskTier::open(&dir.0, 1 << 24).unwrap();
-        let (_worker, handle) = start_running(BatcherOptions { disk: Some(disk), ..options() });
-        let request = Request { snapshots: vec![16, 32, 48, 64, 80], ..Request::new(tokens.clone(), 3) };
-        let got: Vec<u32> = handle.submit(request).unwrap().map(|t| t.unwrap()).collect();
-        assert_eq!(got, expected(&tokens, 3, None));
-    }
+    written_by_a_first_batcher(&dir, &tokens, options());
     let (blocks, snapshots) = (dir.sizes(".block.safetensors"), dir.sizes(".snapshot.safetensors"));
     assert!(blocks.len() >= 12 && snapshots.len() >= 6, "{} blocks, {} snapshots", blocks.len(), snapshots.len());
     // files of one kind are of one size
@@ -1189,10 +1183,10 @@ fn a_restore_reads_the_one_snapshot_it_resumes_from() {
     assert_eq!(stats.restored_blocks, 12, "{stats:?}");
 }
 
-/// The snapshots kept on the way through a prompt serve from memory and stay out of the files:
-/// the files have the one at the prompt's end, and the one a request resumed from.
+/// The snapshots kept on the way through a prompt go to the files with the rest of what leaves
+/// memory: a later batcher resumes a prompt that shares part of it at the last one in that part.
 #[test]
-fn the_snapshots_on_the_way_through_a_prompt_are_not_written() {
+fn the_snapshots_on_the_way_through_a_prompt_go_to_the_files_with_the_rest() {
     let dir = Scratch::new("on-the-way");
     // a snapshot every 2 blocks: 5 on the way through the prompt's 12 full blocks, one at its end
     let tokens = prompt(100, 1);
@@ -1206,16 +1200,16 @@ fn the_snapshots_on_the_way_through_a_prompt_are_not_written() {
         // in memory, a prompt that shares its first 20 tokens resumes at the one at 16
         assert_eq!(ask(&handle, &shares(&tokens, 20, 5), 3), 16);
     }
-    // written as the batcher ended: the end of the prompt (96), the one resumed from (16), and
-    // the end of the prompt that resumed there (24); not those at 32, 48, 64 and 80
-    assert_eq!(dir.sizes(".snapshot.safetensors").len(), 3);
+    // written as the batcher ended: the prompt's six (16 to 96) and the end of the prompt that
+    // resumed at 16 (24)
+    assert_eq!(dir.sizes(".snapshot.safetensors").len(), 7);
     assert!(dir.sizes(".block.safetensors").len() >= 12);
     let disk = DiskTier::open(&dir.0, 1 << 24).unwrap();
     let (_worker, handle) = start_running(BatcherOptions { disk: Some(disk.clone()), ..options() });
     // a later batcher: the whole prompt resumes at its end, a prompt that leaves it after 70
-    // tokens where one resumed before, and one that leaves it before that reads from its start
+    // tokens at 64, and one that leaves it before the first snapshot reads from its start
     assert_eq!(ask(&handle, &[&tokens[..], &prompt(5, 6)[..]].concat(), 3), 96);
-    assert_eq!(ask(&handle, &shares(&tokens, 70, 7), 3), 16);
+    assert_eq!(ask(&handle, &shares(&tokens, 70, 7), 3), 64);
     assert_eq!(ask(&handle, &shares(&tokens, 12, 8), 3), 0);
 }
 

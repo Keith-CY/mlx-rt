@@ -1605,17 +1605,18 @@ arguments, and writing files to memory and as `.npz`.
     its newest, where its newest snapshot used to go first. A snapshot that a request resumed
     from while a later one was kept is where prompts part (the end of a system prompt several
     conversations share): it is not given up this way.
-    The snapshots kept on the way through a prompt (every `n` blocks, not at its end and not
-    at a point the request named) are of use to a request that shares less of the prompt; the
+    The snapshots kept on the way through a prompt (every `n` blocks, not at its end and not at
+    a point the request named) are of use to a request that shares less of the prompt; the
     requests that send it again, and the next turn of its conversation, resume at a later one.
-    So once a later snapshot of the prompt is kept, those on the way are the first to go,
-    before any cached block and before the snapshot at the end of any prompt, the least
-    recently made first and of whichever prompt, when they are enough; and they are not
-    written to the disk tier. One that a request has resumed from is no longer on the way: it
-    is kept and written as the ones at the ends of prompts are. The last one of a prompt that
-    is still being read, or whose end has left memory, is where that prompt is resumed, and
-    goes as any other. Under a small limit the cache then holds the ends of prompts, where it
-    held the snapshots on the way through the most recent ones.
+    So once a later snapshot of the prompt is kept, those on the way are the first to go, before
+    any cached block and before the snapshot at the end of any prompt, the least recently made
+    first and of whichever prompt, when they are enough. With a disk tier they go to its files
+    as the rest of what leaves memory does: a request that shares less of a prompt no longer in
+    memory resumes from them there. One that a request has resumed from is no longer on the way:
+    it is kept as the ones at the ends of prompts are. The last one of a prompt that is still
+    being read, or whose end has left memory, is where that prompt is resumed, and goes as any
+    other. Under a small limit the cache then holds the ends of prompts, where it held the
+    snapshots on the way through the most recent ones.
   - **Memory accounting.** A `MemoryBudget` (`Send`, `Sync`) is shared by everything that holds
     memory on purpose: weights (counted once, from `held`), KV pools, state pools, the prefix
     cache. It has a limit and a low-water mark. A holder registers as a `Reclaim` with what it can
@@ -1714,10 +1715,7 @@ arguments, and writing files to memory and as `.npz`.
     far as the request can resume: for a model with state, as far as the last block with a
     snapshot, and that one snapshot. The other snapshots of the prefix stay in their files; a
     later request that shares less of the prompt finds the blocks in memory and reads the one
-    snapshot it resumes from. The files have the snapshots at the ends of prompts, at the
-    points requests named and where a request resumed; those kept on the way through a prompt
-    are not written (in a workload of six conversations of eight turns they were nearly half of
-    the bytes written, and none was read back). The blocks and snapshots written to make room
+    snapshot it resumes from. The blocks and snapshots written to make room
     for the read go to the store's thread after it: the thread does one thing at a time, in
     order, the read does not need them, and the request waits for the read (a file the read
     does need, such as a snapshot let go of for the room, is written first). The store's

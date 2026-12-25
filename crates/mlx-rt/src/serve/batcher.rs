@@ -490,9 +490,9 @@ pub struct BatcherOptions {
     /// snapshot of the prompt is kept, which the requests that send it again resume from, they
     /// are the first to go when memory is asked for ([`BatcherOptions::cache_limit`],
     /// [`BatcherOptions::snapshot_limit`], the budget), before any cached block and before the
-    /// snapshot at the end of any prompt, and they are not written to the disk tier
-    /// ([`BatcherOptions::disk`]). One that a request has resumed from is kept and written as
-    /// those at the ends of prompts are.
+    /// snapshot at the end of any prompt; with a disk tier ([`BatcherOptions::disk`]) they go to
+    /// its files as everything that leaves memory does. One that a request has resumed from is
+    /// kept as those at the ends of prompts are.
     pub snapshot_every: Option<i32>,
     /// For models with per-sequence state: a request that resumes from a snapshot reads the rest
     /// of its prompt in the pieces it would have read it in from the start, so that it computes
@@ -643,10 +643,7 @@ pub struct BatcherOptions {
     /// as the last one that has a snapshot (in memory or in a file) for a model with state, and
     /// that one snapshot. The pools grow for them as they do for a running request, and no more
     /// is read than there is room for. The snapshots before it stay in their files: a later
-    /// request that shares less of the prompt reads the one it resumes from then. The files have
-    /// the snapshots at the ends of prompts, at the points requests named and where a request
-    /// resumed, not those kept on the way through a prompt
-    /// ([`BatcherOptions::snapshot_every`]), which are most of the bytes and are seldom read back. Blocks and
+    /// request that shares less of the prompt reads the one it resumes from then. Blocks and
     /// snapshots still on their way to the files count as in them: the read waits for their writes.
     /// While its prefix is read a request has one of the [`BatcherOptions::max_sequences`]
     /// places, and it runs as soon as the read is in, before the other waiting requests: no
@@ -1808,8 +1805,7 @@ struct Engine {
     /// The snapshots kept on the way through a prompt ([`BatcherOptions::snapshot_every`]) that no
     /// request has resumed from: not at the end of a prompt and not at a point a request named.
     /// While a later snapshot of the prompt stands in for them they are the first to go when
-    /// memory is asked for ([`Engine::stood_in_on_the_way`]), and they are not written to the
-    /// disk tier
+    /// memory is asked for ([`Engine::stood_in_on_the_way`])
     on_the_way: HashSet<BlockName>,
     /// The blocks before the snapshots the step being built is about to keep, of the same
     /// sequences: a snapshot on the way at one of them is stood in for once the step has run
@@ -4459,9 +4455,7 @@ impl Engine {
         }
         let mut kept: Vec<(BlockName, &Vec<Array>)> = Vec::new();
         for (name, state) in states {
-            // the snapshots on the way through a prompt stay out of the files: see `on_the_way`
             if state.is_empty()
-                || self.on_the_way.contains(name)
                 || self.sent_states.contains(name)
                 || kept.iter().any(|(n, _)| n == name)
                 || disk.has(name, Part::State)
