@@ -1322,6 +1322,8 @@ impl Routes for Stats {
                 "verified": stats.verified, "proposed_tokens": stats.proposed,
                 "accepted_tokens": stats.accepted,
             });
+            // requests that waited for a running request to read the start of a prompt they share
+            counters["followed"] = json!(stats.followed);
             // what the disk tier has written since the server started, and the files it did not
             // write for `--disk-cache-write-budget`
             counters["disk_written_bytes"] = json!(state.disk.as_ref().map(DiskTier::bytes_written));
