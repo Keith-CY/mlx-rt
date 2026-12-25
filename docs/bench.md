@@ -6028,6 +6028,35 @@ The answers are the same: the 256 pieces of the streamed answer, one a token, ar
 all 18 runs above, and in 2 runs each with and without `--prompt-mlx-cache 0.0625` on a second
 prompt of 20,000 tokens.
 
+## Qwen4's input embedding table left in the files
+
+`qwen4::Options::embedding_in_files` (`--embedding-in-files on` of `examples/serve`,
+`--embedding-in-files` of `examples/qwen4`) leaves the table that turns token ids into the first
+hidden states in the checkpoint's files: the rows of a pass's tokens are read from the files,
+and the table is not held. Off by default.
+
+Measured as the section above: an Apple M3 Ultra 256 GB, `examples/serve`, one cold request to a
+server started for it, a prompt of 20,000 token ids, 256 tokens out at temperature 0,
+`--memory-budget 21.3`, pieces of 1,024 tokens, Qwen4-35B-A3B
+(`mlx-community/Qwen4-35B-A3B-oQ3e-mtp`) with the head proposing and the experts in memory.
+Footprint of the process at rest after loading and at its highest; the decoding time is that
+between two tokens of the answer as the client receives them, from the fourth to the last (a
+step with the head gives 2.4 tokens here). Median of 3 runs with the lowest and the highest.
+
+| table | at rest, GB | peak, GB | prompt, tokens/s | decoding, ms a token |
+|---|---:|---:|---:|---:|
+| in memory | 18.16 | 21.92 [21.91..21.92] | 2004 [1980..2005] | 7.75 [7.61..7.77] |
+| in the files | 17.62 | 21.37 [21.36..21.37] | 1983 [1924..1985] | 7.93 [7.83..11.28] |
+
+0.54 GB less is held, at rest and at the peak. The prompt is read 1 % more slowly, and a token
+of the answer takes 0.18 ms more (2 %), 0.4 ms a step: a step that proposes with the head is
+evaluated up to its token, whose row is then read, before the head is built. The first run with
+the table in the files decoded at 11.3 ms a token.
+
+The answers are the same: the 256 pieces of the streamed answer are identical with the table in
+memory and in the files in these six runs and in one run each on a second prompt of 20,000
+tokens, and the tests compare the scores bit for bit (`tests/qwen4/batch.rs`).
+
 ## Open questions
 
 - The size of a lone step by machine: the M3 Ultra reads fastest in pieces of 2048 tokens, the M6
