@@ -930,7 +930,11 @@ fn blocks_that_leave_memory_come_back_from_the_disk() {
         run_together(&handle, &[(tokens.clone(), 5)]);
         run_together(&handle, &[(prompt(100, 1), 20)]);
         run_together(&handle, &[(prompt(100, 2), 20)]);
+        // the files are written on the tier's thread, after the blocks were sent to it: counted
+        // once those writes are done. Nothing was left unwritten
+        disk.flush();
         assert!(disk.len() >= 8, "{} files", disk.len());
+        assert_eq!(handle.stats().unspilled, 0);
         let mut generation = handle.submit(Request::new(longer.clone(), 6)).unwrap();
         let got: Vec<u32> = generation.by_ref().map(|t| t.unwrap()).collect();
         assert_eq!(got, expected(&longer, 6, None));
@@ -1015,7 +1019,10 @@ fn blocks_packed_in_4_bits_come_back_from_the_disk() {
             run_together(&handle, &[(tokens.clone(), 5)]);
             run_together(&handle, &[(prompt(100, 1), 20)]);
             run_together(&handle, &[(prompt(100, 2), 20)]);
+            // counted once the tier's thread has written what was sent to it
+            disk.flush();
             assert!(disk.len() >= 8, "{label}: {} files", disk.len());
+            assert_eq!(handle.stats().unspilled, 0, "{label}");
             let mut generation = handle.submit(Request::new(longer.clone(), 6)).unwrap();
             let got: Vec<u32> = generation.by_ref().map(|t| t.unwrap()).collect();
             assert_eq!(got, expected(&longer, 6, None), "{label}");
