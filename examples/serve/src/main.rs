@@ -172,7 +172,7 @@
 //! `--embedding-in-files on` (Qwen4) leaves the input embedding table in the checkpoint's files
 //! too and reads the rows of each step's tokens from them, to save memory
 //! ([`qwen4::Options::embedding_in_files`]): 0.54 GB less held for Qwen4-35B-A3B, the same
-//! answers, and about 0.4 ms more a decoding step with the head (docs/bench.md). Not with
+//! answers, and 0.4 to 0.5 ms more a decoding step with the head (docs/bench.md). Not with
 //! `--draft-model`. Off by default.
 //! `--experts-dir <directory>` (Qwen4) leaves the experts in files and reads them where they lie,
 //! to save memory ([`qwen4::Options::experts`], [`qwen4::ExpertFiles`]): the files of the

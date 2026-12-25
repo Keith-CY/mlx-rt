@@ -168,7 +168,7 @@ pub struct Options {
     /// not held (0.54 GB of Qwen4-35B-A3B packed in 4 bits). The same values bit for bit. A
     /// pass costs a read of its tokens' rows, and a step that proposes a token with the
     /// multi-token-prediction head is evaluated up to its token before the head is built:
-    /// about 0.4 ms more a decoding step on that model (docs/bench.md). Not with a draft model
+    /// 0.4 to 0.5 ms more a decoding step on that model (docs/bench.md). Not with a draft model
     /// ([`Options::draft`]), which reads the table in memory. Off by default.
     pub embedding_in_files: bool,
 }
