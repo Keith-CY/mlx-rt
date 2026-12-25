@@ -5422,31 +5422,15 @@ impl Engine {
 
     /// Whether a snapshot of the sequence's state at `at` is one kept on the way through its
     /// prompt: at one of the regular points ([`BatcherOptions::snapshot_every`]), before the end
-    /// of the prompt's last full block, not where the request asked for one
-    /// ([`Request::snapshots`]), and in blocks no other prompt read before it. A request that
-    /// sends the prompt again, or the next turn of its conversation, resumes at the others; one
-    /// on the way is of use to a request that shares less of the prompt, and to the request
-    /// itself when it is put back in the waiting line. A regular point in blocks that another
-    /// prompt read before (the pools or the disk tier have them) is where the two part: a third
-    /// that shares as much resumes there.
+    /// of the prompt's last full block, and not where the request asked for one
+    /// ([`Request::snapshots`]). A request that sends the prompt again, or the next turn of its
+    /// conversation, resumes at the others; one on the way is of use to a request that shares
+    /// less of the prompt, and to the request itself when it is put back in the waiting line.
     fn is_on_the_way(&self, sequence: &Sequence, at: usize) -> bool {
         let size = self.block_size as usize;
         let prompt = sequence.prompt_end().min(sequence.tokens.len() - sequence.generated);
         let last = (prompt.max(1) - 1) / size * size;
-        if at >= last || sequence.snapshots.iter().any(|&asked| asked as usize / size * size == at) {
-            return false;
-        }
-        let Some(block) = (at / size).checked_sub(1) else { return true };
-        !self.block_name(sequence, block).is_some_and(|name| self.read_before(sequence, block, &name))
-    }
-
-    /// Whether block `block` of the sequence, of that name, was read before by another prompt:
-    /// another block of the pools has the name, or the disk tier has the block or is writing it.
-    fn read_before(&self, sequence: &Sequence, block: usize, name: &BlockName) -> bool {
-        let own = sequence.table.get(block).and_then(|&b| self.cache.name(b));
-        (own != Some(*name) && self.cache.contains(name))
-            || self.sent_blocks.contains(name)
-            || self.disk.as_ref().is_some_and(|disk| disk.has(name, Part::Block))
+        at < last && !sequence.snapshots.iter().any(|&asked| asked as usize / size * size == at)
     }
 
     /// How many snapshots the snapshot limit holds; no bound without one.

@@ -1220,34 +1220,6 @@ fn the_snapshots_on_the_way_through_a_prompt_are_not_written() {
 }
 
 #[test]
-fn where_a_prompt_parts_from_one_in_the_files_its_snapshot_is_written() {
-    let dir = Scratch::new("parts");
-    let disk = DiskTier::open(&dir.0, 1 << 24).unwrap();
-    // a snapshot every 2 blocks; 4 blocks kept in memory, so that what a prompt leaves goes to
-    // the disk tier when the next one comes
-    let options = BatcherOptions {
-        snapshot_every: Some(2),
-        cache_limit: Some(4 * BLOCK_BYTES),
-        disk: Some(disk.clone()),
-        ..small()
-    };
-    let (_worker, handle) = start_running(options);
-    let tokens = prompt(100, 1);
-    let shares = |shared: usize, seed: u32| [&tokens[..shared], &prompt(9, seed)[..]].concat();
-    assert_eq!(ask(&handle, &tokens, 3), 0);
-    assert_eq!(ask(&handle, &prompt(100, 2), 3), 0);
-    // its blocks are in the files, its snapshots on the way (16 to 80) are not: a prompt that
-    // leaves it after 70 tokens reads from its start
-    assert_eq!(ask(&handle, &shares(70, 7), 3), 0);
-    assert_eq!(ask(&handle, &prompt(100, 3), 3), 0);
-    // that one read the blocks again and parted from them at 64: its snapshot there was written,
-    // and a third prompt that leaves after 70 tokens resumes there
-    assert_eq!(ask(&handle, &shares(70, 8), 3), 64);
-    let stats = settled(&handle);
-    assert!(stats.restored_blocks >= 8, "{stats:?}");
-}
-
-#[test]
 fn a_prefix_read_from_the_disk_is_resumed_by_a_request_that_waited_for_a_place() {
     let dir = Scratch::new("places");
     // two prompts of 12 full blocks of 8, each with its one snapshot at the end of the twelfth
