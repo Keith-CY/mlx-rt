@@ -1,5 +1,6 @@
 //! A batcher's idle work ([`BatcherOptions::idle`]): it runs while the batcher has no request and
-//! only then, on a cache of its own, and a request is answered as it is without it.
+//! only then, on a cache of its own, for its window after the batcher last had work, and a request
+//! is answered as it is without it. The default work is done only for a model it helps.
 //!
 //! The model is the one of `batcher.rs`, whose next token is the sum of its sequence's tokens
 //! modulo the vocabulary; it notes the spans of every pass it is asked for.
@@ -20,6 +21,8 @@ type Passes = Arc<Mutex<Vec<Vec<(i32, Vec<u32>)>>>>;
 
 struct Summing {
     passes: Passes,
+    /// What [`BatchModel::idle_work_helps`] says
+    helps: bool,
 }
 
 impl BatchModel for Summing {
@@ -29,6 +32,10 @@ impl BatchModel for Summing {
 
     fn fingerprint(&self) -> [u8; 16] {
         [9; 16]
+    }
+
+    fn idle_work_helps(&self) -> bool {
+        self.helps
     }
 
     fn forward(&self, _cx: &mut Cx<'_>, batch: &Batch, cache: &mut CacheView<'_>) -> Result<Array> {
@@ -66,10 +73,15 @@ fn prompt(length: usize, seed: u32) -> Vec<u32> {
 }
 
 fn start(idle: Option<Idle>) -> (Worker, BatchHandle, Passes) {
+    start_with(idle, true)
+}
+
+/// [`start`] with a model that says whether idle work `helps` it.
+fn start_with(idle: Option<Idle>, helps: bool) -> (Worker, BatchHandle, Passes) {
     let passes = Passes::default();
     let worker = Worker::spawn("idle").unwrap();
     let noted = passes.clone();
-    let model = worker.own(move || Ok(Summing { passes: noted })).unwrap();
+    let model = worker.own(move || Ok(Summing { passes: noted, helps })).unwrap();
     let options =
         BatcherOptions { block_size: 8, step: ChunkSize::Fixed(24), blocks: 16, idle, ..BatcherOptions::default() };
     let handle = Batcher::spawn(&worker, model, options).unwrap();
@@ -150,7 +162,8 @@ fn idle_work_does_not_run_while_a_request_runs() {
         counted.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }));
-    let (_worker, handle, _passes) = start(Some(Idle { every: Duration::from_millis(1), work }));
+    let idle = Idle { every: Duration::from_millis(1), window: None, work, only_where_it_helps: false };
+    let (_worker, handle, _passes) = start(Some(idle));
     until(&handle, |stats| stats.idle_runs >= 2);
     let tokens = prompt(30, 4);
     let mut generation = handle.submit(Request::new(tokens.clone(), 400)).unwrap();
@@ -172,7 +185,8 @@ fn idle_work_that_fails_ends_and_the_batcher_goes_on() {
         0 | 1 => Ok(()),
         _ => Err(Error::new("no more")),
     }));
-    let (_worker, handle, _passes) = start(Some(Idle { every: Duration::from_millis(2), work }));
+    let idle = Idle { every: Duration::from_millis(2), window: None, work, only_where_it_helps: false };
+    let (_worker, handle, _passes) = start(Some(idle));
     until(&handle, |stats| stats.idle_runs >= 3);
     std::thread::sleep(Duration::from_millis(30));
     assert_eq!(runs.load(Ordering::SeqCst), 3);
@@ -196,4 +210,104 @@ fn the_batcher_ends_with_its_handles_while_idle_work_is_set() {
     let start = Instant::now();
     drop(worker);
     assert!(start.elapsed() < Duration::from_secs(2));
+}
+
+#[test]
+fn a_batcher_reads_a_token_every_second_for_a_minute_by_default() {
+    let idle = BatcherOptions::default().idle.expect("idle work by default");
+    assert_eq!(
+        (idle.every, idle.window, idle.only_where_it_helps),
+        (Duration::from_secs(1), Some(Duration::from_secs(60)), true)
+    );
+    assert!(matches!(idle.work, IdleWork::Tokens(ref tokens) if tokens == &[0]));
+    // work the caller chose is done for any model, for the same window
+    let chosen = Idle::tokens(Duration::from_millis(5), IDLE.to_vec());
+    assert_eq!((chosen.window, chosen.only_where_it_helps), (Some(Duration::from_secs(60)), false));
+}
+
+#[test]
+fn the_idle_work_stops_when_its_window_is_over_and_starts_again_after_a_request() {
+    let every = Duration::from_millis(10);
+    let window = Duration::from_millis(500);
+    let (_worker, handle, _passes) = start(Some(Idle { window: Some(window), ..Idle::tokens(every, IDLE.to_vec()) }));
+    // the runs stop: none for 200 ms (after the first, which can be slow: it may be the first thing the
+    // process computes)
+    let stopped = |handle: &BatchHandle| {
+        let start = Instant::now();
+        let mut last = handle.stats();
+        let mut since = Instant::now();
+        while since.elapsed() < Duration::from_millis(200) && start.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(5));
+            let now = handle.stats();
+            if now.idle_runs != last.idle_runs {
+                (last, since) = (now, Instant::now());
+            }
+        }
+        assert!(since.elapsed() >= Duration::from_millis(200), "the idle work goes on: {last:?}");
+        last
+    };
+    until(&handle, |stats| stats.idle_runs > 0);
+    let first = stopped(&handle);
+    // at most one run per `every` within the window, and its cache let go of
+    assert!((1..=50).contains(&first.idle_runs), "{} runs in a window of 50 periods", first.idle_runs);
+    assert_eq!(first.idle_bytes, 0);
+    // a request: the window starts again when it is answered
+    let tokens = prompt(13, 3);
+    let got: Vec<u32> = handle.submit(Request::new(tokens.clone(), 4)).unwrap().map(|t| t.unwrap()).collect();
+    assert_eq!(got, expected(&tokens, 4));
+    let again = until(&handle, |stats| stats.idle_runs > first.idle_runs);
+    assert!(again.idle_runs > first.idle_runs);
+    let second = stopped(&handle);
+    assert!(
+        second.idle_runs - first.idle_runs <= 50,
+        "{} runs in the second window",
+        second.idle_runs - first.idle_runs
+    );
+    assert_eq!(second.idle_bytes, 0);
+}
+
+#[test]
+fn the_idle_cache_is_kept_until_the_window_is_over() {
+    // a window long enough for two runs when the first is slow (the first thing the process computes)
+    let idle = Idle { window: Some(Duration::from_secs(1)), ..Idle::tokens(Duration::from_millis(5), IDLE.to_vec()) };
+    let (_worker, handle, _passes) = start(Some(idle));
+    // one block of 8 positions of one attention layer: keys and values of 32 floats
+    const BYTES: usize = 8 * 2 * 32 * 4;
+    let stats = until(&handle, |stats| stats.idle_runs >= 2);
+    assert_eq!(stats.idle_bytes, BYTES);
+    // kept while a request runs within the window
+    let tokens = prompt(20, 1);
+    let generation = handle.submit(Request::new(tokens.clone(), 400)).unwrap();
+    let busy = until(&handle, |stats| stats.running > 0);
+    assert_eq!((busy.running, busy.idle_bytes), (1, BYTES), "{busy:?}");
+    let got: Vec<u32> = generation.map(|t| t.unwrap()).collect();
+    assert_eq!(got, expected(&tokens, 400));
+    // and let go of when the window after the request is over
+    let over = until(&handle, |stats| stats.idle_bytes == 0);
+    assert_eq!(over.idle_bytes, 0, "{over:?}");
+}
+
+#[test]
+fn the_default_work_is_done_only_for_a_model_it_helps() {
+    let runs = |idle: Idle, helps: bool| {
+        let (_worker, handle, passes) = start_with(Some(idle), helps);
+        let stats = until(&handle, |stats| stats.idle_runs >= 2);
+        if stats.idle_runs == 0 {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let tokens = prompt(9, 5);
+        let got: Vec<u32> = handle.submit(Request::new(tokens.clone(), 3)).unwrap().map(|t| t.unwrap()).collect();
+        assert_eq!(got, expected(&tokens, 3));
+        let idle_passes = passes.lock().unwrap().iter().filter(|pass| pass == &&vec![(0, vec![0])]).count();
+        (handle.stats().idle_runs, idle_passes)
+    };
+    let default = || Idle { every: Duration::from_millis(5), ..Idle::default() };
+    // the default's token 0, for a model that says nothing against it
+    let (helped, passes) = runs(default(), true);
+    assert!(helped >= 2 && passes >= 2, "{helped} runs, {passes} passes");
+    // none for a model that says it does not help, the time to two runs and more having passed
+    assert_eq!(runs(default(), false), (0, 0));
+    // work the caller chose: done all the same
+    let (chosen, _) = runs(Idle::tokens(Duration::from_millis(5), vec![0]), false);
+    assert!(chosen >= 2, "{chosen} runs");
 }

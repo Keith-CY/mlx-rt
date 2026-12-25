@@ -174,6 +174,10 @@ impl BatchModel for AnyModel {
     fn draft(&self, cx: &mut Cx<'_>, asks: &[Ask<'_>], rows: &[DraftRow], pick: Pick<'_>) -> Result<Vec<Vec<u32>>> {
         self.0.draft(cx, asks, rows, pick)
     }
+
+    fn idle_work_helps(&self) -> bool {
+        self.0.idle_work_helps()
+    }
 }
 
 /// The tokens that stand for an image in a prompt. The chat template writes `image` once where an
