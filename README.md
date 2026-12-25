@@ -1,4 +1,4 @@
-# mlx-rt
+# MLX RT
 
 [![crates.io](https://img.shields.io/crates/v/mlx-rt.svg)](https://crates.io/crates/mlx-rt)
 [![docs.rs](https://img.shields.io/docsrs/mlx-rt)](https://docs.rs/mlx-rt)
@@ -15,7 +15,7 @@ one executable with no Python beside it.
 `examples/serve`, an OpenAI-compatible server written on the library, beside mlx-lm's server and a
 server over mlx-swift-lm, on the same files of `mlx-community/Qwen3.5-9B-4bit`:
 
-| | mlx-rt | mlx-lm | mlx-swift-lm |
+| | MLX RT | mlx-lm | mlx-swift-lm |
 |---|---|---|---|
 | First token of a short request while three clients send 8192-token prompts (p95, M6 32 GB) | **0.6 s** | 25 s | 31 s |
 | Output with 8 clients (M6 32 GB) | **106 to 108 tok/s** | 92 to 93 | 27 |
@@ -23,7 +23,7 @@ server over mlx-swift-lm, on the same files of `mlx-community/Qwen3.5-9B-4bit`:
 | One stream (M3 Ultra 256 GB) | **117 to 118 tok/s** | 96 to 97 | 114 |
 | What is shipped | **one executable, 12.7 MB** | a Python environment, 499 MB | 34 MB |
 
-![One short request is sent to three servers, mlx-rt's, mlx-lm's and one over mlx-swift-lm, while three clients send each of them 8192-token prompts, Qwen3.5-9B-4bit on two machines. On the Apple M6 32 GB the first token comes after 0.58 s from mlx-rt, after 26.66 s from mlx-lm and after 26.34 s from mlx-swift-lm; on the M3 Ultra 256 GB after 0.39 s, 18.13 s and 21.66 s. The clock runs 8 times faster through the waits for the other two.](docs/media/short-request.gif)
+![One short request is sent to three servers, MLX RT's, mlx-lm's and one over mlx-swift-lm, while three clients send each of them 8192-token prompts, Qwen3.5-9B-4bit on two machines. On the Apple M6 32 GB the first token comes after 0.58 s from MLX RT, after 26.66 s from mlx-lm and after 26.34 s from mlx-swift-lm; on the M3 Ultra 256 GB after 0.39 s, 18.13 s and 21.66 s. The clock runs 8 times faster through the waits for the other two.](docs/media/short-request.gif)
 
 - **One file, no Python.** The executable links only system libraries, with MLX's shaders inside
   it, and gives its first token 0.3 s after it is launched in five of six starts (0.84 s in the
@@ -141,7 +141,7 @@ fifty lines: [examples/size/src/main.rs](examples/size/src/main.rs). An engine i
   program adds architectures of other crates.
 - **Chat** (`mlx-rt-chat`): a checkpoint's tokenizer and chat template rendered as Hugging Face
   transformers renders it, a request's messages to its prompt, generated tokens to text with stop
-  strings, and answers held to a JSON Schema. It does not depend on mlx-rt.
+  strings, and answers held to a JSON Schema. It does not depend on MLX RT.
 - **Core ML and the Neural Engine, and Core AI on macOS 27.** Core ML models run from a worker's
   steps on MLX arrays, with inputs and outputs handed over without a copy where the conditions
   allow, and a task waits for a prediction while the worker's other tasks use the GPU; the
@@ -181,7 +181,7 @@ See [docs/design.md](docs/design.md) for the design, its milestones and where it
 | `crates/mlx-rt-sys` | The pinned core's build (MLX and mlx-c in `vendor/`, the runtime layer in `runtime/`) and the raw bindings |
 | `crates/mlx-rt` | The library: the safe API, the scheduling runtime, and what serving many sequences takes (`mlx_rt::serve`: the batcher, the paged KV cache, the prefix cache in memory and on disk, speculative decoding, the memory budget, a cache of what towers made of media, adapters) |
 | `crates/mlx-rt-models` | Models on the library, to depend on, a cargo feature each: Qwen3.5, Gemma 4 and Qwen4 (the last two with their vision towers), EmbeddingGemma 2, Qwen3-ASR, and the registry by `model_type` |
-| `crates/mlx-rt-chat` | What goes between a chat request and the model's token ids: tokenizer, chat template, messages to prompt, tokens to text. It does not depend on mlx-rt |
+| `crates/mlx-rt-chat` | What goes between a chat request and the model's token ids: tokenizer, chat template, messages to prompt, tokens to text. It does not depend on MLX RT |
 | `crates/mlx-rt-server` | The OpenAI-compatible server as a library: requests to batcher requests, tokens to response chunks, an optional HTTP layer, and the points where a product sets its limits, authorisation, routes and fields |
 | `examples/serve` | An OpenAI-compatible server on the batcher, the models, the chat crate and the server crate: the reference engine of the benchmarks |
 | `examples/qwen35`, `examples/gemma4` | Generation and the checks against a real checkpoint, and the measurements made on the models (`sched_bench`, `perplexity` and others) |

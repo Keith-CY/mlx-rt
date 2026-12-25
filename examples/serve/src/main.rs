@@ -7,6 +7,7 @@
 //! mlx-rt-serve --model <directory> [--host 127.0.0.1] [--port 8080] [--name <model id>]
 //!              [--api-key <key>] [--max-sequences 16] [--block-size 32]
 //!              [--memory-budget <GiB>] [--fit-weights off] [--prefix-cache <GiB>] [--mlx-cache steps]
+//!              [--prompt-mlx-cache off]
 //!              [--step-reserve off] [--exact-resume off] [--turn-points on|off]
 //!              [--point-spacing 0] [--image-cache 0.125]
 //!              [--snapshot-every 16] [--snapshot-cache <GiB>] [--step-ms 300]
@@ -23,6 +24,7 @@
 //!              [--draft-model <directory>] [--drafter mtp|dflash2|both] [--draft-floor 0.15]
 //!              [--draft-rest 0.7] [--draft-bits 8|4|0]
 //!              [--table-records <file>] [--table-cache-rows 2097152] [--table-file-cache off]
+//!              [--experts-dir <directory>] [--experts-limit <GiB>]
 //! ```
 //!
 //! The model directory is a checkpoint in MLX's format: `config.json`, the `.safetensors` files,
@@ -55,6 +57,11 @@
 //! has needed, a decoding step's between the steps that read prompts
 //! ([`BatcherOptions::fit_mlx_cache`]; a 32nd of the budget until a step has run), `--mlx-cache`
 //! GiB of them for a fixed limit, `off` for MLX's own limit.
+//! `--prompt-mlx-cache <GiB>` (`0` for none kept) bounds them lower while a step reads prompts,
+//! to save memory ([`BatcherOptions::prompt_mlx_cache`]): a long prompt peaks lower, the
+//! decoding steps run under the limit above as without it, and the
+//! answers are the same. `--prompt-mlx-cache 0.0625` took 0.7 GB off the peak of a 20,000-token
+//! prompt on Qwen4-35B-A3B and read it within 1 % as fast (docs/bench.md). Off by default.
 //! Before anything is loaded the server says what the weights will take, told from the
 //! checkpoint's configuration and the headers of its files ([`mlx_rt_models::estimate`]), and
 //! stops at a checkpoint its loader would not read. Weights estimated over the budget are said
@@ -164,6 +171,19 @@
 //! cache, so that long prompts do not fill it with the table's pages; rows read again come from
 //! the row cache or from the disk. `GET /v1/stats` has the row cache's use in `table_rows`
 //! (`cached`, `read`, `cache_bytes`).
+//!
+//! `--experts-dir <directory>` (Qwen4) leaves the experts in files and reads them where they lie,
+//! to save memory ([`qwen4::Options::experts`], [`qwen4::ExpertFiles`]): the files of the
+//! directory, one a layer, are written at the first start (as large as the experts, 12.6 GB for
+//! Qwen4-35B-A3B packed in 3 bits) and mapped at the later ones, and only the rest of the model is
+//! read into memory. The pages of the experts in use are the system's copy of the files, kept in
+//! memory while they are in use and not counted as memory of the process. `--experts-limit <GiB>`
+//! is the most of them in use at once, the least recently used let go first; without it the
+//! limit is chosen for the machine's memory: none where the experts take at most half of it,
+//! three quarters of it otherwise ([`qwen4::ExpertFiles::limit_for`]). The experts in files are
+//! computed by kernels of their own, so an answer is not bit for bit that of the experts in
+//! memory; steps are slower by what the experts picked cost to find and, when the system has
+//! dropped their pages, to read (docs/bench.md). Off by default: the experts are read into memory.
 //!
 //! `--step-ms` is the time a step that reads prompts aims at (the batcher's
 //! [`ChunkSize::Target`]): what a decoding sequence waits for its next token while prompts are
@@ -305,6 +325,8 @@ struct Options {
     mlx_cache: Option<usize>,
     /// MLX's cache bounded by what the batcher's steps need (`--mlx-cache steps`, the default)
     mlx_cache_steps: bool,
+    /// Bytes of MLX's cache while a step reads prompts; `None` for the limit of the other steps
+    prompt_mlx_cache: Option<usize>,
     /// A model whose weights are estimated over the budget is not loaded
     fit_weights: bool,
     /// Prompt steps cut to what the budget has left
@@ -369,6 +391,8 @@ struct Options {
     draft_bits: Option<i32>,
     /// How Qwen4's n-gram table is read
     table: qwen4::TableOptions,
+    /// Qwen4's experts left in the files of a directory, and the most bytes of them in use
+    experts: Option<qwen4::ExpertFiles>,
     /// Adapters to load beside the model: the name requests choose each by, and its directory
     adapters: Vec<(String, PathBuf)>,
 }
@@ -412,6 +436,7 @@ fn options() -> Result<Options, Failure> {
         image_cache: Some(IMAGE_CACHE),
         mlx_cache: None,
         mlx_cache_steps: true,
+        prompt_mlx_cache: None,
         fit_weights: false,
         fit_steps: true,
         step_reserve: None,
@@ -444,6 +469,7 @@ fn options() -> Result<Options, Failure> {
         draft_rest: 0.7,
         draft_bits: Some(8),
         table: qwen4::TableOptions::default(),
+        experts: None,
         adapters: Vec::new(),
     };
     let (mut lookup, mut lookup_sizes, mut draft_tokens) = (false, PromptLookup::default(), None);
@@ -451,6 +477,7 @@ fn options() -> Result<Options, Failure> {
     let mut rest_given = false;
     let (mut kv_bits, mut key_bits, mut kv_group_size) = (None, None, 64);
     let (mut budget, mut prefix, mut mlx_cache) = (None, None, None);
+    let (mut experts_dir, mut experts_limit) = (None, None);
     let mut args = std::env::args().skip(1).peekable();
     while let Some(flag) = args.next() {
         if flag == "--lora-modules" {
@@ -497,6 +524,12 @@ fn options() -> Result<Options, Failure> {
                     mlx_cache = Some(gib(&flag, given)?);
                 }
             },
+            "--prompt-mlx-cache" => {
+                parsed.prompt_mlx_cache = match value()?.as_str() {
+                    "0" => Some(0),
+                    given => gib(&flag, given)?,
+                }
+            }
             "--fit-weights" => {
                 parsed.fit_weights = match value()?.as_str() {
                     "on" => true,
@@ -619,6 +652,11 @@ fn options() -> Result<Options, Failure> {
                 "off" => parsed.table.file_cache = false,
                 _ => return Err("--table-file-cache is on or off".into()),
             },
+            "--experts-dir" => experts_dir = Some(PathBuf::from(value()?)),
+            "--experts-limit" => {
+                let limit = value()?.parse::<f64>().ok().filter(|gib| *gib > 0.0 && gib.is_finite());
+                experts_limit = Some((limit.ok_or("--experts-limit is a number of GiB above 0")? * GIB) as usize);
+            }
             "--mtp" => match value()?.as_str() {
                 "on" => (parsed.mtp, parsed.mtp_given) = (true, true),
                 "off" => (parsed.mtp, parsed.mtp_given) = (false, true),
@@ -679,6 +717,12 @@ fn options() -> Result<Options, Failure> {
     if key_bits.is_some() && kv_bits.is_none() {
         return Err("--key-bits needs --kv-bits".into());
     }
+    parsed.experts = match (experts_dir, experts_limit) {
+        // without a limit of its own, the one chosen for the machine
+        (Some(dir), limit) => Some(qwen4::ExpertFiles { dir, limit: limit.map_or(u64::MAX, |bytes| bytes as u64) }),
+        (None, Some(_)) => return Err("--experts-limit needs --experts-dir".into()),
+        (None, None) => None,
+    };
     match (drafter.as_deref(), draft_model) {
         (Some("dflash2"), Some(dir)) => {
             (parsed.draft_model, parsed.mtp) = (Some(dir), false);
@@ -812,6 +856,7 @@ fn run() -> Result<(), Failure> {
     let qwen4_options = qwen4::Options::new()
         .mtp(options.mtp)
         .table(table)
+        .experts(options.experts.clone())
         .draft(options.draft_model.clone())
         .draft_floor(options.draft_floor)
         .draft_rest(options.draft_rest)
@@ -927,6 +972,7 @@ fn run() -> Result<(), Failure> {
             kv_quantization: options.kv_quantization,
             key_quantization: options.key_quantization,
             fit_mlx_cache: options.mlx_cache_steps,
+            prompt_mlx_cache: options.prompt_mlx_cache,
             fit_steps: options.fit_steps,
             step_reserve: options.step_reserve,
             exact_resume: options.exact_resume,
@@ -970,7 +1016,7 @@ fn run() -> Result<(), Failure> {
         );
     }
     eprintln!(
-        "mlx-rt-serve: {} on http://{}:{} (memory budget {}, prefix cache {}, MLX's cache {}{})",
+        "mlx-rt-serve: {} on http://{}:{} (memory budget {}, prefix cache {}, MLX's cache {}{}{})",
         engine.name(),
         options.host,
         port,
@@ -979,6 +1025,10 @@ fn run() -> Result<(), Failure> {
         match options.mlx_cache_steps {
             true => format!("{} until fitted to the steps", shown(options.mlx_cache)),
             false => shown(options.mlx_cache),
+        },
+        match options.prompt_mlx_cache {
+            Some(bytes) => format!(", {:.0} MiB while prompts are read", bytes as f64 / (1 << 20) as f64),
+            None => String::new(),
         },
         match &options.disk_cache {
             Some(dir) => format!(", disk cache {} in {}", shown(Some(options.disk_cache_limit)), dir.display()),

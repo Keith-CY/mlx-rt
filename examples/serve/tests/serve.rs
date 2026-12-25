@@ -862,6 +862,31 @@ fn an_adapter_that_does_not_fit_the_model_or_has_its_name_stops_the_start() {
     assert!(said.contains("which is the model's name"), "{said}");
 }
 
+/// `--experts-limit` bounds the experts left in files, so it needs their directory; and a model
+/// that has no experts is served as without the directory, which is not made.
+#[test]
+fn experts_in_files_need_a_directory_and_a_model_with_experts() {
+    let run = |extra: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_mlx-rt-serve"));
+        command.args(["--model", MODEL, "--tokenizer", TEXT, "--port", "0"]).args(extra);
+        spawn(command.stdout(Stdio::piped()).stderr(Stdio::piped())).wait_with_output().unwrap()
+    };
+    let output = run(&["--experts-limit", "4"]);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("--experts-limit needs --experts-dir"));
+    for limit in ["0", "none"] {
+        let output = run(&["--experts-dir", "/nowhere", "--experts-limit", limit]);
+        assert!(!output.status.success());
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert!(said.contains("--experts-limit is a number of GiB above 0"), "{said}");
+    }
+    let dir = std::env::temp_dir().join(format!("mlx-rt-serve-no-experts-{}", std::process::id()));
+    let server = start(&["--experts-dir", dir.to_str().unwrap(), "--experts-limit", "1"]);
+    let (status, reply) = post(&server, "/v1/completions", json!({"prompt": [1, 2, 3], "max_tokens": 2}));
+    assert_eq!(status, 200, "{reply}");
+    assert!(!dir.exists());
+}
+
 const TOOLS_TEXT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../crates/mlx-rt-chat/tests/tiny-tools");
 
 /// Status, head and body of a request with a body sent as it is, and other header lines.
