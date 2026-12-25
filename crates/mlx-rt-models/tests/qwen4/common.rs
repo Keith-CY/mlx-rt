@@ -298,8 +298,15 @@ pub fn load_with(dir: &std::path::Path, change: impl FnOnce(&mut Config)) -> Res
 
 /// [`load`] with the checkpoint's multi-token-prediction head.
 pub fn load_with_head(dir: &std::path::Path) -> Result<Model> {
+    load_head_with(dir, |_| ())
+}
+
+/// [`load_with_head`] with the configuration changed by `change` before the model is built.
+pub fn load_head_with(dir: &std::path::Path, change: impl FnOnce(&mut Config)) -> Result<Model> {
     let Checkpoint { config, params, .. } = Checkpoint::open(dir)?;
-    let model = Model::load_with(&Config::from_json(&config)?, &params, &StoredArrays::from_dir(dir)?, true)?;
+    let mut config = Config::from_json(&config)?;
+    change(&mut config);
+    let model = Model::load_with(&config, &params, &StoredArrays::from_dir(dir)?, true)?;
     params.finish()?;
     mlx_rt::Parameters::eval(&model)?;
     Ok(model)

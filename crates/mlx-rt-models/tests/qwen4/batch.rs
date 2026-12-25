@@ -265,3 +265,44 @@ fn snapshots_kept_inside_a_chunk_resume_prompts() {
     drop(worker);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn an_embedding_table_left_in_the_files_gives_the_same_scores() {
+    for dtype in [Dtype::Float32, Dtype::Bfloat16] {
+        let dir = common::write(&format!("embedding-files-{dtype:?}"), dtype, Names::Vlm { separate: true });
+        let worker = Worker::spawn("batch").unwrap();
+        let path = dir.clone();
+        worker
+            .run(move || {
+                let memory = common::load(&path)?;
+                let files = common::load_with(&path, |config| config.embedding_in_files = true)?;
+                let table = mlx_rt::memory::held(memory.input().in_memory().expect("the table in memory"))?;
+                assert!(files.input().in_memory().is_none() && table > 0);
+                // prompts in one piece and in pieces of 16, then greedy steps: the same tokens
+                // from the same scores, bit for bit
+                for (i, length) in [1usize, 5, 33, 100].into_iter().enumerate() {
+                    let prompt = common::prompt(length, i as u32);
+                    for piece in [length, 16] {
+                        let (tokens, scores) = Alone::greedy(&memory, &prompt, piece, 12)?;
+                        let (from_files, their_scores) = Alone::greedy(&files, &prompt, piece, 12)?;
+                        assert_eq!(tokens, from_files, "{dtype:?}: {length} tokens in pieces of {piece}");
+                        let same = scores
+                            .iter()
+                            .flatten()
+                            .map(|s| s.to_bits())
+                            .eq(their_scores.iter().flatten().map(|s| s.to_bits()));
+                        assert!(same, "{dtype:?}: {length} tokens in pieces of {piece}");
+                    }
+                }
+                // the table is not held, and the model is the same one to the cache
+                let weights = weights_fingerprint(&path)?;
+                let (memory, files) = (Served::new(memory, weights)?, Served::new(files, weights)?);
+                assert_eq!(memory.fingerprint(), files.fingerprint());
+                assert_eq!(memory.weight_bytes() - files.weight_bytes(), table);
+                Ok(())
+            })
+            .unwrap();
+        drop(worker);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

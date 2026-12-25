@@ -22,6 +22,7 @@
 //!              [--draft-model <directory>] [--drafter mtp|dflash2|both] [--draft-floor 0.15]
 //!              [--draft-rest 0.7] [--draft-bits 8|4|0]
 //!              [--table-records <file>] [--table-cache-rows 2097152] [--table-file-cache off]
+//!              [--embedding-in-files on]
 //! ```
 //!
 //! The model directory is a checkpoint in MLX's format: `config.json`, the `.safetensors` files,
@@ -160,6 +161,12 @@
 //! cache, so that long prompts do not fill it with the table's pages; rows read again come from
 //! the row cache or from the disk. `GET /v1/stats` has the row cache's use in `table_rows`
 //! (`cached`, `read`, `cache_bytes`).
+//!
+//! `--embedding-in-files on` (Qwen4) leaves the input embedding table in the checkpoint's files
+//! too and reads the rows of each step's tokens from them, to save memory
+//! ([`qwen4::Options::embedding_in_files`]): 0.54 GB less held for Qwen4-35B-A3B, the same
+//! answers, and 0.3 to 0.5 ms more a decoding step with the head (docs/bench.md). Not with
+//! `--draft-model`. Off by default.
 //!
 //! `--step-ms` is the time a step that reads prompts aims at (the batcher's
 //! [`ChunkSize::Target`]): what a decoding sequence waits for its next token while prompts are
@@ -364,6 +371,8 @@ struct Options {
     draft_bits: Option<i32>,
     /// How Qwen4's n-gram table is read
     table: qwen4::TableOptions,
+    /// Qwen4's input embedding table left in the files
+    embedding_in_files: bool,
     /// Adapters to load beside the model: the name requests choose each by, and its directory
     adapters: Vec<(String, PathBuf)>,
 }
@@ -438,6 +447,7 @@ fn options() -> Result<Options, Failure> {
         draft_rest: 0.7,
         draft_bits: Some(8),
         table: qwen4::TableOptions::default(),
+        embedding_in_files: false,
         adapters: Vec::new(),
     };
     let (mut lookup, mut lookup_sizes, mut draft_tokens) = (false, PromptLookup::default(), None);
@@ -613,6 +623,13 @@ fn options() -> Result<Options, Failure> {
                 "off" => parsed.table.file_cache = false,
                 _ => return Err("--table-file-cache is on or off".into()),
             },
+            "--embedding-in-files" => {
+                parsed.embedding_in_files = match value()?.as_str() {
+                    "on" => true,
+                    "off" => false,
+                    _ => return Err("--embedding-in-files is on or off".into()),
+                }
+            }
             "--mtp" => match value()?.as_str() {
                 "on" => (parsed.mtp, parsed.mtp_given) = (true, true),
                 "off" => (parsed.mtp, parsed.mtp_given) = (false, true),
@@ -797,6 +814,7 @@ fn run() -> Result<(), Failure> {
     let qwen4_options = qwen4::Options::new()
         .mtp(options.mtp)
         .table(table)
+        .embedding_in_files(options.embedding_in_files)
         .draft(options.draft_model.clone())
         .draft_floor(options.draft_floor)
         .draft_rest(options.draft_rest)

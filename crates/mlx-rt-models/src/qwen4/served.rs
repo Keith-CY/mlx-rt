@@ -20,7 +20,9 @@ impl Served {
     /// The model, evaluated. `weights` names the values of its weights: the fingerprint of the
     /// files it was read from ([`mlx_rt::weights_fingerprint`]), the n-gram table's among them.
     /// The model's fingerprint is a hash of that, of the configuration and of every array's name,
-    /// shape and element type; no array is read for it.
+    /// shape and element type; no array is read for it. An embedding table left in the files
+    /// ([`Model::arrays_in_files`]) counts as it does in memory: the model computes the same
+    /// values either way, and what one cached the other resumes from.
     pub fn new(model: Model, weights: [u8; 16]) -> Result<Served> {
         let mut first = DefaultHasher::new();
         let mut second = DefaultHasher::new();
@@ -28,6 +30,14 @@ impl Served {
         for hasher in [&mut first, &mut second] {
             format!("{:?}", model.config).hash(hasher);
             weights.hash(hasher);
+        }
+        // the embedding's arrays are the first of the model's
+        for (name, shape, dtype) in model.arrays_in_files() {
+            for hasher in [&mut first, &mut second] {
+                name.as_str().hash(hasher);
+                shape.hash(hasher);
+                format!("{:?}", Some(dtype)).hash(hasher);
+            }
         }
         model.parameters(&mut |name, array| {
             for hasher in [&mut first, &mut second] {
@@ -39,7 +49,8 @@ impl Served {
         let mut fingerprint = [0u8; 16];
         fingerprint[..8].copy_from_slice(&first.finish().to_le_bytes());
         fingerprint[8..].copy_from_slice(&second.finish().to_le_bytes());
-        // what is in memory: the n-gram table stays in its files
+        // what is in memory: the n-gram table stays in its files, as does an embedding table
+        // left there
         let mut weight_bytes = memory::held(&model)?;
         // a draft model's weights are no part of the fingerprint: it changes nothing in a block
         if let Some(draft) = &model.dflash {

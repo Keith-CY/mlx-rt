@@ -113,6 +113,37 @@ fn the_experts_left_in_files_are_kept_under_their_limit() {
 }
 
 #[test]
+fn the_embedding_table_left_in_the_files_is_not_held() {
+    for (names, dtype) in [(Names::Vlm { separate: true }, Dtype::Float32), (Names::Lm, Dtype::Bfloat16)] {
+        let dir = common::write_with(&format!("estimate-embedding-{names:?}-{dtype:?}"), dtype, names, true);
+        let files = CheckpointFiles::open(&dir).unwrap();
+        let in_memory = estimate(&files, &Options::default());
+        let table: u64 = files.arrays.iter().filter(|a| a.name.contains("embed_tokens.")).map(|a| a.bytes).sum();
+        assert!(table > 0);
+        let in_files = estimate(&files, &Options::new().embedding_in_files(true));
+        // the model as the loader builds it with the option holds what the estimate says
+        let model = common::load_with(&dir, |config| config.embedding_in_files = true).unwrap();
+        close(&in_files, &model);
+        assert_eq!(in_files.resident_bytes(), in_memory.resident_bytes() - table);
+        // in the part of the tables in the files, of which no more is kept than without
+        assert_eq!(
+            part(&in_files, PartKind::RowTable, IN_FILES),
+            part(&in_memory, PartKind::RowTable, IN_FILES) + table
+        );
+        assert_eq!(in_files.kept_bytes(), in_memory.kept_bytes());
+        assert_eq!(in_files.held_bytes(), in_memory.held_bytes() - table);
+        // with the head, which reads the picked tokens' rows
+        let with_head = estimate(&files, &Options::new().embedding_in_files(true).mtp(true));
+        close(&with_head, &common::load_head_with(&dir, |config| config.embedding_in_files = true).unwrap());
+        // not with a draft model, which reads the table in memory
+        let draft = Options::new().embedding_in_files(true).draft(Some(dir.clone()));
+        let refused = qwen4::estimate_with(&files, &LoadOptions::default(), &draft);
+        assert!(matches!(refused, Err(CheckError::Refused { .. })), "{refused:?}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[test]
 fn what_the_loader_refuses() {
     let dir = common::write("estimate-refused", Dtype::Float32, Names::Vlm { separate: false });
     let files = CheckpointFiles::open(&dir).unwrap();
