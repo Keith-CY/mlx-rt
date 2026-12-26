@@ -470,7 +470,12 @@ pub struct BatcherOptions {
     pub block_size: i32,
     /// The most sequences running at once: 16 by default
     pub max_sequences: usize,
-    /// How many tokens a step reads: [`ChunkSize::default`], a target of 300 ms
+    /// How many tokens a step reads: [`ChunkSize::default`], a target of 300 ms. A target is
+    /// held to the time the step's model pass and what it keeps took; the trims that let go of
+    /// cached blocks and snapshots for the limits ([`BatcherOptions::cache_limit`],
+    /// [`BatcherOptions::snapshot_limit`]) before and after it are left out, as they take about
+    /// as long whatever the step's tokens, and counted in they made the pieces smaller under a
+    /// full prefix cache and the prompts take more steps
     pub step: ChunkSize,
     /// How many tokens a step reads while one request is all the batcher has, and it is reading
     /// its prompt: nobody decodes beside it, so the length of a step is only what a request that
@@ -1957,6 +1962,10 @@ struct Engine {
     /// The kind of the step being run, for MLX's cache limit; none for a step that runs no model,
     /// which is not measured
     step_kind: Option<StepKind>,
+    /// What the step being run spent letting go of what is kept for later requests (the trims
+    /// for the cache's limits, before and after it), which the chunker leaves out of the time
+    /// its prompt tokens took
+    upkeep: Duration,
     speculation: Option<Speculation>,
     /// Requests that left the running set since the proposer was last told
     gone: Vec<u64>,
@@ -2758,6 +2767,7 @@ impl Engine {
             prompt_tokens_measured: 0,
             mlx_cache_limit: 0,
             step_kind: None,
+            upkeep: Duration::ZERO,
             speculation: options.speculation.filter(|s| s.max_tokens > 0 && s.step_tokens > 0),
             gone: Vec::new(),
             costs: Costs::default(),
@@ -3048,6 +3058,7 @@ impl Engine {
             (_, true, _) => StepKind::Lone,
         })?;
         let bounded = self.bound_prompt_cache()?;
+        self.upkeep = Duration::ZERO;
         let outcome = self.run(model, cx, &pieces);
         if let Some(limit) = bounded {
             memory::set_cache_limit(limit)?;
@@ -3071,7 +3082,9 @@ impl Engine {
                 (true, Some(alone)) => alone,
                 _ => &mut self.chunker,
             };
-            chunker.took(total, start.elapsed().saturating_sub(cx.yielded()));
+            // the time the tokens took: not what letting go of kept memory took beside them,
+            // which does not grow with the tokens of a step
+            chunker.took(total, start.elapsed().saturating_sub(cx.yielded()).saturating_sub(self.upkeep));
             memory::clear_cache()?;
         }
         self.stats.steps += 1;
@@ -6166,8 +6179,11 @@ impl Engine {
                 Err(error) => sequence.send(Event::Failed(error)),
             }
         }
+        let upkeep = Instant::now();
         self.prune_snapshots();
-        self.trim()
+        let trimmed = self.trim();
+        self.upkeep += upkeep.elapsed();
+        trimmed
     }
 
     /// For running sequence `index` of a scoring request that has just read the end of the
@@ -6298,7 +6314,9 @@ impl Engine {
                 && taken.iter().any(|&(other, later)| other == index && later > at)
         };
         let room = (count - taken.iter().filter(passed).count()) * self.cache.bytes_per_slot();
+        let upkeep = Instant::now();
         let trimmed = self.trim_with(room);
+        self.upkeep += upkeep.elapsed();
         self.standing.clear();
         trimmed
     }
