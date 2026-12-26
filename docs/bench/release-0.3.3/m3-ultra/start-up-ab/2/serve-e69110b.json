@@ -1,0 +1,94 @@
+{
+ "server": "serve-old",
+ "command": "old/src/target/size/mlx-rt-serve --model {model} --port {port}",
+ "version": "mlx-rt ",
+ "model": "Qwen3.5-9B-4bit",
+ "machine": "Apple M3 Ultra 256 GB, macOS 26.4.1",
+ "runs": 2,
+ "workloads": {
+  "smoke": {
+   "tok_s": {
+    "median": 118.9861237825697,
+    "p95": 130.2306646352394,
+    "n": 2,
+    "values": [
+     106.49218950182556,
+     131.48005806331383
+    ]
+   },
+   "tpot_s": {
+    "median": 0.01872982916732629,
+    "p95": 0.025086507768525432,
+    "n": 8,
+    "values": [
+     0.02508233333937824,
+     0.025088755538066228,
+     0.013982897205278278,
+     0.013981875001142422,
+     0.023476822270701327,
+     0.013746230599159996,
+     0.023476761129374305,
+     0.013746566666911045
+    ]
+   },
+   "ttft_s": {
+    "median": 0.24085408390965313,
+    "p95": 0.3908387292874977,
+    "n": 8,
+    "values": [
+     0.2016257089562714,
+     0.20146999997086823,
+     0.39086774992756546,
+     0.39078483381308615,
+     0.12869150005280972,
+     0.2802623750176281,
+     0.1285153750795871,
+     0.28008245886303484
+    ]
+   },
+   "seconds": 1.0956639158539474,
+   "disk": {
+    "io_before": {
+     "bytes_read": 0,
+     "bytes_written": 0,
+     "logical_writes": 3125256
+    },
+    "io_after": {
+     "bytes_read": 0,
+     "bytes_written": 16384,
+     "logical_writes": 3125256
+    },
+    "tier_before": {
+     "cached_tokens": 0,
+     "disk_files": null,
+     "disk_bytes": null,
+     "disk_read_bytes": null,
+     "spilled_blocks": 0,
+     "spilled_snapshots": 0,
+     "unspilled": 0,
+     "restored_blocks": 0,
+     "spill_micros": 0,
+     "spill_micros_max": 0
+    },
+    "tier_after": {
+     "cached_tokens": 0,
+     "disk_files": null,
+     "disk_bytes": null,
+     "disk_read_bytes": null,
+     "spilled_blocks": 0,
+     "spilled_snapshots": 0,
+     "unspilled": 0,
+     "restored_blocks": 0,
+     "spill_micros": 0,
+     "spill_micros_max": 0
+    }
+   }
+  }
+ },
+ "notes": [],
+ "startup": {
+  "models_s": 0.27100970898754895,
+  "first_token_s": 0.32087433408014476
+ },
+ "stopping_s": 0.04663529200479388
+}

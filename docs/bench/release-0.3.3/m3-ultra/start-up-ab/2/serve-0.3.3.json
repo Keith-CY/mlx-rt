@@ -1,0 +1,101 @@
+{
+ "server": "serve-new",
+ "command": "bin/mlx-rt-serve --model {model} --port {port}",
+ "version": "mlx-rt ",
+ "model": "Qwen3.5-9B-4bit",
+ "machine": "Apple M3 Ultra 256 GB, macOS 26.4.1",
+ "runs": 2,
+ "workloads": {
+  "smoke": {
+   "tok_s": {
+    "median": 128.4242636757989,
+    "p95": 136.07082845356663,
+    "n": 2,
+    "values": [
+     119.9280805893903,
+     136.9204467622075
+    ]
+   },
+   "tpot_s": {
+    "median": 0.014251468058985969,
+    "p95": 0.02363921693603819,
+    "n": 8,
+    "values": [
+     0.028674758334333698,
+     0.014278294456501802,
+     0.014279880529890458,
+     0.014287497196346522,
+     0.014223355536038677,
+     0.01422111939949294,
+     0.01422408885943393,
+     0.014224641661470135
+    ]
+   },
+   "ttft_s": {
+    "median": 0.2537002294557169,
+    "p95": 0.31907970224274324,
+    "n": 8,
+    "values": [
+     0.07614554092288017,
+     0.3191291249822825,
+     0.3189879171550274,
+     0.3189510840456933,
+     0.25371379195712507,
+     0.25368666695430875,
+     0.25356466695666313,
+     0.2535204580053687
+    ]
+   },
+   "seconds": 1.0089217079803348,
+   "disk": {
+    "io_before": {
+     "bytes_read": 4096,
+     "bytes_written": 0,
+     "logical_writes": 3129352
+    },
+    "io_after": {
+     "bytes_read": 4096,
+     "bytes_written": 0,
+     "logical_writes": 3129352
+    },
+    "tier_before": {
+     "cached_tokens": 0,
+     "disk_files": null,
+     "disk_bytes": null,
+     "disk_read_bytes": null,
+     "spilled_blocks": 0,
+     "spilled_snapshots": 0,
+     "unspilled": 0,
+     "restored_blocks": 0,
+     "spill_micros": 0,
+     "spill_micros_max": 0
+    },
+    "tier_after": {
+     "cached_tokens": 0,
+     "disk_files": null,
+     "disk_bytes": null,
+     "disk_read_bytes": null,
+     "spilled_blocks": 0,
+     "spilled_snapshots": 0,
+     "unspilled": 0,
+     "restored_blocks": 0,
+     "spill_micros": 0,
+     "spill_micros_max": 0
+    }
+   },
+   "speculation": {
+    "steps": 37,
+    "verified": 0,
+    "proposed_tokens": 0,
+    "accepted_tokens": 0,
+    "accepted_share": null
+   }
+  }
+ },
+ "notes": [],
+ "startup": {
+  "models_s": 0.4473592499271035,
+  "first_token_s": 0.4973810419905931
+ },
+ "stopping_s": 0.08860954083502293
+}

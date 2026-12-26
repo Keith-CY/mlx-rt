@@ -103,30 +103,33 @@ rule on both machines.
 
 ## Results
 
-Measured again on 2026-12-09 with the other servers at their latest releases: mlx-lm 0.32.2
-with mlx 0.32.5 (no newer release of either), the Swift server on mlx-swift-lm 3.33.0 and
-mlx-swift 0.33.1, serve at e69110b. The three servers in turns in one session on this machine,
-two rounds, the second in the reverse order; each cell is the two rounds' medians. The session,
-the ratios, workload 5 and the second machine are in
+Measured again on 2026-12-26, after MLX RT 0.3.3 was released, with the other servers at their
+latest releases: mlx-lm 0.32.2 with mlx 0.33.0, the Swift server on mlx-swift-lm 3.33.0 and
+mlx-swift 0.33.1 (no newer release of any of the three but mlx), serve at 0.3.3. The three
+servers in turns in one session on this machine, two rounds, the second in the reverse order;
+each cell is the two rounds' medians. The session, the ratios, the second machine, SiliconBench
+and the README's animations are in
+[MLX RT 0.3.3 against the latest releases](#mlx-rt-033-against-the-latest-releases); the
+session of 2026-12-09 (serve at e69110b, mlx 0.32.5) and workload 5 in
 [The other servers at their latest releases](#the-other-servers-at-their-latest-releases).
 
 | Measure | mlx-lm | serve | swift |
 |---|---:|---:|---:|
-| 1. decode, tok/s (median) | 30.1, 30.3 | 30.9, 31.1 | 31.0, 31.0 |
-| 1. prefill of 4096 tokens, tok/s (median) | 950, 948 | 1146, 1118 | 1053, 1040 |
-| 2. time to first token of the short request, ms (median) | 678, 651 | 505, 510 | 29597, 29776 |
-| 2. time to first token of the short request, ms (p95) | 25350, 24885 | 604, 588 | 30650, 30838 |
-| 3. 4 clients, output tok/s (median) | 65.0, 65.8 | 71.9, 73.4 | 27.8, 27.7 |
-| 3. 4 clients, time per output token, ms (p95) | 42.8, 42.1 | 42.4, 41.1 | 32.5, 32.5 |
-| 3. 8 clients, output tok/s (median) | 92.0, 93.0 | 105.6, 108.1 | 27.4, 27.4 |
-| 3. 8 clients, time per output token, ms (p95) | 47.9, 47.2 | 47.3, 45.9 | 33.0, 33.1 |
-| 3. peak footprint at 8 clients, GiB | 12.28, 12.28 | 7.33, 7.38 | 5.77, 5.79 |
-| 4. turn 4 time to first token, ms (median) | 159.5, 159.4 | 123.4, 122.9 | 2525, 2550 |
-| 4. the same prompt cold, ms (median) | 2562, 2561 | 2141, 2165 | 2527, 2547 |
+| 1. decode, tok/s (median) | 28.9, 29.0 | 30.1, 30.0 | 29.9, 29.9 |
+| 1. prefill of 4096 tokens, tok/s (median) | 900, 904 | 1120, 1082 | 1040, 1062 |
+| 2. time to first token of the short request, ms (median) | 645, 699 | 354, 517 | 29701, 29682 |
+| 2. time to first token of the short request, ms (p95) | 30573, 27053 | 676, 630 | 30783, 30856 |
+| 3. 4 clients, output tok/s (median) | 63.1, 63.6 | 70.9, 72.2 | 26.9, 26.8 |
+| 3. 4 clients, time per output token, ms (p95) | 43.9, 43.4 | 43.1, 42.0 | 33.7, 33.8 |
+| 3. 8 clients, output tok/s (median) | 89.6, 90.5 | 102.7, 106.9 | 26.8, 26.8 |
+| 3. 8 clients, time per output token, ms (p95) | 49.1, 48.5 | 48.1, 46.9 | 33.9, 34.0 |
+| 3. peak footprint at 8 clients, GiB | 12.29, 12.29 | 6.66, 6.72 | 5.79, 5.79 |
+| 4. turn 4 time to first token, ms (median) | 165.8, 165.1 | 126.6, 126.4 | 2469, 2475 |
+| 4. the same prompt cold, ms (median) | 2690, 2670 | 2241, 2169 | 2458, 2476 |
 | 4. turn 4 / cold (median) | 0.06, 0.06 | 0.06, 0.06 | 1.00, 1.00 |
-| start-up to `/v1/models`, s | 0.51, 0.49 | 0.26, 0.77 | 1.97, 0.26 |
-| start-up to the first token, s | 1.42, 1.21 | 0.34, 0.84 | 4.04, 0.32 |
-| size of what is shipped, MB | 498.9 | 12.7 | 34.4 |
+| start-up to `/v1/models`, s | 0.55, 0.51 | 0.41, 0.79 | 2.14, 0.29 |
+| start-up to the first token, s | 1.42, 1.29 | 0.48, 0.86 | 4.30, 0.35 |
+| size of what is shipped, MB | 505.1 | 14.2 | 34.4 |
 
 The first session's table, with the versions of the first table in [Setup](#setup) (the Swift
 server on mlx-swift 0.33.0, serve 5fd7fe6); the paragraphs after it are about it and about the
@@ -490,6 +493,12 @@ mlx-vlm 0.8.4) beside serve at e69110b, two rounds with ratios taken within a ro
 [The other servers at their latest releases](#the-other-servers-at-their-latest-releases). What
 follows "Before" is from the earlier sessions: the Swift server on mlx-swift 0.33.0, mlx-vlm
 0.8.3, and the builds of serve named in each.
+
+The session of 2026-12-26, serve at 0.3.3 and mlx-lm on mlx 0.33.0, every line on both machines
+but vision: [Against the thresholds at 0.3.3](#against-the-thresholds-at-033). Two verdicts
+changed there: start-up against the Swift server is missed in four starts of six (met in five of
+six before), and the M6's KV pool is 1.25 × the run's tokens (1.00 × and 1.05 ×). 8 clients' tokens
+a second on the M3 Ultra is still missed and further from the line, 0.98 × mlx-lm's (1.00 ×).
 
 | Measure | Threshold | Measured | |
 |---|---|---|---|
@@ -3506,6 +3515,430 @@ executable `bin/mlx-rt-serve`; their `version` field reads 1d7ba43 on the M6 (th
 branch that pins the Swift server's packages, over serve's sources at e69110b) and is empty on
 the M3 Ultra (built from an export without git history): both are the same executable of e69110b
 (SHA-256 `8080535b1a8a17ac96c7d2d77254b11adbe7fbeb4d480c285a6cc959774011f6`).
+
+## MLX RT 0.3.3 against the latest releases
+
+On 2026-12-26, after MLX RT 0.3.3 was released: the three servers again, one session a machine,
+the other two at the latest release of everything they are made of, and serve at the release
+(`7057619`), measured the way of [The other servers at their latest
+releases](#the-other-servers-at-their-latest-releases). These are the numbers of the README's
+first screen and of its animations.
+
+### What was released since 2026-12-09
+
+From PyPI and each project's releases on GitHub, on 2026-12-26:
+
+| | 2026-12-09 | 2026-12-26 | |
+|---|---|---|---|
+| MLX RT (serve) | e69110b, main; MLX 0.32.5 at cfc675e with the patches of `patches/` | 0.3.3 (`7057619`); MLX 0.33.0 at e3bfb83 and mlx-c 0.8.0 with the patches of `patches/` | |
+| mlx-lm | 0.32.2 | 0.32.2 | no newer release |
+| mlx (Python) | 0.32.5 | 0.33.0 (2026-12-18) | what mlx-lm 0.32.2 installs now |
+| mlx-swift-lm | 3.33.0 | 3.33.0 | no newer release |
+| mlx-swift | 0.33.1 | 0.33.1 | no newer release; vendors MLX 0.32.5 |
+| swift-transformers | 1.4.0 | 1.4.0 | no newer release |
+| swift-huggingface | 1.0.2 | 1.0.2 | no newer release |
+
+So serve and mlx-lm now run MLX 0.33.0 and the Swift server still runs MLX 0.32.5, mlx-swift's
+copy. Of the packages the Swift server's resolve took at their latest versions, two moved:
+swift-asn1 1.7.6 to 1.8.1 and swift-collections 1.7.7 to 1.7.8
+([`environment/`](bench/release-0.3.3/m6/environment/)). mlx-lm's new environments have
+transformers 5.27.1 and tokenizers 0.23.3.
+
+### How 0.3.3 was measured
+
+The method of [Setup](#setup): the same harness, prompts, commands and model files
+(`mlx-community/Qwen3.5-9B-4bit` at revision `8b2b98c`, and for the Qwen4 animation
+`mlx-community/Qwen4-35B-A3B-oQ3e-mtp` at `ef6dc3d`, every shard checked against its SHA-256 on the
+Hub). serve is one executable for both machines: 0.3.3 (`7057619`), the `size` profile without
+MLX's CPU backend, `MACOSX_DEPLOYMENT_TARGET=26.2`, Xcode 26.5, Rust 1.97.1, 14,182,224 bytes
+(SHA-256 `957a193aa20248d27b4e14bc8350ede537db2150ffc67d67c09012b729eb1460`). The Swift server is
+built on each machine from `tools/bench/swift-server` with that machine's Xcode (27.2 and 26.5).
+mlx-lm is installed into a new environment on each machine (Python 3.12.16 and 3.14.7), and for
+SiliconBench into another beside it with aiohttp.
+
+On each machine, in one session: the correctness gate; two rounds of workloads 1 to 4, each
+server started once a round and running the four workloads, in the order serve, mlx-lm, the
+Swift server and the reverse in the second round; on the M6 two more rounds of starts alone (the
+harness's smoke workload), as on 2026-12-09; then the recordings of the README's animations
+(`tools/readme-media/record.py`); on the M3 Ultra the Qwen4 recording and SiliconBench. Five runs
+each, one warm-up. Each run of a server held a lock of the machine for itself; `pmset` read
+`lowpowermode 0` at the start and the end of every hold (`holds.txt` of each machine). Workload 5
+(Gemma 4 with an image) was not measured again: no line of the README rests on it.
+
+The commands, with `<dir>` the model's directory and `<swift-server>` the Swift server's
+executable:
+
+```sh
+python tools/bench/bench.py gate --model <dir> --out round-1 --server mlx-lm --server serve \
+  --command 'serve=mlx-rt-serve --model {model} --port {port}'
+python tools/bench/bench.py run --server serve --model <dir> --out round-1 --runs 5 \
+  --command 'mlx-rt-serve --model {model} --port {port}'
+python tools/bench/bench.py run --server mlx-lm --model <dir> --out round-1 --runs 5
+python tools/bench/bench.py run --server swift --model <dir> --out round-1 --runs 5 \
+  --command '<swift-server> --model {model} --port {port}'
+# the starts alone (M6), and the two executables in turns (M3 Ultra)
+python tools/bench/bench.py run --server serve --model <dir> --out start-up-round-3 --runs 5 \
+  --workloads smoke --command 'mlx-rt-serve --model {model} --port {port}'
+# the animations: record.py short for each server, quickstart, chat (Qwen4)
+python tools/readme-media/record.py short --server mlx-rt --model <dir> \
+  --command 'mlx-rt-serve --model {model} --port {port}' --out short-mlx-rt-m6.json
+python tools/readme-media/record.py quickstart --model <dir> --runs 5 --port 8080 \
+  --body '{"chat_template_kwargs": {"enable_thinking": false}}' --command 'mlx-rt-serve --model {model}'
+python tools/readme-media/record.py chat --model <qwen4-dir> --runs 5 \
+  --body '{"chat_template_kwargs": {"enable_thinking": false}}' --command 'mlx-rt-serve --model {model} --port {port}'
+```
+
+SiliconBench's commands are below, under [SiliconBench at 0.3.3](#siliconbench-at-033).
+
+- **Apple M6 32 GB** (macOS 27.0.1, Xcode 27.2): the gate and workloads 1 to 4 from 13:17 to
+  14:24, machine time, the starts alone to 14:27, the recordings to 14:57. The desktop session's
+  programs ran as in the earlier sessions (load averages 2.2 to 3.9 at the starts and ends of
+  the holds).
+- **Apple M3 Ultra 256 GB** (macOS 26.4.1, Xcode 26.5): the gate and workloads 1 to 4 from 14:27
+  to 15:11, each run a hold of at most ten minutes of a lock other users share; then the
+  recordings, the Qwen4 recording and SiliconBench to 16:37, and the second recordings of the
+  short request (below) and the start-up comparison to 17:01. Other users' programs ran on the
+  machine (load averages 1.6 to 3.1 at the starts and ends of the holds, and 5.7 at the end of
+  the first recording of MLX RT's short request, during which a build of this session ran).
+
+### The correctness gate at 0.3.3
+
+Greedy chat answers of 32 tokens to the three prompts of [Correctness gate](#correctness-gate),
+serve against mlx-lm's server, on each machine ([`m6/round-1/gate.json`](bench/release-0.3.3/m6/round-1/gate.json),
+[`m3-ultra/round-1/gate.json`](bench/release-0.3.3/m3-ultra/round-1/gate.json)): what they were on
+2026-12-09. Two answers equal mlx-lm's on both machines; the answer to the prompt that asks for a
+poem parts at its 10th token, on the Apple M6 32 GB "A" where mlx-lm has "To" (−0.875 and −0.75
+in mlx-lm's log probabilities, one bfloat16 step apart), on the Apple M3 Ultra 256 GB "To" where
+mlx-lm has "A" (both −0.75: a tie). The prompts' token counts are equal (18, 20 and 27). The gate
+passes under milestone 4's rule on both machines, now with both servers on MLX 0.33.0.
+
+### Workloads 1 to 4 at 0.3.3, Apple M6 32 GB
+
+Each cell is the two rounds' figures; mlx-lm 0.32.2 with mlx 0.33.0, the Swift server on
+mlx-swift-lm 3.33.0 and mlx-swift 0.33.1, serve 0.3.3.
+
+| Measure | mlx-lm | serve | swift | serve against the better of the other two |
+|---|---:|---:|---:|---|
+| 1. decode, tok/s (median) | 28.9, 29.0 | 30.1, 30.0 | 29.9, 29.9 | 1.007 ×, 1.005 × (swift) |
+| 1. prefill of 4096 tokens, tok/s (median) | 900, 904 | 1120, 1082 | 1040, 1062 | 1.077 ×, 1.019 × (swift) |
+| 2. time to first token of the short request, ms (median) | 645, 699 | 354, 517 | 29701, 29682 | 0.549 ×, 0.741 × (mlx-lm) |
+| 2. time to first token of the short request, ms (p95) | 30573, 27053 | 676, 630 | 30783, 30856 | 0.022 ×, 0.023 × (mlx-lm) |
+| 3. 4 clients, output tok/s (median) | 63.1, 63.6 | 70.9, 72.2 | 26.9, 26.8 | 1.123 ×, 1.135 × (mlx-lm) |
+| 3. 4 clients, time per output token, ms (p95) | 43.9, 43.4 | 43.1, 42.0 | 33.7, 33.8 | 0.981 ×, 0.970 × (mlx-lm) |
+| 3. 8 clients, output tok/s (median) | 89.6, 90.5 | 102.7, 106.9 | 26.8, 26.8 | 1.146 ×, 1.182 × (mlx-lm) |
+| 3. 8 clients, time per output token, ms (p95) | 49.1, 48.5 | 48.1, 46.9 | 33.9, 34.0 | 0.981 ×, 0.966 × (mlx-lm) |
+| 3. peak footprint at 8 clients, GiB | 12.29, 12.29 | 6.66, 6.72 | 5.79, 5.79 | 1.150 ×, 1.160 × (swift) |
+| 3. KV pool / bytes of the run's tokens | – | 1.25, 1.25 | – |  |
+| 4. turn 4 time to first token, ms (median) | 165.8, 165.1 | 126.6, 126.4 | 2469.2, 2474.8 | 0.763 ×, 0.766 × (mlx-lm) |
+| 4. the same prompt cold, ms (median) | 2690, 2670 | 2241, 2169 | 2458, 2476 |  |
+| 4. turn 4 / cold (median) | 0.062, 0.062 | 0.056, 0.058 | 1.001, 1.002 |  |
+| start-up to `/v1/models`, s | 0.55, 0.51 | 0.41, 0.79 | 2.14, 0.29 |  |
+| start-up to the first token, s | 1.42, 1.29 | 0.48, 0.86 | 4.30, 0.35 |  |
+
+- The short request's first token comes after 676 and 630 ms at the 95th percentile, 0.022 × and
+  0.023 × mlx-lm's 30.6 and 27.1 s; the Swift server's 30.8 and 30.9 s.
+- At 8 clients serve reads 1.146 × mlx-lm's tokens per second in the first round and 1.182 × in
+  the second: the line of 1.15 × falls between the two rounds again, as on 2026-12-09 (1.148 ×,
+  1.162 ×). All three servers read 1 to 4 % less than on 2026-12-09 in workloads 1 and 3 (serve
+  102.7 and 106.9 tok/s at 8 clients where 105.6 and 108.1; mlx-lm 89.6 and 90.5 where 92.0 and
+  93.0; the Swift server 26.8 where 27.4; decode 30.0 to 30.1, 28.9 to 29.0 and 29.9 where 30.9
+  to 31.1, 30.1 to 30.3 and 31.0), so part of it is the session's.
+- The peak at 8 clients is 6.66 and 6.72 GiB, 1.15 × and 1.16 × the Swift server's 5.79, where
+  it was 7.33 and 7.38 (1.27 ×): the [fourth memory pass](#peak-memory-fourth-pass-what-the-steps-held-beside-the-eight-sequences)
+  is in 0.3.3. MLX's cache reached 0.47 and 0.35 GiB where it reached 0.90 and 0.92; the
+  snapshots are what they were (0.74 GiB) and the budget held 6.21 GiB where it held 6.13 and
+  6.15. The pool is
+  1.25 × the bytes of the run's tokens (400 blocks, 320 held by the running requests and 80
+  kept from workloads 1 and 2), where it was 1.00 × and 1.05 ×: over the 10 % of the line.
+- Turn 4's first token comes after 126.6 and 126.4 ms, 0.76 × mlx-lm's 165.8 and 165.1.
+- One stream of the Swift server's workload 3 ends at 98 tokens in both rounds (the model's end
+  token), as before; serve's and mlx-lm's streams all ran to 256.
+
+### Workloads 1 to 4 at 0.3.3, Apple M3 Ultra 256 GB
+
+The same versions.
+
+| Measure | mlx-lm | serve | swift | serve against the better of the other two |
+|---|---:|---:|---:|---|
+| 1. decode, tok/s (median) | 98.3, 98.4 | 117.4, 117.2 | 113.5, 113.5 | 1.035 ×, 1.033 × (swift) |
+| 1. prefill of 4096 tokens, tok/s (median) | 1162, 1165 | 1177, 1175 | 1160, 1159 | 1.014 ×, 1.009 × (mlx-lm) |
+| 2. time to first token of the short request, ms (median) | 9606, 9598 | 534, 383 | 15685, 15685 | 0.056 ×, 0.040 × (mlx-lm) |
+| 2. time to first token of the short request, ms (p95) | 20160, 20120 | 616, 656 | 19002, 19004 | 0.032 ×, 0.035 × (swift) |
+| 3. 4 clients, output tok/s (median) | 133.3, 133.4 | 136.8, 136.9 | 80.9, 81.0 | 1.026 ×, 1.026 × (mlx-lm) |
+| 3. 4 clients, time per output token, ms (p95) | 16.8, 16.8 | 14.8, 14.8 | 8.9, 8.9 | 0.879 ×, 0.881 × (mlx-lm) |
+| 3. 8 clients, output tok/s (median) | 177.3, 178.2 | 174.0, 173.9 | 81.0, 81.0 | 0.981 ×, 0.976 × (mlx-lm) |
+| 3. 8 clients, time per output token, ms (p95) | 18.7, 18.6 | 16.1, 16.0 | 8.9, 8.9 | 0.861 ×, 0.859 × (mlx-lm) |
+| 3. peak footprint at 8 clients, GiB | 14.26, 13.94 | 13.38, 13.38 | 6.19, 6.18 | 2.163 ×, 2.166 × (swift) |
+| 3. KV pool / bytes of the run's tokens | – | 7.75, 7.75 | – |  |
+| 4. turn 4 time to first token, ms (median) | 125.5, 125.5 | 134.7, 134.4 | 2196.6, 2197.4 | 1.073 ×, 1.071 × (mlx-lm) |
+| 4. the same prompt cold, ms (median) | 2107, 2106 | 2080, 2082 | 2197, 2197 |  |
+| 4. turn 4 / cold (median) | 0.060, 0.060 | 0.065, 0.065 | 1.000, 1.000 |  |
+| start-up to `/v1/models`, s | 0.66, 0.65 | 0.43, 0.45 | 1.22, 0.37 |  |
+| start-up to the first token, s | 1.61, 1.60 | 0.48, 0.50 | 3.95, 0.42 |  |
+
+- Decode is 1.035 × and 1.033 × the Swift server's (117.4 and 117.2 tok/s against 113.5), and
+  1.19 × mlx-lm's 98.3 and 98.4; prefill 1.01 × mlx-lm's, the better of the other two.
+- At 8 clients serve reads 174.0 and 173.9 tok/s against mlx-lm's 177.3 and 178.2: 0.981 × and
+  0.976 ×, where on 2026-12-09 it read 177.4 and 178.0, level with mlx-lm (1.00 ×). Its time per
+  output token at the 95th percentile is 0.86 × mlx-lm's.
+- Turn 4's first token comes after 134.7 and 134.4 ms against mlx-lm's 125.5 and 125.5, 1.07 ×,
+  at 0.065 of its cold time, as on 2026-12-09 (137.3 and 134.6 against 125.5 and 125.6).
+- The peak at 8 clients is 13.38 GiB in both rounds, 2.16 × the Swift server's 6.19 and 0.94 ×
+  and 0.96 × mlx-lm's 14.26 and 13.94, where it was 10.17 and 10.14. Workload 3 runs after
+  workloads 1 and 2 in the same server, and on this machine 0.3.3 keeps more of them
+  ([The prefix cache's share on a large machine](#the-prefix-caches-share-on-a-large-machine)):
+  the pool is 2,480 blocks, 7.75 × the bytes of the run's tokens, of which the running requests
+  hold 320 and 2,226 are held or kept, with 5.15 GiB of snapshots and 12.66 GiB held in the
+  budget of 222.7 GiB, where it was 800 blocks, 3.14 GiB and 9.01 GiB.
+- In all three servers one stream of workload 3 ends at 220 or 221 tokens (the model's end
+  token), as before.
+
+### Start-up at 0.3.3
+
+Each run of the harness starts its server once, so each round of workloads 1 to 4 has one start
+of each server; on the M6 two more rounds of starts alone followed, as on 2026-12-09. To the
+first token, s:
+
+| Machine, round | serve | mlx-lm | swift | serve against mlx-lm | against swift |
+|---|---:|---:|---:|---:|---:|
+| Apple M6 32 GB, 1 | 0.48 | 1.42 | 4.30 | 0.34 × | 0.11 × |
+| 2 | 0.86 | 1.29 | 0.35 | 0.67 × | 2.42 × |
+| 3 (starts alone) | 0.45 | 1.26 | 0.39 | 0.35 × | 1.15 × |
+| 4 (starts alone) | 0.45 | 1.27 | 0.36 | 0.35 × | 1.25 × |
+| Apple M3 Ultra 256 GB, 1 | 0.48 | 1.61 | 3.95 | 0.30 × | 0.12 × |
+| 2 | 0.50 | 1.60 | 0.42 | 0.31 × | 1.20 × |
+
+- The line asks for at most 0.5 × mlx-lm's and at most 1.0 × the Swift server's. Against mlx-lm
+  it is met in five starts of six and missed in the M6's second round (0.67 ×), as on
+  2026-12-09 (0.69 ×): there, as then, serve started right after mlx-lm's run, and took 0.79 s to
+  `/v1/models` against 0.38 to 0.45 s in the other five. Against the Swift server it is met only
+  against a new build's first start (4.30 and 3.95 s) and missed in the other four (1.15 × to
+  2.42 ×), where on 2026-12-09 it was met in five of six.
+- serve takes 0.45 to 0.50 s to its first token (apart from the 0.86 s), where e69110b took 0.30
+  to 0.34 s: 0.38 to 0.45 s to `/v1/models` where 0.24 to 0.29. On the M3 Ultra the two
+  executables were then started in turns, three times each, with `bench.py --workloads smoke` in
+  one hold: e69110b
+  gave its first token after 1.97 s (its first start after it was built), 0.32 and 0.32 s, and
+  0.3.3 after 0.48, 0.50 and 0.51 s ([`start-up-ab/`](bench/release-0.3.3/m3-ultra/start-up-ab/)),
+  so the difference is the executable's, not the session's. With the times of the lines they
+  print, three starts each: 0.3.3 prints the checkpoint's sizes 0.02 s after the launch and
+  listens after 0.43 to 0.44 s, e69110b listens after 0.26 to 0.27 s; the 0.17 s is after the
+  checkpoint's headers are read and before the port is bound, and was not broken down further.
+- The Swift server's starts other than a new build's first take 0.35 to 0.42 s, mlx-lm's 1.26 to
+  1.61 s, about what they took on 2026-12-09 (0.32 to 0.38 s and 1.21 to 1.76 s).
+
+### Size at 0.3.3
+
+What is shipped, as in [Results](#results):
+
+| | serve | mlx-lm's environment | the Swift server |
+|---|---:|---:|---:|
+| Apple M6 32 GB | 14,182,224 bytes (14.2 MB) | 505,105,643 (505.1 MB) | 28,873,248 and 5,516,482 of resource bundles (34.4 MB) |
+| Apple M3 Ultra 256 GB | the same executable | 515,080,579 (515.1 MB) | 54,727,840 and 5,494,637 of resource bundles (60.2 MB) |
+
+On the M6 serve is 0.41 × the Swift server's 34.4 MB (0.37 × before) and 0.028 × mlx-lm's
+environment (0.026 ×): both lines of [Against the thresholds](#against-the-thresholds) are met. It
+is 1.4 MB larger than e69110b's 12.7 MB: 0.3.3's serve has Qwen4 in it beside Qwen3.5 and Gemma 4,
+and MLX 0.33.0; how the 1.4 MB divides between them was not looked into. mlx-lm's environments are
+505.1 and 515.1 MB where they were 498.9 and 498.4, with mlx 0.33.0 and the dependencies at their
+current releases (the packages are in `environment/`).
+
+### Qwen4, one stream, at 0.3.3
+
+`record.py chat` as for the README's Qwen4 animation: one server with its defaults, a warm-up
+request, then the same request five times (greedy, thinking off, at most 300 tokens),
+`mlx-community/Qwen4-35B-A3B-oQ3e-mtp` at `ef6dc3d`
+([`m3-ultra/chat-m3-ultra.json`](bench/release-0.3.3/m3-ultra/chat-m3-ultra.json)):
+
+| | Run 1 | Run 2 | Run 3 | Run 4 | Run 5 |
+|---|---|---|---|---|---|
+| first token, s | 0.621 | 0.067 | 0.073 | 0.080 | 0.078 |
+| the last piece, s | 1.865 | 1.264 | 1.269 | 1.277 | 1.277 |
+| pieces (tokens the server counts) | 167 (177) | 164 (171) | 164 (171) | 164 (171) | 164 (171) |
+| pieces a second (tokens) | 89.5 (94.9) | 129.7 (135.3) | 129.2 (134.8) | 128.4 (133.9) | 128.5 (133.9) |
+
+Runs 2 to 5 read 128 to 130 pieces a second, where 4869fbc, the build of the README's
+animation, read 114 (`tools/readme-media/README.md`), with the same answer text; the first token
+comes after 67 to 80 ms where it came after 148 to 151. The peak footprint of the process after
+the runs is 19.40 GB (19.31 before). The first run's first token took 0.621 s; what it waited for
+was not looked into. The M6 was not measured again: its free disk would not hold the checkpoint
+beside the rest, so the README's Qwen4 animation and its sentence stay those of 4869fbc on both
+machines.
+
+### The README's animations at 0.3.3
+
+`tools/readme-media/record.py` as [its README](../tools/readme-media/README.md) gives it, after
+the rounds on each machine; the recordings drawn are in `tools/readme-media/recordings/`, with
+every run's times in that README.
+
+- **The short request** (workload 2's load, three runs a server, the first short request of each
+  run): on the Apple M6 32 GB MLX RT's first token came after 0.447, 0.638 and 0.598 s, mlx-lm's
+  after 25.884, 26.969 and 26.906 s and the Swift server's after 26.192, 26.248 and 26.116 s; on
+  the Apple M3 Ultra 256 GB after 0.691, 0.540 and 0.377 s, 21.267, 18.309 and 18.313 s, and
+  21.609, 21.576 and 21.623 s. The runs drawn, the median of each: 0.60, 26.91 and 26.19 s on
+  the M6; 0.54, 18.31 and 21.61 s on the M3 Ultra (0.58, 26.66, 26.34 and 0.39, 18.13, 21.66
+  before). `render.py` now plays the waits 16 times faster where it played them 8 times faster:
+  it takes the smallest speed that keeps the animation under 15 s.
+- On the M3 Ultra MLX RT was recorded twice: a build of this session ran on the machine during
+  the first recording (0.363, 0.554 and 0.605 s, kept as
+  [`short-mlx-rt-m3-ultra-first.json`](bench/release-0.3.3/m3-ultra/short-mlx-rt-m3-ultra-first.json)),
+  and the second is drawn. The Swift server's three runs there were recorded one a hold, a new
+  server for each, because the three take longer than a hold of the shared lock: each of their
+  short requests waits 15.6 s or more, ten to a run.
+- **The quick start** (five starts a machine): the server listens after 0.39 s on the M6 and
+  0.46 s on the M3 Ultra, the first token comes after 0.075 and 0.069 s, and 64 tokens take
+  2.16 and 0.60 s (0.40, 0.09, 2.18 and 0.44, 0.07, 0.60 before).
+
+### SiliconBench at 0.3.3
+
+The parts of [bench-siliconbench.md](bench-siliconbench.md) that the README cites, again: the
+prompts token for token, the answers at concurrency 1 against mlx-lm's, and the levels chat 1,
+agent 1 and agent 16, serve and mlx-lm's server in turns with a fresh server each level, one run
+a level, each level a hold. `scripts/benchmark.py` of SiliconBench `58cc538`, unmodified, with
+aiohttp 3.14.5, given the split's prompt file (the files it pins on the Hub, `3e9fa20`, the same
+SHA-256 as before) with `--prompts`; mlx-lm 0.32.2 with mlx 0.33.0 and transformers 5.27.1 on
+Python 3.14.7, started as the benchmark's `serve_mlx_lm.sh` starts it; serve with its defaults.
+The commands are those of [bench-siliconbench.md](bench-siliconbench.md#setup).
+
+- **The prompts**: `template_reference.py compare` against the running server: 200 of 200
+  requests equal token for token, 561,167 prompt tokens, as before
+  ([`template_comparison.json`](bench/release-0.3.3/m3-ultra/siliconbench/template_comparison.json)).
+- **The answers, chat at 1**: 64 of 100 identical to mlx-lm's server's, as before; the others
+  part at their 3rd to 188th token (median 47; 3 to 220, median 50 before). Of the 36, mlx-lm's
+  scores of the two tokens at the parting place are equal in 19, one bfloat16 step apart (0.125)
+  in 16 and two steps apart in one (14, 21 and one before); the one is the same as before,
+  `p062_long_out256` at its 128th token, " Second" 18.375 against " Race" 18.625. In all 36 the
+  two tokens are mlx-lm's two best (35 of 36 before).
+- **The answers, agent at 1**, tool calls taken out of both sides: mlx-lm's server sends text
+  for 48 requests, as before. 32 of the 48 identical (28 before); of the 16 others mlx-lm's
+  scores are equal in 4 and one step apart in 12, and the two tokens are mlx-lm's two best in
+  all 16 (of 20 before: 7 equal, 13 one step, 18 with mlx-lm's two best). For the 52 requests
+  mlx-lm's server sent no text for, against mlx-lm's own greedy answers
+  (`siliconbench_answers.py generate`): 50 of 52 identical (48 before); the other two part at a
+  tie (`a085_long_clawsbench`, " files" and " the", both 22.875) and at one step
+  (`a079_vlong_bfcl_v3`, ".resolve" 21.25 against ".get" 21.125).
+
+The levels, Apple M3 Ultra 256 GB (other users' programs running, load averages 2.1 to 3.1 at the
+starts and ends of the holds; the script and both servers at nice 5, the shell's priority for jobs
+it starts in the background, as before):
+
+| Split | Concurrency | Server | Failed | TTFT avg (ms) | TTFT p99 (ms) | Throughput avg (tok/s) | Output (tok/s) | ITL avg (ms) | Latency p50 (s) | Wall (s) | Peak footprint (GiB) |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| chat | 1 | mlx-lm | 0 of 100 | 839.1 | 2995.4 | 98.9 | 51.9 | 10.1 | 1.12 | 175.5 | 8.58 |
+| chat | 1 | `mlx-rt-serve` | 0 of 100 | 674.8 | 2961.8 | 115.5 | 62.0 | 8.7 | 1.00 | 144.7 | 13.57 |
+| agent | 1 | mlx-lm | 52 of 100 | 4227.0 | 9155.6 | 112.2 | 14.8 | 8.9 | 5.61 | 449.7 | 11.50 |
+| agent | 1 | `mlx-rt-serve` | 0 of 100 | 3043.3 | 8826.9 | 109.8 | 21.9 | 9.1 | 3.29 | 379.9 | 14.20 |
+| agent | 16 | mlx-lm | 51 of 100 | 23973.1 | 77232.6 | 1.7 | 14.1 | 601.5 | 115.66 | 491.2 | 49.00 |
+| agent | 16 | `mlx-rt-serve` | 0 of 100 | 31455.0 | 97503.7 | 3.7 | 24.2 | 269.1 | 48.36 | 338.8 | 15.30 |
+
+mlx-lm's agent lines are over the 48 or 49 requests it answered with text, as in
+[bench-siliconbench.md](bench-siliconbench.md#numbers).
+
+- Chat at 1: decode 115.5 tok/s against 98.9 (1.17 times), the first token after 674.8 ms on
+  average against 839.1, the level in 144.7 s against 175.5; serve's first tokens came after
+  805.6 ms on 2026-12-09.
+- Agent at 1: the first token after 3.04 s on average against mlx-lm's 4.23 s, and the level in
+  379.9 s against 447.6 s for serve before: the agent split's conversations share prefixes, and
+  on this machine serve now keeps more of them
+  ([The prefix cache's share on a large machine](#the-prefix-caches-share-on-a-large-machine)).
+  Its peak footprint is higher for the same reason, 14.20 GiB against 8.30 before (13.57 against
+  7.96 at chat 1).
+- Agent at 16: every request answered, the level in 338.8 s against mlx-lm's 491.2 and serve's
+  465.1 before. The first token still comes later than mlx-lm's: 31.5 s on average against
+  24.0 s, and 97.5 s at the 99th percentile against 77.2 s, where serve read 50.6 and 156.8 s
+  before and mlx-lm 21.9 and 76.4 s (with the batcher's default share of each step's prompt
+  tokens, `PromptShare::Even`, as before). The peak footprint is 15.30 GiB against 49.00.
+
+### Against the thresholds at 0.3.3
+
+Each line of the design against the better of the other two in the same round (time per output
+token against mlx-lm's), every round's figure. Vision is not here: workload 5 was not run.
+
+**Apple M6 32 GB**
+
+| Measure | serve | the better of the other two | ratio | threshold | |
+|---|---|---|---|---|---|
+| Correctness gate | two of three answers equal, the third parts at one bfloat16 step | mlx-lm 0.32.2 | | milestone 4's rule | met |
+| Decode, tok/s | 30.1, 30.0 | swift 29.9, 29.9 | 1.01 ×, 1.01 × | ≥ 0.98 × | met |
+| Prefill, tok/s | 1120, 1082 | swift 1040, 1062 | 1.08 ×, 1.02 × | ≥ 0.98 × | met |
+| Time to first token under concurrency, p95, ms | 676, 630 | mlx-lm 30573, 27053 | 0.022 ×, 0.023 × | ≤ 0.5 ×, under 1 s | met |
+| 4 clients, tok/s | 70.9, 72.2 | mlx-lm 63.1, 63.6 | 1.12 ×, 1.14 × | ≥ 1.0 × | met |
+| 8 clients, tok/s | 102.7, 106.9 | mlx-lm 89.6, 90.5 | 1.146 ×, 1.182 × | ≥ 1.15 × | missed in round 1, met in round 2 |
+| 8 clients, time per output token, p95, ms | 48.1, 46.9 | mlx-lm 49.1, 48.5 | 0.98 ×, 0.97 × | ≤ 1.0 × | met |
+| Turn 4, ms (/ its cold time) | 126.6, 126.4 (0.056, 0.058) | mlx-lm 165.8, 165.1 | 0.76 ×, 0.77 × | ≤ 0.2 of cold; ≤ 1.0 × | met |
+| Peak at 8 clients, GiB | 6.66, 6.72 | swift 5.79, 5.79 | 1.15 ×, 1.16 × | ≤ 1.0 × | missed |
+| KV pool / the run's tokens | 1.25, 1.25 | | | within 10 % | missed |
+| Size, MB | 14.2 | swift 34.4; mlx-lm's environment 505.1 | 0.41 ×; 0.028 × | ≤ 0.5 ×; ≤ 0.1 × | met |
+| Start-up to the first token, s | 0.48, 0.86, 0.45, 0.45 | mlx-lm 1.42, 1.29, 1.26, 1.27; swift 4.30, 0.35, 0.39, 0.36 | 0.34 ×, 0.67 ×, 0.35 ×, 0.35 ×; 0.11 ×, 2.42 ×, 1.15 ×, 1.25 × | ≤ 0.5 ×; ≤ 1.0 × | met in round 1; missed in rounds 2 to 4 |
+
+**Apple M3 Ultra 256 GB**
+
+| Measure | serve | the better of the other two | ratio | threshold | |
+|---|---|---|---|---|---|
+| Correctness gate | two of three answers equal, the third parts at a tie | mlx-lm 0.32.2 | | milestone 4's rule | met |
+| Decode, tok/s | 117.4, 117.2 | swift 113.5, 113.5 | 1.03 ×, 1.03 × | ≥ 0.98 × | met |
+| Prefill, tok/s | 1177, 1175 | mlx-lm 1162, 1165 | 1.01 ×, 1.01 × | ≥ 0.98 × | met |
+| Time to first token under concurrency, p95, ms | 616, 656 | swift 19002, 19004 | 0.032 ×, 0.035 × | ≤ 0.5 ×, under 1 s | met |
+| 4 clients, tok/s | 136.8, 136.9 | mlx-lm 133.3, 133.4 | 1.03 ×, 1.03 × | ≥ 1.0 × | met |
+| 8 clients, tok/s | 174.0, 173.9 | mlx-lm 177.3, 178.2 | 0.98 ×, 0.98 × | ≥ 1.15 × | missed |
+| 8 clients, time per output token, p95, ms | 16.1, 16.0 | mlx-lm 18.7, 18.6 | 0.86 ×, 0.86 × | ≤ 1.0 × | met |
+| Turn 4, ms (/ its cold time) | 134.7, 134.4 (0.065, 0.065) | mlx-lm 125.5, 125.5 | 1.07 ×, 1.07 × | ≤ 0.2 of cold; ≤ 1.0 × | half: the share of cold met, slower than mlx-lm |
+| Peak at 8 clients, GiB | 13.38, 13.38 | swift 6.19, 6.18 | 2.16 ×, 2.17 × | ≤ 1.0 × | missed |
+| KV pool / the run's tokens | 7.75, 7.75 | | | within 10 % | missed (a server that ran workloads 1 and 2 first) |
+| Size, MB | 14.2 | swift 60.2; mlx-lm's environment 515.1 | 0.24 ×; 0.028 × | ≤ 0.5 ×; ≤ 0.1 × | met |
+| Start-up to the first token, s | 0.48, 0.50 | mlx-lm 1.61, 1.60; swift 3.95, 0.42 | 0.30 ×, 0.31 ×; 0.12 ×, 1.20 × | ≤ 0.5 ×; ≤ 1.0 × | met in round 1; missed against swift in round 2 |
+
+### What moved since 2026-12-09
+
+Each figure beside the session of
+[The other servers at their latest releases](#the-other-servers-at-their-latest-releases) on the
+same machine; other sessions, so a few percent either way can be the session's.
+
+- **serve, e69110b to 0.3.3** (and MLX 0.32.5 to 0.33.0 under it). Better: the peak at 8
+  clients on the M6, 6.66 and 6.72 GiB where 7.33 and 7.38, the fourth memory pass;
+  SiliconBench's agent split, the first token at 16 after 31.5 s on average where 50.6 s and
+  every level shorter (the prefix cache's share on a large machine). Worse: the short request's
+  first token on the M6, 676 and 630 ms at the 95th percentile where 604 and 588 (354 and 517 at
+  the median where 505 and 510; on the M3 Ultra 616 and 656 where 683 and 605); 8 clients on the
+  M3 Ultra, 174.0 and 173.9 tok/s where 177.4 and 178.0, from
+  level with mlx-lm to 0.98 ×; start-up, 0.45 to 0.50 s to the first token where 0.30 to 0.34 s,
+  now behind the Swift server's starts other than a new build's first; the peak at 8 clients and
+  the footprint under SiliconBench on the M3 Ultra (13.38 GiB where 10.17, 14.20 where 8.30 at
+  agent 1), the prefixes it now keeps there; the size, 14.2 MB where 12.7. The same: decode on
+  both machines (117.2 to 117.4 tok/s on the M3 Ultra where 117.1 to 118.0; 30.0 to 30.1 on the
+  M6 where 30.9 to 31.1, with the other two 3 to 4 % lower in this session as well), turn 4
+  (126.4 to 126.6 ms on the M6 where 122.9 to 123.4, 134.4 to 134.7 on the M3 Ultra where
+  134.6 to 137.3), the gate's answers.
+- **mlx-lm 0.32.2, now on mlx 0.33.0**: on the M3 Ultra decode 98.3 and 98.4 tok/s (95.9 and
+  97.4), 8 clients 177.3 and 178.2 (177.7 and 177.6), turn 4 125.5 ms (125.5 and 125.6); on the
+  M6 decode 28.9 and 29.0 (30.1 and 30.3), 8 clients 89.6 and 90.5 (92.0 and 93.0), the short
+  request's first token at the 95th percentile 30.6 and 27.1 s (25.4 and 24.9), turn 4 165.8 and
+  165.1 ms (159.5 and 159.4); its peak at 8 clients 12.29 GiB on the M6 (12.28), 14.26 and 13.94
+  on the M3 Ultra (12.85). Its environment is 505.1 MB on the M6 where 498.9.
+- **The Swift server, the same release**: decode 113.5 tok/s on the M3 Ultra (114.0, 113.9) and
+  29.9 on the M6 (31.0); peak at 8 clients 5.79 GiB on the M6 and 6.19 and 6.18 on the M3 Ultra,
+  as before; what it ships 34.4 MB on the M6, 60.2 MB on the M3 Ultra, as before.
+- **The lines whose verdict changed**: start-up against the Swift server, met in five starts of
+  six before, is now met only against a new build's first start (two of six); the M6's KV pool,
+  1.25 × where 1.00 × and 1.05 ×. Still missed: on the M3 Ultra 8 clients' tokens a second,
+  further from the line (0.98 × where 1.00 ×), and the M6's peak memory, by less (1.15 × and
+  1.16 × where 1.27 ×).
+
+### Files of the 0.3.3 session
+
+[`bench/release-0.3.3/`](bench/release-0.3.3/), a directory a machine: `round-1/` and `round-2/`
+(workloads 1 to 4, one file a server; the correctness gate in `round-1/gate.json`), on the M6
+`start-up-round-3/` and `start-up-round-4/` (starts alone), on the M3 Ultra `start-up-ab/`
+(e69110b's executable and 0.3.3's in turns, `serve-e69110b.json` and `serve-0.3.3.json` in each
+of three directories, and `line-times.txt`, the times of the lines each prints as it starts),
+`chat-m3-ultra.json` (the Qwen4 recording),
+`short-mlx-rt-m3-ultra-first.json` (the recording made during a build) and `siliconbench/` (as
+`bench/siliconbench/`: each level's result, outputs, footprint and printout, the answer
+comparisons and the template comparison), `holds.txt` (when each run ran, with `pmset` and the
+load averages at the start and the end of each hold) and `environment/` (the Python packages, the
+Swift packages' `Package.resolved`, the toolchains; on the M3 Ultra also SiliconBench's
+environment). serve's files name its executable `bin/mlx-rt-serve`, and their `version` field
+names no commit: it was built from an export of the release without git history.
 
 ## Adapters chosen per request (workload 7)
 

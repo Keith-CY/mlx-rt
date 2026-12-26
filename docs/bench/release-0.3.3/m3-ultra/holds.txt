@@ -1,0 +1,88 @@
+2026-12-26 14:27:47 hold gate start: lowpowermode 0, load averages 1.93 2.70 4.58
+2026-12-26 14:27:57 hold gate end rc=0 after 10 s: lowpowermode 0, load averages 2.01 2.70 4.57
+2026-12-26 14:27:57 step gate rc=0
+2026-12-26 14:29:27 hold r1-serve start: lowpowermode 0, load averages 2.18 2.54 4.31
+2026-12-26 14:33:13 hold r1-serve end rc=0 after 225 s: lowpowermode 0, load averages 2.38 2.44 3.85
+2026-12-26 14:33:13 step r1-serve rc=0
+2026-12-26 14:34:43 hold r1-mlx-lm start: lowpowermode 0, load averages 1.97 2.26 3.64
+2026-12-26 14:40:04 hold r1-mlx-lm end rc=0 after 322 s: lowpowermode 0, load averages 2.07 2.24 3.19
+2026-12-26 14:40:04 step r1-mlx-lm rc=0
+2026-12-26 14:41:35 hold r1-swift start: lowpowermode 0, load averages 1.93 2.10 3.04
+2026-12-26 14:49:44 hold r1-swift end rc=0 after 489 s: lowpowermode 0, load averages 2.21 2.45 2.82
+2026-12-26 14:49:44 step r1-swift rc=0
+2026-12-26 14:51:14 hold r2-swift start: lowpowermode 0, load averages 2.42 2.40 2.76
+2026-12-26 14:59:19 hold r2-swift end rc=0 after 485 s: lowpowermode 0, load averages 2.29 2.45 2.61
+2026-12-26 14:59:19 step r2-swift rc=0
+2026-12-26 15:00:49 hold r2-mlx-lm start: lowpowermode 0, load averages 2.53 2.44 2.59
+2026-12-26 15:06:10 hold r2-mlx-lm end rc=0 after 321 s: lowpowermode 0, load averages 2.10 2.19 2.40
+2026-12-26 15:06:10 step r2-mlx-lm rc=0
+2026-12-26 15:07:40 hold r2-serve start: lowpowermode 0, load averages 1.71 2.08 2.34
+2026-12-26 15:11:25 hold r2-serve end rc=0 after 225 s: lowpowermode 0, load averages 2.24 2.20 2.33
+2026-12-26 15:11:25 step r2-serve rc=0
+2026-12-26 15:12:55 hold short-mlx-rt start: lowpowermode 0, load averages 2.05 2.17 2.30
+2026-12-26 15:15:52 hold short-mlx-rt end rc=0 after 176 s: lowpowermode 0, load averages 5.68 4.18 3.12
+2026-12-26 15:15:52 step short-mlx-rt rc=0
+2026-12-26 15:17:22 hold short-mlx-lm start: lowpowermode 0, load averages 2.61 3.58 3.00
+2026-12-26 15:24:57 hold short-mlx-lm end rc=0 after 455 s: lowpowermode 0, load averages 2.34 2.45 2.61
+2026-12-26 15:24:57 step short-mlx-lm rc=0
+2026-12-26 15:26:27 hold short-mlx-swift-lm start: lowpowermode 0, load averages 1.93 2.32 2.55
+2026-12-26 15:35:47 hold short-mlx-swift-lm end rc=timeout after 560 s: lowpowermode 0, load averages 2.11 2.10 2.30
+2026-12-26 15:35:47 step short-mlx-swift-lm rc=1
+2026-12-26 15:37:17 hold quickstart start: lowpowermode 0, load averages 1.63 1.98 2.23
+2026-12-26 15:37:49 hold quickstart end rc=0 after 32 s: lowpowermode 0, load averages 2.04 2.04 2.24
+2026-12-26 15:37:49 step quickstart rc=0
+2026-12-26 15:39:19 hold chat-qwen4 start: lowpowermode 0, load averages 1.99 2.00 2.21
+2026-12-26 15:40:01 hold chat-qwen4 end rc=0 after 43 s: lowpowermode 0, load averages 2.59 2.23 2.28
+2026-12-26 15:40:01 step chat-qwen4 rc=0
+2026-12-26 15:41:31 hold sb-template start: lowpowermode 0, load averages 1.96 2.13 2.24
+2026-12-26 15:41:36 hold sb-template end rc=0 after 5 s: lowpowermode 0, load averages 2.12 2.16 2.25
+2026-12-26 15:41:36 step sb-template rc=0
+2026-12-26 15:43:06 hold sb-chat-c1-serve start: lowpowermode 0, load averages 2.14 2.15 2.23
+2026-12-26 15:45:39 hold sb-chat-c1-serve end rc=0 after 152 s: lowpowermode 0, load averages 2.70 2.34 2.29
+2026-12-26 15:45:39 step sb-chat-c1-serve rc=0
+2026-12-26 15:47:09 hold sb-chat-c1-mlx-lm start: lowpowermode 0, load averages 2.15 2.30 2.28
+2026-12-26 15:50:12 hold sb-chat-c1-mlx-lm end rc=0 after 184 s: lowpowermode 0, load averages 2.65 2.38 2.31
+2026-12-26 15:50:12 step sb-chat-c1-mlx-lm rc=0
+2026-12-26 15:51:43 hold sb-agent-c1-serve start: lowpowermode 0, load averages 2.24 2.31 2.28
+2026-12-26 15:58:21 hold sb-agent-c1-serve end rc=0 after 399 s: lowpowermode 0, load averages 2.35 2.31 2.28
+2026-12-26 15:58:21 step sb-agent-c1-serve rc=0
+2026-12-26 15:59:51 hold sb-agent-c1-mlx-lm start: lowpowermode 0, load averages 3.05 2.56 2.38
+2026-12-26 16:07:42 hold sb-agent-c1-mlx-lm end rc=0 after 470 s: lowpowermode 0, load averages 2.22 2.42 2.38
+2026-12-26 16:07:42 step sb-agent-c1-mlx-lm rc=0
+2026-12-26 16:09:12 hold sb-agent-c16-serve start: lowpowermode 0, load averages 2.15 2.33 2.35
+2026-12-26 16:15:10 hold sb-agent-c16-serve end rc=0 after 357 s: lowpowermode 0, load averages 2.47 2.44 2.39
+2026-12-26 16:15:10 step sb-agent-c16-serve rc=0
+2026-12-26 16:16:40 hold sb-agent-c16-mlx-lm start: lowpowermode 0, load averages 2.79 2.56 2.43
+2026-12-26 16:25:11 hold sb-agent-c16-mlx-lm end rc=0 after 511 s: lowpowermode 0, load averages 2.19 2.34 2.37
+2026-12-26 16:25:11 step sb-agent-c16-mlx-lm rc=0
+2026-12-26 16:26:41 hold sb-gaps-chat start: lowpowermode 0, load averages 1.99 2.30 2.36
+2026-12-26 16:27:32 hold sb-gaps-chat end rc=0 after 51 s: lowpowermode 0, load averages 2.72 2.52 2.44
+2026-12-26 16:27:32 step sb-gaps-chat rc=0
+2026-12-26 16:29:02 hold sb-gaps-agent start: lowpowermode 0, load averages 2.18 2.41 2.40
+2026-12-26 16:30:22 hold sb-gaps-agent end rc=0 after 80 s: lowpowermode 0, load averages 2.40 2.44 2.41
+2026-12-26 16:30:22 step sb-gaps-agent rc=0
+2026-12-26 16:31:52 hold sb-generate-agent start: lowpowermode 0, load averages 2.25 2.37 2.38
+2026-12-26 16:34:52 hold sb-generate-agent end rc=0 after 181 s: lowpowermode 0, load averages 2.23 2.28 2.34
+2026-12-26 16:34:52 step sb-generate-agent rc=0
+2026-12-26 16:36:23 hold sb-gaps-generate start: lowpowermode 0, load averages 2.11 2.20 2.30
+2026-12-26 16:36:36 hold sb-gaps-generate end rc=0 after 13 s: lowpowermode 0, load averages 2.45 2.27 2.32
+2026-12-26 16:36:36 step sb-gaps-generate rc=0
+2026-12-26 16:36:36 plan done
+2026-12-26 16:37:57 hold short-mlx-rt-b start: lowpowermode 0, load averages 2.37 2.29 2.32
+2026-12-26 16:40:53 hold short-mlx-rt-b end rc=0 after 176 s: lowpowermode 0, load averages 1.79 2.14 2.26
+2026-12-26 16:40:53 step short-mlx-rt-b rc=0
+2026-12-26 16:42:23 hold short-mlx-swift-lm-run1 start: lowpowermode 0, load averages 1.71 2.01 2.19
+2026-12-26 16:46:24 hold short-mlx-swift-lm-run1 end rc=0 after 241 s: lowpowermode 0, load averages 1.96 2.05 2.16
+2026-12-26 16:46:24 step short-mlx-swift-lm-run1 rc=0
+2026-12-26 16:47:54 hold short-mlx-swift-lm-run2 start: lowpowermode 0, load averages 2.15 2.07 2.15
+2026-12-26 16:51:48 hold short-mlx-swift-lm-run2 end rc=0 after 233 s: lowpowermode 0, load averages 2.29 2.20 2.19
+2026-12-26 16:51:48 step short-mlx-swift-lm-run2 rc=0
+2026-12-26 16:53:18 hold short-mlx-swift-lm-run3 start: lowpowermode 0, load averages 2.10 2.14 2.16
+2026-12-26 16:57:03 hold short-mlx-swift-lm-run3 end rc=0 after 226 s: lowpowermode 0, load averages 2.25 2.13 2.15
+2026-12-26 16:57:03 step short-mlx-swift-lm-run3 rc=0
+2026-12-26 16:58:33 hold start-up-ab start: lowpowermode 0, load averages 2.20 2.14 2.15
+2026-12-26 16:58:47 hold start-up-ab end rc=0 after 13 s: lowpowermode 0, load averages 2.47 2.20 2.17
+2026-12-26 16:58:47 step start-up-ab rc=0
+2026-12-26 16:58:47 plan done
+2026-12-26 17:00:29 hold start-up-stamps start: lowpowermode 0, load averages 2.16 2.10 2.12
+2026-12-26 17:00:31 hold start-up-stamps end rc=0: lowpowermode 0, load averages 2.16 2.10 2.12
