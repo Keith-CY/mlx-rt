@@ -1,0 +1,690 @@
+[
+ {
+  "models_s": 1.003247958,
+  "first_token_s": 1.904682,
+  "lines": [
+   [
+    0.5228319579999999,
+    "STAMP   0.0000 main"
+   ],
+   [
+    0.5505695829999999,
+    "STAMP   0.0280 options"
+   ],
+   [
+    0.550635,
+    "STAMP   0.0281 tok start"
+   ],
+   [
+    0.550701291,
+    "STAMP   0.0282 worker spawned"
+   ],
+   [
+    0.5507894999999999,
+    "STAMP   0.0283 load start"
+   ],
+   [
+    0.780369458,
+    "STAMP   0.2578 tok done"
+   ],
+   [
+    0.9882297499999999,
+    "STAMP   0.4657 load done"
+   ],
+   [
+    0.9882408329999999,
+    "STAMP   0.4657 task end"
+   ],
+   [
+    0.9882618329999999,
+    "STAMP   0.4657 load waited"
+   ],
+   [
+    0.988278625,
+    "STAMP   0.4657 tok joined"
+   ],
+   [
+    0.988279291,
+    "STAMP   0.4658 before disk"
+   ],
+   [
+    0.9882899999999999,
+    "STAMP   0.4658 pressure"
+   ],
+   [
+    0.9882906249999999,
+    "STAMP   0.4658 batcher spawn start"
+   ],
+   [
+    0.9883052909999999,
+    "STAMP   0.4658 batcher spawned"
+   ],
+   [
+    0.9883363329999999,
+    "STAMP   0.4658 engine built"
+   ],
+   [
+    0.98838475,
+    "STAMP   0.4659 bound"
+   ],
+   [
+    0.988396416,
+    "mlx-rt-serve: model on http://127.0.0.1:59780 (memory budget 222.7 GiB, prefix cache 7.0 GiB, MLX's cache 7.0 GiB until fitted to the steps)"
+   ]
+  ],
+  "label": "old",
+  "round": 0
+ },
+ {
+  "models_s": 0.9495933329999997,
+  "first_token_s": 1.004469416,
+  "lines": [
+   [
+    0.48862604099999984,
+    "STAMP   0.0000 main"
+   ],
+   [
+    0.515520333,
+    "STAMP   0.0272 options"
+   ],
+   [
+    0.5155971249999998,
+    "STAMP   0.0273 tok start"
+   ],
+   [
+    0.515662125,
+    "STAMP   0.0273 worker spawned"
+   ],
+   [
+    0.5183390829999999,
+    "mlx-rt-serve: qwen3_5: weights of 5.54 GiB in files; 4.69 GiB in memory once loaded, 0.85 GiB unread"
+   ],
+   [
+    0.5183407499999997,
+    "  model: 4.69 GiB in 927 arrays, in memory"
+   ],
+   [
+    0.5183412499999998,
+    "  vision tower: 0.85 GiB in 333 arrays, unread"
+   ],
+   [
+    0.5183913329999998,
+    "STAMP   0.0301 load start"
+   ],
+   [
+    0.727286291,
+    "STAMP   0.2390 load done"
+   ],
+   [
+    0.7272942499999999,
+    "STAMP   0.2390 task end"
+   ],
+   [
+    0.727318291,
+    "STAMP   0.2390 load waited"
+   ],
+   [
+    0.9222952909999997,
+    "STAMP   0.4340 tok done"
+   ],
+   [
+    0.9223293749999999,
+    "STAMP   0.4340 tok joined"
+   ],
+   [
+    0.9223303330000001,
+    "STAMP   0.4340 before disk"
+   ],
+   [
+    0.9223404579999999,
+    "STAMP   0.4340 pressure"
+   ],
+   [
+    0.9223417499999997,
+    "STAMP   0.4340 before constraints"
+   ],
+   [
+    0.9223667079999998,
+    "STAMP   0.4340 batcher spawn start"
+   ],
+   [
+    0.9223775829999998,
+    "STAMP   0.4341 batcher spawned"
+   ],
+   [
+    0.922427125,
+    "STAMP   0.4341 engine built"
+   ],
+   [
+    0.9224864999999998,
+    "STAMP   0.4342 bound"
+   ],
+   [
+    0.9224915,
+    "mlx-rt-serve: model on http://127.0.0.1:59818 (memory budget 222.7 GiB, prefix cache 7.0 GiB, MLX's cache 7.0 GiB until fitted to the steps)"
+   ],
+   [
+    1.0046075,
+    "mlx-rt-serve: stopped by a signal"
+   ]
+  ],
+  "label": "new",
+  "round": 0
+ },
+ {
+  "models_s": 0.4577046659999997,
+  "first_token_s": 0.5062872499999997,
+  "lines": [
+   [
+    0.025647207999999644,
+    "STAMP   0.0000 main"
+   ],
+   [
+    0.04470508299999931,
+    "STAMP   0.0192 options"
+   ],
+   [
+    0.044736082999999205,
+    "STAMP   0.0192 tok start"
+   ],
+   [
+    0.04476891599999977,
+    "STAMP   0.0193 worker spawned"
+   ],
+   [
+    0.04704449999999927,
+    "mlx-rt-serve: qwen3_5: weights of 5.54 GiB in files; 4.69 GiB in memory once loaded, 0.85 GiB unread"
+   ],
+   [
+    0.04704820799999965,
+    "  model: 4.69 GiB in 927 arrays, in memory"
+   ],
+   [
+    0.04704991599999975,
+    "  vision tower: 0.85 GiB in 333 arrays, unread"
+   ],
+   [
+    0.04707787499999938,
+    "STAMP   0.0216 load start"
+   ],
+   [
+    0.2609702079999998,
+    "STAMP   0.2355 load done"
+   ],
+   [
+    0.2609788749999993,
+    "STAMP   0.2355 task end"
+   ],
+   [
+    0.2609908749999992,
+    "STAMP   0.2355 load waited"
+   ],
+   [
+    0.4545352499999993,
+    "STAMP   0.4290 tok done"
+   ],
+   [
+    0.454569416,
+    "STAMP   0.4291 tok joined"
+   ],
+   [
+    0.45457104099999945,
+    "STAMP   0.4291 before disk"
+   ],
+   [
+    0.45457866599999974,
+    "STAMP   0.4291 pressure"
+   ],
+   [
+    0.4545790829999996,
+    "STAMP   0.4291 before constraints"
+   ],
+   [
+    0.45458333299999953,
+    "STAMP   0.4291 batcher spawn start"
+   ],
+   [
+    0.45460204099999935,
+    "STAMP   0.4291 batcher spawned"
+   ],
+   [
+    0.45464270799999973,
+    "STAMP   0.4291 engine built"
+   ],
+   [
+    0.45469295799999987,
+    "STAMP   0.4292 bound"
+   ],
+   [
+    0.45469762499999966,
+    "mlx-rt-serve: model on http://127.0.0.1:59854 (memory budget 222.7 GiB, prefix cache 7.0 GiB, MLX's cache 7.0 GiB until fitted to the steps)"
+   ],
+   [
+    0.566408375,
+    "mlx-rt-serve: stopped by a signal"
+   ]
+  ],
+  "label": "new",
+  "round": 1
+ },
+ {
+  "models_s": 0.32541808399999983,
+  "first_token_s": 0.3742194999999997,
+  "lines": [
+   [
+    0.026393166999999274,
+    "STAMP   0.0000 main"
+   ],
+   [
+    0.04552820899999954,
+    "STAMP   0.0193 options"
+   ],
+   [
+    0.04555774999999951,
+    "STAMP   0.0193 tok start"
+   ],
+   [
+    0.04559341699999919,
+    "STAMP   0.0193 worker spawned"
+   ],
+   [
+    0.045610166999999535,
+    "STAMP   0.0194 load start"
+   ],
+   [
+    0.259334709,
+    "STAMP   0.2331 load done"
+   ],
+   [
+    0.259338584,
+    "STAMP   0.2331 task end"
+   ],
+   [
+    0.25935549999999985,
+    "STAMP   0.2331 load waited"
+   ],
+   [
+    0.29856512499999965,
+    "STAMP   0.2723 tok done"
+   ],
+   [
+    0.2985920419999992,
+    "STAMP   0.2724 tok joined"
+   ],
+   [
+    0.29859991699999977,
+    "STAMP   0.2724 before disk"
+   ],
+   [
+    0.2986054169999992,
+    "STAMP   0.2724 pressure"
+   ],
+   [
+    0.29860579200000004,
+    "STAMP   0.2724 batcher spawn start"
+   ],
+   [
+    0.29862354199999963,
+    "STAMP   0.2724 batcher spawned"
+   ],
+   [
+    0.2986556249999994,
+    "STAMP   0.2724 engine built"
+   ],
+   [
+    0.2987042089999994,
+    "STAMP   0.2725 bound"
+   ],
+   [
+    0.29870912499999935,
+    "mlx-rt-serve: model on http://127.0.0.1:59872 (memory budget 222.7 GiB, prefix cache 7.0 GiB, MLX's cache 7.0 GiB until fitted to the steps)"
+   ]
+  ],
+  "label": "old",
+  "round": 1
+ },
+ {
+  "models_s": 0.2994425000000005,
+  "first_token_s": 0.34800854100000045,
+  "lines": [
+   [
+    0.025335250000000364,
+    "STAMP   0.0000 main"
+   ],
+   [
+    0.042760750000000236,
+    "STAMP   0.0175 options"
+   ],
+   [
+    0.042789332999999985,
+    "STAMP   0.0176 tok start"
+   ],
+   [
+    0.04282933300000025,
+    "STAMP   0.0176 worker spawned"
+   ],
+   [
+    0.04285012500000018,
+    "STAMP   0.0176 load start"
+   ],
+   [
+    0.26024170800000057,
+    "STAMP   0.2350 load done"
+   ],
+   [
+    0.26024575000000016,
+    "STAMP   0.2350 task end"
+   ],
+   [
+    0.26024979100000056,
+    "STAMP   0.2350 load waited"
+   ],
+   [
+    0.2922828750000006,
+    "STAMP   0.2670 tok done"
+   ],
+   [
+    0.2923262910000002,
+    "STAMP   0.2671 tok joined"
+   ],
+   [
+    0.29232795800000044,
+    "STAMP   0.2671 before disk"
+   ],
+   [
+    0.2923365000000002,
+    "STAMP   0.2671 pressure"
+   ],
+   [
+    0.292338,
+    "STAMP   0.2671 batcher spawn start"
+   ],
+   [
+    0.2923522080000005,
+    "STAMP   0.2671 batcher spawned"
+   ],
+   [
+    0.29238283300000045,
+    "STAMP   0.2671 engine built"
+   ],
+   [
+    0.29243237500000063,
+    "STAMP   0.2672 bound"
+   ],
+   [
+    0.29243454100000044,
+    "mlx-rt-serve: model on http://127.0.0.1:59886 (memory budget 222.7 GiB, prefix cache 7.0 GiB, MLX's cache 7.0 GiB until fitted to the steps)"
+   ]
+  ],
+  "label": "old",
+  "round": 2
+ },
+ {
+  "models_s": 0.47711741600000046,
+  "first_token_s": 0.5262992500000001,
+  "lines": [
+   [
+    0.025368791,
+    "STAMP   0.0000 main"
+   ],
+   [
+    0.044622750000000266,
+    "STAMP   0.0194 options"
+   ],
+   [
+    0.044653041000000115,
+    "STAMP   0.0194 tok start"
+   ],
+   [
+    0.04468450000000068,
+    "STAMP   0.0195 worker spawned"
+   ],
+   [
+    0.046960000000000335,
+    "mlx-rt-serve: qwen3_5: weights of 5.54 GiB in files; 4.69 GiB in memory once loaded, 0.85 GiB unread"
+   ],
+   [
+    0.046968375000000506,
+    "  model: 4.69 GiB in 927 arrays, in memory"
+   ],
+   [
+    0.04696908300000047,
+    "  vision tower: 0.85 GiB in 333 arrays, unread"
+   ],
+   [
+    0.046994625000000845,
+    "STAMP   0.0218 load start"
+   ],
+   [
+    0.25595112500000017,
+    "STAMP   0.2307 load done"
+   ],
+   [
+    0.25595637500000024,
+    "STAMP   0.2307 task end"
+   ],
+   [
+    0.25596279100000086,
+    "STAMP   0.2308 load waited"
+   ],
+   [
+    0.4547592500000004,
+    "STAMP   0.4295 tok done"
+   ],
+   [
+    0.4548026250000001,
+    "STAMP   0.4296 tok joined"
+   ],
+   [
+    0.45480541600000013,
+    "STAMP   0.4296 before disk"
+   ],
+   [
+    0.4548194160000003,
+    "STAMP   0.4296 pressure"
+   ],
+   [
+    0.4548200410000005,
+    "STAMP   0.4296 before constraints"
+   ],
+   [
+    0.4548267500000005,
+    "STAMP   0.4296 batcher spawn start"
+   ],
+   [
+    0.45484337500000027,
+    "STAMP   0.4296 batcher spawned"
+   ],
+   [
+    0.4548757910000001,
+    "STAMP   0.4297 engine built"
+   ],
+   [
+    0.4549206660000005,
+    "STAMP   0.4297 bound"
+   ],
+   [
+    0.45492545800000084,
+    "mlx-rt-serve: model on http://127.0.0.1:59900 (memory budget 222.7 GiB, prefix cache 7.0 GiB, MLX's cache 7.0 GiB until fitted to the steps)"
+   ],
+   [
+    0.5264218750000005,
+    "mlx-rt-serve: stopped by a signal"
+   ]
+  ],
+  "label": "new",
+  "round": 2
+ },
+ {
+  "models_s": 0.4818684590000002,
+  "first_token_s": 0.5306289590000004,
+  "lines": [
+   [
+    0.023938166999999844,
+    "STAMP   0.0000 main"
+   ],
+   [
+    0.04453575000000054,
+    "STAMP   0.0207 options"
+   ],
+   [
+    0.04456687500000012,
+    "STAMP   0.0208 tok start"
+   ],
+   [
+    0.04460033399999919,
+    "STAMP   0.0208 worker spawned"
+   ],
+   [
+    0.046896708999999426,
+    "mlx-rt-serve: qwen3_5: weights of 5.54 GiB in files; 4.69 GiB in memory once loaded, 0.85 GiB unread"
+   ],
+   [
+    0.04690533400000074,
+    "  model: 4.69 GiB in 927 arrays, in memory"
+   ],
+   [
+    0.04690591699999924,
+    "  vision tower: 0.85 GiB in 333 arrays, unread"
+   ],
+   [
+    0.04693012500000027,
+    "STAMP   0.0231 load start"
+   ],
+   [
+    0.26705612500000075,
+    "STAMP   0.2432 load done"
+   ],
+   [
+    0.26707391700000027,
+    "STAMP   0.2432 task end"
+   ],
+   [
+    0.26709412500000074,
+    "STAMP   0.2433 load waited"
+   ],
+   [
+    0.46584983399999924,
+    "STAMP   0.4420 tok done"
+   ],
+   [
+    0.4658843750000008,
+    "STAMP   0.4421 tok joined"
+   ],
+   [
+    0.46588679200000005,
+    "STAMP   0.4421 before disk"
+   ],
+   [
+    0.4659002499999998,
+    "STAMP   0.4421 pressure"
+   ],
+   [
+    0.465900875,
+    "STAMP   0.4421 before constraints"
+   ],
+   [
+    0.46590608399999933,
+    "STAMP   0.4421 batcher spawn start"
+   ],
+   [
+    0.46592229199999924,
+    "STAMP   0.4421 batcher spawned"
+   ],
+   [
+    0.46595720899999993,
+    "STAMP   0.4421 engine built"
+   ],
+   [
+    0.4660017499999993,
+    "STAMP   0.4422 bound"
+   ],
+   [
+    0.4660082500000007,
+    "mlx-rt-serve: model on http://127.0.0.1:59919 (memory budget 222.7 GiB, prefix cache 7.0 GiB, MLX's cache 7.0 GiB until fitted to the steps)"
+   ],
+   [
+    0.5907892499999994,
+    "mlx-rt-serve: stopped by a signal"
+   ]
+  ],
+  "label": "new",
+  "round": 3
+ },
+ {
+  "models_s": 0.301418374999999,
+  "first_token_s": 0.3505525829999989,
+  "lines": [
+   [
+    0.024511042000000316,
+    "STAMP   0.0000 main"
+   ],
+   [
+    0.044106124999999,
+    "STAMP   0.0197 options"
+   ],
+   [
+    0.04414095799999984,
+    "STAMP   0.0198 tok start"
+   ],
+   [
+    0.04417429199999923,
+    "STAMP   0.0198 worker spawned"
+   ],
+   [
+    0.04419770799999867,
+    "STAMP   0.0198 load start"
+   ],
+   [
+    0.26330758299999957,
+    "STAMP   0.2389 load done"
+   ],
+   [
+    0.2633112079999993,
+    "STAMP   0.2389 task end"
+   ],
+   [
+    0.2633169999999989,
+    "STAMP   0.2389 load waited"
+   ],
+   [
+    0.2981693329999988,
+    "STAMP   0.2738 tok done"
+   ],
+   [
+    0.298209374999999,
+    "STAMP   0.2738 tok joined"
+   ],
+   [
+    0.29821133299999936,
+    "STAMP   0.2738 before disk"
+   ],
+   [
+    0.29821883299999996,
+    "STAMP   0.2738 pressure"
+   ],
+   [
+    0.2982210829999996,
+    "STAMP   0.2738 batcher spawn start"
+   ],
+   [
+    0.298235416999999,
+    "STAMP   0.2739 batcher spawned"
+   ],
+   [
+    0.2982737499999999,
+    "STAMP   0.2739 engine built"
+   ],
+   [
+    0.2983276669999988,
+    "STAMP   0.2739 bound"
+   ],
+   [
+    0.2983340830000003,
+    "mlx-rt-serve: model on http://127.0.0.1:59938 (memory budget 222.7 GiB, prefix cache 7.0 GiB, MLX's cache 7.0 GiB until fitted to the steps)"
+   ]
+  ],
+  "label": "old",
+  "round": 3
+ }
+]

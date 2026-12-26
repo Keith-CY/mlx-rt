@@ -3723,7 +3723,21 @@ first token, s:
   so the difference is the executable's, not the session's. With the times of the lines they
   print, three starts each: 0.3.3 prints the checkpoint's sizes 0.02 s after the launch and
   listens after 0.43 to 0.44 s, e69110b listens after 0.26 to 0.27 s; the 0.17 s is after the
-  checkpoint's headers are read and before the port is bound, and was not broken down further.
+  checkpoint's headers are read and before the port is bound.
+- That 0.17 s is the tokenizer's file, read with tokenizers 1.0 since #110 (0.22 before). With
+  times printed at each step of the start by a build that is not in the repository, three starts
+  each after the first: the weights are loaded in 0.21 to 0.22 s in both executables, while
+  `tokenizer.json` is read on its own thread in 0.25 s by e69110b and in 0.41 to 0.42 s by 0.3.3;
+  the start waits for the slower of the two, and nothing after them moved (under 1 ms to the port
+  in both) ([`phases.json`](bench/release-0.3.3/m3-ultra/start-up-ab/phases.json), where `old` is
+  e69110b and `new` 0.3.3). #110's parent
+  gives its first token after 0.35 to 0.38 s, #110 after 0.51 to 0.53 s
+  ([`bisect-110.json`](bench/release-0.3.3/m3-ultra/start-up-ab/bisect-110.json)). Read alone,
+  the file takes 181 to 187 ms with 0.22 and 355 ms with 1.0: 1.0 converts this checkpoint's
+  file, in the format of 0.x, to its own format on each read (about 120 ms), then builds its BPE
+  tables up front (about 230 ms). The same version encodes the same texts into the same ids 70 to
+  90 times faster (a 400 KB text, 156,979 ids: 0.93 ms against 77.9 ms at the median), so the
+  change stays: it costs a start 0.16 s once and saves every prompt its share.
 - The Swift server's starts other than a new build's first take 0.35 to 0.42 s, mlx-lm's 1.26 to
   1.61 s, about what they took on 2026-12-09 (0.32 to 0.38 s and 1.21 to 1.76 s).
 
@@ -3902,7 +3916,8 @@ same machine; other sessions, so a few percent either way can be the session's.
   the median where 505 and 510; on the M3 Ultra 616 and 656 where 683 and 605); 8 clients on the
   M3 Ultra, 174.0 and 173.9 tok/s where 177.4 and 178.0, from
   level with mlx-lm to 0.98 ×; start-up, 0.45 to 0.50 s to the first token where 0.30 to 0.34 s,
-  now behind the Swift server's starts other than a new build's first; the peak at 8 clients and
+  now behind the Swift server's starts other than a new build's first (the tokenizer's file read
+  with tokenizers 1.0, [Start-up at 0.3.3](#start-up-at-033)); the peak at 8 clients and
   the footprint under SiliconBench on the M3 Ultra (13.38 GiB where 10.17, 14.20 where 8.30 at
   agent 1), the prefixes it now keeps there; the size, 14.2 MB where 12.7. The same: decode on
   both machines (117.2 to 117.4 tok/s on the M3 Ultra where 117.1 to 118.0; 30.0 to 30.1 on the

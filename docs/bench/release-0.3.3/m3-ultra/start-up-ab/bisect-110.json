@@ -1,0 +1,362 @@
+[
+ {
+  "models_s": 1.009283125,
+  "first_token_s": 1.948183875,
+  "lines": [
+   [
+    0.5079019170000001,
+    "STAMP   0.0000 main"
+   ],
+   [
+    0.537237417,
+    "STAMP   0.0295 tok start"
+   ],
+   [
+    0.537485584,
+    "STAMP   0.0298 load start"
+   ],
+   [
+    0.7691867090000001,
+    "STAMP   0.2615 tok done"
+   ],
+   [
+    0.9849886670000001,
+    "STAMP   0.4773 load done"
+   ],
+   [
+    0.9851173340000001,
+    "mlx-rt-serve: model on http://127.0.0.1:60142 (memory budget 222.7 GiB, prefix cache 7.0 GiB, MLX's cache 7.0 GiB until fitted to the steps)"
+   ],
+   [
+    2.008320042,
+    "mlx-rt-serve: stopped by a signal"
+   ]
+  ],
+  "label": "p3db0f95",
+  "round": 0
+ },
+ {
+  "models_s": 0.9066268750000002,
+  "first_token_s": 0.955422166,
+  "lines": [
+   [
+    0.4729080830000001,
+    "STAMP   0.0000 main"
+   ],
+   [
+    0.49638820799999994,
+    "STAMP   0.0237 tok start"
+   ],
+   [
+    0.49663316600000007,
+    "STAMP   0.0239 load start"
+   ],
+   [
+    0.7120512910000003,
+    "STAMP   0.2393 load done"
+   ],
+   [
+    0.901006916,
+    "STAMP   0.4283 tok done"
+   ],
+   [
+    0.9011629160000001,
+    "mlx-rt-serve: model on http://127.0.0.1:60180 (memory budget 222.7 GiB, prefix cache 7.0 GiB, MLX's cache 7.0 GiB until fitted to the steps)"
+   ],
+   [
+    1.015541083,
+    "mlx-rt-serve: stopped by a signal"
+   ]
+  ],
+  "label": "ec7e55b",
+  "round": 0
+ },
+ {
+  "models_s": 0.48171870799999983,
+  "first_token_s": 0.5304589160000006,
+  "lines": [
+   [
+    0.021825125000000334,
+    "STAMP   0.0000 main"
+   ],
+   [
+    0.04077987500000013,
+    "STAMP   0.0191 tok start"
+   ],
+   [
+    0.04081754100000001,
+    "STAMP   0.0191 load start"
+   ],
+   [
+    0.2564915000000001,
+    "STAMP   0.2348 load done"
+   ],
+   [
+    0.45421770799999983,
+    "STAMP   0.4325 tok done"
+   ],
+   [
+    0.45434133300000035,
+    "mlx-rt-serve: model on http://127.0.0.1:60215 (memory budget 222.7 GiB, prefix cache 7.0 GiB, MLX's cache 7.0 GiB until fitted to the steps)"
+   ],
+   [
+    0.5905584160000004,
+    "mlx-rt-serve: stopped by a signal"
+   ]
+  ],
+  "label": "ec7e55b",
+  "round": 1
+ },
+ {
+  "models_s": 0.2986228749999995,
+  "first_token_s": 0.34719595799999947,
+  "lines": [
+   [
+    0.020097625000000008,
+    "STAMP   0.0000 main"
+   ],
+   [
+    0.04385404199999954,
+    "STAMP   0.0239 tok start"
+   ],
+   [
+    0.04389162499999966,
+    "STAMP   0.0239 load start"
+   ],
+   [
+    0.25998812499999957,
+    "STAMP   0.2400 load done"
+   ],
+   [
+    0.2930377919999998,
+    "STAMP   0.2730 tok done"
+   ],
+   [
+    0.29316866699999977,
+    "mlx-rt-serve: model on http://127.0.0.1:60234 (memory budget 222.7 GiB, prefix cache 7.0 GiB, MLX's cache 7.0 GiB until fitted to the steps)"
+   ],
+   [
+    0.40731874999999995,
+    "mlx-rt-serve: stopped by a signal"
+   ]
+  ],
+  "label": "p3db0f95",
+  "round": 1
+ },
+ {
+  "models_s": 0.32368516699999983,
+  "first_token_s": 0.372703875,
+  "lines": [
+   [
+    0.01382649999999952,
+    "STAMP   0.0000 main"
+   ],
+   [
+    0.03956762499999922,
+    "STAMP   0.0258 tok start"
+   ],
+   [
+    0.03973937499999991,
+    "STAMP   0.0260 load start"
+   ],
+   [
+    0.26563845799999974,
+    "STAMP   0.2519 load done"
+   ],
+   [
+    0.3079624169999997,
+    "STAMP   0.2942 tok done"
+   ],
+   [
+    0.30808404199999995,
+    "mlx-rt-serve: model on http://127.0.0.1:60247 (memory budget 222.7 GiB, prefix cache 7.0 GiB, MLX's cache 7.0 GiB until fitted to the steps)"
+   ],
+   [
+    0.4328026669999998,
+    "mlx-rt-serve: stopped by a signal"
+   ]
+  ],
+  "label": "p3db0f95",
+  "round": 2
+ },
+ {
+  "models_s": 0.4794080840000001,
+  "first_token_s": 0.5278919169999998,
+  "lines": [
+   [
+    0.015849375000000165,
+    "STAMP   0.0000 main"
+   ],
+   [
+    0.04267241700000035,
+    "STAMP   0.0269 tok start"
+   ],
+   [
+    0.042704500000000145,
+    "STAMP   0.0269 load start"
+   ],
+   [
+    0.2578963749999996,
+    "STAMP   0.2421 load done"
+   ],
+   [
+    0.45144637499999973,
+    "STAMP   0.4357 tok done"
+   ],
+   [
+    0.4515795840000001,
+    "mlx-rt-serve: model on http://127.0.0.1:60261 (memory budget 222.7 GiB, prefix cache 7.0 GiB, MLX's cache 7.0 GiB until fitted to the steps)"
+   ],
+   [
+    0.5880118750000003,
+    "mlx-rt-serve: stopped by a signal"
+   ]
+  ],
+  "label": "ec7e55b",
+  "round": 2
+ },
+ {
+  "models_s": 0.46033212500000076,
+  "first_token_s": 0.5089543330000001,
+  "lines": [
+   [
+    0.025541583000000756,
+    "STAMP   0.0000 main"
+   ],
+   [
+    0.04523466700000078,
+    "STAMP   0.0198 tok start"
+   ],
+   [
+    0.04527241699999962,
+    "STAMP   0.0198 load start"
+   ],
+   [
+    0.26333358299999965,
+    "STAMP   0.2379 load done"
+   ],
+   [
+    0.459284083,
+    "STAMP   0.4338 tok done"
+   ],
+   [
+    0.45941883300000086,
+    "mlx-rt-serve: model on http://127.0.0.1:60280 (memory budget 222.7 GiB, prefix cache 7.0 GiB, MLX's cache 7.0 GiB until fitted to the steps)"
+   ],
+   [
+    0.5690782920000004,
+    "mlx-rt-serve: stopped by a signal"
+   ]
+  ],
+  "label": "ec7e55b",
+  "round": 3
+ },
+ {
+  "models_s": 0.32578745799999886,
+  "first_token_s": 0.37487454099999873,
+  "lines": [
+   [
+    0.026510124999999718,
+    "STAMP   0.0000 main"
+   ],
+   [
+    0.04549358299999895,
+    "STAMP   0.0191 tok start"
+   ],
+   [
+    0.045525999999998845,
+    "STAMP   0.0191 load start"
+   ],
+   [
+    0.2638432909999988,
+    "STAMP   0.2374 load done"
+   ],
+   [
+    0.3069007079999988,
+    "STAMP   0.2805 tok done"
+   ],
+   [
+    0.30704229100000013,
+    "mlx-rt-serve: model on http://127.0.0.1:60299 (memory budget 222.7 GiB, prefix cache 7.0 GiB, MLX's cache 7.0 GiB until fitted to the steps)"
+   ],
+   [
+    0.4349931250000001,
+    "mlx-rt-serve: stopped by a signal"
+   ]
+  ],
+  "label": "p3db0f95",
+  "round": 3
+ },
+ {
+  "models_s": 0.322291667,
+  "first_token_s": 0.3713752079999999,
+  "lines": [
+   [
+    0.025865374999998636,
+    "STAMP   0.0000 main"
+   ],
+   [
+    0.045828666999998546,
+    "STAMP   0.0201 tok start"
+   ],
+   [
+    0.04586074999999923,
+    "STAMP   0.0201 load start"
+   ],
+   [
+    0.262011832999999,
+    "STAMP   0.2362 load done"
+   ],
+   [
+    0.29388941699999904,
+    "STAMP   0.2681 tok done"
+   ],
+   [
+    0.29402158299999925,
+    "mlx-rt-serve: model on http://127.0.0.1:60315 (memory budget 222.7 GiB, prefix cache 7.0 GiB, MLX's cache 7.0 GiB until fitted to the steps)"
+   ],
+   [
+    0.4315043749999994,
+    "mlx-rt-serve: stopped by a signal"
+   ]
+  ],
+  "label": "p3db0f95",
+  "round": 4
+ },
+ {
+  "models_s": 0.45904087500000124,
+  "first_token_s": 0.5085771250000004,
+  "lines": [
+   [
+    0.016803042000001156,
+    "STAMP   0.0000 main"
+   ],
+   [
+    0.03734079200000018,
+    "STAMP   0.0206 tok start"
+   ],
+   [
+    0.037453457999999884,
+    "STAMP   0.0207 load start"
+   ],
+   [
+    0.2443817500000005,
+    "STAMP   0.2276 load done"
+   ],
+   [
+    0.440945708000001,
+    "STAMP   0.4242 tok done"
+   ],
+   [
+    0.4410742920000015,
+    "mlx-rt-serve: model on http://127.0.0.1:60333 (memory budget 222.7 GiB, prefix cache 7.0 GiB, MLX's cache 7.0 GiB until fitted to the steps)"
+   ],
+   [
+    0.5086934580000015,
+    "mlx-rt-serve: stopped by a signal"
+   ]
+  ],
+  "label": "ec7e55b",
+  "round": 4
+ }
+]
