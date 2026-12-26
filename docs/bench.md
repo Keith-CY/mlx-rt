@@ -6943,6 +6943,77 @@ with Qwen3.5) are identical to those of main, with the head proposing and with i
 six answers after the restart too; and the answers to the reads of the prefixes above are
 those of main, but for one of main's answers to the cold prompt (the slower run).
 
+## 8 clients at 0.3.3: where the rate went
+
+At 0.3.3 the Apple M3 Ultra 256 GB served 8 clients at 174.0 and 173.9 tok/s, where e69110b
+served 177.4 and 178.0 on 2026-12-09 ([What moved since 2026-12-09](#what-moved-since-2026-12-09)).
+This section measures it again with the builds in turns, takes it apart, and changes the one
+part that was a fault: the chunker counted the trims for the prefix cache's limit as the time of
+the prompt tokens.
+
+**How it was measured.** Apple M3 Ultra 256 GB, macOS 26.4.1, Low Power Mode off; Qwen3.5-9B-4bit
+at `8b2b98c`, every file checked against its SHA-256 on the Hub; `bench.py run --workloads 1,2,3
+--runs 5`, a new server for every run, so that workload 3 runs after workloads 1 and 2 as for
+the README's figures. Each executable built as 0.3.3's ([How 0.3.3 was measured](#how-033-was-measured):
+the `size` profile, `MACOSX_DEPLOYMENT_TARGET=26.2`, Xcode 26.5, Rust 1.97.1): 0.3.3
+(`7057619`); e69110b; e69110b with 0.3.3's MLX (0.33.0, `e3bfb83`, with 0.3.3's patches of MLX
+and mlx-c); and 0.3.3 with the change below. One run a hold of a lock of the machine, at least
+90 s between holds, the settings in turns. Load averages 1.6 to 3.7 at the starts and ends of the
+holds, but 9.0 at the start of the first (another user's build).
+
+**Taken apart.** Workload 3 at 8 clients: tok/s the median of five runs, each run's figure;
+time per output token the median of the 40 streams; the pool and the snapshots at the largest
+pool of the runs at 8 clients.
+
+| Build, setting | tok/s | time per output token, ms | peak, GiB | pool, blocks (held or cached) | snapshots, GiB |
+|---|---|---|---|---|---|
+| e69110b | 178.3, 178.1, 178.0 | 15.61 to 15.65 | 10.13 to 10.19 | 800 (800) | 3.14 |
+| e69110b, MLX 0.33.0 | 177.3, 177.3 | 15.65 | 10.26, 10.28 | 800 (800) | 3.14 |
+| 0.3.3, `--prefix-cache off` | 176.9, 176.9, 177.1, 177.0 | 15.73 to 15.77 | 9.66 to 9.74 | 800 (800) | 3.14 |
+| 0.3.3, `--prefix-cache 3.5` | 175.8, 175.7 | 15.89, 15.90 | 9.93, 9.98 | 1280 (1161) | 2.70 |
+| 0.3.3, `--snapshot-cache 3` | 175.9, 176.0 | 15.94, 15.95 | 12.85, 12.84 | 3888 (3888) | 2.99 |
+| 0.3.3 | 174.5, 174.1, 174.5, 174.5, 174.5, 174.1, 174.0 | 15.89 to 15.94 | 13.37 to 13.46 | 2480 (2226) | 5.15 |
+| 0.3.3 with the change | 176.0, 175.8 | 15.93, 15.95 | 13.43, 13.44 | 2480 (2226) | 5.15 |
+| 0.3.3, `--prefix-cache 0` | 162.3, 166.6 | 17.21, 16.63 | 6.61, 6.56 | 320 (320) | 0 |
+
+At 4 clients every setting read 136.7 to 137.3 tok/s, but `--prefix-cache 0` (128.0, 127.8).
+
+- **MLX 0.33.0**: 0.8 tok/s (0.5 %), the time per output token the same.
+- **The rest of the code between e69110b and 0.3.3**, with the pools not grown for cached
+  blocks (`--prefix-cache off`: no limit, so the cache keeps what the pools hold beyond the
+  running requests' blocks, as every setting did at e69110b): 0.4 tok/s more.
+- **The pools grown for cached blocks under the limit** (since 4869fbc; the default limit, a
+  32nd of the budget, is 6.96 GiB here): 2.5 tok/s more, in two parts.
+  - *The prompts in more steps.* The first and last of the harness's samples of `/v1/stats` in
+    each run at 8 clients: with `--prefix-cache off` every run read its 8,192 prompt tokens in 22
+    steps, 7.49 to 7.52 s of steps that read prompts; at the default the first two or three runs
+    in 22 or 23 steps and the others in 27, 7.63 to 7.68 s. The chunker sizes a step's prompt
+    tokens from the time the step before took, and that time held the trims before and after the
+    step (`make_snapshot_room`'s, `finish_step`'s), which let go of cached blocks and snapshots
+    for the limit: as long whatever the step's tokens, and longer once the cache is full. Counted
+    in, they made the pieces smaller as the cache filled.
+  - *Decoding steps 1.2 % longer*, 15.93 against 15.75 ms per output token: with the pools grown,
+    at every size measured (1,280 to 3,888 blocks), and with the snapshots held lower
+    (`--snapshot-cache 3`) as well. Not found. A profile of the server through workload 3
+    (`sample`, every millisecond, at the default and with `--prefix-cache off`): the batcher's
+    thread spent 95 % of the time in MLX's evaluation in both, mostly waiting for the GPU; its
+    time outside differed by 0.15 s in 105 s; the trims and the sums of the snapshots' bytes took
+    1.2 % of it at the default and 0.6 % with the limit off, while a decoding step sent ahead ran
+    on the GPU; MLX's allocations took the same time in both.
+- **The change**: the chunker leaves the trims out of the time it sizes the next step from
+  (`BatcherOptions::step`). Every run read its prompts in 22 steps again (7.46 to 7.55 s), 176.0
+  and 175.8 tok/s against 174.0 for 0.3.3 in the same holds; the time per output token and the
+  peak as before. Against mlx-lm's 177.3 and 178.2 of the 0.3.3 session, 0.99 ×, from 0.98 ×.
+- **`--prefix-cache 0`** is slower than the default, 162.3 and 166.6 tok/s, with 2.5 % more steps;
+  the pools start at 256 blocks and shrink back to them when the batcher is idle. Not taken apart.
+
+Files: [`bench/rate-033/`](bench/rate-033/): each run's `serve.json` under its name (`r` the
+first two rounds, e69110b, 0.3.3 and `--prefix-cache 0`; `s` MLX 0.33.0 under e69110b and
+`--prefix-cache off`; `t` `--prefix-cache 3.5` and `--snapshot-cache 3`; `u` the counters of the
+default and `--prefix-cache off`; `v` the change; `1209` e69110b, `1209m` e69110b with MLX 0.33.0,
+`033` 0.3.3), the counters' first and last samples of each run at 8 clients (`*.stats.jsonl`,
+from a copy of `bench.py` that wrote them), and `holds.txt`.
+
 ## Open questions
 
 - With Qwen4's experts in files, the first token after an idle time is 70 ms late on the M6 and
