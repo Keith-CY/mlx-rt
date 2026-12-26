@@ -1,0 +1,4 @@
+04:15:53 start w1-main { 7.10 6.86 5.42 }  lowpowermode 0
+04:19:09 end w1-main exit 0 { 2.85 4.83 4.84 }
+04:20:44 start w2-main { 2.15 4.08 4.54 }  lowpowermode 0
+04:23:59 end w2-main exit 0 { 2.38 3.27 4.10 }

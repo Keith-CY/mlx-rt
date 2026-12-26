@@ -1373,6 +1373,8 @@ impl Routes for Stats {
             counters["prompt_steps"] = json!(stats.prompt_steps);
             counters["prompt_tokens"] = json!(stats.prompt_tokens);
             counters["prompt_micros"] = json!(stats.prompt_micros);
+            // what the prefix cache keeps for later requests, as `--prefix-cache` counts it
+            counters["kept_bytes"] = json!(stats.kept_bytes);
             counters["reclaimed_blocks"] = json!(stats.reclaimed_blocks);
             counters["reclaimed_snapshots"] = json!(stats.reclaimed_snapshots);
             counters["reclaimed_bytes"] = json!(stats.reclaimed_bytes);

@@ -3417,7 +3417,12 @@ arguments, and writing files to memory and as `.npz`.
   5. Vision (Gemma 4): one image and a 64-token question; time to first token and decode speed.
   - Peak memory: the server process's largest physical footprint
     (`proc_pid_rusage`, `ri_phys_footprint`, for the process the launcher started) during
-    workload 3 at 8 clients.
+    workload 3 at 8 clients. For `examples/serve` also what its prefix cache keeps for later
+    requests then (cached blocks and snapshots, bounded by `--prefix-cache`, by default a 32nd of
+    the memory budget), read with the footprint, and the peak without it. Workload 3 runs after
+    workloads 1 and 2 in the same server, and its prompts share no prefix: what the cache keeps
+    there is what the setting allows, not what the run needs, so it is given beside the peak
+    rather than in it.
   - Size: what an engine author ships: the executable for `examples/serve`; the built product
     plus its resources for the Swift server; the Python environment with its dependencies for
     mlx-lm.
@@ -3436,7 +3441,7 @@ arguments, and writing files to memory and as `.npz`.
   | Throughput at 8 clients | at least 1.15 times, with time per output token at most 1.0 times |
   | Prefix reuse (4) | turn 4 at most 0.2 times its cold time, and no slower than the others |
   | Vision (5) | time to first token at most 1.0 times |
-  | Peak memory (3 at 8 clients) | at most 1.0 times, and the KV cache within 10 % of the bytes of the tokens it holds |
+  | Peak memory (3 at 8 clients) | at most 1.0 times without what the prefix cache keeps, which is given beside it; and the KV pool within 10 % of the bytes of the tokens it holds, those of the running requests and those kept |
   | Size | at most 0.5 times the Swift server's, at most 0.1 times mlx-lm's environment |
   | Start-up to first token | at most 0.5 times mlx-lm's, at most 1.0 times the Swift server's |
 

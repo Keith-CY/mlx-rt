@@ -25,7 +25,10 @@ and 95th percentiles over --runs runs):
 3. Throughput: 4 and 8 clients, distinct 1024-token prompts, 256 tokens out: total output tokens
    per second and the 95th percentile of time per output token. The server's peak physical
    footprint is taken at 8 clients: sampled every 50 ms, and the kernel's own maximum over each
-   run (`ri_interval_max_phys_footprint`), which a sample can miss.
+   run (`ri_interval_max_phys_footprint`), which a sample can miss. Of examples/serve, also what
+   its prefix cache keeps for later requests (`kept_bytes` of `/v1/stats`), read with the
+   footprint in each sample, and the peak without it: the memory thresholds are held to that,
+   with what is kept given beside it (docs/design.md).
 4. Prefix reuse: a 2048-token system text and a conversation of four turns (64 tokens of user
    text and 32 out each); the time to first token of turn 4, against the same prompt sent cold.
 5. Vision (a model with a vision tower; `--workloads 5`): one image of 640 by 480 pixels and a
@@ -469,11 +472,13 @@ def tier_counters(port):
 
 class Stats:
     """The server's own counters (`GET /v1/stats`, examples/serve only), sampled: the bytes of its
-    KV pools against the bytes the tokens it holds need, and MLX's peak of active memory since the
-    sampling started (`POST /v1/stats/reset-peak` at the start)."""
+    KV pools against the bytes the tokens it holds need, what its prefix cache keeps, and MLX's
+    peak of active memory since the sampling started (`POST /v1/stats/reset-peak` at the start).
+    With `pid`, the process's footprint is read with each sample too (`footprint_bytes`)."""
 
-    def __init__(self, port):
+    def __init__(self, port, pid=None):
         self.port = port
+        self.footprint = Footprint(pid) if pid else None
         self.samples = []
         self.running = False
 
@@ -483,7 +488,10 @@ class Stats:
                 status, body = get(self.port, "/v1/stats")
                 if status != 200:
                     return
-                self.samples.append(json.loads(body))
+                sample = json.loads(body)
+                if self.footprint:
+                    sample["footprint_bytes"] = self.footprint.read()
+                self.samples.append(sample)
             except (OSError, ValueError):
                 return
             time.sleep(0.05)
@@ -521,6 +529,7 @@ class Stats:
             "bytes_per_token": per_token,
             "tokens": tokens,
             "pool_over_tokens": top["pool_bytes"] / (per_token * tokens) if tokens else None,
+            **self.kept(),
             # the largest of each, where the server reports them
             **{
                 f"max_{key}": max(s.get(key) or 0 for s in self.samples)
@@ -541,6 +550,20 @@ class Stats:
                 )
                 if any(key in s for s in self.samples)
             },
+        }
+
+    def kept(self):
+        """What the prefix cache keeps for later requests (`kept_bytes`: cached blocks and
+        snapshots) beside the footprint read with the same sample: the most kept, what was kept at
+        the largest footprint sampled, and the largest footprint less what was kept with it. None
+        of them where the server or the samples lack either."""
+        pairs = [(s["footprint_bytes"], s["kept_bytes"]) for s in self.samples if s.get("footprint_bytes") and "kept_bytes" in s]
+        if not pairs:
+            return {}
+        return {
+            "max_kept_bytes": max(kept for _, kept in pairs),
+            "kept_at_sampled_peak_bytes": max(pairs)[1],
+            "peak_without_kept_bytes": max(footprint - kept for footprint, kept in pairs),
         }
 
 
@@ -683,7 +706,7 @@ def workload_3(port, prompts, runs, notes, footprint):
         for _ in range(runs):
             batch = [prompts.make(1024, next(seed)) for _ in range(clients)]
             if clients == 8 and footprint:
-                with footprint, Stats(port) as stats:
+                with footprint, Stats(port, footprint.pid) as stats:
                     streams, wall = together(port, batch, 256)
                 peak = max(peak, footprint.peak)
                 kernel_peaks.append(footprint.kernel_peak)
@@ -1219,8 +1242,10 @@ def table(args):
         row(f"3. {c} clients, time per output token, ms (p95)", lambda r, c=c: fmt(w(r, "3")[f"clients_{c}"]["tpot_s"]["p95"], 1e3))
     row("3. peak footprint at 8 clients, GiB", lambda r: fmt(w(r, "3")["peak_footprint_bytes"], 1 / (1 << 30), 2))
     row("3. the kernel's peak footprint at 8 clients, GiB", lambda r: fmt(w(r, "3")["kernel_peak_footprint_bytes"], 1 / (1 << 30), 2))
+    row("3. peak footprint at 8 clients without what the prefix cache keeps, GiB", lambda r: fmt(w(r, "3")["kv"]["peak_without_kept_bytes"], 1 / (1 << 30), 2))
+    row("3. kept for later requests at most, GiB", lambda r: fmt(w(r, "3")["kv"]["max_kept_bytes"], 1 / (1 << 30), 2))
+    row("3. KV pool / blocks holding tokens (running or kept)", lambda r: fmt(w(r, "3")["kv"]["pool_over_blocks_in_use"], digits=2))
     row("3. KV pool / bytes of the run's tokens", lambda r: fmt(w(r, "3")["kv"]["pool_over_tokens"], digits=2))
-    row("3. KV pool / blocks holding tokens", lambda r: fmt(w(r, "3")["kv"]["pool_over_blocks_in_use"], digits=2))
     row("4. turn 4 TTFT, ms (median)", lambda r: fmt(w(r, "4")["turn4_ttft_s"]["median"], 1e3, 0))
     row("4. same prompt cold, ms (median)", lambda r: fmt(w(r, "4")["cold_ttft_s"]["median"], 1e3, 0))
     row("4. turn 4 / cold (median)", lambda r: fmt(w(r, "4")["ratio"]["median"], digits=2))
