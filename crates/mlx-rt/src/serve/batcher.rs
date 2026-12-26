@@ -1292,6 +1292,9 @@ pub struct BatchStats {
     /// Snapshots of the state kept with named blocks, and their bytes
     pub snapshots: usize,
     pub snapshot_bytes: usize,
+    /// Bytes kept for later requests as [`BatcherOptions::cache_limit`] counts them: the cached
+    /// blocks and the snapshots (those of running requests' blocks too)
+    pub kept_bytes: usize,
     /// When the batcher measures its steps ([`BatcherOptions::fit_mlx_cache`], or
     /// [`BatcherOptions::fit_steps`] or [`BatcherOptions::step_reserve`] with a budget), by MLX's
     /// peak, which it starts again at every
@@ -6825,8 +6828,9 @@ impl Engine {
         self.stats.cached = self.cached_blocks();
         self.stats.bytes = self.cache.bytes();
         self.stats.snapshots = self.snapshots.len() + self.kept_states.len();
-        self.stats.snapshot_bytes =
-            self.snapshots.values().map(|s| bytes_of(s)).sum::<usize>() + self.kept_state_bytes();
+        let snapshot_bytes: usize = self.snapshots.values().map(|s| bytes_of(s)).sum();
+        self.stats.snapshot_bytes = snapshot_bytes + self.kept_state_bytes();
+        self.stats.kept_bytes = self.cache.cached() * self.cache.bytes_per_block() + snapshot_bytes;
         self.stats.spilling_bytes = self.spilling_bytes();
         self.stats.idle_bytes = self.idle.as_ref().map_or(0, IdleState::bytes);
         *inbox.stats.lock().unwrap_or_else(PoisonError::into_inner) = self.stats.clone();

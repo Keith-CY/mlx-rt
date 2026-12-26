@@ -2542,10 +2542,13 @@ fn resumed_at(handle: &BatchHandle, tokens: &[u32], snapshots: Vec<u32>) -> usiz
     generation.cached().unwrap()
 }
 
-/// What is kept for later requests, in bytes: the cached blocks and the snapshots.
+/// What is kept for later requests, in bytes: the cached blocks and the snapshots, as the
+/// batcher's own count says too (no disk tier here, so none held back for it).
 fn kept(handle: &BatchHandle) -> usize {
     let stats = handle.stats();
-    stats.cached * BLOCK_BYTES + stats.snapshot_bytes
+    let kept = stats.cached * BLOCK_BYTES + stats.snapshot_bytes;
+    assert_eq!(stats.kept_bytes, kept, "{stats:?}");
+    kept
 }
 
 #[test]
