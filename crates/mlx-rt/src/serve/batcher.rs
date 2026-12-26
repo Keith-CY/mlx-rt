@@ -733,7 +733,12 @@ pub struct BatcherOptions {
     /// back when it ends ([`memory::clear_cache`]). So the buffers kept between the steps that
     /// read prompts are no more than a decoding step takes, however large a lone prompt step was.
     /// What the cache holds beyond that is buffers of shapes no longer run, such as the state of
-    /// a batch before a sequence finished. Off by default: the cache limit is the program's.
+    /// a batch before a sequence finished. A step that keeps snapshots of the state has the limit
+    /// higher by their bytes until the next step, so that the buffers of the snapshots it lets go
+    /// of for them (the one each replaces at the end of a block of generated tokens, those over a
+    /// limit) are the ones they take, not given back to the system and made again: with the
+    /// limit of a decoding step alone, that made each decoding step at 8 clients 1 % longer
+    /// (docs/bench.md). Off by default: the cache limit is the program's.
     pub fit_mlx_cache: bool,
     /// MLX's cache of free buffers bounded at this many bytes while a step reads prompts, to
     /// save memory: the limit ([`memory::set_cache_limit`]) is set to it before a step that reads
@@ -2888,6 +2893,25 @@ impl Engine {
             self.mlx_cache_limit = limit;
             self.stats.mlx_cache_limit = limit;
         }
+        Ok(())
+    }
+
+    /// With [`BatcherOptions::fit_mlx_cache`]: MLX's cache limit `bytes` higher until the next
+    /// step sets it, so that buffers let go of meanwhile stay in the cache, up to that many bytes
+    /// beyond what the limit keeps, for arrays of the same sizes that the step makes next. A
+    /// decoding step keeps about as much in the cache as the limit of its kind: without this, the
+    /// snapshot a sequence lets go of at a block's end went back to the system, and the one it
+    /// kept there was made of new buffers. The next step's limit does not give back what the
+    /// cache holds; its arrays take it.
+    fn hold_in_mlx_cache(&mut self, bytes: usize) -> Result<()> {
+        // nor over a bound the program set for steps that read prompts
+        let bounded =
+            self.prompt_mlx_cache.is_some() && matches!(self.step_kind, Some(StepKind::Prompt | StepKind::Lone));
+        if !self.fit_mlx_cache || bytes == 0 || self.mlx_cache_limit == 0 || bounded {
+            return Ok(());
+        }
+        self.mlx_cache_limit += bytes;
+        memory::set_cache_limit(self.mlx_cache_limit)?;
         Ok(())
     }
 
@@ -6293,6 +6317,9 @@ impl Engine {
             return Ok(());
         }
         let count = making.len().min(self.most_snapshots());
+        // what goes for them is the same arrays as they are: MLX's cache keeps its buffers for
+        // them, rather than giving them back and making new ones
+        self.hold_in_mlx_cache(count * self.cache.bytes_per_slot())?;
         // the snapshots on the way through these prompts are stood in for by the ones to come
         let size = self.block_size as usize;
         for &(index, at) in &making[..count] {
