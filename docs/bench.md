@@ -1927,7 +1927,7 @@ releases ([The other servers at their latest releases](#the-other-servers-at-the
 | Single-stream prefill | ≥ 0.98 × | **[2026-12-09](#the-other-servers-at-their-latest-releases)**: 1179 and 1179 against mlx-lm's 1178 and 1178, 1.00 × (the Swift server 1156 and 1157). Before: 1036 against 1178 (mlx-lm): 0.88 ×; with the [longer pieces](#prefill-with-the-first-piece-rule-on-the-second-machine) in a later session 1179 and 1181 against 1176 and 1176 (mlx-lm): 1.00 × in both rounds (the Swift server, 1149 above, was not run there) | 2026-12-09: met. Before: missed in the table's run; met with the longer pieces |
 | Time to first token under concurrency, p95 | ≤ 0.5 × and under 1 s | **[2026-12-09](#the-other-servers-at-their-latest-releases)**: 683 and 605 ms against 19017 (swift) and 19763 ms (mlx-lm), the better of the two in each round, 0.036 × and 0.031 ×. Before: 791 ms against 19844 ms (mlx-lm): 0.04 ×. Main in the [later session](#second-machine-measured-again): 595 ms (532 at the median); mlx-lm was not run on workload 2 there | 2026-12-09: met. Before: met |
 | Throughput at 4 clients | ≥ 1.0 × | **[2026-12-09](#the-other-servers-at-their-latest-releases)**: 136.3 and 136.2 against mlx-lm's 132.9 and 133.0, 1.03 × and 1.02 ×. Before: 129.5 against 131.7 (mlx-lm): 0.98 ×. In the [later session](#second-machine-measured-again), two rounds beside mlx-lm's 133.3 and 133.2: main before the first-piece rule 131.0 and 131.0, 0.98 ×; with the [rule](#prefill-with-the-first-piece-rule-on-the-second-machine), merged since, 138.0 and 138.0, 1.04 × | 2026-12-09: met. Before: missed in the table's run and on main before the rule; met with the rule |
-| Throughput at 8 clients | ≥ 1.15 ×, time per output token ≤ 1.0 × | **[2026-12-09](#the-other-servers-at-their-latest-releases)**: 177.4 and 178.0 tok/s against mlx-lm's 177.7 and 177.6, 1.00 ×; time per output token at the 95th percentile 16.0 and 15.8 ms against 20.7 and 18.9, 0.77 × and 0.84 ×. Before: 164.9 against 176.5: 0.93 ×; 40.2 ms against 19.2 ms: 2.09 ×. In the [later session](#second-machine-measured-again), two rounds beside mlx-lm's 177.8 and 177.6 tok/s and 18.8 ms: main before the first-piece rule 168.6 and 168.6 tok/s, 0.95 ×, and 15.7 ms at the 95th percentile, 0.83 ×; with the [rule](#prefill-with-the-first-piece-rule-on-the-second-machine), merged since, 178.0 and 177.9 tok/s, 1.00 ×, and 15.7 ms | 2026-12-09: time per output token met, tokens per second missed. Before: missed in the table's run; in the later session time per output token met, tokens per second missed |
+| Throughput at 8 clients | ≥ 1.15 ×, time per output token ≤ 1.0 × | **[2026-12-27](#decoding-steps-at-8-clients-mlxs-cache-and-the-snapshots)**, main at 618029b with the snapshots' buffers kept in MLX's cache: 176.6 and 176.5 tok/s (main 176.0 and 175.8), 0.99 × mlx-lm's 177.3 and 178.2 of the 0.3.3 session. **[2026-12-09](#the-other-servers-at-their-latest-releases)**: 177.4 and 178.0 tok/s against mlx-lm's 177.7 and 177.6, 1.00 ×; time per output token at the 95th percentile 16.0 and 15.8 ms against 20.7 and 18.9, 0.77 × and 0.84 ×. Before: 164.9 against 176.5: 0.93 ×; 40.2 ms against 19.2 ms: 2.09 ×. In the [later session](#second-machine-measured-again), two rounds beside mlx-lm's 177.8 and 177.6 tok/s and 18.8 ms: main before the first-piece rule 168.6 and 168.6 tok/s, 0.95 ×, and 15.7 ms at the 95th percentile, 0.83 ×; with the [rule](#prefill-with-the-first-piece-rule-on-the-second-machine), merged since, 178.0 and 177.9 tok/s, 1.00 ×, and 15.7 ms | 2026-12-09: time per output token met, tokens per second missed. Before: missed in the table's run; in the later session time per output token met, tokens per second missed |
 | Prefix reuse | turn 4 ≤ 0.2 × its cold time, and no slower than the others | **[2026-12-09](#the-other-servers-at-their-latest-releases)**: 0.066 × and 0.065 × its cold time; 137.3 and 134.6 ms against mlx-lm's 125.5 and 125.6, 1.09 × and 1.07 ×. Before: 0.07 ×; 167 ms against 126 ms (mlx-lm). Main in the [later session](#second-machine-measured-again): 0.070 ×; 158.5 and 157.1 ms against mlx-lm's 126.2 and 126.4 in one hold, 1.26 × and 1.24 ×; with the [first-piece rule's](#prefill-with-the-first-piece-rule-on-the-second-machine) yield points, merged since, 136.7 and 137.0 against 126.0 and 125.9 in that session, 1.09 × | 2026-12-09: half met, the ratio and not the absolute time. Before: the same |
 | Peak memory | ≤ 1.0 × without what the prefix cache keeps, given beside it; the KV pool within 10 % of the bytes of the tokens it holds, running and kept (until 2026-12-27: ≤ 1.0 × with it, and within 10 % of the run's tokens) | **[2026-12-27](#the-memory-thresholds-with-the-prefix-cache-apart)**, main at 696e2b7: 6.52 GiB without what the prefix cache keeps in both runs (6.96 GiB kept, the limit; 13.47 and 13.50 with it), 1.05 × the Swift server's 6.19 and 6.18 of the 0.3.3 session; the pool 2,480 blocks for 2,226 holding tokens, 1.11 ×. **[2026-12-10](#peak-memory-fourth-pass-what-the-steps-held-beside-the-eight-sequences)**, the fourth pass's changes (main not run in that hold): 9.46 to 9.65 GiB at the default prefix cache, a 32nd of the budget (7.0 GiB), 1.53 to 1.56 × the Swift server's 6.19 and 6.18 of 2026-12-09, the pool 2.5 × the run's tokens; 7.87 to 7.99 GiB with `--prefix-cache 2`, 1.27 to 1.29 ×, the pool 1.4 ×, the same rates. Before, **[2026-12-09](#the-other-servers-at-their-latest-releases)**: 10.17 and 10.14 GiB against the Swift server's 6.19 and 6.18, 1.64 ×; 0.79 × mlx-lm's 12.85. Pool: 2.50 × the bytes of the run's tokens (800 blocks, 320 held by the running requests) in servers that ran workloads 1 and 2 first. Before, against mlx-swift 0.33.0: 10.83 GiB against 14.04 (mlx-lm): 0.77 ×; against 6.21 (swift, one request at a time): 1.75 ×. Pool: 2.50 × the bytes of the run's tokens (800 blocks, 320 held by the running requests). Main in the [later session](#second-machine-measured-again), a server that ran workload 3 only: 7.72 and 7.72 GiB in two rounds, 0.60 × mlx-lm's 12.84 and 12.90 of that session; the Swift server was not run there. Pool: 1.00 × in those runs; in the server that had run workloads 1 and 2 first, 2.50 × again (800 blocks, 320 held) and a peak of 9.97 GiB | 2026-12-27: missed against swift (1.05 × without what is kept), and the KV clause missed (1.11 ×). 2026-12-10: missed against swift (1.53 to 1.56 ×; 1.27 to 1.29 × with `--prefix-cache 2`), and the KV clause missed (2.5 ×; 1.4 ×). 2026-12-09: missed against swift, and the KV clause missed in a server that ran other workloads first. Before: missed against swift in the table's run; the KV clause as now |
 | Vision (Gemma 4) | time to first token ≤ 1.0 × | **[2026-12-09](#the-other-servers-at-their-latest-releases)**: 497.4, 497.3, 496.5 and 497.6 ms in four rounds against the better of mlx-vlm 0.8.4 (506.6, 507.2, 506.3) and the Swift server on mlx-swift 0.33.1 (501.4 in the fourth), 0.98 × to 0.99 ×; against the Swift server on mlx-swift 0.33.0 in the same holds, 497.4 to 498.0 ms, 1.00 ×. Before: 523.9 ms against the Swift server's 498.3 (mlx-swift 0.33.0), 1.05 ×, with the tower's change alone ([Workload 5 on a second machine](#workload-5-on-a-second-machine)) | 2026-12-09: met against the latest releases; level with the Swift server on mlx-swift 0.33.0. Before: missed |
@@ -7058,6 +7058,86 @@ machine's lock (load averages 2.2 to 7.1 at their starts and ends):
   0.3.3 session was 400 blocks, all 400 holding tokens: 1.00 ×, met.
 
 Files: [`bench/kept-apart/`](bench/kept-apart/), each run's `serve.json` and `holds.txt`.
+
+## Decoding steps at 8 clients: MLX's cache and the snapshots
+
+After the chunker's change ([8 clients at 0.3.3: where the rate went](#8-clients-at-033-where-the-rate-went))
+the Apple M3 Ultra 256 GB served 8 clients at 175.8 to 176.0 tok/s, and its decoding steps were
+still 1.2 % longer than with `--prefix-cache off`. This section takes that apart: two parts of
+about 1 % each, which add up. One is MLX's cache, bounded by a decoding step's needs, giving back
+the buffers of the snapshots a step lets go of; this change keeps them for the snapshots the step
+takes. The other was not found.
+
+**How it was measured.** As in the section above (Qwen3.5-9B-4bit at `8b2b98c`, `bench.py run
+--workloads 1,2,3 --runs 5`, a new server for every run, one run a hold of a lock of the machine,
+at least 90 s between holds, the settings in turns; load averages 1.7 to 3.8 at the starts and
+ends of the holds, but 7.4 at the start of the first), main at 618029b built as 0.3.3's. To count
+the steps, a build of main that adds up the time of each kind of step (not in this change), the
+first and last samples of `/v1/stats` of each run at 8 clients.
+
+**Not the paged attention.** A microbenchmark of a decoding step's writes and paged attention
+over Qwen3.5-9B's 8 attention layers ([`decode-033/paged_spread.rs`](bench/decode-033/paged_spread.rs)),
+8 sequences at position 1,100 and on, the pools of 800 to 3,888 blocks, the sequences' blocks at
+the start of the pools or drawn from all of them: 1.42 to 1.62 ms a step, in no order of the
+pools' size (the 1,280 blocks the fastest), and the same with the blocks spread (4 sequences:
+0.98 to 1.18 ms). The machine was busy then (load average 7.7).
+
+**Taken apart.** Workload 3 at 8 clients, two runs of each in turns: tok/s and the time per output
+token as in the section above; the peak and the peak without what the prefix cache keeps as in
+[The memory thresholds with the prefix cache apart](#the-memory-thresholds-with-the-prefix-cache-apart).
+
+| Main (618029b), setting | tok/s | time per output token, ms | peak, GiB | without what is kept, GiB |
+|---|---|---|---|---|
+| The defaults | 176.0, 175.8 | 15.94, 15.93 | 13.47, 13.40 | 6.54, 6.53 |
+| `--mlx-cache off` | 176.6, 176.4 | 15.77, 15.77 | 13.46, 13.45 | 6.54, 6.57 |
+| `--prefix-cache off` | 176.9, 176.9 | 15.77, 15.78 | 9.73, 9.70 | 6.74, 6.64 |
+| both | 177.4, 177.5 | 15.62, 15.60 | 10.06, 10.02 | 6.66, 6.71 |
+| The defaults, with this change | 176.6, 176.5 | 15.77, 15.78 | 13.44, 13.41 | 6.52, 6.48 |
+
+The steps, from the build that counts them: in every run, 274 to 278 steps at 8 clients, 22 of
+them reading prompts in 7.47 to 7.55 s; the decoding steps sent ahead of their tokens, the mean
+of each run:
+
+| Setting | pools, blocks (holding tokens) | snapshots, GiB | a decoding step, ms |
+|---|---|---|---|
+| The defaults | 2480 (2226) | 5.15 | 15.81 to 15.95 |
+| `--mlx-cache off` | 2480 (2226) | 5.15 | 15.65 to 15.82 |
+| `--prefix-cache off` | 800 (800) | 3.14 | 15.69 to 15.73 |
+| both | 800 (800) | 3.14 | 15.50 to 15.58 |
+| `--prefix-cache 1 --mlx-cache off` | 480 (450) | 0.88 | 15.64 to 15.68 |
+| `--prefix-cache off --mlx-cache off`, pools of 2,480 blocks from the start | 2480 (2480) | 9.32 | 15.67 to 15.74 |
+
+- **MLX's cache, 1 %.** `--mlx-cache steps`, the default, bounds MLX's cache before each step at
+  what a step of its kind has taken (since 116da2d), for a decoding step about 0.05 GiB. A
+  snapshot of Qwen3.5-9B's state is 50 MiB, and a sequence that ends a block of generated tokens
+  lets go of the snapshot it kept at the block before and keeps one at this one: with the cache
+  at its limit, MLX gave the first one's buffers back to the system as they were let go of, and
+  made the second one's anew. Without the bound (`--mlx-cache off`) a decoding step is 0.15 ms
+  shorter, with or without the prefix cache's limit, and the peak is the same.
+- **The change**: a step that keeps snapshots raises the limit by their bytes until the next step
+  sets it (`BatcherOptions::fit_mlx_cache`), before it lets go of what goes for them: their
+  buffers stay in the cache for the new ones, which are of the same sizes. 176.6 and 176.5 tok/s,
+  15.77 and 15.78 ms, as `--mlx-cache off`; the peak as before. Workload 1 the same (prefill 1177
+  and 1177 tok/s against main's 1178 and 1176, decode 117.4 against 117.4 and 117.6); workload 2,
+  the short requests' first token 469 and 478 ms (median) against 511 and 512, the long prompts'
+  24.81 and 24.83 s against 24.66 and 24.86.
+- **The rest, 1 %, not found.** With MLX's cache unbounded, a decoding step takes 15.50 to 15.58 ms
+  with `--prefix-cache off`, the pools at 800 blocks all holding tokens, as at e69110b; 15.64 to
+  15.82 ms with the default limit (2,480 blocks), with a limit of 1 GiB (480 blocks, fewer than
+  that), and with no limit in pools made 2,480 blocks large at the start. Not the pools' size,
+  nor the limit, nor the snapshots kept (0.88 to 9.32 GiB in the slower ones, 3.14 in the
+  faster), nor the steps (as many, and the same prompt steps). The time is the GPU's: steps
+  sent ahead.
+
+Against mlx-lm's 177.3 and 178.2 tok/s of the 0.3.3 session, the change is 0.99 ×.
+
+Files: [`bench/decode-033/`](bench/decode-033/): each run's `serve.json` under its name (`a` and
+`b` main's rounds: `main` the defaults, `off` `--prefix-cache off`, `mlxoff` `--mlx-cache off`,
+`offmlx` both; `room` this change; `p` the build that counts the steps: `pmain`, `pmlxoff`,
+`poff`, `poffmlx` as above, `ppc1` `--prefix-cache 1 --mlx-cache off`, `pbig` the pools made
+large at the start), the counted steps' first and last samples of each run at 8 clients
+(`*.stats.jsonl`, `probe`: the microseconds and number of steps sent ahead, then after a prompt
+step, then waited for), `holds.txt`, and the microbenchmark.
 
 ## Open questions
 
