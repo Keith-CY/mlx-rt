@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/mlx-rt-sys", "crates/mlx-rt", "crates/mlx-rt-models", "crates/mlx-rt-chat", "crates/mlx-rt-server", "examples/qwen35", "examples/gemma4", "examples/qwen4", "examples/qwen3_asr", "examples/size", "examples/serve", "examples/grammar"]
 
 [workspace.package]
-version = "0.3.2"
+version = "0.3.3"
 edition = "2021"
 rust-version = "1.85"
 license = "MIT OR Apache-2.0"
