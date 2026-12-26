@@ -1,0 +1,23 @@
+0.3.3, seconds from the launch to each line it prints:
+  0.019 mlx-rt-serve: qwen3_5: weights of 5.54 GiB in files; 4.69 GiB in memory once loaded, 0.85 GiB unread
+  0.019   model: 4.69 GiB in 927 arrays, in memory
+  0.019   vision tower: 0.85 GiB in 333 arrays, unread
+  0.441 mlx-rt-serve: Qwen3.5-9B-4bit on http://127.0.0.1:59268 (memory budget 222.7 GiB, prefix cache 7.0 GiB, MLX's 
+---
+  0.017 mlx-rt-serve: qwen3_5: weights of 5.54 GiB in files; 4.69 GiB in memory once loaded, 0.85 GiB unread
+  0.017   model: 4.69 GiB in 927 arrays, in memory
+  0.017   vision tower: 0.85 GiB in 333 arrays, unread
+  0.434 mlx-rt-serve: Qwen3.5-9B-4bit on http://127.0.0.1:59270 (memory budget 222.7 GiB, prefix cache 7.0 GiB, MLX's 
+---
+  0.017 mlx-rt-serve: qwen3_5: weights of 5.54 GiB in files; 4.69 GiB in memory once loaded, 0.85 GiB unread
+  0.017   model: 4.69 GiB in 927 arrays, in memory
+  0.017   vision tower: 0.85 GiB in 333 arrays, unread
+  0.432 mlx-rt-serve: Qwen3.5-9B-4bit on http://127.0.0.1:59272 (memory budget 222.7 GiB, prefix cache 7.0 GiB, MLX's 
+---
+e69110b:
+  0.260 mlx-rt-serve: Qwen3 on http://127.0.0.1:59275 (memory budget 222.7 GiB, prefix cache 7.0 GiB, MLX's cache 7.0 
+---
+  0.262 mlx-rt-serve: Qwen3 on http://127.0.0.1:59276 (memory budget 222.7 GiB, prefix cache 7.0 GiB, MLX's cache 7.0 
+---
+  0.272 mlx-rt-serve: Qwen3 on http://127.0.0.1:59277 (memory budget 222.7 GiB, prefix cache 7.0 GiB, MLX's cache 7.0 
+---

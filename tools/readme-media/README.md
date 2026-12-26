@@ -54,7 +54,8 @@ What is recorded and what is drawn:
   short request, of three servers on each; they are drawn from the moment each request was sent.
 - **The faster clock** in `short-request.gif`: the first three seconds, the time in which
   MLX RT's answers arrive and the second around every first token are played in real time. The
-  waits between are played 8 times faster, with `×8` beside the clock; later tokens of the other
+  waits between are played 16 times faster, with `×16` beside the clock (`render.py` takes the
+  smallest of 8, 16 and 32 that keeps the animation under 15 s); later tokens of the other
   servers' answers that arrive during them are drawn at the clock's time.
 - **Tokens a second** in `qwen4.gif` is the pieces that have arrived divided by the seconds since
   the request was sent, the time to the first token included. A piece is a token with text; the
@@ -62,13 +63,16 @@ What is recorded and what is drawn:
 
 ## The recordings here
 
-MLX RT 4869fbc (the `size` profile, `MACOSX_DEPLOYMENT_TARGET=26.2`, Xcode 26.5, Rust 1.97.1, one
-executable run on both machines); mlx-lm 0.32.2 with mlx 0.32.5; `tools/bench/swift-server` on
-mlx-swift-lm 3.33.0, mlx-swift 0.33.1, swift-transformers 1.4.0 and swift-huggingface 1.0.2, with
-the other packages at the versions of `docs/bench/latest-releases/*/environment/swift-Package.resolved`,
-built on each machine with its Xcode. `mlx-community/Qwen3.5-9B-4bit`
-and `mlx-community/Qwen4-35B-A3B-oQ3e-mtp` (revision `ef6dc3d`), each server with the command
-above and its defaults.
+The short request and the quick start: MLX RT 0.3.3 (`7057619`; the `size` profile,
+`MACOSX_DEPLOYMENT_TARGET=26.2`, Xcode 26.5, Rust 1.97.1, one executable run on both machines);
+mlx-lm 0.32.2 with mlx 0.33.0; `tools/bench/swift-server` on mlx-swift-lm 3.33.0, mlx-swift 0.33.1,
+swift-transformers 1.4.0 and swift-huggingface 1.0.2, with the other packages at the versions of
+`docs/bench/release-0.3.3/*/environment/swift-Package.resolved`, built on each machine with its
+Xcode; `mlx-community/Qwen3.5-9B-4bit` (revision `8b2b98c`), each server with the command above
+and its defaults, recorded on 2026-12-26 in the session of
+[MLX RT 0.3.3 against the latest releases](../../docs/bench.md#mlx-rt-033-against-the-latest-releases).
+The Qwen4 answer: MLX RT 4869fbc, built the same way, and `mlx-community/Qwen4-35B-A3B-oQ3e-mtp`
+(revision `ef6dc3d`).
 
 | | Apple M6 32 GB | Apple M3 Ultra 256 GB |
 |---|---|---|
@@ -81,38 +85,42 @@ the percentiles over more requests. Time to first token, s:
 
 | | Run 1 | Run 2 | Run 3 | Drawn |
 |---|---|---|---|---|
-| M6, MLX RT: the first of the run | 0.426 | 0.624 | 0.584 | run 3 |
-| M6, mlx-lm: the first of the run | 26.390 | 26.905 | 26.657 | run 3 |
-| M6, mlx-swift-lm: the first of the run | 26.278 | 26.412 | 26.335 | run 3 |
-| M6, MLX RT: all ten of the run, lowest to highest | 0.147 to 0.576 | 0.127 to 0.624 | 0.155 to 0.585 | |
-| M6, mlx-lm: all ten of the run, lowest to highest | 0.617 to 27.428 | 0.553 to 27.346 | 0.618 to 27.637 | |
-| M6, mlx-swift-lm: all ten of the run, lowest to highest | 26.278 to 29.959 | 26.412 to 28.627 | 26.335 to 28.523 | |
-| M3 Ultra, MLX RT: the first of the run | 0.376 | 0.389 | 0.608 | run 2 |
-| M3 Ultra, mlx-lm: the first of the run | 20.869 | 18.000 | 18.129 | run 3 |
-| M3 Ultra, mlx-swift-lm: the first of the run | 21.756 | 21.560 | 21.657 | run 3 |
-| M3 Ultra, MLX RT: all ten of the run, lowest to highest | 0.116 to 0.634 | 0.109 to 0.554 | 0.119 to 0.608 | |
-| M3 Ultra, mlx-lm: all ten of the run, lowest to highest | 0.509 to 20.869 | 0.484 to 18.383 | 0.366 to 18.428 | |
-| M3 Ultra, mlx-swift-lm: all ten of the run, lowest to highest | 15.592 to 23.361 | 15.601 to 23.358 | 15.599 to 23.366 | |
+| M6, MLX RT: the first of the run | 0.447 | 0.638 | 0.598 | run 3 |
+| M6, mlx-lm: the first of the run | 25.884 | 26.969 | 26.906 | run 3 |
+| M6, mlx-swift-lm: the first of the run | 26.192 | 26.248 | 26.116 | run 1 |
+| M6, MLX RT: all ten of the run, lowest to highest | 0.134 to 0.556 | 0.117 to 0.650 | 0.122 to 0.598 | |
+| M6, mlx-lm: all ten of the run, lowest to highest | 0.618 to 27.389 | 0.555 to 27.518 | 0.639 to 27.684 | |
+| M6, mlx-swift-lm: all ten of the run, lowest to highest | 26.192 to 29.833 | 26.248 to 28.402 | 26.116 to 28.120 | |
+| M3 Ultra, MLX RT: the first of the run | 0.691 | 0.540 | 0.377 | run 2 |
+| M3 Ultra, mlx-lm: the first of the run | 21.267 | 18.309 | 18.313 | run 3 |
+| M3 Ultra, mlx-swift-lm: the first of the run | 21.609 | 21.576 | 21.623 | run 1 |
+| M3 Ultra, MLX RT: all ten of the run, lowest to highest | 0.377 to 0.754 | 0.118 to 0.540 | 0.252 to 0.651 | |
+| M3 Ultra, mlx-lm: all ten of the run, lowest to highest | 0.509 to 21.267 | 0.469 to 18.717 | 0.367 to 18.701 | |
+| M3 Ultra, mlx-swift-lm: all ten of the run, lowest to highest | 15.610 to 23.371 | 15.605 to 23.369 | 15.598 to 23.365 | |
 
 mlx-lm's server gives a short request its first token after 0.4 to 0.8 s when it arrives between
-two rounds of long prompts and after 18 s (M3 Ultra) or 26 to 28 s (M6) when it arrives during
+two rounds of long prompts and after 18 to 21 s (M3 Ultra) or 26 to 28 s (M6) when it arrives during
 one: every second request of a run on the M3 Ultra, the first and the sixth on the M6. The first
 of a run arrives during one. The Swift server runs one request at a time, so every short request
-waits for a long one to end.
+waits for a long one to end. On the M3 Ultra its three runs are three recordings of one run each
+(`record.py short --runs 1`), a new server for each, merged into one file, because the three
+together take longer than the ten minutes one run could have that shared machine for; their
+servers answered after 0.372, 0.389 and 0.379 s (`ready_s_of_each_run`).
 
 **The quick start**, a new start of the server for every run. Seconds from the launch until the
 server answers, and from the request to the first token:
 
 | | Run 1 | Run 2 | Run 3 | Run 4 | Run 5 | Drawn |
 |---|---|---|---|---|---|---|
-| M6, until it answers | 0.506 | 0.410 | 0.405 | 0.411 | 0.409 | |
-| M6, first token | 1.501 | 0.093 | 0.092 | 0.090 | 0.090 | run 3 |
-| M6, 64 tokens | 3.652 | 2.176 | 2.182 | 2.176 | 2.175 | |
-| M3 Ultra, until it answers | 0.429 | 0.472 | 0.451 | 0.444 | 0.473 | |
-| M3 Ultra, first token | 0.066 | 0.070 | 0.068 | 0.069 | 0.066 | run 3 |
-| M3 Ultra, 64 tokens | 0.602 | 0.606 | 0.603 | 0.605 | 0.600 | |
+| M6, until it answers | 0.399 | 0.395 | 0.399 | 0.404 | 0.398 | |
+| M6, first token | 0.199 | 0.075 | 0.075 | 0.073 | 0.079 | run 2 |
+| M6, 64 tokens | 2.291 | 2.162 | 2.166 | 2.162 | 2.177 | |
+| M3 Ultra, until it answers | 0.448 | 0.477 | 0.474 | 0.464 | 0.461 | |
+| M3 Ultra, first token | 0.622 | 0.071 | 0.067 | 0.067 | 0.069 | run 5 |
+| M3 Ultra, 64 tokens | 1.161 | 0.607 | 0.602 | 0.603 | 0.604 | |
 
-The M6's first start was the first after the model's files were written.
+On each machine the first of the five starts took longer to its first token; what it waited for
+was not looked into.
 
 **Qwen4, one stream**: one server, a warm-up request, then the same request five times (greedy,
 thinking off, at most 300 tokens).

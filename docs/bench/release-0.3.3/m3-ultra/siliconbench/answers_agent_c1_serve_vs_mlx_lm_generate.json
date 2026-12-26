@@ -1,0 +1,95 @@
+{
+ "a": "serve_agent_c1_outputs.jsonl",
+ "b": "mlx_lm_generate_agent_outputs.jsonl",
+ "without_tool_calls": false,
+ "requests_a": 100,
+ "requests_b": 52,
+ "in_both": 52,
+ "identical": 50,
+ "different": [
+  {
+   "name": "a079_vlong_bfcl_v3",
+   "first_different_character": 32,
+   "a": "ool_call>\n<function=TicketAPI.resolve_ticket>\n</function>\n</",
+   "b": "ool_call>\n<function=TicketAPI.get_ticket>\n</function>\n</tool",
+   "first_different_token": 7,
+   "tokens": [
+    16,
+    16
+   ],
+   "common": [
+    248058,
+    198,
+    27,
+    1628,
+    28,
+    32930,
+    6862
+   ],
+   "next_a": 14267,
+   "next_b": 652,
+   "scores": {
+    "a": 21.25,
+    "b": 21.125,
+    "gap": 0.125,
+    "best_two": [
+     [
+      14267,
+      21.25
+     ],
+     [
+      652,
+      21.125
+     ]
+    ],
+    "a_text": ".resolve",
+    "b_text": ".get"
+   }
+  },
+  {
+   "name": "a085_long_clawsbench",
+   "first_different_character": 62,
+   "a": "Here's what I found regarding files with \"Untitled\", \"Draft\"",
+   "b": "Here's what I found regarding the cleanup criteria (files wi",
+   "first_different_token": 13,
+   "tokens": [
+    256,
+    256
+   ],
+   "common": [
+    40,
+    2908,
+    28186,
+    678,
+    15675,
+    3425,
+    13,
+    5514,
+    579,
+    1092,
+    353,
+    1669,
+    8559
+   ],
+   "next_a": 3425,
+   "next_b": 279,
+   "scores": {
+    "a": 22.875,
+    "b": 22.875,
+    "gap": 0.0,
+    "best_two": [
+     [
+      279,
+      22.875
+     ],
+     [
+      3425,
+      22.875
+     ]
+    ],
+    "a_text": " files",
+    "b_text": " the"
+   }
+  }
+ ]
+}

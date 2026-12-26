@@ -1,0 +1,53 @@
+2026-12-26 12:55:38 xcodebuild rc=0
+2026-12-26 13:17:06 hold gate start: lowpowermode 0, load averages 2.28 2.54 3.00
+2026-12-26 13:17:22 hold gate end rc=0 after 16 s: lowpowermode 0, load averages 2.38 2.55 2.99
+2026-12-26 13:17:42 step gate rc=0
+2026-12-26 13:17:42 hold r1-serve start: lowpowermode 0, load averages 2.22 2.50 2.96
+2026-12-26 13:23:41 hold r1-serve end rc=0 after 359 s: lowpowermode 0, load averages 3.18 2.93 3.01
+2026-12-26 13:24:01 step r1-serve rc=0
+2026-12-26 13:24:01 hold r1-mlx-lm start: lowpowermode 0, load averages 2.85 2.87 2.98
+2026-12-26 13:32:10 hold r1-mlx-lm end rc=0 after 489 s: lowpowermode 0, load averages 2.75 2.93 2.99
+2026-12-26 13:32:30 step r1-mlx-lm rc=0
+2026-12-26 13:32:31 hold r1-swift start: lowpowermode 0, load averages 2.47 2.85 2.96
+2026-12-26 13:50:25 hold r1-swift end rc=0 after 1075 s: lowpowermode 0, load averages 2.73 2.90 3.00
+2026-12-26 13:50:45 step r1-swift rc=0
+2026-12-26 13:50:46 hold r2-swift start: lowpowermode 0, load averages 2.86 2.92 3.00
+2026-12-26 14:08:37 hold r2-swift end rc=0 after 1071 s: lowpowermode 0, load averages 3.31 3.20 3.11
+2026-12-26 14:08:57 step r2-swift rc=0
+2026-12-26 14:08:57 hold r2-mlx-lm start: lowpowermode 0, load averages 2.93 3.12 3.09
+2026-12-26 14:17:33 hold r2-mlx-lm end rc=0 after 516 s: lowpowermode 0, load averages 3.02 3.11 3.07
+2026-12-26 14:17:53 step r2-mlx-lm rc=0
+2026-12-26 14:17:53 hold r2-serve start: lowpowermode 0, load averages 2.80 3.06 3.05
+2026-12-26 14:23:50 hold r2-serve end rc=0 after 356 s: lowpowermode 0, load averages 3.89 3.36 3.17
+2026-12-26 14:24:10 step r2-serve rc=0
+2026-12-26 14:24:10 hold su3-serve start: lowpowermode 0, load averages 3.20 3.23 3.13
+2026-12-26 14:24:15 hold su3-serve end rc=0 after 5 s: lowpowermode 0, load averages 3.26 3.25 3.13
+2026-12-26 14:24:35 step su3-serve rc=0
+2026-12-26 14:24:35 hold su3-mlx-lm start: lowpowermode 0, load averages 2.69 3.12 3.09
+2026-12-26 14:24:42 hold su3-mlx-lm end rc=0 after 7 s: lowpowermode 0, load averages 2.63 3.10 3.08
+2026-12-26 14:25:02 step su3-mlx-lm rc=0
+2026-12-26 14:25:02 hold su3-swift start: lowpowermode 0, load averages 2.50 3.04 3.06
+2026-12-26 14:25:15 hold su3-swift end rc=0 after 13 s: lowpowermode 0, load averages 2.84 3.09 3.08
+2026-12-26 14:25:35 step su3-swift rc=0
+2026-12-26 14:25:35 hold su4-swift start: lowpowermode 0, load averages 2.95 3.10 3.08
+2026-12-26 14:25:47 hold su4-swift end rc=0 after 13 s: lowpowermode 0, load averages 2.87 3.08 3.07
+2026-12-26 14:26:07 step su4-swift rc=0
+2026-12-26 14:26:07 hold su4-mlx-lm start: lowpowermode 0, load averages 3.00 3.09 3.08
+2026-12-26 14:26:14 hold su4-mlx-lm end rc=0 after 7 s: lowpowermode 0, load averages 3.14 3.12 3.09
+2026-12-26 14:26:34 step su4-mlx-lm rc=0
+2026-12-26 14:26:34 hold su4-serve start: lowpowermode 0, load averages 2.95 3.08 3.07
+2026-12-26 14:26:39 hold su4-serve end rc=0 after 5 s: lowpowermode 0, load averages 2.88 3.06 3.07
+2026-12-26 14:26:59 step su4-serve rc=0
+2026-12-26 14:26:59 hold short-mlx-rt start: lowpowermode 0, load averages 2.48 2.96 3.03
+2026-12-26 14:30:12 hold short-mlx-rt end rc=0 after 193 s: lowpowermode 0, load averages 3.14 3.07 3.06
+2026-12-26 14:30:32 step short-mlx-rt rc=0
+2026-12-26 14:30:32 hold short-mlx-lm start: lowpowermode 0, load averages 2.67 2.97 3.03
+2026-12-26 14:39:41 hold short-mlx-lm end rc=0 after 548 s: lowpowermode 0, load averages 3.14 3.02 3.01
+2026-12-26 14:39:41 step short-mlx-lm rc=0
+2026-12-26 14:39:56 hold short-mlx-swift-lm start: lowpowermode 0, load averages 2.66 2.92 2.98
+2026-12-26 14:56:06 hold short-mlx-swift-lm end rc=0 after 971 s: lowpowermode 0, load averages 3.00 3.05 2.99
+2026-12-26 14:56:27 step short-mlx-swift-lm rc=0
+2026-12-26 14:56:27 hold quickstart start: lowpowermode 0, load averages 2.87 3.01 2.97
+2026-12-26 14:57:05 hold quickstart end rc=0 after 39 s: lowpowermode 0, load averages 3.06 3.05 2.99
+2026-12-26 14:57:25 step quickstart rc=0
+2026-12-26 14:57:25 plan done

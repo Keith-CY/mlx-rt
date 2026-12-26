@@ -11,6 +11,11 @@ the same, and the numbers. It is not a submission to the benchmark and not one o
 Everything here is the benchmark at commit `58cc538` and the prompt files it pins on the Hub
 (`windchimeran/SiliconBench` at `3e9fa20`).
 
+The prompts, the answers at concurrency 1 and the levels chat 1, agent 1 and agent 16 were
+measured again with MLX RT 0.3.3 and mlx-lm 0.32.2 on mlx 0.33.0, on 2026-12-26:
+[SiliconBench at 0.3.3](bench.md#siliconbench-at-033). The rest of this page is from the
+sessions of 2026-12-09 and 10.
+
 ## What the benchmark does
 
 Read from `scripts/benchmark.py`, `scripts/run_all_apple.sh`, `scripts/config.sh` and
