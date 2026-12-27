@@ -13,6 +13,7 @@ use crate::error::{Error, Result};
 use crate::eval::{async_eval, eval_all, synchronize};
 use crate::lora::AdapterRef;
 use crate::memory;
+use crate::metal::{self, CommandBufferLimits};
 use crate::ops::where_;
 use crate::prefill::{ChunkSize, Chunker};
 use crate::quant::Quantization;
@@ -751,6 +752,19 @@ pub struct BatcherOptions {
     /// `Some(0)` keeps nothing during those steps. `None` (the default): the limit of the other
     /// steps.
     pub prompt_mlx_cache: Option<usize>,
+    /// MLX's command buffers filled to this many MiB of inputs in a step that only decodes, and
+    /// to the program's limit in one that reads prompts ([`metal::set_command_buffer_limits`]).
+    /// MLX ends a buffer once its inputs pass a limit (50 MiB on a Max or an Ultra, 40 on the
+    /// other chips of a Mac), counting the arrays that live on, the weights and the pools of keys
+    /// and values, and each buffer's end costs the GPU time. With Qwen3.5-9B at 8 clients on an
+    /// M3 Ultra, the prefix cache's pools cut each decoding step into 8 more buffers than without
+    /// them, and the step took 1 % longer; with this, decoding steps are 1.6 % shorter, for MLX's
+    /// peak 0.09 GiB higher, as a buffer holds more of a step's arrays until it has run
+    /// (docs/bench.md). `Some(4096)` by default: a decoding step's buffers end at MLX's count of
+    /// operations. The steps that read prompts, whose arrays are larger, gain nothing measured
+    /// from it and keep the program's limit. `None`, or `MLX_MAX_MB_PER_BUFFER` in the
+    /// environment: the program's limit for every step.
+    pub decode_buffer_megabytes: Option<u32>,
     /// With a budget: a step that reads prompts reads no more tokens than the memory left under
     /// the budget's limit holds, at the bytes per token of the largest prompt step measured so
     /// far ([`BatchStats::prompt_token_bytes`]); at least 16. On by default; while the budget has
@@ -872,6 +886,7 @@ impl Default for BatcherOptions {
             snapshot_limit: None,
             fit_mlx_cache: false,
             prompt_mlx_cache: None,
+            decode_buffer_megabytes: Some(4096),
             fit_steps: true,
             step_reserve: None,
             speculation: None,
@@ -1951,6 +1966,10 @@ struct Engine {
     fit_mlx_cache: bool,
     /// [`BatcherOptions::prompt_mlx_cache`]
     prompt_mlx_cache: Option<usize>,
+    /// [`BatcherOptions::decode_buffer_megabytes`] and the program's limit, unless the
+    /// environment sets it; the limit set last
+    decode_buffer_megabytes: Option<(u32, u32)>,
+    buffer_megabytes: u32,
     fit_steps: bool,
     /// [`BatcherOptions::step_reserve`], with a budget
     step_reserve: Option<usize>,
@@ -2685,6 +2704,13 @@ impl Engine {
         let layers = model.layers();
         let has_state = layers.iter().any(|l| matches!(l, LayerCache::State { .. }));
         let slots = options.max_sequences as u32;
+        // a limit the environment sets is kept for every step
+        let decode_buffer_megabytes = match options.decode_buffer_megabytes {
+            Some(decode) if std::env::var_os("MLX_MAX_MB_PER_BUFFER").is_none() => {
+                Some((decode.max(1), metal::command_buffer_limits()?.megabytes))
+            }
+            _ => None,
+        };
         let key_quantization = options.key_quantization.or(options.kv_quantization);
         let cache = PagedCache::new(layers, options.block_size, options.blocks, slots)?
             .with_quantizations(key_quantization, options.kv_quantization)?;
@@ -2769,6 +2795,8 @@ impl Engine {
             budget: options.budget.clone(),
             fit_mlx_cache: options.fit_mlx_cache,
             prompt_mlx_cache: options.prompt_mlx_cache,
+            decode_buffer_megabytes,
+            buffer_megabytes: decode_buffer_megabytes.map_or(0, |(_, program)| program),
             fit_steps: options.fit_steps,
             step_reserve: options.step_reserve.filter(|_| options.budget.is_some()),
             reserved: 0,
@@ -2872,6 +2900,7 @@ impl Engine {
     /// as it had when it counted as one.
     fn fit_cache(&mut self, kind: StepKind) -> Result<()> {
         self.step_kind = Some(kind);
+        self.fit_buffers(kind)?;
         if !self.fit_mlx_cache {
             return Ok(());
         }
@@ -2896,6 +2925,22 @@ impl Engine {
             memory::set_cache_limit(limit)?;
             self.mlx_cache_limit = limit;
             self.stats.mlx_cache_limit = limit;
+        }
+        Ok(())
+    }
+
+    /// With [`BatcherOptions::decode_buffer_megabytes`], before a step of `kind`: MLX's command
+    /// buffers filled to the option's MiB of inputs for a step that only decodes, to the
+    /// program's for one that reads prompts.
+    fn fit_buffers(&mut self, kind: StepKind) -> Result<()> {
+        let Some((decode, program)) = self.decode_buffer_megabytes else { return Ok(()) };
+        let megabytes = match kind {
+            StepKind::Decode | StepKind::Checked => decode,
+            StepKind::Prompt | StepKind::Lone => program,
+        };
+        if megabytes != self.buffer_megabytes {
+            metal::set_command_buffer_limits(CommandBufferLimits { ops: 0, megabytes })?;
+            self.buffer_megabytes = megabytes;
         }
         Ok(())
     }
@@ -6873,9 +6918,15 @@ impl Engine {
 
 impl Drop for Engine {
     /// The disk tier's thread reads the arrays lent to it: they are let go of only once it has.
+    /// MLX's command buffers go back to the program's limit.
     fn drop(&mut self) {
         if let Some(disk) = self.disk.clone() {
             self.wait_for_spills(&disk);
+        }
+        if let Some((_, program)) = self.decode_buffer_megabytes {
+            if self.buffer_megabytes != program {
+                let _ = metal::set_command_buffer_limits(CommandBufferLimits { ops: 0, megabytes: program });
+            }
         }
     }
 }

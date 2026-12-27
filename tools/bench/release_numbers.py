@@ -7,7 +7,8 @@ from every machine's latest results.
     release_numbers.py run --model <dir> [--serve target/size/mlx-rt-serve] [--swift <swift-server>]
                            [--label <name>] [--commit <sha>] [--rounds 2] [--runs 5] [--gap 90]
                            [--hold '<a command prefix each server's run is run under>']
-                           [--settings default,prefix-cache-0,kv-bits-8,mlx-cache-off]
+                           [--settings default,prefix-cache-0,kv-bits-8,mlx-cache-off,
+                                       decode-buffer-mb-off]
                            [--others mlx-lm,swift] [--model-name mlx-community/Qwen3.5-9B-4bit]
                            [--out <work directory>] [--note <text>]
     release_numbers.py render             # docs/numbers.md and the README's table
@@ -80,6 +81,12 @@ SETTINGS = {
         "--mlx-cache off",
         "MLX keeps the buffers of finished computations up to its own limit, not to what a step "
         "needs: more memory held between steps",
+    ),
+    "decode-buffer-mb-off": (
+        "--decode-buffer-mb off",
+        "a decoding step's command buffers end at MLX's limit on their inputs' bytes, as the steps "
+        "that read prompts do: more buffers a step, which takes longer, and a little less memory "
+        "held within it",
     ),
 }
 

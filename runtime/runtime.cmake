@@ -8,7 +8,8 @@
 #                   offer (mlx/rt/export.h)
 #   src/fft.cpp     MLX's short-time Fourier transforms, which mlx-c does not offer (mlx/rt/fft.h)
 #   src/metal.cpp   MLX's shader library from bytes in memory rather than a file (mlx/rt/metal.h),
-#                   over patches/mlx/0001-metallib-from-memory.patch
+#                   over patches/mlx/0001-metallib-from-memory.patch; the limits of MLX's
+#                   command buffers
 #   src/coreml.mm   Objective-C++ against Core ML, with automatic reference counting: models,
 #                   predictions, inputs read in place and outputs written into memory of ours
 #                   (mlx/rt/coreml.h). Only with MLX_RT_COREML. It includes no MLX header.

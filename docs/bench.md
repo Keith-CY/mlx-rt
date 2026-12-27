@@ -7128,7 +7128,8 @@ of each run:
   and 1177 tok/s against main's 1178 and 1176, decode 117.4 against 117.4 and 117.6); workload 2,
   the short requests' first token 469 and 478 ms (median) against 511 and 512, the long prompts'
   24.81 and 24.83 s against 24.66 and 24.86.
-- **The rest, 1 %, not found.** With MLX's cache unbounded, a decoding step takes 15.50 to 15.58 ms
+- **The rest, 1 %, not found** then; found since: MLX's command buffers ([Decoding steps at 8
+  clients: MLX's command buffers](#decoding-steps-at-8-clients-mlxs-command-buffers)). With MLX's cache unbounded, a decoding step takes 15.50 to 15.58 ms
   with `--prefix-cache off`, the pools at 800 blocks all holding tokens, as at e69110b; 15.64 to
   15.82 ms with the default limit (2,480 blocks), with a limit of 1 GiB (480 blocks, fewer than
   that), and with no limit in pools made 2,480 blocks large at the start. Not the pools' size,
@@ -7213,6 +7214,86 @@ Files: [`bench/growth-033/`](bench/growth-033/), each run's `serve.json` under i
 the rounds on 618029b: `main`, `g8`, `g16`; `w1` to `w3` workload 1 alone: `main`, `g8`, `g8nc`
 without MLX's cache emptied; `h1` to `h3` the rounds on f2ac2ad: `f2` main, `f2g8` the eighth),
 and `holds.txt`.
+
+## Decoding steps at 8 clients: MLX's command buffers
+
+The rest of the 1 % that [the section
+above](#decoding-steps-at-8-clients-mlxs-cache-and-the-snapshots) did not find is in MLX's command
+buffers. MLX ends a command buffer and starts the next once it holds more than 50 operations, or
+inputs of more than 50 MiB (on a Max or an Ultra; 40 and 40 on the other chips of a Mac), each
+input counted once, at its whole size: the weights and the pools of keys and values count with the
+rest. With the prefix cache's pools a decoding step of Qwen3.5-9B at 8 clients was cut into 8 more
+buffers than with `--prefix-cache off`, and took 1 % longer; with MLX's limit on the inputs out of
+the way the two are within 0.3 % (15.48 and 15.51 ms against 15.47 in the quiet runs), and both
+faster. This change lifts it for the steps that only
+decode (`BatcherOptions::decode_buffer_megabytes`, 4096 MiB by default; `--decode-buffer-mb` in
+`examples/serve`, `off` for MLX's limit): 1.6 % shorter decoding steps at 8 clients, for MLX's peak
+0.09 GiB higher. The steps that read prompts keep MLX's limit. A program's `MLX_MAX_MB_PER_BUFFER`
+is kept for every step.
+
+**How it was measured.** The Apple M3 Ultra 256 GB, Qwen3.5-9B-4bit, `bench.py run --workloads
+1,2,3 --runs 5`, a new server for every run, one run a hold of a lock of the machine, at least 90 s
+between holds, the settings in turns. Main at 8b21c7f, and this change on it, built as 0.3.3's. The
+machine was shared that day: runs whose rate at 8 clients was below 175 tok/s (153 to 173; the
+others 176.0 to 177.7) are marked disturbed and left out, and from workload 1's figures runs whose
+decode rates differed by more than 5 % (load averages up to 12 at the starts and ends of their
+holds). For the trace, Xcode's `xctrace record --template "Metal System Trace" --attach <pid>
+--time-limit 40s` over the 8-client part of workload 3, and the GPU's interval of each command
+buffer from `xctrace export` (the `metal-gpu-intervals` table), read by
+[`buffers-033/gpu_iv.py`](bench/buffers-033/gpu_iv.py): the plain decoding steps found by their
+pattern of buffers, 553 and 571 of them.
+
+**Where the time went.** Main at its defaults against `--prefix-cache off --mlx-cache off`, 8
+clients:
+
+| | defaults | both off |
+|---|---|---|
+| The pools, blocks | 2,384 | 800 |
+| Command buffers in a decoding step | 43 | 35 |
+| A decoding step on the GPU, µs: mean (median) | 15,464 (15,600) | 15,319 (15,420) |
+| Its first 6 buffers, µs | 2,811 | 2,801 |
+| Each of the 7 groups of buffers after them, µs | 1,786 to 1,788 | 1,756 to 1,764 |
+| The GPU idle within a step, µs | 84 | 78 |
+
+The 145 µs are spread over the groups, 25 µs each, a group of 5 buffers where the other has 4. At 4
+clients the same 8 more buffers cost 3 µs a group (1,642 to 1,644 µs against 1,634 to 1,642). Which
+inputs end the extra buffers is not taken apart: at 800 blocks a layer's keys and values are 100
+MiB, over the limit too. What is certain is the limit: without it, a step is as fast with the
+prefix cache's pools as without them.
+
+**Measured.** Workload 3 at 8 clients, the median of five runs each; the peak and the peak without
+what is kept as in [The memory thresholds with the prefix cache
+apart](#the-memory-thresholds-with-the-prefix-cache-apart), MLX's peak from `/v1/stats`:
+
+| Build, setting | runs | time per output token, ms | tok/s | peak, GiB | without what is kept, GiB | MLX's peak, GiB |
+|---|---|---|---|---|---|---|
+| main, defaults; this change with `--decode-buffer-mb off` | 4 | 15.74 to 15.78 | 176.3 to 176.5 | 13.47 to 13.77 | 6.36 to 6.48 | 12.80 |
+| this change, defaults (4096) | 4 | 15.49 to 15.54 | 177.3 to 177.4 | 13.52 to 13.97 | 6.39 to 6.46 | 12.89 |
+| this change, `--decode-buffer-mb 1024` | 2 | 15.51, 15.52 | 177.3, 177.3 | 13.62, 13.96 | 6.46, 6.46 | 12.89, 12.90 |
+| this change, `--decode-buffer-mb 256` | 2 | 15.51, 15.52 | 177.4, 177.5 | 13.62, 13.62 | 6.48, 6.43 | 12.89 |
+| `MLX_MAX_MB_PER_BUFFER=100000`, every step | 3 | 15.48 to 15.70 | 176.0 to 176.6 | 13.62 to 13.97 | 6.43 to 6.47 | 12.89 to 12.92 |
+| `MLX_MAX_MB_PER_BUFFER=100000`, both caches off | 2 | 15.47, 15.47 | 177.7, 177.7 | 9.88, 9.98 | 6.45, 6.44 | 9.33 |
+
+- **Decoding steps** are 0.23 ms shorter, 1.6 %, from 256 MiB up alike, and as short as with the
+  limit lifted for every step: the steps that read prompts gain nothing measured from it. Main with
+  both caches off, without the limit, is 15.47 ms (15.60 to 15.62 with it, at 618029b, in the
+  section above): the limit costs that step too, less.
+- **MLX's peak** is 0.09 GiB higher in every run: a decoding step's arrays are kept until their
+  buffer has run, and a buffer holds more of them. The process's peak takes a few values, 13.47 to 13.77 GiB in main and 13.52 to
+  13.97 with the change; without what is kept for later requests, the same.
+- **Workload 1** the same: prefill 1169 to 1175 tok/s against 1173 to 1174, decode 115.1 to 117.5
+  against 117.4 to 117.6 (the two lowest in holds that ended or started at load averages of 7.5 and
+  12.3; 117.4 and 117.5 in the quiet ones). **Workload 2**: the short requests' first token at the
+  median 351 to 503 ms against 352 to 511 (each probe falls at about 250 or about 510 ms, as
+  before); the long prompts' 24.57 to 24.76 s against 24.60 to 24.88.
+
+Files: [`bench/buffers-033/`](bench/buffers-033/): each run's `serve.json` under its name (`e1`,
+`e2` main's build and the variable: `slow` the defaults, `slowmb` with `MLX_MAX_MB_PER_BUFFER`,
+`fast` both caches off, `fastmb` both off with the variable; `b1`, `c1` to `c3` this change: `new`
+its defaults, `off` `--decode-buffer-mb off`, `env` the variable; `d1`, `d2` this change at `256`,
+`1024`, `4096` and `off`; disturbed: `b1-new`, `b1-off`, `c2-off`, `c3-off`, `c2-new`, `e1-fast`,
+`e2-slowmb`, and `e1-fastmb` in workload 1), `holds.txt`, the trace's figures (`trace-summary.txt`)
+and the script that reads them.
 
 ## Open questions
 

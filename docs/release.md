@@ -128,14 +128,14 @@ the crates on crates.io are one commit.
      --swift <dd>/Build/Products/Release/swift-server
    ```
 
-   About an hour a machine: four settings of serve and the two other servers, two rounds of
-   workloads 1 to 4, each executable launched once beforehand, and a round run again, five
-   minutes later, where something else on the machine slowed it (its rates more than 3 % below
-   the other round's; `holds.txt` beside the results says which). Where three tries did not
-   agree, the page says so; running the same command again later tries again. It writes `docs/numbers/<version>/<machine>.json`,
-   every run's values beside it, `docs/numbers.md` and the README's table; merge them as an
-   ordinary pull request. `release_numbers.py compare <last version> <version>` lists what moved
-   since the last release.
+   About an hour and a half a machine: five settings of serve and the two other servers, two rounds
+   of workloads 1 to 4, each executable launched once beforehand, and a round run again, five
+   minutes later, where something else on the machine slowed it (its rates more than 3 % below the
+   other round's; `holds.txt` beside the results says which). Where three tries did not agree, the
+   page says so; running the same command again later tries again. It writes
+   `docs/numbers/<version>/<machine>.json`, every run's values beside it, `docs/numbers.md` and the
+   README's table; merge them as an ordinary pull request. `release_numbers.py compare <last
+   version> <version>` lists what moved since the last release.
 
 ## What the workflow tests, and when
 

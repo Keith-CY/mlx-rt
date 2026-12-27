@@ -7,7 +7,7 @@
 //! mlx-rt-serve --model <directory> [--host 127.0.0.1] [--port 8080] [--name <model id>]
 //!              [--api-key <key>] [--max-sequences 16] [--block-size 32]
 //!              [--memory-budget <GiB>] [--fit-weights off] [--prefix-cache <GiB>] [--mlx-cache steps]
-//!              [--prompt-mlx-cache off]
+//!              [--prompt-mlx-cache off] [--decode-buffer-mb 4096]
 //!              [--step-reserve off] [--exact-resume off] [--turn-points on|off]
 //!              [--point-spacing 0] [--image-cache 0.125]
 //!              [--snapshot-every 16] [--snapshot-cache <GiB>] [--step-ms 300]
@@ -65,6 +65,11 @@
 //! decoding steps run under the limit above as without it, and the
 //! answers are the same. `--prompt-mlx-cache 0.0625` took 0.7 GB off the peak of a 20,000-token
 //! prompt on Qwen4-35B-A3B and read it within 1 % as fast (docs/bench.md). Off by default.
+//! `--decode-buffer-mb` is how many MiB of inputs MLX puts in one command buffer in a step that
+//! only decodes ([`BatcherOptions::decode_buffer_megabytes`]): 4096 by default, past MLX's 40 or
+//! 50, which counts the weights and the pools of keys and values; at 8 clients on an M3 Ultra
+//! the decoding steps are 1.6 % shorter with it, and MLX's peak 0.09 GiB higher (docs/bench.md).
+//! `off` for MLX's limit, which `MLX_MAX_MB_PER_BUFFER` in the environment sets too.
 //! Before anything is loaded the server says what the weights will take, told from the
 //! checkpoint's configuration and the headers of its files ([`mlx_rt_models::estimate`]), and
 //! stops at a checkpoint its loader would not read. Weights estimated over the budget are said
@@ -376,6 +381,8 @@ struct Options {
     mlx_cache_steps: bool,
     /// Bytes of MLX's cache while a step reads prompts; `None` for the limit of the other steps
     prompt_mlx_cache: Option<usize>,
+    /// MiB of inputs in a command buffer of a decoding step; `None` for MLX's limit
+    decode_buffer_megabytes: Option<u32>,
     /// A model whose weights are estimated over the budget is not loaded
     fit_weights: bool,
     /// Prompt steps cut to what the budget has left
@@ -501,6 +508,7 @@ fn options() -> Result<Options, Failure> {
         mlx_cache: None,
         mlx_cache_steps: true,
         prompt_mlx_cache: None,
+        decode_buffer_megabytes: BatcherOptions::default().decode_buffer_megabytes,
         fit_weights: false,
         fit_steps: true,
         step_reserve: None,
@@ -598,6 +606,15 @@ fn options() -> Result<Options, Failure> {
                 parsed.prompt_mlx_cache = match value()?.as_str() {
                     "0" => Some(0),
                     given => gib(&flag, given)?,
+                }
+            }
+            "--decode-buffer-mb" => {
+                parsed.decode_buffer_megabytes = match value()?.as_str() {
+                    "off" => None,
+                    given => match given.parse::<u32>() {
+                        Ok(megabytes) if megabytes > 0 => Some(megabytes),
+                        _ => return Err("--decode-buffer-mb is a number of MiB over 0, or off".into()),
+                    },
                 }
             }
             "--fit-weights" => {
@@ -1181,6 +1198,7 @@ fn run() -> Result<(), Failure> {
             key_quantization: options.key_quantization,
             fit_mlx_cache: options.mlx_cache_steps,
             prompt_mlx_cache: options.prompt_mlx_cache,
+            decode_buffer_megabytes: options.decode_buffer_megabytes,
             fit_steps: options.fit_steps,
             step_reserve: options.step_reserve,
             exact_resume: options.exact_resume,
