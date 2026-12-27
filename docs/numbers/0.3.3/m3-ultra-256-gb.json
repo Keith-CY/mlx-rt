@@ -1,0 +1,180 @@
+{
+ "label": "0.3.3",
+ "commit": "7057619",
+ "after": null,
+ "version": "0.3.3",
+ "date": "2026-12-26",
+ "finished": "2026-12-27T13:33:37",
+ "machine": "Apple M3 Ultra 256 GB",
+ "machine_slug": "m3-ultra-256-gb",
+ "os": "macOS 26.4.1",
+ "model": "mlx-community/Qwen3.5-9B-4bit",
+ "workloads": "1,2,3,4",
+ "rounds": 2,
+ "raw": "docs/bench/release-0.3.3/m3-ultra",
+ "environment": {
+  "swift-server": "mlx-swift-lm 3.33.0, mlx-swift 0.33.1"
+ },
+ "notes": [],
+ "servers": {
+  "mlx-lm": {
+   "name": "mlx-lm",
+   "version": "mlx-lm 0.32.2, mlx 0.33.0",
+   "command": "{python} -m mlx_lm server --model {model} --port {port} --decode-concurrency 32 --prompt-concurrency 8",
+   "size_bytes": 515080579,
+   "rounds": [
+    {
+     "decode": 98.25532103189273,
+     "prefill": 1161.610502684052,
+     "short": 9605.686020571738,
+     "short-p95": 20159.921195625797,
+     "c4": 133.2991190272223,
+     "c4-tpot": 16.809519224060587,
+     "c8": 177.32043689389374,
+     "c8-tpot": 18.695957833243643,
+     "peak": 14.256214752793312,
+     "turn4": 125.46858307905495,
+     "cold": 2106.901166960597,
+     "start": 1.6106924579944462,
+     "workloads": [
+      "1",
+      "2",
+      "3",
+      "4"
+     ]
+    },
+    {
+     "decode": 98.39614446646443,
+     "prefill": 1165.1720239439749,
+     "short": 9597.929708659649,
+     "short-p95": 20119.66797944624,
+     "c4": 133.43131907298195,
+     "c4-tpot": 16.76988316202244,
+     "c8": 178.24832227832363,
+     "c8-tpot": 18.643797178907942,
+     "peak": 13.938572518527508,
+     "turn4": 125.45399996452034,
+     "cold": 2105.551708023995,
+     "start": 1.601825874997303,
+     "workloads": [
+      "1",
+      "2",
+      "3",
+      "4"
+     ]
+    }
+   ],
+   "notes": [
+    "workload 3: 221 tokens out where 256 were asked for"
+   ]
+  },
+  "serve": {
+   "name": "serve",
+   "version": "mlx-rt ",
+   "command": "bin/mlx-rt-serve --model {model} --port {port}",
+   "size_bytes": 14182224,
+   "rounds": [
+    {
+     "decode": 117.39135240207118,
+     "prefill": 1177.3443281895434,
+     "short": 533.9313545264304,
+     "short-p95": 616.4011829299852,
+     "c4": 136.80887553141247,
+     "c4-tpot": 14.780067402422064,
+     "c8": 174.016731043095,
+     "c8-tpot": 16.105204933304705,
+     "peak": 13.38003996014595,
+     "peak-less-kept": null,
+     "kept": null,
+     "kv-pool": 1.1141060197663972,
+     "turn4": 134.6515000332147,
+     "cold": 2080.293250037357,
+     "start": 0.4777308751363307,
+     "workloads": [
+      "1",
+      "2",
+      "3",
+      "4"
+     ]
+    },
+    {
+     "decode": 117.24226426438601,
+     "prefill": 1175.346167214501,
+     "short": 383.26918752864003,
+     "short-p95": 655.6709831464104,
+     "c4": 136.90443027887522,
+     "c4-tpot": 14.77783182343724,
+     "c8": 173.9408261111543,
+     "c8-tpot": 16.022685769278848,
+     "peak": 13.383900478482246,
+     "peak-less-kept": null,
+     "kept": null,
+     "kv-pool": 1.1141060197663972,
+     "turn4": 134.39041608944535,
+     "cold": 2082.178959157318,
+     "start": 0.5026350838597864,
+     "workloads": [
+      "1",
+      "2",
+      "3",
+      "4"
+     ]
+    }
+   ],
+   "notes": [
+    "workload 3: 221 tokens out where 256 were asked for"
+   ]
+  },
+  "swift": {
+   "name": "swift",
+   "version": "swift",
+   "command": "dd/Build/Products/Release/swift-server --model {model} --port {port}",
+   "size_bytes": 60222477,
+   "rounds": [
+    {
+     "decode": 113.47101779862514,
+     "prefill": 1159.5297368928723,
+     "short": 15684.778479509987,
+     "short-p95": 19002.311500231743,
+     "c4": 80.9255280362205,
+     "c4-tpot": 8.86482507351092,
+     "c8": 80.96302233829104,
+     "c8-tpot": 8.861539885356073,
+     "peak": 6.186634540557861,
+     "turn4": 2196.625916985795,
+     "cold": 2197.116208029911,
+     "start": 3.953568249940872,
+     "workloads": [
+      "1",
+      "2",
+      "3",
+      "4"
+     ]
+    },
+    {
+     "decode": 113.54897337931335,
+     "prefill": 1159.0141363000673,
+     "short": 15685.26224954985,
+     "short-p95": 19003.729747340552,
+     "c4": 80.95787342746162,
+     "c4-tpot": 8.861661150951084,
+     "c8": 81.0286047243527,
+     "c8-tpot": 8.852986587330188,
+     "peak": 6.1791271939873695,
+     "turn4": 2197.3688330035657,
+     "cold": 2196.939292130992,
+     "start": 0.4179470830131322,
+     "workloads": [
+      "1",
+      "2",
+      "3",
+      "4"
+     ]
+    }
+   ],
+   "notes": [
+    "workload 3: 220 tokens out where 256 were asked for"
+   ]
+  }
+ }
+}

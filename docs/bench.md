@@ -16,6 +16,11 @@ main with all of them, measured in one session at full power, is in
 The same server as one engine under a third-party benchmark, SiliconBench, beside mlx-lm's server
 (what it needed, the answers compared, the numbers): [bench-siliconbench.md](bench-siliconbench.md).
 
+Each release's figures, measured by one script (`tools/bench/release_numbers.py`) on each machine
+with the settings a user is most likely to change beside the defaults, and what moved since the
+release before: [numbers.md](numbers.md). This file stays the record of the sessions before it,
+of what is measured between releases, and of the method.
+
 ## Setup
 
 - Machine: Apple M6 32 GB (a base chip), macOS 27.0.1, Xcode 27.2. Other users' programs were

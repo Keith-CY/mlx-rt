@@ -117,6 +117,26 @@ the crates on crates.io are one commit.
    `cargo publish` builds each package before it uploads it; `mlx-rt-sys` builds MLX from the
    package (several minutes).
 
+7. **Measure the release** on each machine of [numbers.md](numbers.md), from the tagged commit,
+   with mlx-lm's environment and the Swift server built as in [bench.md](bench.md#setup), and
+   nothing else running that can be stopped:
+
+   ```sh
+   MACOSX_DEPLOYMENT_TARGET=26.2 cargo build --profile size -p serve
+   py/bin/python tools/bench/release_numbers.py run --model <Qwen3.5-9B-4bit directory> \
+     --model-name mlx-community/Qwen3.5-9B-4bit --serve target/size/mlx-rt-serve \
+     --swift <dd>/Build/Products/Release/swift-server
+   ```
+
+   About an hour a machine: four settings of serve and the two other servers, two rounds of
+   workloads 1 to 4, each executable launched once beforehand, and a round run again, five
+   minutes later, where something else on the machine slowed it (its rates more than 3 % below
+   the other round's; `holds.txt` beside the results says which). Where three tries did not
+   agree, the page says so; running the same command again later tries again. It writes `docs/numbers/<version>/<machine>.json`,
+   every run's values beside it, `docs/numbers.md` and the README's table; merge them as an
+   ordinary pull request. `release_numbers.py compare <last version> <version>` lists what moved
+   since the last release.
+
 ## What the workflow tests, and when
 
 `.github/workflows/release.yml`:
