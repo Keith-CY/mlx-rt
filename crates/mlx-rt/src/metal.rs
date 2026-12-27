@@ -11,8 +11,8 @@
 //! each is used (MLX's `MLX_METAL_JIT`, on in this build), so they need no file either.
 //!
 //! Also here: what the GPU is ([`device_info`]), the macOS the MLX in this program was built for
-//! ([`built_for`]), and recording the GPU's work for Xcode's Metal debugger ([`start_capture`],
-//! [`stop_capture`]).
+//! ([`built_for`]), how much MLX puts in one command buffer ([`command_buffer_limits`]), and
+//! recording the GPU's work for Xcode's Metal debugger ([`start_capture`], [`stop_capture`]).
 use std::ffi::{c_char, CStr};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
@@ -130,6 +130,45 @@ pub fn device_info() -> Result<DeviceInfo> {
         max_recommended_working_set_size: size(c"max_recommended_working_set_size")?,
         resource_limit: size(c"resource_limit")?,
     })
+}
+
+/// How much MLX puts in one command buffer before it commits it and starts the next: whichever
+/// of the two it passes first.
+///
+/// MLX's own values depend on the GPU's class: 50 operations and 50 MiB on a Max or an Ultra, 40
+/// and 40 on the others of a Mac. Each input of an operation is counted once in a buffer, at its
+/// whole size, the arrays that live on too (weights, a cache of keys and values): a layer that
+/// reads a pool of keys larger than the limit ends a buffer on its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CommandBufferLimits {
+    /// Operations
+    pub ops: u32,
+    /// MiB of inputs
+    pub megabytes: u32,
+}
+
+/// The limits MLX fills its command buffers to now: those of [`set_command_buffer_limits`],
+/// otherwise the environment's `MLX_MAX_OPS_PER_BUFFER` and `MLX_MAX_MB_PER_BUFFER`, otherwise
+/// MLX's for the GPU ([`CommandBufferLimits`]).
+pub fn command_buffer_limits() -> Result<CommandBufferLimits> {
+    install_handler();
+    let (mut ops, mut megabytes) = (0, 0);
+    check(unsafe { sys::mlx_rt_metal_command_buffer_limits(&mut ops, &mut megabytes) })?;
+    Ok(CommandBufferLimits { ops: ops.max(0) as u32, megabytes: megabytes.max(0) as u32 })
+}
+
+/// Sets the limits of MLX's command buffers for the whole process, over the environment, for the
+/// buffers it fills from then on, on every thread. A limit of 0 is left as it is; values above
+/// `i32::MAX` are taken as that.
+///
+/// Fewer, larger buffers spare the GPU the time it takes at each buffer's end; a buffer's inputs
+/// are kept until it has run, so larger ones can hold memory longer. The batcher raises the
+/// megabytes for its steps that only decode
+/// ([`BatcherOptions::decode_buffer_megabytes`](crate::serve::BatcherOptions::decode_buffer_megabytes)).
+pub fn set_command_buffer_limits(limits: CommandBufferLimits) -> Result<()> {
+    install_handler();
+    let clamp = |v: u32| v.min(i32::MAX as u32) as i32;
+    check(unsafe { sys::mlx_rt_metal_set_command_buffer_limits(clamp(limits.ops), clamp(limits.megabytes)) })
 }
 
 /// Starts recording the GPU's work into a trace document at `path`, for Xcode's Metal debugger:

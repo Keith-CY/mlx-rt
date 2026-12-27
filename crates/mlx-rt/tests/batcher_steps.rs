@@ -271,6 +271,62 @@ fn steps_with_proposed_tokens_are_measured_apart_and_kept_room_for() {
     assert_eq!(stats.mlx_cache_limit, stats.checked_step_bytes.div_ceil(16 << 20) * (16 << 20), "{stats:?}");
 }
 
+/// That model noting, at each step, whether it reads a prompt and how many MiB of inputs MLX puts
+/// in a command buffer then.
+struct Buffers(Arc<Mutex<Vec<(bool, u32)>>>);
+
+impl BatchModel for Buffers {
+    fn layers(&self) -> Vec<LayerCache> {
+        vec![attention()]
+    }
+
+    fn fingerprint(&self) -> [u8; 16] {
+        [14; 16]
+    }
+
+    fn forward(&self, _cx: &mut Cx<'_>, batch: &Batch, cache: &mut CacheView<'_>) -> Result<Array> {
+        let megabytes = mlx_rt::metal::command_buffer_limits()?.megabytes;
+        self.0.lock().unwrap().push((batch.has_prompt(), megabytes));
+        summing(batch, cache, None)
+    }
+}
+
+#[test]
+fn decoding_steps_fill_command_buffers_to_their_own_limit() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let program = mlx_rt::metal::command_buffer_limits().unwrap();
+    for decode in [Some(4096), None] {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let worker = Worker::spawn("batcher").unwrap();
+        let noted = seen.clone();
+        let model = worker.own(move || Ok(Buffers(noted))).unwrap();
+        let options = BatcherOptions {
+            block_size: 8,
+            blocks: 32,
+            step: ChunkSize::Fixed(4),
+            decode_buffer_megabytes: decode,
+            ..BatcherOptions::default()
+        };
+        let handle = Batcher::spawn(&worker, model, options).unwrap();
+        // a prompt of 10 tokens in three steps, and 6 tokens out
+        let got: Vec<u32> = handle.submit(Request::new((1..=10).collect(), 6)).unwrap().map(|t| t.unwrap()).collect();
+        assert_eq!(got.len(), 6);
+        drop(handle);
+        drop(worker);
+        let seen = seen.lock().unwrap().clone();
+        assert!(seen.iter().any(|&(prompt, _)| prompt) && seen.iter().any(|&(prompt, _)| !prompt), "{seen:?}");
+        for &(prompt, megabytes) in &seen {
+            let expected = match decode {
+                Some(decode) if !prompt => decode,
+                _ => program.megabytes,
+            };
+            assert_eq!(megabytes, expected, "{decode:?}: {seen:?}");
+        }
+        // and the program's limit when the batcher has ended
+        assert_eq!(mlx_rt::metal::command_buffer_limits().unwrap(), program);
+    }
+}
+
 #[test]
 fn a_snapshot_of_generated_tokens_is_not_held_beside_the_one_it_replaces() {
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());

@@ -5190,6 +5190,20 @@ unsafe extern "C" {
     #[doc = " Where MLX loaded its shader library from: \"data\" for the bytes given above, otherwise the path\n of the file. Empty until the library is loaded."]
     pub fn mlx_rt_metal_library_origin(res: *mut mlx_string) -> ::std::os::raw::c_int;
 }
+unsafe extern "C" {
+    #[doc = " How much MLX puts in one command buffer before it commits it and starts the next: `ops`\n operations, and inputs of `megabytes` MiB, each input counted once (whichever is passed\n first). The values in use: those set with mlx_rt_metal_set_command_buffer_limits, otherwise\n the environment's MLX_MAX_OPS_PER_BUFFER and MLX_MAX_MB_PER_BUFFER, otherwise MLX's for the\n GPU's class."]
+    pub fn mlx_rt_metal_command_buffer_limits(
+        ops: *mut ::std::os::raw::c_int,
+        megabytes: *mut ::std::os::raw::c_int,
+    ) -> ::std::os::raw::c_int;
+}
+unsafe extern "C" {
+    #[doc = " Sets the limits above for the whole process, over the environment, for the command buffers\n MLX fills from then on on every thread. A value of 0 or less leaves that limit as it is."]
+    pub fn mlx_rt_metal_set_command_buffer_limits(
+        ops: ::std::os::raw::c_int,
+        megabytes: ::std::os::raw::c_int,
+    ) -> ::std::os::raw::c_int;
+}
 #[repr(u32)]
 #[doc = " Which processors Core ML may use (MLComputeUnits)."]
 #[derive(Debug, Copy, Clone, Hash, PartialEq, Eq)]

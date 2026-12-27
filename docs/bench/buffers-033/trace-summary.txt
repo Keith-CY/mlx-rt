@@ -1,0 +1,40 @@
+8 clients, defaults (u-slow):
+uslow-gpu.xml: spacing {43: 553, 26: 141, 29: 24, 35: 15} period 43 steps 553
+  gpu per step mean 15463.7 med 15599.5 us; wall mean 15547.3 med 15644.5; idle in step mean 83.6
+  head [1320.0, 88.2, 7.4, 574.9, 563.6, 257.2] sum 2811.2
+  groups [1788.2, 1787.3, 1787.3, 1787.7, 1787.4, 1787.2, 1786.2] sum 12511.2
+  tail 141.3
+uslow-gpu.xml: spacing {43: 553, 26: 141, 29: 24, 35: 15} period 43 steps 553
+  gpu per step mean 15463.7 med 15599.5 us; wall mean 15547.3 med 15644.5; idle in step mean 83.6
+  per position in a group (us): [8.0, 133.4, 546.4, 581.7, 517.8] sum 1787.3
+8 clients, --prefix-cache off --mlx-cache off (u-fast):
+ufast-gpu.xml: spacing {35: 571, 78: 12, 74: 2, 9: 2} period 35 steps 571
+  gpu per step mean 15318.9 med 15419.9 us; wall mean 15396.9 med 15452.3; idle in step mean 78.0
+  head [1315.4, 87.1, 7.5, 573.8, 561.2, 255.9] sum 2800.9
+  groups [1756.2, 1762.9, 1764.0, 1764.2, 1763.8, 1763.7, 1761.8] sum 12336.5
+  tail 181.4
+ufast-gpu.xml: spacing {35: 571, 78: 12, 74: 2, 9: 2} period 35 steps 571
+  gpu per step mean 15318.9 med 15419.9 us; wall mean 15396.9 med 15452.3; idle in step mean 78.0
+  per position in a group (us): [180.3, 551.1, 570.0, 460.9] sum 1762.4
+4 clients, defaults (t-slow):
+slow-metal-gpu-intervals.xml: spacing {43: 392, 21: 59, 90: 11, 33: 7} period 43 steps 392
+  gpu per step mean 14283.3 med 14277.0 us; wall mean 14339.5 med 14318.8; idle in step mean 56.2
+  head [1316.9, 65.4, 7.2, 580.7, 526.9, 186.2] sum 2683.3
+  groups [1643.0, 1643.1, 1643.1, 1644.2, 1643.2, 1644.1, 1642.1] sum 11502.8
+  tail 97.2
+4 clients, both off (t-fast):
+fast-metal-gpu-intervals.xml: spacing {35: 324, 74: 9, 545: 1, 500: 1} period 35 steps 324
+  gpu per step mean 14257.3 med 14268.2 us; wall mean 14309.6 med 14305.3; idle in step mean 52.4
+  head [1273.5, 65.4, 7.9, 579.0, 527.4, 185.6] sum 2638.8
+  groups [1633.8, 1641.3, 1641.6, 1641.7, 1642.3, 1640.4, 1640.7] sum 11481.7
+  tail 136.8
+8-client phase, whole runs:
+defaults
+  run   7850.8 ms wall, GPU   7678.8, idle  172.0; 36 plain decode steps (period 26)  1582.1 ms,  43947 us each; the rest  6096.7 ms in 4542 submissions
+  run  11677.7 ms wall, GPU  11495.0, idle  182.6; 241 plain decode steps (period 43)  3760.6 ms,  15604 us each; the rest  7734.4 ms in 5261 submissions
+  run   4116.9 ms wall, GPU   3997.9, idle  119.0; 34 plain decode steps (period 26)  1493.2 ms,  43919 us each; the rest  2504.7 ms in 1361 submissions
+  run   7758.7 ms wall, GPU   7638.8, idle  119.9; 241 plain decode steps (period 43)  3763.2 ms,  15615 us each; the rest  3875.6 ms in 3614 submissions
+both off
+  run   7711.0 ms wall, GPU   7586.8, idle  124.2; 7 plain decode steps (period 35)   115.5 ms,  16503 us each; the rest  7471.3 ms in 1844 submissions
+  run  11596.3 ms wall, GPU  11419.4, idle  176.9; 241 plain decode steps (period 35)  3720.7 ms,  15439 us each; the rest  7698.7 ms in 2395 submissions
+  run  11603.0 ms wall, GPU  11440.9, idle  162.1; 241 plain decode steps (period 35)  3726.4 ms,  15462 us each; the rest  7714.5 ms in 2512 submissions
