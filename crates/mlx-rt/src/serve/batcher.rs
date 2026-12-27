@@ -488,7 +488,7 @@ pub struct BatcherOptions {
     /// Blocks made at the start; when they are all held the pools grow by a quarter (at least
     /// what the step needs), up to `max_blocks`, and shrink back when the batcher is idle.
     /// With a [`BatcherOptions::cache_limit`] they also grow when the only blocks left are
-    /// cached ones that the limit has room to keep.
+    /// cached ones that the limit has room to keep, by an eighth.
     pub blocks: u32,
     pub max_blocks: u32,
     /// For models with per-sequence state (hybrid models): a snapshot of the state is kept every
@@ -2034,6 +2034,10 @@ const PIECES_KEY: [u64; 2] = [0x6d6c_782d_7274_2d70, 0x6965_6365_732d_6f66];
 
 /// The fewest prompt tokens a step is cut to for the budget ([`BatcherOptions::fit_steps`]).
 const LEAST_STEP: usize = 16;
+
+/// The pools grow for cached blocks ([`BatcherOptions::cache_limit`]) by their blocks over this
+/// at the least, an eighth: the blocks that stay free under the limit are one such growth at most
+const CACHED_GROWTH: u32 = 8;
 
 /// What steps were measured to take ([`BatcherOptions::step_reserve`]), by the length of the
 /// longest sequence in them: for each power of two that length lies under, the measured steps of
@@ -4440,15 +4444,17 @@ impl Engine {
             return Ok(false);
         }
         let capacity = self.cache.capacity();
-        // by a quarter at the least, all of which the limit has room to keep: near the limit
+        // by an eighth at the least, all of which the limit has room to keep: near the limit
         // the least recently used cached blocks are taken, and the pools, which are copied
-        // when they grow, are not made larger a few blocks at a time
-        let quarter = (capacity / 4).max(missing);
+        // when they grow, are not made larger a few blocks at a time. Not by a quarter, as for
+        // held blocks: the snapshots kept after a growth count against the same limit, and the
+        // blocks they leave no room to cache stay free, as many as the last growth made at most
+        let step = (capacity / CACHED_GROWTH).max(missing);
         let room = limit.saturating_sub(self.kept_bytes()) / self.cache.bytes_per_block().max(1);
-        if capacity >= self.max_blocks || room < quarter as usize {
+        if capacity >= self.max_blocks || room < step as usize {
             return Ok(false);
         }
-        let grown = (capacity + quarter).div_ceil(16) * 16;
+        let grown = (capacity + step).div_ceil(16) * 16;
         let grown = grown.min(self.max_blocks);
         let more = (grown - capacity) as usize * self.cache.bytes_per_block();
         // nobody is asked to give memory back for it: the cached blocks, then
