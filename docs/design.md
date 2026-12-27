@@ -1572,7 +1572,8 @@ arguments, and writing files to memory and as `.npz`.
     the result, which MLX does in place when the pool has no other reference, as the example's
     cache does with `slice_update` today; a test checks that with the memory counters. The pool
     grows by reallocation at a step boundary (one copy of what is live, by a quarter, up to the
-    budget; it doubled until milestone 11's measurements) and shrinks by moving live blocks down and slicing, when the worker is idle;
+    budget; it doubled until milestone 11's measurements; for cached blocks under the prefix
+    cache's limit by an eighth, since the blocks the limit then has no room to cache stay free) and shrinks by moving live blocks down and slicing, when the worker is idle;
     preallocating all memory at start, as servers on discrete GPUs do, would take memory from the
     rest of the machine, which on a Mac is the user's.
   - **Per-sequence state.** Layers whose state is per sequence (gated delta and other recurrent

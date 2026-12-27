@@ -504,7 +504,9 @@ Since 2026-12-27 the peak memory line is held to the peak without what the prefi
 given beside it, and its KV clause to the tokens the pool holds, those of the running requests
 and those kept: [The memory thresholds with the prefix cache apart](#the-memory-thresholds-with-the-prefix-cache-apart).
 On the M3 Ultra that is 1.05 × the Swift server's peak and 1.11 × the tokens held, both still
-missed, from 2.16 × and 7.75 × the run's tokens.
+missed, from 2.16 × and 7.75 × the run's tokens; with the pools grown by an eighth for cached
+blocks ([below](#the-pools-grown-for-cached-blocks-by-an-eighth)) 1.02 to 1.04 × and 1.07 ×, the
+KV clause met.
 
 | Measure | Threshold | Measured | |
 |---|---|---|---|
@@ -1929,7 +1931,7 @@ releases ([The other servers at their latest releases](#the-other-servers-at-the
 | Throughput at 4 clients | ≥ 1.0 × | **[2026-12-09](#the-other-servers-at-their-latest-releases)**: 136.3 and 136.2 against mlx-lm's 132.9 and 133.0, 1.03 × and 1.02 ×. Before: 129.5 against 131.7 (mlx-lm): 0.98 ×. In the [later session](#second-machine-measured-again), two rounds beside mlx-lm's 133.3 and 133.2: main before the first-piece rule 131.0 and 131.0, 0.98 ×; with the [rule](#prefill-with-the-first-piece-rule-on-the-second-machine), merged since, 138.0 and 138.0, 1.04 × | 2026-12-09: met. Before: missed in the table's run and on main before the rule; met with the rule |
 | Throughput at 8 clients | ≥ 1.15 ×, time per output token ≤ 1.0 × | **[2026-12-27](#decoding-steps-at-8-clients-mlxs-cache-and-the-snapshots)**, main at 618029b with the snapshots' buffers kept in MLX's cache: 176.6 and 176.5 tok/s (main 176.0 and 175.8), 0.99 × mlx-lm's 177.3 and 178.2 of the 0.3.3 session. **[2026-12-09](#the-other-servers-at-their-latest-releases)**: 177.4 and 178.0 tok/s against mlx-lm's 177.7 and 177.6, 1.00 ×; time per output token at the 95th percentile 16.0 and 15.8 ms against 20.7 and 18.9, 0.77 × and 0.84 ×. Before: 164.9 against 176.5: 0.93 ×; 40.2 ms against 19.2 ms: 2.09 ×. In the [later session](#second-machine-measured-again), two rounds beside mlx-lm's 177.8 and 177.6 tok/s and 18.8 ms: main before the first-piece rule 168.6 and 168.6 tok/s, 0.95 ×, and 15.7 ms at the 95th percentile, 0.83 ×; with the [rule](#prefill-with-the-first-piece-rule-on-the-second-machine), merged since, 178.0 and 177.9 tok/s, 1.00 ×, and 15.7 ms | 2026-12-09: time per output token met, tokens per second missed. Before: missed in the table's run; in the later session time per output token met, tokens per second missed |
 | Prefix reuse | turn 4 ≤ 0.2 × its cold time, and no slower than the others | **[2026-12-09](#the-other-servers-at-their-latest-releases)**: 0.066 × and 0.065 × its cold time; 137.3 and 134.6 ms against mlx-lm's 125.5 and 125.6, 1.09 × and 1.07 ×. Before: 0.07 ×; 167 ms against 126 ms (mlx-lm). Main in the [later session](#second-machine-measured-again): 0.070 ×; 158.5 and 157.1 ms against mlx-lm's 126.2 and 126.4 in one hold, 1.26 × and 1.24 ×; with the [first-piece rule's](#prefill-with-the-first-piece-rule-on-the-second-machine) yield points, merged since, 136.7 and 137.0 against 126.0 and 125.9 in that session, 1.09 × | 2026-12-09: half met, the ratio and not the absolute time. Before: the same |
-| Peak memory | ≤ 1.0 × without what the prefix cache keeps, given beside it; the KV pool within 10 % of the bytes of the tokens it holds, running and kept (until 2026-12-27: ≤ 1.0 × with it, and within 10 % of the run's tokens) | **[2026-12-27](#the-memory-thresholds-with-the-prefix-cache-apart)**, main at 696e2b7: 6.52 GiB without what the prefix cache keeps in both runs (6.96 GiB kept, the limit; 13.47 and 13.50 with it), 1.05 × the Swift server's 6.19 and 6.18 of the 0.3.3 session; the pool 2,480 blocks for 2,226 holding tokens, 1.11 ×. **[2026-12-10](#peak-memory-fourth-pass-what-the-steps-held-beside-the-eight-sequences)**, the fourth pass's changes (main not run in that hold): 9.46 to 9.65 GiB at the default prefix cache, a 32nd of the budget (7.0 GiB), 1.53 to 1.56 × the Swift server's 6.19 and 6.18 of 2026-12-09, the pool 2.5 × the run's tokens; 7.87 to 7.99 GiB with `--prefix-cache 2`, 1.27 to 1.29 ×, the pool 1.4 ×, the same rates. Before, **[2026-12-09](#the-other-servers-at-their-latest-releases)**: 10.17 and 10.14 GiB against the Swift server's 6.19 and 6.18, 1.64 ×; 0.79 × mlx-lm's 12.85. Pool: 2.50 × the bytes of the run's tokens (800 blocks, 320 held by the running requests) in servers that ran workloads 1 and 2 first. Before, against mlx-swift 0.33.0: 10.83 GiB against 14.04 (mlx-lm): 0.77 ×; against 6.21 (swift, one request at a time): 1.75 ×. Pool: 2.50 × the bytes of the run's tokens (800 blocks, 320 held by the running requests). Main in the [later session](#second-machine-measured-again), a server that ran workload 3 only: 7.72 and 7.72 GiB in two rounds, 0.60 × mlx-lm's 12.84 and 12.90 of that session; the Swift server was not run there. Pool: 1.00 × in those runs; in the server that had run workloads 1 and 2 first, 2.50 × again (800 blocks, 320 held) and a peak of 9.97 GiB | 2026-12-27: missed against swift (1.05 × without what is kept), and the KV clause missed (1.11 ×). 2026-12-10: missed against swift (1.53 to 1.56 ×; 1.27 to 1.29 × with `--prefix-cache 2`), and the KV clause missed (2.5 ×; 1.4 ×). 2026-12-09: missed against swift, and the KV clause missed in a server that ran other workloads first. Before: missed against swift in the table's run; the KV clause as now |
+| Peak memory | ≤ 1.0 × without what the prefix cache keeps, given beside it; the KV pool within 10 % of the bytes of the tokens it holds, running and kept (until 2026-12-27: ≤ 1.0 × with it, and within 10 % of the run's tokens) | **[2026-12-27](#the-pools-grown-for-cached-blocks-by-an-eighth)**, main at f2ac2ad with the pools grown by an eighth for cached blocks: 6.33 to 6.43 GiB without what the prefix cache keeps in three runs (6.96 GiB kept; main 6.36 to 6.55 in the same holds), 1.02 to 1.04 × the Swift server's 6.19 and 6.18 of the 0.3.3 session; the pool 2,384 blocks for 2,226 holding tokens, 1.07 ×. Before it, [main at 696e2b7](#the-memory-thresholds-with-the-prefix-cache-apart): 6.52 GiB without what the prefix cache keeps in both runs (6.96 GiB kept, the limit; 13.47 and 13.50 with it), 1.05 × the Swift server's 6.19 and 6.18 of the 0.3.3 session; the pool 2,480 blocks for 2,226 holding tokens, 1.11 ×. **[2026-12-10](#peak-memory-fourth-pass-what-the-steps-held-beside-the-eight-sequences)**, the fourth pass's changes (main not run in that hold): 9.46 to 9.65 GiB at the default prefix cache, a 32nd of the budget (7.0 GiB), 1.53 to 1.56 × the Swift server's 6.19 and 6.18 of 2026-12-09, the pool 2.5 × the run's tokens; 7.87 to 7.99 GiB with `--prefix-cache 2`, 1.27 to 1.29 ×, the pool 1.4 ×, the same rates. Before, **[2026-12-09](#the-other-servers-at-their-latest-releases)**: 10.17 and 10.14 GiB against the Swift server's 6.19 and 6.18, 1.64 ×; 0.79 × mlx-lm's 12.85. Pool: 2.50 × the bytes of the run's tokens (800 blocks, 320 held by the running requests) in servers that ran workloads 1 and 2 first. Before, against mlx-swift 0.33.0: 10.83 GiB against 14.04 (mlx-lm): 0.77 ×; against 6.21 (swift, one request at a time): 1.75 ×. Pool: 2.50 × the bytes of the run's tokens (800 blocks, 320 held by the running requests). Main in the [later session](#second-machine-measured-again), a server that ran workload 3 only: 7.72 and 7.72 GiB in two rounds, 0.60 × mlx-lm's 12.84 and 12.90 of that session; the Swift server was not run there. Pool: 1.00 × in those runs; in the server that had run workloads 1 and 2 first, 2.50 × again (800 blocks, 320 held) and a peak of 9.97 GiB | 2026-12-27: missed against swift (1.02 to 1.04 × without what is kept), the KV clause met (1.07 ×; 1.11 × before the eighth). 2026-12-10: missed against swift (1.53 to 1.56 ×; 1.27 to 1.29 × with `--prefix-cache 2`), and the KV clause missed (2.5 ×; 1.4 ×). 2026-12-09: missed against swift, and the KV clause missed in a server that ran other workloads first. Before: missed against swift in the table's run; the KV clause as now |
 | Vision (Gemma 4) | time to first token ≤ 1.0 × | **[2026-12-09](#the-other-servers-at-their-latest-releases)**: 497.4, 497.3, 496.5 and 497.6 ms in four rounds against the better of mlx-vlm 0.8.4 (506.6, 507.2, 506.3) and the Swift server on mlx-swift 0.33.1 (501.4 in the fourth), 0.98 × to 0.99 ×; against the Swift server on mlx-swift 0.33.0 in the same holds, 497.4 to 498.0 ms, 1.00 ×. Before: 523.9 ms against the Swift server's 498.3 (mlx-swift 0.33.0), 1.05 ×, with the tower's change alone ([Workload 5 on a second machine](#workload-5-on-a-second-machine)) | 2026-12-09: met against the latest releases; level with the Swift server on mlx-swift 0.33.0. Before: missed |
 | Size | ≤ 0.5 × the Swift server's, ≤ 0.1 × mlx-lm's environment | **[2026-12-09](#the-other-servers-at-their-latest-releases)**: the same executable as on the first machine, 12.7 MB, against the Swift server on mlx-swift 0.33.1 built here with Xcode 26.5 (54,713,520 bytes and 5,494,637 of resource bundles: 60.2 MB) and mlx-lm's environment (498,427,760 bytes): 0.21 × and 0.026 × | 2026-12-09: met |
 | Start-up to first token | ≤ 0.5 × mlx-lm's, ≤ 1.0 × the Swift server's | **[2026-12-09](#the-other-servers-at-their-latest-releases)**: 0.32 and 0.34 s against mlx-lm's 1.76 and 1.55, 0.18 × and 0.22 ×; against the Swift server's 4.07 s (its first start after the build) and 0.38 s, 0.08 × and 0.88 × (its later starts on Qwen3.5 in the session 0.38 to 0.41 s). Before: 0.45 × and 0.20 ×. Main in the [later session](#second-machine-measured-again), one start a run in one hold: 0.77, 0.77, 0.77 and 0.79 s against mlx-lm's 1.59, 1.62, 1.60 and 1.58 s, 0.48 to 0.50 ×; the Swift server was not run there | 2026-12-09: met. Before: met in the table's run; in the later session at the threshold against mlx-lm |
@@ -7138,6 +7140,74 @@ Files: [`bench/decode-033/`](bench/decode-033/): each run's `serve.json` under i
 large at the start), the counted steps' first and last samples of each run at 8 clients
 (`*.stats.jsonl`, `probe`: the microseconds and number of steps sent ahead, then after a prompt
 step, then waited for), `holds.txt`, and the microbenchmark.
+
+## The pools grown for cached blocks by an eighth
+
+Under the prefix cache's limit the pools grow for cached blocks (since 4869fbc) by a quarter at
+the least, and only when the limit has room for all of it. The snapshots kept after a growth count
+against the same limit, so the blocks of the last growth that the limit then has no room to cache
+stay free: on the Apple M3 Ultra 256 GB, at 8 clients after workloads 1 and 2, 2,480 blocks for
+2,226 holding tokens, 1.11 ×, over the KV clause's 10 %
+([The memory thresholds with the prefix cache apart](#the-memory-thresholds-with-the-prefix-cache-apart)).
+The free blocks are one growth at most, so a smaller step leaves fewer; each growth copies the
+pools, so a smaller step copies more often. This change grows them for cached blocks by an eighth
+(`CACHED_GROWTH`); for held blocks they still grow by a quarter.
+
+**How it was measured.** As in [the section above](#decoding-steps-at-8-clients-mlxs-cache-and-the-snapshots)
+(Qwen3.5-9B-4bit at `8b2b98c`, `bench.py run --workloads 1,2,3 --runs 5`, a new server for every
+run, one run a hold of a lock of the machine, at least 90 s between holds, the builds in turns),
+each build as 0.3.3's. First on main at 618029b, by a quarter (main), an eighth and a sixteenth,
+two rounds; workload 1 alone three more rounds of main and the eighth, and of the eighth without
+MLX's cache emptied after a growth. Then on main at f2ac2ad (the snapshots' buffers kept in MLX's
+cache), main and the eighth, three rounds; in the first, main's 8 clients read 154 to 157 tok/s
+in all five runs and its 4 clients' fifth run 124 (the load average 6.8 at the hold's start:
+another user's work on the machine), so that round's main is left out of the comparisons below.
+Load averages 1.8 to 3.0 at the starts and ends of the other holds.
+
+**On 618029b.** Workload 3 at 8 clients as in the sections above; prefill the median of workload
+1's five 4,096-token prompts.
+
+| Growth for cached blocks | pool, blocks (holding tokens) | pool / holding | peak without what is kept, GiB | 8 clients, tok/s | 4 clients, tok/s | prefill, tok/s |
+|---|---|---|---|---|---|---|
+| a quarter (main) | 2480 (2226) | 1.114 | 6.54, 6.53 | 176.0, 175.8 | 136.9, 136.9 | 1178, 1177, 1177, 1176 |
+| an eighth | 2384 (2226) | 1.071 | 6.43, 6.45 | 175.6, 175.7 | 136.9, 136.8 | 1172, 1173, 1173, 1173, 1175 |
+| a sixteenth | 2256 (2226) | 1.013 | 6.31, 6.30 | 175.7, 175.7 | 135.5, 135.4 | 1169, 1170 |
+| an eighth, MLX's cache not emptied | | | | | | 1172, 1173, 1173 |
+
+The first round of main read workload 1 at 1,112 tok/s (decode 96.1) under another user's load
+(7.4 at the hold's start) and is left out of its prefill; its workload 3 was as in the second
+round.
+
+**On f2ac2ad**, the rounds in which both ran clean:
+
+| Build | pool / holding | peak without what is kept, GiB | peak, GiB | 8 clients, tok/s | time per output token, ms | 4 clients, tok/s | prefill, tok/s | decode, tok/s |
+|---|---|---|---|---|---|---|---|---|
+| main | 2480 / 2226, 1.114 | 6.55, 6.53 | 13.46, 13.50 | 176.5, 176.5 | 15.78, 15.78 | 137.1, 137.0 | 1178, 1176 | 117.4, 117.3 |
+| an eighth | 2384 / 2226, 1.071 | 6.33, 6.43, 6.38 | 13.39, 13.48, 13.37 | 176.4, 176.3, 176.3 | 15.76, 15.78, 15.78 | 137.1, 137.1, 137.1 | 1174, 1172, 1173 | 117.2, 117.2, 117.2 |
+
+- **The KV clause** is met: 2,384 blocks for 2,226 holding tokens, 1.07 ×, from 1.11 ×. A
+  sixteenth gives 1.01 × but reads 4 clients 1 % slower and prefill 0.6 % slower.
+- **Peak memory without what is kept**: 6.33 to 6.45 GiB in five runs, 0.1 GiB under main's,
+  1.02 to 1.04 × the Swift server's 6.19 and 6.18 of the 0.3.3 session: still missed. The peak
+  with it is the same (the cache is at its limit, 6.96 GiB, in every run).
+- **Prefill is 0.3 % slower**: 1172 to 1175 tok/s in eight runs against main's 1176 to 1178 in
+  six, across both sessions. While workload 1's prompts are read the pools grow for the blocks the
+  earlier prompts left cached, an eighth at a time, so more often, and each growth is a copy of
+  the pools. Not emptying MLX's cache after a growth gives the same 1172 to 1173: the copies are
+  the cost.
+- **8 clients** read 176.3 to 176.4 tok/s against main's 176.5, the time per output token the
+  same (15.76 to 15.78 ms against 15.78). 4 clients and decode as main.
+- **Workload 2**, the short requests' first token at the median: 352 to 510 ms against main's 293
+  to 512. Ten probes a run fall at about 250 or about 510 ms, by where they arrive among the long
+  prompts' steps, so the median moves between the two in both builds; at the 95th percentile
+  592 to 608 ms in four of five runs of the eighth (main 586 to 623), and 1,048 ms in one, whose
+  slowest probe waited 1.37 s. The long prompts' first token 24.59 to 24.93 s against 24.81 to
+  24.86.
+
+Files: [`bench/growth-033/`](bench/growth-033/), each run's `serve.json` under its name (`a`, `b`
+the rounds on 618029b: `main`, `g8`, `g16`; `w1` to `w3` workload 1 alone: `main`, `g8`, `g8nc`
+without MLX's cache emptied; `h1` to `h3` the rounds on f2ac2ad: `f2` main, `f2g8` the eighth),
+and `holds.txt`.
 
 ## Open questions
 

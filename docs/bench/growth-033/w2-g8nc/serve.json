@@ -1,0 +1,86 @@
+{
+ "server": "serve",
+ "command": "mlx-rt-serve --model {model} --port {port} ",
+ "version": "mlx-rt ",
+ "model": "qwen35-9b",
+ "machine": "Apple M3 Ultra 256 GB, macOS 26.4.1",
+ "runs": 5,
+ "workloads": {
+  "1": {
+   "decode_tok_s": {
+    "median": 117.59297555663537,
+    "p95": 117.646864181398,
+    "n": 5,
+    "values": [
+     117.47801194779996,
+     117.59297555663537,
+     117.62813700690417,
+     117.65154597502146,
+     117.5536125113175
+    ]
+   },
+   "prefill_tok_s": {
+    "median": 1172.801848760856,
+    "p95": 1176.1284148641894,
+    "n": 5,
+    "values": [
+     1174.0587897207988,
+     1168.9435583369257,
+     1172.801848760856,
+     1172.366441253908,
+     1176.645821150037
+    ]
+   },
+   "seconds": 31.75532383308746,
+   "disk": {
+    "io_before": {
+     "bytes_read": 65536,
+     "bytes_written": 0,
+     "logical_writes": 3285000
+    },
+    "io_after": {
+     "bytes_read": 65536,
+     "bytes_written": 0,
+     "logical_writes": 3285000
+    },
+    "tier_before": {
+     "cached_tokens": 0,
+     "disk_files": null,
+     "disk_bytes": null,
+     "disk_read_bytes": null,
+     "spilled_blocks": 0,
+     "spilled_snapshots": 0,
+     "unspilled": 0,
+     "restored_blocks": 0,
+     "spill_micros": 0,
+     "spill_micros_max": 0
+    },
+    "tier_after": {
+     "cached_tokens": 0,
+     "disk_files": null,
+     "disk_bytes": null,
+     "disk_read_bytes": null,
+     "spilled_blocks": 0,
+     "spilled_snapshots": 0,
+     "unspilled": 0,
+     "restored_blocks": 0,
+     "spill_micros": 0,
+     "spill_micros_max": 0
+    }
+   },
+   "speculation": {
+    "steps": 1334,
+    "verified": 0,
+    "proposed_tokens": 0,
+    "accepted_tokens": 0,
+    "accepted_share": null
+   }
+  }
+ },
+ "notes": [],
+ "startup": {
+  "models_s": 0.44021966704167426,
+  "first_token_s": 0.48998429207131267
+ },
+ "stopping_s": 0.088641291949898
+}
