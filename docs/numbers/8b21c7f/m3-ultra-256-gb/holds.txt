@@ -1,0 +1,58 @@
+2026-12-27 14:41:40 start 8b21c7f round 1 serve load { 2.43 2.92 4.10 } lowpowermode 0
+2026-12-27 14:45:25 end 8b21c7f round 1 serve exit 0 load { 2.74 2.81 3.77 } lowpowermode 0
+2026-12-27 14:46:55 start 8b21c7f round 1 serve-prefix-cache-0 load { 2.19 2.61 3.60 } lowpowermode 0
+2026-12-27 14:51:06 end 8b21c7f round 1 serve-prefix-cache-0 exit 0 load { 4.20 4.36 4.17 } lowpowermode 0
+2026-12-27 14:52:36 start 8b21c7f round 1 serve-kv-bits-8 load { 2.59 3.83 3.99 } lowpowermode 0
+2026-12-27 14:56:21 end 8b21c7f round 1 serve-kv-bits-8 exit 0 load { 2.22 3.01 3.59 } lowpowermode 0
+2026-12-27 14:57:52 start 8b21c7f round 1 serve-mlx-cache-off load { 2.84 2.97 3.51 } lowpowermode 0
+2026-12-27 15:01:36 end 8b21c7f round 1 serve-mlx-cache-off exit 0 load { 3.80 3.16 3.44 } lowpowermode 0
+2026-12-27 15:03:06 start 8b21c7f round 1 mlx-lm load { 3.55 3.25 3.44 } lowpowermode 0
+2026-12-27 15:08:29 end 8b21c7f round 1 mlx-lm exit 0 load { 3.12 3.01 3.25 } lowpowermode 0
+2026-12-27 15:09:59 start 8b21c7f round 1 swift load { 2.61 2.89 3.18 } lowpowermode 0
+2026-12-27 15:18:18 end 8b21c7f round 1 swift exit 0 load { 6.29 3.82 3.35 } lowpowermode 0
+2026-12-27 15:19:48 start 8b21c7f round 2 swift load { 4.64 3.95 3.45 } lowpowermode 0
+2026-12-27 15:28:54 end 8b21c7f round 2 swift exit 0 load { 3.01 3.18 3.26 } lowpowermode 0
+2026-12-27 15:30:24 start 8b21c7f round 2 mlx-lm load { 3.15 3.24 3.27 } lowpowermode 0
+2026-12-27 15:36:03 end 8b21c7f round 2 mlx-lm exit 0 load { 3.84 3.27 3.23 } lowpowermode 0
+2026-12-27 15:37:33 start 8b21c7f round 2 serve-mlx-cache-off load { 2.83 3.09 3.16 } lowpowermode 0
+2026-12-27 15:41:39 end 8b21c7f round 2 serve-mlx-cache-off exit 0 load { 6.30 4.40 3.69 } lowpowermode 0
+2026-12-27 15:43:09 start 8b21c7f round 2 serve-kv-bits-8 load { 5.18 4.69 3.89 } lowpowermode 0
+2026-12-27 15:47:03 end 8b21c7f round 2 serve-kv-bits-8 exit 0 load { 3.06 3.87 3.72 } lowpowermode 0
+2026-12-27 15:48:34 start 8b21c7f round 2 serve-prefix-cache-0 load { 2.38 3.44 3.57 } lowpowermode 0
+2026-12-27 15:53:23 end 8b21c7f round 2 serve-prefix-cache-0 exit 0 load { 3.54 3.51 3.56 } lowpowermode 0
+2026-12-27 15:54:54 start 8b21c7f round 2 serve load { 2.40 3.16 3.42 } lowpowermode 0
+2026-12-27 15:58:39 end 8b21c7f round 2 serve exit 0 load { 4.94 4.73 4.05 } lowpowermode 0
+2026-12-27 16:03:57 set aside 8b21c7f round 1 serve and swift: first launches, before the warm-up (0.94 s and 4.41 s to the first token)
+2026-12-27 16:31:47 start 8b21c7f warm-up serve load { 2.54 3.27 3.53 } lowpowermode 0
+2026-12-27 16:31:55 end 8b21c7f warm-up serve exit 0 load { 2.50 3.24 3.52 } lowpowermode 0
+2026-12-27 16:33:25 start 8b21c7f warm-up swift load { 2.56 3.04 3.41 } lowpowermode 0
+2026-12-27 16:33:33 end 8b21c7f warm-up swift exit 0 load { 2.39 2.99 3.39 } lowpowermode 0
+2026-12-27 16:35:03 start 8b21c7f round 1 serve load { 1.94 2.68 3.23 } lowpowermode 0
+2026-12-27 16:38:47 end 8b21c7f round 1 serve exit 0 load { 2.08 2.39 2.97 } lowpowermode 0
+2026-12-27 16:40:17 start 8b21c7f round 1 swift load { 2.33 2.37 2.91 } lowpowermode 0
+2026-12-27 16:48:21 end 8b21c7f round 1 swift exit 0 load { 2.40 2.48 2.71 } lowpowermode 0
+2026-12-27 16:48:21 set aside 8b21c7f round 2 serve-prefix-cache-0 as disturbed: one stream: decode 61.1 against 117.4 tok/s in round 1 load { 2.40 2.48 2.71 } lowpowermode 0
+2026-12-27 16:49:52 start 8b21c7f round 2 serve-prefix-cache-0 load { 2.06 2.35 2.63 } lowpowermode 0
+2026-12-27 16:54:03 end 8b21c7f round 2 serve-prefix-cache-0 exit 0 load { 2.18 2.37 2.57 } lowpowermode 0
+2026-12-27 16:54:03 set aside 8b21c7f round 2 serve-kv-bits-8 as disturbed: 8 clients: output 156.7 against 175.6 tok/s in round 1 load { 2.18 2.37 2.57 } lowpowermode 0
+2026-12-27 16:55:33 start 8b21c7f round 2 serve-kv-bits-8 load { 2.23 2.34 2.54 } lowpowermode 0
+2026-12-27 16:59:18 end 8b21c7f round 2 serve-kv-bits-8 exit 0 load { 2.15 2.20 2.42 } lowpowermode 0
+2026-12-27 16:59:18 set aside 8b21c7f round 2 serve-mlx-cache-off as disturbed: one stream: decode 102.3 against 117.4 tok/s in round 1 load { 2.15 2.20 2.42 } lowpowermode 0
+2026-12-27 17:00:48 start 8b21c7f round 2 serve-mlx-cache-off load { 1.58 2.03 2.33 } lowpowermode 0
+2026-12-27 17:04:32 end 8b21c7f round 2 serve-mlx-cache-off exit 0 load { 2.46 2.42 2.44 } lowpowermode 0
+2026-12-27 17:04:32 set aside 8b21c7f round 2 mlx-lm as disturbed: 4 clients: output 118.8 against 133.2 tok/s in round 1 load { 2.46 2.42 2.44 } lowpowermode 0
+2026-12-27 17:06:02 start 8b21c7f warm-up mlx-lm load { 7.15 4.37 3.20 } lowpowermode 0
+2026-12-27 17:06:13 end 8b21c7f warm-up mlx-lm exit 0 load { 8.89 4.83 3.38 } lowpowermode 0
+2026-12-27 17:07:43 start 8b21c7f round 2 mlx-lm load { 10.54 7.19 4.49 } lowpowermode 0
+2026-12-27 17:13:14 end 8b21c7f round 2 mlx-lm exit 0 load { 3.08 5.56 4.68 } lowpowermode 0
+2026-12-27 17:13:14 set aside 8b21c7f round 2 mlx-lm as disturbed: 8 clients: output 163.4 against 177.9 tok/s in round 1 load { 3.08 5.56 4.68 } lowpowermode 0
+2026-12-27 17:14:44 start 8b21c7f round 2 mlx-lm load { 3.03 4.89 4.51 } lowpowermode 0
+2026-12-27 17:20:46 end 8b21c7f round 2 mlx-lm exit 0 load { 4.34 4.11 4.21 } lowpowermode 0
+2026-12-27 17:20:46 set aside 8b21c7f round 2 swift as disturbed: 4 clients: output 70.9 against 81.0 tok/s in round 1 load { 4.34 4.11 4.21 } lowpowermode 0
+2026-12-27 17:22:16 start 8b21c7f round 2 swift load { 3.38 3.83 4.09 } lowpowermode 0
+2026-12-27 17:31:36 end 8b21c7f round 2 swift exit 0 load { 2.77 2.96 3.48 } lowpowermode 0
+2026-12-27 19:52:43 set aside 8b21c7f round 2 mlx-lm as disturbed: one stream: decode 77.3 against 96.4 tok/s in round 1 load { 10.52 7.69 7.36 } lowpowermode 0
+2026-12-27 19:52:43 start 8b21c7f warm-up mlx-lm load { 10.52 7.69 7.36 } lowpowermode 0
+2026-12-27 19:52:53 end 8b21c7f warm-up mlx-lm exit 0 load { 9.51 7.56 7.32 } lowpowermode 0
+2026-12-27 19:54:24 start 8b21c7f round 2 mlx-lm load { 4.06 6.25 6.84 } lowpowermode 0
+2026-12-27 19:59:46 end 8b21c7f round 2 mlx-lm exit 0 load { 2.30 5.00 6.21 } lowpowermode 0
