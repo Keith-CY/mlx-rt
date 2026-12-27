@@ -1,0 +1,431 @@
+{
+ "server": "serve-prefix-cache-0",
+ "command": "mlx-rt-serve --model {model} --port {port} --prefix-cache 0",
+ "version": "mlx-rt ",
+ "model": "Qwen3.5-9B-4bit",
+ "machine": "Apple M6 32 GB, macOS 27.0.1",
+ "runs": 5,
+ "workloads": {
+  "1": {
+   "decode_tok_s": {
+    "median": 30.070707880441823,
+    "p95": 30.347785540234167,
+    "n": 5,
+    "values": [
+     30.365452087776482,
+     30.277119350064904,
+     29.89165973297835,
+     30.070707880441823,
+     30.039778703434795
+    ]
+   },
+   "prefill_tok_s": {
+    "median": 1120.2657931282663,
+    "p95": 1141.5304789458385,
+    "n": 5,
+    "values": [
+     1145.2590633343523,
+     1120.2657931282663,
+     1119.981390166355,
+     1126.6161413917835,
+     1116.2915426618915
+    ]
+   },
+   "seconds": 63.999889832921326,
+   "disk": {
+    "io_before": {
+     "bytes_read": 147456,
+     "bytes_written": 0,
+     "logical_writes": 2338824
+    },
+    "io_after": {
+     "bytes_read": 147456,
+     "bytes_written": 0,
+     "logical_writes": 2338824
+    },
+    "tier_before": {
+     "cached_tokens": 0,
+     "disk_files": null,
+     "disk_bytes": null,
+     "disk_read_bytes": null,
+     "spilled_blocks": 0,
+     "spilled_snapshots": 0,
+     "unspilled": 0,
+     "restored_blocks": 0,
+     "spill_micros": 0,
+     "spill_micros_max": 0
+    },
+    "tier_after": {
+     "cached_tokens": 0,
+     "disk_files": null,
+     "disk_bytes": null,
+     "disk_read_bytes": null,
+     "spilled_blocks": 0,
+     "spilled_snapshots": 0,
+     "unspilled": 0,
+     "restored_blocks": 0,
+     "spill_micros": 0,
+     "spill_micros_max": 0
+    }
+   },
+   "speculation": {
+    "steps": 1334,
+    "verified": 0,
+    "proposed_tokens": 0,
+    "accepted_tokens": 0,
+    "accepted_share": null
+   }
+  },
+  "2": {
+   "ttft_s": {
+    "median": 0.48653681203722954,
+    "p95": 0.616353343334049,
+    "n": 10,
+    "values": [
+     0.4252929580397904,
+     0.25440091732889414,
+     0.5477806660346687,
+     0.5766082499176264,
+     0.5897817080840468,
+     0.6300092497840524,
+     0.14628233294934034,
+     0.5996627910062671,
+     0.2613534997217357,
+     0.26654399977996945
+    ]
+   },
+   "long_requests_done": 6,
+   "long_ttft_s": {
+    "median": 26.57911522896029,
+    "p95": 27.146547499927692,
+    "n": 6,
+    "values": [
+     26.110050999559462,
+     27.023364499676973,
+     27.187608500011265,
+     25.943651749752462,
+     26.423335833009332,
+     26.73489462491125
+    ]
+   },
+   "seconds": 60.22163241589442,
+   "disk": {
+    "io_before": {
+     "bytes_read": 147456,
+     "bytes_written": 0,
+     "logical_writes": 2338824
+    },
+    "io_after": {
+     "bytes_read": 147456,
+     "bytes_written": 0,
+     "logical_writes": 2338824
+    },
+    "tier_before": {
+     "cached_tokens": 0,
+     "disk_files": null,
+     "disk_bytes": null,
+     "disk_read_bytes": null,
+     "spilled_blocks": 0,
+     "spilled_snapshots": 0,
+     "unspilled": 0,
+     "restored_blocks": 0,
+     "spill_micros": 0,
+     "spill_micros_max": 0
+    },
+    "tier_after": {
+     "cached_tokens": 0,
+     "disk_files": null,
+     "disk_bytes": null,
+     "disk_read_bytes": null,
+     "spilled_blocks": 0,
+     "spilled_snapshots": 0,
+     "unspilled": 0,
+     "restored_blocks": 0,
+     "spill_micros": 0,
+     "spill_micros_max": 0
+    }
+   },
+   "speculation": {
+    "steps": 319,
+    "verified": 0,
+    "proposed_tokens": 0,
+    "accepted_tokens": 0,
+    "accepted_share": null
+   }
+  },
+  "3": {
+   "clients_4": {
+    "tok_s": {
+     "median": 72.34746416506827,
+     "p95": 72.38344194355628,
+     "n": 5,
+     "values": [
+      71.06948508188677,
+      72.34746416506827,
+      72.24985984182216,
+      72.38822775425523,
+      72.36429870076046
+     ]
+    },
+    "tpot_s": {
+     "median": 0.0418608004902946,
+     "p95": 0.041867400750919596,
+     "n": 20,
+     "values": [
+      0.0418607526148359,
+      0.041860538070984915,
+      0.041860979086920325,
+      0.0418608483657533,
+      0.041841695423000584,
+      0.04184157941125187,
+      0.04184142761480282,
+      0.04184156290492883,
+      0.04186747401916221,
+      0.04186697074887799,
+      0.04186722614126755,
+      0.0418673968946963,
+      0.04186179640465507,
+      0.04186199689466579,
+      0.04186157728636674,
+      0.04186200441281293,
+      0.041835319933791956,
+      0.041835657518137906,
+      0.04183529722413012,
+      0.041835080392147395
+     ]
+    }
+   },
+   "kv": {
+    "pool_bytes": 757071872,
+    "blocks": 320,
+    "held_blocks": 320,
+    "held_or_cached_blocks": 320,
+    "pool_over_blocks_in_use": 1.0,
+    "bytes_per_token": 73932.8,
+    "tokens": 10240,
+    "pool_over_tokens": 1.0,
+    "max_kept_bytes": 0,
+    "kept_at_sampled_peak_bytes": 0,
+    "peak_without_kept_bytes": 6746018568,
+    "max_snapshot_bytes": 0,
+    "max_budget_held_bytes": 5795125808,
+    "max_mlx_active_bytes": 6488586404,
+    "max_mlx_cache_bytes": 468909896,
+    "max_mlx_peak_bytes": 6567539448,
+    "max_step_bytes": 932039256,
+    "max_decode_step_bytes": 452770856,
+    "max_checked_step_bytes": 0,
+    "max_prompt_step_bytes": 834389888,
+    "max_lone_step_bytes": 932039256,
+    "max_mlx_cache_limit_bytes": 838860800,
+    "max_prompt_token_bytes": 809061,
+    "max_fitted_steps": 0
+   },
+   "clients_8": {
+    "tok_s": {
+     "median": 106.53454926143903,
+     "p95": 106.83231733412617,
+     "n": 5,
+     "values": [
+      104.17054850647061,
+      106.84710494784643,
+      106.77316687924515,
+      106.53454926143903,
+      106.27601742654305
+     ]
+    },
+    "tpot_s": {
+     "median": 0.04658573366080721,
+     "p95": 0.04660161280100618,
+     "n": 40,
+     "values": [
+      0.04645721012835993,
+      0.04645830947978824,
+      0.04645823251236888,
+      0.04645770424794333,
+      0.046457454412445136,
+      0.046327669129029594,
+      0.04645805653805534,
+      0.046457801470715626,
+      0.046600852777049236,
+      0.04660212042394514,
+      0.046601131702681965,
+      0.046601586109575106,
+      0.046601346403579505,
+      0.046601138400900015,
+      0.04660070245062896,
+      0.046602119938196504,
+      0.046585615685976606,
+      0.04658583463991389,
+      0.04658568447784466,
+      0.046587151635949516,
+      0.04658572222380077,
+      0.046586596567695045,
+      0.04658568659979923,
+      0.04658574509781365,
+      0.04654888496825508,
+      0.04654885735362768,
+      0.04654855032944504,
+      0.04654827124311351,
+      0.0465488181376428,
+      0.04654950849419715,
+      0.046549206701856034,
+      0.046549965196526516,
+      0.04659452516512544,
+      0.04659588888981471,
+      0.046595626145455184,
+      0.046594266666501176,
+      0.04659534493716908,
+      0.04659499330263512,
+      0.04659510767817789,
+      0.046595084148586964
+     ]
+    }
+   },
+   "peak_footprint_bytes": 6908531488,
+   "kernel_peak_footprint_bytes": 6909383456,
+   "kernel_peak_footprint_runs": [
+    6798398240,
+    6909383456,
+    6907335456,
+    6798988040,
+    6799119112
+   ],
+   "lifetime_peak_footprint_bytes": 6995727088,
+   "seconds": 180.14782841689885,
+   "disk": {
+    "io_before": {
+     "bytes_read": 147456,
+     "bytes_written": 0,
+     "logical_writes": 2338824
+    },
+    "io_after": {
+     "bytes_read": 147456,
+     "bytes_written": 0,
+     "logical_writes": 2338824
+    },
+    "tier_before": {
+     "cached_tokens": 0,
+     "disk_files": null,
+     "disk_bytes": null,
+     "disk_read_bytes": null,
+     "spilled_blocks": 0,
+     "spilled_snapshots": 0,
+     "unspilled": 0,
+     "restored_blocks": 0,
+     "spill_micros": 0,
+     "spill_micros_max": 0
+    },
+    "tier_after": {
+     "cached_tokens": 0,
+     "disk_files": null,
+     "disk_bytes": null,
+     "disk_read_bytes": null,
+     "spilled_blocks": 0,
+     "spilled_snapshots": 0,
+     "unspilled": 0,
+     "restored_blocks": 0,
+     "spill_micros": 0,
+     "spill_micros_max": 0
+    }
+   },
+   "speculation": {
+    "steps": 2777,
+    "verified": 0,
+    "proposed_tokens": 0,
+    "accepted_tokens": 0,
+    "accepted_share": null
+   }
+  },
+  "4": {
+   "turn4_ttft_s": {
+    "median": 2.2671142080798745,
+    "p95": 2.2688441494479776,
+    "n": 5,
+    "values": [
+     2.2383980830200016,
+     2.2677374156191945,
+     2.2691208329051733,
+     2.2671142080798745,
+     2.258918832987547
+    ]
+   },
+   "cold_ttft_s": {
+    "median": 2.2467073751613498,
+    "p95": 2.2563592503778636,
+    "n": 5,
+    "values": [
+     2.2176026669330895,
+     2.257760209031403,
+     2.2467073751613498,
+     2.250755415763706,
+     2.2386412075720727
+    ]
+   },
+   "ratio": {
+    "median": 1.0090580059666936,
+    "p95": 1.0098563948007382,
+    "n": 5,
+    "values": [
+     1.0093774310416355,
+     1.00441907273761,
+     1.009976135740514,
+     1.0072681341569127,
+     1.0090580059666936
+    ]
+   },
+   "seconds": 79.94531587511301,
+   "disk": {
+    "io_before": {
+     "bytes_read": 147456,
+     "bytes_written": 0,
+     "logical_writes": 2338824
+    },
+    "io_after": {
+     "bytes_read": 147456,
+     "bytes_written": 0,
+     "logical_writes": 2338824
+    },
+    "tier_before": {
+     "cached_tokens": 0,
+     "disk_files": null,
+     "disk_bytes": null,
+     "disk_read_bytes": null,
+     "spilled_blocks": 0,
+     "spilled_snapshots": 0,
+     "unspilled": 0,
+     "restored_blocks": 0,
+     "spill_micros": 0,
+     "spill_micros_max": 0
+    },
+    "tier_after": {
+     "cached_tokens": 0,
+     "disk_files": null,
+     "disk_bytes": null,
+     "disk_read_bytes": null,
+     "spilled_blocks": 0,
+     "spilled_snapshots": 0,
+     "unspilled": 0,
+     "restored_blocks": 0,
+     "spill_micros": 0,
+     "spill_micros_max": 0
+    }
+   },
+   "speculation": {
+    "steps": 880,
+    "verified": 0,
+    "proposed_tokens": 0,
+    "accepted_tokens": 0,
+    "accepted_share": null
+   }
+  }
+ },
+ "notes": [
+  "workload 3: 221 tokens out where 256 were asked for"
+ ],
+ "startup": {
+  "models_s": 0.3958476670086384,
+  "first_token_s": 0.454156749881804
+ },
+ "stopping_s": 0.14879616722464561
+}
