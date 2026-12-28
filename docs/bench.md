@@ -7337,6 +7337,47 @@ Files: [`bench/buffers-034/`](bench/buffers-034/): workload 4's runs (`w4/`: `ne
 defaults, `off` and `mb64` the settings, `1` and `2` the rounds), the script's rows (`probe/`
 sent at once, `probe-gap/` 0.5 s later), and the script.
 
+## Qwen4 at 0.3.5: the README's figures
+
+`mlx-community/Qwen4-35B-A3B-oQ3e-mtp` at `ef6dc3d` on MLX RT 0.3.5 (`0803630`), `examples/serve`
+built with the `size` profile and run at its defaults: the multi-token-prediction head proposes
+tokens, and the n-gram table stays in the checkpoint's files, read by row. `tools/bench/bench.py
+run --workloads 1,3,4 --runs 5`. The prompts are counted with the `tokenizer.json` of
+`mlx-community/Qwen3.5-9B-4bit`, because the Qwen4 checkpoint has none of its own. Each round is
+one hold of a lock of the machine, with 60 s (M6) or 95 s (M3 Ultra) between holds. Medians of
+five runs:
+
+| Measure | M6 32 GB, round 1 | round 2 | M3 Ultra 256 GB, round 1 | round 3 | round 2, set aside |
+|---|---:|---:|---:|---:|---:|
+| One stream: decode, tok/s | 75.8 | 75.7 | 169.0 | 167.2 | 136.8 |
+| One stream: a 4096-token prompt read, tok/s | 1386 | 1380 | 2101 | 2086 | 2070 |
+| 4 clients: output, tok/s | 98.2 | 97.2 | 181.0 | 188.3 | 188.1 |
+| 8 clients: output, tok/s | 129.2 | 129.9 | 197.9 | 200.3 | 197.4 |
+| 8 clients: time per output token, ms (p95) | 38.0 | 37.3 | 25.2 | 24.6 | 25.9 |
+| 8 clients: peak memory, GiB | 19.70 | 19.71 | 26.74 | 26.51 | 26.75 |
+| A conversation's fourth turn: first token, ms (median) | 251 | 250 | 97 | 97 | 98 |
+| The same prompt sent cold: first token, ms (median) | 1688 | 1664 | 1138 | 1150 | 1137 |
+| From launch to the first token, s | 4.00 | 3.92 | 0.67 | 2.66 | 0.74 |
+
+- **The M3 Ultra's second round is set aside.** Its five single-stream runs read 172.7, 162.2,
+  136.8, 90.2 and 90.9 tok/s, the last two at about half the rate of the others and of the first
+  round's (163.3 to 174.8). A third round was run an hour later (164.5 to 175.3). The README gives
+  rounds 1 and 3.
+- In the third round the M3 Ultra's launch took 2.66 s to the first token, against 0.67 and
+  0.74 s in the other two. What it waited for was not looked into.
+- **The animation** (`tools/readme-media/record.py chat`, [its README](../tools/readme-media/README.md)
+  has every run): runs 2 to 5 read 60.6 to 61.5 pieces a second on the M6 and 126.6 to 129.1 on the
+  M3 Ultra. The first token came after 88 to 89 ms and 69 to 77 ms. At 0.3.3 the M3 Ultra read 128
+  to 130 ([above](#qwen4-one-stream-at-033)). The M6 was last recorded at 4869fbc, at 56.0 to 57.1.
+  The peak footprint of the server's process after the runs was 19.13 GB on the M6 and 19.40 GB on
+  the M3 Ultra.
+- Workload 1's stream and the animation's answer are different texts: on the M6 the one decodes
+  at 76 tokens a second and the other at 61.
+
+Files: [`bench/qwen4-0.3.5/`](bench/qwen4-0.3.5/), each round's `serve.json` and the server's log
+(`m6/bench-1`, `m6/bench-2`, `m3-ultra/bench-1` to `bench-3`), and the recordings of the animation
+in `tools/readme-media/recordings/chat-m6.json` and `chat-m3-ultra.json`.
+
 ## Open questions
 
 - With Qwen4's experts in files, the first token after an idle time is 70 ms late on the M6 and
