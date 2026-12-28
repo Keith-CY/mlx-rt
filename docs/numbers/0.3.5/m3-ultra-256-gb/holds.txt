@@ -1,0 +1,37 @@
+2026-12-28 11:09:07 start 0.3.5 warm-up serve load { 1.93 4.94 6.25 } lowpowermode 0
+2026-12-28 11:09:15 end 0.3.5 warm-up serve exit 0 load { 2.24 4.90 6.22 } lowpowermode 0
+2026-12-28 11:10:45 start 0.3.5 warm-up mlx-lm load { 2.21 4.18 5.80 } lowpowermode 0
+2026-12-28 11:10:55 end 0.3.5 warm-up mlx-lm exit 0 load { 2.26 4.12 5.77 } lowpowermode 0
+2026-12-28 11:12:25 start 0.3.5 warm-up swift load { 2.28 3.68 5.43 } lowpowermode 0
+2026-12-28 11:12:33 end 0.3.5 warm-up swift exit 0 load { 2.34 3.67 5.42 } lowpowermode 0
+2026-12-28 11:14:03 start 0.3.5 round 1 serve load { 2.18 3.21 5.06 } lowpowermode 0
+2026-12-28 11:17:47 end 0.3.5 round 1 serve exit 0 load { 2.26 2.78 4.44 } lowpowermode 0
+2026-12-28 11:19:18 start 0.3.5 round 1 serve-prefix-cache-0 load { 2.74 2.80 4.28 } lowpowermode 0
+2026-12-28 11:23:29 end 0.3.5 round 1 serve-prefix-cache-0 exit 0 load { 2.89 2.70 3.85 } lowpowermode 0
+2026-12-28 11:24:59 start 0.3.5 round 1 serve-kv-bits-8 load { 2.15 2.53 3.67 } lowpowermode 0
+2026-12-28 11:28:44 end 0.3.5 round 1 serve-kv-bits-8 exit 0 load { 2.42 2.43 3.35 } lowpowermode 0
+2026-12-28 11:30:14 start 0.3.5 round 1 serve-mlx-cache-off load { 2.26 2.37 3.23 } lowpowermode 0
+2026-12-28 11:33:58 end 0.3.5 round 1 serve-mlx-cache-off exit 0 load { 2.23 2.39 3.04 } lowpowermode 0
+2026-12-28 11:35:28 start 0.3.5 round 1 serve-decode-buffer-mb-4096 load { 2.01 2.31 2.94 } lowpowermode 0
+2026-12-28 11:39:12 end 0.3.5 round 1 serve-decode-buffer-mb-4096 exit 0 load { 2.61 2.36 2.81 } lowpowermode 0
+2026-12-28 11:40:42 start 0.3.5 round 1 mlx-lm load { 2.03 2.25 2.72 } lowpowermode 0
+2026-12-28 11:46:03 end 0.3.5 round 1 mlx-lm exit 0 load { 2.28 2.06 2.46 } lowpowermode 0
+2026-12-28 11:47:34 start 0.3.5 round 1 swift load { 2.38 2.13 2.44 } lowpowermode 0
+2026-12-28 11:55:38 end 0.3.5 round 1 swift exit 0 load { 2.78 2.60 2.51 } lowpowermode 0
+2026-12-28 11:57:09 start 0.3.5 round 2 swift load { 3.01 2.68 2.54 } lowpowermode 0
+2026-12-28 12:05:13 end 0.3.5 round 2 swift exit 0 load { 2.80 2.78 2.62 } lowpowermode 0
+2026-12-28 12:06:43 start 0.3.5 round 2 mlx-lm load { 2.72 2.72 2.61 } lowpowermode 0
+2026-12-28 12:12:05 end 0.3.5 round 2 mlx-lm exit 0 load { 2.27 2.38 2.47 } lowpowermode 0
+2026-12-28 12:13:35 start 0.3.5 round 2 serve-decode-buffer-mb-4096 load { 2.21 2.30 2.42 } lowpowermode 0
+2026-12-28 12:17:19 end 0.3.5 round 2 serve-decode-buffer-mb-4096 exit 0 load { 2.34 2.33 2.41 } lowpowermode 0
+2026-12-28 12:18:49 start 0.3.5 round 2 serve-mlx-cache-off load { 2.03 2.22 2.35 } lowpowermode 0
+2026-12-28 12:22:33 end 0.3.5 round 2 serve-mlx-cache-off exit 0 load { 2.09 2.16 2.29 } lowpowermode 0
+2026-12-28 12:24:03 start 0.3.5 round 2 serve-kv-bits-8 load { 1.52 1.98 2.21 } lowpowermode 0
+2026-12-28 12:27:48 end 0.3.5 round 2 serve-kv-bits-8 exit 0 load { 2.77 2.37 2.32 } lowpowermode 0
+2026-12-28 12:29:18 start 0.3.5 round 2 serve-prefix-cache-0 load { 1.91 2.22 2.27 } lowpowermode 0
+2026-12-28 12:33:29 end 0.3.5 round 2 serve-prefix-cache-0 exit 0 load { 2.57 2.45 2.35 } lowpowermode 0
+2026-12-28 12:34:59 start 0.3.5 round 2 serve load { 2.03 2.31 2.31 } lowpowermode 0
+2026-12-28 12:38:54 end 0.3.5 round 2 serve exit 0 load { 3.58 2.95 2.58 } lowpowermode 0
+2026-12-28 12:38:54 set aside 0.3.5 round 2 serve as disturbed: 4 clients: output 127.2 against 137.0 tok/s in round 1 load { 3.58 2.95 2.58 } lowpowermode 0
+2026-12-28 12:43:54 start 0.3.5 round 2 serve load { 2.33 2.52 2.48 } lowpowermode 0
+2026-12-28 12:47:39 end 0.3.5 round 2 serve exit 0 load { 1.91 2.27 2.38 } lowpowermode 0
