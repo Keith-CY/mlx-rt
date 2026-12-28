@@ -162,7 +162,7 @@ pub fn command_buffer_limits() -> Result<CommandBufferLimits> {
 /// `i32::MAX` are taken as that.
 ///
 /// Fewer, larger buffers spare the GPU the time it takes at each buffer's end; a buffer's inputs
-/// are kept until it has run, so larger ones can hold memory longer. The batcher raises the
+/// are kept until it has run, so larger ones can hold memory longer. The batcher can raise the
 /// megabytes for its steps that only decode
 /// ([`BatcherOptions::decode_buffer_megabytes`](crate::serve::BatcherOptions::decode_buffer_megabytes)).
 pub fn set_command_buffer_limits(limits: CommandBufferLimits) -> Result<()> {

@@ -758,12 +758,15 @@ pub struct BatcherOptions {
     /// other chips of a Mac), counting the arrays that live on, the weights and the pools of keys
     /// and values, and each buffer's end costs the GPU time. With Qwen3.5-9B at 8 clients on an
     /// M3 Ultra, the prefix cache's pools cut each decoding step into 8 more buffers than without
-    /// them, and the step took 1 % longer; with this, decoding steps are 1.6 % shorter, for MLX's
-    /// peak 0.09 GiB higher, as a buffer holds more of a step's arrays until it has run
-    /// (docs/bench.md). `Some(4096)` by default: a decoding step's buffers end at MLX's count of
-    /// operations. The steps that read prompts, whose arrays are larger, gain nothing measured
-    /// from it and keep the program's limit. `None`, or `MLX_MAX_MB_PER_BUFFER` in the
-    /// environment: the program's limit for every step.
+    /// them, and the step took 1 % longer; with `Some(4096)`, where a decoding step's buffers end
+    /// at MLX's count of operations, decoding steps are 1.6 % shorter, for MLX's peak 0.09 GiB
+    /// higher, as a buffer holds more of a step's arrays until it has run. But a step that reads
+    /// a prompt right after decoding, as a conversation's next turn does, then takes longer: the
+    /// first token of the fourth turn of a conversation 3 % later on that machine, and 7 % on an
+    /// M6, where decoding gains nothing measured from it (docs/bench.md). The steps that read
+    /// prompts, whose arrays are larger, gain nothing measured from it and keep the program's
+    /// limit. `None` (the default), or `MLX_MAX_MB_PER_BUFFER` in the environment: the program's
+    /// limit for every step.
     pub decode_buffer_megabytes: Option<u32>,
     /// With a budget: a step that reads prompts reads no more tokens than the memory left under
     /// the budget's limit holds, at the bytes per token of the largest prompt step measured so
@@ -886,7 +889,7 @@ impl Default for BatcherOptions {
             snapshot_limit: None,
             fit_mlx_cache: false,
             prompt_mlx_cache: None,
-            decode_buffer_megabytes: Some(4096),
+            decode_buffer_megabytes: None,
             fit_steps: true,
             step_reserve: None,
             speculation: None,

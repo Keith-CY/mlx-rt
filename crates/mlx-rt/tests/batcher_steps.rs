@@ -295,6 +295,8 @@ impl BatchModel for Buffers {
 fn decoding_steps_fill_command_buffers_to_their_own_limit() {
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let program = mlx_rt::metal::command_buffer_limits().unwrap();
+    // off unless asked for: a step that reads a prompt right after decoding takes longer with it
+    assert_eq!(BatcherOptions::default().decode_buffer_megabytes, None);
     for decode in [Some(4096), None] {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let worker = Worker::spawn("batcher").unwrap();

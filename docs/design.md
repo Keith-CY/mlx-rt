@@ -1656,7 +1656,9 @@ arguments, and writing files to memory and as `.npz`.
     weights and the pools of keys and values counted with the rest, and each buffer's end costs
     the GPU time: `decode_buffer_megabytes` raises the limit for the steps that only decode, whose
     inputs are mostly those (`metal::set_command_buffer_limits`), and puts it back for the steps
-    that read prompts (docs/bench.md, "Decoding steps at 8 clients: MLX's command buffers"). A step
+    that read prompts (docs/bench.md, "Decoding steps at 8 clients: MLX's command buffers"). It is
+    off by default: a step that reads a prompt right after decoding steps run so takes longer
+    (docs/bench.md, "The command buffers' limit and a conversation's next turn"). A step
     that keeps snapshots of the state lets go first of what keeping them lets go of after it:
     the snapshot of generated tokens that each one replaces, and what the snapshot and prefix
     cache limits give back with the new ones counted. In a decoding step built on the tokens of
