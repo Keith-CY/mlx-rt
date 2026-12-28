@@ -10,7 +10,8 @@ use crate::array::Array;
 use crate::dtype::Dtype;
 use crate::error::{Error, Result};
 use crate::params::{Parameters, Params};
-use crate::quant::{dequantize, quantized_matmul, Quantization};
+use crate::quant::{dequantize, pack_ternary, quantized_matmul, Quantization};
+use crate::rotation::Rotation;
 
 /// What a quantized matrix has besides its packed elements.
 #[derive(Clone)]
@@ -79,6 +80,15 @@ impl Matrix {
     pub(crate) fn load(params: &Params) -> Result<Matrix> {
         let weight = params.take("weight")?;
         let Some(scales) = params.take_optional("scales") else {
+            // the largest groups first: the fewest scales
+            if params.packs_ternary() && weight.ndim() == 2 && params.may_be_ternary("weight")? {
+                if let Some((packed, scales, biases, scheme)) = pack_ternary(&weight, &[128, 64, 32])? {
+                    return Ok(Matrix {
+                        weight: packed,
+                        packing: Some(Packing { scales, biases: Some(biases), global_scale: None, scheme }),
+                    });
+                }
+            }
             return Ok(Matrix { weight, packing: None });
         };
         let what = params.path();
@@ -163,12 +173,14 @@ impl Parameters for Matrix {
 pub struct Linear {
     matrix: Matrix,
     bias: Option<Array>,
+    /// The rotation folded into the matrix, applied to the input first
+    rotation: Option<Rotation>,
 }
 
 impl Linear {
     /// A layer with a plain matrix of shape `[outputs, inputs]`.
     pub fn new(weight: Array, bias: Option<Array>) -> Linear {
-        Linear { matrix: Matrix { weight, packing: None }, bias }
+        Linear { matrix: Matrix { weight, packing: None }, bias, rotation: None }
     }
 
     /// A layer with a quantized matrix, from what [`quantize`](crate::quantize) returns. An error
@@ -180,7 +192,7 @@ impl Linear {
         bias: Option<Array>,
         scheme: Quantization,
     ) -> Result<Linear> {
-        Ok(Linear { matrix: Matrix::packed(weight, scales, biases, scheme, "the layer")?, bias })
+        Ok(Linear { matrix: Matrix::packed(weight, scales, biases, scheme, "the layer")?, bias, rotation: None })
     }
 
     /// Takes the layer out of its subtree of a checkpoint: `weight`, `bias` if there is one, and
@@ -193,13 +205,36 @@ impl Linear {
     /// packed with other numbers than the config gives for it is an error here in most cases, not
     /// a wrong result later. Not caught: a group size and a bit width that are both off by the
     /// same factor (4 bits in groups of 64 read as 8 bits in groups of 32), which no shape shows.
+    ///
+    /// A layer the checkpoint declares rotated ([`Params::with_rotation`]) has its rotation's
+    /// `signs` in the subtree too, and gets the rotation ([`Linear::with_rotation`]). A plain
+    /// matrix of ternary groups is packed when the checkpoint asks for it
+    /// ([`Params::with_ternary_packing`]).
     pub fn load(params: &Params) -> Result<Linear> {
-        Ok(Linear { matrix: Matrix::load(params)?, bias: params.take_optional("bias") })
+        let layer = Linear { matrix: Matrix::load(params)?, bias: params.take_optional("bias"), rotation: None };
+        match load_rotation(params)? {
+            Some(rotation) => layer.with_rotation(rotation),
+            None => Ok(layer),
+        }
+    }
+
+    /// The layer with `rotation` folded into its matrix: the matrix is `W R^T` for the layer's
+    /// `W`, and `R` is applied to the input before it is multiplied. An error if the rotation
+    /// does not fit the layer's inputs.
+    pub fn with_rotation(mut self, rotation: Rotation) -> Result<Linear> {
+        rotation.check(self.dims()?.1)?;
+        self.rotation = Some(rotation);
+        Ok(self)
+    }
+
+    /// The rotation folded into the matrix, if there is one.
+    pub fn rotation(&self) -> Option<&Rotation> {
+        self.rotation.as_ref()
     }
 
     /// `x @ W^T + b` for `x` of shape `[..., inputs]`.
     pub fn forward(&self, x: &Array) -> Result<Array> {
-        let product = self.matrix.apply(x)?;
+        let product = self.product(x)?;
         match &self.bias {
             Some(bias) => product.add(bias),
             None => Ok(product),
@@ -215,13 +250,17 @@ impl Linear {
     /// tokens of a vocabulary.
     pub fn outputs(&self, rows: &Array) -> Result<Linear> {
         let bias = self.bias.as_ref().map(|bias| bias.take(rows, 0)).transpose()?;
-        Ok(Linear { matrix: self.matrix.outputs(rows)?, bias })
+        Ok(Linear { matrix: self.matrix.outputs(rows)?, bias, rotation: self.rotation.clone() })
     }
 
     /// The arrays of a packed matrix as the checkpoint has them: the weight, the scales of its
     /// groups and their biases (the affine scheme has them), for a kernel that reads them
-    /// itself. `None` for a plain one.
+    /// itself. `None` for a plain one, and for a layer with a rotation, which such a kernel would
+    /// leave out.
     pub fn packed(&self) -> Option<(&Array, &Array, Option<&Array>)> {
+        if self.rotation.is_some() {
+            return None;
+        }
         self.matrix.packing.as_ref().map(|p| (&self.matrix.weight, &p.scales, p.biases.as_ref()))
     }
 
@@ -231,17 +270,20 @@ impl Linear {
     }
 
     /// The matrix of a layer that is not packed and has no bias vector, `[outputs, inputs]`,
-    /// for a kernel that reads it itself. `None` for any other layer.
+    /// for a kernel that reads it itself. `None` for any other layer, a rotated one included.
     pub fn plain(&self) -> Option<&Array> {
-        match (&self.matrix.packing, &self.bias) {
-            (None, None) => Some(&self.matrix.weight),
+        match (&self.matrix.packing, &self.bias, &self.rotation) {
+            (None, None, None) => Some(&self.matrix.weight),
             _ => None,
         }
     }
 
     /// `x @ W^T`, without the bias.
     pub(crate) fn product(&self, x: &Array) -> Result<Array> {
-        self.matrix.apply(x)
+        match &self.rotation {
+            Some(rotation) => self.matrix.apply(&rotation.apply(x)?),
+            None => self.matrix.apply(x),
+        }
     }
 
     pub(crate) fn bias(&self) -> Option<&Array> {
@@ -257,11 +299,17 @@ impl Linear {
         Ok((outputs, self.matrix.scheme().map_or(stored, |scheme| stored * 32 / scheme.bits())))
     }
 
-    /// The matrix `[outputs, inputs]`, unpacked if it is quantized.
+    /// The matrix `[outputs, inputs]`, unpacked if it is quantized, and in the input's own basis
+    /// if a rotation is folded into it (`W = (W R^T) R`).
     pub(crate) fn plain_weight(&self) -> Result<Array> {
-        match &self.matrix.packing {
-            Some(p) => dequantize(&self.matrix.weight, &p.scales, p.biases.as_ref(), p.scheme),
-            None => Ok(self.matrix.weight.clone()),
+        let stored = match &self.matrix.packing {
+            Some(p) => dequantize(&self.matrix.weight, &p.scales, p.biases.as_ref(), p.scheme)?,
+            None => self.matrix.weight.clone(),
+        };
+        match &self.rotation {
+            // a row of the stored matrix times R is R^-1 of it as a column: R = H S, H symmetric
+            Some(rotation) => rotation.invert(&stored),
+            None => Ok(stored),
         }
     }
 }
@@ -281,35 +329,64 @@ impl Parameters for Linear {
 /// [`Linear`].
 pub struct Embedding {
     matrix: Matrix,
+    /// The rotation folded into the table's features
+    rotation: Option<Rotation>,
 }
 
 impl Embedding {
     /// A plain table of shape `[tokens, features]`.
     pub fn new(weight: Array) -> Embedding {
-        Embedding { matrix: Matrix { weight, packing: None } }
+        Embedding { matrix: Matrix { weight, packing: None }, rotation: None }
     }
 
     /// A quantized table, from what [`quantize`](crate::quantize) returns.
     pub fn quantized(weight: Array, scales: Array, biases: Option<Array>, scheme: Quantization) -> Result<Embedding> {
-        Ok(Embedding { matrix: Matrix::packed(weight, scales, biases, scheme, "the table")? })
+        Ok(Embedding { matrix: Matrix::packed(weight, scales, biases, scheme, "the table")?, rotation: None })
     }
 
     /// Takes the table out of its subtree of a checkpoint. Quantized or not is decided and
-    /// checked as in [`Linear::load`].
+    /// checked as in [`Linear::load`], and so is a rotation.
     pub fn load(params: &Params) -> Result<Embedding> {
-        Ok(Embedding { matrix: Matrix::load(params)? })
+        let table = Embedding { matrix: Matrix::load(params)?, rotation: None };
+        match load_rotation(params)? {
+            Some(rotation) => table.with_rotation(rotation),
+            None => Ok(table),
+        }
+    }
+
+    /// The table with `rotation` folded into its features: each stored row is `R e` for the
+    /// token's embedding `e`. [`Embedding::rows`] rotates the rows back, and
+    /// [`Embedding::as_linear`] rotates its input, so that both give what the plain table would.
+    pub fn with_rotation(mut self, rotation: Rotation) -> Result<Embedding> {
+        let shape = self.matrix.weight.shape();
+        let stored = *shape.last().ok_or_else(|| Error::new("an embedding table has no axis of features"))?;
+        rotation.check(self.matrix.scheme().map_or(stored, |scheme| stored * 32 / scheme.bits()))?;
+        self.rotation = Some(rotation);
+        Ok(self)
+    }
+
+    /// The rotation folded into the table, if there is one.
+    pub fn rotation(&self) -> Option<&Rotation> {
+        self.rotation.as_ref()
     }
 
     /// The rows for the token ids `ids`: the shape of `ids` with the features as a last axis. A
     /// quantized table unpacks the rows it is asked for and no others.
     pub fn rows(&self, ids: &Array) -> Result<Array> {
-        self.matrix.rows(ids)
+        let rows = self.matrix.rows(ids)?;
+        match &self.rotation {
+            Some(rotation) => rotation.invert(&rows),
+            None => Ok(rows),
+        }
     }
 
     /// The table used as the matrix of a linear layer, `x @ W^T`: scores over the tokens from
     /// features. For a model whose output head shares its weights with the input embedding.
     pub fn as_linear(&self, x: &Array) -> Result<Array> {
-        self.matrix.apply(x)
+        match &self.rotation {
+            Some(rotation) => self.matrix.apply(&rotation.apply(x)?),
+            None => self.matrix.apply(x),
+        }
     }
 
     /// How the table is packed; `None` for a plain one.
@@ -322,4 +399,13 @@ impl Parameters for Embedding {
     fn parameters<'a>(&'a self, visit: &mut dyn FnMut(&str, &'a Array)) {
         self.matrix.parameters(visit);
     }
+}
+
+/// The rotation the checkpoint declares for the layer at `params`'s path, with the `signs` of its
+/// subtree if there are any.
+fn load_rotation(params: &Params) -> Result<Option<Rotation>> {
+    let Some(block) = params.declared_rotation() else { return Ok(None) };
+    let rotation = Rotation::hadamard(block, params.take_optional("signs"))
+        .map_err(|e| Error::new(format!("the rotation of {}: {}", params.path(), e.message())))?;
+    Ok(Some(rotation))
 }
