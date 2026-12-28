@@ -132,6 +132,7 @@ mod params;
 mod prefill;
 mod quant;
 pub mod random;
+mod rotation;
 pub mod serve;
 mod shape;
 mod table;
@@ -170,8 +171,10 @@ pub use ops::{
 pub use params::{Parameters, Params, QuantizationConfig};
 pub use prefill::{ChunkSize, Chunker, Prefill};
 pub use quant::{
-    dequantize, gather_qmm, gather_qmm_scaled, gather_qqmm, qqmm, quantize, quantized_matmul, Quantization,
+    dequantize, gather_qmm, gather_qmm_scaled, gather_qqmm, pack_ternary, qqmm, quantize, quantized_matmul,
+    Quantization, TernaryPacking,
 };
+pub use rotation::Rotation;
 pub use shape::{broadcast_arrays, concatenate, stack, Pad};
 pub use table::{CacheUse, Prefetch, RowTable, Rows, StoredArrays};
 pub use wait::{Wait, Waker};

@@ -8,15 +8,16 @@
 //! Neither is a module system. There is no training state and no registry of layers; a model is
 //! the engine author's own structs, and these two save writing each array's name twice.
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Display;
-use std::path::Path;
+use std::os::unix::fs::FileExt;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use crate::array::Array;
 use crate::error::{Error, Result};
 use crate::eval::eval_all;
-use crate::io::{load_safetensors, safetensors_files};
+use crate::io::{load_safetensors, read_header, safetensors_files};
 use crate::quant::Quantization;
 
 /// What all the views of one checkpoint share.
@@ -27,6 +28,15 @@ struct Store {
     /// Paths whose arrays are left alone on purpose
     ignored: Vec<String>,
     quantization: QuantizationConfig,
+    /// The layers declared rotated, by path, with the block size of their rotation
+    rotations: HashMap<String, i32>,
+    /// Whether plain matrices of ternary groups are packed as they are taken
+    pack_ternary: bool,
+    /// The files the arrays were read from, if they were
+    files: Vec<PathBuf>,
+    /// Of the arrays of `files`, the plain matrices whose first 32 elements are ternary, read from
+    /// the files the first time it is asked
+    ternary_heads: Option<HashSet<String>>,
 }
 
 /// The arrays of a checkpoint as a tree addressed by dotted path.
@@ -81,6 +91,58 @@ fn is_under(name: &str, path: &str) -> bool {
     path.is_empty() || name == path || (name.starts_with(path) && name.as_bytes()[path.len()] == b'.')
 }
 
+/// The names of the arrays in `files` that are matrices of float16, bfloat16 or float32 with a
+/// whole number of 32-element groups to a row, and whose first 32 elements hold only `-s`, `0` and
+/// `+s`: read from the files, 128 bytes at most for each.
+fn ternary_heads(files: &[PathBuf]) -> Result<HashSet<String>> {
+    let mut heads = HashSet::new();
+    for file in files {
+        let header = read_header(file)?;
+        for (name, start, end, entry) in &header.arrays {
+            let shape: Vec<u64> =
+                entry["shape"].as_array().map_or(Vec::new(), |s| s.iter().filter_map(|d| d.as_u64()).collect());
+            let size = match entry["dtype"].as_str() {
+                Some("F16" | "BF16") => 2,
+                Some("F32") => 4,
+                _ => continue,
+            };
+            if shape.len() != 2 || shape[0] == 0 || shape[1] == 0 || shape[1] % 32 != 0 || end - start < 32 * size {
+                continue;
+            }
+            let mut bytes = vec![0u8; 32 * size as usize];
+            header
+                .handle
+                .read_exact_at(&mut bytes, *start)
+                .map_err(|e| Error::new(format!("{}: {e}", file.display())))?;
+            let values: Vec<f32> = match entry["dtype"].as_str() {
+                Some("F32") => bytes.chunks(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect(),
+                Some("BF16") => {
+                    bytes.chunks(2).map(|b| f32::from_bits((u16::from_le_bytes([b[0], b[1]]) as u32) << 16)).collect()
+                }
+                _ => bytes.chunks(2).map(|b| f16_to_f32(u16::from_le_bytes([b[0], b[1]]))).collect(),
+            };
+            let largest = values.iter().fold(0f32, |m, v| m.max(v.abs()));
+            if values.iter().all(|v| *v == 0.0 || v.abs() == largest) {
+                heads.insert(name.clone());
+            }
+        }
+    }
+    Ok(heads)
+}
+
+/// A float16 number's value, exactly.
+fn f16_to_f32(bits: u16) -> f32 {
+    let sign = if bits & 0x8000 != 0 { -1.0 } else { 1.0 };
+    let exponent = ((bits >> 10) & 0x1f) as i32;
+    let fraction = (bits & 0x3ff) as f32;
+    sign * match exponent {
+        0 => fraction * 2f32.powi(-24),
+        31 if fraction == 0.0 => f32::INFINITY,
+        31 => f32::NAN,
+        _ => (1.0 + fraction / 1024.0) * 2f32.powi(exponent - 15),
+    }
+}
+
 impl Params {
     /// A tree over arrays by name, as [`load_safetensors`] returns them. No quantization is
     /// declared; see [`Params::with_quantization`].
@@ -90,6 +152,10 @@ impl Params {
             taken: BTreeSet::new(),
             ignored: Vec::new(),
             quantization: QuantizationConfig::none(),
+            rotations: HashMap::new(),
+            pack_ternary: false,
+            files: Vec::new(),
+            ternary_heads: None,
         };
         Params { store: Rc::new(RefCell::new(store)), path: String::new() }
     }
@@ -106,7 +172,9 @@ impl Params {
                 }
             }
         }
-        Ok(Params::new(arrays))
+        let params = Params::new(arrays);
+        params.store.borrow_mut().files = files.iter().map(|file| file.as_ref().to_path_buf()).collect();
+        Ok(params)
     }
 
     /// The checkpoint of a model directory: every `.safetensors` file in it, and the quantization
@@ -130,6 +198,55 @@ impl Params {
     pub fn with_quantization(self, quantization: QuantizationConfig) -> Params {
         self.store.borrow_mut().quantization = quantization;
         self
+    }
+
+    /// Declares that the layer at `path` (from the root) has a blockwise Hadamard rotation of
+    /// `block` elements folded into its matrix ([`Rotation`](crate::Rotation)), with the
+    /// rotation's signs, if it has any, as the layer's `signs` array.
+    /// [`Linear::load`](crate::Linear::load) and [`Embedding::load`](crate::Embedding::load) of
+    /// that path read it. Holds for every view of the checkpoint.
+    pub fn with_rotation(self, path: &str, block: i32) -> Params {
+        self.store.borrow_mut().rotations.insert(path.to_string(), block);
+        self
+    }
+
+    /// Asks [`Linear::load`](crate::Linear::load) and [`Embedding::load`](crate::Embedding::load)
+    /// to pack a plain matrix whose groups along a row hold only `-s`, `0` and `+s` (a ternary
+    /// layer stored unpacked) as [`pack_ternary`](crate::pack_ternary) does: exactly, in 2 bits an
+    /// element and a scale and a bias a group. Off by default. For arrays read from files
+    /// ([`Params::load`], [`Params::from_dir`]), the first 32 elements of every plain matrix are
+    /// read from its file, a few bytes each, the first time a layer is loaded: a matrix that is
+    /// not ternary there is left as it is, and is read when it is first used, as without this.
+    /// An array given in memory ([`Params::new`]) is looked at on the GPU, which reads it whole.
+    pub fn with_ternary_packing(self, pack: bool) -> Params {
+        self.store.borrow_mut().pack_ternary = pack;
+        self
+    }
+
+    /// The block size of the rotation declared for the layer at this view's path, if any.
+    pub fn declared_rotation(&self) -> Option<i32> {
+        self.store.borrow().rotations.get(&self.path).copied()
+    }
+
+    /// Whether plain ternary matrices are packed as they are taken
+    /// ([`Params::with_ternary_packing`]).
+    pub fn packs_ternary(&self) -> bool {
+        self.store.borrow().pack_ternary
+    }
+
+    /// Whether the plain matrix `name`, relative to this view, may be of ternary groups: for an
+    /// array read from a file, whether its first 32 elements there are (the files' headers and
+    /// those elements are read the first time this is asked); for any other, `true`.
+    pub(crate) fn may_be_ternary(&self, name: &str) -> Result<bool> {
+        let full = join(&self.path, name);
+        let mut store = self.store.borrow_mut();
+        if store.files.is_empty() {
+            return Ok(true);
+        }
+        if store.ternary_heads.is_none() {
+            store.ternary_heads = Some(ternary_heads(&store.files)?);
+        }
+        Ok(store.ternary_heads.as_ref().is_some_and(|heads| heads.contains(&full)))
     }
 
     /// The part of the tree below `name`, which is a path relative to this view: `sub("mlp")`,

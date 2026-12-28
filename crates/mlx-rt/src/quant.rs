@@ -119,6 +119,113 @@ pub fn quantize(w: &Array, scheme: Quantization) -> Result<(Array, Array, Option
     }
 }
 
+/// The elements of a matrix [`pack_ternary`] looks at and packs at a time.
+const TERNARY_CHUNK: i32 = 1 << 24;
+
+/// The packed matrix, its scales and biases, and the scheme: what [`pack_ternary`] returns.
+pub type TernaryPacking = (Array, Array, Array, Quantization);
+
+/// Packs, exactly, a floating-point matrix of ternary groups: one in which each run of
+/// `group_size` elements along the last axis holds only `-s`, `0` and `+s` for an `s` of its own
+/// (a ternary layer, such as one trained with ternary weights, stored unpacked), for the first of
+/// `group_sizes` (each 32, 64 or 128) for which it is. Each element `t s` (`t` of -1, 0 or +1) is
+/// stored as the 2-bit integer `t + 1`, with the group's scale `s` and bias `-s`:
+/// [`Quantization::Affine`] with 2 bits, which every quantized product reads and which unpacks
+/// to the very values that were packed. [`quantize`] would not do: its affine grid over
+/// `[-s, s]` has four levels, and `0` is not one of them.
+///
+/// Returns the packed elements, the scales and the biases (both of the matrix's element type),
+/// and the scheme, evaluated; `None` when the matrix is not of ternary groups of any of those
+/// sizes: not float16, bfloat16 or float32, a last axis that is not a whole number of groups, or
+/// a group with other values. The first 32 elements are looked at before the others, once
+/// whatever the sizes, so a matrix that is not ternary is told cheaply (though from a file it is
+/// read whole). The rest is looked at and packed some rows at a time, each part evaluated before
+/// the next, so that what this makes along the way is some tens of megabytes whatever the size
+/// of the matrix.
+pub fn pack_ternary(w: &Array, group_sizes: &[i32]) -> Result<Option<TernaryPacking>> {
+    if let Some(odd) = group_sizes.iter().find(|size| ![32, 64, 128].contains(*size)) {
+        return Err(Error::new(format!("a ternary group has 32, 64 or 128 elements, not {odd}")));
+    }
+    let Some(dtype @ (Dtype::Float16 | Dtype::Bfloat16 | Dtype::Float32)) = w.dtype() else { return Ok(None) };
+    let shape = w.shape();
+    let Some(&width) = shape.last() else { return Ok(None) };
+    if width == 0 || shape.contains(&0) {
+        return Ok(None);
+    }
+    let rows = w.reshape(&[-1, width])?;
+    let mut sizes = group_sizes.iter().copied().filter(|size| width % size == 0).peekable();
+    if sizes.peek().is_none() {
+        return Ok(None);
+    }
+    // a group of 32 holds only what a group of 64 or 128 around it holds, and the largest of
+    // those values or 0
+    let (first, _) = ternary_groups(&rows.slice(&[0, 0], &[1, 32], &[1, 1])?.astype(Dtype::Float32)?, 32)?;
+    if !first.item::<bool>()? {
+        return Ok(None);
+    }
+    for group_size in sizes {
+        if let Some((packed, scales)) = pack_ternary_rows(&rows, group_size, dtype)? {
+            let shaped = |a: Array, columns: i32| {
+                let mut stored = shape.clone();
+                *stored.last_mut().expect("there is a last axis") = columns;
+                a.reshape(&stored)
+            };
+            let packed = shaped(packed, width / 16)?;
+            let scales = shaped(scales, width / group_size)?;
+            let biases = scales.neg()?;
+            crate::eval_all(&[&packed, &scales, &biases])?;
+            return Ok(Some((packed, scales, biases, Quantization::Affine { group_size, bits: 2 })));
+        }
+    }
+    Ok(None)
+}
+
+/// Whether every group of `group_size` of the rows `x` (float32) is ternary, and each group's
+/// largest magnitude, `[rows, groups]`.
+fn ternary_groups(x: &Array, group_size: i32) -> Result<(Array, Array)> {
+    let magnitude = x.reshape(&[x.shape()[0], -1, group_size])?.abs()?;
+    let largest = magnitude.max(Some(-1), true)?;
+    let zero = Array::scalar(0.0f32)?;
+    let ok = magnitude.eq(&zero)?.logical_or(&magnitude.eq(&largest)?)?.all(None, false)?;
+    Ok((ok, largest.squeeze_axes(&[-1])?))
+}
+
+/// [`pack_ternary`] of the rows `rows`, `[count, width]`, in groups of `group_size`: the packed
+/// rows and the scales (of `dtype`), or `None` at the first part with a group that is not ternary.
+fn pack_ternary_rows(rows: &Array, group_size: i32, dtype: Dtype) -> Result<Option<(Array, Array)>> {
+    let shape = rows.shape();
+    let (count, width) = (shape[0], shape[1]);
+    let zero = Array::scalar(0.0f32)?;
+    let (minus, none, plus) = (Array::scalar(0u32)?, Array::scalar(1u32)?, Array::scalar(2u32)?);
+    let shifts = Array::arange(0.0, 32.0, 2.0, Dtype::Uint32)?;
+    let step = (TERNARY_CHUNK / width).max(1);
+    let (mut words, mut scales) = (Vec::new(), Vec::new());
+    let mut start = 0;
+    while start < count {
+        let end = (start + step).min(count);
+        let x = rows.slice(&[start, 0], &[end, width], &[1, 1])?.astype(Dtype::Float32)?;
+        let (ok, largest) = ternary_groups(&x, group_size)?;
+        // codes 0, 1, 2 for -s, 0, +s; sixteen 2-bit codes to a uint32, the first in the low bits
+        let codes = crate::ops::where_(&x.gt(&zero)?, &plus, &none)?;
+        let codes = crate::ops::where_(&x.lt(&zero)?, &minus, &codes)?;
+        let packed = codes.reshape(&[end - start, width / 16, 16])?.left_shift(&shifts)?.sum(Some(-1), false)?;
+        let packed = packed.astype(Dtype::Uint32)?;
+        let largest = largest.astype(dtype)?;
+        crate::eval_all(&[&ok, &packed, &largest])?;
+        if !ok.item::<bool>()? {
+            return Ok(None);
+        }
+        words.push(packed);
+        scales.push(largest);
+        start = end;
+    }
+    let join = |parts: Vec<Array>| match parts.len() {
+        1 => Ok(parts.into_iter().next().expect("one part")),
+        _ => crate::concatenate(&parts.iter().collect::<Vec<_>>(), 0),
+    };
+    Ok(Some((join(words)?, join(scales)?)))
+}
+
 /// Unpacks what [`quantize`] returned into the matrix it stands for, which is close to the one
 /// that was packed but not equal to it. The result has the element type of the scales and biases
 /// for [`Quantization::Affine`] and is bfloat16 for the other schemes.

@@ -7,7 +7,7 @@ token ids or an image in, one normalized vector for each out. One hears: samples
 
 | Feature | Architecture | `model_type` |
 |---|---|---|
-| `qwen35` | Qwen3.5, the text model, with adapters (LoRA, DoRA) | `qwen3_5`, `qwen3_5_text` |
+| `qwen35` | Qwen3.5, the text model, with adapters (LoRA, DoRA); also its ternary packs with Hadamard rotations, such as `prism-ml/Ternary-Bonsai-2-4B-mlx-2bit` | `qwen3_5`, `qwen3_5_text`, `prism_hadamard_qwen35` |
 | `gemma4` | Gemma 4, the text model with its mixture of experts and its vision tower | `gemma4`, `gemma4_text` |
 | `qwen4` | Qwen4, the text model (hyper-connections, gated delta layers, attention over selected blocks, a mixture of experts, and an n-gram table read from the checkpoint's files by row) and its vision tower | `qwen4_moe`, `qwen4_moe_text`, `qwen4_exp` |
 | `qwen3_asr` | Qwen3-ASR, speech to text: log-mel features from samples, the audio tower, and the text decoder, which the batcher runs with the tower's rows as a request's media. The registry loads the decoder; `qwen3_asr::open` gives the tower with it | `qwen3_asr` |

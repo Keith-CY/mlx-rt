@@ -135,7 +135,9 @@ fifty lines: [examples/size/src/main.rs](examples/size/src/main.rs). An engine i
 - **A Rust API with deterministic lifetimes** (`mlx-rt`). An array's memory is released when its
   handle is dropped; failures come back as `Result`, never as a process exit. It covers what a
   model's forward pass needs: the operations, weight loading (safetensors, plain or quantized
-  layers as the checkpoint has them), compiled functions (`mx.compile`), custom Metal kernels,
+  layers as the checkpoint has them; a ternary layer stored unpacked is packed, exactly, into
+  2 bits as it is loaded; a blockwise Hadamard rotation folded into a layer), compiled functions
+  (`mx.compile`), custom Metal kernels,
   and a worker thread that owns a model's arrays and takes jobs from other threads.
 - **Serving many sequences** (`mlx_rt::serve`): a batcher (continuous batching), a KV cache in
   blocks shared between sequences with a common prefix, a prefix cache in memory and on disk,
@@ -150,7 +152,8 @@ fifty lines: [examples/size/src/main.rs](examples/size/src/main.rs). An engine i
   the GPU by the same rules (`Task`, `Priority`, `Prefill`, `Cx::yield_point`, `Gate`; what the
   order promises and what it does not is in the documentation of `Worker` and `Gate`). What it
   was designed from: [docs/sched-bench.md](docs/sched-bench.md).
-- **Models** (`mlx-rt-models`, a cargo feature each): Qwen3.5; Gemma 4 and Qwen4, both with
+- **Models** (`mlx-rt-models`, a cargo feature each): Qwen3.5, and its ternary packs with
+  Hadamard rotations (Ternary Bonsai 2); Gemma 4 and Qwen4, both with
   their vision towers ([docs/qwen4-design.md](docs/qwen4-design.md)); the EmbeddingGemma 2 encoder of
   texts, images and sounds ([docs/embedding-gemma2.md](docs/embedding-gemma2.md)); and Qwen3-ASR
   speech to text ([docs/qwen3-asr.md](docs/qwen3-asr.md)). Each is checked against its reference
@@ -252,6 +255,9 @@ cargo run --release -p qwen35 -- --prompt "Why is the sky blue?" --max-tokens 48
 # compare with what mlx-lm computed for three prompts
 cargo run --release -p qwen35 -- --check crates/mlx-rt-models/reference/qwen35-9b-4bit.json
 ```
+
+The same check for a ternary model, `prism-ml/Ternary-Bonsai-2-4B-mlx-2bit`, with the directory of
+that model: `--check crates/mlx-rt-models/reference/ternary-bonsai-2-4b.json`.
 
 It is an example, not an engine: one user message per run, the chat template written out by hand for
 that case with thinking switched off (no Jinja), greedy decoding only, text only.
