@@ -56,10 +56,21 @@ Where MLX RT does not lead in that release, beyond the spread of the rounds:
   tokens sooner. On SiliconBench's long agent prompts, 16 at once, the first token comes after
   31.5 s on average against mlx-lm's 24.0 s.
 
-**Qwen4.** One stream of `mlx-community/Qwen4-35B-A3B-oQ3e-mtp` from the same server: 57 tokens
-a second on the M6 32 GB, 114 on the M3 Ultra 256 GB.
+**Qwen4.** `mlx-community/Qwen4-35B-A3B-oQ3e-mtp` from the same server at its defaults: the
+checkpoint's multi-token-prediction head proposes tokens, and its n-gram table stays in the files,
+read by row. mlx-lm 0.32.2 and mlx-swift-lm 3.33.0 do not load it.
 
-![A question about lightning and thunder is answered by Qwen4-35B-A3B-oQ3e-mtp on mlx-rt-serve, the text appearing as it was streamed on two machines: on the Apple M6 32 GB 183 tokens in 3.22 s, 57 tokens a second; on the M3 Ultra 256 GB 164 tokens in 1.44 s, 114 tokens a second.](docs/media/qwen4.gif)
+| Qwen4-35B-A3B-oQ3e-mtp | M6 32 GB | M3 Ultra 256 GB |
+|---|---|---|
+| One stream: decode | 76 tok/s | 167 to 169 |
+| One stream: a 4096-token prompt read | 1380 to 1386 tok/s | 2086 to 2101 |
+| 8 clients: output | 129 to 130 tok/s | 198 to 200 |
+| 8 clients: peak memory | 19.7 GiB | 26.5 to 26.7 |
+| A conversation's fourth turn: first token | 250 to 251 ms | 97 |
+
+MLX RT 0.3.5, two rounds, 2026-12-29 ([docs/bench.md](docs/bench.md#qwen4-at-035-the-readmes-figures)).
+
+![A question about lightning and thunder is answered by Qwen4-35B-A3B-oQ3e-mtp on mlx-rt-serve, the text appearing as it was streamed on two machines: on the Apple M6 32 GB 183 tokens in 2.99 s, 61 tokens a second; on the M3 Ultra 256 GB 164 tokens in 1.29 s, 127 tokens a second.](docs/media/qwen4.gif)
 
 ## Quick start
 

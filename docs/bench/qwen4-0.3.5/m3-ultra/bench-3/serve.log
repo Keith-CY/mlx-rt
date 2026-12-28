@@ -1,0 +1,8 @@
+mlx-rt-serve: qwen4_moe: weights of 28.74 GiB in files; 16.82 GiB in memory once loaded, 11.92 GiB left in the files and read when used (at most 0.18 GiB of it held)
+  model: 15.53 GiB in 2466 arrays, in memory
+  row table: 11.92 GiB in 385 arrays, in the files, at most 0.18 GiB held
+  proposal head: 0.45 GiB in 76 arrays, in memory
+  vision tower: 0.83 GiB in 333 arrays, in memory
+mlx-rt-serve: the checkpoint's multi-token-prediction head proposes tokens
+mlx-rt-serve: Qwen4-35B-A3B-oQ3e-mtp on http://127.0.0.1:50315 (memory budget 222.7 GiB, prefix cache 7.0 GiB, MLX's cache 7.0 GiB until fitted to the steps)
+mlx-rt-serve: stopped by a signal

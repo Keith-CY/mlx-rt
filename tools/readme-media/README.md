@@ -71,8 +71,8 @@ swift-transformers 1.4.0 and swift-huggingface 1.0.2, with the other packages at
 Xcode; `mlx-community/Qwen3.5-9B-4bit` (revision `8b2b98c`), each server with the command above
 and its defaults, recorded on 2026-12-26 in the session of
 [MLX RT 0.3.3 against the latest releases](../../docs/bench.md#mlx-rt-033-against-the-latest-releases).
-The Qwen4 answer: MLX RT 4869fbc, built the same way, and `mlx-community/Qwen4-35B-A3B-oQ3e-mtp`
-(revision `ef6dc3d`).
+The Qwen4 answer: MLX RT 0.3.5, built the same way, and `mlx-community/Qwen4-35B-A3B-oQ3e-mtp`
+(revision `ef6dc3d`), recorded on 2026-12-29.
 
 | | Apple M6 32 GB | Apple M3 Ultra 256 GB |
 |---|---|---|
@@ -127,18 +127,18 @@ thinking off, at most 300 tokens).
 
 | | Run 1 | Run 2 | Run 3 | Run 4 | Run 5 | Drawn |
 |---|---|---|---|---|---|---|
-| M6, first token, s | 0.365 | 0.274 | 0.278 | 0.280 | 0.281 | run 4 |
-| M6, the last piece, s | 3.060 | 3.266 | 3.206 | 3.215 | 3.210 | |
+| M6, first token, s | 0.168 | 0.089 | 0.089 | 0.089 | 0.088 | run 3 |
+| M6, the last piece, s | 2.761 | 3.022 | 2.985 | 2.975 | 2.975 | |
 | M6, pieces (tokens the server counts) | 161 (167) | 183 (190) | 183 (190) | 183 (190) | 183 (190) | |
-| M6, pieces a second (tokens) | 52.6 (54.6) | 56.0 (58.2) | 57.1 (59.3) | 56.9 (59.1) | 57.0 (59.2) | |
-| M3 Ultra, first token, s | 0.161 | 0.148 | 0.149 | 0.149 | 0.151 | run 3 |
-| M3 Ultra, the last piece, s | 1.518 | 1.436 | 1.440 | 1.440 | 1.442 | |
+| M6, pieces a second (tokens) | 58.3 (60.5) | 60.6 (62.9) | 61.3 (63.6) | 61.5 (63.9) | 61.5 (63.9) | |
+| M3 Ultra, first token, s | 0.117 | 0.077 | 0.076 | 0.075 | 0.069 | run 3 |
+| M3 Ultra, the last piece, s | 1.359 | 1.296 | 1.293 | 1.294 | 1.270 | |
 | M3 Ultra, pieces (tokens the server counts) | 167 (177) | 164 (171) | 164 (171) | 164 (171) | 164 (171) | |
-| M3 Ultra, pieces a second (tokens) | 110.0 (116.6) | 114.2 (119.1) | 113.8 (118.7) | 113.9 (118.8) | 113.8 (118.6) | |
+| M3 Ultra, pieces a second (tokens) | 122.9 (130.3) | 126.6 (132.0) | 126.9 (132.3) | 126.8 (132.2) | 129.1 (134.6) | |
 
 Runs 2 to 5 found the first 32 tokens of the prompt in the prefix cache. The peak footprint of
-the server's process after the runs: 19.05 GB on the M6 32 GB (the checkpoint's files are
-30.9 GB; the n-gram table stays in them and is read by row), 19.31 GB on the M3 Ultra.
+the server's process after the runs: 19.13 GB on the M6 32 GB (the checkpoint's files are
+30.9 GB; the n-gram table stays in them and is read by row), 19.40 GB on the M3 Ultra.
 
-mlx-lm 0.32.2 does not load this checkpoint (`ValueError: Model type qwen4_moe not supported.`),
-so MLX RT is drawn alone.
+mlx-lm 0.32.2 (`ValueError: Model type qwen4_moe not supported.`) and mlx-swift-lm 3.33.0 do not
+load this checkpoint, so MLX RT is drawn alone.
