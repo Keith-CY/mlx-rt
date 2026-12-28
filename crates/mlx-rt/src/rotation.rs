@@ -125,6 +125,10 @@ impl Rotation {
                 self.block
             )));
         }
+        // nothing to rotate, as a step's empty part has (MLX's transform refuses an empty array)
+        if shape.contains(&0) {
+            return Ok(x.clone());
+        }
         let mut blocks = shape.clone();
         *blocks.last_mut().expect("the shape has an axis") = dims / self.block;
         blocks.push(self.block);

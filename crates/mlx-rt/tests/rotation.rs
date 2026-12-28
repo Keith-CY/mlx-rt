@@ -74,6 +74,11 @@ fn a_rotation_is_the_signed_blockwise_hadamard_matrix_and_inverts() {
     let ones = vec![1.0f32; dims as usize];
     let h = Array::from_f32(&matrix(dims, block, &ones), &[dims, dims]).unwrap();
     assert!(worst(&plain.apply(&x).unwrap(), &x.matmul(&h.transpose().unwrap()).unwrap()) < 1e-5);
+    // no rows, as a batch's empty part has: nothing to rotate, and no error
+    let empty = Array::zeros(&[0, dims], Dtype::Float16).unwrap();
+    for out in [rotation.apply(&empty).unwrap(), rotation.invert(&empty).unwrap()] {
+        assert_eq!((out.shape(), out.dtype()), (vec![0, dims], Some(Dtype::Float16)));
+    }
 }
 
 #[test]
