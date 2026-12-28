@@ -7229,7 +7229,9 @@ faster. This change lifts it for the steps that only
 decode (`BatcherOptions::decode_buffer_megabytes`, 4096 MiB by default; `--decode-buffer-mb` in
 `examples/serve`, `off` for MLX's limit): 1.6 % shorter decoding steps at 8 clients, for MLX's peak
 0.09 GiB higher. The steps that read prompts keep MLX's limit. A program's `MLX_MAX_MB_PER_BUFFER`
-is kept for every step.
+is kept for every step. Off by default since 0.3.5: a conversation's next turn starts later with
+it ([The command buffers' limit and a conversation's next
+turn](#the-command-buffers-limit-and-a-conversations-next-turn)).
 
 **How it was measured.** The Apple M3 Ultra 256 GB, Qwen3.5-9B-4bit, `bench.py run --workloads
 1,2,3 --runs 5`, a new server for every run, one run a hold of a lock of the machine, at least 90 s
@@ -7294,6 +7296,46 @@ its defaults, `off` `--decode-buffer-mb off`, `env` the variable; `d1`, `d2` thi
 `1024`, `4096` and `off`; disturbed: `b1-new`, `b1-off`, `c2-off`, `c3-off`, `c2-new`, `e1-fast`,
 `e2-slowmb`, and `e1-fastmb` in workload 1), `holds.txt`, the trace's figures (`trace-summary.txt`)
 and the script that reads them.
+
+## The command buffers' limit and a conversation's next turn
+
+0.3.4's numbers ([numbers.md](numbers.md)) put the first token of a conversation's fourth turn
+later than 0.3.3's on both machines: at the median 139 ms against 134 to 135 on the Apple M3 Ultra
+256 GB, 135 to 136 against 126 to 127 on the Apple M6 32 GB. With `--decode-buffer-mb off` it is
+135 and 127 ms: lifting MLX's limit for the steps that only decode ([the section
+above](#decoding-steps-at-8-clients-mlxs-command-buffers)) costs it 3 % and 7 %. What the lift gave
+in the same rounds, at 8 clients: 177.3 to 177.5 tok/s against 176.3 on the M3 Ultra, and nothing
+on the M6 (104.4 to 106.3 against 105.3 to 106.3). `BatcherOptions::decode_buffer_megabytes` is
+`None` by default since 0.3.5; `--decode-buffer-mb 4096` in `examples/serve` keeps the lift for a
+server on a Max or an Ultra that decodes for many clients at once.
+
+**How it was measured.** The M3 Ultra, Qwen3.5-9B-4bit at `8b2b98c`, 0.3.4 (37abc79) built as
+its release. Workload 4 alone, `bench.py run --workloads 4 --runs 10`, a new server for every run,
+one run a hold of a lock of the machine, 95 s between holds, the settings in turns, two rounds.
+Then [`buffers-034/turn4probe.py`](bench/buffers-034/turn4probe.py), which runs workload 4's
+conversations, 12 a run, and reads `/v1/stats` before the fourth turn, which asks for one token,
+and 0.3 s after it; the fourth turn sent as soon as the third's answer has ended, or 0.5 s later.
+
+| Setting | workload 4: the fourth turn's first token, ms (median of 10) | the script, sent at once | the script, 0.5 s later |
+|---|---|---|---|
+| 0.3.4's defaults (4096) | 140.8, 139.6 | 138.6, 138.8 | 140.1, 139.9 |
+| `--decode-buffer-mb 64` | 136.3, 136.2 | | |
+| `--decode-buffer-mb off` | 136.1, 135.6 | 135.1, 135.1 | 139.9, 139.8 |
+
+- **The fourth turn is one step** that reads 100 new tokens after the conversation's cached ones:
+  139.3 to 139.7 ms by the counters' `prompt_micros`, 0.5 s after the third answer, in both
+  settings. (The script's runs that sent it at once read the counters before the server had
+  published them: their first tokens only.) That step runs under MLX's limit in both settings;
+  what differs is what the GPU ran just before it, decoding steps in fewer and larger command
+  buffers. Sent at once, the step is 4 to 5 ms faster after decoding steps run under MLX's limit,
+  and about 1 ms faster after those of 4096 MiB; 0.5 s later, neither. Why the larger buffers
+  leave it slower is not taken apart (the GPU's clock is a guess, not measured).
+- **64 MiB** is as fast as `off` here. At 8 clients the lift's gain was measured from 256 MiB up,
+  not at 64.
+
+Files: [`bench/buffers-034/`](bench/buffers-034/): workload 4's runs (`w4/`: `new` 0.3.4's
+defaults, `off` and `mb64` the settings, `1` and `2` the rounds), the script's rows (`probe/`
+sent at once, `probe-gap/` 0.5 s later), and the script.
 
 ## Open questions
 

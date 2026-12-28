@@ -1,0 +1,113 @@
+{
+ "server": "serve",
+ "command": "target/size/mlx-rt-serve --model {model} --port {port} --decode-buffer-mb off",
+ "version": "mlx-rt 37abc79",
+ "model": "Qwen3.5-9B-4bit",
+ "machine": "Apple M3 Ultra 256 GB, macOS 26.4.1",
+ "runs": 10,
+ "workloads": {
+  "4": {
+   "turn4_ttft_s": {
+    "median": 0.13560006255283952,
+    "p95": 0.15634805640438573,
+    "n": 10,
+    "values": [
+     0.13561275019310415,
+     0.13555416697636247,
+     0.13571383408270776,
+     0.1372218751348555,
+     0.13656666688621044,
+     0.1346753751859069,
+     0.17199675017036498,
+     0.1355873749125749,
+     0.13491758308373392,
+     0.1353043750859797
+    ]
+   },
+   "cold_ttft_s": {
+    "median": 2.087111812434159,
+    "p95": 2.113287181186024,
+    "n": 10,
+    "values": [
+     2.078359999926761,
+     2.1023719999939203,
+     2.1155652499292046,
+     2.110502874944359,
+     2.0791562909726053,
+     2.108764249831438,
+     2.08162579103373,
+     2.0821866660844535,
+     2.090899124974385,
+     2.0833244998939335
+    ]
+   },
+   "ratio": {
+    "median": 0.06498247181428768,
+    "p95": 0.07500205176863733,
+    "n": 10,
+    "values": [
+     0.06524988461954763,
+     0.06447677526943589,
+     0.06415015281955935,
+     0.06501856821136678,
+     0.06568369462130533,
+     0.06386459519914188,
+     0.08262616216190896,
+     0.06511778080278777,
+     0.0645261081571244,
+     0.06494637541720857
+    ]
+   },
+   "seconds": 57.875422624871135,
+   "disk": {
+    "io_before": {
+     "bytes_read": 176128,
+     "bytes_written": 0,
+     "logical_writes": 3325960
+    },
+    "io_after": {
+     "bytes_read": 176128,
+     "bytes_written": 0,
+     "logical_writes": 3325960
+    },
+    "tier_before": {
+     "cached_tokens": 0,
+     "disk_files": null,
+     "disk_bytes": null,
+     "disk_read_bytes": null,
+     "spilled_blocks": 0,
+     "spilled_snapshots": 0,
+     "unspilled": 0,
+     "restored_blocks": 0,
+     "spill_micros": 0,
+     "spill_micros_max": 0
+    },
+    "tier_after": {
+     "cached_tokens": 67200,
+     "disk_files": null,
+     "disk_bytes": null,
+     "disk_read_bytes": null,
+     "spilled_blocks": 0,
+     "spilled_snapshots": 0,
+     "unspilled": 0,
+     "restored_blocks": 0,
+     "spill_micros": 0,
+     "spill_micros_max": 0
+    }
+   },
+   "speculation": {
+    "steps": 1698,
+    "verified": 0,
+    "proposed_tokens": 0,
+    "accepted_tokens": 0,
+    "accepted_share": null
+   }
+  }
+ },
+ "notes": [],
+ "startup": {
+  "models_s": 0.4496111669577658,
+  "first_token_s": 0.509420916903764
+ },
+ "stopping_s": 0.08864308311603963
+}

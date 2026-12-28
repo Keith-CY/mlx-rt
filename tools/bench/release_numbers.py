@@ -8,7 +8,7 @@ from every machine's latest results.
                            [--label <name>] [--commit <sha>] [--rounds 2] [--runs 5] [--gap 90]
                            [--hold '<a command prefix each server's run is run under>']
                            [--settings default,prefix-cache-0,kv-bits-8,mlx-cache-off,
-                                       decode-buffer-mb-off]
+                                       decode-buffer-mb-4096]
                            [--others mlx-lm,swift] [--model-name mlx-community/Qwen3.5-9B-4bit]
                            [--out <work directory>] [--note <text>]
     release_numbers.py render             # docs/numbers.md and the README's table
@@ -82,11 +82,12 @@ SETTINGS = {
         "MLX keeps the buffers of finished computations up to its own limit, not to what a step "
         "needs: more memory held between steps",
     ),
-    "decode-buffer-mb-off": (
-        "--decode-buffer-mb off",
-        "a decoding step's command buffers end at MLX's limit on their inputs' bytes, as the steps "
-        "that read prompts do: more buffers a step, which takes longer, and a little less memory "
-        "held within it",
+    "decode-buffer-mb-4096": (
+        "--decode-buffer-mb 4096",
+        "a decoding step's command buffers filled to 4096 MiB of inputs, past MLX's limit on their "
+        "bytes: fewer buffers a step, which is shorter at 8 clients on a Max or an Ultra, a little "
+        "more memory held within it, and a step that reads a prompt right after decoding, a "
+        "conversation's next turn, slower",
     ),
 }
 
