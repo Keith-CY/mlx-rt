@@ -1444,11 +1444,13 @@ impl Model {
 
     /// The model of a directory with `config.json` and the `.safetensors` files, with its weights
     /// read into memory. An array of the checkpoint that the text model has no use for is an
-    /// error, except for the vision tower, which is left unread.
+    /// error, except for the vision tower, which is left unread. The checkpoint is read as
+    /// [`crate::Checkpoint::open`] and the loader of the registry read it: a ternary pack of
+    /// Prism ML (`prism_hadamard_qwen35`) with its rotations, and the ternary matrices of a
+    /// checkpoint that declares no quantization packed.
     pub fn from_dir(dir: &Path) -> Result<Model> {
-        let path = dir.join("config.json");
-        let text = std::fs::read_to_string(&path).map_err(|e| Error::new(format!("{}: {e}", path.display())))?;
-        let params = Params::from_dir(dir)?;
+        let crate::Checkpoint { config: text, params, .. } = crate::Checkpoint::open(dir)?;
+        let params = super::load::declare_rotations(&text, params)?;
         params.ignore("vision_tower");
         let model = Model::new(&Config::from_json(&text)?, &params)?;
         params.finish()?;

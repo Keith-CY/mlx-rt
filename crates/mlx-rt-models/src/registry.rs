@@ -30,6 +30,12 @@ impl Checkpoint {
     /// `.safetensors` file whose metadata has the configuration under `config`, as the small test
     /// models of this crate do (their arrays named `ref.*`, the references of a test, are left
     /// out).
+    ///
+    /// A checkpoint whose configuration declares no quantization (no `quantization` and no
+    /// `quantization_config`) has its plain matrices looked at as they are loaded: one of ternary
+    /// groups, a ternary model stored unpacked, is packed exactly as 2-bit affine groups
+    /// ([`Params::with_ternary_packing`]). A checkpoint that declares a quantization is read as
+    /// it declares, a ternary one in MLX's 2-bit format included.
     pub fn open(path: impl AsRef<Path>) -> Result<Checkpoint> {
         let path = path.as_ref();
         let (config, params) = if path.is_dir() {
@@ -45,6 +51,10 @@ impl Checkpoint {
         };
         let root: Value = serde_json::from_str(&config).map_err(|e| Error::new(format!("config.json: {e}")))?;
         let model_type = root["model_type"].as_str().unwrap_or("").to_string();
+        // A checkpoint that declares no quantization may be a ternary model stored unpacked:
+        // its plain matrices of ternary groups are packed, exactly, as they are loaded.
+        let declared = ["quantization", "quantization_config"].iter().any(|key| !root[*key].is_null());
+        let params = params.with_ternary_packing(!declared);
         Ok(Checkpoint { path: path.to_path_buf(), config, model_type, params })
     }
 }

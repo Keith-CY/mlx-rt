@@ -3,6 +3,7 @@
 //! ```text
 //! MLX_RT_QWEN35_DIR=<model directory> qwen35 --prompt "Why is the sky blue?" --max-tokens 48
 //! MLX_RT_QWEN35_DIR=<model directory> qwen35 --check crates/mlx-rt-models/reference/qwen35-9b-4bit.json
+//! MLX_RT_QWEN35_DIR=<Ternary-Bonsai-2-4B-mlx-2bit> qwen35 --check crates/mlx-rt-models/reference/ternary-bonsai-2-4b.json
 //! MLX_RT_QWEN35_DIR=<model directory> qwen35 --trace <file from crates/mlx-rt-models/tools/qwen35/reference.py --trace>
 //! ```
 //!

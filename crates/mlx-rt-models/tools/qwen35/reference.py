@@ -13,6 +13,13 @@ The prompt goes through the model in one pass and the continuation one token at 
 the Rust binary does it. mlx-lm's own generate loop splits off the last prompt token; the model is
 the same, the order of the calls is not, which is why it is not used here.
 
+For another checkpoint of the same architecture, name it and where the file goes:
+
+    MLX_RT_QWEN35_DIR=<local copy of prism-ml/Ternary-Bonsai-2-4B-mlx-2bit> \
+    MLX_RT_QWEN35_MODEL=prism-ml/Ternary-Bonsai-2-4B-mlx-2bit \
+    MLX_RT_QWEN35_OUT=crates/mlx-rt-models/reference/ternary-bonsai-2-4b.json \
+    ref/bin/python crates/mlx-rt-models/tools/qwen35/reference.py
+
 With `--trace <file>.safetensors` it writes, for the first prompt only, the residual stream after
 the embedding, after every layer and after the last norm, for `qwen35 --trace <file>` to compare
 layer by layer. That file is some megabytes and is not kept in the repository.
@@ -26,6 +33,7 @@ import mlx.core as mx
 import mlx_lm
 
 OUT = pathlib.Path(__file__).resolve().parents[2] / "reference/qwen35-9b-4bit.json"
+MODEL = "mlx-community/Qwen3.5-9B-4bit"
 
 PROMPTS = [
     ("chinese", "用三句话介绍一下长城。"),
@@ -109,7 +117,7 @@ def main():
         print(name, len(ids), "prompt tokens ->", repr(prompts[-1]["continuation_text"]))
 
     reference = {
-        "model": "mlx-community/Qwen3.5-9B-4bit",
+        "model": os.environ.get("MLX_RT_QWEN35_MODEL", MODEL),
         "mlx": mx.__version__,
         "mlx_lm": mlx_lm.__version__,
         "thinking": False,
@@ -118,8 +126,9 @@ def main():
         "stop": list(STOP),
         "prompts": prompts,
     }
-    OUT.parent.mkdir(parents=True, exist_ok=True)
-    OUT.write_text(json.dumps(reference, ensure_ascii=False, indent=1) + "\n")
+    out = pathlib.Path(os.environ.get("MLX_RT_QWEN35_OUT", OUT))
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(reference, ensure_ascii=False, indent=1) + "\n")
 
 
 if __name__ == "__main__":

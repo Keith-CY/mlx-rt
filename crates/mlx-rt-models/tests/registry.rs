@@ -31,7 +31,7 @@ fn builtin_types() -> Vec<&'static str> {
     if cfg!(feature = "embedding_gemma2") {
         types.push("embedding_gemma2");
     }
-    types.extend(["gemma4", "gemma4_text", "qwen3_5", "qwen3_5_text"]);
+    types.extend(["gemma4", "gemma4_text", "prism_hadamard_qwen35", "qwen3_5", "qwen3_5_text"]);
     if cfg!(feature = "qwen3_asr") {
         types.push("qwen3_asr");
     }
@@ -46,7 +46,7 @@ fn builtin_has_every_model_type_of_both() {
     let registry = Registry::builtin();
     let types: Vec<&str> = registry.model_types().collect();
     assert_eq!(types, builtin_types());
-    assert_eq!(qwen35::MODEL_TYPES, ["qwen3_5", "qwen3_5_text"]);
+    assert_eq!(qwen35::MODEL_TYPES, ["qwen3_5", "qwen3_5_text", "prism_hadamard_qwen35"]);
     assert_eq!(gemma4::MODEL_TYPES, ["gemma4", "gemma4_text"]);
     assert!(Registry::new().model_types().next().is_none());
 }
