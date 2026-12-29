@@ -1479,6 +1479,8 @@ impl Routes for Stats {
             counters["prompt_steps"] = json!(stats.prompt_steps);
             counters["prompt_tokens"] = json!(stats.prompt_tokens);
             counters["prompt_micros"] = json!(stats.prompt_micros);
+            // the tokens of the next step that reads a prompt alone (`--alone-step-tokens`)
+            counters["lone_piece"] = json!(stats.lone_piece);
             // what the prefix cache keeps for later requests, as `--prefix-cache` counts it
             counters["kept_bytes"] = json!(stats.kept_bytes);
             counters["reclaimed_blocks"] = json!(stats.reclaimed_blocks);

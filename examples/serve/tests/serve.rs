@@ -841,6 +841,32 @@ fn weights_estimated_over_the_budget_are_not_loaded_when_asked() {
     assert_eq!(status, 200, "{reply}");
 }
 
+/// `--alone-step-tokens`: the fastest of 512 to 2048 by default, of which 512 is tried first, a
+/// fixed size, none, and other sizes to choose from, each said in `/v1/stats`; and a range that
+/// cannot be stops the start.
+#[test]
+fn the_lone_piece_is_the_fastest_by_default_and_said_in_the_stats() {
+    let cases: [(&[&str], u64); 4] = [
+        (&[], 512),
+        (&["--alone-step-tokens", "1024"], 1024),
+        (&["--alone-step-tokens", "0"], 0),
+        (&["--alone-step-tokens", "256-1024"], 256),
+    ];
+    for (extra, piece) in cases {
+        let server = start(extra);
+        let stats = stats_when(&server, |_| true);
+        assert_eq!(stats["lone_piece"], piece, "{extra:?}: {stats}");
+    }
+    for range in ["2048-512", "0-512"] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_mlx-rt-serve"));
+        command.args(["--model", MODEL, "--tokenizer", TEXT, "--port", "0", "--alone-step-tokens", range]);
+        let output = spawn(command.stdout(Stdio::piped()).stderr(Stdio::piped())).wait_with_output().unwrap();
+        assert!(!output.status.success());
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert!(said.contains("--alone-step-tokens is <n>, or <min>-<max>"), "{range}: {said}");
+    }
+}
+
 /// `--fit-prompt-tokens` and `--fit-memory` go together, and the piece of a prompt is chosen for
 /// the memory only for an architecture whose steps were measured (Qwen4): the small Qwen3.5
 /// model stops the start, said, rather than being served with pieces chosen from no figures.
