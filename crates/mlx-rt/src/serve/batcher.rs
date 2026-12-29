@@ -3143,6 +3143,8 @@ impl Engine {
         })?;
         let bounded = self.bound_prompt_cache()?;
         self.upkeep = Duration::ZERO;
+        // where a lone step's piece starts in its prompt, for a size chosen by the pieces' rates
+        let at = pieces.first().map_or(0, |p| self.running[p.sequence].cached);
         let outcome = self.run(model, cx, &pieces);
         if let Some(limit) = bounded {
             memory::set_cache_limit(limit)?;
@@ -3162,13 +3164,13 @@ impl Engine {
         self.timed(false, rows);
         if prompt {
             let total = pieces.iter().map(|p| p.tokens).sum();
-            let chunker = match (self.lone_step, self.alone.as_mut()) {
-                (true, Some(alone)) => alone,
-                _ => &mut self.chunker,
-            };
             // the time the tokens took: not what letting go of kept memory took beside them,
             // which does not grow with the tokens of a step
-            chunker.took(total, start.elapsed().saturating_sub(cx.yielded()).saturating_sub(self.upkeep));
+            let took = start.elapsed().saturating_sub(cx.yielded()).saturating_sub(self.upkeep);
+            match (self.lone_step, self.alone.as_mut()) {
+                (true, Some(alone)) => alone.took_at(at, total, took),
+                _ => self.chunker.took(total, took),
+            }
             memory::clear_cache()?;
         }
         self.stats.steps += 1;

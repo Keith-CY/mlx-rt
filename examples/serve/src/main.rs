@@ -11,7 +11,7 @@
 //!              [--step-reserve off] [--exact-resume off] [--turn-points on|off]
 //!              [--point-spacing 0] [--image-cache 0.125]
 //!              [--snapshot-every off] [--snapshot-cache <GiB>] [--step-ms 300]
-//!              [--step-tokens <n>] [--alone-step-ms <ms>] [--alone-step-tokens 2048]
+//!              [--step-tokens <n>] [--alone-step-ms <ms>] [--alone-step-tokens 512-2048]
 //!              [--fit-prompt-tokens <n> --fit-memory <GiB>]
 //!              [--prompt-share even] [--together-ms 20] [--keep-alive-ms 1000]
 //!              [--keep-alive-for-s 60] [--kv-bits 8|4] [--kv-group-size 64] [--key-bits 8|4]
@@ -240,11 +240,14 @@
 //! `--step-ms` is the time a step that reads prompts aims at (the batcher's
 //! [`ChunkSize::Target`]): what a decoding sequence waits for its next token while prompts are
 //! read beside it. `--alone-step-tokens` is the tokens a step reads while one request is all
-//! there is and it is reading its prompt ([`BatcherOptions::alone`]), 2048 by default: long steps
-//! read a prompt fastest, and the length of such a step is what a request that comes during it
-//! waits before its own prompt is looked at. `--alone-step-ms` has those steps aim at a time
-//! instead ([`ChunkSize::Target`], from 128 to 2048 tokens), and `--alone-step-ms 0` or
-//! `--alone-step-tokens 0` reads a prompt alone in the steps of `--step-ms`. `--step-tokens` gives
+//! there is and it is reading its prompt ([`BatcherOptions::alone`]): `<min>-<max>` for the size
+//! of 512, 1024 and 2048 (`512-2048`, the default; doublings of `min` below `max`, and `max`)
+//! that has read the prompts fastest so far ([`ChunkSize::Fastest`]), and `<n>` for always `n`.
+//! Which size reads fastest depends on the machine and the model (docs/bench.md), and the length
+//! of such a step is what a request that comes during it waits before its own prompt is looked
+//! at. `--alone-step-ms` has those steps aim at a time instead ([`ChunkSize::Target`], from 128
+//! to 2048 tokens), and `--alone-step-ms 0` or `--alone-step-tokens 0` reads a prompt alone in
+//! the steps of `--step-ms`. `--step-tokens` gives
 //! the steps that read prompts a fixed number of tokens instead of a time ([`ChunkSize::Fixed`]).
 //! `--prompt-share` is how the prompt tokens of a step are shared among the prompts waiting together
 //! ([`BatcherOptions::prompt_share`]): `even` (the default) or `shortest` (the shortest rest
@@ -552,7 +555,7 @@ fn options() -> Result<Options, Failure> {
         snapshot_every: None,
         snapshot_cache: None,
         step: ChunkSize::default(),
-        alone: Some(ChunkSize::Fixed(2048)),
+        alone: Some(ChunkSize::Fastest { min: 512, max: 2048 }),
         prompt_share: PromptShare::default(),
         kv_quantization: None,
         key_quantization: None,
@@ -741,8 +744,20 @@ fn options() -> Result<Options, Failure> {
                 parsed.step = ChunkSize::Fixed(tokens.max(1));
             }
             "--alone-step-tokens" => {
-                let tokens: usize = value()?.parse()?;
-                parsed.alone = (tokens > 0).then_some(ChunkSize::Fixed(tokens));
+                let given = value()?;
+                parsed.alone = match given.split_once('-') {
+                    Some((min, max)) => {
+                        let (min, max): (usize, usize) = (min.parse()?, max.parse()?);
+                        if min == 0 || min > max {
+                            return Err("--alone-step-tokens is <n>, or <min>-<max> with 0 < min <= max".into());
+                        }
+                        Some(ChunkSize::Fastest { min, max })
+                    }
+                    None => {
+                        let tokens: usize = given.parse()?;
+                        (tokens > 0).then_some(ChunkSize::Fixed(tokens))
+                    }
+                };
             }
             "--kv-bits" => match value()?.as_str() {
                 "8" => kv_bits = Some(8),
@@ -1000,7 +1015,9 @@ fn fitted_piece(
     };
     // no longer than the pieces would be without: the longest of steps by time, or the fixed one
     let pieces = match options.alone.or(Some(options.step)) {
-        Some(ChunkSize::Fixed(most)) => Pieces { max: most, min: Pieces::default().min.min(most), ..Pieces::default() },
+        Some(ChunkSize::Fixed(most) | ChunkSize::Fastest { max: most, .. }) => {
+            Pieces { max: most, min: Pieces::default().min.min(most), ..Pieces::default() }
+        }
         Some(ChunkSize::Target { max, min, .. }) => Pieces { max, min: min.min(max), ..Pieces::default() },
         _ => Pieces::default(),
     };
@@ -1028,6 +1045,7 @@ fn capped(size: ChunkSize, piece: usize) -> ChunkSize {
     match size {
         ChunkSize::Fixed(tokens) => ChunkSize::Fixed(tokens.min(piece)),
         ChunkSize::Target { step, min, max } => ChunkSize::Target { step, min: min.min(piece), max: max.min(piece) },
+        ChunkSize::Fastest { min, max } => ChunkSize::Fastest { min: min.min(piece), max: max.min(piece) },
     }
 }
 

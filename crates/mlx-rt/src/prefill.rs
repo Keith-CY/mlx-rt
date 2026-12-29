@@ -10,6 +10,7 @@
 //! The loop is mlx-lm's (`generate_step` in `mlx_lm/generate.py`, MIT license): build a chunk's
 //! graph, evaluate the cache's arrays and nothing else, give MLX's cache of free buffers back, and
 //! leave the last piece of the prompt for the step that makes the result.
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use crate::array::Array;
@@ -39,6 +40,27 @@ pub enum ChunkSize {
         /// The first chunk's size and the unit of every size
         min: usize,
         /// The largest chunk
+        max: usize,
+    },
+    /// Of `min`, twice `min`, four times and so on below `max`, and `max`, the size whose
+    /// chunks were read in the least time per token, as measured on the chunks before: the
+    /// fastest pieces for the machine and the model, where nobody waits for a chunk's end. That
+    /// size differs between them: in pieces of 2048 tokens an Apple M6 read a prompt of
+    /// Qwen3.5-9B (4-bit) 9 % slower than in pieces of about 1100, while on an M3 Ultra 2048
+    /// was the faster (docs/bench.md).
+    ///
+    /// Each size is tried on two chunks first: the smallest first up to the largest, then back
+    /// down, so that the sizes are tried as far into their prompts on the whole. A chunk's time
+    /// per token grows with the tokens before it, which its attention reads, so a size counts
+    /// with the times of its chunks less what one slope over all chunks' positions gives
+    /// ([`Chunker::took_at`]), and with the best of its last eight: one chunk read during a
+    /// passing load does not move the choice. The fastest is read after that, and after every
+    /// 32 chunks one of the size tried longest ago, for rates that change. Only a chunk of the
+    /// size asked for counts: one cut short, such as the end of a prompt, says nothing of it.
+    Fastest {
+        /// The smallest size, the first tried
+        min: usize,
+        /// The largest size
         max: usize,
     },
 }
@@ -82,7 +104,29 @@ impl Default for ChunkSize {
 pub struct Chunker {
     size: ChunkSize,
     next: usize,
+    /// Where the chunk after the last one told starts
+    at: usize,
+    /// With [`ChunkSize::Fastest`], each size and its last chunks, the smallest first
+    tried: Vec<Tried>,
+    /// With [`ChunkSize::Fastest`], the chunks of its sizes told so far
+    told: u64,
 }
+
+/// A size of [`ChunkSize::Fastest`] and the chunks of it told last.
+#[derive(Clone, Debug)]
+struct Tried {
+    size: usize,
+    /// Of each chunk, the middle of its positions and its time per token in seconds, the oldest
+    /// first
+    chunks: VecDeque<(f64, f64)>,
+    /// [`Chunker::told`] when one was told last
+    last: u64,
+}
+
+/// The chunks of each size of [`ChunkSize::Fastest`] that a size counts with
+const KEPT: usize = 8;
+/// With [`ChunkSize::Fastest`], one chunk of another size after this many
+const AGAIN: u64 = 32;
 
 impl Chunker {
     /// An error for a size of 0, a `min` of 0 or above `max`, and a target of no time.
@@ -90,9 +134,19 @@ impl Chunker {
         let next = match size {
             ChunkSize::Fixed(tokens) if tokens > 0 => tokens,
             ChunkSize::Target { step, min, max } if min > 0 && min <= max && !step.is_zero() => min,
+            ChunkSize::Fastest { min, max } if min > 0 && min <= max => min,
             _ => return Err(Error::new(format!("{size:?}: chunks of no tokens, a min above max, or no time"))),
         };
-        Ok(Chunker { size, next })
+        let mut tried = Vec::new();
+        if let ChunkSize::Fastest { min, max } = size {
+            let mut size = min;
+            while size < max {
+                tried.push(Tried { size, chunks: VecDeque::new(), last: 0 });
+                size = size.saturating_mul(2);
+            }
+            tried.push(Tried { size: max, chunks: VecDeque::new(), last: 0 });
+        }
+        Ok(Chunker { size, next, at: 0, tried, told: 0 })
     }
 
     /// The number of tokens of the next chunk.
@@ -126,10 +180,42 @@ impl Chunker {
     /// chunker.took(200, Duration::from_millis(600));
     /// assert_eq!(chunker.size(), 128);
     /// ```
+    ///
+    /// The chunk is taken to follow the one told before it, or to start a prompt's tokens when it
+    /// is the first: [`Chunker::took_at`] tells one that starts elsewhere.
     pub fn took(&mut self, tokens: usize, time: Duration) {
+        self.took_at(self.at, tokens, time);
+    }
+
+    /// As [`Chunker::took`], of a chunk whose first token is at position `at` of its sequence:
+    /// the tokens before it, such as those of a prefix found cached. With
+    /// [`ChunkSize::Fastest`] a chunk's time per token is compared at its position, as its
+    /// attention reads the tokens before it.
+    ///
+    /// ```
+    /// use std::time::Duration;
+    ///
+    /// use mlx_rt::{ChunkSize, Chunker};
+    ///
+    /// let mut chunker = Chunker::new(ChunkSize::Fastest { min: 512, max: 2048 }).unwrap();
+    /// // two prompts, each size once in each: up from the smallest, then down
+    /// let chunks = [(0, 512, 500), (512, 1024, 950), (1536, 2048, 2000), (0, 2048, 1960), (2048, 1024, 960), (3072, 512, 530)];
+    /// for (at, tokens, ms) in chunks {
+    ///     assert_eq!(chunker.size(), tokens);
+    ///     chunker.took_at(at, tokens, Duration::from_millis(ms));
+    /// }
+    /// // 1024 read the fastest per token
+    /// assert_eq!(chunker.size(), 1024);
+    /// // a chunk cut short by the end of a prompt says nothing of the size
+    /// chunker.took_at(4096, 300, Duration::from_millis(250));
+    /// assert_eq!(chunker.size(), 1024);
+    /// ```
+    pub fn took_at(&mut self, at: usize, tokens: usize, time: Duration) {
+        self.at = at + tokens;
         let (step, min, max) = match self.size {
             ChunkSize::Target { step, min, max } => (step, min, max),
             ChunkSize::Fixed(_) => return,
+            ChunkSize::Fastest { .. } => return self.fastest(at, tokens, time),
         };
         if tokens == 0 || (tokens < self.next && time <= step) {
             return;
@@ -140,6 +226,52 @@ impl Chunker {
         let wanted = wanted.clamp(tokens / 2.0, tokens * 2.0);
         let units = (wanted / min as f64).round().max(1.0) as usize;
         self.next = (units * min).min(max);
+    }
+
+    /// [`ChunkSize::Fastest`]: counts a chunk of the size asked for, and picks the next size.
+    fn fastest(&mut self, at: usize, tokens: usize, time: Duration) {
+        if tokens == 0 || tokens != self.next {
+            return;
+        }
+        let Some(tried) = self.tried.iter_mut().find(|t| t.size == tokens) else {
+            return;
+        };
+        self.told += 1;
+        if tried.chunks.len() == KEPT {
+            tried.chunks.pop_front();
+        }
+        tried.chunks.push_back((at as f64 + tokens as f64 / 2.0, time.as_secs_f64() / tokens as f64));
+        tried.last = self.told;
+        self.next = self.fastest_next();
+    }
+
+    /// The size of the next chunk of [`ChunkSize::Fastest`].
+    fn fastest_next(&self) -> usize {
+        // each size twice first: up from the smallest, then down from the largest
+        let first = self.tried.iter().map(|t| t.size);
+        if let Some(size) = first.clone().chain(first.rev()).nth(self.told as usize) {
+            return size;
+        }
+        // one slope over the positions within the chunks of each size, so that sizes tried at
+        // other positions are compared at the same one: none below 0, as attention only adds
+        let (mut products, mut squares) = (0.0, 0.0);
+        for tried in &self.tried {
+            let n = tried.chunks.len() as f64;
+            let (at, per) = tried.chunks.iter().fold((0.0, 0.0), |(a, p), &(x, y)| (a + x / n, p + y / n));
+            for &(x, y) in &tried.chunks {
+                products += (x - at) * (y - per);
+                squares += (x - at) * (x - at);
+            }
+        }
+        let slope = if squares > 0.0 { (products / squares).max(0.0) } else { 0.0 };
+        let score = |t: &Tried| t.chunks.iter().map(|&(x, y)| y - slope * x).fold(f64::INFINITY, f64::min);
+        let best = self.tried.iter().min_by(|a, b| score(a).total_cmp(&score(b))).map_or(self.next, |t| t.size);
+        if self.told % AGAIN == 0 {
+            if let Some(other) = self.tried.iter().filter(|t| t.size != best).min_by_key(|t| t.last) {
+                return other.size;
+            }
+        }
+        best
     }
 }
 
