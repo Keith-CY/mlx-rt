@@ -60,6 +60,21 @@ fn stacked_views(stacks: &[SwitchLinear; 3], per: i32, dtype: Dtype) -> Result<O
     Ok(stacked::fit(&gate, &up, &down, per, dtype).then_some([gate, up, down]))
 }
 
+/// A stack of the experts' matrices in memory. One the checkpoint has in trellis codes
+/// ([`mlx_rt::trellis`]) is decoded whole, to plain matrices of the model's element type in the
+/// basis of the layer's input, evaluated here so that no two stacks are decoded at once: what the
+/// codes say, at the size of the matrices they stand for.
+fn stack(params: &Params, dtype: Dtype) -> Result<SwitchLinear> {
+    match params.trellis()? {
+        Some(codes) => {
+            let weight = codes.dense(dtype)?;
+            weight.eval()?;
+            Ok(SwitchLinear::new(weight, params.take_optional("bias")))
+        }
+        None => SwitchLinear::load(params),
+    }
+}
+
 /// Where a layer's `mlp` has the stacks of its experts, and the stacks' names: what can be left
 /// in files ([`super::mapped`]).
 pub(crate) const STACKS: &str = "switch_mlp";
@@ -180,7 +195,7 @@ impl Experts {
         let (in_memory, mapped) = match mapped {
             Some((source, layer)) => (None, Some(source.open(&stacks, &NAMES, layer, config)?)),
             None => {
-                let [gate, up, down] = NAMES.map(|name| SwitchLinear::load(&stacks.sub(name)));
+                let [gate, up, down] = NAMES.map(|name| stack(&stacks.sub(name), dtype));
                 (Some([gate?, up?, down?]), None)
             }
         };
