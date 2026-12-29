@@ -23,7 +23,7 @@
 //!   lists per query, and rows of the model's own kept in the blocks beside the keys and values
 //!   (what it picks the positions by).
 //! - [`Speculation`]: tokens proposed for a decoding sequence by a [`Proposer`] (looked up in
-//!   the sequence itself, [`PromptLookup`], or made by a smaller model), read
+//!   the sequence itself, [`PromptLookup`] and [`CopyLookup`], or made by a smaller model), read
 //!   with its last token in one step and accepted as far as they are the tokens the model picks.
 //! - [`FrequencyPenalty`]: a penalty on a token for each time it stands among the last tokens of
 //!   its sequence, as a [`LogitsHook`] or a part of one.
@@ -71,4 +71,4 @@ pub use selected::{
     matrices_run as selected_matrices_run, selected_group_attention, supports as selected_groups_supported,
     GroupKernel, GroupLayout, GroupOptions,
 };
-pub use speculate::{Ask, ModelProposer, PromptLookup, Proposer, Speculation};
+pub use speculate::{Ask, CopyLookup, ModelProposer, PromptLookup, Proposer, Speculation};

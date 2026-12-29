@@ -2024,6 +2024,9 @@ struct Engine {
     /// The most requests held for a model's head to go on
     /// ([`Proposer::model_further_among`](super::Proposer::model_further_among))
     model_further_among: usize,
+    /// The most tokens of the model's own proposal
+    /// ([`Proposer::model_tokens`](super::Proposer::model_tokens))
+    model_tokens: usize,
     /// The tokens the model proposed in the step being finished, one per sampling row
     proposed_next: Vec<Option<u32>>,
     /// What the model's head goes on from after each of them, and the chance it gave each
@@ -2735,6 +2738,7 @@ impl Engine {
         let model_floor = options.speculation.as_ref().map_or(0.0, |s| s.proposer.model_floor());
         let model_further_from = options.speculation.as_ref().map_or(0.0, |s| s.proposer.model_further_from());
         let model_further_among = options.speculation.as_ref().map_or(usize::MAX, |s| s.proposer.model_further_among());
+        let model_tokens = options.speculation.as_ref().map_or(usize::MAX, |s| s.proposer.model_tokens()).max(1);
         Ok(Engine {
             cache,
             block_size: options.block_size,
@@ -2824,6 +2828,7 @@ impl Engine {
             model_floor,
             model_further_from,
             model_further_among,
+            model_tokens,
             proposed_next: Vec::new(),
             proposed_state_next: Vec::new(),
             proposed_chance_next: Vec::new(),
@@ -3623,6 +3628,7 @@ impl Engine {
         }
         let from_model = self.model_proposes;
         let drafts = self.model_drafts;
+        let model_tokens = self.model_tokens;
         let Engine { speculation, running, clock, .. } = self;
         let Some(speculation) = speculation.as_mut() else { return Ok(()) };
         if asking.is_empty() {
@@ -3682,7 +3688,7 @@ impl Engine {
                 match model.draft(cx, &wanted, &rows, &mut pick) {
                     Ok(drafted) if drafted.len() == wanted.len() && wanted.len() == short.len() => {
                         for (&k, mut draft) in short.iter().zip(drafted) {
-                            draft.truncate(asks[k].most);
+                            draft.truncate(asks[k].most.min(model_tokens));
                             if draft.len() > proposals[k].len() {
                                 proposals[k] = draft;
                             }
@@ -3707,9 +3713,9 @@ impl Engine {
                 .filter(|&k| {
                     let (i, most) = asking[k];
                     let s = &self.running[i];
-                    most > 1 && proposals[k].len() < prefer && s.goes_further() && likely(s)
+                    most.min(self.model_tokens) > 1 && proposals[k].len() < prefer && s.goes_further() && likely(s)
                 })
-                .map(|k| (k, asking[k].0, asking[k].1 - 1))
+                .map(|k| (k, asking[k].0, asking[k].1.min(self.model_tokens) - 1))
                 .collect();
             if !wanted.is_empty() {
                 let asked: Vec<(usize, usize)> = wanted.iter().map(|&(_, i, more)| (i, more)).collect();
@@ -3742,6 +3748,7 @@ impl Engine {
             Err(_) => return Ok(()),
         };
         let floor = self.model_floor;
+        let model_tokens = self.model_tokens;
         let Engine { speculation, running, .. } = self;
         let Some(speculation) = speculation.as_mut() else { return Ok(()) };
         for ((&(i, most), mut proposal), further) in asking.iter().zip(proposals).zip(further) {
@@ -3750,6 +3757,7 @@ impl Engine {
                 if proposal.len() < prefer {
                     proposal = vec![token];
                     proposal.extend(further.tokens);
+                    proposal.truncate(model_tokens);
                     if floor > 0.0 {
                         // as many as the head gives that chance of holding together
                         let chances = running[i].held_chance.into_iter().chain(further.chances);

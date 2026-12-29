@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use mlx_rt::serve::{
-    Ask, Attend, Batch, BatchHandle, BatchModel, BatchStats, Batcher, BatcherOptions, CacheView, DraftRow,
+    Ask, Attend, Batch, BatchHandle, BatchModel, BatchStats, Batcher, BatcherOptions, CacheView, CopyLookup, DraftRow,
     FrequencyPenalty, HookRow, LayerCache, LogitsHook, ModelProposer, Pick, PromptLookup, Request, Sampling,
     Speculation,
 };
@@ -670,6 +670,24 @@ fn a_head_that_goes_on_proposes_as_many_tokens_as_asked() {
     let after = rig.settled();
     assert_eq!(after.proposed - stats.proposed, after.verified - stats.verified, "{after:?}");
     assert_eq!(rig.seen.further.load(Ordering::SeqCst), calls);
+}
+
+/// Copies beside a head that goes on ([`CopyLookup`], [`ModelProposer::with_tokens`]): where the
+/// sequence repeats a run, copies longer than the head's proposals are read, and the head's keep
+/// the length they are given; the tokens are those without proposals.
+#[test]
+fn copies_beside_a_head_are_longer_than_its_proposals() {
+    let rig = rig(Head::Further, always(ModelProposer::with(CopyLookup::default()).with_tokens(2)));
+    // after the prompt [1] the tokens come round every 60: the last twelve recur from the 72nd on
+    assert_eq!(rig.run(&[1], 120, 16), expected(&[1], 120));
+    let stats = rig.settled();
+    assert_eq!((stats.running, stats.waiting, stats.held), (0, 0, 0), "{stats:?}");
+    assert_eq!(stats.accepted, stats.proposed, "{stats:?}");
+    // steps that took more than the head's two tokens: copies
+    let by = rig.handle.proposal_stats().accepted_by;
+    assert!(by[3..].iter().sum::<u64>() >= 3, "{by:?}");
+    // the head went on to one token after its own and no further
+    assert_eq!(rig.seen.deepest.load(Ordering::SeqCst), 0);
 }
 
 #[test]

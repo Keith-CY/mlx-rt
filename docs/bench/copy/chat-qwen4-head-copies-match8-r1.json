@@ -1,0 +1,171 @@
+{
+ "command": "mlx-rt-serve --model Qwen4-35B-A3B-oQ3e-mtp --port {port} --copy-match 8",
+ "model": "Qwen4-35B-A3B-oQ3e-mtp",
+ "warmup": {
+  "ttft": 0.8134591250000001,
+  "status": 200,
+  "error": null
+ },
+ "single": {
+  "code-iso": {
+   "ttft": 0.20240845799999985,
+   "decode_tok_s": 72.39628619827619,
+   "completion_tokens": 256,
+   "prompt_tokens": 75,
+   "text": "```python\nimport re\nimport unittest\n\n\ndef parse_iso8601_duration(duration_str: str) -> int:\n    \"\"\"\n    Parse an ISO 8601 duration string and return the total number of seconds.\n\n    Supports durations with years, months, days, hours, minutes, and seconds.\n    Years are treated as 365 days, months as 30 days.\n\n    Args:\n        duration_str: An ISO 8601 duration string (e.g., 'P3DT4H5M', 'P1Y2M3D').\n\n    Returns:\n        The total duration in seconds as an integer.\n\n    Raises:\n        ValueError: If the string is not a valid ISO 8601 duration.\n    \"\"\"\n    pattern = re.compile(\n        r'^P'\n        r'(?:(\\d+)Y)?'\n        r'(?:(\\d+)M)?'\n        r'(?:(\\d+)D)?'\n        r'(?:T'\n        r'(?:(\\d+)H)?'\n        r'(?:(\\d+)M)?'\n        r'(?:(\\d+(?:",
+   "reasoning": "",
+   "status": 200,
+   "error": null,
+   "stats_before": null,
+   "stats_after": null
+  },
+  "code-lru": {
+   "ttft": 0.16665933300000013,
+   "decode_tok_s": 70.99980650074696,
+   "completion_tokens": 256,
+   "prompt_tokens": 62,
+   "text": "```python\nfrom collections import OrderedDict\nfrom threading import Lock\nfrom typing import Generic, Hashable, Optional, TypeVar\n\nK = TypeVar(\"K\", bound=Hashable)\nV = TypeVar(\"V\")\n\n\nclass ThreadSafeLRUCache(Generic[K, V]):\n    \"\"\"Thread-safe LRU cache with O(1) get and put operations.\"\"\"\n\n    def __init__(self, capacity: int) -> None:\n        if capacity <= 0:\n            raise ValueError(\"Capacity must be a positive integer.\")\n        self._capacity: int = capacity\n        self._cache: OrderedDict[K, V] = OrderedDict()\n        self._lock: Lock = Lock()\n\n    def get(self, key: K) -> Optional[V]:\n        \"\"\"Retrieve value by key. Returns None if key is not in cache.\n        Moves the accessed key to the most-recently-used position.\"\"\"\n        with self._lock:\n            if key not in self._cache:\n                return None\n            self._cache.move_to_end(key)\n            return self._cache[key]\n\n    def put(self, key: K, value: V) -> None:\n        \"\"\"Insert or update a key-value",
+   "reasoning": "",
+   "status": 200,
+   "error": null,
+   "stats_before": null,
+   "stats_after": null
+  },
+  "rename": {
+   "ttft": 0.5068577090000002,
+   "decode_tok_s": 184.79562031597058,
+   "completion_tokens": 256,
+   "prompt_tokens": 392,
+   "text": "```python\nclass TokenParser:\n    \"\"\"Reads a small expression language into a tree.\"\"\"\n\n    def __init__(self, text):\n        self.text = text\n        self.pos = 0\n\n    def peek(self):\n        return self.text[self.pos] if self.pos < len(self.text) else \"\"\n\n    def advance(self):\n        ch = self.peek()\n        self.pos += 1\n        return ch\n\n    def skip_spaces(self):\n        while self.peek().isspace():\n            self.advance()\n\n    def number(self):\n        start = self.pos\n        while self.peek().isdigit():\n            self.advance()\n        return int(self.text[start:self.pos])\n\n    def factor(self):\n        self.skip_spaces()\n        if self.peek() == \"(\":\n            self.advance()\n            value = self.expr()\n            self.skip_spaces()\n            self.advance()\n            return value\n        return self.number()\n\n    def term(self):\n        value = self.factor()\n        while True:\n            self.skip_spaces()\n            if self.peek() in \"*/\":\n                op = self.advance()\n                value = (op, value, self.factor())\n            else",
+   "reasoning": "",
+   "status": 200,
+   "error": null,
+   "stats_before": null,
+   "stats_after": null
+  },
+  "math-train": {
+   "ttft": 0.24928354200000058,
+   "decode_tok_s": 69.61373059125577,
+   "completion_tokens": 256,
+   "prompt_tokens": 97,
+   "text": "# Train Catch-Up Problem\n\n## Given Information\n\n| | Train 1 | Train 2 |\n|---|---|---|\n| **Departure time** | 9:40 | 10:15 |\n| **Speed** | 72 km/h | 96 km/h |\n| **Direction** | Same | Same |\n\n---\n\n## Step 1: Find the Head Start Distance\n\nThe time gap between departures:\n\n$$10{:}15 - 9{:}40 = 35 \\text{ minutes} = \\frac{35}{60} \\text{ hours} = \\frac{7}{12} \\text{ hours}$$\n\nDistance Train 1 covers in that time:\n\n$$d_{\\text{head start}} = 72 \\times \\frac{7}{12} = 42 \\text{ km}$$\n\n> At 10:15, Train 1 is already **42 km** ahead.\n\n---\n\n## Step 2: Find the Relative Speed\n\nSince both trains move in the same direction:\n\n$$v_{\\text{relative}} = 96 - 7",
+   "reasoning": "",
+   "status": 200,
+   "error": null,
+   "stats_before": null,
+   "stats_after": null
+  },
+  "math-shop": {
+   "ttft": 0.2178456670000024,
+   "decode_tok_s": 74.55765721366575,
+   "completion_tokens": 227,
+   "prompt_tokens": 85,
+   "text": "# Finding Mia's Change Step by Step\n\n## Step 1: Calculate the cost of notebooks\n\n3 notebooks × $4.25 each = **$12.75**\n\n## Step 2: Calculate the cost of pens\n\n5 pens × $1.20 each = **$6.00**\n\n## Step 3: Find the subtotal\n\n$12.75 + $6.00 = **$18.75**\n\n## Step 4: Calculate the sales tax (6%)\n\n$18.75 × 0.06 = **$1.125**\n\n## Step 5: Find the total cost\n\n$18.75 + $1.125 = **$19.875**\n\n## Step 6: Calculate the change\n\n$50.00 − $19.875 = **$30.125**\n\n## Final Answer\n\nMia gets **$30.13** in change (rounded to the nearest cent).",
+   "reasoning": "",
+   "status": 200,
+   "error": null,
+   "stats_before": null,
+   "stats_after": null
+  },
+  "json": {
+   "ttft": 0.2549704580000025,
+   "decode_tok_s": 72.64378892080792,
+   "completion_tokens": 256,
+   "prompt_tokens": 217,
+   "text": "```json\n{\n  \"store\": \"GREEN LEAF MARKET #0412\",\n  \"datetime\": \"2026-11-03 18:42\",\n  \"items\": [\n    {\n      \"name\": \"Oat milk 1L\",\n      \"quantity\": 2,\n      \"unit_price\": 3.49,\n      \"line_total\": 6.98\n    },\n    {\n      \"name\": \"Sourdough loaf\",\n      \"quantity\": 1,\n      \"unit_price\": 5.20,\n      \"line_total\": 5.20\n    },\n    {\n      \"name\": \"Free-range eggs 12\",\n      \"quantity\": 1,\n      \"unit_price\": 6.75,\n      \"line_total\": 6.75\n    },\n    {\n      \"name\": \"Bananas (kg)\",\n      \"quantity\": 1.32,\n      \"unit_price\": 2.10,\n      \"line_total\": 2.77\n    },\n    {\n      \"name\":",
+   "reasoning": "",
+   "status": 200,
+   "error": null,
+   "stats_before": null,
+   "stats_after": null
+  },
+  "explain": {
+   "ttft": 0.15083545799999953,
+   "decode_tok_s": 63.655890065890404,
+   "completion_tokens": 256,
+   "prompt_tokens": 54,
+   "text": "# How a Household Refrigerator Moves Heat\n\nA refrigerator doesn't \"create cold\" — it uses a **vapour-compression cycle** to pump heat from a cold interior to a warmer room. The working fluid (a refrigerant) circulates through four key components in a continuous loop.\n\n---\n\n## The Four Components in Sequence\n\n### 1. Evaporator (inside the fridge/freezer)\n\nThe refrigerant enters here as a **low-pressure liquid–vapour mixture**. Inside the evaporator coils, it absorbs heat from the food and air in the compartment and **boils off completely into a low-pressure gas**. This heat absorption is what cools the interior — the refrigerant is literally \"drinking\" thermal energy from the box.\n\n### 2. Compressor (outside, usually at the back/bottom)\n\nThe low-pressure gas is drawn into the compressor, which **compresses it to a high pressure**. Because compressing a gas does work on it, its temperature rises dramatically (think of a bicycle pump getting hot). The refrigerant now leaves the compressor as a **high-pressure, high-temperature gas**.\n\n### 3. Condenser (coils on the back or bottom of the fridge)\n\nThe hot,",
+   "reasoning": "",
+   "status": 200,
+   "error": null,
+   "stats_before": null,
+   "stats_after": null
+  },
+  "explain-zh": {
+   "ttft": 0.12917616700000067,
+   "decode_tok_s": 60.408161373242294,
+   "completion_tokens": 256,
+   "prompt_tokens": 45,
+   "text": "# 天空为什么是蓝色的，日落时为什么变红\n\n**瑞利散射与波长的关系。** 太阳光本质上是白光，由红、橙、黄、绿、蓝、紫等多种波长的光混合而成。当阳光进入大气层时，会遇到空气中的氮气、氧气分子以及微小颗粒。这些微粒的尺寸远小于可见光的波长，因此发生的是\"瑞利散射\"——一种散射强度与波长的四次方成反比的物理现象。这意味着波长较短的蓝光和紫光被散射的强度远远大于波长较长的红光和橙光。具体来说，蓝光的散射强度大约是红光的十倍以上。\n\n**白天天空呈蓝色的原因。** 在正午时分，太阳高悬头顶，阳光穿过大气层的路径相对较短。蓝光在被大气分子强烈散射后，向四面八方扩散，布满了整个天空。当我们抬头看向太阳以外的任何方向时，进入眼睛的主要就是这些被散射的蓝光，因此天空呈现蓝色。虽然紫光的波长更短、散射更强，但太阳光谱中紫光的含量较少，且人眼对蓝光远比紫光敏感，所以我们感知到的天空颜色是蓝色而非紫色。\n\n**日落时天空变红的原理。** 日落时，太阳位于地平线附近，阳光",
+   "reasoning": "",
+   "status": 200,
+   "error": null,
+   "stats_before": null,
+   "stats_after": null
+  }
+ },
+ "four": [
+  {
+   "kinds": [
+    "code-iso",
+    "code-lru",
+    "rename",
+    "math-train"
+   ],
+   "tokens": 1024,
+   "wall_s": 8.395942500000004,
+   "tok_s": 121.96367471549496,
+   "per_request_decode": [
+    31.551589959642797,
+    32.05377945406475,
+    117.72357012814373,
+    33.24473719513759
+   ],
+   "texts": [
+    "```python\nimport re\nimport unittest\n\n\ndef parse_iso8601_duration(duration_str: str) -> int:\n    \"\"\"\n    Parse an ISO 8601 duration string and return the total number of seconds.\n\n    Supports durations containing years (Y), months (M), days (D),\n    hours (H), minutes (M), and seconds (S). Years are treated as 365 days\n    and months as 30 days for simplicity.\n\n    Args:\n        duration_str: An ISO 8601 duration string, e.g. 'P3DT4H5M'.\n\n    Returns:\n        The total duration expressed in seconds as an integer.\n\n    Raises:\n        ValueError: If the string does not conform to ISO 8601 duration format.\n    \"\"\"\n    pattern = re.compile(\n        r'^P'\n        r'(?:(\\d+)Y)?'\n        r'(?:(\\d+)M)?'\n        r'(?:(\\d+)D)?'\n        r'(?:T'\n        r'(?:(\\d+)H)?'\n        r'(?:(\\d+)M)?'",
+    "```python\nfrom collections import OrderedDict\nfrom threading import Lock\nfrom typing import Generic, Hashable, Optional, TypeVar\n\nK = TypeVar(\"K\", bound=Hashable)\nV = TypeVar(\"V\")\n\n\nclass LRUCache(Generic[K, V]):\n    def __init__(self, capacity: int) -> None:\n        if capacity <= 0:\n            raise ValueError(\"Capacity must be a positive integer.\")\n        self._capacity: int = capacity\n        self._cache: OrderedDict[K, V] = OrderedDict()\n        self._lock: Lock = Lock()\n\n    def get(self, key: K) -> Optional[V]:\n        with self._lock:\n            if key not in self._cache:\n                return None\n            self._cache.move_to_end(key)\n            return self._cache[key]\n\n    def put(self, key: K, value: V) -> None:\n        with self._lock:\n            if key in self._cache:\n                self._cache.move_to_end(key)\n                self._cache[key] = value\n            else:\n                if len(self._cache) >= self._capacity:\n                    self._cache.popitem(last=False",
+    "```python\nclass TokenParser:\n    \"\"\"Reads a small expression language into a tree.\"\"\"\n\n    def __init__(self, text):\n        self.text = text\n        self.pos = 0\n\n    def peek(self):\n        return self.text[self.pos] if self.pos < len(self.text) else \"\"\n\n    def advance(self):\n        ch = self.peek()\n        self.pos += 1\n        return ch\n\n    def skip_spaces(self):\n        while self.peek().isspace():\n            self.advance()\n\n    def number(self):\n        start = self.pos\n        while self.peek().isdigit():\n            self.advance()\n        return int(self.text[start:self.pos])\n\n    def factor(self):\n        self.skip_spaces()\n        if self.peek() == \"(\":\n            self.advance()\n            value = self.expr()\n            self.skip_spaces()\n            self.advance()\n            return value\n        return self.number()\n\n    def term(self):\n        value = self.factor()\n        while True:\n            self.skip_spaces()\n            if self.peek() in \"*/\":\n                op = self.advance()\n                value = (op, value, self.factor())\n            else",
+    "# Train Catch-Up Problem\n\n## Given Information\n\n| | Train 1 | Train 2 |\n|---|---|---|\n| **Departure time** | 9:40 | 10:15 |\n| **Speed** | 72 km/h | 96 km/h |\n\n## Step 1: Find the Head Start of Train 1\n\nThe time gap between departures:\n\n$$10{:}15 - 9{:}40 = 35 \\text{ minutes} = \\frac{35}{60} \\text{ hours} = \\frac{7}{12} \\text{ hours}$$\n\nDistance Train 1 covers in that time:\n\n$$d_{\\text{head start}} = 72 \\times \\frac{7}{12} = 42 \\text{ km}$$\n\n## Step 2: Find the Relative Speed\n\nSince both trains move in the same direction:\n\n$$v_{\\text{relative}} = 96 - 72 = 24 \\text{ km/h}$$\n\n## Step 3: Find the Time for Train 2 to Catch Up\n\n$$t = \\"
+   ]
+  },
+  {
+   "kinds": [
+    "math-shop",
+    "json",
+    "explain",
+    "explain-zh"
+   ],
+   "tokens": 999,
+   "wall_s": 9.048311124999998,
+   "tok_s": 110.40734411086027,
+   "per_request_decode": [
+    31.801943763922363,
+    33.833326320657754,
+    30.0678841453007,
+    29.75971582157468
+   ],
+   "texts": [
+    "# Finding Mia's Change\n\n## Step 1: Calculate the cost of notebooks\n\n3 notebooks × $4.25 each = **$12.75**\n\n## Step 2: Calculate the cost of pens\n\n5 pens × $1.20 each = **$6.00**\n\n## Step 3: Find the subtotal\n\n$12.75 + $6.00 = **$18.75**\n\n## Step 4: Calculate the sales tax\n\n6% of $18.75 = 0.06 × $18.75 = **$1.125**\n\n## Step 5: Find the total cost\n\n$18.75 + $1.125 = **$19.875**\n\n## Step 6: Calculate the change\n\n$50.00 − $19.875 = **$30.125**\n\n## Final Answer\n\nMia gets **$30.13** in change (rounded to the nearest cent).",
+    "```json\n{\n  \"store\": \"GREEN LEAF MARKET #0412\",\n  \"datetime\": \"2026-11-03 18:42\",\n  \"items\": [\n    {\n      \"name\": \"Oat milk 1L\",\n      \"quantity\": 2,\n      \"unit_price\": 3.49,\n      \"line_total\": 6.98\n    },\n    {\n      \"name\": \"Sourdough loaf\",\n      \"quantity\": 1,\n      \"unit_price\": 5.20,\n      \"line_total\": 5.20\n    },\n    {\n      \"name\": \"Free-range eggs 12\",\n      \"quantity\": 1,\n      \"unit_price\": 6.75,\n      \"line_total\": 6.75\n    },\n    {\n      \"name\": \"Bananas (kg)\",\n      \"quantity\": 1.32,\n      \"unit_price\": 2.10,\n      \"line_total\": 2.77\n    },\n    {\n      \"name\":",
+    "# How a Household Refrigerator Moves Heat\n\nA refrigerator doesn't \"create cold\" — it **pumps heat** from a cold interior to a warmer room using a closed-loop refrigerant cycle. The refrigerant (typically a volatile liquid like R-134a or isobutane) repeatedly changes phase between liquid and gas, absorbing and releasing heat at each stage.\n\n---\n\n## The Four Key Components\n\n### 1. Evaporator (inside the fridge — heat absorption)\n\nLow-pressure liquid refrigerant enters the evaporator coils located inside the refrigerator compartment. Because it is at a **low pressure**, its boiling point is very low (well below 0 °C). As warm air from inside the fridge passes over these coils, the refrigerant **absorbs heat** and **boils into a gas**. This is the step that actually cools the interior — the heat you want to remove is carried away by the refrigerant as latent heat of vaporisation.\n\n### 2. Compressor (the pump)\n\nThe low-pressure gas is drawn into the **compressor**, which mechanically compresses it to a much **higher pressure**. Compression does work on the gas, raising both its pressure and its temperature dramatically (the gas exits",
+    "# 天空为什么是蓝色的，日落时为什么变红\n\n**瑞利散射的基本原理。** 太阳光本质上是白光，由红、橙、黄、绿、蓝、紫等多种波长的光混合而成。当太阳光进入地球大气层时，会遇到空气中的氮气、氧气分子以及微小的尘埃颗粒。这些粒子的尺寸远小于可见光的波长，因此会发生一种叫做\"瑞利散射\"的物理现象。瑞利散射的关键特征是：散射强度与波长的四次方成反比，也就是说波长越短的光被散射得越强烈。蓝光和紫光的波长较短（约400–450纳米），它们被大气分子散射的强度大约是红光（约620–750纳米）的十倍以上。\n\n**白天天空呈蓝色的原因。** 当太阳高悬于头顶时，阳光穿过大气层的路径相对较短，光线几乎垂直地到达地面。在这个过程中，蓝光和紫光被大气分子向四面八方强烈散射，布满了整个天空。我们的眼睛虽然对紫光不如对蓝光敏感，而且部分紫光会被高层大气吸收，所以我们感知到的天空颜色是明亮的蓝色。与此同时，红光等长波长的光大部分直线穿过大气层，散射较少，因此我们直视太阳时"
+   ]
+  }
+ ],
+ "long": [
+  {
+   "prompt_tokens": 20467,
+   "ttft": 16.465272333999998,
+   "prefill_tok_s": 1243.0404784582047,
+   "status": 200,
+   "error": null
+  },
+  {
+   "prompt_tokens": 20549,
+   "ttft": 16.876786416,
+   "prefill_tok_s": 1217.589622424715,
+   "status": 200,
+   "error": null
+  }
+ ]
+}
