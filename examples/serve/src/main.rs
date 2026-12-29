@@ -20,6 +20,7 @@
 //!              [--lora-modules <name>=<directory> ...]
 //!              [--prompt-lookup on] [--num-draft-tokens 10] [--prompt-lookup-max 3]
 //!              [--prompt-lookup-min 3] [--draft-step-tokens 32]
+//!              [--copy on|off] [--copy-match 12] [--copy-first 8] [--copy-tokens 16]
 //!              [--speculation adaptive|always] [--mtp on|off] [--mtp-floor 0]
 //!              [--mtp-further-from 0.7] [--mtp-further-among 1] [--mtp-rows all]
 //!              [--format-proposals on|off]
@@ -126,7 +127,8 @@
 //! The counters have the bytes written (`disk_written_bytes`). What is still in memory when the
 //! server is stopped is not written. Off by default: prompts become files, readable by whoever can read the directory.
 //!
-//! Speculative decoding ([`BatcherOptions::speculation`]), off by default: tokens are proposed
+//! Speculative decoding ([`BatcherOptions::speculation`]), by default with copies of a request's
+//! own tokens (`--copy`, below) and the model's head where it has one: tokens are proposed
 //! for a decoding request and checked by the model in one forward pass, which gives the request
 //! every proposed token up to the first that is not the model's own choice. No token is given
 //! out that the model did not pick; what changes is how many forward passes an answer takes,
@@ -136,7 +138,8 @@
 //! (3) tokens where they occurred earlier in the request's own prompt and output, without a
 //! second model. `--num-draft-tokens` is how many tokens are proposed for a request at a step
 //! (mlx-lm's name; 10 by default, 16 at most), which a request may lower, or set to 0 for none,
-//! with `num_draft_tokens` in its body. `--draft-step-tokens` (32) bounds the proposed tokens of
+//! with `num_draft_tokens` in its body (`--copy off` and that 0 for no speculation at all).
+//! `--draft-step-tokens` (32) bounds the proposed tokens of
 //! one step over all requests. `--speculation adaptive` (the default, but for a model whose own
 //! head proposes with no prompt lookup beside it: `always` there) asks for proposals only
 //! where they are expected to pay, from the measured cost of steps and the share of each
@@ -144,6 +147,19 @@
 //! more slowly ([`Speculation::adaptive`]); `always` asks every step for as many as allowed.
 //! A request with an adapter is speculated the same way, its proposed tokens read with its
 //! adapter.
+//!
+//! `--copy` (on by default; `off` for none): where a request's last `--copy-match` (12) tokens
+//! occurred earlier in its prompt or output, it reads the tokens that followed them there
+//! ([`CopyLookup`]): `--copy-first` (8) of them, twice as many after a copy that held whole, up
+//! to `--copy-tokens` (16); after four copies in a row of which nothing held, eight steps go
+//! without. Beside a model that proposes tokens itself (its head, a draft model) a copy is read
+//! in place of the model's proposal, and the model's own proposals keep the length they have
+//! without it (`--num-draft-tokens`); for any other model copies are asked for where they pay
+//! (`--speculation`). It pays where an answer copies out what is before it, an edited file or a
+//! quoted passage: such an answer came 2.4 times as fast from Qwen4-35B-A3B with its head on an
+//! Apple M6 32 GB and 3.2 times from Qwen3.5-9B on an M3 Ultra, the other prompts of the set as
+//! fast as without, every answer the same (docs/bench.md). A run that long seldom recurs
+//! elsewhere. `--prompt-lookup on` takes its place.
 //!
 //! `--mtp` (Qwen4 checkpoints with a multi-token-prediction head, `mtp.*`), on by default: the
 //! head is loaded with the model, about 0.5 GB more for Qwen4-35B-A3B, and proposes one token
@@ -348,7 +364,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use mlx_rt::serve::{
-    BatchHandle, BatchModel, Batcher, BatcherOptions, DiskTier, Idle, LayerCache, MediaCache, MemoryBudget,
+    BatchHandle, BatchModel, Batcher, BatcherOptions, CopyLookup, DiskTier, Idle, LayerCache, MediaCache, MemoryBudget,
     ModelProposer, PromptLookup, PromptShare, Proposer, Speculation, WriteBudget,
 };
 use mlx_rt::{memory, ChunkSize, Priority, Quantization, Step, Worker};
@@ -429,6 +445,11 @@ struct Options {
     disk_cache_write_budget: Option<WriteBudget>,
     /// Tokens proposed from the request's own tokens, by its last `max` down to `min` tokens
     prompt_lookup: Option<PromptLookup>,
+    /// Copies of the request's own tokens where they repeat a long run, beside the model's own
+    /// proposals or alone
+    copy: Option<CopyLookup>,
+    /// The most tokens a copy proposes
+    copy_tokens: u32,
     /// Tokens proposed for a request at a step
     num_draft_tokens: u32,
     /// Tokens proposed at a step over all requests
@@ -534,6 +555,8 @@ fn options() -> Result<Options, Failure> {
         disk_cache_limit: DISK_CACHE_LIMIT,
         disk_cache_write_budget: None,
         prompt_lookup: None,
+        copy: Some(CopyLookup::default()),
+        copy_tokens: MAX_DRAFT_TOKENS,
         num_draft_tokens: 0,
         draft_step_tokens: 32,
         adaptive: None,
@@ -554,6 +577,7 @@ fn options() -> Result<Options, Failure> {
         adapters: Vec::new(),
     };
     let (mut lookup, mut lookup_sizes, mut draft_tokens) = (false, PromptLookup::default(), None);
+    let mut copy_sizes = CopyLookup::default();
     let (mut draft_model, mut drafter): (Option<PathBuf>, Option<String>) = (None, None);
     let mut rest_given = false;
     let (mut kv_bits, mut key_bits, mut kv_group_size) = (None, None, 64);
@@ -750,6 +774,14 @@ fn options() -> Result<Options, Failure> {
                 "off" => lookup = false,
                 _ => return Err("--prompt-lookup is on or off".into()),
             },
+            "--copy" => match value()?.as_str() {
+                "on" => parsed.copy = parsed.copy.take().or_else(|| Some(CopyLookup::default())),
+                "off" => parsed.copy = None,
+                _ => return Err("--copy is on or off".into()),
+            },
+            "--copy-match" => copy_sizes.min_match = value()?.parse()?,
+            "--copy-first" => copy_sizes.first = value()?.parse()?,
+            "--copy-tokens" => parsed.copy_tokens = value()?.parse::<u32>()?.min(MAX_DRAFT_TOKENS),
             "--prompt-lookup-max" => lookup_sizes.max_ngram = value()?.parse()?,
             "--prompt-lookup-min" => lookup_sizes.min_ngram = value()?.parse()?,
             "--num-draft-tokens" => draft_tokens = Some(value()?.parse::<u32>()?),
@@ -865,6 +897,12 @@ fn options() -> Result<Options, Failure> {
         (None, Some(dir)) => (parsed.draft_model, parsed.mtp) = (Some(dir), true),
         // the head, as without the option; a draft model that is given is not loaded
         _ => {}
+    }
+    if copy_sizes.min_match == 0 || copy_sizes.first == 0 {
+        return Err("--copy-match and --copy-first are above 0".into());
+    }
+    if let Some(copy) = parsed.copy.as_mut() {
+        (copy.min_match, copy.first) = (copy_sizes.min_match, copy_sizes.first);
     }
     if lookup {
         if lookup_sizes.min_ngram == 0 || lookup_sizes.min_ngram > lookup_sizes.max_ngram {
@@ -1133,19 +1171,34 @@ fn run() -> Result<(), Failure> {
     let with_model = |proposer: ModelProposer| {
         proposer.with_floor(options.mtp_floor).with_further_from(further_from).with_further_among(further_among)
     };
-    let proposer: Option<Box<dyn Proposer>> = match (options.prompt_lookup.clone(), proposes || drafts) {
-        (Some(lookup), true) => Some(Box::new(with_model(ModelProposer::with(lookup)))),
-        (None, true) => Some(Box::new(with_model(ModelProposer::new()))),
-        (Some(lookup), false) => Some(Box::new(lookup)),
-        (None, false) => None,
+    // copies beside the model's own proposals, which keep as many tokens as without them, or
+    // alone (a prompt lookup takes their place)
+    let copy = options.copy.clone().filter(|_| options.prompt_lookup.is_none());
+    let proposer: Option<Box<dyn Proposer>> = match (options.prompt_lookup.clone(), copy.clone(), proposes || drafts) {
+        (Some(lookup), _, true) => Some(Box::new(with_model(ModelProposer::with(lookup)))),
+        (None, Some(copy), true) => {
+            Some(Box::new(with_model(ModelProposer::with(copy)).with_tokens(options.num_draft_tokens.max(1) as usize)))
+        }
+        (None, None, true) => Some(Box::new(with_model(ModelProposer::new()))),
+        (Some(lookup), _, false) => Some(Box::new(lookup)),
+        (None, Some(copy), false) => Some(Box::new(copy)),
+        (None, None, false) => None,
     };
-    // nothing is proposed without a proposer, whatever the head's default asked for
-    let num_draft_tokens = match proposer.is_some() {
-        true => options.num_draft_tokens,
-        false => 0,
+    // nothing is proposed without a proposer, whatever the head's default asked for; a copy may
+    // propose more than the model
+    let num_draft_tokens = match (proposer.is_some(), copy.is_some()) {
+        (true, true) => options.num_draft_tokens.max(options.copy_tokens),
+        (true, false) => options.num_draft_tokens,
+        (false, _) => 0,
     };
     // the model's own head costs a step little and holds most of the time: every step asks it
+    // copies alone are asked for where they pay, as a prompt lookup is
     let adaptive = options.adaptive.unwrap_or(!((proposes || drafts) && options.prompt_lookup.is_none()));
+    if copy.is_some() {
+        eprintln!(
+            "mlx-rt-serve: where a request repeats a run of its own tokens, they are copied (--copy off for none)"
+        );
+    }
     let speculation = proposer.map(|proposer| Speculation {
         proposer,
         max_tokens: MAX_DRAFT_TOKENS as usize,

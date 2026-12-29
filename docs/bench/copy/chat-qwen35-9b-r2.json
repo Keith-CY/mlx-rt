@@ -1,0 +1,171 @@
+{
+ "command": "mlx-rt-serve --model Qwen3.5-9B-4bit --port {port}",
+ "model": "Qwen3.5-9B-4bit",
+ "warmup": {
+  "ttft": 0.064716667,
+  "status": 200,
+  "error": null
+ },
+ "single": {
+  "code-iso": {
+   "ttft": 0.073246959,
+   "decode_tok_s": 118.31380331171201,
+   "completion_tokens": 256,
+   "prompt_tokens": 64,
+   "text": "```python\nimport unittest\nfrom datetime import timedelta\n\ndef parse_iso_duration_to_seconds(duration_str: str) -> int:\n    \"\"\"\n    Parses an ISO 8601 duration string into a total number of seconds.\n    \n    Supports the format: P[years]Y[months]M[days]D[hours]H[minutes]M[seconds]S\n    Note: Years and months are not converted to seconds as they vary by calendar.\n    Only days, hours, minutes, and seconds are converted.\n    \n    Examples:\n        'P3DT4H5M' -> 3 days + 4 hours + 5 minutes = 302400 seconds\n        'PT1H30M' -> 5400 seconds\n        'P1D' -> 86400 seconds\n    \n    Args:\n        duration_str (str): ISO 8601 duration string.\n        \n    Returns:\n        int: Total seconds.\n        \n    Raises:\n        ValueError: If the duration string is invalid.\n    \"\"\"\n    if not duration_str.startswith('P'):\n        raise ValueError(\"Duration string must start with 'P'.\")\n",
+   "reasoning": "",
+   "status": 200,
+   "error": null,
+   "stats_before": null,
+   "stats_after": null
+  },
+  "code-lru": {
+   "ttft": 0.0732628329999998,
+   "decode_tok_s": 118.28840847817094,
+   "completion_tokens": 256,
+   "prompt_tokens": 51,
+   "text": "from typing import Any, Generic, Optional, TypeVar\nfrom collections import OrderedDict\nimport threading\n\nT = TypeVar('T')\n\nclass LRUCache(Generic[T]):\n    def __init__(self, capacity: int):\n        if capacity <= 0:\n            raise ValueError(\"Capacity must be greater than 0\")\n        self.capacity = capacity\n        self.cache: OrderedDict[str, T] = OrderedDict()\n        self.lock = threading.Lock()\n\n    def get(self, key: str) -> Optional[T]:\n        with self.lock:\n            if key not in self.cache:\n                return None\n            # Move the accessed item to the end (most recently used)\n            self.cache.move_to_end(key)\n            return self.cache[key]\n\n    def put(self, key: str, value: T) -> None:\n        with self.lock:\n            if key in self.cache:\n                # Update existing key and move to end\n                self.cache[key] = value\n                self.cache.move_to_end(key)\n            else:\n                # Add new key\n                self.cache[key] = value\n                # Evict least recently used if over capacity\n                if len(self.cache) > self",
+   "reasoning": "",
+   "status": 200,
+   "error": null,
+   "stats_before": null,
+   "stats_after": null
+  },
+  "rename": {
+   "ttft": 0.3764594170000004,
+   "decode_tok_s": 116.25352283050235,
+   "completion_tokens": 256,
+   "prompt_tokens": 380,
+   "text": "class TokenParser:\n    \"\"\"Reads a small expression language into a tree.\"\"\"\n\n    def __init__(self, text):\n        self.text = text\n        self.pos = 0\n\n    def peek(self):\n        return self.text[self.pos] if self.pos < len(self.text) else \"\"\n\n    def advance(self):\n        ch = self.peek()\n        self.pos += 1\n        return ch\n\n    def skip_spaces(self):\n        while self.peek().isspace():\n            self.advance()\n\n    def number(self):\n        start = self.pos\n        while self.peek().isdigit():\n            self.advance()\n        return int(self.text[start:self.pos])\n\n    def factor(self):\n        self.skip_spaces()\n        if self.peek() == \"(\":\n            self.advance()\n            value = self.expr()\n            self.skip_spaces()\n            self.advance()\n            return value\n        return self.number()\n\n    def term(self):\n        value = self.factor()\n        while True:\n            self.skip_spaces()\n            if self.peek() in \"*/\":\n                op = self.advance()\n                value = (op, value, self.factor())\n            else:\n               ",
+   "reasoning": "",
+   "status": 200,
+   "error": null,
+   "stats_before": null,
+   "stats_after": null
+  },
+  "math-train": {
+   "ttft": 0.09993295900000021,
+   "decode_tok_s": 117.05875645568938,
+   "completion_tokens": 256,
+   "prompt_tokens": 86,
+   "text": "Here is the step-by-step solution to determine when and where the second train catches up to the first.\n\n### Step 1: Calculate the time difference between the departures\nFirst, we need to determine how much time the first train has a head start.\n*   Departure time of Train 1: 9:40\n*   Departure time of Train 2: 10:15\n\nThe time difference is:\n$$10:15 - 9:40 = 35 \\text{ minutes}$$\n\n### Step 2: Convert the time difference into hours\nSince the speeds are given in kilometers per hour (km/h), we must convert the time difference from minutes to hours.\n$$t_{\\text{head start}} = \\frac{35}{60} \\text{ hours} = \\frac{7}{12} \\text{ hours}$$\n\n### Step 3: Calculate the initial distance gap\nCalculate how far ahead Train 1 is when Train 2 starts.\n*   Speed of Train 1 ($v_1$) = $72$ km/h\n*   Time head start = $\\frac{7}{12}$ hours\n\n",
+   "reasoning": "",
+   "status": 200,
+   "error": null,
+   "stats_before": null,
+   "stats_after": null
+  },
+  "math-shop": {
+   "ttft": 0.10100612499999961,
+   "decode_tok_s": 116.91069448151744,
+   "completion_tokens": 256,
+   "prompt_tokens": 74,
+   "text": "Here is the step-by-step calculation to determine Mia's change.\n\n### Step 1: Calculate the cost of the notebooks\nMia buys 3 notebooks at $\\$4.25$ each.\n$$ \\text{Cost of notebooks} = 3 \\times 4.25 = 12.75 $$\nThe cost for the notebooks is **$\\$12.75$**.\n\n### Step 2: Calculate the cost of the pens\nMia buys 5 pens at $\\$1.20$ each.\n$$ \\text{Cost of pens} = 5 \\times 1.20 = 6.00 $$\nThe cost for the pens is **$\\$6.00$**.\n\n### Step 3: Calculate the subtotal (pre-tax total)\nAdd the cost of the notebooks and the pens together.\n$$ \\text{Subtotal} = 12.75 + 6.00 = 18.75 $$\nThe subtotal is **$\\$18.75$**.\n\n### Step 4: Calculate the sales tax\nThe sales tax rate is $6\\%$. We need to calculate $6\\%$",
+   "reasoning": "",
+   "status": 200,
+   "error": null,
+   "stats_before": null,
+   "stats_after": null
+  },
+  "json": {
+   "ttft": 0.2088682500000001,
+   "decode_tok_s": 116.40729428648461,
+   "completion_tokens": 256,
+   "prompt_tokens": 206,
+   "text": "{\n  \"store\": \"GREEN LEAF MARKET #0412\",\n  \"datetime\": \"2026-11-03 18:42\",\n  \"items\": [\n    {\n      \"name\": \"Oat milk 1L\",\n      \"quantity\": 2,\n      \"unit_price\": 3.49,\n      \"line_total\": 6.98\n    },\n    {\n      \"name\": \"Sourdough loaf\",\n      \"quantity\": 1,\n      \"unit_price\": 5.20,\n      \"line_total\": 5.20\n    },\n    {\n      \"name\": \"Free-range eggs 12\",\n      \"quantity\": 1,\n      \"unit_price\": 6.75,\n      \"line_total\": 6.75\n    },\n    {\n      \"name\": \"Bananas (kg)\",\n      \"quantity\": 1.32,\n      \"unit_price\": 2.10,\n      \"line_total\": 2.772\n    },\n    {\n      \"name\": \"Dark",
+   "reasoning": "",
+   "status": 200,
+   "error": null,
+   "stats_before": null,
+   "stats_after": null
+  },
+  "explain": {
+   "ttft": 0.07348045899999889,
+   "decode_tok_s": 116.93712552287076,
+   "completion_tokens": 256,
+   "prompt_tokens": 43,
+   "text": "A household refrigerator operates on the principle of a **vapor-compression refrigeration cycle**. Unlike a standard heater that moves heat from a cooler object to a warmer environment (which requires work), a refrigerator actively uses mechanical work to pump thermal energy from the cold interior to the warmer exterior, defying the natural direction of heat flow.\n\nHere is how the four main components work together to achieve this:\n\n### 1. The Compressor: The Heart of the System\nThe cycle begins in the compressor, usually located at the back or bottom of the refrigerator.\n*   **Function:** The compressor acts as a pump. It takes low-pressure, low-temperature **refrigerant gas** (vapor) coming from the evaporator and compresses it.\n*   **Result:** This compression drastically increases the pressure and temperature of the gas. The refrigerant becomes a **high-pressure, high-temperature gas**. This step requires electrical energy, which is the \"work\" input necessary to move heat against its natural gradient.\n\n### 2. The Condenser: Releasing Heat to the Outside\nThe hot, high-pressure gas travels through copper coils known as the **condenser**, typically found on the back or bottom of the fridge.\n*   **",
+   "reasoning": "",
+   "status": 200,
+   "error": null,
+   "stats_before": null,
+   "stats_after": null
+  },
+  "explain-zh": {
+   "ttft": 0.07255712499999944,
+   "decode_tok_s": 117.62653878968509,
+   "completion_tokens": 149,
+   "prompt_tokens": 34,
+   "text": "白天的天空呈现蓝色，是因为太阳光在穿过大气层时发生了瑞利散射，其中波长较短的蓝光比波长较长的红光更容易被空气分子向四面八方散射，使得当我们抬头仰望时，整个天空都充满了这种散射的蓝光。\n\n当太阳位于地平线附近时，阳光需要穿过更厚的大气层才能到达我们的眼睛，这使得大部分蓝光在途中就被散射殆尽，只剩下波长较长、穿透力更强的红光和橙光能够直接穿过大气层抵达观察者眼中。\n\n此外，在日落时分，这些穿透力强的红光还会照射到云层或尘埃颗粒上，引发米氏散射效应，将光线进一步扩散并染成绚丽的红色或橙色，从而形成了我们看到的壮丽晚霞。",
+   "reasoning": "",
+   "status": 200,
+   "error": null,
+   "stats_before": null,
+   "stats_after": null
+  }
+ },
+ "four": [
+  {
+   "kinds": [
+    "code-iso",
+    "code-lru",
+    "rename",
+    "math-train"
+   ],
+   "tokens": 992,
+   "wall_s": 4.198203249999999,
+   "tok_s": 236.29156115774057,
+   "per_request_decode": [
+    72.31838381174248,
+    71.77424841654513,
+    72.32475859400242,
+    72.32602444584174
+   ],
+   "texts": [
+    "```python\nimport unittest\nfrom datetime import timedelta\n\ndef parse_iso_duration_to_seconds(duration_str: str) -> int:\n    \"\"\"\n    Parses an ISO 8601 duration string into a total number of seconds.\n    \n    Supports the format: P[years]Y[months]M[days]D[hours]H[minutes]M[seconds]S\n    Note: Years and months are not converted to seconds as they vary by calendar.\n    Only days, hours, minutes, and seconds are converted.\n    \n    Examples:\n        'P3DT4H5M' -> 3 days + 4 hours + 5 minutes = 302400 seconds\n        'PT1H30M' -> 5400 seconds\n        'P1D' -> 86400 seconds\n    \n    Args:\n        duration_str (str): ISO 8601 duration string.\n        \n    Returns:\n        int: Total seconds.\n        \n    Raises:\n        ValueError: If the duration string is invalid.\n    \"\"\"\n    if not duration_str.startswith('P'):\n        raise ValueError(\"Duration string must start with 'P'.\")\n",
+    "from typing import Any, Generic, Optional, TypeVar\nfrom collections import OrderedDict\nimport threading\n\nK = TypeVar('K')\nV = TypeVar('V')\n\nclass LRUCache(Generic[K, V]):\n    def __init__(self, capacity: int):\n        if capacity <= 0:\n            raise ValueError(\"Capacity must be greater than 0\")\n        self.capacity = capacity\n        self.cache: OrderedDict[K, V] = OrderedDict()\n        self.lock = threading.Lock()\n\n    def get(self, key: K) -> Optional[V]:\n        with self.lock:\n            if key not in self.cache:\n                return None\n            self.cache.move_to_end(key)\n            return self.cache[key]\n\n    def put(self, key: K, value: V) -> None:\n        with self.lock:\n            if key in self.cache:\n                self.cache.move_to_end(key)\n            self.cache[key] = value\n            \n            if len(self.cache) > self.capacity:\n                self.cache.popitem(last=False)",
+    "class TokenParser:\n    \"\"\"Reads a small expression language into a tree.\"\"\"\n\n    def __init__(self, text):\n        self.text = text\n        self.pos = 0\n\n    def peek(self):\n        return self.text[self.pos] if self.pos < len(self.text) else \"\"\n\n    def advance(self):\n        ch = self.peek()\n        self.pos += 1\n        return ch\n\n    def skip_spaces(self):\n        while self.peek().isspace():\n            self.advance()\n\n    def number(self):\n        start = self.pos\n        while self.peek().isdigit():\n            self.advance()\n        return int(self.text[start:self.pos])\n\n    def factor(self):\n        self.skip_spaces()\n        if self.peek() == \"(\":\n            self.advance()\n            value = self.expr()\n            self.skip_spaces()\n            self.advance()\n            return value\n        return self.number()\n\n    def term(self):\n        value = self.factor()\n        while True:\n            self.skip_spaces()\n            if self.peek() in \"*/\":\n                op = self.advance()\n                value = (op, value, self.factor())\n            else:\n               ",
+    "Here is the step-by-step solution to the problem.\n\n### Step 1: Calculate the time difference between the two trains\nFirst, we determine how much time the first train has a head start.\n*   **Train 1 departure:** 9:40\n*   **Train 2 departure:** 10:15\n\nThe time difference is:\n$$10:15 - 9:40 = 35 \\text{ minutes}$$\n\n### Step 2: Convert the time difference to hours\nSince the speeds are given in kilometers per hour (km/h), we must convert the time difference into hours.\n$$t_{\\text{head start}} = \\frac{35}{60} \\text{ hours} = \\frac{7}{12} \\text{ hours}$$\n\n### Step 3: Calculate the initial distance gap\nCalculate the distance the first train travels during its head start.\n*   **Speed of Train 1 ($v_1$):** $72 \\text{ km/h}$\n*   **Time ($t_{\\text{head start}}$):** $\\frac{7}{12} \\text{ hours}$\n\n$$d_{\\"
+   ]
+  },
+  {
+   "kinds": [
+    "math-shop",
+    "json",
+    "explain",
+    "explain-zh"
+   ],
+   "tokens": 917,
+   "wall_s": 3.8277255829999994,
+   "tok_s": 239.56785305421414,
+   "per_request_decode": [
+    75.10463936207441,
+    75.10139700255333,
+    75.09806833658638,
+    72.3452619083573
+   ],
+   "texts": [
+    "Here is the step-by-step calculation to determine Mia's change.\n\n### Step 1: Calculate the cost of the notebooks\nMia buys 3 notebooks at $\\$4.25$ each.\n$$ \\text{Cost of notebooks} = 3 \\times 4.25 = 12.75 $$\nThe cost for the notebooks is **$\\$12.75$**.\n\n### Step 2: Calculate the cost of the pens\nMia buys 5 pens at $\\$1.20$ each.\n$$ \\text{Cost of pens} = 5 \\times 1.20 = 6.00 $$\nThe cost for the pens is **$\\$6.00$**.\n\n### Step 3: Calculate the subtotal (pre-tax total)\nAdd the cost of the notebooks and the pens together.\n$$ \\text{Subtotal} = 12.75 + 6.00 = 18.75 $$\nThe subtotal is **$\\$18.75$**.\n\n### Step 4: Calculate the sales tax\nThe sales tax rate is $6\\%$. We need to calculate $6\\%$",
+    "{\n  \"store\": \"GREEN LEAF MARKET #0412\",\n  \"datetime\": \"2026-11-03 18:42\",\n  \"items\": [\n    {\n      \"name\": \"Oat milk 1L\",\n      \"quantity\": 2,\n      \"unit_price\": 3.49,\n      \"line_total\": 6.98\n    },\n    {\n      \"name\": \"Sourdough loaf\",\n      \"quantity\": 1,\n      \"unit_price\": 5.20,\n      \"line_total\": 5.20\n    },\n    {\n      \"name\": \"Free-range eggs 12\",\n      \"quantity\": 1,\n      \"unit_price\": 6.75,\n      \"line_total\": 6.75\n    },\n    {\n      \"name\": \"Bananas (kg)\",\n      \"quantity\": 1.32,\n      \"unit_price\": 2.10,\n      \"line_total\": 2.772\n    },\n    {\n      \"name\": \"Dark",
+    "A household refrigerator operates on the principle of a **vapor-compression refrigeration cycle**. Unlike a standard heater that moves heat from a cooler object to a warmer environment (which requires work), a refrigerator actively uses mechanical work to pump thermal energy from the cold interior to the warmer exterior, defying the natural direction of heat flow.\n\nHere is how the four main components work together to achieve this:\n\n### 1. The Compressor: The Heart of the System\nThe cycle begins in the compressor, usually located at the back or bottom of the refrigerator.\n*   **Function:** The compressor acts as a pump. It takes low-pressure, low-temperature **refrigerant gas** (vapor) coming from the evaporator and compresses it.\n*   **Result:** This compression drastically increases the pressure and temperature of the gas. The refrigerant becomes a **high-pressure, high-temperature gas**. This step requires electrical energy, which is the \"work\" input necessary to move heat against its natural gradient.\n\n### 2. The Condenser: Releasing Heat to the Outside\nThe hot, high-pressure gas travels through coils called the **condenser**, typically found on the back or inside the bottom grille of the fridge.\n*  ",
+    "白天的天空呈现蓝色，是因为太阳光在穿过大气层时发生了瑞利散射，其中波长较短的蓝光比波长较长的红光更容易被空气分子向四面八方散射，使得当我们抬头仰望时，整个天空都充满了这种散射的蓝光。\n\n当太阳位于地平线附近时，阳光需要穿过更厚的大气层才能到达我们的眼睛，这使得大部分蓝光在途中就被层层散射殆尽，只剩下波长较长、穿透力更强的红光和橙光能够直接穿过大气层抵达观察者眼中。\n\n因此，在日落时分，我们直接接收到的主要是未被散射掉的红光，同时这些红光照射到云层或尘埃上也会发生散射，共同作用让夕阳及其周围的天空呈现出绚丽的红色或橙红色。"
+   ]
+  }
+ ],
+ "long": [
+  {
+   "prompt_tokens": 20467,
+   "ttft": 19.030527916999997,
+   "prefill_tok_s": 1075.4825136362508,
+   "status": 200,
+   "error": null
+  },
+  {
+   "prompt_tokens": 20549,
+   "ttft": 19.139003375,
+   "prefill_tok_s": 1073.6713713547792,
+   "status": 200,
+   "error": null
+  }
+ ]
+}

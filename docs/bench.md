@@ -7378,6 +7378,111 @@ Files: [`bench/qwen4-0.3.5/`](bench/qwen4-0.3.5/), each round's `serve.json` and
 (`m6/bench-1`, `m6/bench-2`, `m3-ultra/bench-1` to `bench-3`), and the recordings of the animation
 in `tools/readme-media/recordings/chat-m6.json` and `chat-m3-ultra.json`.
 
+## Copies of a request's own tokens (`--copy`)
+
+`examples/serve` now proposes, by default, a copy of a request's own tokens where they repeat a
+long run ([`CopyLookup`](../crates/mlx-rt/src/serve/speculate.rs)): where the request's last 12
+tokens occurred earlier in its prompt or output, the tokens that followed them there, 8 at
+first, twice as many after a copy that held whole, 16 at most; after four copies in a row of
+which nothing held, eight steps go without. Beside a model that proposes tokens itself (Qwen4's
+head, a draft model) a copy is read in place of the model's proposal at that step, and the
+model's own proposals keep the length they have without copies
+([`Proposer::model_tokens`](../crates/mlx-rt/src/serve/speculate.rs)). For any other model
+copies are asked for where they pay, as prompt lookup is. `--copy off` for none;
+`--copy-match`, `--copy-first`, `--copy-tokens` for the sizes. A proposed token is given out
+only where it is the model's own choice; every answer below at the default sizes is the answer
+without copies.
+
+### Why not prompt lookup beside the head
+
+`--prompt-lookup on` beside Qwen4's head shares `--num-draft-tokens` with it: the head then
+chains up to 10 tokens of its own wherever the lookup finds nothing, and pays for them on free
+text. On the Apple M6 32 GB with the chat prompts below (decode tok/s, round 1 / round 2):
+
+| Qwen4-35B-A3B-oQ3e-mtp, M6 | rename | code (2) | arithmetic (2) | JSON | explain (2) |
+|---|---:|---:|---:|---:|---:|
+| head alone | 77.5 / 77.5 | 70.8–72.7 | 69.2–74.4 | 72.4 / 72.4 | 60.5–63.6 |
+| `--prompt-lookup on` (3 tokens) | 111.6 / 131.1 | 61.5–68.8 | 56.9–62.1 | 58.3 / 59.1 | 48.9–55.8 |
+| `--prompt-lookup-min 12 --prompt-lookup-max 12` | 161.1 / 92.4 | 62.6–69.0 | 59.0–70.0 | 64.9 / 72.3 | 49.2–60.5 |
+| the same, `--prompt-lookup-min 8 --prompt-lookup-max 8` | 161.2 / 161.6 | 60.2–68.7 | 59.1–62.7 | 63.3 / 63.1 | 48.3–54.7 |
+| 12, with `--speculation always` | 140.5 / 140.3 | 31.9–32.4 | 32.7–35.2 | 36.4 / 36.3 | 30.3–31.1 |
+
+A copy needs a long match, so it is rarely tried on free text, and the head's proposals keep
+their length.
+
+### How it was measured
+
+2026-12-29. `tools/bench/chat_mix.py` starts the server, warms it up, and sends eight chat
+prompts, greedy, thinking off, 256 tokens at most: two to write code, one to rename a class in
+70 lines of given code and output all of it ("rename"), two arithmetic word problems, a receipt
+to turn into JSON, and two explanations (English, Chinese). Each prompt alone (decode tok/s:
+completion tokens after the first over the time from the first to the last), then the eight
+four at a time (all completion tokens over the wall time). Two rounds, the second in the
+reverse order of the configurations. `tools/bench/bench.py` workloads 1, 3, 6 and 9, three
+runs each, two rounds.
+
+- Apple M6 32 GB, macOS 27.0.1: `Qwen4-35B-A3B-oQ3e-mtp` (revision ef6dc3d), its head on as by
+  default; the DFlash2 draft `incoai/Qwen4-35B-A3B-DFlash2` (revision c5a9152) with
+  `--drafter dflash2`.
+- Apple M3 Ultra 256 GB, macOS 26.4.1: `mlx-community/Qwen3.5-9B-4bit`, which proposes nothing
+  itself (copies alone, `--copy on`, now the default).
+
+### Qwen4 with its head, M6
+
+Decode tok/s, round 1 / round 2:
+
+| | code-iso | code-lru | rename | train | shop | JSON | explain | explain-zh | four at a time (two groups) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `--copy off` | 73.1 / 72.8 | 71.1 / 70.9 | 78.3 / 77.6 | 70.1 / 69.5 | 75.0 / 74.5 | 73.1 / 72.7 | 63.6 / 63.4 | 60.8 / 60.3 | 121.6, 112.2 / 120.9, 111.2 |
+| copies (the default) | 73.8 / 73.8 | 70.8 / 70.8 | **189.0 / 189.3** | 69.2 / 69.6 | 74.5 / 74.6 | 71.3 / 71.2 | 63.5 / 63.6 | 60.6 / 60.4 | 127.9, 111.1 / 127.3, 111.1 |
+| `--copy-match 8` | 72.4 / 72.3 | 71.0 / 70.9 | 184.8 / 184.6 | 69.6 / 69.5 | 74.6 / 74.3 | 72.6 / 72.9 | 63.7 / 63.7 | 60.4 / 60.7 | 122.0, 110.4 / 123.0, 110.1 |
+| `--copy-tokens 8` | 73.7 / 73.7 | 70.7 / 70.8 | 156.4 / 156.2 | 69.6 / 69.6 | 74.5 / 74.5 | 71.2 / 71.1 | 63.6 / 63.7 | 60.6 / 60.5 | 123.8, 110.9 / 124.0, 111.4 |
+
+The rename prompt 2.4 times as fast; the others within 1 %, but JSON 2 % slower. Every answer
+with copies is the answer without. With `--copy-match 8` one answer of the eight parts from the
+one without, as a step that reads several tokens can where two tokens score alike
+([above](#speculative-decoding-prompt-lookup-and-a-draft-model)), and the rename prompt gains
+less: the match stays at 12. `--copy-tokens 8` gains less too: copies go on to 16.
+
+`tools/bench/bench.py` (median of three runs, round 1 / round 2):
+
+| Qwen4, M6 | `--copy off` | copies |
+|---|---:|---:|
+| 1. decode, tok/s | 77.0 / 76.4 | 76.3 / 76.5 |
+| 3. 4 clients, tok/s | 99.6 / 99.3 | 99.3 / 99.3 |
+| 3. 8 clients, tok/s | 130.3 / 127.9 | 128.5 / 128.4 |
+| 3. peak footprint at 8 clients, GiB | 19.64 / 19.68 | 19.68 / 19.62 |
+| 6. a text to repeat, decode tok/s | 76.8 / 77.3 | **215.0 / 215.3** |
+| 6. a story to write, decode tok/s | 54.5 / 55.2 | 55.1 / 55.2 |
+| 9. 2 clients: the one repeating a text / the other, tok/s | 47.1 / 42.0, 47.7 / 42.6 | **130.1 / 47.0, 129.3 / 46.9** |
+| 9. 8 clients: the one repeating / the other seven, tok/s | 26.6 / 113.3, 18.6 / 114.5 | **45.1 / 115.8, 44.5 / 115.8** |
+
+Beside other clients the request that repeats a text gains, and the others lose nothing.
+
+### Qwen4 with the DFlash2 draft, M6
+
+| | code-iso | code-lru | rename | train | shop | JSON | explain | explain-zh | four at a time |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `--copy off` | 84.9 / 87.8 | 118.5 / 117.5 | 135.4 / 136.5 | 106.2 / 106.8 | 119.4 / 120.6 | 134.0 / 137.8 | 62.5 / 63.3 | 51.9 / 52.1 | 135.1, 95.5 / 134.9, 95.7 |
+| copies | 88.3 / 88.2 | 119.1 / 118.0 | **219.3 / 218.4** | 107.4 / 106.9 | 119.4 / 119.9 | 138.8 / 138.8 | 63.3 / 63.2 | 52.0 / 51.7 | 151.1, 94.9 / 143.1, 94.9 |
+
+The rename prompt 1.6 times as fast, the others as fast or faster, the same answers.
+
+### Qwen3.5-9B, no head, M3 Ultra
+
+| | code-iso | code-lru | rename | train | shop | JSON | explain | explain-zh | four at a time |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| no proposals | 114.9 / 118.3 | 117.0 / 118.3 | 116.4 / 116.3 | 117.1 / 117.1 | 117.3 / 116.9 | 116.7 / 116.4 | 117.4 / 116.9 | 118.4 / 117.6 | 224.6, 239.2 / 236.3, 239.6 |
+| copies | 117.2 / 117.3 | 117.2 / 117.0 | **369.6 / 368.5** | 117.3 / 117.0 | 117.3 / 116.9 | 116.9 / 116.5 | 117.2 / 117.3 | 118.3 / 118.5 | 238.1, 239.6 / 236.1, 240.1 |
+
+The rename prompt 3.2 times as fast, the others as fast, the same answers. Copies alone are
+asked for where they pay (`--speculation adaptive`), so the steps of free text are plain steps.
+
+### Files
+
+[`docs/bench/copy/`](bench/copy/): `chat-*.json` (`chat_mix.py`, every answer and the
+speculation counters around each prompt) and `bench-*.json` (`bench.py`).
+
 ## Open questions
 
 - With Qwen4's experts in files, the first token after an idle time is 70 ms late on the M6 and

@@ -2505,6 +2505,14 @@ arguments, and writing files to memory and as `.npz`.
     tokens have nearly always occurred before, and the 21 to 23 checks that the adaptive rule
     still made there, 5 to 8 of 61 to 66 proposed tokens accepted, cost 1 to 2 % of the
     decode rate; with 3, 4 checks and no difference measured.
+    `CopyLookup`, the default of `examples/serve`: the same latest occurrence of a long run
+    (12 tokens), which free text seldom repeats, so that it can stand beside a model's own
+    proposals (`ModelProposer::with`) without taking their steps; 8 tokens, twice as many
+    after a copy that held whole, up to 16, and a pause of eight asks after four copies in a
+    row of which nothing held (per sequence, dropped when it ends). The model's own proposals
+    keep their own limit (`Proposer::model_tokens`, `ModelProposer::with_tokens`): beside
+    `PromptLookup` they took its `num_draft_tokens` and lost on free text
+    ([bench.md](bench.md#copies-of-a-requests-own-tokens---copy)).
 - API.
 
   ```rust

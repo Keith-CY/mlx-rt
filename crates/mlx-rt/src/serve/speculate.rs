@@ -1,5 +1,7 @@
 //! Speculative decoding: tokens proposed for a decoding sequence, checked by the model in one
 //! forward pass.
+use std::collections::HashMap;
+
 use crate::error::Result;
 use crate::worker::Cx;
 
@@ -83,6 +85,14 @@ pub trait Proposer: Send + 'static {
     fn model_further_among(&self) -> usize {
         usize::MAX
     }
+
+    /// With [`Proposer::with_model`]: the most tokens of the model's own proposal, its head's
+    /// token and those the head goes on to, or the tokens of its draft, whatever more a request
+    /// allows: the other proposer's proposals may be longer than the model's. `usize::MAX`, the
+    /// default: as many as the request allows.
+    fn model_tokens(&self) -> usize {
+        usize::MAX
+    }
 }
 
 /// Proposals made by the model that is served, with a head of its own for it (a multi-token
@@ -117,12 +127,22 @@ pub struct ModelProposer {
     /// The most requests held at once for the model's head to go on
     /// ([`Proposer::model_further_among`]): `usize::MAX` by default, for however many
     pub further_among: usize,
+    /// The most tokens of the model's own proposal ([`Proposer::model_tokens`]): `usize::MAX`
+    /// by default, for as many as a request allows
+    pub tokens: usize,
 }
 
 impl ModelProposer {
     /// The model's proposals alone.
     pub fn new() -> ModelProposer {
-        ModelProposer { other: None, prefer: 2, floor: 0.0, further_from: 0.0, further_among: usize::MAX }
+        ModelProposer {
+            other: None,
+            prefer: 2,
+            floor: 0.0,
+            further_from: 0.0,
+            further_among: usize::MAX,
+            tokens: usize::MAX,
+        }
     }
 
     /// The model's proposals, and `other`'s where it gives at least two tokens.
@@ -133,6 +153,7 @@ impl ModelProposer {
             floor: 0.0,
             further_from: 0.0,
             further_among: usize::MAX,
+            tokens: usize::MAX,
         }
     }
 
@@ -153,6 +174,13 @@ impl ModelProposer {
     /// [this many requests](ModelProposer::further_among).
     pub fn with_further_among(mut self, requests: usize) -> ModelProposer {
         self.further_among = requests;
+        self
+    }
+
+    /// With the model's own proposals at most [this many tokens](ModelProposer::tokens) long,
+    /// however many a request allows the other proposer.
+    pub fn with_tokens(mut self, tokens: usize) -> ModelProposer {
+        self.tokens = tokens;
         self
     }
 }
@@ -195,6 +223,10 @@ impl Proposer for ModelProposer {
 
     fn model_further_among(&self) -> usize {
         self.further_among
+    }
+
+    fn model_tokens(&self) -> usize {
+        self.tokens.max(1)
     }
 }
 
@@ -323,9 +355,188 @@ impl Proposer for PromptLookup {
     }
 }
 
+/// Proposals copied from the sequence itself where it repeats a long run: when its last
+/// `min_match` tokens occurred earlier in it (prompt and generated tokens alike), what followed
+/// their latest such occurrence is proposed. Made to go beside a model's own proposals
+/// ([`ModelProposer::with`]), which it gives way to everywhere else: where an answer copies out
+/// a file being edited, a quoted passage or a table, the tokens after the earlier occurrence
+/// hold for longer than a model's head guesses ahead; in free text, short runs recur at many
+/// places where what followed them is not what comes, which is why only a long one is taken.
+///
+/// A copy proposes `first` tokens, and twice as many as the last after a copy that held whole,
+/// up to what the request allows; a copy that did not hold whole starts again from `first`. A
+/// request whose last `misses` copies had nothing hold is given nothing for its next `quiet`
+/// asks, the model's proposals in their place. Whether a copy held is read from the tokens the
+/// sequence has the next time it is asked about.
+#[derive(Clone, Debug)]
+pub struct CopyLookup {
+    /// The last tokens that must have occurred before: 12 by default
+    pub min_match: usize,
+    /// The tokens of a first copy: 8 by default
+    pub first: usize,
+    /// The copies in a row with nothing held after which a request is left alone: 4 by default
+    pub misses: u32,
+    /// The asks it is then left alone for: 8 by default
+    pub quiet: u32,
+    copying: HashMap<u64, Copying>,
+}
+
+/// What a [`CopyLookup`] keeps of one request.
+#[derive(Clone, Debug, Default)]
+struct Copying {
+    /// The length of the sequence when the last copy was proposed, and the copy
+    at: usize,
+    proposed: Vec<u32>,
+    /// The tokens of the next copy
+    length: usize,
+    /// Copies in a row with nothing held
+    missed: u32,
+    /// Asks left to give nothing for
+    quiet: u32,
+}
+
+impl Default for CopyLookup {
+    fn default() -> CopyLookup {
+        CopyLookup { min_match: 12, first: 8, misses: 4, quiet: 8, copying: HashMap::new() }
+    }
+}
+
+impl CopyLookup {
+    /// With the default lengths and pauses.
+    pub fn new() -> CopyLookup {
+        CopyLookup::default()
+    }
+
+    /// What followed the latest earlier occurrence of the last `min_match` tokens of `tokens`:
+    /// up to `most` tokens, none without an occurrence.
+    pub fn lookup<'a>(&self, tokens: &'a [u32], most: usize) -> &'a [u32] {
+        copied(tokens, self.min_match, most)
+    }
+
+    fn propose_one(&mut self, ask: &Ask<'_>) -> Vec<u32> {
+        let first = self.first.max(1);
+        let state = self.copying.entry(ask.request).or_insert_with(|| Copying { length: first, ..Copying::default() });
+        // what came of the last copy: the tokens of the sequence since, against it
+        if !state.proposed.is_empty() && ask.tokens.len() > state.at {
+            let since = &ask.tokens[state.at..];
+            let held = since.iter().zip(&state.proposed).take_while(|(a, b)| a == b).count();
+            if held == state.proposed.len() {
+                state.length = state.length.saturating_mul(2);
+                state.missed = 0;
+            } else {
+                state.length = first;
+                state.missed = if held == 0 { state.missed + 1 } else { 0 };
+            }
+            if state.missed >= self.misses.max(1) {
+                state.missed = 0;
+                state.quiet = self.quiet;
+            }
+            state.proposed.clear();
+        }
+        if state.quiet > 0 {
+            state.quiet -= 1;
+            return Vec::new();
+        }
+        let most = ask.most.min(state.length.max(first));
+        let copy = copied(ask.tokens, self.min_match, most);
+        state.at = ask.tokens.len();
+        state.proposed = copy.to_vec();
+        copy.to_vec()
+    }
+}
+
+/// What followed the latest earlier occurrence of the last `n` tokens of `tokens`: up to `most`
+/// tokens, none without an occurrence.
+fn copied(tokens: &[u32], n: usize, most: usize) -> &[u32] {
+    let (len, n) = (tokens.len(), n.max(1));
+    if most == 0 || len <= n {
+        return &[];
+    }
+    let suffix = &tokens[len - n..];
+    let last = suffix[n - 1];
+    // the latest occurrence that ends before the sequence does, its last token compared first:
+    // the cheapest test that fails
+    (n..len)
+        .rev()
+        .find(|&end| tokens[end - 1] == last && &tokens[end - n..end] == suffix)
+        .map_or(&[], |end| &tokens[end..len.min(end + most)])
+}
+
+impl Proposer for CopyLookup {
+    fn propose(&mut self, _cx: &mut Cx<'_>, asks: &[Ask<'_>]) -> Result<Vec<Vec<u32>>> {
+        Ok(asks.iter().map(|ask| self.propose_one(ask)).collect())
+    }
+
+    fn ended(&mut self, _cx: &mut Cx<'_>, requests: &[u64]) {
+        for request in requests {
+            self.copying.remove(request);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::PromptLookup;
+    use super::{Ask, CopyLookup, PromptLookup};
+
+    fn ask(tokens: &[u32], most: usize) -> Ask<'_> {
+        Ask { request: 1, tokens, prompt: 0, most }
+    }
+
+    #[test]
+    fn a_copy_follows_the_latest_occurrence_of_a_long_run() {
+        let copy = CopyLookup { min_match: 3, ..CopyLookup::default() };
+        // 1 2 3 occurs twice before the end; the later is followed by 7 8
+        assert_eq!(copy.lookup(&[1, 2, 3, 4, 5, 1, 2, 3, 7, 8, 1, 2, 3], 4), &[7, 8, 1, 2]);
+        // two tokens of the run are not enough
+        assert!(copy.lookup(&[1, 2, 3, 4, 9, 2, 3], 4).is_empty());
+        // by default twelve tokens must have occurred
+        let run: Vec<u32> = (0..12).collect();
+        let mut tokens = run.clone();
+        tokens.extend([40, 41]);
+        tokens.extend(&run[1..]);
+        assert!(CopyLookup::default().lookup(&tokens, 4).is_empty());
+        // with its first token back, the run of twelve recurs: what followed it is copied
+        tokens.splice(14..14, [0]);
+        assert_eq!(CopyLookup::default().lookup(&tokens, 4), &[40, 41, 0, 1]);
+        assert!(copy.lookup(&[1, 2, 3], 4).is_empty());
+        assert!(copy.lookup(&[1, 2, 3, 1, 2, 3], 0).is_empty());
+    }
+
+    #[test]
+    fn a_copy_grows_while_it_holds_and_pauses_after_misses() {
+        let mut copy = CopyLookup { min_match: 2, first: 2, misses: 2, quiet: 3, ..CopyLookup::default() };
+        // 0..40 then 0 1 again: every copy holds as the sequence goes on copying
+        let source: Vec<u32> = (0..40).collect();
+        let mut tokens = source.clone();
+        tokens.extend([0, 1]);
+        let mut lengths = Vec::new();
+        for _ in 0..4 {
+            let proposed = copy.propose_one(&ask(&tokens, 16));
+            lengths.push(proposed.len());
+            tokens.extend(&proposed);
+            // the token the model picks after them, the copy's next
+            let next = *tokens.last().unwrap() + 1;
+            tokens.push(next);
+        }
+        assert_eq!(lengths, [2, 4, 8, 16]);
+        // a copy that does not hold whole starts again from the first length
+        let proposed = copy.propose_one(&ask(&tokens, 16));
+        assert_eq!(proposed.len(), 16);
+        tokens.extend([proposed[0], 99]);
+        let proposed = copy.propose_one(&ask(&tokens, 16));
+        assert!(proposed.len() <= 2, "{proposed:?}");
+        // copies of which nothing holds, twice: the next three asks give nothing
+        let mut tokens: Vec<u32> = vec![5, 6, 7, 5, 6, 8, 5, 6];
+        let mut copy = CopyLookup { min_match: 2, first: 2, misses: 2, quiet: 3, ..CopyLookup::default() };
+        for picked in [100, 101] {
+            let proposed = copy.propose_one(&ask(&tokens, 4));
+            assert!(!proposed.is_empty());
+            tokens.extend([picked, 5, 6]);
+        }
+        let quiet: Vec<usize> = (0..4).map(|_| copy.propose_one(&ask(&tokens, 4)).len()).collect();
+        assert_eq!(&quiet[..3], &[0, 0, 0]);
+        assert!(quiet[3] > 0, "{quiet:?}");
+    }
 
     #[test]
     fn the_latest_occurrence_of_the_longest_run_is_followed() {

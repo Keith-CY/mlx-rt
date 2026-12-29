@@ -152,7 +152,8 @@ fifty lines: [examples/size/src/main.rs](examples/size/src/main.rs). An engine i
   and a worker thread that owns a model's arrays and takes jobs from other threads.
 - **Serving many sequences** (`mlx_rt::serve`): a batcher (continuous batching), a KV cache in
   blocks shared between sequences with a common prefix, a prefix cache in memory and on disk,
-  speculative decoding (prompt lookup, a draft model, a model's own multi-token-prediction head),
+  speculative decoding (copies of a request's own repeated text, prompt lookup, a draft model, a
+  model's own multi-token-prediction head),
   a memory budget, LoRA and DoRA adapters chosen per request, and a hook on the scores for
   answers held to a grammar ([docs/structured-output.md](docs/structured-output.md)). The design
   and its measurements are milestone 9 of [docs/design.md](docs/design.md).
