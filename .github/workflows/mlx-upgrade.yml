@@ -30,6 +30,8 @@ concurrency:
 
 jobs:
   upgrade:
+    # not in a mirror (mirror-sync.yml): the pull request is opened in the source
+    if: ${{ vars.MIRROR_OF == '' }}
     runs-on: macos-15
     timeout-minutes: 45
     steps:

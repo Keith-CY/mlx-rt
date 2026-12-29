@@ -1,0 +1,76 @@
+# For a mirror of this repository: every hour (and by hand) it moves the mirror's default branch
+# up to the source's. It runs only in a repository that sets the variable MIRROR_OF to the
+# source's name (`owner/name`), so in the source itself, and in forks, it does nothing.
+#
+# Only the source's default branch is copied, to the branch of the same name: no tags, no other
+# branches, so no release starts in the mirror. The branch only ever moves forward. If the mirror
+# has a commit the source does not have, the run fails and changes nothing.
+#
+# What a mirror needs:
+# - the variable MIRROR_OF, the source's `owner/name`;
+# - the secret MIRROR_DEPLOY_KEY, the private half of a deploy key of the mirror with write
+#   access. The workflow's own token is not enough: GitHub refuses a push that changes a file
+#   under .github/workflows from it, and the source's workflows change.
+#
+# A push made with the deploy key starts the mirror's workflows as any push does, so CI runs
+# there on what arrives. GitHub turns a scheduled workflow off in a public repository that had no
+# activity for 60 days; a mirror whose source was quiet that long needs it turned on again.
+name: Mirror sync
+
+on:
+  schedule:
+    - cron: "23 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mirror-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: default branch from the source
+    if: ${{ vars.MIRROR_OF != '' && github.repository != vars.MIRROR_OF }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: The deploy key is there
+        env:
+          KEY: ${{ secrets.MIRROR_DEPLOY_KEY }}
+        run: |
+          if [ -z "$KEY" ]; then
+            echo "::error::the secret MIRROR_DEPLOY_KEY is not set"
+            exit 1
+          fi
+
+      - uses: actions/checkout@v4
+        with:
+          ssh-key: ${{ secrets.MIRROR_DEPLOY_KEY }}
+          fetch-depth: 0
+
+      - name: Move the default branch up to the source's
+        env:
+          SOURCE: ${{ vars.MIRROR_OF }}
+        run: |
+          url="https://github.com/$SOURCE.git"
+          branch="$(git ls-remote --symref "$url" HEAD | awk '$1 == "ref:" && $3 == "HEAD" { sub("^refs/heads/", "", $2); print $2 }')"
+          if [ -z "$branch" ]; then
+            echo "::error::no default branch found at $url"
+            exit 1
+          fi
+          git fetch --no-tags "$url" "refs/heads/$branch"
+          theirs="$(git rev-parse FETCH_HEAD)"
+          ours="$(git rev-parse --verify --quiet "refs/remotes/origin/$branch" || true)"
+          if [ "$ours" = "$theirs" ]; then
+            echo "$branch is at the source's $theirs already" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if [ -n "$ours" ] && ! git merge-base --is-ancestor "$ours" "$theirs"; then
+            echo "::error::$branch has commits that $SOURCE does not have: nothing is pushed"
+            git log --oneline "$theirs..$ours" | head -20
+            exit 1
+          fi
+          git push origin "$theirs:refs/heads/$branch"
+          echo "$branch: ${ours:-nothing} to $theirs, $(git rev-list --count "${ours:+$ours..}$theirs") commits" >> "$GITHUB_STEP_SUMMARY"
