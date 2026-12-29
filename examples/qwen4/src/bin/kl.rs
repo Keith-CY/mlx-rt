@@ -194,7 +194,8 @@ fn main() -> Result<()> {
     let start = Instant::now();
     let Checkpoint { config, params, .. } = Checkpoint::open(&dir)?;
     let config = Config::from_json(&config)?;
-    let model = Model::load_mapped(&config, &params, &StoredArrays::from_dir(&dir)?, false, &TableOptions::default(), None)?;
+    let model =
+        Model::load_mapped(&config, &params, &StoredArrays::from_dir(&dir)?, false, &TableOptions::default(), None)?;
     params.finish()?;
     model.eval()?;
     eprintln!("loaded {} in {:.1} s", dir.display(), start.elapsed().as_secs_f64());
@@ -230,10 +231,18 @@ fn main() -> Result<()> {
                 }
                 Ok(())
             })?;
-            eprintln!("chunk {}/{chunks}: {:.1} s, reference perplexity so far {:.4}", c + 1, at.elapsed().as_secs_f64(), (nll / count as f64).exp());
+            eprintln!(
+                "chunk {}/{chunks}: {:.1} s, reference perplexity so far {:.4}",
+                c + 1,
+                at.elapsed().as_secs_f64(),
+                (nll / count as f64).exp()
+            );
         }
         out.flush().map_err(io(&path))?;
-        println!("{}", json!({ "written": path, "ctx": ctx, "chunks": chunks, "rows": count, "perplexity": (nll / count as f64).exp() }));
+        println!(
+            "{}",
+            json!({ "written": path, "ctx": ctx, "chunks": chunks, "rows": count, "perplexity": (nll / count as f64).exp() })
+        );
         return Ok(());
     }
 
@@ -258,7 +267,8 @@ fn main() -> Result<()> {
             let mut raw = vec![0u8; rows * words * 2];
             input.read_exact(&mut raw).map_err(io(&path))?;
             let row_words: Vec<u16> = raw.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect();
-            let (mut scales, mut mins, mut q) = (Vec::with_capacity(rows), Vec::with_capacity(rows), Vec::with_capacity(rows * vocab));
+            let (mut scales, mut mins, mut q) =
+                (Vec::with_capacity(rows), Vec::with_capacity(rows), Vec::with_capacity(rows * vocab));
             for r in 0..rows {
                 let w = &row_words[r * words..(r + 1) * words];
                 scales.push(f32::from_bits(w[0] as u32 | (w[1] as u32) << 16));
@@ -267,7 +277,8 @@ fn main() -> Result<()> {
             }
             let scale = Array::from_f32(&scales, &[rows as i32, 1])?;
             let min = Array::from_f32(&mins, &[rows as i32, 1])?;
-            let base = Array::from_slice(&q, &[rows as i32, vocab as i32])?.astype(Dtype::Float32)?.mul(&scale)?.add(&min)?;
+            let base =
+                Array::from_slice(&q, &[rows as i32, vocab as i32])?.astype(Dtype::Float32)?.mul(&scale)?.add(&min)?;
             let logp = log_softmax(&logits, -1)?;
             let kept = base.gt(&Array::scalar(-16f32)?)?;
             let terms = base.exp()?.mul(&base.sub(&logp)?)?;
