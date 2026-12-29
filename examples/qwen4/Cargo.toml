@@ -1,6 +1,6 @@
 [package]
 name = "qwen4"
-description = "Measurements of mlx-rt-models' Qwen4: a prompt read in chunks and decode steps, timed whole and part by part"
+description = "Measurements of mlx-rt-models' Qwen4: a prompt read in chunks and decode steps, timed whole and part by part, and the divergence of a checkpoint from a reference"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
