@@ -10,8 +10,8 @@
 //!              [--prompt-mlx-cache off] [--decode-buffer-mb off]
 //!              [--step-reserve off] [--exact-resume off] [--turn-points on|off]
 //!              [--point-spacing 0] [--image-cache 0.125]
-//!              [--snapshot-every 16] [--snapshot-cache <GiB>] [--step-ms 300]
-//!              [--step-tokens <n>] [--alone-step-ms 1000] [--alone-step-tokens <n>]
+//!              [--snapshot-every off] [--snapshot-cache <GiB>] [--step-ms 300]
+//!              [--step-tokens <n>] [--alone-step-ms <ms>] [--alone-step-tokens 2048]
 //!              [--fit-prompt-tokens <n> --fit-memory <GiB>]
 //!              [--prompt-share even] [--together-ms 20] [--keep-alive-ms 1000]
 //!              [--keep-alive-for-s 60] [--kv-bits 8|4] [--kv-group-size 64] [--key-bits 8|4]
@@ -50,8 +50,14 @@
 //! the budget) is kept for later requests: blocks of finished requests and snapshots of the
 //! state, the least recently used given back first; `off` keeps them until the budget needs
 //! them, and `0` keeps nothing: every request reads its prompt from its start.
-//! `--snapshot-every` is the batcher's [`BatcherOptions::snapshot_every`]: the blocks
-//! between two snapshots of the state inside a prompt, `off` for snapshots at prompt ends only.
+//! `--snapshot-every <blocks>` keeps a snapshot of the state every that many blocks inside a
+//! prompt as well ([`BatcherOptions::snapshot_every`]); by default (`off`) the snapshots are those
+//! at the ends of prompts and at the turn points (`--turn-points`, below). A snapshot inside a
+//! piece of a prompt splits the piece's recurrence there, which made a prompt of 20k tokens slower
+//! to read, and those inside a prompt are the first to go when the prefix cache is full, so that
+//! a later request seldom found them (docs/bench.md). With `--disk-cache` the default is the
+//! batcher's, every 16 blocks: what leaves memory goes to the files, and a prompt that shares
+//! only the start of one there resumes from them.
 //! `--snapshot-cache` bounds the snapshots alone, those of running requests' prompts included
 //! ([`BatcherOptions::snapshot_limit`]; a snapshot of Qwen3.5-9B is 50 MiB, and under one, `0`
 //! for instance, none are taken); `off`, the default, leaves them to `--prefix-cache`.
@@ -90,12 +96,14 @@
 //! from a snapshot of an earlier request, so that an answer is the same with a prefix in the
 //! cache as without ([`BatcherOptions::exact_resume`]); `--step-tokens` and `--alone-step-tokens`
 //! of one number keep the pieces the same between requests. Off by default.
-//! `--turn-points on` (the default with `--exact-resume on`, off otherwise) names for every chat
+//! `--turn-points on` (the default; `off` for none) names for every chat
 //! request without images the positions where the requests of its conversation part
 //! ([`Text::turn_points`]: the end of a leading system message, the start of each assistant
 //! message, where the answer starts) as the positions of its prompt where the batcher keeps a
 //! snapshot of the state ([`mlx_rt::serve::Request::snapshots`]): the next request of the conversation resumes
-//! where this one ended, and one with the same instructions where they end.
+//! where this one ended, and one with the same instructions where they end. A completion
+//! names none: of its prompt the batcher keeps the end, and the regular snapshots if
+//! `--snapshot-every` asks for them.
 //! `--point-spacing <blocks>` passes over the points that lie closer than that to the end of the
 //! piece before them ([`BatcherOptions::point_spacing`]): fewer passes over a prompt with many
 //! turns, and at most that many blocks read again by the request that would have resumed there.
@@ -231,12 +239,14 @@
 //!
 //! `--step-ms` is the time a step that reads prompts aims at (the batcher's
 //! [`ChunkSize::Target`]): what a decoding sequence waits for its next token while prompts are
-//! read beside it. `--alone-step-ms` is the time a step aims at while one request is all there is
-//! and it is reading its prompt ([`BatcherOptions::alone`]): what a request that comes during it
-//! waits before its own prompt is looked at; 0 for `--step-ms` there too. `--step-tokens` and
-//! `--alone-step-tokens` give the two a fixed number of tokens instead of a time
-//! ([`ChunkSize::Fixed`]): long steps read a prompt fastest. `--prompt-share` is how
-//! the prompt tokens of a step are shared among the prompts waiting together
+//! read beside it. `--alone-step-tokens` is the tokens a step reads while one request is all
+//! there is and it is reading its prompt ([`BatcherOptions::alone`]), 2048 by default: long steps
+//! read a prompt fastest, and the length of such a step is what a request that comes during it
+//! waits before its own prompt is looked at. `--alone-step-ms` has those steps aim at a time
+//! instead ([`ChunkSize::Target`], from 128 to 2048 tokens), and `--alone-step-ms 0` or
+//! `--alone-step-tokens 0` reads a prompt alone in the steps of `--step-ms`. `--step-tokens` gives
+//! the steps that read prompts a fixed number of tokens instead of a time ([`ChunkSize::Fixed`]).
+//! `--prompt-share` is how the prompt tokens of a step are shared among the prompts waiting together
 //! ([`BatcherOptions::prompt_share`]): `even` (the default) or `shortest` (the shortest rest
 //! first). `--together-ms` is how close in time prompts submitted together are, to finish together
 //! ([`BatcherOptions::together`]; 0 for none).
@@ -414,9 +424,8 @@ struct Options {
     fit_prompt: Option<(usize, u64)>,
     /// A prompt read in the same pieces whenever it is read
     exact_resume: bool,
-    /// Whether a chat request names the positions where its conversation's requests part;
-    /// `None` for as `exact_resume`
-    turn_points: Option<bool>,
+    /// Whether a chat request names the positions where its conversation's requests part
+    turn_points: bool,
     /// Blocks a snapshot point lies after the piece before it at the least, or it is passed over
     point_spacing: i32,
     /// Blocks between snapshots of the state inside a prompt; `None` for prompt ends only
@@ -538,12 +547,12 @@ fn options() -> Result<Options, Failure> {
         step_reserve: None,
         fit_prompt: None,
         exact_resume: false,
-        turn_points: None,
+        turn_points: true,
         point_spacing: 0,
-        snapshot_every: BatcherOptions::default().snapshot_every,
+        snapshot_every: None,
         snapshot_cache: None,
         step: ChunkSize::default(),
-        alone: Some(ChunkSize::Target { step: Duration::from_millis(1000), min: 128, max: 2048 }),
+        alone: Some(ChunkSize::Fixed(2048)),
         prompt_share: PromptShare::default(),
         kv_quantization: None,
         key_quantization: None,
@@ -582,6 +591,8 @@ fn options() -> Result<Options, Failure> {
     let mut rest_given = false;
     let (mut kv_bits, mut key_bits, mut kv_group_size) = (None, None, 64);
     let (mut budget, mut prefix, mut mlx_cache) = (None, None, None);
+    // `--snapshot-every`, when given: `None` inside it for off
+    let mut snapshots: Option<Option<i32>> = None;
     let (mut experts_dir, mut experts_limit) = (None, None);
     let mut args = std::env::args().skip(1).peekable();
     while let Some(flag) = args.next() {
@@ -674,8 +685,8 @@ fn options() -> Result<Options, Failure> {
             "--point-spacing" => parsed.point_spacing = value()?.parse()?,
             "--turn-points" => {
                 parsed.turn_points = match value()?.as_str() {
-                    "on" => Some(true),
-                    "off" => Some(false),
+                    "on" => true,
+                    "off" => false,
                     _ => return Err("--turn-points is on or off".into()),
                 }
             }
@@ -694,7 +705,7 @@ fn options() -> Result<Options, Failure> {
                 }
             }
             "--snapshot-every" => {
-                parsed.snapshot_every = match value()?.as_str() {
+                snapshots = Some(match value()?.as_str() {
                     "off" => None,
                     n => Some(
                         n.parse::<i32>()
@@ -702,7 +713,7 @@ fn options() -> Result<Options, Failure> {
                             .filter(|&n| n > 0)
                             .ok_or("--snapshot-every is a number of blocks above 0, or off")?,
                     ),
-                }
+                });
             }
             "--step-ms" => {
                 let ms: u64 = value()?.parse()?;
@@ -934,6 +945,12 @@ fn options() -> Result<Options, Failure> {
     parsed.mlx_cache = match mlx_cache {
         Some(given) => given,
         None => parsed.memory_budget.map(|budget| budget / MLX_CACHE_SHARE),
+    };
+    // none inside a prompt by default; with the disk tier the batcher's, which a prompt that
+    // shares only the start of one gone to the files resumes from
+    parsed.snapshot_every = match snapshots {
+        Some(given) => given,
+        None => parsed.disk_cache.as_ref().and(BatcherOptions::default().snapshot_every),
     };
     Ok(parsed)
 }
@@ -1287,10 +1304,7 @@ fn run() -> Result<(), Failure> {
         .with_images(vision)
         .with_adapters(adapters)
         .with_num_draft_tokens(num_draft_tokens)
-        .with_policy(Served {
-            api_key: options.api_key.clone(),
-            turn_points: options.turn_points.unwrap_or(options.exact_resume),
-        });
+        .with_policy(Served { api_key: options.api_key.clone(), turn_points: options.turn_points });
     let stats = Stats { tables, mtp_rows, batcher, block_size: options.block_size, budget, disk, constraints };
     let server = Server::bind(Arc::new(engine), &options.host, options.port)?.with_routes(stats);
     let engine = server.engine();

@@ -7483,6 +7483,97 @@ asked for where they pay (`--speculation adaptive`), so the steps of free text a
 [`docs/bench/copy/`](bench/copy/): `chat-*.json` (`chat_mix.py`, every answer and the
 speculation counters around each prompt) and `bench-*.json` (`bench.py`).
 
+## A prompt read alone, snapshots inside a prompt, turn points: serve's defaults
+
+`examples/serve` now reads a prompt that is all it has in pieces of 2,048 tokens
+(`--alone-step-tokens 2048`; it aimed at 1,000 ms a piece, 128 to 2,048 tokens), keeps no
+snapshot of the state inside a prompt (`--snapshot-every off`; it kept one every 16 blocks),
+and has every chat request without images name its turn points (`--turn-points on`: the end of a
+leading system message, the start of each assistant message, where the answer starts; it was on
+only with `--exact-resume on`). With `--disk-cache` the snapshots inside a prompt stay as they
+were, every 16 blocks, as the disk tier resumes a prompt that shares only the start of one that
+went to its files from them ([above](#snapshots-on-the-way-through-a-prompt-under-a-small-prefix-cache)).
+
+Why: a snapshot inside a piece of a prompt splits the recurrence of the piece's gated delta
+layers there, and the parts are copied in and joined again; and the snapshots inside a prompt
+are the first to go when the prefix cache is full, once the snapshot at its end is kept. Under
+the default prefix cache (a 32nd of the budget, 0.78 GiB on the machine below, where a snapshot of
+Qwen4 with its block is 66 MB) a new conversation after one with the same long system prompt
+found none of them, and read its prompt from the start. A turn point is kept as the end of a
+prompt is, so the system prompt's end stays and the next conversation resumes there.
+
+Measured on an Apple M6 32 GB with Qwen4-35B-A3B (`mlx-community/Qwen4-35B-A3B-oQ3e-mtp`) and
+every other option at its default (the head proposing, copies on), two rounds with the builds in
+turns. The prompts are [`chat_mix.py`](../tools/bench/chat_mix.py)'s long texts, numbered
+sentences of random words, with one token out, by
+[`shared_start.py`](../tools/bench/shared_start.py): two completions of about 20,500 tokens read
+cold; and for two system prompts of about 8,200 tokens, three new conversations each, the system
+prompt and a user message of about 2,100 tokens of its own (chat, thinking off): the first read
+cold, the next two sharing only the system prompt with it. Time to first token, s, median
+[range] of 4 cold completions, 4 first conversations and 8 later ones:
+
+| | main | change |
+|---|---:|---:|
+| a completion of 20.5k tokens, cold | 16.14 [16.11..16.33] | 15.15 [15.12..15.26] |
+| a new conversation, 10.3k tokens, cold | 8.01 [7.86..8.10] | 7.62 [7.45..7.83] |
+| a new conversation after one with the same system prompt | 8.01 [7.92..8.06] | 1.83 [1.77..1.90] |
+
+The completion is read at 1,268 tok/s on main and 1,351 with the change (6.5 % more).
+
+Each change alone, in an earlier session of the same script and two rounds (time to first token,
+s, as above):
+
+| | 20.5k completion, cold | new conversation, cold | the next, same system prompt |
+|---|---:|---:|---:|
+| main | 16.10 [16.03..16.77] | 7.92 [7.52..8.14] | 8.05 [7.45..8.12] |
+| snapshots off | 15.89 [15.57..16.18] | 7.79 [7.75..7.93] | 7.77 [7.72..7.83] |
+| pieces of 2,048, snapshots off | 15.29 [15.10..17.51] | 7.73 [7.46..9.59] | 7.59 [7.46..9.28] |
+| turn points | 16.27 [16.10..16.77] | 8.06 [7.96..8.18] | 1.86 [1.85..1.89] |
+| snapshots off, turn points | 15.75 [15.58..16.34] | 7.81 [7.76..7.91] | 1.82 [1.77..1.91] |
+
+And before it, completions alone read cold, of 20.5k and 4.1k tokens, 4 of each, two rounds:
+
+| | 20.5k cold | 4.1k cold |
+|---|---:|---:|
+| main | 16.10 [16.06..16.65] | 2.83 [2.80..2.86] |
+| pieces of 2,048 | 16.43 [16.09..16.68] | 2.81 [2.79..2.83] |
+| pieces of 2,048, snapshots every 64 blocks | 15.95 [15.71..16.29] | 2.79 [2.76..2.82] |
+| pieces of 2,048, snapshots off | 15.29 [15.07..15.60] | 2.73 [2.72..2.75] |
+
+Pieces of 2,048 pay only with no snapshots inside the prompt; with one every 64 blocks (2,048
+positions) the 20.5k prompt was still 4 % slower to read than with none.
+
+`bench.py run --workloads 1,2,3,4 --runs 3`, the same builds, two rounds (round 1 / round 2):
+
+| Measure | main | change |
+|---|---:|---:|
+| 1. decode, tok/s (median) | 75.9 / 76.1 | 76.0 / 75.8 |
+| 1. prefill 4096, tok/s (median) | 1446 / 1428 | 1446 / 1433 |
+| 2. TTFT of the short request, ms (median) | 360 / 293 | 320 / 292 |
+| 3. 4 clients, tok/s (median) | 98.1 / 97.9 | 98.0 / 99.2 |
+| 3. 8 clients, tok/s (median) | 128.9 / 128.7 | 129.5 / 129.5 |
+| 3. 8 clients, time per output token, ms (p95) | 37.4 / 37.5 | 37.5 / 37.4 |
+| 3. peak footprint at 8 clients, GiB | 19.70 / 19.62 | 19.78 / 19.79 |
+| 3. the same without what the prefix cache keeps, GiB | 18.92 / 18.92 | 19.06 / 18.86 |
+| 3. KV pool / blocks holding tokens (running or kept) | 1.05 / 1.05 | 1.08 / 1.08 |
+| 3. KV pool / bytes of the run's tokens | 1.35 / 1.35 | 1.75 / 1.75 |
+| 4. turn 4 TTFT, ms (median) | 250 / 250 | 250 / 251 |
+| 4. same prompt cold, ms (median) | 1672 / 1654 | 1597 / 1595 |
+
+The rates and times are the same. The peak at 8 clients is 0.08 to 0.17 GiB higher: the pool
+grew to 560 blocks against 432 (199 of them cached for later requests against 93), with the same
+0.74 GiB of snapshots kept, and it is 1.08 times the blocks that hold tokens against 1.05, within
+the 10 % of the KV clause.
+
+What a request no longer finds: a completion (which names no turn points) or a chat request
+with images that shares only the start of an earlier prompt, under a prefix cache large enough
+to have kept the snapshots inside it; `--snapshot-every 16` keeps them as before.
+
+Files: [`docs/bench/prefill-defaults/`](bench/prefill-defaults/): `prompts-*` the first table,
+`each-*` the second, `cold-*` the third (an earlier version of the script, which also asked short
+questions after each cold completion; those resumed at its end in every build and are left out),
+`bench-*` the fourth.
+
 ## Open questions
 
 - With Qwen4's experts in files, the first token after an idle time is 70 ms late on the M6 and
