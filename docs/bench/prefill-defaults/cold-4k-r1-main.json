@@ -1,0 +1,60 @@
+{
+ "command": "mlx-rt-serve --model Qwen4-35B-A3B-oQ3e-mtp --port {port} ",
+ "words": 2400,
+ "runs": [
+  {
+   "seed": 901,
+   "turn": "A",
+   "prompt_tokens": 4147,
+   "ttft": 2.8343486249999987,
+   "status": 200,
+   "error": null,
+   "tok_s": 1463.1227659935453
+  },
+  {
+   "seed": 901,
+   "turn": "B",
+   "prompt_tokens": 4149,
+   "ttft": 0.09492037499999917,
+   "status": 200,
+   "error": null,
+   "tok_s": 43710.320360618425
+  },
+  {
+   "seed": 901,
+   "turn": "C",
+   "prompt_tokens": 4147,
+   "ttft": 0.07726979199999917,
+   "status": 200,
+   "error": null,
+   "tok_s": 53669.09749155329
+  },
+  {
+   "seed": 902,
+   "turn": "A",
+   "prompt_tokens": 4128,
+   "ttft": 2.823361041,
+   "status": 200,
+   "error": null,
+   "tok_s": 1462.0871861779012
+  },
+  {
+   "seed": 902,
+   "turn": "B",
+   "prompt_tokens": 4130,
+   "ttft": 0.12349608399999923,
+   "status": 200,
+   "error": null,
+   "tok_s": 33442.35595357036
+  },
+  {
+   "seed": 902,
+   "turn": "C",
+   "prompt_tokens": 4128,
+   "ttft": 0.10781204099999897,
+   "status": 200,
+   "error": null,
+   "tok_s": 38288.85866282821
+  }
+ ]
+}

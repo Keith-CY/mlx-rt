@@ -1,0 +1,60 @@
+{
+ "command": "mlx-rt-serve --model Qwen4-35B-A3B-oQ3e-mtp --port {port} --alone-step-tokens 2048 --snapshot-every 64",
+ "words": 12000,
+ "runs": [
+  {
+   "seed": 901,
+   "turn": "A",
+   "prompt_tokens": 20478,
+   "ttft": 15.714005167,
+   "status": 200,
+   "error": null,
+   "tok_s": 1303.1687200284603
+  },
+  {
+   "seed": 901,
+   "turn": "B",
+   "prompt_tokens": 20480,
+   "ttft": 0.15392195800000152,
+   "status": 200,
+   "error": null,
+   "tok_s": 133054.44048470198
+  },
+  {
+   "seed": 901,
+   "turn": "C",
+   "prompt_tokens": 20478,
+   "ttft": 0.10506370799999942,
+   "status": 200,
+   "error": null,
+   "tok_s": 194910.31098959607
+  },
+  {
+   "seed": 902,
+   "turn": "A",
+   "prompt_tokens": 20560,
+   "ttft": 16.029771167,
+   "status": 200,
+   "error": null,
+   "tok_s": 1282.613443810492
+  },
+  {
+   "seed": 902,
+   "turn": "B",
+   "prompt_tokens": 20562,
+   "ttft": 0.15493399999999724,
+   "status": 200,
+   "error": null,
+   "tok_s": 132714.575238491
+  },
+  {
+   "seed": 902,
+   "turn": "C",
+   "prompt_tokens": 20560,
+   "ttft": 0.07035758399999992,
+   "status": 200,
+   "error": null,
+   "tok_s": 292221.51801005594
+  }
+ ]
+}
