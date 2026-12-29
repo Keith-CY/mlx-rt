@@ -7574,6 +7574,59 @@ Files: [`docs/bench/prefill-defaults/`](bench/prefill-defaults/): `prompts-*` th
 questions after each cold completion; those resumed at its end in every build and are left out),
 `bench-*` the fourth.
 
+## Qwen4's quantized checkpoint against its BF16 release (`kl`)
+
+`examples/qwen4`'s `--bin kl` measures how far a checkpoint's distributions of the next token are
+from a reference's over a text: it writes the reference's log-probabilities to a file
+(`--write-base`), and scores a checkpoint against such a file (`--base`): the mean
+Kullback-Leibler divergence over the scored positions with its standard error and percentiles,
+how often the most likely token is the reference's, and both perplexities. The file is in the
+format of llama.cpp's `llama-perplexity --kl-divergence-base`, with its scoring, so a file
+written by either scores in the other. Each chunk of `--ctx` tokens is read from an empty cache
+and the positions of its second half are scored.
+
+The reference: `Qwen/Qwen4-35B-A3B` as released (BF16, 114 GB), its shards converted one at a
+time to the layout of the quantized checkpoints by
+[`examples/qwen4/tools/bf16_layout.py`](../examples/qwen4/tools/bf16_layout.py) (111 GB without
+the vision tower and the proposal head). The texts, as token ids by
+[`kl_tokens.py`](../examples/qwen4/tools/kl_tokens.py):
+
+- wiki: the raw WikiText-2 test file (`wiki.test.raw`, 297,193 tokens); its first 65,536 tokens
+  in 32 chunks of 2,048, and the 49,152 after them in 3 chunks of 16,384;
+- code: Python 3.14.7's standard library (`kl_tokens.py code`, 138,584 tokens), its first
+  32,768 tokens in 16 chunks of 2,048;
+- zh: two Chinese novels from Project Gutenberg (`kl_tokens.py zh`, 122,992 tokens), the first
+  32,768 in 16 chunks of 2,048.
+
+`mlx-community/Qwen4-35B-A3B-oQ3e-mtp` against it on an Apple M3 Ultra 256 GB (the reference
+scored against its own file: a divergence of 0 and the same most likely token everywhere):
+
+| text | mean divergence | 99th percentile | most likely token the reference's | perplexity | reference's |
+|---|---:|---:|---:|---:|---:|
+| wiki, 2,048 | 0.1203 ± 0.0016 | 1.310 | 85.99 % | 6.787 | 6.667 |
+| wiki, 16,384 | 0.1037 ± 0.0017 | 1.197 | 87.32 % | 5.187 | 5.077 |
+| code | 0.1321 ± 0.0038 | 2.324 | 92.47 % | 1.999 | 1.947 |
+| zh | 0.2152 ± 0.0038 | 2.383 | 87.15 % | 3.275 | 3.141 |
+
+The reference's perplexity is that of its file, where log-probabilities more than 16 nats under
+a row's highest are cut: scored as a checkpoint, the reference's perplexity over the first text
+is 6.675.
+
+The checkpoint's n-gram table is packed in 4 bits (groups of 32, 12.8 GB, read from the files
+a row at a time). With the reference's table in its place (`bf16_layout.py table`), the rest
+unchanged:
+
+| text | mean divergence, 4-bit table | the reference's table |
+|---|---:|---:|
+| wiki, 2,048 | 0.1203 | 0.1192 (-0.9 %) |
+| wiki, 16,384 | 0.1037 | 0.1022 (-1.4 %) |
+| code | 0.1321 | 0.1271 (-3.8 %) |
+| zh | 0.2152 | 0.1933 (-10.2 %) |
+
+The table's 4 bits are a tenth of the divergence over the Chinese text, and little over the
+English one. A reference's file is 0.5 MB a scored position (the 32 chunks of 2,048: 16 GB),
+and scoring the 32 chunks took 54 s.
+
 ## Open questions
 
 - With Qwen4's experts in files, the first token after an idle time is 70 ms late on the M6 and

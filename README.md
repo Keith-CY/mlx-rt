@@ -217,7 +217,7 @@ See [docs/design.md](docs/design.md) for the design, its milestones and where it
 | `crates/mlx-rt-server` | The OpenAI-compatible server as a library: requests to batcher requests, tokens to response chunks, an optional HTTP layer, and the points where a product sets its limits, authorisation, routes and fields |
 | `examples/serve` | An OpenAI-compatible server on the batcher, the models, the chat crate and the server crate: the reference engine of the benchmarks |
 | `examples/qwen35`, `examples/gemma4` | Generation and the checks against a real checkpoint, and the measurements made on the models (`sched_bench`, `perplexity` and others) |
-| `examples/qwen4` | Where the time of Qwen4 goes: a prompt read in chunks and decode steps, timed whole and part by part |
+| `examples/qwen4` | Where the time of Qwen4 goes: a prompt read in chunks and decode steps, timed whole and part by part; and `kl`, how far a checkpoint's distributions are from a reference's |
 | `examples/qwen3_asr` | WAV files to text with Qwen3-ASR, and its check against a real checkpoint's reference with times and memory |
 | `examples/grammar` | A grammar of one's own on the batcher: a logits hook, written with the public items alone, that holds an answer to one of a few given texts |
 | `examples/size` | The smallest program on the library that computes something real: what an engine's executable costs |
