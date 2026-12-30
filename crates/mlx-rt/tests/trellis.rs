@@ -134,6 +134,22 @@ fn a_matrix_without_experts_decodes_as_a_stack_of_one() {
 }
 
 #[test]
+fn picked_experts_decode_as_their_part_of_the_stack() {
+    let codes = Codes::noise([5, 3, 256], 4, 9);
+    let trellis = codes.trellis();
+    let picked = trellis.picked(&Array::from_slice(&[4u32, 1, 1], &[3]).unwrap()).unwrap();
+    assert_eq!(picked.shape(), [3, 3, 256]);
+    let (whole, per) = (codes.decoded(), 3 * 256);
+    let want: Vec<f32> = [4, 1, 1].iter().flat_map(|expert| whole[expert * per..(expert + 1) * per].to_vec()).collect();
+    assert_eq!(picked.decode().unwrap().to_vec_f32().unwrap(), want);
+    // one matrix has no experts to pick
+    let [words, scales, signs, lut] = Codes::noise([1, 6, 256], 3, 5).arrays();
+    let (words, scales) = (words.reshape(&[6, 1, 24]).unwrap(), scales.reshape(&[6, 1]).unwrap());
+    let matrix = Trellis::new(words, scales, &signs, lut, 3, &[6, 256]).unwrap();
+    assert!(matrix.picked(&Array::from_slice(&[0u32], &[1]).unwrap()).is_err());
+}
+
+#[test]
 fn plain_weights_undo_the_rotation() {
     let codes = Codes::noise([2, 4, 512], 3, 77);
     let trellis = codes.trellis();

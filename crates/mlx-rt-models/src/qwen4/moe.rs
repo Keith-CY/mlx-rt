@@ -6,6 +6,7 @@
 //! contributors, https://github.com/Blaizzy/mlx-vlm), over the library's
 //! [`SwitchLinear`](mlx_rt::moe::SwitchLinear).
 use mlx_rt::moe::{sort_by_expert, Routing, SwitchLinear};
+use mlx_rt::trellis::Trellis;
 use mlx_rt::{Array, Dtype, Error, Linear, Parameters, Params, Result};
 
 use super::mapped::{MappedSource, MappedStacks};
@@ -61,15 +62,15 @@ fn stacked_views(stacks: &[SwitchLinear; 3], per: i32, dtype: Dtype) -> Result<O
 }
 
 /// A stack of the experts' matrices in memory. One the checkpoint has in trellis codes
-/// ([`mlx_rt::trellis`]) is decoded whole, to plain matrices of the model's element type in the
-/// basis of the layer's input, evaluated here so that no two stacks are decoded at once: what the
-/// codes say, at the size of the matrices they stand for.
-fn stack(params: &Params, dtype: Dtype) -> Result<SwitchLinear> {
-    match params.trellis()? {
+/// ([`mlx_rt::trellis`]) is decoded whole ([`Config::experts_trellis_dense`]), to plain matrices of
+/// the model's element type in the basis of the layer's input, evaluated here so that no two
+/// stacks are decoded at once: what the codes say, at the size of the matrices they stand for.
+fn stack(params: &Params, codes: Option<Trellis>, dtype: Dtype) -> Result<SwitchLinear> {
+    match codes {
         Some(codes) => {
             let weight = codes.dense(dtype)?;
             weight.eval()?;
-            Ok(SwitchLinear::new(weight, params.take_optional("bias")))
+            Ok(SwitchLinear::new(weight, None))
         }
         None => SwitchLinear::load(params),
     }
@@ -148,6 +149,9 @@ pub struct Experts {
     router: Linear,
     /// The experts' three stacks, `gate_proj`, `up_proj` and `down_proj`, when they are in memory
     stacks: Option<[SwitchLinear; 3]>,
+    /// The three stacks in trellis codes ([`mlx_rt::trellis`]), when the checkpoint has them so
+    /// and they are not decoded whole ([`Config::experts_trellis_dense`])
+    coded: Option<[Trellis; 3]>,
     /// The stacks as the kernels for a step of a few tokens read them, where they compute them,
     /// and up to how many tokens they do ([`Config::experts_stacked_upto`])
     stacked: Option<([stacked::Stack; 3], i32)>,
@@ -192,13 +196,37 @@ impl Experts {
         let stacks = params.sub(STACKS);
         let shared = params.sub("shared_expert");
         const NAMES: [&str; 3] = STACK_NAMES;
+        let mut coded = None;
         let (in_memory, mapped) = match mapped {
             Some((source, layer)) => (None, Some(source.open(&stacks, &NAMES, layer, config)?)),
             None => {
-                let [gate, up, down] = NAMES.map(|name| stack(&stacks.sub(name), dtype));
-                (Some([gate?, up?, down?]), None)
+                let [gate, up, down] = NAMES.map(|name| stacks.sub(name).trellis());
+                match [gate?, up?, down?] {
+                    [Some(gate), Some(up), Some(down)] if !config.experts_trellis_dense => {
+                        coded = Some([gate, up, down]);
+                        (None, None)
+                    }
+                    codes => {
+                        let mut codes = codes.into_iter();
+                        let [gate, up, down] =
+                            NAMES.map(|name| stack(&stacks.sub(name), codes.next().flatten(), dtype));
+                        (Some([gate?, up?, down?]), None)
+                    }
+                }
             }
         };
+        for (name, codes) in NAMES.iter().zip(coded.iter().flatten()) {
+            let [experts, _, _] = codes.shape() else {
+                return Err(Error::new(format!("{}.{name} is one matrix, not a stack of experts", stacks.path())));
+            };
+            if *experts != config.experts {
+                return Err(Error::new(format!(
+                    "{}.{name} has {experts} experts, and the configuration {}",
+                    stacks.path(),
+                    config.experts
+                )));
+            }
+        }
         let stacked = match (&in_memory, config.experts_stacked_upto) {
             (Some(stacks), upto) if upto > 0 => {
                 stacked_views(stacks, config.experts_per_token, dtype)?.map(|views| (views, upto))
@@ -240,6 +268,7 @@ impl Experts {
         let experts = Experts {
             router,
             stacks: in_memory,
+            coded,
             stacked,
             tiled,
             tiles_from: config.experts_tiles_from,
@@ -353,6 +382,11 @@ impl Experts {
                 return self.shared_added(x, Some(&picked), started);
             }
         }
+        if let Some(coded) = &self.coded {
+            let picked = self.coded(coded, x, &experts, &weights)?;
+            mark("experts: weighted sum", &picked)?;
+            return self.shared_added(x, Some(&picked), started);
+        }
         // experts in slots are picked by their slots from the stacks of the slots, and from
         // there on computed as those in memory
         let placed;
@@ -445,6 +479,44 @@ impl Experts {
         self.shared_added(x, Some(&picked), started)
     }
 
+    /// The picked experts' outputs summed by their weights, from stacks in trellis codes: the
+    /// experts the pass picks are decoded, each once, to plain matrices in the rotated basis, and
+    /// the (token, expert) pairs are computed from those as from stacks in memory, on the rotated
+    /// input: `(w R)(R x)`. The picks are read on the host, so the layer evaluates what came
+    /// before it.
+    fn coded(&self, [gate, up, down]: &[Trellis; 3], x: &Array, experts: &Array, weights: &Array) -> Result<Array> {
+        let picks: Vec<u32> = match experts.dtype() {
+            Some(Dtype::Uint32) => experts.to_vec()?,
+            _ => experts.astype(Dtype::Uint32)?.to_vec()?,
+        };
+        let mut chosen = picks.clone();
+        chosen.sort_unstable();
+        chosen.dedup();
+        // every pair's expert by its place among the decoded ones, which are in ascending order
+        let slots: Vec<u32> = picks.iter().map(|pick| chosen.partition_point(|expert| expert < pick) as u32).collect();
+        let slots = Array::from_slice(&slots, &experts.shape())?;
+        let chosen = Array::from_slice(&chosen, &[chosen.len() as i32])?;
+        let decoded = |codes: &Trellis| -> Result<SwitchLinear> {
+            Ok(SwitchLinear::new(codes.picked(&chosen)?.decode()?.astype(self.dtype)?, None))
+        };
+        let (gate_w, up_w, down_w) = (decoded(gate)?, decoded(up)?, decoded(down)?);
+        let swiglu = |gate: &Array, up: &Array| fused(&self.fused.swiglu, &[gate, up]);
+        // the gate and up projections read the same input, rotated once
+        let wide = gate.rotation().apply(x)?.expand_dims(-2)?.expand_dims(-3)?; // [tokens, 1, 1, hidden]
+        if x.shape()[0] >= self.sorted_from {
+            let sorted = sort_by_expert(&slots)?;
+            let rows = sorted.rows(&wide)?;
+            let inner =
+                swiglu(&gate_w.forward(&rows, &sorted.experts, true)?, &up_w.forward(&rows, &sorted.experts, true)?)?;
+            let out = down_w.forward(&down.rotation().apply(&inner)?, &sorted.experts, true)?;
+            // [tokens, k, 1, hidden]
+            return sorted.unsort(&out)?.squeeze_axes(&[-2])?.mul(&weights.expand_dims(-1)?)?.sum(Some(-2), false);
+        }
+        let inner = swiglu(&gate_w.forward(&wide, &slots, false)?, &up_w.forward(&wide, &slots, false)?)?;
+        let out = down_w.forward(&down.rotation().apply(&inner)?, &slots, false)?;
+        out.squeeze_axes(&[-2])?.mul(&weights.expand_dims(-1)?)?.sum(Some(-2), false)
+    }
+
     /// The shared expert's output through its gate, added to `picked` if there is one; from
     /// its first products in `started` where they were computed.
     fn shared_added(&self, x: &Array, picked: Option<&Array>, started: Option<&Started>) -> Result<Array> {
@@ -477,6 +549,11 @@ impl Parameters for Experts {
         self.router.parameters_under("gate", visit);
         // experts read where they lie in a file are no parameters in memory
         if let Some([gate, up, down]) = &self.stacks {
+            gate.parameters_under("switch_mlp.gate_proj", visit);
+            up.parameters_under("switch_mlp.up_proj", visit);
+            down.parameters_under("switch_mlp.down_proj", visit);
+        }
+        if let Some([gate, up, down]) = &self.coded {
             gate.parameters_under("switch_mlp.gate_proj", visit);
             up.parameters_under("switch_mlp.up_proj", visit);
             down.parameters_under("switch_mlp.down_proj", visit);

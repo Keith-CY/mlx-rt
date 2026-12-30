@@ -17,9 +17,11 @@
 //! set for a channel whose sign is -1), and the table. [`Params::from_dir`](crate::Params) reads
 //! it, and [`Params::trellis`](crate::Params::trellis) gives the codes of a layer's matrix.
 //!
-//! What is here decodes a whole matrix to plain weights ([`Trellis::dense`]): the reference the
-//! format is defined by, a matrix at its full size in memory. Computing from the codes is not
-//! here yet.
+//! What is here decodes matrices to plain weights: a whole one in the basis of the layer's input
+//! ([`Trellis::dense`]), the reference the format is defined by, at the matrix's full size in
+//! memory; or the experts a pass picks, in the rotated basis ([`Trellis::picked`] and
+//! [`Trellis::decode`]), with the codes alone kept in memory. A product computed from the codes
+//! without decoding them first is not here yet.
 use std::collections::HashMap;
 
 use serde_json::Value;
@@ -27,6 +29,7 @@ use serde_json::Value;
 use crate::array::Array;
 use crate::dtype::Dtype;
 use crate::error::{Error, Result};
+use crate::params::Parameters;
 use crate::rotation::Rotation;
 
 /// The name of the manifest in a checkpoint's directory.
@@ -197,6 +200,26 @@ impl Trellis {
         &self.rotation
     }
 
+    /// The codes of the experts `experts` (uint32, `[n]`) of a stack, in that order: a stack
+    /// `[n, rows, cols]` with the same rotation.
+    pub fn picked(&self, experts: &Array) -> Result<Trellis> {
+        if self.shape.len() != 3 || experts.ndim() != 1 {
+            return Err(Error::new(format!(
+                "experts {:?} picked from trellis codes of shape {:?}",
+                experts.shape(),
+                self.shape
+            )));
+        }
+        Ok(Trellis {
+            words: self.words.take(experts, 0)?,
+            scales: self.scales.take(experts, 0)?,
+            lut: self.lut.clone(),
+            rotation: self.rotation.clone(),
+            bits: self.bits,
+            shape: vec![experts.shape()[0], self.shape[1], self.shape[2]],
+        })
+    }
+
     /// The matrix in the rotated basis, float32: every weight the float32 product of its tile's
     /// scale and its value of the table, as the format defines it.
     pub fn decode(&self) -> Result<Array> {
@@ -229,6 +252,14 @@ impl Trellis {
     /// without rotating its input.
     pub fn dense(&self, dtype: Dtype) -> Result<Array> {
         self.rotation.invert(&self.decode()?)?.astype(dtype)
+    }
+}
+
+/// The words and the scales; the table and the signs, which matrices share, are not visited.
+impl Parameters for Trellis {
+    fn parameters<'a>(&'a self, visit: &mut dyn FnMut(&str, &'a Array)) {
+        visit("tq_words", &self.words);
+        visit("tq_scale", &self.scales);
     }
 }
 
