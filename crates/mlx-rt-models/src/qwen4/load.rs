@@ -382,17 +382,32 @@ pub fn estimate_with(
 
     // the stacks of the experts, when they are left in files
     let mut stacks = Vec::new();
-    if qwen4.experts.is_some() {
+    if let Some(experts) = &qwen4.experts {
         for layer in 0..config.layers {
+            let prepacked = experts.dir.join(format!("layer-{layer}.rows")).exists();
             for name in STACK_NAMES {
                 let path = format!("{layers}.{layer}.mlp.{STACKS}.{name}");
-                if !matches!(files.quantization.for_path(&path), Ok(Some(mlx_rt::Quantization::Affine { .. }))) {
+                let scheme = files.quantization.for_path(&path);
+                let supported = matches!(
+                    scheme,
+                    Ok(Some(
+                        mlx_rt::Quantization::Affine { .. }
+                            | mlx_rt::Quantization::Nvfp4
+                            | mlx_rt::Quantization::Mxfp4
+                            | mlx_rt::Quantization::Mxfp8
+                    ))
+                );
+                if !supported {
                     return Err(CheckError::Quantization {
                         layer: path,
-                        reason: String::from("experts are read from files when packed with biases only"),
+                        reason: String::from(
+                            "experts are read from files when packed as affine, nvfp4, mxfp4, or mxfp8",
+                        ),
                     });
                 }
-                stacks.push(path);
+                if !prepacked || files.has(&format!("{path}.weight")) {
+                    stacks.push(path);
+                }
             }
         }
     }

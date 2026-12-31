@@ -89,6 +89,8 @@ pub struct Table {
     /// The element type the stored scales of a packed table have: rows wanted in that type can
     /// be unpacked on the host
     scales: Option<Dtype>,
+    /// Optional shared FP32 multiplier (`ngram_embedding.weight_scale`, used by FP8->4-bit NVFP4 conversions)
+    weight_scale: Option<f32>,
 }
 
 impl Table {
@@ -186,7 +188,14 @@ impl Table {
                 tables.push(Arc::clone(&rows));
             }
         }
-        Ok(Table { rows, hash, width, scales })
+        let weight_scale = match params.sub(path).take_optional("weight_scale") {
+            Some(arr) => {
+                let vals: Vec<f32> = arr.astype(Dtype::Float32)?.reshape(&[-1])?.to_vec()?;
+                vals.first().copied()
+            }
+            None => None,
+        };
+        Ok(Table { rows, hash, width, scales, weight_scale })
     }
 
     pub fn hash(&self) -> &NgramHash {
@@ -207,23 +216,28 @@ impl Table {
     /// table is unpacked with its scales and biases in `dtype`, as a table loaded with its arrays
     /// in that type would be.
     pub fn take(&self, rows: &[u64], dtype: Dtype) -> Result<Array> {
-        if rows.len() <= HOST_ROWS && self.scales == Some(dtype) {
+        let out = if rows.len() <= HOST_ROWS && self.scales == Some(dtype) {
             // the same values, unpacked here: nothing of it is left for the step's graph
-            return self.rows.take_on_host(rows);
-        }
-        let read = self.rows.read(rows)?;
-        let scheme: Option<Quantization> = self.rows.quantization();
-        let (weight, scales, biases) = read.arrays()?;
-        let typed = |array: Array| match array.dtype() == Some(dtype) {
-            true => Ok(array),
-            false => array.astype(dtype),
-        };
-        match (scheme, scales) {
-            (Some(scheme), Some(scales)) => {
-                let biases = biases.map(typed).transpose()?;
-                dequantize(&weight, &typed(scales)?, biases.as_ref(), scheme)
+            self.rows.take_on_host(rows)?
+        } else {
+            let read = self.rows.read(rows)?;
+            let scheme: Option<Quantization> = self.rows.quantization();
+            let (weight, scales, biases) = read.arrays()?;
+            let typed = |array: Array| match array.dtype() == Some(dtype) {
+                true => Ok(array),
+                false => array.astype(dtype),
+            };
+            match (scheme, scales) {
+                (Some(scheme), Some(scales)) => {
+                    let biases = biases.map(typed).transpose()?;
+                    dequantize(&weight, &typed(scales)?, biases.as_ref(), scheme)?
+                }
+                _ => typed(weight)?,
             }
-            _ => typed(weight),
+        };
+        match self.weight_scale {
+            Some(ws) => out.astype(Dtype::Float32)?.mul(&Array::scalar(ws)?)?.astype(dtype),
+            None => Ok(out),
         }
     }
 
