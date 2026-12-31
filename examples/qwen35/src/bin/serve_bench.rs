@@ -49,6 +49,7 @@ fn args() -> Args {
         match arg.as_str() {
             "--generate" => args.generate = argv.next().and_then(|v| v.parse().ok()).expect("--generate N"),
             "--prompt" => args.prompt = argv.next().and_then(|v| v.parse().ok()).expect("--prompt N"),
+            other if other.starts_with("--") => panic!("unknown argument {other}; see --help"),
             other => args.what = other.to_string(),
         }
     }
@@ -237,7 +238,14 @@ fn alone(args: &Args) -> Result<()> {
     Ok(())
 }
 
+/// What `--help` prints: the comment at the top of this file (`examples/help-build.rs`)
+const HELP: &str = include_str!(concat!(env!("OUT_DIR"), "/help/serve_bench.txt"));
+
 fn main() -> Result<()> {
+    if std::env::args().skip(1).any(|arg| arg == "--help" || arg == "-h") {
+        print!("{HELP}");
+        return Ok(());
+    }
     let args = args();
     let all = args.what == "all";
     if all || args.what == "throughput" {

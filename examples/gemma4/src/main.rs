@@ -96,7 +96,7 @@ fn run() -> Result<bool, Failure> {
         match flag.as_str() {
             "--model" => model_dir = Some(PathBuf::from(value()?)),
             "--check" => check = Some(PathBuf::from(value()?)),
-            other => return Err(format!("unknown argument {other}; see the top of src/main.rs").into()),
+            other => return Err(format!("unknown argument {other}; see --help").into()),
         }
     }
     let (Some(model_dir), Some(check)) = (model_dir, check) else {
@@ -174,7 +174,14 @@ fn run() -> Result<bool, Failure> {
     Ok(passed)
 }
 
+/// What `--help` prints: the comment at the top of this file (`examples/help-build.rs`)
+const HELP: &str = include_str!(concat!(env!("OUT_DIR"), "/help/main.txt"));
+
 fn main() -> ExitCode {
+    if std::env::args().skip(1).any(|arg| arg == "--help" || arg == "-h") {
+        print!("{HELP}");
+        return ExitCode::SUCCESS;
+    }
     match run() {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,

@@ -53,7 +53,7 @@ fn args() -> Args {
             "--prompts" => args.prompts = list(argv.next(), "--prompts"),
             "--candidates" => args.candidates = list(argv.next(), "--candidates"),
             "--tokens" => args.tokens = list(argv.next(), "--tokens"),
-            other => panic!("unknown argument {other}"),
+            other => panic!("unknown argument {other}; see --help"),
         }
     }
     args
@@ -178,7 +178,14 @@ fn median(mut values: Vec<f64>) -> f64 {
     values[values.len() / 2]
 }
 
+/// What `--help` prints: the comment at the top of this file (`examples/help-build.rs`)
+const HELP: &str = include_str!(concat!(env!("OUT_DIR"), "/help/score_bench.txt"));
+
 fn main() -> Result<()> {
+    if std::env::args().skip(1).any(|arg| arg == "--help" || arg == "-h") {
+        print!("{HELP}");
+        return Ok(());
+    }
     let args = args();
     let worker = Worker::spawn("score_bench")?;
     let dir = args.dir.clone();

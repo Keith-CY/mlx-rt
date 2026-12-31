@@ -1,7 +1,9 @@
 //! Where the time of one decoding step of one sequence goes: the example's engine against the
 //! batched forward pass over a paged cache, at the same position, whole and by part.
 //!
+//! ```text
 //! decode_parts <model directory> [--position N] [--steps N] [--pool N] [--sequences N] [--whole] [--split] [--parts]
+//! ```
 //!
 //! Every measurement builds a step, evaluates it and waits, `--steps` times (100) after ten
 //! untimed, at a context of `--position` positions (576: a prompt of 512 and half of 128 generated
@@ -70,7 +72,7 @@ fn args() -> Args {
             "--sequences" => args.sequences = argv.next().and_then(|v| v.parse().ok()).expect("--sequences N"),
             "--whole" => args.whole = true,
             "--split" => args.split = true,
-            other => panic!("unknown argument {other}"),
+            other => panic!("unknown argument {other}; see --help"),
         }
     }
     args
@@ -617,7 +619,14 @@ fn parts(config: &Config, args: &Args, deltas: usize, attentions: usize) -> Resu
     Ok(())
 }
 
+/// What `--help` prints: the comment at the top of this file (`examples/help-build.rs`)
+const HELP: &str = include_str!(concat!(env!("OUT_DIR"), "/help/decode_parts.txt"));
+
 fn main() -> Result<()> {
+    if std::env::args().skip(1).any(|arg| arg == "--help" || arg == "-h") {
+        print!("{HELP}");
+        return Ok(());
+    }
     let args = args();
     let worker = Worker::spawn("decode_parts")?;
     if args.parts_only {

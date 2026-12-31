@@ -128,7 +128,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use mlx_rt::serve::{Batch, BatchSequence, PagedCache};
-use mlx_rt::{eval_all, memory, Array, Dtype, Parameters, Result, StoredArrays};
+use mlx_rt::{eval_all, memory, Array, Dtype, Error, Parameters, Result, StoredArrays};
 use mlx_rt_models::qwen4::config::Config;
 use mlx_rt_models::qwen4::dflash::{greedy, Dflash, Drafted};
 use mlx_rt_models::qwen4::model::Model;
@@ -592,7 +592,21 @@ fn added(names: &[&'static str], up_to: &mut [Vec<f64>], title: &str) {
     parts.print(&format!("{title}, by what each part adds to one evaluation"), 1, before);
 }
 
+/// What `--help` prints: the comment at the top of this file (`examples/help-build.rs`)
+const HELP: &str = include_str!(concat!(env!("OUT_DIR"), "/help/main.txt"));
+
+/// The flags the usage block at the top of this file names, one a line (`examples/help-build.rs`)
+const FLAGS: &str = include_str!(concat!(env!("OUT_DIR"), "/help/main.flags"));
+
 fn main() -> Result<()> {
+    if std::env::args().skip(1).any(|arg| arg == "--help" || arg == "-h") {
+        print!("{HELP}");
+        return Ok(());
+    }
+    // a flag it does not take is refused, not passed over
+    if let Some(other) = std::env::args().skip(1).find(|arg| arg.starts_with("--") && !FLAGS.lines().any(|f| f == arg)) {
+        return Err(Error::new(format!("unknown argument {other}; see --help")));
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let value = |name: &str| args.iter().position(|arg| arg == name).and_then(|at| args.get(at + 1)).cloned();
     let number =

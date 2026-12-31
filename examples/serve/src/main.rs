@@ -4,9 +4,11 @@
 //! line, the model and its batcher, and the counters of `/v1/stats`.
 //!
 //! ```text
-//! mlx-rt-serve --model <directory> [--host 127.0.0.1] [--port 8080] [--name <model id>]
+//! mlx-rt-serve --model <directory> [--tokenizer <directory>] [--host 127.0.0.1] [--port 8080]
+//!              [--name | --served-model-name <model id>]
 //!              [--api-key <key>] [--max-sequences 16] [--block-size 32]
-//!              [--memory-budget <GiB>] [--fit-weights off] [--prefix-cache <GiB>] [--mlx-cache steps]
+//!              [--memory-budget <GiB>] [--fit-weights off] [--fit-steps off] [--prefix-cache <GiB>]
+//!              [--mlx-cache steps]
 //!              [--prompt-mlx-cache off] [--decode-buffer-mb off]
 //!              [--step-reserve off] [--exact-resume off] [--turn-points on|off]
 //!              [--point-spacing 0] [--image-cache 0.125]
@@ -893,7 +895,7 @@ fn options() -> Result<Options, Failure> {
                 parsed.disk_cache_write_budget =
                     Some(WriteBudget { bytes, period: Duration::from_secs_f64(hours * 3600.0) });
             }
-            other => return Err(format!("unknown argument {other}; see the top of src/main.rs").into()),
+            other => return Err(format!("unknown argument {other}; see --help").into()),
         }
     }
     if parsed.model.as_os_str().is_empty() {
@@ -1104,10 +1106,17 @@ extern "C" {
     fn _exit(status: i32) -> !;
 }
 
+/// What `--help` prints: the comment at the top of this file (`examples/help-build.rs`)
+const HELP: &str = include_str!(concat!(env!("OUT_DIR"), "/help/main.txt"));
+
 const SIGINT: i32 = 2;
 const SIGTERM: i32 = 15;
 
 fn main() -> ExitCode {
+    if std::env::args().skip(1).any(|arg| arg == "--help" || arg == "-h") {
+        print!("{HELP}");
+        return ExitCode::SUCCESS;
+    }
     // SAFETY: `stop` only stores to an atomic, which a signal handler may do
     unsafe {
         signal(SIGTERM, stop);
