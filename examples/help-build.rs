@@ -6,7 +6,7 @@
 //! comment without its comment marks, its fences and the targets of its links, and to
 //! `<main or name>.flags` the flags of the usage block, one a line. A flag the code names (a string
 //! that is a flag alone, such as `"--model"`) and the usage block does not stops the build: the
-//! help a program prints names all it takes.
+//! help a program prints names all it takes, but `--help`.
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -55,8 +55,11 @@ fn help(path: &Path) -> (String, Vec<String>) {
             }
         }
     }
-    let code: String = source.lines().filter(|line| !line.trim_start().starts_with("//")).collect::<Vec<_>>().join("\n");
-    let missing: Vec<String> = named(&code, true).into_iter().filter(|flag| !flags.contains(flag)).collect();
+    let code: String =
+        source.lines().filter(|line| !line.trim_start().starts_with("//")).collect::<Vec<_>>().join("\n");
+    // `--help` itself every program takes
+    let missing: Vec<String> =
+        named(&code, true).into_iter().filter(|flag| flag != "--help" && !flags.contains(flag)).collect();
     assert!(
         missing.is_empty(),
         "{}: the code takes {missing:?}, which the usage block at the top of the file does not name",
@@ -76,7 +79,9 @@ fn named(text: &str, quoted: bool) -> Vec<String> {
     while let Some(found) = text[at..].find("--") {
         let start = at + found;
         let mut end = start + 2;
-        while end < bytes.len() && (bytes[end].is_ascii_lowercase() || bytes[end].is_ascii_digit() || bytes[end] == b'-') {
+        while end < bytes.len()
+            && (bytes[end].is_ascii_lowercase() || bytes[end].is_ascii_digit() || bytes[end] == b'-')
+        {
             end += 1;
         }
         let begins = start + 2 < end && bytes[start + 2] != b'-';

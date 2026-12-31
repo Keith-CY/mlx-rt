@@ -196,7 +196,8 @@ fn main() -> Result<()> {
         return Ok(());
     }
     // a flag it does not take is refused, not passed over
-    if let Some(other) = std::env::args().skip(1).find(|arg| arg.starts_with("--") && !FLAGS.lines().any(|f| f == arg)) {
+    let taken = |arg: &String| !arg.starts_with("--") || FLAGS.lines().any(|flag| flag == arg);
+    if let Some(other) = std::env::args().skip(1).find(|arg| !taken(arg)) {
         return Err(Error::new(format!("unknown argument {other}; see --help")));
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
