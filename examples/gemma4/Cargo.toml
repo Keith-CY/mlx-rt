@@ -7,6 +7,8 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish = false
+# what `--help` prints: the comment at the top of each program's source
+build = "../help-build.rs"
 
 [features]
 default = ["cpu"]

@@ -3,8 +3,10 @@
 //! reads one), whole and by kind of layer, at several chunk sizes; and the batcher itself, one
 //! request at a time.
 //!
+//! ```text
 //! prefill_parts <model directory> [--tokens 2048,8192] [--chunks 2048,512,256] [--runs 3]
 //!               [--only whole|layers|batcher] [--mlx-cache <GiB>]
+//! ```
 //!
 //! - `whole`: the prompt read in chunks of each size, `--runs` times, the ways below in turn
 //!   (after one untimed read of each):
@@ -77,7 +79,7 @@ fn args() -> Args {
                 let gib: f64 = value().parse().expect("--mlx-cache <GiB>");
                 args.mlx_cache = Some((gib * (1u64 << 30) as f64) as usize);
             }
-            other => panic!("unknown argument {other}"),
+            other => panic!("unknown argument {other}; see --help"),
         }
     }
     args
@@ -480,7 +482,14 @@ fn batcher(args: &Args) -> Result<()> {
     Ok(())
 }
 
+/// What `--help` prints: the comment at the top of this file (`examples/help-build.rs`)
+const HELP: &str = include_str!(concat!(env!("OUT_DIR"), "/help/prefill_parts.txt"));
+
 fn main() -> Result<()> {
+    if std::env::args().skip(1).any(|arg| arg == "--help" || arg == "-h") {
+        print!("{HELP}");
+        return Ok(());
+    }
     let args = args();
     if let Some(limit) = args.mlx_cache {
         memory::set_cache_limit(limit)?;

@@ -78,7 +78,7 @@ fn args() -> Args {
             "--proposed" => args.proposed = list(argv.next(), "--proposed"),
             "--rows" => args.rows = list(argv.next(), "--rows"),
             "--memory" => args.memory = true,
-            other => panic!("unknown argument {other}"),
+            other => panic!("unknown argument {other}; see --help"),
         }
     }
     args
@@ -451,7 +451,14 @@ fn run(model: &Model, cx: &mut Cx<'_>, args: &Args) -> Result<()> {
     Ok(())
 }
 
+/// What `--help` prints: the comment at the top of this file (`examples/help-build.rs`)
+const HELP: &str = include_str!(concat!(env!("OUT_DIR"), "/help/verify_parts.txt"));
+
 fn main() -> Result<()> {
+    if std::env::args().skip(1).any(|arg| arg == "--help" || arg == "-h") {
+        print!("{HELP}");
+        return Ok(());
+    }
     let args = args();
     let worker = Worker::spawn("verify_parts")?;
     let dir = args.dir.clone();

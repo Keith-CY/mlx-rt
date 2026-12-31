@@ -1,7 +1,8 @@
 //! Speech to text with mlx-rt-models' Qwen3-ASR, and its check against mlx-audio.
 //!
 //! ```text
-//! qwen3_asr --model <model directory> [--context <text>] [--language <name or code>] <file.wav>...
+//! qwen3_asr --model <model directory> [--context <text>] [--language <name or code>]
+//!           [--max-tokens <n>] <file.wav>...
 //! qwen3_asr --model <model directory> --check <reference directory> [--repeat <n>]
 //! ```
 //!
@@ -355,7 +356,7 @@ fn arguments() -> Result<Arguments, Failure> {
             "--language" => out.language = Some(value()?),
             "--max-tokens" => out.max_tokens = value()?.parse()?,
             "--repeat" => out.repeat = value()?.parse()?,
-            flag if flag.starts_with("--") => return Err(format!("unknown option {flag}").into()),
+            flag if flag.starts_with("--") => return Err(format!("unknown option {flag}; see --help").into()),
             file => out.files.push(file.into()),
         }
     }
@@ -394,7 +395,14 @@ fn run() -> Result<bool, Failure> {
     Ok(true)
 }
 
+/// What `--help` prints: the comment at the top of this file (`examples/help-build.rs`)
+const HELP: &str = include_str!(concat!(env!("OUT_DIR"), "/help/main.txt"));
+
 fn main() -> ExitCode {
+    if std::env::args().skip(1).any(|arg| arg == "--help" || arg == "-h") {
+        print!("{HELP}");
+        return ExitCode::SUCCESS;
+    }
     match run() {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => {

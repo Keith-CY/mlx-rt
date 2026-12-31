@@ -184,7 +184,22 @@ fn mean_se(sum: f64, sum2: f64, n: usize) -> (f64, f64) {
     (m, if var > 0.0 && n > 10 { (var / (n - 1) as f64).sqrt() } else { 0.0 })
 }
 
+/// What `--help` prints: the comment at the top of this file (`examples/help-build.rs`)
+const HELP: &str = include_str!(concat!(env!("OUT_DIR"), "/help/kl.txt"));
+
+/// The flags the usage block at the top of this file names, one a line (`examples/help-build.rs`)
+const FLAGS: &str = include_str!(concat!(env!("OUT_DIR"), "/help/kl.flags"));
+
 fn main() -> Result<()> {
+    if std::env::args().skip(1).any(|arg| arg == "--help" || arg == "-h") {
+        print!("{HELP}");
+        return Ok(());
+    }
+    // a flag it does not take is refused, not passed over
+    let taken = |arg: &String| !arg.starts_with("--") || FLAGS.lines().any(|flag| flag == arg);
+    if let Some(other) = std::env::args().skip(1).find(|arg| !taken(arg)) {
+        return Err(Error::new(format!("unknown argument {other}; see --help")));
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let value = |name: &str| args.iter().position(|arg| arg == name).and_then(|at| args.get(at + 1)).cloned();
     let number = |name: &str| value(name).map(|text| text.parse::<usize>().expect("a number"));

@@ -48,7 +48,7 @@ fn arguments() -> Result<Arguments, Failure> {
             "--max-tokens" => parsed.max_tokens = value()?.parse()?,
             "--check" => parsed.check = Some(PathBuf::from(value()?)),
             "--trace" => parsed.trace = Some(PathBuf::from(value()?)),
-            other => return Err(format!("unknown argument {other}; see the top of src/main.rs").into()),
+            other => return Err(format!("unknown argument {other}; see --help").into()),
         }
     }
     Ok(parsed)
@@ -216,7 +216,14 @@ fn trace(engine: &Engine, path: &Path) -> Result<(), Failure> {
     Ok(())
 }
 
+/// What `--help` prints: the comment at the top of this file (`examples/help-build.rs`)
+const HELP: &str = include_str!(concat!(env!("OUT_DIR"), "/help/main.txt"));
+
 fn main() -> ExitCode {
+    if std::env::args().skip(1).any(|arg| arg == "--help" || arg == "-h") {
+        print!("{HELP}");
+        return ExitCode::SUCCESS;
+    }
     let outcome = (|| -> Result<bool, Failure> {
         let arguments = arguments()?;
         let dir = std::env::var_os(MODEL_DIR)

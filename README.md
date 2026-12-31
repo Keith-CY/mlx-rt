@@ -97,9 +97,9 @@ curl -N http://127.0.0.1:8080/v1/chat/completions -H 'Content-Type: application/
 
 ![The quick start's two commands are typed: mlx-rt-serve with a model directory, then the chat completion request with curl and "stream": true. Below them the answer to "Why is the sky blue?" appears piece by piece on two machines: on the Apple M6 32 GB the server listens after 0.39 s, the first token comes after 0.08 s and 64 tokens take 2.16 s; on the M3 Ultra 256 GB it listens after 0.46 s, the first token comes after 0.07 s and 64 tokens take 0.60 s.](docs/media/quickstart.gif)
 
-The executable is `target/release/mlx-rt-serve`. Its options (memory budget, prefix cache on
-disk, adapters, speculative decoding, `response_format`) and what it does not do are at the top of
-[examples/serve/src/main.rs](examples/serve/src/main.rs).
+The executable is `target/release/mlx-rt-serve`. `mlx-rt-serve --help` prints its options (memory
+budget, prefix cache on disk, adapters, speculative decoding, `response_format`) and what it does
+not do: the comment at the top of [examples/serve/src/main.rs](examples/serve/src/main.rs).
 
 **The library.**
 
