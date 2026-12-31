@@ -491,20 +491,34 @@ impl Experts {
     /// The picked experts' outputs summed by their weights, from stacks in trellis codes: experts
     /// are decoded to plain matrices in the rotated basis ([`Trellis::decoded`]), and the (token,
     /// expert) pairs are computed from those as from stacks in memory, on the rotated input: `(w
-    /// R)(R x)`. A pass of fewer pairs than the layer has experts (a decoding step) decodes the
-    /// expert of every pair; any other decodes them all. Either way no pick is read on the host.
+    /// R)(R x)`. A pass of fewer pairs than the layer has experts (a decoding step) decodes
+    /// nothing: its products are computed from the codes ([`Trellis::products`]). Any other
+    /// decodes every expert. Either way no pick is read on the host.
     fn coded(&self, [gate, up, down]: &[Trellis; 3], x: &Array, experts: &Array, weights: &Array) -> Result<Array> {
         let experts = match experts.dtype() {
             Some(Dtype::Uint32) => experts.clone(),
             _ => experts.astype(Dtype::Uint32)?,
         };
-        let pairs = experts.len();
-        let every = pairs >= gate.shape()[0] as usize;
+        let swiglu = |gate: &Array, up: &Array| fused(&self.fused.swiglu, &[gate, up]);
+        let every = experts.len() >= gate.shape()[0] as usize;
+        if !every && x.ndim() == 2 {
+            let [tokens, k] = experts.shape()[..] else {
+                return Err(Error::new(format!("experts of shape {:?}, not [tokens, k]", experts.shape())));
+            };
+            let chosen = experts.reshape(&[-1])?;
+            let rotated = gate.rotation().apply(x)?;
+            let inner = swiglu(
+                &gate.products(&chosen, &rotated, k, self.dtype)?,
+                &up.products(&chosen, &rotated, k, self.dtype)?,
+            )?;
+            let out = down.products(&chosen, &down.rotation().apply(&inner)?, 1, self.dtype)?;
+            return out.reshape(&[tokens, k, -1])?.mul(&weights.expand_dims(-1)?)?.sum(Some(-2), false);
+        }
         // each pair's expert by its place among the decoded ones
         let (chosen, slots) = match every {
             true => (None, experts),
             false => {
-                let places: Vec<u32> = (0..pairs as u32).collect();
+                let places: Vec<u32> = (0..experts.len() as u32).collect();
                 (Some(experts.reshape(&[-1])?), Array::from_slice(&places, &experts.shape())?)
             }
         };
@@ -512,7 +526,6 @@ impl Experts {
             Ok(SwitchLinear::new(codes.decoded(chosen.as_ref(), self.dtype)?, None))
         };
         let (gate_w, up_w, down_w) = (decoded(gate)?, decoded(up)?, decoded(down)?);
-        let swiglu = |gate: &Array, up: &Array| fused(&self.fused.swiglu, &[gate, up]);
         // the gate and up projections read the same input, rotated once
         let wide = gate.rotation().apply(x)?.expand_dims(-2)?.expand_dims(-3)?; // [tokens, 1, 1, hidden]
         if every && x.shape()[0] >= self.sorted_from {

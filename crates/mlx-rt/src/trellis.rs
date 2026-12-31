@@ -21,8 +21,9 @@
 //! ([`Trellis::dense`]), the reference the format is defined by, at the matrix's full size in
 //! memory; or the experts a pass picks, in the rotated basis, with the codes alone kept in
 //! memory: by one Metal kernel ([`Trellis::decoded`]), or by plain operations
-//! ([`Trellis::picked`] and [`Trellis::decode`]), which the kernel is held to bit for bit. A
-//! product computed from the codes without decoding them first is not here yet.
+//! ([`Trellis::picked`] and [`Trellis::decode`]), which the kernel is held to bit for bit.
+//! [`Trellis::products`] computes the products of a few picked experts from the codes without
+//! decoding them first.
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
@@ -74,6 +75,56 @@ fn kernel() -> Result<&'static MetalKernel> {
     static KERNEL: OnceLock<std::result::Result<MetalKernel, Error>> = OnceLock::new();
     let made = KERNEL.get_or_init(|| {
         MetalKernel::new(&KernelSource::new("trellis_decode", &["words", "scales", "lut", "chosen"], &["out"], DECODE))
+    });
+    made.as_ref().map_err(Clone::clone)
+}
+
+/// One thread per output of a (row of inputs, expert) pair: the product of the expert's row and
+/// the pair's inputs, added tile by tile in float32 from the code, each tile's sum times its
+/// scale. No weight is written.
+const PRODUCT: &str = r#"
+    const size_t row = thread_position_in_grid.x;
+    const size_t pair = thread_position_in_grid.y;
+    const size_t input = (pair / PER) * COLS;
+    const size_t first = (size_t(chosen[pair]) * ROWS + row) * (COLS / 256);
+    float total = 0;
+    for (uint tile = 0; tile < COLS / 256; tile++) {
+        const size_t code = (first + tile) * (8 * BITS);
+        const size_t at = input + tile * 256;
+        // the code read in order through a buffer of 64 bits, refilled a word at a time, the
+        // first word again after the last; four sums, so that no addition waits for the one before
+        ulong buffer = ulong(words[code]) | (ulong(words[code + 1]) << 32);
+        uint held = 64;
+        uint next = 2;
+        float sums[4] = {0, 0, 0, 0};
+        for (uint step = 0; step < 128; step++) {
+            const uint state = uint(buffer) & 4095;
+            buffer >>= 2 * BITS;
+            held -= 2 * BITS;
+            if (held <= 32) {
+                buffer |= ulong(words[code + (next < 8 * BITS ? next : next - 8 * BITS)]) << held;
+                held += 32;
+                next++;
+            }
+            const uint lane = 2 * (step & 1);
+            sums[lane] += float(lut[2 * state]) * float(x[at + 2 * step]);
+            sums[lane + 1] += float(lut[2 * state + 1]) * float(x[at + 2 * step + 1]);
+        }
+        const float sum = (sums[0] + sums[1]) + (sums[2] + sums[3]);
+        total += float(scales[first + tile]) * sum;
+    }
+    out[pair * ROWS + row] = static_cast<T>(total);
+"#;
+
+fn product_kernel() -> Result<&'static MetalKernel> {
+    static KERNEL: OnceLock<std::result::Result<MetalKernel, Error>> = OnceLock::new();
+    let made = KERNEL.get_or_init(|| {
+        MetalKernel::new(&KernelSource::new(
+            "trellis_product",
+            &["words", "scales", "lut", "chosen", "x"],
+            &["out"],
+            PRODUCT,
+        ))
     });
     made.as_ref().map_err(Clone::clone)
 }
@@ -341,6 +392,52 @@ impl Trellis {
         };
         let mut out = kernel()?.call(&[&self.words, &self.scales, &self.lut, chosen], &launch)?;
         out.pop().ok_or_else(|| Error::new("trellis decode: no output"))
+    }
+
+    /// The products of picked experts and inputs in the rotated basis, computed from the codes
+    /// by one Metal kernel without decoding a weight to memory: `experts` (uint32, `[pairs]`)
+    /// names the expert of each pair, `x` (`[pairs / per, cols]`, already rotated) has the
+    /// inputs, each row for `per` pairs in a row, and the result is `[pairs, rows]` in `dtype`:
+    /// row `p` is `w[experts[p]] x[p / per]` with `w` as [`Trellis::decode`] gives it, added in
+    /// float32 a tile at a time. For a few pairs: a pass that takes most experts many times is
+    /// faster from [`Trellis::decoded`].
+    pub fn products(&self, experts: &Array, x: &Array, per: i32, dtype: Dtype) -> Result<Array> {
+        let [_, rows, cols] = self.shape[..] else {
+            return Err(Error::new(format!("products of picked experts from one matrix of shape {:?}", self.shape)));
+        };
+        let pairs = experts.len() as i64;
+        let fitting = experts.ndim() == 1
+            && experts.dtype() == Some(Dtype::Uint32)
+            && per > 0
+            && pairs > 0
+            && pairs % per as i64 == 0
+            && x.shape() == [(pairs / per as i64) as i32, cols]
+            && pairs * rows as i64 <= i32::MAX as i64;
+        if !fitting {
+            return Err(Error::new(format!(
+                "trellis products: experts {:?} of {:?}, inputs {:?} for {per} pairs each, codes of shape {:?}",
+                experts.shape(),
+                experts.dtype(),
+                x.shape(),
+                self.shape
+            )));
+        }
+        let pairs = pairs as i32;
+        let launch = Launch {
+            grid: [rows, pairs, 1],
+            threadgroup: [rows.min(256), 1, 1],
+            outputs: &[(&[pairs, rows], dtype)],
+            template: &[
+                ("T", TemplateArg::Dtype(dtype)),
+                ("BITS", TemplateArg::Int(self.bits)),
+                ("ROWS", TemplateArg::Int(rows)),
+                ("COLS", TemplateArg::Int(cols)),
+                ("PER", TemplateArg::Int(per)),
+            ],
+            init_value: None,
+        };
+        let mut out = product_kernel()?.call(&[&self.words, &self.scales, &self.lut, experts, x], &launch)?;
+        out.pop().ok_or_else(|| Error::new("trellis products: no output"))
     }
 
     /// The matrix as plain weights of the element type `dtype`, in the basis of the layer's

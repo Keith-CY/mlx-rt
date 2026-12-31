@@ -183,6 +183,43 @@ fn the_kernel_decodes_what_the_operations_do() {
 }
 
 #[test]
+fn products_from_the_codes_are_those_of_the_decoded_weights() {
+    for bits in [2, 3, 4] {
+        let codes = Codes::noise([6, 5, 512], bits, 70 + bits as u64);
+        let trellis = codes.trellis();
+        let weights = codes.decoded();
+        let mut noise = Noise(7 + bits as u64);
+        // two rows of inputs, three experts each, one of them twice
+        let picks = [5u32, 0, 5, 2, 3, 1];
+        let x: Vec<f32> = (0..2 * 512).map(|_| noise.unit()).collect();
+        let experts = Array::from_slice(&picks, &[6]).unwrap();
+        let inputs = Array::from_slice(&x, &[2, 512]).unwrap();
+        let got = trellis.products(&experts, &inputs, 3, Dtype::Float32).unwrap();
+        assert_eq!(got.shape(), [6, 5]);
+        let got = got.to_vec_f32().unwrap();
+        for (pair, &expert) in picks.iter().enumerate() {
+            for row in 0..5 {
+                let w = &weights[(expert as usize * 5 + row) * 512..][..512];
+                let x = &x[pair / 3 * 512..][..512];
+                let want: f64 = w.iter().zip(x).map(|(&w, &x)| w as f64 * x as f64).sum();
+                let size: f64 = w.iter().zip(x).map(|(&w, &x)| (w as f64 * x as f64).abs()).sum();
+                let apart = (got[pair * 5 + row] as f64 - want).abs();
+                assert!(apart <= 1e-5 * size, "{bits} bits, pair {pair}, row {row}: {apart} of {size}");
+            }
+        }
+        // an input row a pair, in another element type
+        let six = Array::from_slice(&[x.as_slice(), &x, &x].concat(), &[6, 512]).unwrap();
+        let half = trellis.products(&experts, &six.astype(Dtype::Bfloat16).unwrap(), 1, Dtype::Bfloat16).unwrap();
+        assert_eq!((half.shape(), half.dtype()), (vec![6, 5], Some(Dtype::Bfloat16)));
+        // inputs that are not a row for every `per` pairs, and picks of another type
+        assert!(trellis.products(&experts, &inputs, 2, Dtype::Float32).is_err());
+        assert!(trellis.products(&experts, &inputs, 4, Dtype::Float32).is_err());
+        let signed = Array::from_slice(&[1i32, 2], &[2]).unwrap();
+        assert!(trellis.products(&signed, &inputs, 1, Dtype::Float32).is_err());
+    }
+}
+
+#[test]
 fn matrices_say_whether_they_share_a_rotation() {
     let first = Codes::noise([2, 4, 512], 3, 61);
     let same = Codes { signs: first.signs.clone(), ..Codes::noise([2, 4, 512], 3, 62) };
