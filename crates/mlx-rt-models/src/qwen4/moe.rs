@@ -576,3 +576,141 @@ impl Parameters for Experts {
         self.shared_gate.parameters_under("shared_expert_gate", visit);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use mlx_rt::trellis::Manifest;
+    use mlx_rt::{random, Array, Dtype, Params};
+
+    use super::super::config::Config;
+    use super::super::hyper::Fused;
+    use super::Experts;
+
+    const WIDTH: i32 = 256;
+    const EXPERTS: i32 = 8;
+
+    fn config() -> Config {
+        let text = serde_json::json!({
+            "model_type": "qwen4_moe_text",
+            "hidden_size": WIDTH, "num_hidden_layers": 1, "vocab_size": 300, "rms_norm_eps": 1e-6,
+            "layer_types": ["full_attention"],
+            "hc_count": 4, "hc_lowrank": 64,
+            "num_attention_heads": 4, "num_key_value_heads": 2, "head_dim": 32,
+            "rope_parameters": {"rope_theta": 10000000, "partial_rotary_factor": 0.25, "type": "default",
+                "mrope_section": [2, 1, 1], "mrope_interleaved": true},
+            "linear_num_key_heads": 2, "linear_num_value_heads": 4, "linear_key_head_dim": 16,
+            "linear_value_head_dim": 16, "linear_conv_kernel_dim": 4, "output_gate_type": "sigmoid",
+            "num_experts": EXPERTS, "num_experts_per_tok": 2, "moe_intermediate_size": WIDTH,
+            "shared_expert_intermediate_size": 64,
+            "indexer_n_heads": 2, "indexer_head_dim": 16, "indexer_budget": 16, "indexer_compress_ratio": 4,
+            "indexer_kv_heads": 1,
+            "ple_layer_ids": [], "ngram_size": 3, "heads_per_ngram": 2, "ngram_vocab_size_base": 50,
+            "make_ngram_vocab_size_divisible_by": 64, "split_ngram_parts": 3,
+            "ple_embed_dim": 128, "ple_conv_kernel_size": 4,
+            "eos_token_id": 299, "tie_word_embeddings": false
+        });
+        Config::from_json(&text.to_string()).unwrap()
+    }
+
+    /// The arrays of one layer's experts: the three stacks in codes of noise, 3 bits a weight,
+    /// and the router and shared expert as plain matrices. `up_signs` are the signs of the up
+    /// projection's rotation when they are not the gate's.
+    fn arrays(up_signs: Option<[u32; 8]>) -> (HashMap<String, Array>, Manifest) {
+        let mut seed = 0u64;
+        let mut key = || {
+            seed += 1;
+            random::key(seed).unwrap()
+        };
+        let mut arrays = HashMap::new();
+        let mut plain = |name: &str, shape: &[i32], scale: f32, key: Array| {
+            arrays.insert(name.to_string(), random::normal(shape, Dtype::Float32, 0.0, scale, Some(&key)).unwrap());
+        };
+        plain("gate.weight", &[EXPERTS, WIDTH], 0.5, key());
+        plain("shared_expert_gate.weight", &[1, WIDTH], 0.1, key());
+        plain("shared_expert.gate_proj.weight", &[64, WIDTH], 0.06, key());
+        plain("shared_expert.up_proj.weight", &[64, WIDTH], 0.06, key());
+        plain("shared_expert.down_proj.weight", &[WIDTH, 64], 0.12, key());
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut word = || {
+            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (state >> 32) as u32
+        };
+        let signs: [u32; 8] = std::array::from_fn(|_| word());
+        let mut tensors = serde_json::Map::new();
+        for name in ["gate_proj", "up_proj", "down_proj"] {
+            let words: Vec<u32> = (0..EXPERTS * WIDTH * 24).map(|_| word()).collect();
+            let at = format!("switch_mlp.{name}");
+            arrays.insert(format!("{at}.tq_words"), Array::from_slice(&words, &[EXPERTS, WIDTH, 1, 24]).unwrap());
+            let scales = random::uniform(&[EXPERTS, WIDTH, 1], Dtype::Float32, 0.01, 0.03, Some(&key())).unwrap();
+            arrays.insert(format!("{at}.tq_scale"), scales.astype(Dtype::Float16).unwrap());
+            let signs = match (name, up_signs) {
+                ("up_proj", Some(other)) => other,
+                _ => signs,
+            };
+            arrays.insert(format!("{at}.tq_sign"), Array::from_slice(&signs, &[8]).unwrap());
+            tensors.insert(
+                name.to_string(),
+                serde_json::json!({
+                    "logical_shape": [EXPERTS, WIDTH, WIDTH], "encoding": "trellis", "bits": 3,
+                    "words": format!("{at}.tq_words"), "scales": format!("{at}.tq_scale"),
+                    "rotation": format!("{at}.tq_sign"), "source": name, "source_rows": [0, WIDTH],
+                    "target": format!("{at}.weight"),
+                }),
+            );
+        }
+        let lut = random::normal(&[4096, 2], Dtype::Float32, 0.0, 1.0, Some(&key())).unwrap();
+        arrays.insert("shared.trellis_lut".to_string(), lut.astype(Dtype::Float16).unwrap());
+        let manifest = serde_json::json!({
+            "format": "mlxrt.trellis", "version": 1, "profile": "row256-v2-l12-le", "requires": [],
+            "lut": "shared.trellis_lut", "model_type": "qwen4_moe", "tensors": tensors,
+        });
+        (arrays, Manifest::from_json(&manifest.to_string()).unwrap())
+    }
+
+    fn load(up_signs: Option<[u32; 8]>, change: impl FnOnce(&mut Config)) -> mlx_rt::Result<Experts> {
+        let (arrays, manifest) = arrays(up_signs);
+        let mut config = config();
+        change(&mut config);
+        let fused = Fused::new(Dtype::Float32, 4)?;
+        Experts::load(&Params::new(arrays).with_trellis(manifest), &config, Dtype::Float32, &fused, None)
+    }
+
+    /// Experts kept as codes give what the same codes decoded to plain stacks when the model is
+    /// loaded give, to the rounding of products computed in another basis: for a step of one
+    /// token and of three (the experts of the pairs decoded), and for 16 and 40 tokens (every
+    /// expert decoded), in the order of the tokens and in the order of the experts.
+    #[test]
+    fn experts_in_codes_give_what_their_plain_stacks_give() {
+        let dense = load(None, |config| config.experts_trellis_dense = true).unwrap();
+        assert!(dense.coded.is_none() && dense.stacks.is_some());
+        for sorted_from in [3, i32::MAX] {
+            let coded = load(None, |config| config.experts_sorted_from = sorted_from).unwrap();
+            assert!(coded.coded.is_some() && coded.stacks.is_none());
+            for (tokens, seed) in [(1, 31), (3, 32), (16, 33), (40, 34)] {
+                let key = random::key(seed).unwrap();
+                let x = random::normal(&[tokens, WIDTH], Dtype::Float32, 0.0, 1.0, Some(&key)).unwrap();
+                for step in [false, true] {
+                    let want = dense.forward_in(&x, step).unwrap().to_vec_f32().unwrap();
+                    let got = coded.forward_in(&x, step).unwrap().to_vec_f32().unwrap();
+                    let size = want.iter().fold(0f32, |size, v| size.max(v.abs()));
+                    let apart = want.iter().zip(&got).fold(0f32, |apart, (a, b)| apart.max((a - b).abs()));
+                    assert!(size > 0.01, "{tokens} tokens: outputs of {size}");
+                    assert!(apart <= 2e-4 * size, "{tokens} tokens, sorted from {sorted_from}: {apart} of {size}");
+                }
+            }
+        }
+    }
+
+    /// A pass rotates its input once for the gate and up projections: a checkpoint that stores
+    /// the two under different signs is refused when it is loaded.
+    #[test]
+    fn gate_and_up_under_different_rotations_are_refused() {
+        let other = [1u32, 2, 3, 4, 5, 6, 7, 8];
+        let error = load(Some(other), |_| ()).err().unwrap();
+        assert!(error.message().contains("different rotations"), "{}", error.message());
+        // decoded whole, each matrix undoes its own rotation
+        assert!(load(Some(other), |config| config.experts_trellis_dense = true).is_ok());
+    }
+}
