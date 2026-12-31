@@ -1364,6 +1364,10 @@ pub struct BatchStats {
     pub prompt_steps: u64,
     pub prompt_tokens: u64,
     pub prompt_micros: u64,
+    /// The tokens of the next step that reads a prompt alone ([`BatcherOptions::alone`]): with
+    /// [`ChunkSize::Fastest`], the size it reads fastest as measured so far, or the next it tries;
+    /// 0 without `alone`
+    pub lone_piece: usize,
     pub spilling_bytes: usize,
     /// With a disk tier: the time the batcher's worker has spent sending blocks and snapshots to
     /// it (gathering the blocks out of the pools; the files are written on the tier's thread), in
@@ -1567,11 +1571,13 @@ impl Batcher {
             return Err(Error::new("a batcher with key_quantization and no kv_quantization"));
         }
         let mut chunker = Some((Chunker::new(options.step)?, options.alone.map(Chunker::new).transpose()?));
+        // the size of the first lone step, before the batcher's first step says it
+        let lone_piece = chunker.as_ref().and_then(|(_, alone)| alone.as_ref()).map_or(0, Chunker::size);
         let inbox = Arc::new(Inbox {
             state: Mutex::new(InboxState { incoming: Vec::new(), waker: None, handles: 1, closed: false }),
             next_id: AtomicU64::new(0),
             control: Mutex::new(None),
-            stats: Mutex::new(BatchStats::default()),
+            stats: Mutex::new(BatchStats { lone_piece, ..BatchStats::default() }),
             proposals: Mutex::new(ProposalStats::default()),
             reset_peak: AtomicBool::new(false),
             end: Mutex::new(End { task: None, error: None }),
@@ -3143,6 +3149,8 @@ impl Engine {
         })?;
         let bounded = self.bound_prompt_cache()?;
         self.upkeep = Duration::ZERO;
+        // where a lone step's piece starts in its prompt, for a size chosen by the pieces' rates
+        let at = pieces.first().map_or(0, |p| self.running[p.sequence].cached);
         let outcome = self.run(model, cx, &pieces);
         if let Some(limit) = bounded {
             memory::set_cache_limit(limit)?;
@@ -3162,13 +3170,13 @@ impl Engine {
         self.timed(false, rows);
         if prompt {
             let total = pieces.iter().map(|p| p.tokens).sum();
-            let chunker = match (self.lone_step, self.alone.as_mut()) {
-                (true, Some(alone)) => alone,
-                _ => &mut self.chunker,
-            };
             // the time the tokens took: not what letting go of kept memory took beside them,
             // which does not grow with the tokens of a step
-            chunker.took(total, start.elapsed().saturating_sub(cx.yielded()).saturating_sub(self.upkeep));
+            let took = start.elapsed().saturating_sub(cx.yielded()).saturating_sub(self.upkeep);
+            match (self.lone_step, self.alone.as_mut()) {
+                (true, Some(alone)) => alone.took_at(at, total, took),
+                _ => self.chunker.took(total, took),
+            }
             memory::clear_cache()?;
         }
         self.stats.steps += 1;
@@ -6910,6 +6918,7 @@ impl Engine {
             self.asked.running.store(self.held_blocks() * per_block + self.reserved, Ordering::SeqCst);
         }
         self.stats.step_reserved = self.reserved;
+        self.stats.lone_piece = self.alone.as_ref().map_or(0, Chunker::size);
         self.stats.running = self.running.len();
         self.stats.waiting = self.waiting.len();
         self.stats.blocks = self.cache.capacity();

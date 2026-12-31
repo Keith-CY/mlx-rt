@@ -7627,6 +7627,155 @@ The table's 4 bits are a tenth of the divergence over the Chinese text, and litt
 English one. A reference's file is 0.5 MB a scored position (the 32 chunks of 2,048: 16 GB),
 and scoring the 32 chunks took 54 s.
 
+## A prompt read alone in the pieces that read it fastest: serve's default
+
+`examples/serve` now reads a prompt that is all it has in pieces of 512, 1,024 or 2,048 tokens,
+whichever has read such prompts fastest so far on that machine with that model
+(`--alone-step-tokens 512-2048`, the default; [`ChunkSize::Fastest`](../crates/mlx-rt/src/prefill.rs)).
+0.3.6 read them in pieces of 2,048 (`--alone-step-tokens 2048`,
+[above](#a-prompt-read-alone-snapshots-inside-a-prompt-turn-points-serves-defaults)) and 0.3.5
+aimed at 1,000 ms a piece (`--alone-step-ms 1000`). A request's first piece is sized as before,
+by its time. `GET /v1/stats` gives the size of the next lone piece (`lone_piece`).
+
+Why: on the M6, 0.3.6 read Qwen3.5-9B's prompts 9 % slower than 0.3.5 and its cold prompts 8 %
+later ([numbers](numbers.md)); the pieces of 2,048 had been measured with Qwen4 only. 0.3.6 with
+each of its new defaults put back, `bench.py run --workloads 1,2,4 --runs 5`,
+`mlx-community/Qwen3.5-9B-4bit`, two rounds with the builds in turns (round 1 / round 2):
+
+| Measure | 0.3.5 | 0.3.6 | `--alone-step-ms 1000` | `--turn-points off` | `--snapshot-every 16` | `--copy off` |
+|---|---:|---:|---:|---:|---:|---:|
+| 1. decode, tok/s | 30.1 / 30.1 | 30.2 / 30.0 | 30.0 / 30.0 | 30.0 / 30.0 | 30.0 / 30.1 | 30.1 / 30.1 |
+| 1. prefill 4096, tok/s | 1111 / 1114 | 1017 / 1015 | 1123 / 1117 | 1016 / 1016 | 1005 / 1007 | 1018 / 1014 |
+| 2. TTFT of the short request, ms (median) | 516 / 514 | 536 / 531 | 524 / 540 | 524 / 536 | 535 / 514 | 535 / 540 |
+| 2. the same, p95 | 617 / 591 | 613 / 629 | 629 / 627 | 628 / 631 | 623 / 568 | 628 / 631 |
+| 4. turn 4 TTFT, ms | 127 / 127 | 127 / 127 | 126 / 127 | 127 / 127 | 127 / 126 | 127 / 127 |
+| 4. same prompt cold, ms | 2190 / 2185 | 2387 / 2422 | 2185 / 2189 | 2398 / 2399 | 2431 / 2433 | 2395 / 2397 |
+
+Only the lone pieces: with them aimed at 1,000 ms again, 0.3.6 reads as 0.3.5 did.
+
+How the size is chosen, from the batcher's time of each lone piece:
+
+- The sizes: `min`, twice `min` and so on below `max`, and `max`; 512, 1,024 and 2,048 here.
+- Each is tried on two pieces first, up from the smallest and back down (512, 1,024, 2,048,
+  2,048, 1,024, 512), so that on the whole the sizes are tried as far into their prompts.
+- Only a piece of the size asked for counts, with its time per token and the position of its
+  middle in its prompt; one cut short by the end of a prompt says nothing of its size.
+- A piece's time per token grows with the tokens before it, which its attention reads. One slope
+  over position, fitted within the pieces of each size and pooled (never below 0), takes each
+  piece's time back to position 0, and a size counts with the best of its last 8 pieces so taken
+  back: a piece read during a passing load does not move the choice. The size of the best is
+  read.
+- After every 32 pieces, one of the size tried longest ago, so that a size that became faster is
+  found.
+
+The size each machine settled on, by [`lone_piece.py`](../tools/bench/lone_piece.py): a new
+server, 8 completions of about 10,300 tokens one after another, and the size after each:
+
+| Machine, model | After each of the 8 prompts | Their first token, s |
+|---|---|---|
+| M6, Qwen3.5-9B | 512, 512, 1,024, 512, 512, 512, 512, 2,048 | 9.42 to 10.34 |
+| M6, Qwen4-35B-A3B | 2,048 after each | 7.02 to 7.29 (8.51 the first) |
+| M3 Ultra, Qwen4-35B-A3B | 1,024 after each | 4.89 to 4.99 (5.82 the first) |
+
+On the M6 the 9B reads in pieces of 512 and 1,024 about as fast, and it moves between them; the
+2,048 after the last prompt can be the piece of another size read after every 32. The 9B on the
+M3 Ultra was not run: there every size reads it as fast (below). The first prompt of a server
+reads its first pieces at each size in turn, and those of the slower sizes cost: on the M6 the 9B
+read the first two 4,096-token prompts of workload 1 at 1,066 to 1,075 tok/s with the change and
+the next three at 1,123 to 1,164.
+
+### Qwen3.5-9B, M6
+
+`bench.py run --workloads 1,2,4 --runs 5`, every lone piece fixed at a size, aimed at 1,000 ms,
+and the fastest (the change), two rounds with the five in turns:
+
+| Measure | 512 | 1,024 | 2,048 (0.3.6) | 1,000 ms (0.3.5) | fastest |
+|---|---:|---:|---:|---:|---:|
+| 1. decode, tok/s | 29.9 / 29.7 | 30.0 / 29.9 | 30.0 / 29.9 | 30.0 / 29.9 | 30.0 / 30.0 |
+| 1. prefill 4096, tok/s | 1073 / 1176 | 1105 / 1146 | 991 / 1007 | 1059 / 1119 | 1127 / 1123 |
+| 2. TTFT of the short request, ms (median) | 541 / 536 | 538 / 528 | 546 / 530 | 530 / 527 | 523 / 517 |
+| 2. the same, p95 | 691 / 634 | 633 / 623 | 631 / 628 | 657 / 635 | 626 / 622 |
+| 4. turn 4 TTFT, ms | 126 / 126 | 127 / 127 | 126 / 127 | 127 / 127 | 127 / 126 |
+| 4. same prompt cold, ms | 2016 / 2075 | 2136 / 2159 | 2400 / 2413 | 2238 / 2191 | 2000 / 1993 |
+
+1,000 ms first ran while the machine was not quiet (decode at 29.7 and 29.1 tok/s); the column
+is its two rounds run again on their own. Workload 1's prefill drifts down within a round on this
+machine (the five runs of 512 in round 1: 1,170, 1,104, 1,073, 1,063, 1,049 tok/s), so 512, 1,024
+and the change read about as fast; 2,048 is 10 to 12 % slower than the change and its cold prompt
+20 % later, 1,000 ms up to 6 % slower and its cold prompt 10 to 12 % later.
+
+### Qwen3.5-9B, M3 Ultra
+
+The same, two rounds; 512 not run:
+
+| Measure | 1,024 | 2,048 (0.3.6) | 1,000 ms (0.3.5) | fastest |
+|---|---:|---:|---:|---:|
+| 1. decode, tok/s | 116.2 / 117.0 | 116.0 / 117.1 | 117.0 / 116.5 | 116.2 / 116.3 |
+| 1. prefill 4096, tok/s | 1179 / 1179 | 1176 / 1176 | 1180 / 1181 | 1175 / 1179 |
+| 2. TTFT of the short request, ms (median) | 520 / 520 | 520 / 521 | 519 / 519 | 518 / 518 |
+| 2. the same, p95 | 731 / 731 | 711 / 712 | 732 / 731 | 731 / 1140 |
+| 4. turn 4 TTFT, ms | 135 / 135 | 134 / 134 | 135 / 136 | 135 / 135 |
+| 4. same prompt cold, ms | 2032 / 2032 | 2043 / 2041 | 2074 / 2074 | 2043 / 2040 |
+
+Every size reads the 9B as fast here. Workload 2 again with 30 short requests a run
+(`--runs 15`), two rounds, for the p95 of 1,140: median 519 / 535, 533 / 523 and 519 / 529 ms,
+p95 708 / 714, 708 / 914 and 710 / 712 ms for 1,024, 2,048 and the change; the outliers fall on
+any of them.
+
+### Qwen4-35B-A3B, M6 and M3 Ultra
+
+`mlx-community/Qwen4-35B-A3B-oQ3e-mtp`, every other option at its default.
+[`shared_start.py`](../tools/bench/shared_start.py) as above, time to first token, s, median
+[range] of 4 cold completions, 4 first conversations and 8 later ones over two rounds:
+
+| | 20.5k completion, cold | new conversation, cold | the next, same system prompt |
+|---|---:|---:|---:|
+| M6, 2,048 (0.3.6), round 2 only | 15.08 [15.08..15.09] | 7.28 [7.21..7.36] | 1.81 [1.70..1.85] |
+| M6, 1,000 ms (0.3.5) | 15.58 [15.53..15.63] | 7.60 [7.38..7.66] | 1.80 [1.71..1.84] |
+| M6, fastest | 15.15 [15.10..15.20] | 7.26 [7.11..7.55] | 1.77 [1.70..1.79] |
+| M3 Ultra, 2,048 (0.3.6) | 9.74 [9.66..9.90] | 4.84 [4.79..4.85] | 1.09 [1.05..1.13] |
+| M3 Ultra, 1,000 ms (0.3.5) | 9.61 [9.56..9.64] | 4.84 [4.82..4.85] | 1.09 [1.05..1.11] |
+| M3 Ultra, fastest | 9.67 [9.64..9.70] | 4.85 [4.79..4.89] | 1.09 [1.06..1.16] |
+
+On the M6 the first round of 2,048 found the model not yet in memory and read it from the disk
+(53.78 s for the first cold completion, 21.22 s for the second); it is left out.
+
+`bench.py run --workloads 1,2,4 --runs 3 --tokenizer <a tokenizer.json of the model>`, two
+rounds:
+
+| Measure | M6, 2,048 | M6, 1,000 ms | M6, fastest | M3 Ultra, 2,048 | M3 Ultra, 1,000 ms | M3 Ultra, fastest |
+|---|---:|---:|---:|---:|---:|---:|
+| 1. decode, tok/s | 76.8 / 76.8 | 76.6 / 76.9 | 77.0 / 77.0 | 170.7 / 165.9 | 171.9 / 170.7 | 173.0 / 172.6 |
+| 1. prefill 4096, tok/s | 1458 / 1479 | 1485 / 1484 | 1493 / 1493 | 1994 / 1865 | 2138 / 2137 | 2125 / 2125 |
+| 2. TTFT of the short request, ms (median) | 355 / 355 | 352 / 353 | 350 / 355 | 313 / 314 | 329 / 305 | 334 / 315 |
+| 2. the same, p95 | 637 / 445 | 570 / 566 | 565 / 697 | 656 / 819 | 858 / 593 | 552 / 599 |
+| 4. turn 4 TTFT, ms | 253 / 254 | 256 / 252 | 253 / 252 | 99 / 98 | 98 / 97 | 98 / 97 |
+| 4. same prompt cold, ms | 1710 / 1671 | 1701 / 1673 | 1718 / 1733 | 1130 / 1128 | 1125 / 1124 | 1129 / 1128 |
+
+The cold prompt of workload 4 on the M6 was 0.5 to 4 % later with the change.
+Workloads 1 and 4 again, 5 runs, three rounds in turns (round 1 / 2 / 3):
+
+| Measure | 2,048 | 1,000 ms | fastest |
+|---|---:|---:|---:|
+| 1. decode, tok/s | 74.9 / 75.7 / 75.8 | 75.6 / 75.6 / 75.6 | 75.7 / 75.1 / 75.6 |
+| 1. prefill 4096, tok/s | 1349 / 1463 / 1460 | 1484 / 1515 / 1512 | 1450 / 1487 / 1493 |
+| 4. turn 4 TTFT, ms | 261 / 251 / 251 | 252 / 250 / 250 | 255 / 251 / 253 |
+| 4. same prompt cold, ms | 1749 / 1628 / 1618 | 1697 / 1667 / 1644 | 1699 / 1635 / 1619 |
+
+In rounds 2 and 3 the change's cold prompt is as early as with 2,048 and 1.5 to 2 % earlier than
+with 1,000 ms; the first round of 2,048 ran right after another job on the machine. The 4,096-token
+prefill of 1,000 ms and of the change is within 2.3 % either way across the two sessions.
+
+So the change reads each model about as fast as the best fixed size on each machine, where one
+fixed size is 10 to 12 % slower on the M6 with the 9B (2,048) and 6 to 12 % on the M3 Ultra with
+Qwen4 (2,048, at 4,096 tokens). The peak memory was not measured: workload 3, where
+it is taken, runs no lone steps. A lone piece of 2,048 holds more than one of 512, and the change
+takes 2,048 only where it reads fastest (`--fit-prompt-tokens` still bounds the largest).
+
+Files: [`docs/bench/lone-pieces/`](bench/lone-pieces/): `causes-*` the first table, `m6-9b-*`,
+`m3-9b-*` and `m3-9b-w2-*` the 9B's, `*-qwen4-shared-*` and `*-qwen4-bench-*` Qwen4's, and
+`m6-qwen4-w14-*` the last; `chosen.txt` the sizes chosen.
+
 ## Open questions
 
 - With Qwen4's experts in files, the first token after an idle time is 70 ms late on the M6 and
@@ -7634,11 +7783,9 @@ and scoring the 32 chunks took 54 s.
   whether the pages of the experts a request picks are what is lost, and whether reading more
   tokens keeps them, is not looked into. Until then the reads are not made there by default
   (`BatchModel::idle_work_helps`).
-- The size of a lone step by machine: the M3 Ultra reads fastest in pieces of 2048 tokens, the M6
-  in pieces of about 512, and a step of 1000 ms is 1100 tokens on both. A size found from the
-  rates the batcher measures, in place of a time, is not tried; nor are lone steps of 500 ms on
-  the M3 Ultra (on the M6 they read as with none). Why the M6 reads long pieces slower, in
-  mlx-lm too, is not looked into.
+- Why the M6 reads Qwen3.5-9B slower in pieces of 2,048 than of 512 or 1,024, in mlx-lm too,
+  while it reads Qwen4-35B-A3B fastest in pieces of 2,048, is not looked into; serve now
+  measures which size reads fastest ([above](#a-prompt-read-alone-in-the-pieces-that-read-it-fastest-serves-default)).
 - Workload 2 on the M3 Ultra with the first-piece rule (workloads 1, 3 and 4 and the gate are
   measured with it), and why workload 1's prefill drifts within a round on the M6 in some
   rounds.

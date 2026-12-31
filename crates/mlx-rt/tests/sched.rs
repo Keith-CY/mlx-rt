@@ -551,3 +551,98 @@ fn an_interactive_task_gets_in_between_two_chunks_and_a_cancelled_prefill_stops(
     assert_eq!(seen(&log), ["chunk1", "chunk2", "request1", "chunk3"]);
     assert_eq!(control.steps(), 3);
 }
+
+/// Reads `prompts` prompts of `length` tokens after a first piece of 384 read in other steps,
+/// in the chunks `chunker` asks for, each timed by `per_token` (of its size and the middle of
+/// its positions, in ms), the last chunk of each prompt cut short; of each chunk, the size asked
+/// for and the tokens read.
+fn read_alone(
+    chunker: &mut Chunker,
+    per_token: impl Fn(usize, f64) -> f64,
+    prompts: usize,
+    length: usize,
+) -> Vec<(usize, usize)> {
+    let mut sizes = Vec::new();
+    for _ in 0..prompts {
+        let mut at = 384;
+        while at < length {
+            let size = chunker.size();
+            let tokens = size.min(length - at);
+            let ms = per_token(size, at as f64 + tokens as f64 / 2.0) * tokens as f64;
+            chunker.took_at(at, tokens, Duration::from_secs_f64(ms / 1e3));
+            sizes.push((size, tokens));
+            at += tokens;
+        }
+    }
+    sizes
+}
+
+#[test]
+fn fastest_sizes_that_cannot_be_are_errors_and_one_size_stays() {
+    for size in [ChunkSize::Fastest { min: 0, max: 64 }, ChunkSize::Fastest { min: 128, max: 64 }] {
+        assert!(Chunker::new(size).is_err());
+    }
+    let mut chunker = Chunker::new(ChunkSize::Fastest { min: 512, max: 512 }).unwrap();
+    let sizes = read_alone(&mut chunker, |_, _| 1.0, 4, 4096);
+    assert!(sizes.iter().all(|&(asked, _)| asked == 512), "{sizes:?}");
+}
+
+#[test]
+fn the_sizes_are_tried_up_and_down_and_the_fastest_is_read() {
+    // a made-up machine: 1 ms a token in chunks of 512, 0.9 in 1024, 0.95 in 2048, and the
+    // attention's 0.02 ms more for every thousand tokens before
+    let machine = |size: usize, at: f64| {
+        let base = match size {
+            512 => 1.0,
+            1024 => 0.9,
+            _ => 0.95,
+        };
+        base + 0.02 * at / 1000.0
+    };
+    let mut chunker = Chunker::new(ChunkSize::Fastest { min: 512, max: 2048 }).unwrap();
+    let sizes = read_alone(&mut chunker, machine, 40, 4096 + 384);
+    // the chunks of the size asked for: those cut short by the ends of the prompts say nothing
+    let full: Vec<usize> = sizes.iter().filter(|(asked, tokens)| asked == tokens).map(|&(asked, _)| asked).collect();
+    assert_eq!(full[..6], [512, 1024, 2048, 2048, 1024, 512], "{sizes:?}");
+    // then 1024, but for one chunk of another size after every 32: the one tried longest ago
+    let others: Vec<(usize, usize)> = full.iter().copied().enumerate().skip(6).filter(|&(_, s)| s != 1024).collect();
+    assert!(full.len() > 128, "{}", full.len());
+    assert_eq!(others[..4], [(32, 2048), (64, 512), (96, 2048), (128, 512)], "{full:?}");
+    assert!(others.iter().all(|&(i, _)| i % 32 == 0), "{others:?}");
+}
+
+#[test]
+fn a_size_tried_further_into_its_prompts_is_compared_at_the_same_position() {
+    // 0.9 ms a token in chunks of 2048 and 1 in the others, and attention that costs 0.2 ms
+    // more for every thousand tokens before: the chunks of 2048 read far into a long prompt
+    let machine = |size: usize, at: f64| if size == 2048 { 0.9 } else { 1.0 } + 0.2 * at / 1000.0;
+    let mut chunker = Chunker::new(ChunkSize::Fastest { min: 512, max: 2048 }).unwrap();
+    for (at, size) in [(0, 512), (8000, 1024), (16000, 2048), (24000, 2048), (12000, 1024), (4000, 512)] {
+        assert_eq!(chunker.size(), size);
+        let ms = machine(size, at as f64 + size as f64 / 2.0) * size as f64;
+        chunker.took_at(at, size, Duration::from_secs_f64(ms / 1e3));
+    }
+    // per token the chunks of 2048 took the longest, and are the fastest at the same position
+    assert_eq!(chunker.size(), 2048);
+}
+
+#[test]
+fn one_slow_chunk_leaves_the_size_and_a_size_slower_for_good_is_left() {
+    let mut chunker = Chunker::new(ChunkSize::Fastest { min: 512, max: 2048 }).unwrap();
+    let machine = |size: usize, _: f64| if size == 1024 { 0.9 } else { 1.0 };
+    read_alone(&mut chunker, machine, 3, 4096 + 384);
+    assert_eq!(chunker.size(), 1024);
+    // a chunk read during a passing load
+    chunker.took_at(384, 1024, Duration::from_secs(3));
+    assert_eq!(chunker.size(), 1024);
+    // the chunks of 1024 slower from now on, for as many as a size counts with
+    for _ in 0..8 {
+        if chunker.size() == 1024 {
+            chunker.took_at(384, 1024, Duration::from_secs_f64(1.2 * 1024.0 / 1e3));
+        } else {
+            let size = chunker.size();
+            chunker.took_at(384, size, Duration::from_secs_f64(size as f64 / 1e3));
+        }
+    }
+    assert_ne!(chunker.size(), 1024);
+}
