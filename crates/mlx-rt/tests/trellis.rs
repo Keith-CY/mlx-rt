@@ -150,6 +150,39 @@ fn picked_experts_decode_as_their_part_of_the_stack() {
 }
 
 #[test]
+fn the_kernel_decodes_what_the_operations_do() {
+    for bits in [2, 3, 4] {
+        let codes = Codes::noise([6, 3, 512], bits, 40 + bits as u64);
+        let trellis = codes.trellis();
+        let whole = trellis.decoded(None, Dtype::Float32).unwrap();
+        assert_eq!(whole.shape(), [6, 3, 512]);
+        assert_eq!(whole.to_vec_f32().unwrap(), codes.decoded(), "{bits} bits");
+        // picked experts, some twice, and few enough for the picks to be passed by value
+        for picks in [vec![5u32, 0, 5, 2], vec![3; 9], vec![1]] {
+            let picks = Array::from_slice(&picks, &[picks.len() as i32]).unwrap();
+            let want = trellis.picked(&picks).unwrap().decode().unwrap();
+            let got = trellis.decoded(Some(&picks), Dtype::Float32).unwrap();
+            assert_eq!(got.shape(), want.shape());
+            assert_eq!(got.to_vec_f32().unwrap(), want.to_vec_f32().unwrap(), "{bits} bits");
+        }
+        // rounded as a change of element type rounds
+        for dtype in [Dtype::Bfloat16, Dtype::Float16] {
+            let got = trellis.decoded(None, dtype).unwrap();
+            assert_eq!(got.dtype(), Some(dtype));
+            let want = trellis.decode().unwrap().astype(dtype).unwrap();
+            let (got, want) = (got.astype(Dtype::Float32).unwrap(), want.astype(Dtype::Float32).unwrap());
+            assert_eq!(got.to_vec_f32().unwrap(), want.to_vec_f32().unwrap(), "{bits} bits, {dtype:?}");
+        }
+    }
+    // one matrix has no experts to pick
+    let [words, scales, signs, lut] = Codes::noise([1, 6, 256], 3, 5).arrays();
+    let (words, scales) = (words.reshape(&[6, 1, 24]).unwrap(), scales.reshape(&[6, 1]).unwrap());
+    let matrix = Trellis::new(words, scales, &signs, lut, 3, &[6, 256]).unwrap();
+    assert_eq!(matrix.decoded(None, Dtype::Float32).unwrap().shape(), [6, 256]);
+    assert!(matrix.decoded(Some(&Array::from_slice(&[0u32], &[1]).unwrap()), Dtype::Float32).is_err());
+}
+
+#[test]
 fn plain_weights_undo_the_rotation() {
     let codes = Codes::noise([2, 4, 512], 3, 77);
     let trellis = codes.trellis();

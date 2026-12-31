@@ -19,16 +19,19 @@
 //!
 //! What is here decodes matrices to plain weights: a whole one in the basis of the layer's input
 //! ([`Trellis::dense`]), the reference the format is defined by, at the matrix's full size in
-//! memory; or the experts a pass picks, in the rotated basis ([`Trellis::picked`] and
-//! [`Trellis::decode`]), with the codes alone kept in memory. A product computed from the codes
-//! without decoding them first is not here yet.
+//! memory; or the experts a pass picks, in the rotated basis, with the codes alone kept in
+//! memory: by one Metal kernel ([`Trellis::decoded`]), or by plain operations
+//! ([`Trellis::picked`] and [`Trellis::decode`]), which the kernel is held to bit for bit. A
+//! product computed from the codes without decoding them first is not here yet.
 use std::collections::HashMap;
+use std::sync::OnceLock;
 
 use serde_json::Value;
 
 use crate::array::Array;
 use crate::dtype::Dtype;
 use crate::error::{Error, Result};
+use crate::kernel::{KernelSource, Launch, MetalKernel, TemplateArg};
 use crate::params::Parameters;
 use crate::rotation::Rotation;
 
@@ -44,6 +47,36 @@ const STEPS: i32 = TILE / 2;
 /// The bits of a state, and the states of the table.
 const WINDOW: u32 = 12;
 const STATES: i32 = 1 << WINDOW;
+
+/// One thread per step of a tile: its state from the two words its 12 bits are in, and its two
+/// weights, the float32 product of the tile's scale and the table's value rounded to the
+/// element type asked for. A tile of the output is tile `t` of the stack's, or of the expert
+/// `chosen` has for its place when experts are picked.
+const DECODE: &str = r#"
+    const size_t step = thread_position_in_grid.x;
+    const size_t tile = thread_position_in_grid.y;
+    const size_t from = PICKED ? size_t(chosen[tile / PER]) * PER + tile % PER : tile;
+    const uint offset = uint(step) * (2 * BITS);
+    const uint first = offset / 32;
+    const uint shift = offset % 32;
+    const size_t code = from * (8 * BITS);
+    uint window = words[code + first] >> shift;
+    if (shift > 20) {
+        window |= words[code + (first + 1) % (8 * BITS)] << (32 - shift);
+    }
+    const uint state = window & 4095;
+    const float scale = float(scales[from]);
+    out[tile * 256 + 2 * step] = static_cast<T>(scale * float(lut[2 * state]));
+    out[tile * 256 + 2 * step + 1] = static_cast<T>(scale * float(lut[2 * state + 1]));
+"#;
+
+fn kernel() -> Result<&'static MetalKernel> {
+    static KERNEL: OnceLock<std::result::Result<MetalKernel, Error>> = OnceLock::new();
+    let made = KERNEL.get_or_init(|| {
+        MetalKernel::new(&KernelSource::new("trellis_decode", &["words", "scales", "lut", "chosen"], &["out"], DECODE))
+    });
+    made.as_ref().map_err(Clone::clone)
+}
 
 /// The arrays of one matrix, by their names in the checkpoint.
 #[derive(Clone, Debug)]
@@ -244,6 +277,53 @@ impl Trellis {
             .reshape(&[tiled.as_slice(), &[TILE]].concat())?
             .mul(&self.scales.astype(Dtype::Float32)?.expand_dims(-1)?)?;
         weights.reshape(&self.shape)
+    }
+
+    /// The matrix in the rotated basis in the element type `dtype`, or with `experts` (uint32,
+    /// `[n]`) those experts of a stack, `[n, rows, cols]` in that order: what [`Trellis::decode`]
+    /// gives, of [`Trellis::picked`] for experts, rounded to `dtype`, by one Metal kernel that
+    /// writes nothing but the result.
+    pub fn decoded(&self, experts: Option<&Array>, dtype: Dtype) -> Result<Array> {
+        let (rows, cols) = (self.shape[self.shape.len() - 2], self.shape[self.shape.len() - 1]);
+        let per = rows * (cols / TILE);
+        let shape = match experts {
+            None => self.shape.clone(),
+            Some(experts) if self.shape.len() == 3 && experts.ndim() == 1 && experts.dtype() == Some(Dtype::Uint32) => {
+                vec![experts.shape()[0], rows, cols]
+            }
+            Some(experts) => {
+                return Err(Error::new(format!(
+                    "experts {:?} of {:?} picked from trellis codes of shape {:?}",
+                    experts.shape(),
+                    experts.dtype(),
+                    self.shape
+                )))
+            }
+        };
+        let count: i32 = shape.iter().product();
+        if count == 0 {
+            return Array::zeros(&shape, dtype);
+        }
+        // without picks the kernel reads none
+        let none = match experts {
+            Some(_) => None,
+            None => Some(Array::zeros(&[1], Dtype::Uint32)?),
+        };
+        let chosen = experts.or(none.as_ref()).ok_or_else(|| Error::new("trellis decode: no picks"))?;
+        let launch = Launch {
+            grid: [STEPS, count / TILE, 1],
+            threadgroup: [STEPS, 1, 1],
+            outputs: &[(&shape, dtype)],
+            template: &[
+                ("T", TemplateArg::Dtype(dtype)),
+                ("BITS", TemplateArg::Int(self.bits)),
+                ("PER", TemplateArg::Int(per)),
+                ("PICKED", TemplateArg::Bool(experts.is_some())),
+            ],
+            init_value: None,
+        };
+        let mut out = kernel()?.call(&[&self.words, &self.scales, &self.lut, chosen], &launch)?;
+        out.pop().ok_or_else(|| Error::new("trellis decode: no output"))
     }
 
     /// The matrix as plain weights of the element type `dtype`, in the basis of the layer's

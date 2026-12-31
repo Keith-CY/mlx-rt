@@ -479,31 +479,34 @@ impl Experts {
         self.shared_added(x, Some(&picked), started)
     }
 
-    /// The picked experts' outputs summed by their weights, from stacks in trellis codes: the
-    /// experts the pass picks are decoded, each once, to plain matrices in the rotated basis, and
-    /// the (token, expert) pairs are computed from those as from stacks in memory, on the rotated
-    /// input: `(w R)(R x)`. The picks are read on the host, so the layer evaluates what came
-    /// before it.
+    /// The picked experts' outputs summed by their weights, from stacks in trellis codes: experts
+    /// are decoded to plain matrices in the rotated basis ([`Trellis::decoded`]), and the (token,
+    /// expert) pairs are computed from those as from stacks in memory, on the rotated input: `(w
+    /// R)(R x)`. A pass of fewer pairs than the layer has experts (a decoding step) decodes the
+    /// expert of every pair; any other decodes them all. Either way no pick is read on the host.
     fn coded(&self, [gate, up, down]: &[Trellis; 3], x: &Array, experts: &Array, weights: &Array) -> Result<Array> {
-        let picks: Vec<u32> = match experts.dtype() {
-            Some(Dtype::Uint32) => experts.to_vec()?,
-            _ => experts.astype(Dtype::Uint32)?.to_vec()?,
+        let experts = match experts.dtype() {
+            Some(Dtype::Uint32) => experts.clone(),
+            _ => experts.astype(Dtype::Uint32)?,
         };
-        let mut chosen = picks.clone();
-        chosen.sort_unstable();
-        chosen.dedup();
-        // every pair's expert by its place among the decoded ones, which are in ascending order
-        let slots: Vec<u32> = picks.iter().map(|pick| chosen.partition_point(|expert| expert < pick) as u32).collect();
-        let slots = Array::from_slice(&slots, &experts.shape())?;
-        let chosen = Array::from_slice(&chosen, &[chosen.len() as i32])?;
+        let pairs = experts.len();
+        let every = pairs >= gate.shape()[0] as usize;
+        // each pair's expert by its place among the decoded ones
+        let (chosen, slots) = match every {
+            true => (None, experts),
+            false => {
+                let places: Vec<u32> = (0..pairs as u32).collect();
+                (Some(experts.reshape(&[-1])?), Array::from_slice(&places, &experts.shape())?)
+            }
+        };
         let decoded = |codes: &Trellis| -> Result<SwitchLinear> {
-            Ok(SwitchLinear::new(codes.picked(&chosen)?.decode()?.astype(self.dtype)?, None))
+            Ok(SwitchLinear::new(codes.decoded(chosen.as_ref(), self.dtype)?, None))
         };
         let (gate_w, up_w, down_w) = (decoded(gate)?, decoded(up)?, decoded(down)?);
         let swiglu = |gate: &Array, up: &Array| fused(&self.fused.swiglu, &[gate, up]);
         // the gate and up projections read the same input, rotated once
         let wide = gate.rotation().apply(x)?.expand_dims(-2)?.expand_dims(-3)?; // [tokens, 1, 1, hidden]
-        if x.shape()[0] >= self.sorted_from {
+        if every && x.shape()[0] >= self.sorted_from {
             let sorted = sort_by_expert(&slots)?;
             let rows = sorted.rows(&wide)?;
             let inner =
