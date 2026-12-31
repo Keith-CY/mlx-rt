@@ -183,6 +183,19 @@ fn the_kernel_decodes_what_the_operations_do() {
 }
 
 #[test]
+fn matrices_say_whether_they_share_a_rotation() {
+    let first = Codes::noise([2, 4, 512], 3, 61);
+    let same = Codes { signs: first.signs.clone(), ..Codes::noise([2, 4, 512], 3, 62) };
+    let mut flipped = first.signs.clone();
+    flipped[7] ^= 1 << 5;
+    let other = Codes { signs: flipped, ..Codes::noise([2, 4, 512], 3, 62) };
+    let narrower = Codes::noise([2, 4, 256], 3, 63);
+    assert!(first.trellis().shares_rotation(&same.trellis()).unwrap());
+    assert!(!first.trellis().shares_rotation(&other.trellis()).unwrap());
+    assert!(!first.trellis().shares_rotation(&narrower.trellis()).unwrap());
+}
+
+#[test]
 fn plain_weights_undo_the_rotation() {
     let codes = Codes::noise([2, 4, 512], 3, 77);
     let trellis = codes.trellis();

@@ -253,6 +253,19 @@ impl Trellis {
         })
     }
 
+    /// Whether `other` is stored in the same rotated basis: the same signs for the same inputs.
+    /// Layers that read one input and share its rotation can then have it rotated once. Evaluates
+    /// the signs; meant for loading.
+    pub fn shares_rotation(&self, other: &Trellis) -> Result<bool> {
+        let (Some(mine), Some(theirs)) = (self.rotation.signs(), other.rotation.signs()) else {
+            return Ok(false);
+        };
+        if mine.shape() != theirs.shape() {
+            return Ok(false);
+        }
+        Ok(!mine.ne(theirs)?.any(None, false)?.item::<bool>()?)
+    }
+
     /// The matrix in the rotated basis, float32: every weight the float32 product of its tile's
     /// scale and its value of the table, as the format defines it.
     pub fn decode(&self) -> Result<Array> {
@@ -300,10 +313,14 @@ impl Trellis {
                 )))
             }
         };
-        let count: i32 = shape.iter().product();
-        if count == 0 {
+        // one row of the grid per tile: more tiles than its 32 bits count are refused, not wrapped
+        let tiles = shape.iter().map(|&n| n as i64).product::<i64>() / TILE as i64;
+        if tiles == 0 {
             return Array::zeros(&shape, dtype);
         }
+        let Ok(tiles) = i32::try_from(tiles) else {
+            return Err(Error::new(format!("trellis decode: {tiles} tiles of shape {shape:?} in one call")));
+        };
         // without picks the kernel reads none
         let none = match experts {
             Some(_) => None,
@@ -311,7 +328,7 @@ impl Trellis {
         };
         let chosen = experts.or(none.as_ref()).ok_or_else(|| Error::new("trellis decode: no picks"))?;
         let launch = Launch {
-            grid: [STEPS, count / TILE, 1],
+            grid: [STEPS, tiles, 1],
             threadgroup: [STEPS, 1, 1],
             outputs: &[(&shape, dtype)],
             template: &[

@@ -215,6 +215,15 @@ impl Experts {
                 }
             }
         };
+        // the gate and up projections read one input, which a pass rotates once for both
+        if let Some([gate, up, _]) = &coded {
+            if !gate.shares_rotation(up)? {
+                return Err(Error::new(format!(
+                    "{}: gate_proj and up_proj are stored in different rotations of their input",
+                    stacks.path()
+                )));
+            }
+        }
         for (name, codes) in NAMES.iter().zip(coded.iter().flatten()) {
             let [experts, _, _] = codes.shape() else {
                 return Err(Error::new(format!("{}.{name} is one matrix, not a stack of experts", stacks.path())));
