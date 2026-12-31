@@ -2,6 +2,7 @@
 use mlx_rt::{Error, Result};
 use serde_json::Value;
 
+use super::lastkv::LastKvConfig;
 use crate::qwen35::model::Recurrence;
 
 /// The configuration of a Qwen4 text model: `text_config` of the checkpoint's `config.json`, or
@@ -216,6 +217,8 @@ pub struct Config {
     /// is not in memory ([`super::model::Input`]). The same values bit for bit. Off by default.
     /// Not in `config.json`.
     pub embedding_in_files: bool,
+    /// LastKV 10L -> 1L shared global KV configuration, parsed from `lastkv_*` fields when present.
+    pub lastkv: Option<LastKvConfig>,
 }
 
 impl Config {
@@ -363,6 +366,7 @@ impl Config {
             experts_ahead_within_ms: 50,
             experts_memory: 0,
             embedding_in_files: false,
+            lastkv: LastKvConfig::from_json_value(model).map_err(|e| Error::new(format!("config.json: {e}")))?,
         };
         config.check().map_err(wrong)?;
         Ok(config)
