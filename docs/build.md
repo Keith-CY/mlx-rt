@@ -15,6 +15,16 @@ cargo test
 
 The first build compiles MLX from source and takes several minutes.
 
+Built for macOS 26.2 (below), MLX computes float32 products and attention in TF32 on Apple M5 and
+later, which rounds them and makes them depend on how many rows a product has. The tests compare
+float32 results exactly, so run them there with TF32 off, as MLX's own tests are:
+
+```sh
+MLX_ENABLE_TF32=0 MACOSX_DEPLOYMENT_TARGET=26.2 cargo test
+```
+
+Without it, 133 of the 1,052 tests of 0.4.0 fail on an M6 built for macOS 26.2; with it, none.
+
 From crates.io (`cargo add mlx-rt`) it is the same build: the `mlx-rt-sys` package carries what
 the build reads from `vendor/` (MLX's and mlx-c's sources, CMake files and licenses), `patches/`
 and `runtime/`, to which `crates/mlx-rt-sys` has links in this repository. Either way, CMake

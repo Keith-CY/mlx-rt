@@ -7814,9 +7814,10 @@ Files: [`docs/bench/lone-pieces/`](bench/lone-pieces/): `causes-*` the first tab
 - With the [fourth pass](#peak-memory-fourth-pass-what-the-steps-held-beside-the-eight-sequences),
   the kernel's peak at 8 clients is 0.30 GiB above MLX's in a server that ran workloads 1 and 2,
   and 0.25 GiB in one that ran workload 3 alone. What the other 0.05 GiB is, is not looked into.
-- On the M6, nine tests of `tests/batcher.rs` and two of the Qwen3.5 example's batch tests fail
-  on main and with the fourth pass alike (token sequences that differ from the expected ones), and
-  pass on CI. Not looked into.
+- On the M6, built for macOS 26.2, tests failed that pass on CI (token sequences that differ from
+  the expected ones): MLX computes float32 products and attention in TF32 there. At 0.4.0, 133 of
+  1,052 fail with MLX's default and none with `MLX_ENABLE_TF32=0`, as
+  [docs/build.md](build.md#from-source) now says to run them.
 - Workload 2 sends each short request once the one before has ended, which while the long
   prompts are read is at the end of a step: its first token then depends on what a server does
   between handing out a step's tokens and taking in requests. With the fourth pass's changes
