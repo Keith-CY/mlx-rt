@@ -6,6 +6,7 @@
 //! ```text
 //! kl --model <reference directory> --write-base <file> --tokens <file> [--ctx 2048] [--chunks N] [--piece 512]
 //! kl --model <directory> --base <file> [--chunks N] [--piece 512] [--out <file.json>]
+//!    [--trellis-dense]
 //! ```
 //!
 //! - `--trellis-dense`: experts the checkpoint has in trellis codes are decoded whole when it is
