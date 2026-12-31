@@ -1,0 +1,59 @@
+{
+ "command": "mlx-rt-serve --model Qwen4-35B-A3B-oQ3e-mtp --port {port}",
+ "cold": [
+  {
+   "seed": 901,
+   "prompt_tokens": 20467,
+   "ttft": 9.648950666989549
+  },
+  {
+   "seed": 902,
+   "prompt_tokens": 20549,
+   "ttft": 9.689607291002176
+  }
+ ],
+ "shared": [
+  {
+   "status": 200,
+   "ttft": 4.7944312499894295,
+   "prompt_tokens": 10257,
+   "seed": 911,
+   "user": 1
+  },
+  {
+   "status": 200,
+   "ttft": 1.087506999989273,
+   "prompt_tokens": 10241,
+   "seed": 911,
+   "user": 2
+  },
+  {
+   "status": 200,
+   "ttft": 1.0676156670087948,
+   "prompt_tokens": 10284,
+   "seed": 911,
+   "user": 3
+  },
+  {
+   "status": 200,
+   "ttft": 4.878257958000177,
+   "prompt_tokens": 10348,
+   "seed": 912,
+   "user": 1
+  },
+  {
+   "status": 200,
+   "ttft": 1.1605755419877823,
+   "prompt_tokens": 10339,
+   "seed": 912,
+   "user": 2
+  },
+  {
+   "status": 200,
+   "ttft": 1.0886960000061663,
+   "prompt_tokens": 10332,
+   "seed": 912,
+   "user": 3
+  }
+ ]
+}

@@ -45,9 +45,10 @@ pub enum ChunkSize {
     /// Of `min`, twice `min`, four times and so on below `max`, and `max`, the size whose
     /// chunks were read in the least time per token, as measured on the chunks before: the
     /// fastest pieces for the machine and the model, where nobody waits for a chunk's end. That
-    /// size differs between them: in pieces of 2048 tokens an Apple M6 read a prompt of
-    /// Qwen3.5-9B (4-bit) 9 % slower than in pieces of about 1100, while on an M3 Ultra 2048
-    /// was the faster (docs/bench.md).
+    /// size differs between them: of 512, 1024 and 2048 tokens, an Apple M6 read Qwen3.5-9B
+    /// (4-bit) fastest in pieces of 512 and 1024, about a tenth faster than in pieces of 2048,
+    /// and Qwen4-35B-A3B in pieces of 2048, while an M3 Ultra read Qwen4-35B-A3B fastest in
+    /// pieces of 1024 (docs/bench.md).
     ///
     /// Each size is tried on two chunks first: the smallest first up to the largest, then back
     /// down, so that the sizes are tried as far into their prompts on the whole. A chunk's time

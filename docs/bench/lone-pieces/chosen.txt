@@ -1,0 +1,43 @@
+The size of the next lone piece after each prompt (GET /v1/stats, lone_piece), by
+tools/bench/lone_piece.py (an earlier copy of it, with the same requests): a new server with every
+option at its default, 8 completions of about 10,300 tokens one after another, one token out.
+
+Apple M6 32 GB, mlx-community/Qwen3.5-9B-4bit
+at start: lone_piece 512
+prompt 0: 10325 tokens, first token 9.91 s, lone_piece 512
+prompt 1: 10316 tokens, first token 9.42 s, lone_piece 512
+prompt 2: 10343 tokens, first token 10.20 s, lone_piece 1024
+prompt 3: 10325 tokens, first token 10.34 s, lone_piece 512
+prompt 4: 10250 tokens, first token 10.26 s, lone_piece 512
+prompt 5: 10248 tokens, first token 10.08 s, lone_piece 512
+prompt 6: 10210 tokens, first token 10.01 s, lone_piece 512
+prompt 7: 10297 tokens, first token 10.03 s, lone_piece 2048
+
+Apple M6 32 GB, mlx-community/Qwen4-35B-A3B-oQ3e-mtp
+at start: lone_piece 512
+prompt 0: 10325 tokens, first token 8.51 s, lone_piece 2048
+prompt 1: 10316 tokens, first token 7.14 s, lone_piece 2048
+prompt 2: 10343 tokens, first token 7.21 s, lone_piece 2048
+prompt 3: 10325 tokens, first token 7.10 s, lone_piece 2048
+prompt 4: 10250 tokens, first token 7.02 s, lone_piece 2048
+prompt 5: 10248 tokens, first token 7.03 s, lone_piece 2048
+prompt 6: 10210 tokens, first token 7.17 s, lone_piece 2048
+prompt 7: 10297 tokens, first token 7.29 s, lone_piece 2048
+
+Apple M3 Ultra 256 GB, mlx-community/Qwen4-35B-A3B-oQ3e-mtp
+at start: lone_piece 512
+prompt 0: 10325 tokens, first token 5.82 s, lone_piece 1024
+prompt 1: 10316 tokens, first token 4.99 s, lone_piece 1024
+prompt 2: 10343 tokens, first token 4.99 s, lone_piece 1024
+prompt 3: 10325 tokens, first token 4.94 s, lone_piece 1024
+prompt 4: 10250 tokens, first token 4.89 s, lone_piece 1024
+prompt 5: 10248 tokens, first token 4.95 s, lone_piece 1024
+prompt 6: 10210 tokens, first token 4.89 s, lone_piece 1024
+prompt 7: 10297 tokens, first token 4.94 s, lone_piece 1024
+
+Apple M6 32 GB, mlx-community/Qwen3.5-9B-4bit, with tools/bench/lone_piece.py as committed,
+3 prompts:
+at start: lone_piece 512
+prompt 0: 10325 tokens, first token 9.82 s, lone_piece 512
+prompt 1: 10316 tokens, first token 9.33 s, lone_piece 512
+prompt 2: 10343 tokens, first token 10.17 s, lone_piece 512
