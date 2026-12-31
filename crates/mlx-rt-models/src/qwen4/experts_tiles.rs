@@ -32,6 +32,7 @@
 use std::sync::OnceLock;
 
 use mlx_rt::fast::{KernelSource, Launch, MetalKernel, TemplateArg};
+use mlx_rt::trellis::Trellis;
 use mlx_rt::{Array, Dtype, Error, Quantization, Result};
 
 /// The most blocks of 8 pairs a tile has: with 8, a thread holds more sums than it has
@@ -94,6 +95,29 @@ inline void qwen4_tiles_unpack(const device uint8_t* w, T scale, T bias, threadg
 }
 "#;
 
+/// 16 weights of a row stored as trellis codes ([`mlx_rt::trellis`]), from step `step` of the
+/// tile whose code begins at `code`: a step's state is 12 bits of the code, from the bit of the
+/// step times twice the bits a weight on, around the ring, and its two weights are the float32
+/// products of the tile's scale and the table's values, rounded to the element type.
+const TRELLIS: &str = r#"
+template <typename T, int BITS, typename L>
+inline void qwen4_tiles_trellis(const device uint32_t* code, const device L* lut, float scale, int step, threadgroup T* w_local) {
+    #pragma clang loop unroll(full)
+    for (int i = 0; i < 8; i++) {
+        const uint offset = uint(step + i) * (2 * BITS);
+        const uint word = offset / 32;
+        const uint shift = offset % 32;
+        uint window = code[word] >> shift;
+        if (shift > 20) {
+            window |= code[(word + 1) % (8 * BITS)] << (32 - shift);
+        }
+        const uint state = window & 4095;
+        w_local[2 * i] = static_cast<T>(scale * float(lut[2 * state]));
+        w_local[2 * i + 1] = static_cast<T>(scale * float(lut[2 * state + 1]));
+    }
+}
+"#;
+
 /// A threadgroup is two groups of 32 threads, as in MLX's kernel: up to `8 * TM` pairs of one
 /// expert by 32 outputs of one matrix, or of two matrices over the same inputs (`DUAL`), whose
 /// outputs then go through the activation. For every 32 inputs each thread unpacks 16 weights
@@ -127,10 +151,11 @@ const HEAD: &str = r#"
     const int row_groups = K / GS;
     const device uint8_t* wsrc0 = (const device uint8_t*)w0 + wrow * row_bytes + wj * BITS / 8;
     const device uint8_t* wsrc1 = (const device uint8_t*)w1 + wrow * row_bytes + wj * BITS / 8;
-    const device T* sc0 = s0 + wrow * row_groups;
-    const device T* bi0 = b0 + wrow * row_groups;
-    const device T* sc1 = s1 + wrow * row_groups;
-    const device T* bi1 = b1 + wrow * row_groups;
+    // of codes (`CODED`) these are not read: the scales are float16 and `b0` is the table
+    const device T* sc0 = (const device T*)(s0 + wrow * row_groups);
+    const device T* bi0 = (const device T*)(b0 + wrow * row_groups);
+    const device T* sc1 = (const device T*)(s1 + wrow * row_groups);
+    const device T* bi1 = (const device T*)(b1 + wrow * row_groups);
     threadgroup T* wdst0 = Ws0 + wi * LD + wj;
     threadgroup T* wdst1 = Ws1 + (DUAL ? wi * LD + wj : 0);
     // the thread's place in an 8 by 8 matrix: row `fm`, columns `fn` and `fn + 1`
@@ -182,7 +207,15 @@ fn path(blocks: usize) -> String {
             for (int i = 0; i < {each}; i++) {{
                 xdst[i] = xmine ? xsrc[k + i] : T(0);
             }}
-            {{
+            if (CODED) {{
+                // the tile of 256 inputs these 16 weights are in, and their first step in it
+                const size_t tile = wrow * (K / 256) + (k + wj) / 256;
+                const int step = ((k + wj) % 256) / 2;
+                qwen4_tiles_trellis<T, BITS>((const device uint32_t*)w0 + tile * (8 * BITS), b0, float(s0[tile]), step, wdst0);
+                if (DUAL) {{
+                    qwen4_tiles_trellis<T, BITS>((const device uint32_t*)w1 + tile * (8 * BITS), b0, float(s1[tile]), step, wdst1);
+                }}
+            }} else {{
                 const T scale = sc0[k / GS];
                 const T bias = bi0[k / GS];
                 const device uint8_t* w = wsrc0 + k * BITS / 8;
@@ -191,7 +224,7 @@ fn path(blocks: usize) -> String {
                     qwen4_tiles_unpack<T, BITS>(w + i * BPP, scale, bias, wdst0 + i * PF);
                 }}
             }}
-            if (DUAL) {{
+            if (DUAL && !CODED) {{
                 const T scale = sc1[k / GS];
                 const T bias = bi1[k / GS];
                 const device uint8_t* w = wsrc1 + k * BITS / 8;
@@ -305,7 +338,7 @@ fn kernels() -> Result<&'static Kernels> {
     let made = KERNELS.get_or_init(|| {
         Ok(Kernels {
             product: MetalKernel::new(&KernelSource {
-                header: &[HELPERS, UNPACK].concat(),
+                header: &[HELPERS, UNPACK, TRELLIS].concat(),
                 ..KernelSource::new(
                     "qwen4_experts_tiles",
                     &["x", "order", "offsets", "w0", "s0", "b0", "w1", "s1", "b1"],
@@ -343,9 +376,33 @@ pub struct Stack {
     inputs: i32,
     bits: i32,
     group_size: i32,
+    /// Whether the stack is trellis codes: `weight` their words, `scales` the scales of the
+    /// tiles of 256 inputs and `biases` the table
+    coded: bool,
 }
 
 impl Stack {
+    /// The view of a stack stored as trellis codes, whose weights the kernels decode a tile at a
+    /// time in the rotated basis the codes are in. `None` for one matrix, fewer than 8 experts,
+    /// and outputs that are no multiple of 32.
+    pub fn coded(codes: &Trellis) -> Result<Option<Stack>> {
+        let [experts, outputs, inputs] = codes.shape()[..] else { return Ok(None) };
+        if experts < 8 || outputs % COLUMNS != 0 {
+            return Ok(None);
+        }
+        Ok(Some(Stack {
+            weight: codes.words().slice_axis(0, 0, 1, 1)?,
+            scales: codes.scales().slice_axis(0, 0, 1, 1)?,
+            biases: codes.lut().clone(),
+            experts,
+            outputs,
+            inputs,
+            bits: codes.bits(),
+            group_size: 256,
+            coded: true,
+        }))
+    }
+
     /// The view of the stack `weight`, `scales` and `biases`, `[experts, outputs, ...]` as MLX
     /// packs matrices of `inputs` columns by `scheme`. `None` for what the kernels do not
     /// compute: other packings than 3, 4, 5, 6 and 8 bits in groups by 32, inputs or outputs
@@ -382,11 +439,14 @@ impl Stack {
             inputs,
             bits,
             group_size,
+            coded: false,
         }))
     }
 
-    fn dtype(&self) -> Option<Dtype> {
-        self.scales.dtype()
+    /// Whether the kernels compute the stack for inputs of `dtype`: packed weights have scales
+    /// of that type, and codes are decoded to any.
+    fn takes(&self, dtype: Dtype) -> bool {
+        self.coded || self.scales.dtype() == Some(dtype)
     }
 
     /// How many experts the stack has.
@@ -399,10 +459,10 @@ impl Stack {
 /// `dtype`: the gate and up matrices packed alike, the down matrix from their outputs back to
 /// their inputs, everything of one element type.
 pub fn fit(gate: &Stack, up: &Stack, down: &Stack, dtype: Dtype) -> bool {
-    (gate.bits, gate.group_size) == (up.bits, up.group_size)
+    (gate.bits, gate.group_size, gate.coded) == (up.bits, up.group_size, up.coded)
         && (gate.experts, gate.outputs, gate.inputs) == (up.experts, up.outputs, up.inputs)
         && (down.experts, down.outputs, down.inputs) == (gate.experts, gate.inputs, gate.outputs)
-        && [gate, up, down].iter().all(|stack| stack.dtype() == Some(dtype))
+        && [gate, up, down].iter().all(|stack| stack.takes(dtype))
 }
 
 /// Whether MLX computes `pairs` sorted (row, expert) pairs of a stack of `experts` matrices by
@@ -485,11 +545,11 @@ fn product(
         && order.dtype() == Some(Dtype::Uint32)
         && offsets.shape() == [first.experts]
         && offsets.dtype() == Some(Dtype::Int32)
-        && first.dtype() == Some(dtype)
+        && first.takes(dtype)
         && second.is_none_or(|second| {
-            (second.bits, second.group_size) == (first.bits, first.group_size)
+            (second.bits, second.group_size, second.coded) == (first.bits, first.group_size, first.coded)
                 && (second.experts, second.outputs, second.inputs) == (first.experts, first.outputs, first.inputs)
-                && second.dtype() == Some(dtype)
+                && second.takes(dtype)
         });
     if !fitting {
         return Err(Error::new(format!(
@@ -518,6 +578,7 @@ fn product(
             ("PER", TemplateArg::Int(indexed.unwrap_or(1))),
             ("INDEXED", TemplateArg::Bool(indexed.is_some())),
             ("DUAL", TemplateArg::Bool(second.is_some())),
+            ("CODED", TemplateArg::Bool(first.coded)),
         ],
         init_value: None,
     };

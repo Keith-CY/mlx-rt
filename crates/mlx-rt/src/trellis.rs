@@ -304,6 +304,21 @@ impl Trellis {
         })
     }
 
+    /// The codes, uint32 `[.., rows, cols / 256, 8 * bits]`.
+    pub fn words(&self) -> &Array {
+        &self.words
+    }
+
+    /// The scale of every tile, float16 `[.., rows, cols / 256]`.
+    pub fn scales(&self) -> &Array {
+        &self.scales
+    }
+
+    /// The table of the two weights of each state, float16 `[4096, 2]`.
+    pub fn lut(&self) -> &Array {
+        &self.lut
+    }
+
     /// Whether `other` is stored in the same rotated basis: the same signs for the same inputs.
     /// Layers that read one input and share its rotation can then have it rotated once. Evaluates
     /// the signs; meant for loading.

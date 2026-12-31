@@ -158,6 +158,8 @@ pub struct Experts {
     /// The stacks as the kernels for the sorted pairs of a piece of a prompt read them, where
     /// they compute them ([`Config::experts_tiles`])
     tiled: Option<[experts_tiles::Stack; 3]>,
+    /// The stacks in codes as the kernels of [`experts_tiles`] take them, where those fit
+    coded_tiles: Option<[experts_tiles::Stack; 3]>,
     /// From how many pairs an expert the tiles are taken ([`Config::experts_tiles_from`])
     tiles_from: i32,
     /// The shared expert's matrices as [`stacked::gate_up_single`] and [`stacked::down_gated`]
@@ -274,10 +276,23 @@ impl Experts {
             }
             _ => None,
         };
+        let coded_tiles = match (&coded, config.experts_tiles && config.experts_kernel) {
+            (Some([gate, up, down]), true) => {
+                let views = [gate, up, down].map(experts_tiles::Stack::coded);
+                match views {
+                    [Ok(Some(gate)), Ok(Some(up)), Ok(Some(down))] => {
+                        experts_tiles::fit(&gate, &up, &down, dtype).then_some([gate, up, down])
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
         let experts = Experts {
             router,
             stacks: in_memory,
             coded,
+            coded_tiles,
             stacked,
             tiled,
             tiles_from: config.experts_tiles_from,
@@ -493,7 +508,9 @@ impl Experts {
     /// expert) pairs are computed from those as from stacks in memory, on the rotated input: `(w
     /// R)(R x)`. A pass of fewer pairs than the layer has experts (a decoding step) decodes
     /// nothing: its products are computed from the codes ([`Trellis::products`]). Any other
-    /// decodes every expert. Either way no pick is read on the host.
+    /// in the order of its experts is computed by the kernels of [`experts_tiles`], which decode
+    /// the weights a tile at a time, where those run; what is left decodes every expert. No pick
+    /// is read on the host.
     fn coded(&self, [gate, up, down]: &[Trellis; 3], x: &Array, experts: &Array, weights: &Array) -> Result<Array> {
         let experts = match experts.dtype() {
             Some(Dtype::Uint32) => experts.clone(),
@@ -513,6 +530,24 @@ impl Experts {
             )?;
             let out = down.products(&chosen, &down.rotation().apply(&inner)?, 1, self.dtype)?;
             return out.reshape(&[tokens, k, -1])?.mul(&weights.expand_dims(-1)?)?.sum(Some(-2), false);
+        }
+        if let (Some([gate_t, up_t, down_t]), true) = (&self.coded_tiles, x.ndim() == 2) {
+            let pairs = experts.len();
+            let tiled = x.shape()[0] >= self.sorted_from
+                && self.kernel
+                && experts_tiles::runs()
+                && x.dtype() == Some(self.dtype)
+                && pairs >= 16;
+            if tiled {
+                let sorted = sort_by_expert(&experts)?;
+                let offsets = experts_tiles::offsets(&sorted.experts, gate_t.experts())?;
+                let rotated = gate.rotation().apply(x)?;
+                let inner = experts_tiles::gate_up(&rotated, &sorted.order, &offsets, self.per_token, gate_t, up_t)?;
+                mark("experts: gate and up", &inner)?;
+                let out = experts_tiles::down(&down.rotation().apply(&inner)?, &sorted.experts, &offsets, down_t)?;
+                mark("experts: down_proj", &out)?;
+                return moe_kernel::weighted_sum(&out, weights, Some(&sorted.inverse), x.shape()[1]);
+            }
         }
         // each pair's expert by its place among the decoded ones
         let (chosen, slots) = match every {
@@ -698,9 +733,16 @@ mod tests {
     fn experts_in_codes_give_what_their_plain_stacks_give() {
         let dense = load(None, |config| config.experts_trellis_dense = true).unwrap();
         assert!(dense.coded.is_none() && dense.stacks.is_some());
-        for sorted_from in [3, i32::MAX] {
-            let coded = load(None, |config| config.experts_sorted_from = sorted_from).unwrap();
+        // in the order of the experts by the kernels for tiles, or from every expert decoded, and
+        // in the order of the tokens
+        for (sorted_from, tiles) in [(3, true), (3, false), (i32::MAX, true)] {
+            let coded = load(None, |config| {
+                config.experts_sorted_from = sorted_from;
+                config.experts_tiles = tiles;
+            })
+            .unwrap();
             assert!(coded.coded.is_some() && coded.stacks.is_none());
+            assert_eq!(coded.coded_tiles.is_some(), tiles);
             for (tokens, seed) in [(1, 31), (3, 32), (16, 33), (40, 34)] {
                 let key = random::key(seed).unwrap();
                 let x = random::normal(&[tokens, WIDTH], Dtype::Float32, 0.0, 1.0, Some(&key)).unwrap();
@@ -710,7 +752,10 @@ mod tests {
                     let size = want.iter().fold(0f32, |size, v| size.max(v.abs()));
                     let apart = want.iter().zip(&got).fold(0f32, |apart, (a, b)| apart.max((a - b).abs()));
                     assert!(size > 0.01, "{tokens} tokens: outputs of {size}");
-                    assert!(apart <= 2e-4 * size, "{tokens} tokens, sorted from {sorted_from}: {apart} of {size}");
+                    assert!(
+                        apart <= 2e-4 * size,
+                        "{tokens} tokens, sorted from {sorted_from}, tiles {tiles}: {apart} of {size}"
+                    );
                 }
             }
         }
