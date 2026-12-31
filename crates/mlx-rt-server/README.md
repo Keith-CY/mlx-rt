@@ -40,7 +40,7 @@ Status: early.
 ## Use
 
 ```toml
-mlx-rt-server = "0.3"
+mlx-rt-server = "0.4"
 ```
 
 ```rust

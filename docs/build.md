@@ -117,7 +117,7 @@ later than the SDK (`xcrun --sdk macosx --show-sdk-version`). A source build wit
 than 26.2 leaves the accelerator kernels out in the same way, whatever the target.
 
 ```toml
-mlx-rt = { version = "0.3", features = ["prebuilt"] }
+mlx-rt = { version = "0.4", features = ["prebuilt"] }
 ```
 
 The archive is downloaded once into `$CARGO_HOME/mlx-rt-prebuilt` and checked against the SHA-256
@@ -151,7 +151,7 @@ The `coreml` feature, on by default, adds `mlx_rt::coreml` and links the Core ML
 frameworks. A program without Core ML, the shader library still inside it:
 
 ```toml
-mlx-rt = { version = "0.3", default-features = false, features = ["cpu", "embed-metallib"] }
+mlx-rt = { version = "0.4", default-features = false, features = ["cpu", "embed-metallib"] }
 ```
 
 The `cpu` feature, on by default, is MLX's CPU backend. Every operation of this library runs on
@@ -174,7 +174,7 @@ decompositions MLX computes only there (`svd`, `qr`, `eigh`, `inv`, `solve`, ...
 both are errors that say so. A program on the GPU alone, without Core ML:
 
 ```toml
-mlx-rt = { version = "0.3", default-features = false, features = ["embed-metallib"] }
+mlx-rt = { version = "0.4", default-features = false, features = ["embed-metallib"] }
 ```
 
 The prebuilt core of a release has the CPU backend; a build without it builds MLX from source.

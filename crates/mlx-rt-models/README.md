@@ -22,7 +22,7 @@ Apple silicon, macOS 14 or later, and what MLX RT's build needs. The architectur
 an engine that ships some of them compiles only those:
 
 ```toml
-mlx-rt-models = { version = "0.3", default-features = false, features = ["qwen35"] }
+mlx-rt-models = { version = "0.4", default-features = false, features = ["qwen35"] }
 ```
 
 A `Registry` maps a checkpoint's `model_type` to a loader. `Registry::builtin()` has the architectures

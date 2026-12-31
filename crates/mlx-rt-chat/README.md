@@ -40,7 +40,7 @@ The crate is at 0.3: a new minor version may change the interface.
 ## Use
 
 ```toml
-mlx-rt-chat = "0.3"
+mlx-rt-chat = "0.4"
 ```
 
 ```rust
