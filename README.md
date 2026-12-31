@@ -105,9 +105,9 @@ disk, adapters, speculative decoding, `response_format`) and what it does not do
 
 ```toml
 [dependencies]
-mlx-rt = "0.3"
+mlx-rt = "0.4"
 # or, without the Metal toolchain and CMake, on a prebuilt core:
-# mlx-rt = { version = "0.3", features = ["prebuilt"] }
+# mlx-rt = { version = "0.4", features = ["prebuilt"] }
 ```
 
 ```rust
@@ -242,7 +242,7 @@ downloaded once and checked against a recorded SHA-256; a build that cannot use 
 the source build and says why):
 
 ```toml
-mlx-rt = { version = "0.3", features = ["prebuilt"] }
+mlx-rt = { version = "0.4", features = ["prebuilt"] }
 ```
 
 MLX is built for macOS 14.0 unless `MACOSX_DEPLOYMENT_TARGET` names a later version. On Apple M5
