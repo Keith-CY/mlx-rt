@@ -720,6 +720,16 @@ inline T qwen4_experts_added(T p, T s) {
             self.scales.dtype()
         }
 
+        /// For a kernel of another module that computes one packed matrix beside its own work, as
+        /// [`down_all`] does the shared expert's: the matrix's words, scales and biases, then its
+        /// outputs, its inputs, and the bits and the group size of its packing. `None` for a
+        /// stack of more matrices than one and for a matrix that is not packed.
+        pub(crate) fn single_packed(&self) -> Option<([&Array; 3], [i32; 4])> {
+            let Quantization::Affine { group_size, bits } = self.scheme else { return None };
+            (self.only.is_some() && !self.plain)
+                .then_some(([&self.weight, &self.scales, &self.biases], [self.outputs, self.inputs, bits, group_size]))
+        }
+
         /// The bits and the group size of the packing; zeros for a matrix that is not packed.
         fn packing(&self) -> Result<(i32, i32)> {
             match self.scheme {

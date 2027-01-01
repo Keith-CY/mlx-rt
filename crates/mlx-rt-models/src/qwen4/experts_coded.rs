@@ -2,7 +2,9 @@
 //! codes ([`mlx_rt::trellis`]): the rotation of a layer's input, the gate and up products of
 //! every (token, expert) pair with their activation, and the down products with the sum over a
 //! token's experts by their weights. They are to codes what [`stacked`](super::experts_kernel)'s
-//! kernels are to packed stacks, and no weight is written to memory.
+//! kernels are to packed stacks, and no weight is written to memory. The last of them also adds
+//! the shared expert where that one's down matrix is packed ([`down_all`]), as the packed
+//! stacks' kernel of that name does.
 //!
 //! With [`Trellis::products`] a layer's picked experts are some fifteen pieces of work: each
 //! rotation four, three products, an activation, and a product and a sum over the experts. Here
@@ -10,6 +12,8 @@
 //! whole output, every step of every tile of its row one after the other; here 32 threads share
 //! four outputs, each reading one 32nd of each row from the bit its first step begins at, which
 //! the format lets it read without the steps before, and the group adds what its threads summed.
+//! A thread reads its inputs once for all its rows and the words of each row's steps once, and
+//! cuts every state from two words it holds.
 //!
 //! The values are those of the plain operations to the rounding of float32 sums added in another
 //! order: a product is added a 32nd of a row at a time and not a tile at a time, and the rotation
@@ -21,39 +25,40 @@ use mlx_rt::fast::{KernelSource, Launch, MetalKernel, TemplateArg};
 use mlx_rt::trellis::Trellis;
 use mlx_rt::{Array, Dtype, Error, Result, Rotation};
 
-use super::experts_kernel::stacked::HELPERS;
+use super::experts_kernel::stacked::{self, HELPERS};
 use super::moe_kernel;
+use crate::packed_rows::rows_helpers;
 
 /// The inputs a tile of the codes has, and a block of their rotation.
 const TILE: i32 = 256;
 
-/// The sum, over `count` steps of a tile from its step `from`, of the table's two values for the
-/// step's state times the step's two inputs, `x` being the first of them. The code is read in
-/// order through 64 bits, refilled a word at a time, the first word again after the last.
+/// The sum, over `STEPS` steps of a tile, of the table's two values for the step's state times
+/// the step's two inputs, which the thread holds in `xs`. The steps begin at the bit `shift` of
+/// the word `word` of the tile's code. The words they are in are read once, the first again
+/// after the last, and every state is cut from two of them; a step's two values are one read of
+/// the table.
 const PART: &str = r#"
-template <typename T, int BITS, typename L>
-inline float qwen4_coded_part(const device uint32_t* code, const device L* lut, const device T* x, uint from, uint count) {
-    const uint bit = from * (2 * BITS);
-    const uint shift = bit % 32;
-    uint next = bit / 32;
-    ulong buffer = ulong(code[next]) >> shift;
-    uint held = 32 - shift;
-    next = next + 1 == 8 * BITS ? 0 : next + 1;
-    float even = 0;
-    float odd = 0;
-    for (uint step = 0; step < count; step++) {
-        if (held <= 32) {
-            buffer |= ulong(code[next]) << held;
-            held += 32;
-            next = next + 1 == 8 * BITS ? 0 : next + 1;
-        }
-        const uint state = uint(buffer) & 4095;
-        buffer >>= 2 * BITS;
-        held -= 2 * BITS;
-        even += float(lut[2 * state]) * float(x[2 * step]);
-        odd += float(lut[2 * state + 1]) * float(x[2 * step + 1]);
+template <typename L, int BITS, int STEPS>
+inline float qwen4_coded_part(const device uint32_t* code, const device L* lut, const thread float* xs, uint word, uint shift) {
+    constexpr int WORDS = (31 + (STEPS - 1) * 2 * BITS) / 32 + 2;
+    uint held[WORDS];
+    #pragma clang loop unroll(full)
+    for (int i = 0; i < WORDS; i++) {
+        const uint at = word + i;
+        held[i] = code[at >= 8 * BITS ? at - 8 * BITS : at];
     }
-    return even + odd;
+    float2 sum = float2(0);
+    #pragma clang loop unroll(full)
+    for (int step = 0; step < STEPS; step++) {
+        const uint bit = shift + step * (2 * BITS);
+        const uint i = bit >> 5;
+        const uint s = bit & 31;
+        // the next word's bits above this one's: shifted by 32 less `s`, in two shifts below 32
+        const uint state = ((held[i] >> s) | ((held[i + 1] << 1) << (31 - s))) & 4095;
+        const float2 pair = float2(*(const device packed_half2*)(lut + 2 * state));
+        sum += pair * float2(xs[2 * step], xs[2 * step + 1]);
+    }
+    return sum.x + sum.y;
 }
 "#;
 
@@ -85,15 +90,23 @@ const GATE_UP: &str = r#"
     const int pair = threadgroup_position_in_grid.x;
     const int first = threadgroup_position_in_grid.y * 8 + simdgroup_index_in_threadgroup * 4;
     const uint tile = (lane * SPAN) / 256;
-    const uint from = ((lane * SPAN) % 256) / 2;
+    // where the thread's steps begin in the tile's code: on a word wherever their bits are whole words
+    const uint begin = ((lane * SPAN) % 256) * BITS;
+    const uint word = begin / 32;
+    const uint shift = (SPAN * BITS) % 32 == 0 ? 0u : begin % 32;
     const size_t row = size_t(picks[pair]) * N + first;
-    const device T* xs = x + size_t(pair / PER) * K + lane * SPAN;
+    const device T* inputs = x + size_t(pair / PER) * K + lane * SPAN;
+    float xs[SPAN];
+    #pragma clang loop unroll(full)
+    for (int i = 0; i < SPAN; i++) {
+        xs[i] = float(inputs[i]);
+    }
     float gate[4];
     float up[4];
     for (int r = 0; r < 4; r++) {
         const size_t at = (row + r) * (K / 256) + tile;
-        gate[r] = float(gs[at]) * qwen4_coded_part<T, BITS>(gw + at * (8 * BITS), lut, xs, from, SPAN / 2);
-        up[r] = float(us[at]) * qwen4_coded_part<T, BITS>(uw + at * (8 * BITS), lut, xs, from, SPAN / 2);
+        gate[r] = float(gs[at]) * qwen4_coded_part<half, BITS, SPAN / 2>(gw + at * (8 * BITS), lut, xs, word, shift);
+        up[r] = float(us[at]) * qwen4_coded_part<half, BITS, SPAN / 2>(uw + at * (8 * BITS), lut, xs, word, shift);
     }
     for (int r = 0; r < 4; r++) {
         gate[r] = simd_sum(gate[r]);
@@ -106,30 +119,60 @@ const GATE_UP: &str = r#"
 
 /// A threadgroup is `PER` groups of 32 threads, one per expert of a token, each computing 4
 /// outputs of its expert's down matrix; the first group then adds the experts' outputs, each
-/// times its weight, from the first expert on, as [`moe_kernel::weighted_sum`] adds them.
-const DOWN: &str = r#"
+/// times its weight, from the first expert on, as [`moe_kernel::weighted_sum`] adds them
+/// ([`DOWN_ADDED`]). `SHARED` is how many groups more a threadgroup has, none or one.
+const DOWN_PICKED: &str = r#"
     constexpr int SPAN = K / 32;
-    threadgroup float terms[PER * 4];
+    threadgroup float terms[(PER + SHARED) * 4];
     const uint lane = thread_index_in_simdgroup;
     const uint slot = simdgroup_index_in_threadgroup;
     const int token = threadgroup_position_in_grid.x;
     const int first = threadgroup_position_in_grid.y * 4;
-    const int pair = token * PER + slot;
-    const uint tile = (lane * SPAN) / 256;
-    const uint from = ((lane * SPAN) % 256) / 2;
-    const size_t row = size_t(picks[pair]) * N + first;
-    const device T* xs = x + size_t(pair) * K + lane * SPAN;
-    float result[4];
-    for (int r = 0; r < 4; r++) {
-        const size_t at = (row + r) * (K / 256) + tile;
-        result[r] = float(ds[at]) * qwen4_coded_part<T, BITS>(dw + at * (8 * BITS), lut, xs, from, SPAN / 2);
-    }
-    for (int r = 0; r < 4; r++) {
-        result[r] = simd_sum(result[r]);
-        if (lane == 0) {
-            terms[slot * 4 + r] = static_cast<float>(qwen4_experts_weighted(static_cast<T>(result[r]), weights[pair]));
+    if (slot < PER) {
+        const int pair = token * PER + slot;
+        const uint tile = (lane * SPAN) / 256;
+        const uint begin = ((lane * SPAN) % 256) * BITS;
+        const uint word = begin / 32;
+        const uint shift = (SPAN * BITS) % 32 == 0 ? 0u : begin % 32;
+        const size_t row = size_t(picks[pair]) * N + first;
+        const device T* inputs = x + size_t(pair) * K + lane * SPAN;
+        float xs[SPAN];
+        #pragma clang loop unroll(full)
+        for (int i = 0; i < SPAN; i++) {
+            xs[i] = float(inputs[i]);
+        }
+        float result[4];
+        for (int r = 0; r < 4; r++) {
+            const size_t at = (row + r) * (K / 256) + tile;
+            result[r] = float(ds[at]) * qwen4_coded_part<half, BITS, SPAN / 2>(dw + at * (8 * BITS), lut, xs, word, shift);
+        }
+        for (int r = 0; r < 4; r++) {
+            result[r] = simd_sum(result[r]);
+            if (lane == 0) {
+                terms[slot * 4 + r] = static_cast<float>(qwen4_experts_weighted(static_cast<T>(result[r]), weights[pair]));
+            }
         }
     }
+"#;
+
+/// The group of 32 threads after the experts' in a threadgroup of [`down_all`]: 4 outputs of the
+/// shared expert's packed down matrix times the sigmoid of the token's gate, as the packed
+/// stacks' kernel of that name computes them.
+const DOWN_SHARED: &str = r#"
+    if (slot == PER) {
+        float result[4] = {0};
+        packed_rows<T, SBITS, SGS>(sw, ss, sb, sx + size_t(token) * SK, SK, size_t(first), 3, lane, result);
+        for (int r = 0; r < 4; r++) {
+            result[r] = simd_sum(result[r]);
+            if (lane == 0) {
+                terms[PER * 4 + r] = static_cast<float>(qwen4_experts_gated(opened[token], static_cast<T>(result[r])));
+            }
+        }
+    }
+"#;
+
+/// The sum over a token's experts, where `RESULT` is what is written of `total`.
+const DOWN_ADDED: &str = r#"
     threadgroup_barrier(mem_flags::mem_threadgroup);
     if (slot == 0 && lane == 0) {
         const T zero = static_cast<T>(0);
@@ -140,7 +183,7 @@ const DOWN: &str = r#"
                 const T term = static_cast<T>(terms[e * 4 + r]) + zero;
                 total = e == 0 ? term : term + total;
             }
-            out[size_t(token) * N + first + r] = total;
+            out[size_t(token) * N + first + r] = RESULT;
         }
     }
 "#;
@@ -149,12 +192,17 @@ struct Kernels {
     rotate: MetalKernel,
     gate_up: MetalKernel,
     down: MetalKernel,
+    down_all: MetalKernel,
 }
 
 fn kernels() -> Result<&'static Kernels> {
     static KERNELS: OnceLock<std::result::Result<Kernels, Error>> = OnceLock::new();
     let made = KERNELS.get_or_init(|| {
         let header = [HELPERS, PART].concat();
+        let with_rows = [HELPERS, &rows_helpers(), PART].concat();
+        let down = [DOWN_PICKED, &DOWN_ADDED.replace("RESULT", "total")].concat();
+        let added = "qwen4_experts_added(total, static_cast<T>(terms[PER * 4 + r]))";
+        let down_all = [DOWN_PICKED, DOWN_SHARED, &DOWN_ADDED.replace("RESULT", added)].concat();
         Ok(Kernels {
             rotate: MetalKernel::new(&KernelSource::new("qwen4_coded_rotate", &["x", "signs"], &["y"], ROTATE))?,
             gate_up: MetalKernel::new(&KernelSource {
@@ -172,7 +220,16 @@ fn kernels() -> Result<&'static Kernels> {
                     "qwen4_coded_down_sum",
                     &["x", "picks", "weights", "dw", "ds", "lut"],
                     &["out"],
-                    DOWN,
+                    &down,
+                )
+            })?,
+            down_all: MetalKernel::new(&KernelSource {
+                header: &with_rows,
+                ..KernelSource::new(
+                    "qwen4_coded_down_all",
+                    &["x", "picks", "weights", "dw", "ds", "lut", "sx", "opened", "sw", "ss", "sb"],
+                    &["out"],
+                    &down_all,
                 )
             })?,
         })
@@ -345,6 +402,7 @@ pub fn down_sum(x: &Array, picks: &Array, weights: &Array, down: &Stack) -> Resu
             ("K", TemplateArg::Int(down.inputs)),
             ("N", TemplateArg::Int(down.outputs)),
             ("PER", TemplateArg::Int(per)),
+            ("SHARED", TemplateArg::Int(0)),
         ],
         init_value: None,
     };
@@ -354,9 +412,86 @@ pub fn down_sum(x: &Array, picks: &Array, weights: &Array, down: &Stack) -> Resu
     out.pop().ok_or_else(|| Error::new("experts in codes, down: no output"))
 }
 
+/// Whether [`down_all`] adds the shared expert's down matrix `shared` to the sum of `down`'s
+/// experts for inputs of `dtype`: one packed matrix of that element type
+/// ([`stacked::Stack::single`]) with the outputs `down` has.
+pub fn adds(down: &Stack, shared: &stacked::Stack, dtype: Dtype) -> bool {
+    shared
+        .single_packed()
+        .is_some_and(|([_, scales, _], [outputs, ..])| outputs == down.outputs && scales.dtype() == Some(dtype))
+}
+
+/// [`down_sum`] and the packed stacks' `down_gated` in one kernel: the picked experts' weighted
+/// sum, and added to it the shared expert's `sigmoid(opened) * (inner @ shared^T)`, for `inner`
+/// `[tokens, shared inputs]` and `opened` `[tokens, 1]` as the packed stacks' `first` gives
+/// them. The values of the two kernels one after the other, bit for bit.
+pub fn down_all(
+    x: &Array,
+    picks: &Array,
+    weights: &Array,
+    down: &Stack,
+    inner: &Array,
+    opened: &Array,
+    shared: &stacked::Stack,
+) -> Result<Array> {
+    let dtype = x.dtype().ok_or_else(|| Error::new("experts in codes, down: no element type"))?;
+    let &[tokens, per] = &picks.shape()[..] else {
+        return Err(Error::new("experts in codes, down: picks of [tokens, per]"));
+    };
+    let Some(([sw, ss, sb], [_, shared_inputs, sbits, sgs])) =
+        shared.single_packed().filter(|_| adds(down, shared, dtype))
+    else {
+        return Err(Error::new(
+            "experts in codes, down: a shared expert that is not one packed matrix of these outputs",
+        ));
+    };
+    let fitting = tokens > 0
+        && moe_kernel::fits(down.outputs, per)
+        && x.shape() == [tokens * per, down.inputs]
+        && floating(Some(dtype))
+        && weights.shape() == [tokens, per]
+        && weights.dtype() == Some(dtype)
+        && inner.shape() == [tokens, shared_inputs]
+        && inner.dtype() == Some(dtype)
+        && opened.shape() == [tokens, 1]
+        && opened.dtype() == Some(dtype);
+    if !fitting {
+        return Err(Error::new(format!(
+            "experts in codes, down: inputs {:?} of {dtype:?}, picks {:?}, weights {:?}, the shared expert's {:?} and {:?}",
+            x.shape(),
+            picks.shape(),
+            weights.shape(),
+            inner.shape(),
+            opened.shape()
+        )));
+    }
+    let launch = Launch {
+        grid: [32 * tokens, (per + 1) * (down.outputs / 4), 1],
+        threadgroup: [32, per + 1, 1],
+        outputs: &[(&[tokens, down.outputs], dtype)],
+        template: &[
+            ("T", TemplateArg::Dtype(dtype)),
+            ("BITS", TemplateArg::Int(down.bits)),
+            ("K", TemplateArg::Int(down.inputs)),
+            ("N", TemplateArg::Int(down.outputs)),
+            ("PER", TemplateArg::Int(per)),
+            ("SHARED", TemplateArg::Int(1)),
+            ("SGS", TemplateArg::Int(sgs)),
+            ("SBITS", TemplateArg::Int(sbits)),
+            ("SK", TemplateArg::Int(shared_inputs)),
+        ],
+        init_value: None,
+    };
+    let picks = pairs(picks, tokens, per)?;
+    let weights = weights.reshape(&[tokens * per])?;
+    let inputs = [x, &picks, &weights, &down.words, &down.scales, &down.lut, inner, opened, sw, ss, sb];
+    let mut out = kernels()?.down_all.call(&inputs, &launch)?;
+    out.pop().ok_or_else(|| Error::new("experts in codes, down: no output"))
+}
+
 #[cfg(test)]
 mod tests {
-    use mlx_rt::random;
+    use mlx_rt::{random, Quantization};
 
     use super::*;
 
@@ -456,6 +591,25 @@ mod tests {
                     assert_eq!(got.shape(), [tokens, HIDDEN]);
                     let same = apart(&want, &got);
                     assert!(same <= most, "{bits} bits, {dtype:?}, {tokens} tokens: down {same} apart");
+
+                    // with the shared expert: what the packed stacks' kernel adds to that sum
+                    let scheme = Quantization::Affine { group_size: 64, bits: 4 };
+                    let plain = random::normal(&[HIDDEN, INNER], Dtype::Float32, 0.0, 0.05, Some(&key)).unwrap();
+                    let (sw, ss, sb) = mlx_rt::quantize(&plain.astype(dtype).unwrap(), scheme).unwrap();
+                    let shared = stacked::Stack::single(&sw, &ss, &sb.unwrap(), scheme).unwrap().unwrap();
+                    assert!(adds(down_s, &shared, dtype));
+                    let started = random::normal(&[tokens, INNER], Dtype::Float32, 0.0, 1.0, Some(&key)).unwrap();
+                    let started = started.astype(dtype).unwrap();
+                    let opened: Vec<f32> = (0..tokens).map(|token| 0.8 * token as f32 - 0.5).collect();
+                    let opened = Array::from_slice(&opened, &[tokens, 1]).unwrap().astype(dtype).unwrap();
+                    let want = stacked::down_gated(&started, &opened, Some(&got), &shared).unwrap();
+                    let all = down_all(&turned, &picks, &weights, down_s, &started, &opened, &shared).unwrap();
+                    assert_eq!(all.shape(), [tokens, HIDDEN]);
+                    let same = apart(&want, &all);
+                    assert!(
+                        same == 0.0,
+                        "{bits} bits, {dtype:?}, {tokens} tokens: with the shared expert {same} apart"
+                    );
                 }
             }
         }

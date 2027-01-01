@@ -422,6 +422,9 @@ impl Experts {
             }
         }
         if let Some(coded) = &self.coded {
+            if let Some(out) = self.coded_step(x, &experts, &weights, started)? {
+                return Ok(out);
+            }
             let picked = self.coded(coded, x, &experts, &weights)?;
             mark("experts: weighted sum", &picked)?;
             return self.shared_added(x, Some(&picked), started);
@@ -522,8 +525,8 @@ impl Experts {
     /// are decoded to plain matrices in the rotated basis ([`Trellis::decoded`]), and the (token,
     /// expert) pairs are computed from those as from stacks in memory, on the rotated input: `(w
     /// R)(R x)`. A pass of fewer pairs than the layer has experts (a decoding step) decodes
-    /// nothing: its products are computed from the codes, by the kernels of [`experts_coded`]
-    /// for the few tokens they take and by [`Trellis::products`] otherwise. Any other
+    /// nothing: its products are computed from the codes by [`Trellis::products`], where the
+    /// kernels of [`experts_coded`] did not take it ([`Self::coded_step`]). Any other
     /// in the order of its experts is computed by the kernels of [`experts_tiles`], which decode
     /// the weights a tile at a time, where those run; what is left decodes every expert. No pick
     /// is read on the host.
@@ -538,13 +541,6 @@ impl Experts {
             let [tokens, k] = experts.shape()[..] else {
                 return Err(Error::new(format!("experts of shape {:?}, not [tokens, k]", experts.shape())));
             };
-            if let Some(([gate, up, down], upto)) = &self.coded_step {
-                if tokens <= *upto && x.dtype() == Some(self.dtype) && weights.dtype() == Some(self.dtype) {
-                    let inner = experts_coded::gate_up(&experts_coded::rotate(x, gate)?, &experts, gate, up)?;
-                    mark("experts: gate and up", &inner)?;
-                    return experts_coded::down_sum(&experts_coded::rotate(&inner, down)?, &experts, weights, down);
-                }
-            }
             let chosen = experts.reshape(&[-1])?;
             let rotated = gate.rotation().apply(x)?;
             let inner = swiglu(
@@ -598,6 +594,50 @@ impl Experts {
         let inner = swiglu(&gate_w.forward(&wide, &slots, false)?, &up_w.forward(&wide, &slots, false)?)?;
         let out = down_w.forward(&down.rotation().apply(&inner)?, &slots, false)?;
         out.squeeze_axes(&[-2])?.mul(&weights.expand_dims(-1)?)?.sum(Some(-2), false)
+    }
+
+    /// A decoding step's experts from stacks in trellis codes by the kernels of
+    /// [`experts_coded`], the shared expert added: the passes of few tokens and fewer pairs than
+    /// the layer has experts, and `None` for any other. Where the shared expert's first products
+    /// are in `started` and its down matrix is packed, one kernel computes the down products of
+    /// the picked experts and of the shared one.
+    fn coded_step(
+        &self,
+        x: &Array,
+        experts: &Array,
+        weights: &Array,
+        started: Option<&Started>,
+    ) -> Result<Option<Array>> {
+        let (Some(([gate, up, down], upto)), Some([whole, ..])) = (&self.coded_step, &self.coded) else {
+            return Ok(None);
+        };
+        let taken = x.ndim() == 2
+            && experts.ndim() == 2
+            && experts.shape()[0] <= *upto
+            && experts.len() < whole.shape()[0] as usize
+            && x.dtype() == Some(self.dtype)
+            && weights.dtype() == Some(self.dtype);
+        if !taken {
+            return Ok(None);
+        }
+        let experts = match experts.dtype() {
+            Some(Dtype::Uint32) => experts.clone(),
+            _ => experts.astype(Dtype::Uint32)?,
+        };
+        let inner = experts_coded::gate_up(&experts_coded::rotate(x, gate)?, &experts, gate, up)?;
+        mark("experts: gate and up", &inner)?;
+        let inner = experts_coded::rotate(&inner, down)?;
+        if let (Some(started), Some(([_, _, shared], _))) = (started, &self.shared_stacked) {
+            if experts_coded::adds(down, shared, self.dtype) {
+                let (first, opened) = (&started.inner, &started.opened);
+                let out = experts_coded::down_all(&inner, &experts, weights, down, first, opened, shared)?;
+                mark("experts: shared expert", &out)?;
+                return Ok(Some(out));
+            }
+        }
+        let picked = experts_coded::down_sum(&inner, &experts, weights, down)?;
+        mark("experts: weighted sum", &picked)?;
+        self.shared_added(x, Some(&picked), started).map(Some)
     }
 
     /// The shared expert's output through its gate, added to `picked` if there is one; from
