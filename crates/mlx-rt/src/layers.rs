@@ -6,6 +6,10 @@
 //! (`python/mlx/nn/layers/linear.py`, `embedding.py` and `quantized.py`, version 0.32.5; MIT
 //! license, Copyright Apple Inc., https://github.com/ml-explore/mlx), without the parts that
 //! serve training.
+use std::cell::RefCell;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
 use crate::array::Array;
 use crate::dtype::Dtype;
 use crate::error::{Error, Result};
@@ -175,12 +179,49 @@ pub struct Linear {
     bias: Option<Array>,
     /// The rotation folded into the matrix, applied to the input first
     rotation: Option<Rotation>,
+    /// Where in its checkpoint the layer is, for [`observe_inputs`]; none for a layer made from
+    /// arrays and not named ([`Linear::at`])
+    path: Option<Arc<str>>,
+}
+
+/// What [`observe_inputs`] is given: called with a layer's path in its checkpoint and the input
+/// of one product, `[..., inputs]`, not evaluated. An error it returns is the product's.
+pub type InputObserver = Box<dyn FnMut(&str, &Array) -> Result<()>>;
+
+/// How many threads have an observer: all a product reads when none has.
+static OBSERVERS: AtomicUsize = AtomicUsize::new(0);
+
+thread_local! {
+    static OBSERVER: RefCell<Option<InputObserver>> = const { RefCell::new(None) };
+}
+
+/// Has every linear layer that knows its path ([`Linear::load`], [`Linear::at`]) call `observer`
+/// with the path and its input each time it multiplies on this thread, until another call
+/// replaces it or ends it with `None`; the observer before is returned. This is for a quantizer that weighs a
+/// layer's weights by what they are multiplied with: it runs a model over text and collects the
+/// inputs of the layers it will quantize.
+///
+/// Seen are the products a layer computes itself ([`Linear::forward`]). A kernel that is handed a
+/// layer's arrays ([`Linear::packed`], [`Linear::plain`]) multiplies without the layer, so a
+/// model is to be run with such kernels off, and what was seen checked against what was
+/// expected. A thread has one observer, and a product computed on another thread is not its
+/// to see. A product the observer itself computes is not observed.
+pub fn observe_inputs(observer: Option<InputObserver>) -> Option<InputObserver> {
+    OBSERVER.with(|held| {
+        let before = std::mem::replace(&mut *held.borrow_mut(), observer);
+        match (before.is_some(), held.borrow().is_some()) {
+            (false, true) => OBSERVERS.fetch_add(1, Ordering::Relaxed),
+            (true, false) => OBSERVERS.fetch_sub(1, Ordering::Relaxed),
+            _ => 0,
+        };
+        before
+    })
 }
 
 impl Linear {
     /// A layer with a plain matrix of shape `[outputs, inputs]`.
     pub fn new(weight: Array, bias: Option<Array>) -> Linear {
-        Linear { matrix: Matrix { weight, packing: None }, bias, rotation: None }
+        Linear { matrix: Matrix { weight, packing: None }, bias, rotation: None, path: None }
     }
 
     /// A layer with a quantized matrix, from what [`quantize`](crate::quantize) returns. An error
@@ -192,7 +233,12 @@ impl Linear {
         bias: Option<Array>,
         scheme: Quantization,
     ) -> Result<Linear> {
-        Ok(Linear { matrix: Matrix::packed(weight, scales, biases, scheme, "the layer")?, bias, rotation: None })
+        Ok(Linear {
+            matrix: Matrix::packed(weight, scales, biases, scheme, "the layer")?,
+            bias,
+            rotation: None,
+            path: None,
+        })
     }
 
     /// Takes the layer out of its subtree of a checkpoint: `weight`, `bias` if there is one, and
@@ -211,11 +257,23 @@ impl Linear {
     /// matrix of ternary groups is packed when the checkpoint asks for it
     /// ([`Params::with_ternary_packing`]).
     pub fn load(params: &Params) -> Result<Linear> {
-        let layer = Linear { matrix: Matrix::load(params)?, bias: params.take_optional("bias"), rotation: None };
+        let layer = Linear {
+            matrix: Matrix::load(params)?,
+            bias: params.take_optional("bias"),
+            rotation: None,
+            path: Some(params.path().into()),
+        };
         match load_rotation(params)? {
             Some(rotation) => layer.with_rotation(rotation),
             None => Ok(layer),
         }
+    }
+
+    /// The layer as the one at `path` of its checkpoint, for a layer made from arrays: what
+    /// [`observe_inputs`] names it by. [`Linear::load`] names a layer itself.
+    pub fn at(mut self, path: &str) -> Linear {
+        self.path = Some(path.into());
+        self
     }
 
     /// The layer with `rotation` folded into its matrix: the matrix is `W R^T` for the layer's
@@ -250,7 +308,8 @@ impl Linear {
     /// tokens of a vocabulary.
     pub fn outputs(&self, rows: &Array) -> Result<Linear> {
         let bias = self.bias.as_ref().map(|bias| bias.take(rows, 0)).transpose()?;
-        Ok(Linear { matrix: self.matrix.outputs(rows)?, bias, rotation: self.rotation.clone() })
+        // some of a layer's outputs are not the layer: its inputs are not observed
+        Ok(Linear { matrix: self.matrix.outputs(rows)?, bias, rotation: self.rotation.clone(), path: None })
     }
 
     /// The arrays of a packed matrix as the checkpoint has them: the weight, the scales of its
@@ -280,6 +339,15 @@ impl Linear {
 
     /// `x @ W^T`, without the bias.
     pub(crate) fn product(&self, x: &Array) -> Result<Array> {
+        if OBSERVERS.load(Ordering::Relaxed) > 0 {
+            if let Some(path) = &self.path {
+                OBSERVER.with(|held| match held.try_borrow_mut().as_deref_mut() {
+                    Ok(Some(observer)) => observer(path, x),
+                    // no observer on this thread, or this product is the observer's own
+                    _ => Ok(()),
+                })?;
+            }
+        }
         match &self.rotation {
             Some(rotation) => self.matrix.apply(&rotation.apply(x)?),
             None => self.matrix.apply(x),
