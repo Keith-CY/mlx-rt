@@ -21,11 +21,11 @@ server over mlx-swift-lm, on the same files of `mlx-community/Qwen3.5-9B-4bit`:
 | First token of a short request while three clients send 8192-token prompts (p95, M6 32 GB) | **0.6 s** | 27 s | 31 s |
 | Output with 8 clients (M6 32 GB) | **105 tok/s** | 91 | 26 |
 | Peak memory with 8 clients (M6 32 GB) | 7.0 GiB | 12.3 GiB | **5.8 GiB** |
-| One stream (M3 Ultra 256 GB) | **117 to 118 tok/s** | 99 | 114 |
+| One stream (M3 Ultra 256 GB) | **116 to 117 tok/s** | 98 | 111 |
 | What is shipped | **one executable, 14.2 MB** | a Python environment, 497 MB | 34 MB |
 
 Timings and memory are two rounds' medians, a range where they differ: MLX RT 0.3.6 on the M6 32 GB
-(2026-12-29), 0.3.6 on the M3 Ultra 256 GB (2026-12-30). Every measure, setting and version:
+(2026-12-29), 0.4.0 on the M3 Ultra 256 GB (2027-01-01). Every measure, setting and version:
 [docs/numbers.md](docs/numbers.md).
 
 Where MLX RT does not lead in that release, beyond the spread of the rounds:
@@ -34,11 +34,12 @@ Where MLX RT does not lead in that release, beyond the spread of the rounds:
   to 1014; mlx-swift-lm's time per output token with 4 clients (p95), 33.7 to 33.8 ms against 42.0
   to 42.3; mlx-swift-lm's time per output token with 8 clients (p95), 34.5 ms against 47.0;
   mlx-swift-lm's peak memory with 8 clients, 5.79 to 5.81 GiB against 6.96 to 6.98.
-- M3 Ultra 256 GB: mlx-swift-lm's time per output token with 4 clients (p95), 8.8 ms against 14.6;
-  mlx-lm's output with 8 clients, 177.3 to 178.1 tok/s against 174.6 to 176.2; mlx-swift-lm's time
-  per output token with 8 clients (p95), 8.8 ms against 16.0; mlx-swift-lm's peak memory with 8
-  clients, 6.18 to 6.20 GiB against 13.60 to 13.66; mlx-lm's first token of a conversation's fourth
-  turn (median), 125 to 126 ms against 135.
+- M3 Ultra 256 GB: mlx-swift-lm's time per output token with 4 clients (p95), 8.8 to 10.2 ms
+  against 14.6; mlx-lm's output with 8 clients, 177.5 tok/s against 174.9 to 175.5; mlx-swift-lm's
+  time per output token with 8 clients (p95), 9.5 to 11.1 ms against 15.9 to 16.0; mlx-swift-lm's
+  peak memory with 8 clients, 6.23 to 6.27 GiB against 13.86 to 13.87; mlx-lm's first token of a
+  conversation's fourth turn (median), 125 to 126 ms against 135 to 136; mlx-swift-lm's time from
+  launch to the first token, 0.42 to 0.43 s against 0.48.
 <!-- /numbers -->
 
 ![One short request is sent to three servers, MLX RT's, mlx-lm's and one over mlx-swift-lm, while three clients send each of them 8192-token prompts, Qwen3.5-9B-4bit on two machines. On the Apple M6 32 GB the first token comes after 0.60 s from MLX RT, after 26.91 s from mlx-lm and after 26.19 s from mlx-swift-lm; on the M3 Ultra 256 GB after 0.54 s, 18.31 s and 21.61 s. The clock runs 16 times faster through the waits for the other two.](docs/media/short-request.gif)
