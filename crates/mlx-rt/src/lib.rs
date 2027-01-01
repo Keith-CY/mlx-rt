@@ -155,7 +155,7 @@ pub use io::{
     save_npy_bytes, save_npz, save_npz_bytes, save_npz_compressed, save_npz_compressed_bytes, save_safetensors,
     save_safetensors_bytes, version, weights_fingerprint,
 };
-pub use layers::{Embedding, Linear};
+pub use layers::{observe_inputs, Embedding, InputObserver, Linear};
 pub use layout::{
     safetensors_dir_bytes, safetensors_dir_layout, safetensors_headers, safetensors_layout, LayoutError, LayoutFault,
     SafetensorsEntry, SafetensorsFile,

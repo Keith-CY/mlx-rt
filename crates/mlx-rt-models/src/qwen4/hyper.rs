@@ -174,6 +174,8 @@ pub struct Hyper {
 
 /// The arrays of a linear layer without a bias, as the checkpoint has them.
 struct Stored {
+    /// Where in the checkpoint the layer is
+    path: String,
     weight: Array,
     scales: Option<Array>,
     biases: Option<Array>,
@@ -189,7 +191,13 @@ impl Stored {
             })?),
             None => None,
         };
-        Ok(Stored { weight: params.take("weight")?, scales, biases: params.take_optional("biases"), scheme })
+        Ok(Stored {
+            path: params.path().to_string(),
+            weight: params.take("weight")?,
+            scales,
+            biases: params.take_optional("biases"),
+            scheme,
+        })
     }
 
     fn rows(&self) -> i32 {
@@ -197,10 +205,11 @@ impl Stored {
     }
 
     fn linear(self) -> Result<Linear> {
-        match (self.scales, self.scheme) {
-            (Some(scales), Some(scheme)) => Linear::quantized(self.weight, scales, self.biases, None, scheme),
-            _ => Ok(Linear::new(self.weight, None)),
-        }
+        let layer = match (self.scales, self.scheme) {
+            (Some(scales), Some(scheme)) => Linear::quantized(self.weight, scales, self.biases, None, scheme)?,
+            _ => Linear::new(self.weight, None),
+        };
+        Ok(layer.at(&self.path))
     }
 }
 
