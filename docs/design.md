@@ -3424,8 +3424,9 @@ arguments, and writing files to memory and as `.npz`.
   1. Single stream: a 512-token prompt, 256 tokens out. Decode tokens per second; prefill tokens
      per second on a 4096-token prompt.
   2. Time to first token under concurrency: three clients each sending 8192-token prompts back to
-     back; a fourth sending a 64-token prompt every 2 s. The fourth's time to first token, median
-     and 95th percentile.
+     back; a fourth sending a 64-token prompt 2 to 3 s after the one before, at random (every 2 s
+     until the numbers after 0.4.0: those came at the same point of a server's steps again and
+     again, docs/bench.md). The fourth's time to first token, median and 95th percentile.
   3. Throughput: 4 and 8 clients, each with distinct 1024-token prompts and 256 tokens out.
      Total output tokens per second and the 95th percentile of time per output token.
   4. Prefix reuse: a 2048-token system prompt and a conversation of four turns; time to first
