@@ -7824,6 +7824,26 @@ Files: [`docs/bench/lone-pieces/`](bench/lone-pieces/): `causes-*` the first tab
   fewer of them start in the next step, and it is 497 to 529 ms (the median of ten) against
   main's 431 to 529; sent at any point of a step, the two match (405 and 404 ms). Whether the
   workload should send them at random points instead is open.
+
+  The same from 0.3.5 to 0.3.6 on the M3 Ultra (the median of ten from 351–487 ms to 514–522,
+  the p95 from 587–588 to 667–713): each short request's first token came at one of a few times
+  about 130 ms apart (near 260, 390, 510 and 640 ms), and which of them the ten mostly came at
+  decided the median: from 0.3.6 on, most came at 510 ms. Put back one at a time on 0.4.0, the
+  copies (`--copy off`) and the turn points (`--turn-points off`) left the median at 508–528 ms.
+  With each short request sent 2 to 3 s after the one before (at random), forty a run, two runs
+  each:
+
+  | | first token, mean (ms) | median (ms) | long prompts read, tok/s |
+  |---|---:|---:|---:|
+  | 0.3.5 | 390–404 | 370–392 | 918–921 |
+  | 0.4.0 | 384–409 | 407–413 | 941–949 |
+  | 0.4.0 `--snapshot-every 16` | 372–408 | 384–400 | 916–920 |
+  | 0.4.0 `--step-ms 200` | 297–396 | 266–321 | 872–903 |
+  | 0.4.0 `--step-ms 150` | 229–285 | 209–260 | 780–803 |
+
+  (the last column: the 8192-token prompts the three clients had read, over the run's length).
+  At random points 0.4.0's short requests wait as long as 0.3.5's, and its long prompts are read
+  2 to 3 % faster; a shorter step target trades the one for the other.
 - Start-up against the Swift server: its first token came 0.85 s after its launch in the first
   session and 0.31 to 0.38 s after it in every start recorded since, serve's 0.60 to 0.66 s. Each
   is one start a run; the first session's ratio (0.77 ×) has not been seen again.
