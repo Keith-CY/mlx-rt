@@ -26,6 +26,7 @@
 //! [`image::grid_places`]); video is not read.
 pub mod config;
 pub mod dflash;
+pub mod experts_coded;
 pub mod experts_kernel;
 pub mod experts_tiles;
 pub mod hash;

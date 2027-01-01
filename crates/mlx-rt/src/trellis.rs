@@ -279,6 +279,17 @@ impl Trellis {
         self.bits
     }
 
+    /// The words and the scales as a kernel is given them. Of a stack, those of its first matrix:
+    /// the kernel reads the others behind it. MLX counts the bytes of the arrays a call binds and
+    /// ends its command buffer when they are many, which a stack of the size of a model's is at
+    /// every call.
+    fn bound(&self) -> Result<(Array, Array)> {
+        match self.shape.len() {
+            3 => Ok((self.words.slice_axis(0, 0, 1, 1)?, self.scales.slice_axis(0, 0, 1, 1)?)),
+            _ => Ok((self.words.clone(), self.scales.clone())),
+        }
+    }
+
     /// The rotation of the layer's input the rows are stored in.
     pub fn rotation(&self) -> &Rotation {
         &self.rotation
@@ -405,7 +416,8 @@ impl Trellis {
             ],
             init_value: None,
         };
-        let mut out = kernel()?.call(&[&self.words, &self.scales, &self.lut, chosen], &launch)?;
+        let (words, scales) = self.bound()?;
+        let mut out = kernel()?.call(&[&words, &scales, &self.lut, chosen], &launch)?;
         out.pop().ok_or_else(|| Error::new("trellis decode: no output"))
     }
 
@@ -451,7 +463,8 @@ impl Trellis {
             ],
             init_value: None,
         };
-        let mut out = product_kernel()?.call(&[&self.words, &self.scales, &self.lut, experts, x], &launch)?;
+        let (words, scales) = self.bound()?;
+        let mut out = product_kernel()?.call(&[&words, &scales, &self.lut, experts, x], &launch)?;
         out.pop().ok_or_else(|| Error::new("trellis products: no output"))
     }
 

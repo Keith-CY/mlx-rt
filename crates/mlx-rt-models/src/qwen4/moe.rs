@@ -12,6 +12,7 @@ use mlx_rt::{Array, Dtype, Error, Linear, Parameters, Params, Result};
 use super::mapped::{MappedSource, MappedStacks};
 
 use super::config::Config;
+use super::experts_coded;
 use super::experts_kernel::stacked;
 use super::experts_tiles;
 use super::hyper::{fused, Fused};
@@ -160,6 +161,10 @@ pub struct Experts {
     tiled: Option<[experts_tiles::Stack; 3]>,
     /// The stacks in codes as the kernels of [`experts_tiles`] take them, where those fit
     coded_tiles: Option<[experts_tiles::Stack; 3]>,
+    /// The stacks in codes as the kernels for a step of a few tokens read them
+    /// ([`experts_coded`]), where they compute them, and up to how many tokens they do
+    /// ([`Config::experts_stacked_upto`])
+    coded_step: Option<([experts_coded::Stack; 3], i32)>,
     /// From how many pairs an expert the tiles are taken ([`Config::experts_tiles_from`])
     tiles_from: i32,
     /// The shared expert's matrices as [`stacked::gate_up_single`] and [`stacked::down_gated`]
@@ -288,11 +293,21 @@ impl Experts {
             }
             _ => None,
         };
+        let coded_step = match (&coded, config.experts_kernel, config.experts_stacked_upto) {
+            (Some([gate, up, down]), true, upto) if upto > 0 => match [gate, up, down].map(experts_coded::Stack::of) {
+                [Ok(Some(gate)), Ok(Some(up)), Ok(Some(down))] => {
+                    experts_coded::fit(&gate, &up, &down, config.experts_per_token).then_some(([gate, up, down], upto))
+                }
+                _ => None,
+            },
+            _ => None,
+        };
         let experts = Experts {
             router,
             stacks: in_memory,
             coded,
             coded_tiles,
+            coded_step,
             stacked,
             tiled,
             tiles_from: config.experts_tiles_from,
@@ -507,7 +522,8 @@ impl Experts {
     /// are decoded to plain matrices in the rotated basis ([`Trellis::decoded`]), and the (token,
     /// expert) pairs are computed from those as from stacks in memory, on the rotated input: `(w
     /// R)(R x)`. A pass of fewer pairs than the layer has experts (a decoding step) decodes
-    /// nothing: its products are computed from the codes ([`Trellis::products`]). Any other
+    /// nothing: its products are computed from the codes, by the kernels of [`experts_coded`]
+    /// for the few tokens they take and by [`Trellis::products`] otherwise. Any other
     /// in the order of its experts is computed by the kernels of [`experts_tiles`], which decode
     /// the weights a tile at a time, where those run; what is left decodes every expert. No pick
     /// is read on the host.
@@ -522,6 +538,13 @@ impl Experts {
             let [tokens, k] = experts.shape()[..] else {
                 return Err(Error::new(format!("experts of shape {:?}, not [tokens, k]", experts.shape())));
             };
+            if let Some(([gate, up, down], upto)) = &self.coded_step {
+                if tokens <= *upto && x.dtype() == Some(self.dtype) && weights.dtype() == Some(self.dtype) {
+                    let inner = experts_coded::gate_up(&experts_coded::rotate(x, gate)?, &experts, gate, up)?;
+                    mark("experts: gate and up", &inner)?;
+                    return experts_coded::down_sum(&experts_coded::rotate(&inner, down)?, &experts, weights, down);
+                }
+            }
             let chosen = experts.reshape(&[-1])?;
             let rotated = gate.rotation().apply(x)?;
             let inner = swiglu(
@@ -727,22 +750,25 @@ mod tests {
 
     /// Experts kept as codes give what the same codes decoded to plain stacks when the model is
     /// loaded give, to the rounding of products computed in another basis: for a step of one
-    /// token and of three (the experts of the pairs decoded), and for 16 and 40 tokens (every
-    /// expert decoded), in the order of the tokens and in the order of the experts.
+    /// token and of three (their products computed from the codes, by the kernels for a step and
+    /// by [`Trellis::products`]), and for 16 and 40 tokens (every expert decoded), in the order
+    /// of the tokens and in the order of the experts.
     #[test]
     fn experts_in_codes_give_what_their_plain_stacks_give() {
         let dense = load(None, |config| config.experts_trellis_dense = true).unwrap();
         assert!(dense.coded.is_none() && dense.stacks.is_some());
         // in the order of the experts by the kernels for tiles, or from every expert decoded, and
         // in the order of the tokens
-        for (sorted_from, tiles) in [(3, true), (3, false), (i32::MAX, true)] {
+        for (sorted_from, tiles, stacked_upto) in [(3, true, 8), (3, false, 8), (i32::MAX, true, 8), (3, true, 0)] {
             let coded = load(None, |config| {
                 config.experts_sorted_from = sorted_from;
                 config.experts_tiles = tiles;
+                config.experts_stacked_upto = stacked_upto;
             })
             .unwrap();
             assert!(coded.coded.is_some() && coded.stacks.is_none());
             assert_eq!(coded.coded_tiles.is_some(), tiles);
+            assert_eq!(coded.coded_step.is_some(), stacked_upto > 0);
             for (tokens, seed) in [(1, 31), (3, 32), (16, 33), (40, 34)] {
                 let key = random::key(seed).unwrap();
                 let x = random::normal(&[tokens, WIDTH], Dtype::Float32, 0.0, 1.0, Some(&key)).unwrap();
@@ -754,7 +780,7 @@ mod tests {
                     assert!(size > 0.01, "{tokens} tokens: outputs of {size}");
                     assert!(
                         apart <= 2e-4 * size,
-                        "{tokens} tokens, sorted from {sorted_from}, tiles {tiles}: {apart} of {size}"
+                        "{tokens} tokens, sorted from {sorted_from}, tiles {tiles}, step kernels up to {stacked_upto}: {apart} of {size}"
                     );
                 }
             }

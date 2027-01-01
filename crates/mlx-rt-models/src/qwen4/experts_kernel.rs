@@ -220,7 +220,7 @@ pub mod stacked {
 
     /// `silu(gate) * up` and an output times its weight, each operation rounded to the element
     /// type as the plain operations round them.
-    const HELPERS: &str = r#"
+    pub(crate) const HELPERS: &str = r#"
 template <typename T>
 inline T qwen4_experts_swiglu(T g, T u) {
     #pragma METAL fp contract(off)

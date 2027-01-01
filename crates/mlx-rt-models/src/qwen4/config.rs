@@ -93,7 +93,9 @@ pub struct Config {
     /// ([`super::experts_kernel::stacked`]), in place of three gathered products, an activation,
     /// and a product and a sum over the experts: the same values bit for bit, in two pieces of
     /// work for the device a layer in place of seven. Taken where the kernels compute the
-    /// experts' packing and sizes; 0 for never. Not in `config.json`.
+    /// experts' packing and sizes; 0 for never. Stacks in trellis codes have kernels of their own
+    /// for the same passes ([`super::experts_coded`]), whose values are the plain operations' to
+    /// the rounding of sums added in another order. Not in `config.json`.
     pub experts_stacked_upto: i32,
     /// Whether the picked experts of a piece of a prompt, their stacks in memory, are computed
     /// by the model's kernels for pairs in the order of their experts
