@@ -69,6 +69,173 @@ const TAIL: &str = r#"
     }
 "#;
 
+/// Fused Apple Silicon Metal kernel for NVFP4 mapped on-demand MoE experts:
+/// 8 experts × (1 or 2 projections) in a single dispatch, reading packed E2M1 nibbles (group_size=16),
+/// E4M3 uint8 group scales, and per-(product, expert) FP32 multiplicative `weight_scale_2` inside
+/// the FP32 accumulator before casting to `T`.
+///
+/// Each SIMD lane processes exactly 16 inputs = 1 NVFP4 group = 2 uint32 words + 1 uint8 scale,
+/// so one 32-lane SIMD group sweeps `BLOCK = 512` inputs per K step (`K = 2048` -> 4 steps,
+/// `K = 512` -> 1 step, exact match for Qwen4-35B-A3B).
+const NVFP4_HEADER: &str = r#"
+constant float NVFP4_E2M1_LUT[16] = {
+    0.0f,  0.5f,  1.0f,  1.5f,  2.0f,  3.0f,  4.0f,  6.0f,
+   -0.0f, -0.5f, -1.0f, -1.5f, -2.0f, -3.0f, -4.0f, -6.0f
+};
+inline float nvfp4_e4m3_scale(uint8_t sb) {
+    uint32_t s_sign = (uint32_t(sb) & 0x80u) << 24;
+    uint32_t s_exp = (uint32_t(sb) >> 3) & 0x0Fu;
+    uint32_t s_man = uint32_t(sb) & 0x07u;
+    if (s_exp == 0u) {
+        float mag = float(s_man) * (1.0f / 512.0f);
+        return s_sign ? -mag : mag;
+    }
+    return as_type<float>(s_sign | ((s_exp + 120u) << 23) | (s_man << 20));
+}
+"#;
+
+const NVFP4_BODY: &str = r#"
+    constexpr int VALUES = 16;
+    constexpr int BLOCK = 512;
+    const uint lane = thread_index_in_simdgroup;
+    const int pair = threadgroup_position_in_grid.x;
+    const int expert = pair % 8;
+    const int product = pair / 8;
+    const int first = threadgroup_position_in_grid.y * 8 + simdgroup_index_in_threadgroup * 4;
+    const device uint8_t* row = expert == 0 ? r0 : expert == 1 ? r1 : expert == 2 ? r2 : expert == 3 ? r3
+        : expert == 4 ? r4 : expert == 5 ? r5 : expert == 6 ? r6 : r7;
+    const int row_words = K / 8;
+    const int row_groups = K / 16;
+    const device uint32_t* ws = (const device uint32_t*)(row + (product == 0 ? W0 : W1))
+        + size_t(first) * row_words + lane * 2;
+    const device uint8_t* scales = (const device uint8_t*)(row + (product == 0 ? S0 : S1))
+        + size_t(first) * row_groups + lane;
+    const device T* xs = x + (EACH ? expert * K : 0) + lane * VALUES;
+    const float gscale = gs[pair];
+    float x_thread[VALUES];
+    float result[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    for (int k = 0; k < K; k += BLOCK) {
+        #pragma unroll
+        for (int i = 0; i < VALUES; i++) {
+            x_thread[i] = static_cast<float>(xs[i]);
+        }
+        #pragma unroll
+        for (int r = 0; r < 4; r++) {
+            const uint2 wp = *(const device uint2*)(ws + r * row_words);
+            const uint32_t w0 = wp.x;
+            const uint32_t w1 = wp.y;
+            const float scale = nvfp4_e4m3_scale(scales[r * row_groups]);
+            float accum = 0.0f;
+            accum = fma(NVFP4_E2M1_LUT[w0 & 0xFu], x_thread[0], accum);
+            accum = fma(NVFP4_E2M1_LUT[(w0 >> 4) & 0xFu], x_thread[1], accum);
+            accum = fma(NVFP4_E2M1_LUT[(w0 >> 8) & 0xFu], x_thread[2], accum);
+            accum = fma(NVFP4_E2M1_LUT[(w0 >> 12) & 0xFu], x_thread[3], accum);
+            accum = fma(NVFP4_E2M1_LUT[(w0 >> 16) & 0xFu], x_thread[4], accum);
+            accum = fma(NVFP4_E2M1_LUT[(w0 >> 20) & 0xFu], x_thread[5], accum);
+            accum = fma(NVFP4_E2M1_LUT[(w0 >> 24) & 0xFu], x_thread[6], accum);
+            accum = fma(NVFP4_E2M1_LUT[(w0 >> 28) & 0xFu], x_thread[7], accum);
+            accum = fma(NVFP4_E2M1_LUT[w1 & 0xFu], x_thread[8], accum);
+            accum = fma(NVFP4_E2M1_LUT[(w1 >> 4) & 0xFu], x_thread[9], accum);
+            accum = fma(NVFP4_E2M1_LUT[(w1 >> 8) & 0xFu], x_thread[10], accum);
+            accum = fma(NVFP4_E2M1_LUT[(w1 >> 12) & 0xFu], x_thread[11], accum);
+            accum = fma(NVFP4_E2M1_LUT[(w1 >> 16) & 0xFu], x_thread[12], accum);
+            accum = fma(NVFP4_E2M1_LUT[(w1 >> 20) & 0xFu], x_thread[13], accum);
+            accum = fma(NVFP4_E2M1_LUT[(w1 >> 24) & 0xFu], x_thread[14], accum);
+            accum = fma(NVFP4_E2M1_LUT[(w1 >> 28) & 0xFu], x_thread[15], accum);
+            result[r] += scale * accum;
+        }
+        ws += BLOCK / 8;
+        scales += BLOCK / 16;
+        xs += BLOCK;
+    }
+    #pragma unroll
+    for (int r = 0; r < 4; r++) {
+        result[r] = simd_sum(result[r]) * gscale;
+        if (lane == 0) {
+            y[size_t(pair) * N + first + r] = static_cast<T>(result[r]);
+        }
+    }
+"#;
+
+fn kernel_nvfp4() -> Result<&'static MetalKernel> {
+    static KERNEL: OnceLock<std::result::Result<MetalKernel, Error>> = OnceLock::new();
+    let made = KERNEL.get_or_init(|| {
+        let mut src = KernelSource::new(
+            "qwen4_experts_products_nvfp4",
+            &["x", "gs", "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7"],
+            &["y"],
+            NVFP4_BODY,
+        );
+        src.header = NVFP4_HEADER;
+        MetalKernel::new(&src)
+    });
+    made.as_ref().map_err(Clone::clone)
+}
+
+/// Whether [`products_nvfp4`] computes a product of `inputs` by `outputs` packed as NVFP4.
+pub fn fits_nvfp4(inputs: i32, outputs: i32, scheme: Quantization) -> bool {
+    scheme == Quantization::Nvfp4 && inputs > 0 && inputs % 512 == 0 && outputs > 0 && outputs % 8 == 0
+}
+
+/// Fused NVFP4 product of 1-token input `x` against 8 mapped expert row buffers (`rows`),
+/// for 1 or 2 projections (`places`: `[weight_byte_offset, scales_byte_offset]` per projection),
+/// with per-(product, expert) FP32 multiplicative `mul_scales` (`[products * 8]`).
+pub fn products_nvfp4(
+    x: &Array,
+    rows: &[Array],
+    places: &[[usize; 2]],
+    mul_scales: &[f32],
+    inputs: i32,
+    outputs: i32,
+    each: bool,
+) -> Result<Array> {
+    let dtype = x.dtype().ok_or_else(|| Error::new("nvfp4 experts products: unknown element type"))?;
+    let expected_x = match each {
+        true => vec![EXPERTS as i32, inputs],
+        false => vec![1, inputs],
+    };
+    let ok = fits_nvfp4(inputs, outputs, Quantization::Nvfp4)
+        && matches!(dtype, Dtype::Float16 | Dtype::Bfloat16 | Dtype::Float32)
+        && x.shape() == expected_x
+        && rows.len() == EXPERTS
+        && matches!(places.len(), 1 | 2)
+        && mul_scales.len() == places.len() * EXPERTS
+        && rows.iter().all(|row| row.ndim() == 1 && row.dtype() == Some(Dtype::Uint8));
+    if !ok {
+        return Err(Error::new(format!(
+            "nvfp4 experts products: inputs {:?} of {dtype:?}, {} rows, {} matrices of {outputs}x{inputs}",
+            x.shape(),
+            rows.len(),
+            places.len()
+        )));
+    }
+    let second = places.get(1).copied().unwrap_or(places[0]);
+    let count = (places.len() * EXPERTS) as i32;
+    let gs = Array::from_slice(mul_scales, &[count])?;
+    let launch = Launch {
+        grid: [32 * count, 2 * (outputs / 8), 1],
+        threadgroup: [32, 2, 1],
+        outputs: &[(&[count, outputs], dtype)],
+        template: &[
+            ("T", TemplateArg::Dtype(dtype)),
+            ("K", TemplateArg::Int(inputs)),
+            ("N", TemplateArg::Int(outputs)),
+            ("EACH", TemplateArg::Bool(each)),
+            ("W0", TemplateArg::Int(places[0][0] as i32)),
+            ("S0", TemplateArg::Int(places[0][1] as i32)),
+            ("W1", TemplateArg::Int(second[0] as i32)),
+            ("S1", TemplateArg::Int(second[1] as i32)),
+        ],
+        init_value: None,
+    };
+    let mut args: Vec<&Array> = Vec::with_capacity(EXPERTS + 2);
+    args.push(x);
+    args.push(&gs);
+    args.extend(rows.iter());
+    let mut out = kernel_nvfp4()?.call(&args, &launch)?;
+    Ok(out.remove(0))
+}
+
 fn kernel() -> Result<&'static MetalKernel> {
     static KERNEL: OnceLock<std::result::Result<MetalKernel, Error>> = OnceLock::new();
     let made = KERNEL.get_or_init(|| {

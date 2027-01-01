@@ -54,6 +54,9 @@ use super::config::Config;
 use super::hyper::{fused, Fused};
 use super::{experts_kernel, moe_kernel};
 
+/// `F8E4M3_MAX * F4E2M1_MAX = 448.0 * 6.0` (matches `mlx::backend::metal::fp_quantized.h`).
+const NVFP4_GLOBAL_SCALE_FACTOR: f32 = 2688.0;
+
 /// From how many tokens a pass takes the slots when [`Config::experts_slots_from`] leaves the
 /// choice and the limit does not hold every expert: below it, a pass picks so few experts that
 /// computing them one after the other is faster than stacking them.
@@ -181,19 +184,81 @@ impl<'a> MappedSource<'a> {
     ) -> Result<MappedStacks> {
         let experts = config.experts;
         let mut schemes = Vec::new();
+        let mut piece_offsets = Vec::new();
+        let mut global_scales: Vec<Option<Array>> = Vec::new();
+        let mut mul_scales: Vec<Option<Vec<f32>>> = Vec::new();
         let mut arrays = Vec::new();
         for name in names {
             let stack = stacks.sub(name);
             let scheme = stack.quantization()?;
-            let Some(scheme @ Quantization::Affine { .. }) = scheme else {
+            let Some(scheme) = scheme else {
                 return Err(Error::new(format!(
-                    "{}: experts are read from files when packed with biases only",
+                    "{}: experts are read from files when packed as affine, nvfp4, mxfp4, or mxfp8",
                     stack.path()
                 )));
             };
+            piece_offsets.push(arrays.len());
             schemes.push(scheme);
-            for piece in ["weight", "scales", "biases"] {
-                arrays.push(format!("{}.{piece}", stack.path()));
+            match scheme {
+                Quantization::Affine { .. } => {
+                    for piece in ["weight", "scales", "biases"] {
+                        arrays.push(format!("{}.{piece}", stack.path()));
+                    }
+                    global_scales.push(None);
+                    mul_scales.push(None);
+                }
+                Quantization::Nvfp4 | Quantization::Mxfp4 | Quantization::Mxfp8 => {
+                    for piece in ["weight", "scales"] {
+                        arrays.push(format!("{}.{piece}", stack.path()));
+                    }
+                    let (gs_arr, mul_vec) = if scheme == Quantization::Nvfp4 {
+                        if let Some(gs) = stack.take_optional("global_scale") {
+                            let gs = gs.astype(Dtype::Float32)?;
+                            if gs.shape() != [experts] {
+                                return Err(Error::new(format!(
+                                    "{}.global_scale has shape {:?}, expected [{experts}]",
+                                    stack.path(),
+                                    gs.shape()
+                                )));
+                            }
+                            let mul: Vec<f32> = gs.div(&Array::scalar(NVFP4_GLOBAL_SCALE_FACTOR)?)?.to_vec()?;
+                            mlx_rt::eval_all(&[&gs])?;
+                            (Some(gs), Some(mul))
+                        } else if let Some(ws2) = stack.take_optional("weight_scale_2") {
+                            let ws2 = ws2.astype(Dtype::Float32)?;
+                            if ws2.shape() != [experts] {
+                                return Err(Error::new(format!(
+                                    "{}.weight_scale_2 has shape {:?}, expected [{experts}]",
+                                    stack.path(),
+                                    ws2.shape()
+                                )));
+                            }
+                            let gs = ws2.mul(&Array::scalar(NVFP4_GLOBAL_SCALE_FACTOR)?)?;
+                            mlx_rt::eval_all(&[&gs])?;
+                            let mul: Vec<f32> = ws2.to_vec()?;
+                            (Some(gs), Some(mul))
+                        } else if let Some(wgs) = stack.take_optional("weight_global_scale") {
+                            let wgs = wgs.astype(Dtype::Float32)?;
+                            if wgs.shape() != [experts] {
+                                return Err(Error::new(format!(
+                                    "{}.weight_global_scale has shape {:?}, expected [{experts}]",
+                                    stack.path(),
+                                    wgs.shape()
+                                )));
+                            }
+                            let gs = Array::scalar(NVFP4_GLOBAL_SCALE_FACTOR)?.div(&wgs)?;
+                            let mul: Vec<f32> = Array::scalar(1.0f32)?.div(&wgs)?.to_vec()?;
+                            mlx_rt::eval_all(&[&gs])?;
+                            (Some(gs), Some(mul))
+                        } else {
+                            (None, None)
+                        }
+                    } else {
+                        (None, None)
+                    };
+                    global_scales.push(gs_arr);
+                    mul_scales.push(mul_vec);
+                }
             }
             stacks.ignore(name);
         }
@@ -232,6 +297,11 @@ impl<'a> MappedSource<'a> {
         let pool = self.pool.clone();
         let (slots_cached, overlap) = (config.experts_slots_cached, config.experts_overlap);
         let schemes = [schemes[0], schemes[1], schemes[2]];
+        let piece_offsets = [piece_offsets[0], piece_offsets[1], piece_offsets[2]];
+        let global_scales: [Option<Array>; 3] =
+            global_scales.try_into().map_err(|_| Error::new("expected 3 expert stacks"))?;
+        let mul_scales: [Option<Vec<f32>>; 3] =
+            mul_scales.try_into().map_err(|_| Error::new("expected 3 expert stacks"))?;
         let ahead = Ahead {
             layers: self.layers.clone(),
             at: self.layers.rows.borrow().len(),
@@ -242,7 +312,21 @@ impl<'a> MappedSource<'a> {
         self.layers.rows.borrow_mut().push(rows.clone());
         self.layers.last.borrow_mut().push(Vec::new());
         let (together, fits) = (config.experts_together, Cell::new(None));
-        Ok(MappedStacks { rows, schemes, slots, slots_from, slots_cached, overlap, together, fits, ahead, pool })
+        Ok(MappedStacks {
+            rows,
+            schemes,
+            piece_offsets,
+            global_scales,
+            mul_scales,
+            slots,
+            slots_from,
+            slots_cached,
+            overlap,
+            together,
+            fits,
+            ahead,
+            pool,
+        })
     }
 }
 
@@ -250,6 +334,9 @@ impl<'a> MappedSource<'a> {
 pub(crate) struct MappedStacks {
     rows: MappedRows,
     schemes: [Quantization; 3],
+    piece_offsets: [usize; 3],
+    global_scales: [Option<Array>; 3],
+    mul_scales: [Option<Vec<f32>>; 3],
     /// The experts in slots of stacks, with [`Config::experts_slots`]
     slots: Option<MappedSlots>,
     /// From how many tokens a pass takes the slots ([`Config::experts_slots_from`])
@@ -319,16 +406,33 @@ impl MappedStacks {
             self.pool.trim_slots()?;
             return Ok(None);
         }
-        let stacks = |stacks: &[Array]| -> Result<[SwitchLinear; 3]> {
-            let stack = |stack: usize| {
-                let piece = |i: usize| stacks[stack * 3 + i].clone();
-                SwitchLinear::quantized(piece(0), piece(1), Some(piece(2)), None, self.schemes[stack])
+        let build_stacks = |stacks: &[Array], slot_rows: Option<&[u32]>| -> Result<[SwitchLinear; 3]> {
+            let stack = |s: usize| -> Result<SwitchLinear> {
+                let off = self.piece_offsets[s];
+                let biases = matches!(self.schemes[s], Quantization::Affine { .. }).then(|| stacks[off + 2].clone());
+                let lin = SwitchLinear::quantized(
+                    stacks[off].clone(),
+                    stacks[off + 1].clone(),
+                    biases,
+                    None,
+                    self.schemes[s],
+                )?;
+                match &self.global_scales[s] {
+                    Some(gs) => match slot_rows {
+                        Some(rows) => {
+                            let idx = Array::from_slice(rows, &[rows.len() as i32])?;
+                            lin.with_global_scale(gs.take(&idx, 0)?)
+                        }
+                        None => lin.with_global_scale(gs.clone()),
+                    },
+                    None => Ok(lin),
+                }
             };
             Ok([stack(0)?, stack(1)?, stack(2)?])
         };
         // every expert in the slot of its number: the picks are the slots, and stay on the device
         if let Some(whole) = slots.whole()? {
-            return Ok(Some((stacks(&whole)?, experts.clone())));
+            return Ok(Some((build_stacks(&whole, None)?, experts.clone())));
         }
         let picks: Vec<u32> = experts.astype(Dtype::Uint32)?.reshape(&[-1])?.to_vec()?;
         if self.slots_cached > 0.0 {
@@ -343,6 +447,7 @@ impl MappedStacks {
             }
         }
         let placed = slots.place(&picks)?;
+        let held = slots.held_rows();
         self.ahead.ask(experts.shape()[0], || {
             let mut distinct = picks.clone();
             distinct.sort_unstable();
@@ -350,7 +455,7 @@ impl MappedStacks {
             distinct
         })?;
         let slots = Array::from_slice(&placed.slots, &experts.shape())?;
-        Ok(Some((stacks(&placed.stacks)?, slots)))
+        Ok(Some((build_stacks(&placed.stacks, Some(&held))?, slots)))
     }
 
     /// How many experts the layer has.
@@ -376,6 +481,52 @@ impl MappedStacks {
         let [gate, up, down] = self.schemes;
         let fits = self.fits.get() != Some(false);
         if !fits || picks.len() != experts_kernel::EXPERTS || distinct.len() != picks.len() {
+            return Ok(None);
+        }
+        if gate == Quantization::Nvfp4 && up == Quantization::Nvfp4 && down == Quantization::Nvfp4 {
+            let mut taken: Vec<(u32, Option<Array>)> = Vec::with_capacity(distinct.len());
+            let mut sizes = None;
+            for &expert in distinct {
+                let pieces = self.rows.row(expert as usize)?;
+                sizes = Some((pieces[self.piece_offsets[0]].shape(), pieces[self.piece_offsets[2]].shape()));
+                taken.push((expert, self.rows.bytes(expert as usize)));
+            }
+            let Some((gate_w_shape, down_w_shape)) = sizes else { return Ok(None) };
+            let (&[inner, _], &[hidden, _]) = (&gate_w_shape[..], &down_w_shape[..]) else { return Ok(None) };
+            let ok = x.shape() == [1, hidden]
+                && experts_kernel::fits_nvfp4(hidden, inner, gate)
+                && experts_kernel::fits_nvfp4(inner, hidden, down);
+            self.fits.set(Some(ok));
+            if !ok {
+                return Ok(None);
+            }
+            let row = |expert: &u32| taken.iter().find(|(t, _)| t == expert).and_then(|(_, b)| b.clone());
+            let Some(rows) = picks.iter().map(row).collect::<Option<Vec<Array>>>() else { return Ok(None) };
+            let at = self.rows.places();
+            let p = |s: usize| [at[self.piece_offsets[s]], at[self.piece_offsets[s] + 1]];
+            let mut gu_scales = Vec::with_capacity(picks.len() * 2);
+            for &e in picks {
+                gu_scales.push(self.mul_scales[0].as_ref().map_or(1.0, |v| v[e as usize]));
+            }
+            for &e in picks {
+                gu_scales.push(self.mul_scales[1].as_ref().map_or(1.0, |v| v[e as usize]));
+            }
+            let d_scales: Vec<f32> =
+                picks.iter().map(|&e| self.mul_scales[2].as_ref().map_or(1.0, |v| v[e as usize])).collect();
+            let count = picks.len() as i32;
+            let both = experts_kernel::products_nvfp4(x, &rows, &[p(0), p(1)], &gu_scales, hidden, inner, false)?;
+            let inner_values = fused(
+                &fused_ops.swiglu,
+                &[&both.slice_axis(0, 0, count, 1)?, &both.slice_axis(0, count, 2 * count, 1)?],
+            )?;
+            return experts_kernel::products_nvfp4(&inner_values, &rows, &[p(2)], &d_scales, inner, hidden, true)
+                .map(Some);
+        }
+        if !matches!(gate, Quantization::Affine { .. })
+            || !matches!(up, Quantization::Affine { .. })
+            || !matches!(down, Quantization::Affine { .. })
+        {
+            self.fits.set(Some(false));
             return Ok(None);
         }
         // taken into use in the order they are when computed one after the other
@@ -456,8 +607,37 @@ impl MappedStacks {
             false => weights.astype(dtype)?,
         };
         // a step of one token whose experts are all there: their products in two calls
-        if tokens == 1 && self.together && bringing.as_ref().is_none_or(|bringing| bringing.missing.is_empty()) {
-            if let Some(outputs) = self.together(x, &picks, &distinct, fused_ops)? {
+        // For NVFP4, also dispatch fused per-token kernels for small decode/MTP batches (tokens <= 4)
+        // when all picked experts are resident, replacing up to 4*24=96 separate matmuls + casts
+        // with 2*tokens fused Metal dispatches per layer.
+        let all_ready = bringing.as_ref().is_none_or(|bringing| bringing.missing.is_empty());
+        let is_nvfp4 = self.schemes == [Quantization::Nvfp4; 3];
+        if self.together
+            && all_ready
+            && (tokens == 1 || (is_nvfp4 && tokens <= 4 && k as usize == experts_kernel::EXPERTS))
+        {
+            let mut tok_outs = Vec::with_capacity(tokens as usize);
+            let mut ok = true;
+            for t in 0..tokens as usize {
+                let tp = &picks[t * k as usize..(t + 1) * k as usize];
+                let mut td = tp.to_vec();
+                td.sort_unstable();
+                td.dedup();
+                let xt = if tokens == 1 { x.clone() } else { x.slice_axis(0, t as i32, t as i32 + 1, 1)? };
+                match self.together(&xt, tp, &td, fused_ops)? {
+                    Some(out) => tok_outs.push(out),
+                    None => {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+            if ok {
+                let outputs = if tok_outs.len() == 1 {
+                    tok_outs.remove(0)
+                } else {
+                    concatenate(&tok_outs.iter().collect::<Vec<_>>(), 0)?
+                };
                 return match kernel && outputs.dtype() == Some(dtype) {
                     true => moe_kernel::weighted_sum(&outputs, &weights, None, hidden),
                     false => {
@@ -483,12 +663,20 @@ impl MappedStacks {
                 false => x.take(&Array::from_slice(&rows, &[rows.len() as i32])?, 0)?,
             };
             let pieces = self.rows.row(expert as usize)?;
-            let layer = |stack: usize| {
-                let piece = |i: usize| pieces[stack * 3 + i].clone();
-                Linear::quantized(piece(0), piece(1), Some(piece(2)), None, self.schemes[stack])
+            let apply = |stack: usize, inp: &Array| -> Result<Array> {
+                let off = self.piece_offsets[stack];
+                let biases =
+                    matches!(self.schemes[stack], Quantization::Affine { .. }).then(|| pieces[off + 2].clone());
+                let lin =
+                    Linear::quantized(pieces[off].clone(), pieces[off + 1].clone(), biases, None, self.schemes[stack])?;
+                let out = lin.forward(inp)?;
+                match &self.mul_scales[stack] {
+                    Some(ms) => out.astype(Dtype::Float32)?.mul(&Array::scalar(ms[expert as usize])?)?.astype(dtype),
+                    None => Ok(out),
+                }
             };
-            let inner = fused(&fused_ops.swiglu, &[&layer(0)?.forward(&xs)?, &layer(1)?.forward(&xs)?])?;
-            layer(2)?.forward(&inner)
+            let inner = fused(&fused_ops.swiglu, &[&apply(0, &xs)?, &apply(1, &xs)?])?;
+            apply(2, &inner)
         };
         let mut outputs: Vec<Option<Array>> = vec![None; groups.len()];
         if let Some(bringing) = bringing.filter(|bringing| !bringing.missing.is_empty()) {

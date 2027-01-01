@@ -13,6 +13,11 @@ use crate::params::{Parameters, Params};
 use crate::quant::{dequantize, pack_ternary, quantized_matmul, Quantization};
 use crate::rotation::Rotation;
 
+/// `F8E4M3_MAX * F4E2M1_MAX = 448.0 * 6.0`: MLX's `global_scale` for NVFP4 stores tensor absmax
+/// and divides by this constant inside the Metal kernel, whereas NVIDIA ModelOpt's `weight_scale_2`
+/// stores the direct multiplicative dequantization scale (`absmax / 2688.0`).
+pub const NVFP4_GLOBAL_SCALE_FACTOR: f32 = 2688.0;
+
 /// What a quantized matrix has besides its packed elements.
 #[derive(Clone)]
 pub(crate) struct Packing {
@@ -100,6 +105,17 @@ impl Matrix {
         // one the checkpoint does not have is an error
         match params.take_optional("global_scale") {
             Some(scale) => matrix.with_global_scale(scale, what),
+            None if declared.scheme == Quantization::Nvfp4 && !declared.global_scale => {
+                if let Some(ws2) = params.take_optional("weight_scale_2") {
+                    let converted = ws2.astype(Dtype::Float32)?.mul(&Array::scalar(NVFP4_GLOBAL_SCALE_FACTOR)?)?;
+                    matrix.with_global_scale(converted, what)
+                } else if let Some(wgs) = params.take_optional("weight_global_scale") {
+                    let converted = Array::scalar(NVFP4_GLOBAL_SCALE_FACTOR)?.div(&wgs.astype(Dtype::Float32)?)?;
+                    matrix.with_global_scale(converted, what)
+                } else {
+                    Ok(matrix)
+                }
+            }
             None if declared.global_scale => Err(Error::new(format!(
                 "config.json declares a global_scale for {what}, and the checkpoint has no {what}.global_scale"
             ))),

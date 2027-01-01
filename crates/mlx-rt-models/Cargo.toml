@@ -227,6 +227,11 @@ name = "qwen4_experts_tiles"
 path = "tests/qwen4/experts_tiles.rs"
 required-features = ["qwen4"]
 
+[[test]]
+name = "qwen4_nvfp4"
+path = "tests/qwen4/nvfp4.rs"
+required-features = ["qwen4"]
+
 # What a checkpoint's files hold and what loading them takes: the estimate of the headers, and
 # with --load the model loaded and measured beside it
 [[example]]

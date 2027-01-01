@@ -874,6 +874,11 @@ impl MappedSlots {
         self.state.borrow().lying
     }
 
+    /// The original row index currently held in each filled slot (`0..filled`), in slot order.
+    pub fn held_rows(&self) -> Vec<u32> {
+        self.state.borrow().held.iter().map(|held| held.row as u32).collect()
+    }
+
     /// Puts every row of `rows` in a slot, the rows asked for least recently giving up theirs,
     /// and returns the slot of each and the stacks to pick them from. The stacks are good for
     /// computations built before the next call; a result computed from them is given to
