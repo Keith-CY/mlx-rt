@@ -110,57 +110,59 @@ Every run's values: [0.3.3](bench/release-0.3.3/m6), [0.3.4](numbers/0.3.4/m6-32
 
 ## Apple M3 Ultra 256 GB
 
-MLX RT 0.3.6, 2026-12-30, macOS 26.4.1, `mlx-community/Qwen3.5-9B-4bit`; mlx-lm 0.32.2, mlx 0.33.0;
-mlx-swift-lm 3.33.0, mlx-swift 0.33.1.
+MLX RT 0.4.0, 2027-01-01, macOS 26.4.1, `mlx-community/Qwen3.5-9B-4bit`; mlx-lm 0.32.2, mlx 0.33.0;
+mlx-swift-lm 3.33.0, mlx-swift 0.33.1. The rounds of swift disagree by more than 3%: 4 clients:
+output 77.1 against 81.5 tok/s in round 1.
 
 ### Beside mlx-lm and mlx-swift-lm
 
 | Measure | MLX RT | mlx-lm | mlx-swift-lm | MLX RT against the better of the others |
 |---|---:|---:|---:|---|
-| One stream: decode, tok/s | **117.1–117.6** | 98.7–98.9 | 113.6 | 1.033 × (mlx-swift-lm) |
-| One stream: a 4096-token prompt read, tok/s | **1177–1179** | 1165–1167 | 1158 | 1.010 × (mlx-lm) |
-| First token of a short request while three clients send 8192-token prompts, ms (median) | **514–522** | 9599–9610 | 15689–15695 | 0.054 × (mlx-lm) |
-| First token of a short request while three clients send 8192-token prompts, ms (p95) | **667–713** | 20113–20119 | 19022 | 0.036 × (mlx-swift-lm) |
-| 4 clients: output, tok/s | **136.1** | 132.7–133.2 | 81.0 | 1.024 × (mlx-lm) |
-| 4 clients: time per output token, ms (p95) | 14.6 | 16.9–17.0 | **8.8** | 1.655 × (mlx-swift-lm) |
-| 8 clients: output, tok/s | 174.6–176.2 | **177.3–178.1** | 81.0–81.1 | 0.987 × (mlx-lm) |
-| 8 clients: time per output token, ms (p95) | 16.0 | 18.7–18.9 | **8.8** | 1.809 × (mlx-swift-lm) |
-| 8 clients: peak memory, GiB | 13.60–13.66 | 13.16–13.17 | **6.18–6.20** | 2.202 × (mlx-swift-lm) |
-| 8 clients: peak memory less what is kept for later requests, GiB | 6.39–6.42 | – | – |  |
+| One stream: decode, tok/s | **115.6–117.0** | 97.8–98.1 | 110.9 | 1.049 × (mlx-swift-lm) |
+| One stream: a 4096-token prompt read, tok/s | **1180** | 1166–1168 | 1135–1152 | 1.012 × (mlx-lm) |
+| First token of a short request while three clients send 8192-token prompts, ms (median) | **518–519** | 9585–9594 | 15718–15995 | 0.054 × (mlx-lm) |
+| First token of a short request while three clients send 8192-token prompts, ms (p95) | **731–732** | 20084–20095 | 19476–22784 | 0.036 × (mlx-lm) |
+| 4 clients: output, tok/s | **135.0–135.7** | 132.7–132.9 | 77.1–81.5 | 1.019 × (mlx-lm) |
+| 4 clients: time per output token, ms (p95) | 14.6 | 17.0 | **8.8–10.2** | 1.538 × (mlx-swift-lm) |
+| 8 clients: output, tok/s | 174.9–175.5 | **177.5** | 77.8–79.2 | 0.987 × (mlx-lm) |
+| 8 clients: time per output token, ms (p95) | 15.9–16.0 | 18.8–20.9 | **9.5–11.1** | 1.545 × (mlx-swift-lm) |
+| 8 clients: peak memory, GiB | 13.86–13.87 | 13.16–13.97 | **6.23–6.27** | 2.218 × (mlx-swift-lm) |
+| 8 clients: peak memory less what is kept for later requests, GiB | 6.41–6.47 | – | – |  |
 | 8 clients: kept for later requests, at most, GiB | 6.96 | – | – |  |
 | 8 clients: KV pool over the blocks holding tokens | 1.02 | – | – |  |
-| A conversation's fourth turn: first token, ms (median) | 135 | **125–126** | 2198 | 1.072 × (mlx-lm) |
-| The same prompt sent cold: first token, ms (median) | **2033–2041** | 2106–2108 | 2197–2198 | 0.967 × (mlx-lm) |
-| From launch to the first token, s | 0.47–0.50 | 1.53–1.56 | **0.42–0.48** | 1.083 × (mlx-swift-lm) |
-| What is shipped, MB | **14.2** | 519.3 | 60.2 | 0.236 × (mlx-swift-lm) |
+| A conversation's fourth turn: first token, ms (median) | 135–136 | **125–126** | 2199–2274 | 1.080 × (mlx-lm) |
+| The same prompt sent cold: first token, ms (median) | **2031–2033** | 2103–2104 | 2197–2276 | 0.966 × (mlx-lm) |
+| From launch to the first token, s | 0.48 | 1.53–1.59 | **0.42–0.43** | 1.125 × (mlx-swift-lm) |
+| What is shipped, MB | **14.2** | 519.3 | 60.2 | 0.237 × (mlx-swift-lm) |
 
 Where MLX RT does not lead, beyond the spread of the rounds:
 
-- 4 clients: time per output token (p95): mlx-swift-lm 8.8 ms against 14.6
-- 8 clients: output: mlx-lm 177.3–178.1 tok/s against 174.6–176.2
-- 8 clients: time per output token (p95): mlx-swift-lm 8.8 ms against 16.0
-- 8 clients: peak memory: mlx-swift-lm 6.18–6.20 GiB against 13.60–13.66
-- A conversation's fourth turn: first token (median): mlx-lm 125–126 ms against 135
+- 4 clients: time per output token (p95): mlx-swift-lm 8.8–10.2 ms against 14.6
+- 8 clients: output: mlx-lm 177.5 tok/s against 174.9–175.5
+- 8 clients: time per output token (p95): mlx-swift-lm 9.5–11.1 ms against 15.9–16.0
+- 8 clients: peak memory: mlx-swift-lm 6.23–6.27 GiB against 13.86–13.87
+- A conversation's fourth turn: first token (median): mlx-lm 125–126 ms against 135–136
+- From launch to the first token: mlx-swift-lm 0.42–0.43 s against 0.48
 
 ### MLX RT's settings
 
 | Measure | defaults | `--prefix-cache 0` | `--kv-bits 8` | `--mlx-cache off` | `--decode-buffer-mb 4096` |
 |---|---:|---:|---:|---:|---:|
-| One stream: decode, tok/s | 117.1–117.6 | 116.1–116.7 | 115.6–116.0 | 116.2–116.3 | 116.0–116.4 |
-| One stream: a 4096-token prompt read, tok/s | 1177–1179 | 1187 | 1177–1181 | 1176–1179 | 1176 |
-| First token of a short request while three clients send 8192-token prompts, ms (median) | 514–522 | 524–529 | 510 | 522–523 | 514–516 |
-| First token of a short request while three clients send 8192-token prompts, ms (p95) | 667–713 | 713–1062 | 594–598 | 714–1194 | 662–664 |
-| 4 clients: output, tok/s | 136.1 | 136.7–136.9 | 135.8–136.0 | 136.1 | 136.9–137.2 |
-| 4 clients: time per output token, ms (p95) | 14.6 | 14.5–14.6 | 14.7 | 14.6–14.7 | 14.5 |
-| 8 clients: output, tok/s | 174.6–176.2 | 175.5–176.7 | 173.6–173.7 | 174.7–175.4 | 176.5–176.9 |
-| 8 clients: time per output token, ms (p95) | 16.0 | 15.9–16.1 | 16.2–16.4 | 16.0–16.1 | 15.7–15.8 |
-| 8 clients: peak memory, GiB | 13.60–13.66 | 6.72–6.81 | 13.23–13.28 | 15.58–15.61 | 13.80–13.83 |
-| 8 clients: peak memory less what is kept for later requests, GiB | 6.39–6.42 | 6.71–6.77 | 6.34–6.35 | 6.86–6.98 | 6.41–6.45 |
+| One stream: decode, tok/s | 115.6–117.0 | 116.8–117.2 | 116.3–116.4 | 115.9–116.7 | 116.0–116.9 |
+| One stream: a 4096-token prompt read, tok/s | 1180 | 1190 | 1180–1181 | 1170–1179 | 1169–1175 |
+| First token of a short request while three clients send 8192-token prompts, ms (median) | 518–519 | 524–530 | 517–522 | 522–525 | 513–518 |
+| First token of a short request while three clients send 8192-token prompts, ms (p95) | 731–732 | 647–713 | 653–668 | 654–1187 | 779–1168 |
+| 4 clients: output, tok/s | 135.0–135.7 | 136.7–137.1 | 136.1–136.7 | 135.1–136.3 | 136.2–136.7 |
+| 4 clients: time per output token, ms (p95) | 14.6 | 14.5 | 14.6–15.6 | 14.6 | 14.3 |
+| 8 clients: output, tok/s | 174.9–175.5 | 175.1–175.4 | 173.6–174.4 | 174.2–174.8 | 176.1–176.5 |
+| 8 clients: time per output token, ms (p95) | 15.9–16.0 | 15.9–16.0 | 16.3–16.4 | 15.9–16.4 | 15.6–15.8 |
+| 8 clients: peak memory, GiB | 13.86–13.87 | 6.56–6.81 | 13.25–13.56 | 14.88–15.15 | 13.96–14.01 |
+| 8 clients: peak memory less what is kept for later requests, GiB | 6.41–6.47 | 6.47–6.62 | 6.19–6.58 | 6.31–6.98 | 6.47–6.48 |
 | 8 clients: kept for later requests, at most, GiB | 6.96 | 0.00 | 6.96 | 6.96 | 6.96 |
-| 8 clients: KV pool over the blocks holding tokens | 1.02 | 1.00 | 1.07 | 1.02 | 1.02–1.03 |
-| A conversation's fourth turn: first token, ms (median) | 135 | 2028–2043 | 136–137 | 135 | 139–140 |
-| The same prompt sent cold: first token, ms (median) | 2033–2041 | 2025–2033 | 2030–2040 | 2033–2047 | 2043–2051 |
-| From launch to the first token, s | 0.47–0.50 | 0.50–0.52 | 0.50–0.71 | 0.50–0.52 | 0.50–0.53 |
+| 8 clients: KV pool over the blocks holding tokens | 1.02 | 1.00–1.03 | 1.07 | 1.02–1.03 | 1.02 |
+| A conversation's fourth turn: first token, ms (median) | 135–136 | 2026 | 136–137 | 135 | 140–144 |
+| The same prompt sent cold: first token, ms (median) | 2031–2033 | 2024 | 2027–2029 | 2032–2034 | 2037–2088 |
+| From launch to the first token, s | 0.48 | 0.48–0.53 | 0.47–1.11 | 0.47–0.82 | 0.54–0.59 |
 
 - `--prefix-cache 0`: keeps nothing for later requests: less memory, and every prompt is read from
   its start (a conversation's next turn too).
@@ -175,25 +177,26 @@ Where MLX RT does not lead, beyond the spread of the rounds:
 
 ### MLX RT by version, at its defaults
 
-| Measure | 0.3.3, 2026-12-26 | 8b21c7f (after 0.3.3), 2026-12-27 | 0.3.4, 2026-12-28 | 0.3.5, 2026-12-28 | 0.3.6, 2026-12-30 | change |
+| Measure | 8b21c7f (after 0.3.3), 2026-12-27 | 0.3.4, 2026-12-28 | 0.3.5, 2026-12-28 | 0.3.6, 2026-12-30 | 0.4.0, 2027-01-01 | change |
 |---|---:|---:|---:|---:|---:|---|
-| One stream: decode, tok/s | 117.2–117.4 | 117.5–117.6 | 117.2–117.5 | 117.3–117.5 | 117.1–117.6 | −0.0 %, within the rounds |
-| One stream: a 4096-token prompt read, tok/s | 1175–1177 | 1174 | 1173–1174 | 1173–1174 | 1177–1179 | +0.4 %, better |
-| First token of a short request while three clients send 8192-token prompts, ms (median) | 383–534 | 351–510 | 327–351 | 351–487 | 514–522 | +23.7 %, worse |
-| First token of a short request while three clients send 8192-token prompts, ms (p95) | 616–656 | 562–598 | 589–607 | 587–588 | 667–713 | +17.5 %, worse |
-| 4 clients: output, tok/s | 136.8–136.9 | 134.1–137.0 | 137.8 | 137.0–137.1 | 136.1 | −0.7 %, worse |
-| 4 clients: time per output token, ms (p95) | 14.8 | 14.6–15.2 | 14.5–14.6 | 14.6–14.7 | 14.6 | −0.1 %, within the rounds |
-| 8 clients: output, tok/s | 173.9–174.0 | 176.3–176.7 | 177.3–177.5 | 176.3 | 174.6–176.2 | −0.5 %, worse |
-| 8 clients: time per output token, ms (p95) | 16.0–16.1 | 16.0–16.2 | 15.9–16.0 | 16.1 | 16.0 | −0.6 %, better |
-| 8 clients: peak memory, GiB | 13.38 | 13.36–13.51 | 13.52–13.86 | 13.53–13.86 | 13.60–13.66 | −0.5 %, within the rounds |
-| 8 clients: peak memory less what is kept for later requests, GiB | – | 6.31–6.42 | 6.33–6.38 | 6.43 | 6.39–6.42 | −0.4 %, better |
-| 8 clients: kept for later requests, at most, GiB | – | 6.96 | 6.96 | 6.96 | 6.96 | +0.0 % |
-| 8 clients: KV pool over the blocks holding tokens | 1.11 | 1.07 | 1.07 | 1.07 | 1.02 | −4.3 %, better |
-| A conversation's fourth turn: first token, ms (median) | 134–135 | 135 | 139 | 135 | 135 | −0.2 %, better |
-| The same prompt sent cold: first token, ms (median) | 2080–2082 | 2081–2082 | 2087–2091 | 2083–2086 | 2033–2041 | −2.3 %, better |
-| From launch to the first token, s | 0.48–0.50 | 0.48–0.51 | 0.52–0.53 | 0.48–0.51 | 0.47–0.50 | −0.6 %, within the rounds |
-| What is shipped, MB | 14.2 | 14.2 | 14.2 | 14.2 | 14.2 | +0.4 %, worse |
+| One stream: decode, tok/s | 117.5–117.6 | 117.2–117.5 | 117.3–117.5 | 117.1–117.6 | 115.6–117.0 | −0.9 %, worse |
+| One stream: a 4096-token prompt read, tok/s | 1174 | 1173–1174 | 1173–1174 | 1177–1179 | 1180 | +0.2 %, better |
+| First token of a short request while three clients send 8192-token prompts, ms (median) | 351–510 | 327–351 | 351–487 | 514–522 | 518–519 | +0.0 %, within the rounds |
+| First token of a short request while three clients send 8192-token prompts, ms (p95) | 562–598 | 589–607 | 587–588 | 667–713 | 731–732 | +6.1 %, worse |
+| 4 clients: output, tok/s | 134.1–137.0 | 137.8 | 137.0–137.1 | 136.1 | 135.0–135.7 | −0.5 %, worse |
+| 4 clients: time per output token, ms (p95) | 14.6–15.2 | 14.5–14.6 | 14.6–14.7 | 14.6 | 14.6 | −0.4 %, better |
+| 8 clients: output, tok/s | 176.3–176.7 | 177.3–177.5 | 176.3 | 174.6–176.2 | 174.9–175.5 | −0.1 %, within the rounds |
+| 8 clients: time per output token, ms (p95) | 16.0–16.2 | 15.9–16.0 | 16.1 | 16.0 | 15.9–16.0 | −0.3 %, better |
+| 8 clients: peak memory, GiB | 13.36–13.51 | 13.52–13.86 | 13.53–13.86 | 13.60–13.66 | 13.86–13.87 | +1.8 %, worse |
+| 8 clients: peak memory less what is kept for later requests, GiB | 6.31–6.42 | 6.33–6.38 | 6.43 | 6.39–6.42 | 6.41–6.47 | +0.5 %, within the rounds |
+| 8 clients: kept for later requests, at most, GiB | 6.96 | 6.96 | 6.96 | 6.96 | 6.96 | +0.0 % |
+| 8 clients: KV pool over the blocks holding tokens | 1.07 | 1.07 | 1.07 | 1.02 | 1.02 | +0.0 %, within the rounds |
+| A conversation's fourth turn: first token, ms (median) | 135 | 139 | 135 | 135 | 135–136 | +0.5 %, worse |
+| The same prompt sent cold: first token, ms (median) | 2081–2082 | 2087–2091 | 2083–2086 | 2033–2041 | 2031–2033 | −0.3 %, better |
+| From launch to the first token, s | 0.48–0.51 | 0.52–0.53 | 0.48–0.51 | 0.47–0.50 | 0.48 | −2.3 %, within the rounds |
+| What is shipped, MB | 14.2 | 14.2 | 14.2 | 14.2 | 14.2 | +0.1 %, worse |
 
 Every run's values: [0.3.3](bench/release-0.3.3/m3-ultra), [8b21c7f (after
 0.3.3)](numbers/8b21c7f/m3-ultra-256-gb), [0.3.4](numbers/0.3.4/m3-ultra-256-gb),
-[0.3.5](numbers/0.3.5/m3-ultra-256-gb), [0.3.6](numbers/0.3.6/m3-ultra-256-gb).
+[0.3.5](numbers/0.3.5/m3-ultra-256-gb), [0.3.6](numbers/0.3.6/m3-ultra-256-gb),
+[0.4.0](numbers/0.4.0/m3-ultra-256-gb).
