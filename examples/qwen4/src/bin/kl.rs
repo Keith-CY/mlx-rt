@@ -6,8 +6,12 @@
 //! ```text
 //! kl --model <reference directory> --write-base <file> --tokens <file> [--ctx 2048] [--chunks N] [--piece 512]
 //! kl --model <directory> --base <file> [--chunks N] [--piece 512] [--out <file.json>]
+//!    [--trellis-dense]
 //! ```
 //!
+//! - `--trellis-dense`: experts the checkpoint has in trellis codes are decoded whole when it is
+//!   loaded, in place of as each pass picks them
+//!   ([`Config::experts_trellis_dense`](mlx_rt_models::qwen4::config::Config)).
 //! - `--tokens`: the text's token ids, little-endian uint32. It is cut into `--chunks` chunks of
 //!   `--ctx` tokens (as many as there are by default); each chunk is read from an empty cache, in
 //!   pieces of `--piece` tokens, and the distributions after its positions `ctx / 2` to `ctx - 2`
@@ -208,7 +212,8 @@ fn main() -> Result<()> {
 
     let start = Instant::now();
     let Checkpoint { config, params, .. } = Checkpoint::open(&dir)?;
-    let config = Config::from_json(&config)?;
+    let mut config = Config::from_json(&config)?;
+    config.experts_trellis_dense = args.iter().any(|arg| arg == "--trellis-dense");
     let model =
         Model::load_mapped(&config, &params, &StoredArrays::from_dir(&dir)?, false, &TableOptions::default(), None)?;
     params.finish()?;

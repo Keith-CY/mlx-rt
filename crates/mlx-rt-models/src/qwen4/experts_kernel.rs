@@ -220,7 +220,7 @@ pub mod stacked {
 
     /// `silu(gate) * up` and an output times its weight, each operation rounded to the element
     /// type as the plain operations round them.
-    const HELPERS: &str = r#"
+    pub(crate) const HELPERS: &str = r#"
 template <typename T>
 inline T qwen4_experts_swiglu(T g, T u) {
     #pragma METAL fp contract(off)
@@ -506,11 +506,38 @@ inline T qwen4_experts_added(T p, T s) {
     }
 "#;
 
+    /// Before [`FIRST`], for [`first_turned`]: the threadgroups after those of `FIRST` compute
+    /// the input in the basis of a rotation of blocks of 256, one element a thread: the block's
+    /// 256 elements, each times its sign and the sign the Hadamard matrix has for it, added in
+    /// float32 in four sums, and the sum times `1 / 16`. What the experts in trellis codes read
+    /// ([`experts_coded::rotate`](super::super::experts_coded::rotate), whose sums these are).
+    const TURNED: &str = r#"
+    if (threadgroup_position_in_grid.y > NS / 8 + NR / 8) {
+        const uint column = (threadgroup_position_in_grid.y - (NS / 8 + NR / 8 + 1)) * 64
+            + simdgroup_index_in_threadgroup * 32 + thread_index_in_simdgroup;
+        const uint block = column / 256;
+        const uint within = column % 256;
+        const size_t from = size_t(threadgroup_position_in_grid.x) * K;
+        const device T* xs = x + from + block * 256;
+        const device float* ss = signs + block * 256;
+        float sums[4] = {0, 0, 0, 0};
+        for (uint i = 0; i < 256; i += 4) {
+            for (uint j = 0; j < 4; j++) {
+                const float value = float(xs[i + j]) * ss[i + j];
+                sums[j] += (popcount((i + j) & within) & 1) ? -value : value;
+            }
+        }
+        turned[from + column] = static_cast<T>(((sums[0] + sums[1]) + (sums[2] + sums[3])) * 0.0625f);
+        return;
+    }
+"#;
+
     struct Kernels {
         gate_up: MetalKernel,
         down: MetalKernel,
         gated: MetalKernel,
         first: MetalKernel,
+        first_turned: MetalKernel,
         down_all: MetalKernel,
     }
 
@@ -555,6 +582,15 @@ inline T qwen4_experts_added(T p, T s) {
                         &["x", "gw", "gs", "gb", "uw", "us", "ub", "rw", "rs", "rb", "ow", "os", "ob"],
                         &["inner", "scores", "opened"],
                         FIRST,
+                    )
+                })?,
+                first_turned: MetalKernel::new(&KernelSource {
+                    header: &with_rows,
+                    ..KernelSource::new(
+                        "qwen4_experts_first_turned",
+                        &["x", "gw", "gs", "gb", "uw", "us", "ub", "rw", "rs", "rb", "ow", "os", "ob", "signs"],
+                        &["inner", "scores", "opened", "turned"],
+                        &[TURNED, FIRST].concat(),
                     )
                 })?,
                 down_all: MetalKernel::new(&KernelSource {
@@ -720,6 +756,16 @@ inline T qwen4_experts_added(T p, T s) {
             self.scales.dtype()
         }
 
+        /// For a kernel of another module that computes one packed matrix beside its own work, as
+        /// [`down_all`] does the shared expert's: the matrix's words, scales and biases, then its
+        /// outputs, its inputs, and the bits and the group size of its packing. `None` for a
+        /// stack of more matrices than one and for a matrix that is not packed.
+        pub(crate) fn single_packed(&self) -> Option<([&Array; 3], [i32; 4])> {
+            let Quantization::Affine { group_size, bits } = self.scheme else { return None };
+            (self.only.is_some() && !self.plain)
+                .then_some(([&self.weight, &self.scales, &self.biases], [self.outputs, self.inputs, bits, group_size]))
+        }
+
         /// The bits and the group size of the packing; zeros for a matrix that is not packed.
         fn packing(&self) -> Result<(i32, i32)> {
             match self.scheme {
@@ -755,6 +801,48 @@ inline T qwen4_experts_added(T p, T s) {
     /// activation and the cast bit for bit; every token of several is computed as one alone
     /// is.
     pub fn first(x: &Array, router: &Stack, opened: &Stack, gate: &Stack, up: &Stack) -> Result<(Array, Array, Array)> {
+        let mut out = first_of(x, router, opened, gate, up, None)?.into_iter();
+        match (out.next(), out.next(), out.next()) {
+            (Some(inner), Some(scores), Some(opened)) => Ok((inner, scores, opened)),
+            _ => Err(Error::new("experts first: fewer than three outputs")),
+        }
+    }
+
+    /// [`first`], and in the same kernel `x` in the basis of a rotation of blocks of 256 whose
+    /// signs are `signs` (float32, one for each input): the input of experts in trellis codes,
+    /// which a kernel of its own would otherwise compute. What [`first`] gives, and after it
+    /// the rotated input, `[tokens, inputs]` in the element type of `x`.
+    pub fn first_turned(
+        x: &Array,
+        router: &Stack,
+        opened: &Stack,
+        gate: &Stack,
+        up: &Stack,
+        signs: &Array,
+    ) -> Result<(Array, Array, Array, Array)> {
+        if gate.inputs % 256 != 0 || signs.shape() != [gate.inputs] || signs.dtype() != Some(Dtype::Float32) {
+            return Err(Error::new(format!(
+                "experts first: signs {:?} of {:?} for a rotation of {} inputs",
+                signs.shape(),
+                signs.dtype(),
+                gate.inputs
+            )));
+        }
+        let mut out = first_of(x, router, opened, gate, up, Some(signs))?.into_iter();
+        match (out.next(), out.next(), out.next(), out.next()) {
+            (Some(inner), Some(scores), Some(opened), Some(turned)) => Ok((inner, scores, opened, turned)),
+            _ => Err(Error::new("experts first: fewer than four outputs")),
+        }
+    }
+
+    fn first_of(
+        x: &Array,
+        router: &Stack,
+        opened: &Stack,
+        gate: &Stack,
+        up: &Stack,
+        signs: Option<&Array>,
+    ) -> Result<Vec<Array>> {
         let dtype = x.dtype().ok_or_else(|| Error::new("experts first: no element type"))?;
         let tokens = x.shape().first().copied().unwrap_or(0);
         let fitting = fit_first(router, opened, gate, up, dtype)
@@ -764,14 +852,18 @@ inline T qwen4_experts_added(T p, T s) {
             return Err(Error::new(format!("experts first: inputs {:?} of {dtype:?}", x.shape())));
         }
         let ((sbits, sgs), (rbits, rgs), (obits, ogs)) = (gate.packing()?, router.packing()?, opened.packing()?);
+        // with a rotation, a threadgroup more for every 64 inputs
+        let turning = if signs.is_some() { gate.inputs / 64 } else { 0 };
+        let outputs: [(&[i32], Dtype); 4] = [
+            (&[tokens, gate.outputs], dtype),
+            (&[tokens, router.outputs], Dtype::Float32),
+            (&[tokens, 1], dtype),
+            (&[tokens, gate.inputs], dtype),
+        ];
         let launch = Launch {
-            grid: [32 * tokens, 2 * (gate.outputs / 8 + router.outputs / 8 + 1), 1],
+            grid: [32 * tokens, 2 * (gate.outputs / 8 + router.outputs / 8 + 1 + turning), 1],
             threadgroup: [32, 2, 1],
-            outputs: &[
-                (&[tokens, gate.outputs], dtype),
-                (&[tokens, router.outputs], Dtype::Float32),
-                (&[tokens, 1], dtype),
-            ],
+            outputs: if signs.is_some() { &outputs } else { &outputs[..3] },
             template: &[
                 ("T", TemplateArg::Dtype(dtype)),
                 ("K", TemplateArg::Int(gate.inputs)),
@@ -786,7 +878,7 @@ inline T qwen4_experts_added(T p, T s) {
             ],
             init_value: None,
         };
-        let inputs = [
+        let mut inputs = vec![
             x,
             &gate.weight,
             &gate.scales,
@@ -801,10 +893,12 @@ inline T qwen4_experts_added(T p, T s) {
             &opened.scales,
             &opened.biases,
         ];
-        let mut out = kernels()?.first.call(&inputs, &launch)?.into_iter();
-        match (out.next(), out.next(), out.next()) {
-            (Some(inner), Some(scores), Some(opened)) => Ok((inner, scores, opened)),
-            _ => Err(Error::new("experts first: fewer than three outputs")),
+        match signs {
+            Some(signs) => {
+                inputs.push(signs);
+                kernels()?.first_turned.call(&inputs, &launch)
+            }
+            None => kernels()?.first.call(&inputs, &launch),
         }
     }
 

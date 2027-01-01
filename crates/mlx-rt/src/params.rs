@@ -19,6 +19,7 @@ use crate::error::{Error, Result};
 use crate::eval::eval_all;
 use crate::io::{load_safetensors, read_header, safetensors_files};
 use crate::quant::Quantization;
+use crate::trellis::{Manifest, Trellis, MANIFEST};
 
 /// What all the views of one checkpoint share.
 struct Store {
@@ -37,6 +38,11 @@ struct Store {
     /// Of the arrays of `files`, the plain matrices whose first 32 elements are ternary, read from
     /// the files the first time it is asked
     ternary_heads: Option<HashSet<String>>,
+    /// The matrices declared stored as trellis codes, if any are
+    trellis: Option<Manifest>,
+    /// The arrays several of those matrices share (the table, the signs of a rotation), once
+    /// the first of them has taken them
+    shared: HashMap<String, Array>,
 }
 
 /// The arrays of a checkpoint as a tree addressed by dotted path.
@@ -156,6 +162,8 @@ impl Params {
             pack_ternary: false,
             files: Vec::new(),
             ternary_heads: None,
+            trellis: None,
+            shared: HashMap::new(),
         };
         Params { store: Rc::new(RefCell::new(store)), path: String::new() }
     }
@@ -177,14 +185,21 @@ impl Params {
         Ok(params)
     }
 
-    /// The checkpoint of a model directory: every `.safetensors` file in it, and the quantization
+    /// The checkpoint of a model directory: every `.safetensors` file in it, the quantization
     /// that its `config.json` declares, if there is such a file (see
-    /// [`QuantizationConfig::from_config_json`]). A directory without a `.safetensors` file is an
-    /// error.
+    /// [`QuantizationConfig::from_config_json`]), and the matrices its `mlxrt_quant.json` declares
+    /// stored as trellis codes, if there is such a file ([`Params::with_trellis`]). A directory
+    /// without a `.safetensors` file is an error.
     pub fn from_dir(dir: impl AsRef<Path>) -> Result<Params> {
         let dir = dir.as_ref();
         let files = safetensors_files(dir)?;
-        let params = Params::load(&files)?;
+        let mut params = Params::load(&files)?;
+        let manifest = dir.join(MANIFEST);
+        if manifest.exists() {
+            let text =
+                std::fs::read_to_string(&manifest).map_err(|e| Error::new(format!("{}: {e}", manifest.display())))?;
+            params = params.with_trellis(Manifest::from_json(&text)?);
+        }
         let config = dir.join("config.json");
         if !config.exists() {
             return Ok(params);
@@ -221,6 +236,52 @@ impl Params {
     pub fn with_ternary_packing(self, pack: bool) -> Params {
         self.store.borrow_mut().pack_ternary = pack;
         self
+    }
+
+    /// Declares the matrices of this checkpoint that are stored as trellis codes
+    /// ([`trellis`](crate::trellis)). Holds for every view of the checkpoint.
+    pub fn with_trellis(self, manifest: Manifest) -> Params {
+        self.store.borrow_mut().trellis = Some(manifest);
+        self
+    }
+
+    /// The codes of the matrix of the layer at this view's path, its `weight`, if the checkpoint
+    /// declares it stored as trellis codes: the arrays the manifest names for it are taken, the
+    /// table and the signs of a rotation, which several matrices share, by each of them. A plain
+    /// `weight` beside the codes is left alone ([`Params::ignore`]). `None` for a layer that is
+    /// not declared; an error if a declared array is not there or is not of the type and shape
+    /// the manifest gives.
+    pub fn trellis(&self) -> Result<Option<Trellis>> {
+        let target = join(&self.path, "weight");
+        let mut store = self.store.borrow_mut();
+        let Some((names, bits, shape)) = store.trellis.as_ref().and_then(|manifest| manifest.arrays(&target)) else {
+            return Ok(None);
+        };
+        let (names, shape) = (names.map(String::from), shape.to_vec());
+        let mut take = |name: &String, shared: bool| -> Result<Array> {
+            if let Some(array) = store.shared.get(name) {
+                return Ok(array.clone());
+            }
+            let array = store.arrays.remove(name).ok_or_else(|| {
+                Error::new(format!("the checkpoint has no array named {name}, which {target} is stored in"))
+            })?;
+            store.taken.insert(name.clone());
+            if shared {
+                store.shared.insert(name.clone(), array.clone());
+            }
+            Ok(array)
+        };
+        let [words, scales, signs, lut] = &names;
+        let codes = Trellis::new(
+            take(words, false)?,
+            take(scales, false)?,
+            &take(signs, true)?,
+            take(lut, true)?,
+            bits,
+            &shape,
+        )?;
+        store.ignored.push(target);
+        Ok(Some(codes))
     }
 
     /// The block size of the rotation declared for the layer at this view's path, if any.

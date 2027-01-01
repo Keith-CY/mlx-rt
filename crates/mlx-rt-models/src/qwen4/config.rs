@@ -93,7 +93,9 @@ pub struct Config {
     /// ([`super::experts_kernel::stacked`]), in place of three gathered products, an activation,
     /// and a product and a sum over the experts: the same values bit for bit, in two pieces of
     /// work for the device a layer in place of seven. Taken where the kernels compute the
-    /// experts' packing and sizes; 0 for never. Not in `config.json`.
+    /// experts' packing and sizes; 0 for never. Stacks in trellis codes have kernels of their own
+    /// for the same passes ([`super::experts_coded`]), whose values are the plain operations' to
+    /// the rounding of sums added in another order. Not in `config.json`.
     pub experts_stacked_upto: i32,
     /// Whether the picked experts of a piece of a prompt, their stacks in memory, are computed
     /// by the model's kernels for pairs in the order of their experts
@@ -157,6 +159,12 @@ pub struct Config {
     /// ([`super::ExpertFiles::limit`]) leaves every expert a slot of its own, and
     /// [`super::mapped::SLOTS_FROM`] tokens where it does not. Not in `config.json`.
     pub experts_slots_from: i32,
+    /// For experts a checkpoint has in trellis codes ([`mlx_rt::trellis`]): whether their stacks
+    /// are decoded whole when the model is loaded, to plain matrices in the basis of the layer's
+    /// input, at the size of the matrices the codes stand for. Without it, the default, the
+    /// codes stay in memory and every pass decodes the experts it picks, in the rotated basis
+    /// the format computes in. The two round differently. Not in `config.json`.
+    pub experts_trellis_dense: bool,
     /// With the experts left in files: what is done about the experts that are not in the
     /// system's file cache when a pass picks them ([`mlx_rt::MappedReading`]). By default
     /// they are looked up and those that lack pages are read into the cache before they are
@@ -355,6 +363,7 @@ impl Config {
             experts_slots: false,
             experts_slots_copied: false,
             experts_slots_from: 0,
+            experts_trellis_dense: false,
             experts_reading: mlx_rt::MappedReading::read_ahead(),
             experts_slots_cached: 0.0,
             experts_overlap: false,

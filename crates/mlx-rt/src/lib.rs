@@ -136,6 +136,7 @@ mod rotation;
 pub mod serve;
 mod shape;
 mod table;
+pub mod trellis;
 mod wait;
 mod worker;
 
