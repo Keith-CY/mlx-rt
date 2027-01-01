@@ -6,16 +6,16 @@ Each release is measured with `tools/bench/release_numbers.py` on the machines b
 `examples/serve` at its defaults and with the settings a user is most likely to change, beside
 mlx-lm's server and a server over mlx-swift-lm (`tools/bench/swift-server`, one request at a time),
 on the same model files and prompts. The workloads are those of `tools/bench/bench.py`: one stream;
-a short request while three clients send long prompts (at random points, 2 to 3 s apart, since the
-numbers after 0.4.0; every 2 s before, which [bench.md](bench.md) found to come at the same point
-of a server's steps again and again); 4 and 8 clients; a conversation's fourth turn. Each server
-runs them once a round, five runs each, in two rounds, the second in the reverse order, every
-launch a warm one (the model's files read and each executable launched once before), and a round
-run again where its rates were more than 3 % below the other round's, slowed by something else on
-the machine (the rounds set aside are published with the rest); a cell is the two rounds' medians,
-one figure where they agree to the digits shown. The best of a row is in bold. Every run's values
-are in [`numbers/`](numbers/), and the history of every number before this page, with the method,
-in [bench.md](bench.md).
+a short request while three clients send long prompts (at random points since the numbers after
+0.4.0; before, every 2 s or as the one before ended, which [bench.md](bench.md) found to come at
+the same point of a server's steps again and again); 4 and 8 clients; a conversation's fourth turn.
+Each server runs them once a round, five runs each, in two rounds, the second in the reverse order,
+every launch a warm one (the model's files read and each executable launched once before), and a
+round run again where its rates were more than 3 % below the other round's, slowed by something
+else on the machine (the rounds set aside are published with the rest); a cell is the two rounds'
+medians, one figure where they agree to the digits shown. The best of a row is in bold. Every run's
+values are in [`numbers/`](numbers/), and the history of every number before this page, with the
+method, in [bench.md](bench.md).
 
 Main is measured the same way between releases, under its commit ("after" the release before):
 `release_numbers.py compare <label> <label>` gives every measure's change between two labels on one

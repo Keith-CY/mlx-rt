@@ -329,7 +329,7 @@ def summarize(rounds_of, label, commit, version, machine_name, os_version, model
                 for r in results
             ],
             "notes": sorted({n for r in results for n in r.get("notes", [])}),
-            "short_spacing_s": results[0].get("workloads", {}).get("2", {}).get("spacing_s"),
+            "short_random_wait_s": results[0].get("workloads", {}).get("2", {}).get("random_wait_s"),
         }
     return {
         "label": label,
@@ -674,12 +674,13 @@ def settings_table(result):
 
 
 def spaced_alike(old, new, key, m):
-    """Whether two labels sent workload 2's short requests alike (before 0.4.1's numbers they were
-    sent every 2 s, since at random 2 to 3 s apart), where the measure is one of them."""
+    """Whether two labels sent workload 2's short requests alike (until the numbers after 0.4.0
+    every 2 s or as the one before ended, since with a random wait), where the measure is one of
+    them."""
     if m[0] not in ("short", "short-p95"):
         return True
-    spacing = [r["servers"].get(key, {}).get("short_spacing_s") for r in (old, new)]
-    return spacing[0] == spacing[1]
+    waits = [r["servers"].get(key, {}).get("short_random_wait_s") for r in (old, new)]
+    return waits[0] == waits[1]
 
 
 def change(old, new, m):
@@ -738,9 +739,9 @@ def page(found):
         "its defaults and with the settings a user is most likely to change, beside mlx-lm's server and a "
         "server over mlx-swift-lm (`tools/bench/swift-server`, one request at a time), on the same model "
         "files and prompts. The workloads are those of `tools/bench/bench.py`: one stream; a short request "
-        "while three clients send long prompts (at random points, 2 to 3 s apart, since the numbers after "
-        "0.4.0; every 2 s before, which [bench.md](bench.md) found to come at the same point of a server's "
-        "steps again and again); 4 and 8 clients; a conversation's fourth turn. Each server "
+        "while three clients send long prompts (at random points since the numbers after 0.4.0; before, "
+        "every 2 s or as the one before ended, which [bench.md](bench.md) found to come at the same point "
+        "of a server's steps again and again); 4 and 8 clients; a conversation's fourth turn. Each server "
         "runs them once a round, five runs each, in two rounds, the second in the reverse order, every "
         "launch a warm one (the model's files read and each executable launched once before), and a round "
         "run again where its rates were more than 3 % below the other round's, slowed by something else "

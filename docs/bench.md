@@ -7843,9 +7843,12 @@ Files: [`docs/bench/lone-pieces/`](bench/lone-pieces/): `causes-*` the first tab
 
   (the last column: the 8192-token prompts the three clients had read, over the run's length).
   At random points 0.4.0's short requests wait as long as 0.3.5's, and its long prompts are read
-  2 to 3 % faster; a shorter step target trades the one for the other. Since, workload 2 sends its
-  short requests 2 to 3 s apart at random, twenty a run (`tools/bench/bench.py`), and
-  `release_numbers.py` does not compare them with those sent every 2 s.
+  2 to 3 % faster; a shorter step target trades the one for the other. Since, workload 2 waits 0
+  to 1 s at random before each short request, beyond 2 s from the one before's start and beyond
+  its end, twenty a run (`tools/bench/bench.py`), and `release_numbers.py` does not compare them
+  with those sent without the wait. Sent 2 to 3 s after the one before started, at random but
+  with no wait after its end, twenty against 0.4.0 came as before (median 531 ms, ten of them at
+  508 to 536): sent as the one before ended, above.
 - Start-up against the Swift server: its first token came 0.85 s after its launch in the first
   session and 0.31 to 0.38 s after it in every start recorded since, serve's 0.60 to 0.66 s. Each
   is one start a run; the first session's ratio (0.77 ×) has not been seen again.
