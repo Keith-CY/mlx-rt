@@ -20,8 +20,10 @@ and 95th percentiles over --runs runs):
 1. Single stream: a 512-token prompt, 256 tokens out: decode tokens per second. A 4096-token
    prompt, one token out: prefill tokens per second.
 2. Time to first token under concurrency: three clients sending 8192-token prompts back to back
-   (64 tokens out each); a fourth sending a 64-token prompt every 2 s (16 tokens out). The
-   fourth's time to first token.
+   (64 tokens out each); a fourth sending a 64-token prompt (16 tokens out) 2 s after the one
+   before started, or when it has ended if that is later, and then 0 to 1 s later at random (a
+   fixed seed), so that the short requests come at any point of the server's steps; four for each
+   of --runs and at least twenty. The fourth's time to first token.
 3. Throughput: 4 and 8 clients, distinct 1024-token prompts, 256 tokens out: total output tokens
    per second and the 95th percentile of time per output token. The server's peak physical
    footprint is taken at 8 clients: sampled every 50 ms, and the kernel's own maximum over each
@@ -657,10 +659,18 @@ def workload_1(port, prompts, runs, notes):
     return {"decode_tok_s": summary(decode), "prefill_tok_s": summary(prefill)}
 
 
+# the most time workload 2 waits, at random, before a short request beyond 2 s from the start of
+# the one before and beyond its end: sent every 2 s or as the one before ends (which is at the end
+# of a step), they come at the same point of a server's steps again and again, and their first
+# tokens at a few times a step apart (docs/bench.md)
+SHORT_RANDOM_WAIT_S = 1.0
+
+
 def workload_2(port, prompts, runs, notes, duration=None):
-    """Three clients with 8192-token prompts, a fourth with 64-token prompts every 2 s."""
-    probes_wanted = max(runs, 5) * 2
+    """Three clients with 8192-token prompts, a fourth with 64-token prompts at random points."""
+    probes_wanted = max(runs, 5) * 4
     seed = iter(range(2_000_000, 3_000_000))
+    spacing = random.Random(2)
     lock = threading.Lock()
     stop = threading.Event()
     long_done = []
@@ -683,13 +693,14 @@ def workload_2(port, prompts, runs, notes, duration=None):
         with lock:
             prompt = prompts.make(64, next(seed))
         probes.append(Stream(port, prompt, 16).run())
-        time.sleep(max(0.0, 2.0 - (time.perf_counter() - started)))
+        time.sleep(max(0.0, 2.0 - (time.perf_counter() - started)) + spacing.uniform(0.0, SHORT_RANDOM_WAIT_S))
     stop.set()
     for t in threads:
         t.join()
     check_lengths(probes, 16, notes)
     return {
         "ttft_s": summary([p.ttft for p in probes]),
+        "random_wait_s": SHORT_RANDOM_WAIT_S,
         "long_requests_done": len(long_done),
         "long_ttft_s": summary([s.ttft for s in long_done]),
     }

@@ -329,6 +329,7 @@ def summarize(rounds_of, label, commit, version, machine_name, os_version, model
                 for r in results
             ],
             "notes": sorted({n for r in results for n in r.get("notes", [])}),
+            "short_random_wait_s": results[0].get("workloads", {}).get("2", {}).get("random_wait_s"),
         }
     return {
         "label": label,
@@ -672,6 +673,16 @@ def settings_table(result):
     return lines
 
 
+def spaced_alike(old, new, key, m):
+    """Whether two labels sent workload 2's short requests alike (until the numbers after 0.4.0
+    every 2 s or as the one before ended, since with a random wait), where the measure is one of
+    them."""
+    if m[0] not in ("short", "short-p95"):
+        return True
+    waits = [r["servers"].get(key, {}).get("short_random_wait_s") for r in (old, new)]
+    return waits[0] == waits[1]
+
+
 def change(old, new, m):
     """The change of a measure's mean between two labels, and whether it is beyond the rounds' spread."""
     a, b = mean(old), mean(new)
@@ -694,6 +705,8 @@ def by_version(runs, key="serve", last=5):
         if not any(values(r, key, m[0]) for r in runs):
             continue
         text, _ = change(values(runs[-2], key, m[0]), values(runs[-1], key, m[0]), m)
+        if not spaced_alike(runs[-2], runs[-1], key, m):
+            text = "sent differently"
         lines.append(f"| {row_label(m)} | " + " | ".join(cell(r, key, m) for r in runs) + f" | {text} |")
     return lines
 
@@ -726,7 +739,9 @@ def page(found):
         "its defaults and with the settings a user is most likely to change, beside mlx-lm's server and a "
         "server over mlx-swift-lm (`tools/bench/swift-server`, one request at a time), on the same model "
         "files and prompts. The workloads are those of `tools/bench/bench.py`: one stream; a short request "
-        "while three clients send long prompts; 4 and 8 clients; a conversation's fourth turn. Each server "
+        "while three clients send long prompts (at random points since the numbers after 0.4.0; before, "
+        "every 2 s or as the one before ended, which [bench.md](bench.md) found to come at the same point "
+        "of a server's steps again and again); 4 and 8 clients; a conversation's fourth turn. Each server "
         "runs them once a round, five runs each, in two rounds, the second in the reverse order, every "
         "launch a warm one (the model's files read and each executable launched once before), and a round "
         "run again where its rates were more than 3 % below the other round's, slowed by something else "
@@ -874,6 +889,8 @@ def compare(args):
             if not a and not b:
                 continue
             text, side = change(a, b, m)
+            if not spaced_alike(old, new, args.server, m):
+                text, side = "not comparable: the short requests were sent differently (bench.py's workload 2)", 0
             worse += side < 0
             print(f"  {row_label(m)}: {spread(a, m[4])} → {spread(b, m[4])}  {text}")
     if worse:
