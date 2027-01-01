@@ -8,6 +8,7 @@ use super::config::Config;
 use super::dflash::Dflash;
 use super::hash::NgramHash;
 use super::image::{ImageOptions, Reader};
+use super::lastkv::LastKvAdapters;
 use super::mapped::ExpertFiles;
 use super::model::Model;
 use super::moe::{STACKS, STACK_NAMES};
@@ -493,6 +494,16 @@ pub fn load_with(checkpoint: Checkpoint, options: &LoadOptions, qwen4: &Options)
     }
     let mut model = Model::load_mapped(&config, &params, &stored, qwen4.mtp, &qwen4.table, qwen4.experts.as_ref())?;
     params.finish()?;
+    if let Some(lkv) = &config.lastkv {
+        let alphas_path = match path.is_dir() {
+            true => path.join(&lkv.alphas_path),
+            false => path.with_file_name(&lkv.alphas_path),
+        };
+        if alphas_path.exists() {
+            let adapters = LastKvAdapters::load_file(&alphas_path, lkv, model.dtype)?;
+            model.attach_lastkv(adapters)?;
+        }
+    }
     model.eval()?;
     if let (Some(most), true) = (qwen4.mtp_rows, model.mtp.is_some()) {
         model.shortlist_proposals(Some(most), qwen4.mtp_rows_watch.clone());

@@ -2196,6 +2196,55 @@ impl CacheView<'_> {
         pool.pool.take(&table, 0)?.reshape(&shape)?.range(0, range.start - first..range.end - first)
     }
 
+    /// Reads the cached keys and values `[kv_heads, range.len(), head_dim]` of `span` across
+    /// logical positions `range` from attention layer `layer`. Used by cross-layer KV sharing
+    /// architectures such as LastKV (where consumer layers attend to a shared donor layer's KV).
+    pub fn read_kv_span(&self, layer: usize, span: usize, range: Range<i32>) -> Result<(Array, Array)> {
+        let (kv_heads, head_dim, dtype) = match self.cache.layers.get(layer) {
+            Some(LayerCache::Attention { kv_heads, head_dim, dtype, .. }) => (*kv_heads, *head_dim, *dtype),
+            _ => return Err(Error::new(format!("layer {layer} has no attention cache"))),
+        };
+        if range.start >= range.end {
+            let empty = Array::zeros(&[kv_heads, 0, head_dim], dtype)?;
+            return Ok((empty.clone(), empty));
+        }
+        let Some(s) = self.batch.spans.get(span) else {
+            return Err(Error::new(format!("span {span} of a batch of {}", self.batch.spans.len())));
+        };
+        let end = s.position + s.len as i32;
+        if range.start < 0 || range.end > end {
+            return Err(Error::new(format!("read_kv_span {range:?} out of bounds for sequence of {end} positions")));
+        }
+        let Some(Pool::Attention { keys: key_pool, values: value_pool }) = self.cache.pools.get(layer) else {
+            return Err(Error::new(format!("layer {layer} has no attention pool")));
+        };
+        let bs = self.batch.block_size;
+        let first_blk = (range.start / bs) as usize;
+        let last_blk = ((range.end - 1) / bs) as usize;
+        let table_slice = &self.batch.tables[span][first_blk..=last_blk];
+        let block_ids: Vec<i32> = table_slice.iter().map(|&b| b as i32).collect();
+        let n_blk = block_ids.len() as i32;
+        let idx = Array::from_i32(&block_ids, &[n_blk])?;
+        let k_blocks = key_pool.gather(&idx)?; // [n_blk, kv_heads, bs, head_dim]
+        let v_blocks = value_pool.gather(&idx)?;
+        let total_len = n_blk * bs;
+        let offset = range.start - (first_blk as i32 * bs);
+        let len = range.end - range.start;
+        let k_flat = k_blocks.transpose_axes(&[1, 0, 2, 3])?.reshape(&[kv_heads, total_len, head_dim])?.slice_axis(
+            1,
+            offset,
+            offset + len,
+            1,
+        )?;
+        let v_flat = v_blocks.transpose_axes(&[1, 0, 2, 3])?.reshape(&[kv_heads, total_len, head_dim])?.slice_axis(
+            1,
+            offset,
+            offset + len,
+            1,
+        )?;
+        Ok((k_flat, v_flat))
+    }
+
     /// The block and the row in it of each of the rows `range` of a span's sequence.
     fn row_places(&self, pool: &RowPool, span: usize, range: Range<i32>) -> Result<(Vec<i32>, Vec<i32>)> {
         let Some(s) = self.batch.spans.get(span) else {

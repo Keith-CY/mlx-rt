@@ -29,6 +29,7 @@ use mlx_rt::{concatenate, where_, Array, Compiled, Dtype, Error, Linear, Paramet
 
 use super::config::Config;
 use super::hyper::{fused, Fused, Norm};
+use super::lastkv::{lastkv_consumer_attend, xh_combine, xh_dual_q, ConsumerAdapter, LastKvConfig};
 use super::load::Layout;
 use super::places::Rotary;
 
@@ -41,6 +42,14 @@ pub struct QsaCache {
     pub blocks: usize,
     /// The scorer keys after the last complete block
     pub tail: usize,
+}
+
+/// Runtime LastKV binding attached to a consumer QSA layer (`L3, L7, ..., L39`) pointing to its
+/// shared donor layer (`L27`) inside the batch's cache.
+pub struct QsaLastKv {
+    pub config: LastKvConfig,
+    pub adapter: ConsumerAdapter,
+    pub donor_attention: usize,
 }
 
 pub struct Qsa {
@@ -69,6 +78,8 @@ pub struct Qsa {
     pub read: GroupRead,
     /// `x * sigmoid(gate)`
     gated: Compiled,
+    /// Present only on LastKV consumer layers (`10L -> 1L` shared global KV)
+    pub lastkv: Option<QsaLastKv>,
 }
 
 /// What the tokens of a pass selected, for checks against another implementation
@@ -108,7 +119,13 @@ impl Qsa {
             dtype,
             read: GroupRead::Auto,
             gated: Compiled::shapeless(|inputs| Ok(vec![inputs[0].mul(&inputs[1].sigmoid()?)?]))?,
+            lastkv: None,
         })
+    }
+
+    /// Binds this QSA layer as a LastKV consumer reading global history from `donor_attention`.
+    pub(crate) fn set_lastkv(&mut self, config: LastKvConfig, adapter: ConsumerAdapter, donor_attention: usize) {
+        self.lastkv = Some(QsaLastKv { config, adapter, donor_attention });
     }
 
     /// The shape of the layer's state for one sequence: the scorer keys after the last complete
@@ -340,6 +357,54 @@ impl Qsa {
         self.keep_scorer_keys(&scorer_keys.reshape(&[tokens, self.scorer_dim])?, batch, cache, at)?;
 
         let spans = batch.spans();
+        if let Some(lkv) = &self.lastkv {
+            // Write this step's own K/V into the consumer's local cache via attend so the paged
+            // pool holds the latest positions for own-window reads without breaking batcher invariants.
+            let _ = cache.attend(at.attention, &queries, &keys, &values, &Attend::new(self.scale))?;
+            let mut span_outs = Vec::with_capacity(spans.len());
+            for (i, span) in spans.iter().enumerate() {
+                let start = span.start as i32;
+                let len = span.len as i32;
+                let q_s = queries.slice_axis(0, start, start + len, 1)?;
+                let g_s = gate.slice_axis(0, start, start + len, 1)?;
+                let end_pos = span.position + len;
+                let q_positions: Vec<i32> = (span.position..end_pos).collect();
+                let donor_end = if lkv.adapter.donor_after_consumer { span.position } else { end_pos };
+                let (k_own, v_own) = cache.read_kv_span(at.attention, i, 0..end_pos)?;
+                let own_positions: Vec<i32> = (0..end_pos).collect();
+                let (k_don, v_don) = cache.read_kv_span(lkv.donor_attention, i, 0..donor_end)?;
+                let donor_positions: Vec<i32> = (0..donor_end).collect();
+                let (q_hi0, q_hi1) = xh_dual_q(&q_s, &lkv.adapter, false)?;
+                let (out_own, out_hi0, out_hi1) = lastkv_consumer_attend(
+                    &q_s,
+                    &q_hi0,
+                    &q_hi1,
+                    &k_own,
+                    &v_own,
+                    &k_don,
+                    &v_don,
+                    &q_positions,
+                    &own_positions,
+                    &donor_positions,
+                    span.position,
+                    lkv.config.prev_chunk_mode,
+                    lkv.config.chunk_size,
+                    lkv.config.sink_tokens,
+                    lkv.adapter.donor_after_consumer,
+                    lkv.adapter.alpha_k,
+                    lkv.adapter.alpha_v,
+                    self.scale,
+                )?;
+                let combined = xh_combine(&out_own, &out_hi0, &out_hi1, &q_s, &g_s, &lkv.adapter, None)?;
+                span_outs.push(combined.reshape(&[len, -1])?.astype(self.dtype)?);
+            }
+            let mixed = match span_outs.len() {
+                1 => span_outs.remove(0),
+                _ => concatenate(&span_outs.iter().collect::<Vec<_>>(), 0)?,
+            };
+            mark("attention: read", &mixed)?;
+            return self.o_proj.forward(&mixed);
+        }
         let options = Attend::new(self.scale);
         let selecting = spans.iter().any(|span| span.position + span.len as i32 > self.width());
         let mixed = match selecting {

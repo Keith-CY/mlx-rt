@@ -32,6 +32,7 @@ pub mod hash;
 pub mod hyper;
 pub mod hyper_kernel;
 pub mod image;
+pub mod lastkv;
 pub mod load;
 pub mod mapped;
 pub mod model;

@@ -15,6 +15,7 @@ use mlx_rt::{Array, Cx, Dtype, Embedding, Error, Linear, Parameters, Params, Res
 use super::config::Config;
 use super::dflash::{Dflash, Drafted};
 use super::hyper::{Fused, Hyper};
+use super::lastkv::LastKvAdapters;
 use super::load::Layout;
 use super::mapped::{ExpertFiles, MappedSource};
 use super::moe::Experts;
@@ -486,6 +487,35 @@ impl Model {
             served,
             experts_pool: mapped.map(|mapped| mapped.pool),
         })
+    }
+
+    /// Attaches loaded `LastKV` (`lastkv_alphas.safetensors`) consumer adapters to all consumer
+    /// QSA layers (`L3, L7, ..., L39`), linking each to its shared donor layer (`L27`).
+    pub fn attach_lastkv(&mut self, adapters: LastKvAdapters) -> Result<()> {
+        let mut attn_by_layer = std::collections::BTreeMap::new();
+        for (idx, layer) in self.layers.iter().enumerate() {
+            if let Mixer::Qsa { cache, .. } = &layer.mixer {
+                attn_by_layer.insert(idx as i32, cache.attention);
+            }
+        }
+        for (layer_id, adapter) in adapters.consumers {
+            let donor_id = adapter.donor_layer_id;
+            let Some(&donor_attn) = attn_by_layer.get(&donor_id) else {
+                return Err(Error::new(format!("LastKV donor layer {donor_id} is not a QSA attention layer")));
+            };
+            let Some(layer) = self.layers.get_mut(layer_id as usize) else {
+                return Err(Error::new(format!("LastKV consumer layer {layer_id} out of range")));
+            };
+            match &mut layer.mixer {
+                Mixer::Qsa { layer: qsa, .. } => {
+                    qsa.set_lastkv(adapters.config.clone(), adapter, donor_attn);
+                }
+                _ => {
+                    return Err(Error::new(format!("LastKV consumer layer {layer_id} is not a QSA attention layer")));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Has the multi-token-prediction head score a list of at most `most` tokens in place of
