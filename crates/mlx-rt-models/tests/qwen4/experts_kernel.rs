@@ -354,6 +354,7 @@ fn the_single_kernels_are_the_plain_operations_for_one_token() {
 #[test]
 fn the_fused_experts_are_the_kernels_they_replace_bit_for_bit() {
     use mlx_rt::Linear;
+    use mlx_rt_models::qwen4::experts_kernel::stacked::first_turned;
     use mlx_rt_models::qwen4::experts_kernel::stacked::{
         down_all, down_gated, down_sum, first, fit_first, gate_up, gate_up_single, Stack,
     };
@@ -431,6 +432,49 @@ fn the_fused_experts_are_the_kernels_they_replace_bit_for_bit() {
             assert_eq!((scores.shape(), scores.dtype()), (vec![tokens, experts], Some(Dtype::Float32)), "{at}");
             assert_eq!((ours_opened.shape(), ours_opened.dtype()), (vec![tokens, 1], Some(dtype)), "{at}");
             assert_eq!((ours_inner.shape(), ours_inner.dtype()), (vec![tokens, inner], Some(dtype)), "{at}");
+            // with the rotation of experts in codes in the same kernel: what `first` gives, and
+            // the input in the rotation's basis
+            let signs: Vec<f32> =
+                (0..hidden as u64).map(|i| if (i * 2654435761 + seed) >> 9 & 1 == 1 { -1.0 } else { 1.0 }).collect();
+            let with = Array::from_f32(&signs, &[hidden]).unwrap();
+            let (same_inner, same_scores, same_opened, turned) =
+                first_turned(&x, &router, &opened, &gate, &up, &with).unwrap();
+            assert_eq!(bits(&same_inner), bits(&ours_inner), "{at}: the shared expert beside the rotation");
+            assert_eq!(bits(&same_scores), bits(&scores), "{at}: the scores beside the rotation");
+            assert_eq!(bits(&same_opened), bits(&ours_opened), "{at}: the gate beside the rotation");
+            assert_eq!((turned.shape(), turned.dtype()), (vec![tokens, hidden], Some(dtype)), "{at}");
+            let floats =
+                |a: &Array| -> Vec<f32> { a.astype(Dtype::Float32).unwrap().reshape(&[-1]).unwrap().to_vec().unwrap() };
+            let (values, got) = (floats(&x), floats(&turned));
+            // float32 sums in another order, then the element type's own rounding
+            let most = if dtype == Dtype::Float32 { 1e-5 } else { 6e-3 };
+            for token in 0..(tokens * hidden) as usize / hidden as usize {
+                let want: Vec<f64> = (0..hidden as usize)
+                    .map(|column| {
+                        let (block, within) = (column / 256 * 256, column % 256);
+                        let sum: f64 = (0..256)
+                            .map(|i| {
+                                let value = (values[token * hidden as usize + block + i] * signs[block + i]) as f64;
+                                if (i & within).count_ones() & 1 == 1 {
+                                    -value
+                                } else {
+                                    value
+                                }
+                            })
+                            .sum();
+                        sum / 16.0
+                    })
+                    .collect();
+                let size = want.iter().fold(0f64, |size, v| size.max(v.abs()));
+                for (column, want) in want.iter().enumerate() {
+                    let apart = (got[token * hidden as usize + column] as f64 - want).abs();
+                    assert!(
+                        apart <= most * size,
+                        "{at}: token {token}, input {column} rotated is {apart} apart of {size}"
+                    );
+                }
+            }
+            assert!(first_turned(&x, &router, &opened, &gate, &up, &with.slice_axis(0, 0, 256, 1).unwrap()).is_err());
             let (picks, weights) = moe_kernel::route_scores(&scores, per, true, dtype).unwrap();
             assert_eq!((picks.shape(), picks.dtype()), (vec![tokens, per], Some(Dtype::Uint32)), "{at}");
             // the picks are of 256 experts; the stacks here have fewer

@@ -137,6 +137,9 @@ struct Started {
     opened: Array,
     /// The shared expert's first two products through their activation, `[tokens, inner]`
     inner: Array,
+    /// The input as the experts' gate and up stacks in trellis codes read it, where the same
+    /// kernel rotated it ([`stacked::first_turned`])
+    turned: Option<Array>,
 }
 
 /// A gated MLP: `down(silu(gate(x)) * up(x))`.
@@ -375,9 +378,23 @@ impl Experts {
         if !step || x.ndim() != 2 || !(1..=*upto).contains(&x.shape()[0]) || x.dtype() != Some(self.dtype) {
             return Ok(None);
         }
-        let (inner, scores, opened) = stacked::first(x, router, opened, gate, up)?;
+        // experts in codes read the input rotated: by this kernel too, where their kernels take the step
+        let signs = match &self.coded_step {
+            Some(([coded, ..], upto)) if x.shape()[0] <= *upto => experts_coded::signs(coded),
+            _ => None,
+        };
+        let (inner, scores, opened, turned) = match signs {
+            Some(signs) => {
+                let (inner, scores, opened, turned) = stacked::first_turned(x, router, opened, gate, up, signs)?;
+                (inner, scores, opened, Some(turned))
+            }
+            None => {
+                let (inner, scores, opened) = stacked::first(x, router, opened, gate, up)?;
+                (inner, scores, opened, None)
+            }
+        };
         let (experts, weights) = moe_kernel::route_scores(&scores, self.per_token, self.normalize, self.dtype)?;
-        Ok(Some(Started { routing: Routing { experts, weights }, opened, inner }))
+        Ok(Some(Started { routing: Routing { experts, weights }, opened, inner, turned }))
     }
 
     /// `x` is `[tokens, hidden]`, and so is the result.
@@ -624,7 +641,11 @@ impl Experts {
             Some(Dtype::Uint32) => experts.clone(),
             _ => experts.astype(Dtype::Uint32)?,
         };
-        let inner = experts_coded::gate_up(&experts_coded::rotate(x, gate)?, &experts, gate, up)?;
+        let turned = match started.and_then(|started| started.turned.as_ref()) {
+            Some(turned) => turned.clone(),
+            None => experts_coded::rotate(x, gate)?,
+        };
+        let inner = experts_coded::gate_up(&turned, &experts, gate, up)?;
         mark("experts: gate and up", &inner)?;
         let inner = experts_coded::rotate(&inner, down)?;
         if let (Some(started), Some(([_, _, shared], _))) = (started, &self.shared_stacked) {

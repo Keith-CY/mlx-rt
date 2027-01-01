@@ -313,6 +313,13 @@ pub fn rotate(x: &Array, stack: &Stack) -> Result<Array> {
     out.pop().ok_or_else(|| Error::new("experts in codes, rotation: no output"))
 }
 
+/// The signs of the stack's rotation as [`rotate`] reads them, float32, one for each input; none
+/// for a rotation it leaves to the plain operations. For a kernel that rotates the stack's input
+/// beside its own work ([`stacked::first_turned`]).
+pub fn signs(stack: &Stack) -> Option<&Array> {
+    stack.rotation.signs().filter(|signs| signs.shape() == [stack.inputs] && signs.dtype() == Some(Dtype::Float32))
+}
+
 /// `picks` as the kernels read them: uint32, one for each (token, expert) pair.
 fn pairs(picks: &Array, tokens: i32, per: i32) -> Result<Array> {
     let flat = picks.reshape(&[tokens * per])?;
@@ -572,8 +579,31 @@ mod tests {
                     let weights = Array::from_slice(&weights, &[tokens, 2]).unwrap().astype(dtype).unwrap();
 
                     let rotated = gate.rotation().apply(&x).unwrap();
-                    let same = apart(&rotated, &rotate(&x, gate_s).unwrap());
+                    let ours = rotate(&x, gate_s).unwrap();
+                    let same = apart(&rotated, &ours);
                     assert!(same <= most, "{bits} bits, {dtype:?}, {tokens} tokens: the rotation {same} apart");
+                    // the packed stacks' first kernel rotates as this one does, bit for bit
+                    let eight = Quantization::Affine { group_size: 64, bits: 8 };
+                    let single = |outputs: i32, seed: u64| {
+                        let key = random::key(seed).unwrap();
+                        let plain = random::normal(&[outputs, HIDDEN], Dtype::Float32, 0.0, 0.05, Some(&key)).unwrap();
+                        let (w, s, b) = mlx_rt::quantize(&plain.astype(dtype).unwrap(), eight).unwrap();
+                        (w, s, b.unwrap())
+                    };
+                    let (first_gate, first_up, opened) = (single(INNER, 61), single(INNER, 62), single(1, 63));
+                    let of =
+                        |(w, s, b): &(Array, Array, Array)| stacked::Stack::single(w, s, b, eight).unwrap().unwrap();
+                    let opened = stacked::Stack::rows(&opened.0, &opened.1, &opened.2, eight).unwrap().unwrap();
+                    let router = single(8, 64);
+                    let router = stacked::Stack::rows(&router.0, &router.1, &router.2, eight).unwrap().unwrap();
+                    let with = signs(gate_s).unwrap();
+                    let (.., turned) =
+                        stacked::first_turned(&x, &router, &opened, &of(&first_gate), &of(&first_up), with).unwrap();
+                    let same = apart(&ours, &turned);
+                    assert!(
+                        same == 0.0,
+                        "{bits} bits, {dtype:?}, {tokens} tokens: the first kernel's rotation {same} apart"
+                    );
 
                     let gated = gate.products(&chosen, &rotated, 2, dtype).unwrap();
                     let raised = up.products(&chosen, &rotated, 2, dtype).unwrap();
